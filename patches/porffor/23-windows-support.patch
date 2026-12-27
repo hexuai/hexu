@@ -48,7 +48,7 @@ index 678062f..1218f24 100644
          ...(isTinyCC ? [] : linkStripArgs)
        ];
 diff --git a/compiler/render.js b/compiler/render.js
-index 595bed7..86b3c2b 100644
+index 595bed7..b85c806 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
 @@ -152,7 +152,8 @@ const DATA_MAP = `#include <fcntl.h>
@@ -136,23 +136,7 @@ index 595bed7..86b3c2b 100644
      const i32 done = porf_coro_call_step(call, JV_UNDEFINED, 0);
      porf_try_depth = try_idx;
      if (done) {
-@@ -2014,7 +2019,14 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr)
-       `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}porf_start();\n  return 0;\n}\n`);
-   }
- 
--  if (usesMath) prelude.splice(1, 0, '#include <math.h>\n');
-+  if (usesMath) prelude.splice(1, 0, '#ifdef _WIN32
-+#define PORF_SETJMP(b) setjmp(b)
-+#define PORF_LONGJMP(b, v) longjmp(b, v)
-+#else
-+#define PORF_SETJMP(b) _setjmp(b)
-+#define PORF_LONGJMP(b, v) _longjmp(b, v)
-+#endif
-+#include <math.h>\n');
-   // raw c may call the link prototypes
-   const rawHead = prefs.rawHead ? prefs.rawHead + '\n' : '';
- 
-@@ -2143,7 +2155,13 @@ static u32 porf_heap_committed = 0;
+@@ -2143,7 +2148,13 @@ static u32 porf_heap_committed = 0;
  static void porf_commit(u32 end) {
    if (end <= porf_heap_committed) return;
    u32 want = (end + (1u << 20)) & ~((1u << 20) - 1);
@@ -167,7 +151,7 @@ index 595bed7..86b3c2b 100644
      fprintf(stderr, "porffor: out of memory (commit %u)\\n", want);
      exit(1);
    }
-@@ -2151,9 +2169,16 @@ static void porf_commit(u32 end) {
+@@ -2151,9 +2162,16 @@ static void porf_commit(u32 end) {
  }
  
  static void porf_arena_init(void) {
@@ -186,7 +170,7 @@ index 595bed7..86b3c2b 100644
      fprintf(stderr, "porffor: failed to reserve arena\\n");
      exit(1);
    }
-@@ -2385,7 +2410,13 @@ static void porf_commit(u64 end) {
+@@ -2385,7 +2403,13 @@ static void porf_commit(u64 end) {
      fprintf(stderr, "porffor: out of memory (commit %llu)\\n", (unsigned long long)want);
      exit(1);
    }
@@ -201,7 +185,7 @@ index 595bed7..86b3c2b 100644
      fprintf(stderr, "porffor: out of memory (commit %llu)\\n", (unsigned long long)want);
      exit(1);
    }
-@@ -2419,9 +2450,16 @@ static void porf_gc_alias_init(void) {
+@@ -2419,9 +2443,16 @@ static void porf_gc_alias_init(void) {
  }
  
  static void porf_arena_init(void) {
@@ -220,7 +204,7 @@ index 595bed7..86b3c2b 100644
      fprintf(stderr, "porffor: failed to reserve arena\\n");
      exit(1);
    }
-@@ -2442,9 +2480,15 @@ static void porf_arena_init(void) {
+@@ -2442,9 +2473,15 @@ static void porf_arena_init(void) {
    const size_t pk_bytes = (size_t)PORF_GC_NPAGES;
    const size_t pm_bytes = (size_t)PORF_GC_NPAGES * sizeof(struct porf_gc_page);
    const size_t side_bytes = kinds_bytes + bits_bytes * 4 + cards_bytes + pk_bytes + pm_bytes;
@@ -238,7 +222,7 @@ index 595bed7..86b3c2b 100644
      fprintf(stderr, "porffor: failed to reserve gc metadata\\n");
      exit(1);
    }
-@@ -3912,7 +3956,7 @@ static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
+@@ -3912,7 +3949,7 @@ static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
  
  static void porf_gc_mark_cons_roots(void) {
    jmp_buf regs;
@@ -247,7 +231,7 @@ index 595bed7..86b3c2b 100644
      porf_gc_cons_scan_range((const u64*)&regs, (const u64*)((const char*)&regs + sizeof(regs)));
    }
    volatile u64 anchor = 0;
-@@ -4060,7 +4104,9 @@ static void porf_gc_madv_dontneed(u8* lo, u8* hi) {
+@@ -4060,7 +4097,9 @@ static void porf_gc_madv_dontneed(u8* lo, u8* hi) {
    lo = (u8*)(((uintptr_t)lo + 16383u) & ~(uintptr_t)16383u);
    hi = (u8*)((uintptr_t)hi & ~(uintptr_t)16383u);
    if (hi <= lo) return;
@@ -258,7 +242,7 @@ index 595bed7..86b3c2b 100644
    // macos keeps madvised pages resident until memory pressure, a fresh mapping drops them now
    (void)mmap(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
  #elif PORF_CAN_DECOMMIT && defined(MADV_DONTNEED)
-@@ -4119,9 +4165,13 @@ static void porf_gc_maybe_trim_memory(void) {
+@@ -4119,9 +4158,13 @@ static void porf_gc_maybe_trim_memory(void) {
  
    if (!PORF_CAN_DECOMMIT) return;
    // replacing the tail drops its pages but keeps the reservation
@@ -272,7 +256,7 @@ index 595bed7..86b3c2b 100644
  #endif
    porf_heap_committed = wanted;
  }
-@@ -4296,17 +4346,37 @@ const RUNTIME_HEAD = (prefs, toStr = null, iterClose = null, bigints = true, fat
+@@ -4296,17 +4339,37 @@ const RUNTIME_HEAD = (prefs, toStr = null, iterClose = null, bigints = true, fat
  #include <stdio.h>
  #include <stdlib.h>
  #include <setjmp.h>
@@ -312,7 +296,7 @@ index 595bed7..86b3c2b 100644
  #include <time.h>
  #if defined(__APPLE__) && !defined(__TINYC__)
  #include <mach-o/dyld.h>
-@@ -4797,7 +4867,7 @@ PORF_NORETURN ${st}void porf_throw(jsval v) {
+@@ -4797,7 +4860,7 @@ PORF_NORETURN ${st}void porf_throw(jsval v) {
    porf_exception = v;
  ${iterClose ? `  porf_iter_unwind();
  ` : ''}\
@@ -321,7 +305,7 @@ index 595bed7..86b3c2b 100644
  ${fatal ? `  ${fatal}(v);
  ` : ''}\
  ${toStr ? `
-@@ -4861,8 +4931,12 @@ ${st}__attribute__((noinline)) void porf_scrub_stack(void) {
+@@ -4861,8 +4924,12 @@ ${st}__attribute__((noinline)) void porf_scrub_stack(void) {
  ${st}void porf_idle_sleep(f64 ms) {
    const i64 idle_in = porf_gc_idle_due();
    const f64 now = idle_in >= 0 && (f64)idle_in < ms ? (f64)idle_in : ms;
@@ -334,7 +318,7 @@ index 595bed7..86b3c2b 100644
    if (now == ms) return;
    porf_gc_idle();
    porf_idle_sleep(ms - now);
-@@ -4993,7 +5067,7 @@ static void porf_iter_unwind(void) {
+@@ -4993,7 +5060,7 @@ static void porf_iter_unwind(void) {
      const jsval rec = porf_iter_open;
      porf_iter_open = porf_arr_get((u32)rec.val, 4);
      const i32 depth = porf_try_depth++;
