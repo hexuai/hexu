@@ -56,6 +56,119 @@ index 678062f..1ba3919 100644
          ...(objects ? [ ...compilerArgs, `-O${Prefs.O ?? 3}` ] : []),
          ...(isTinyCC ? [] : linkStripArgs)
        ];
+diff --git a/compiler/modules.js b/compiler/modules.js
+index 685332b..11b28d3 100644
+--- a/compiler/modules.js
++++ b/compiler/modules.js
+@@ -4,14 +4,27 @@ import lowerTs from './typescript.js';
+ 
+ const fs = (typeof process?.version !== 'undefined' ? (await import('node:fs')) : undefined);
+ 
+-const dirname = p => p.slice(0, p.lastIndexOf('/')) || '/';
++const isAbsPath = p => p[0] === '/' || /^[A-Za-z]:[\\/]/.test(p);
++const normPath = p => p.replaceAll('\\', '/');
++const dirname = p => {
++  p = normPath(p);
++  const i = p.lastIndexOf('/');
++  if (i <= 0) return p[0] === '/' ? '/' : p;
++  if (i === 2 && p[1] === ':') return p.slice(0, 3);
++  return p.slice(0, i);
++};
+ const joinPath = (dir, rel) => {
++  dir = normPath(dir);
++  rel = normPath(rel);
++  const full = isAbsPath(rel) ? rel : dir + '/' + rel;
++  const drive = /^[A-Za-z]:/.test(full) ? full.slice(0, 2) : '';
++  const rest = drive ? full.slice(2) : full;
+   const parts = [];
+-  for (const x of (rel[0] === '/' ? rel : dir + '/' + rel).split('/')) {
++  for (const x of rest.split('/')) {
+     if (x === '..') parts.pop();
+     else if (x !== '.' && x !== '') parts.push(x);
+   }
+-  return '/' + parts.join('/');
++  return drive + '/' + parts.join('/');
+ };
+ const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+ const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+@@ -100,8 +113,9 @@ const findPackage = (dir, name) => {
+     const pkgDir = dir + '/node_modules/' + name;
+     // like node, a package without package.json still resolves its files
+     if (isDir(pkgDir)) return pkgDir;
+-    if (dir === '/') return null;
+-    dir = dirname(dir);
++    const parent = dirname(dir);
++    if (parent === dir) return null;
++    dir = parent;
+   }
+ };
+ 
+@@ -150,9 +164,11 @@ const resolveExports = (exports, subpath, conditions) => {
+ };
+ 
+ const nearestPackage = dir => {
+-  for (;; dir = dirname(dir)) {
++  for (;;) {
+     if (isFile(dir + '/package.json')) return dir;
+-    if (dir === '/') return null;
++    const parent = dirname(dir);
++    if (parent === dir) return null;
++    dir = parent;
+   }
+ };
+ 
+@@ -194,14 +210,15 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
+     const to = Prefs[k];
+     const empty = to === '' || to === true;
+     // a file stands in for the package itself, an empty module or another package for its subpaths too
+-    if (spec !== name && !(spec.startsWith(name + '/') && (empty || !/^\.{0,2}\//.test(to)))) continue;
++    const toIsPath = isAbsPath(to) || /^\.{0,2}\//.test(to);
++    if (spec !== name && !(spec.startsWith(name + '/') && (empty || !toIsPath))) continue;
+     if (empty) return EMPTY_MODULE;
+     // paths are from the working directory, packages from the importer like the specifier they replace
+-    return resolve(to + spec.slice(name.length), /^\.{0,2}\//.test(to) ? process.cwd() + '/' : from, cjs, runtime, true);
++    return resolve(to + spec.slice(name.length), toIsPath ? normPath(process.cwd()) + '/' : from, cjs, runtime, true);
+   }
+   // esm specifiers are urls
+   if (spec.startsWith('file://')) spec = spec.slice(7).replace(/[?#].*/, '');
+-  if (!cjs && /^\.{0,2}\//.test(spec)) spec = decodeURIComponent(spec);
++  if (!cjs && (isAbsPath(spec) || /^\.{0,2}\//.test(spec))) spec = decodeURIComponent(spec);
+   if (spec.startsWith('node:')) {
+     if (Prefs.safe) throw new Error(`porffor: node builtin modules are not allowed in --safe (${spec})`);
+     const key = builtinKey(spec.slice(5), from, true);
+@@ -224,7 +241,7 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
+   const conditions = [ 'porffor', runtime ? 'node' : 'worker', cjs ? 'require' : 'import', 'module-sync', 'default', ...(Prefs.conditions ? String(Prefs.conditions).split(',') : []) ];
+   let out = null;
+   // trailing slashes, . and .. only name directories
+-  if (spec[0] === '.' || spec[0] === '/') out = (/(?:^|\/)\.{0,2}$/.test(spec) ? resolveDir : resolveFile)(joinPath(dirname(from), spec));
++  if (spec[0] === '.' || isAbsPath(spec)) out = (/(?:^|\/)\.{0,2}$/.test(spec) ? resolveDir : resolveFile)(joinPath(dirname(from), spec));
+   else if (spec[0] === '#') {
+     const pkgDir = nearestPackage(dirname(from));
+     const target = pkgDir && resolveMap(readJson(pkgDir + '/package.json').imports ?? {}, spec, conditions);
+@@ -251,7 +268,7 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
+   }
+   if (!out) throw Object.assign(new Error(`porffor: cannot resolve '${spec}' from ${from}`), { notFound: true });
+   // modules are their real path like in node, so symlinked paths (pnpm, /tmp on macos) share one instance
+-  return fs.realpathSync(out);
++  return normPath(fs.realpathSync(out));
+ };
+ 
+ // data: urls are [mime][;base64],data
+diff --git a/compiler/parse.js b/compiler/parse.js
+index c41ec23..07fb024 100644
+--- a/compiler/parse.js
++++ b/compiler/parse.js
+@@ -68,7 +68,9 @@ const parseProgram = (input, entry = null, evalContext = null) => {
+   const linked = entry && !globalThis.precompile && (Prefs.module || usesGlobals || /\bimport\s*\(/.test(input));
+   let ast;
+   try {
+-    ast = linked ? link(input, file[0] === '/' ? file : process.cwd() + '/' + file, { ts: types, scripts: entry.scripts, script: !Prefs.module, cjs, runtimeImports: entry.runtimeImports, runtimeGlobals: globals }) : parse(input, { module: !!Prefs.module, ts: types, eval: evalContext });
++    const normFile = file.replaceAll('\\', '/');
++    const absFile = (normFile[0] === '/' || /^[A-Za-z]:\//.test(normFile)) ? normFile : process.cwd().replaceAll('\\', '/') + '/' + normFile;
++    ast = linked ? link(input, absFile, { ts: types, scripts: entry.scripts, script: !Prefs.module, cjs, runtimeImports: entry.runtimeImports, runtimeGlobals: globals }) : parse(input, { module: !!Prefs.module, ts: types, eval: evalContext });
+   } catch (e) {
+     // like node, a script file with a top-level return is cjs ([eval] and [stdin] are not)
+     if (!entry?.file || entry.file.endsWith(']') || Prefs.module || !e.message.startsWith("'return' outside of function")) throw e;
 diff --git a/compiler/precompile.js b/compiler/precompile.js
 index 981c0ba..7252279 100755
 --- a/compiler/precompile.js
@@ -543,6 +656,20 @@ index 0197aea..569ebe7 100644
    s.done = true;
    s.released = true;
    maybe_free(slot);
+diff --git a/runtime/index.js b/runtime/index.js
+index c2b6b26..2e93bf8 100644
+--- a/runtime/index.js
++++ b/runtime/index.js
+@@ -164,7 +164,8 @@ if (evalSource != null) {
+   await import('./repl.js');
+   process.exit(0);
+ } else {
+-  const path = `${args[scriptAt][0] === '/' ? '' : cwd + '/'}${args[scriptAt]}`;
++  const isAbs = args[scriptAt][0] === '/' || /^[A-Za-z]:[\\/]/.test(args[scriptAt]);
++  const path = `${isAbs ? '' : cwd + '/'}${args[scriptAt]}`;
+   entry = [ path, path + '.js', path + '/index.js' ].find(x => fs.statSync(x, { throwIfNoEntry: false })?.isFile());
+   if (!entry) {
+     console.error(`Error: Cannot find module '${path}'\n    at Module._resolveFilename (node:internal/modules/cjs/loader) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}`);
 diff --git a/runtime/node/c-helpers.js b/runtime/node/c-helpers.js
 index ff70123..e2801e1 100644
 --- a/runtime/node/c-helpers.js
