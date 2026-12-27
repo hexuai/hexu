@@ -1699,6 +1699,26 @@ index 31cc876..127a7ee 100644
    return out;
  };
  
+diff --git a/runtime/node/internal/stdin.js b/runtime/node/internal/stdin.js
+index 539f7d7..bee3c65 100644
+--- a/runtime/node/internal/stdin.js
++++ b/runtime/node/internal/stdin.js
+@@ -5,7 +5,14 @@ import { ReadStream } from '../tty.js';
+ import * as uv from './uv.js';
+ 
+ const type = uv.guessHandle(0);
+-export const stdin = type === 'TTY' ? new ReadStream(0) : type === 'PIPE' || type === 'TCP' ? new Socket({ fd: 0, readable: true, writable: false }) : _fileStdin;
++let stdin = _fileStdin;
++try {
++  if (type === 'TTY') stdin = new ReadStream(0);
++  else if (type === 'PIPE' || type === 'TCP') stdin = new Socket({ fd: 0, readable: true, writable: false });
++} catch {
++  stdin = _fileStdin;
++}
++export { stdin };
+ 
+ if (stdin !== _fileStdin) {
+   // like node, an unread stdin doesn't keep the process alive
 diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
 index d9bd5c1..0f31824 100644
 --- a/runtime/node/internal/uv.js
