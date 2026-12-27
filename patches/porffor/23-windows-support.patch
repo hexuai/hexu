@@ -1,3 +1,14 @@
+diff --git a/compiler/ada.js b/compiler/ada.js
+index ff9685d..f6b7dba 100644
+--- a/compiler/ada.js
++++ b/compiler/ada.js
+@@ -24,5 +24,5 @@ export const adaBuild = cxx => {
+     fs.rmSync(`${temp}.o`, { force: true });
+     fs.renameSync(temp, archive);
+   }
+-  return { cflags: [ `-I${dir}` ], archive };
++  return { cflags: [ `-I${dir.replaceAll('\\', '/')}` ], archive };
+ };
 diff --git a/compiler/index.js b/compiler/index.js
 index 678062f..1ba3919 100644
 --- a/compiler/index.js
@@ -588,6 +599,27 @@ index 595bed7..f6eca01 100644
    porf_argc = argc;
    porf_argv = argv;
    porf_arena_init();
+diff --git a/compiler/uwebsockets.js b/compiler/uwebsockets.js
+index b8d621c..a18010a 100644
+--- a/compiler/uwebsockets.js
++++ b/compiler/uwebsockets.js
+@@ -50,6 +50,7 @@ export const cachedDep = (name, files, fill) => {
+ export const ensureUWebSockets = () => {
+   return cachedDep(`uWebSockets-${UWS_COMMIT}-${hashId(patches.join(''))}${Prefs.musl ? '-musl' : ''}`, [ 'src/App.h', 'uSockets/src' ], dir => {
+     run('git', [ 'init' ], { cwd: dir });
++    run('git', [ 'config', 'core.autocrlf', 'false' ], { cwd: dir });
+     run('git', [ 'remote', 'add', 'origin', UWS_REPO_URL ], { cwd: dir });
+     run('git', [ 'fetch', '--depth', '1', 'origin', UWS_COMMIT ], { cwd: dir });
+     run('git', [ 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
+@@ -93,7 +94,7 @@ export const uwsBuild = (cc, cxx, cflags, ssl) => {
+     unit: { name: 'porf_uws.cpp', c: uwsShim },
+     cxxflags: [
+       '-std=c++20', '-fno-rtti', '-DUWS_NO_ZLIB', '-DUWS_HTTPRESPONSE_NO_WRITEMARK', '-DLIBUS_USE_LIBUV', ssl ? '-DLIBUS_USE_OPENSSL -DPORF_UWS_SSL' : '-DLIBUS_NO_SSL',
+-      `-I${path.join(uwsDir, 'src')}`, `-I${path.join(uwsDir, 'uSockets', 'src')}`, ...cflags
++      `-I${path.join(uwsDir, 'src').replaceAll('\\', '/')}`, `-I${path.join(uwsDir, 'uSockets', 'src').replaceAll('\\', '/')}`, ...cflags
+     ],
+     archive: ensureUSockets(uwsDir, cc, cxx, cflags, ssl)
+   };
 diff --git a/compiler/uwebsockets/porf_uws.cpp b/compiler/uwebsockets/porf_uws.cpp
 index 0197aea..569ebe7 100644
 --- a/compiler/uwebsockets/porf_uws.cpp
