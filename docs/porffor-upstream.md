@@ -247,6 +247,15 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
   (min `8.15 ms`, `1.38×` faster), `--help` `15.83 → 12.32 ms` (`1.28×`), `-29` syscalls
   (`198 → 169`), `0` `io_uring_setup`, `0` `epoll_create1`.
 
+## `runtime-node`: `readline` import cycle
+
+- Patch `24` (`runtime/node/readline.js`, `runtime/node/readline/promises.js`).
+- `readline.js` and `readline/promises.js` import each other. When `readline.js` loads
+  lazily, `promises.js` can run first and fails with `Class extends value is not a
+  constructor or null`. The patch defines the promises `Interface` in `readline.js`.
+- Check: `make porffor-readline-check`. Paseo hit it in `daemon pair`, `set-password`,
+  onboarding and `hub`.
+
 ## `render`: large dispatch switch
 
 Patch 12 is a compile-time improvement, not a bug fix, and it reverses a choice the source
