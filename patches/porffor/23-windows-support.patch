@@ -1192,6 +1192,21 @@ index 469e615..9a5f5aa 100644
  
  export const types = {
    __proto__: null,
+diff --git a/runtime/node/fs.js b/runtime/node/fs.js
+index 6c346e5..2753866 100644
+--- a/runtime/node/fs.js
++++ b/runtime/node/fs.js
+@@ -495,7 +495,9 @@ const encodePath = (path, encoding) => encoding === 'buffer' ? Buffer.from(path)
+ // resolves symlinks a component at a time, keeping the case of the rest unlike realpath(3)
+ export function realpathSync(path, options) {
+   path = getValidatedPath(path);
+-  let parts = resolve(typeof path === 'string' ? path : Buffer.from(path).toString()).split('/'), real = '', links = 0;
++  const resolved = resolve(typeof path === 'string' ? path : Buffer.from(path).toString());
++  if (resolved.includes('\\')) return binding.realpath(path, getOptions(options).encoding);
++  let parts = resolved.split('/'), real = '', links = 0;
+   const known = new Set();
+   for (let i = 1; i < parts.length; i++) {
+     const next = `${real}/${parts[i]}`;
 diff --git a/runtime/node/internal/bytes.js b/runtime/node/internal/bytes.js
 index 51d558d..90bfde0 100644
 --- a/runtime/node/internal/bytes.js
@@ -1682,6 +1697,24 @@ index d9bd5c1..0f31824 100644
      if (${err}) ${err} = -errno;
    }
  }`;
+diff --git a/runtime/node/module.js b/runtime/node/module.js
+index 79cbe35..958df04 100644
+--- a/runtime/node/module.js
++++ b/runtime/node/module.js
+@@ -36,7 +36,12 @@ const nativeRead = path => {
+ const nativeRealpath = path => {
+   let out = path;
+   Porffor.c`{
+-  char *p = porf_node_bytes(${path}, NULL), *r = realpath(p, NULL);
++  char *p = porf_node_bytes(${path}, NULL);
++#ifdef _WIN32
++  char *r = _fullpath(NULL, p, 0);
++#else
++  char *r = realpath(p, NULL);
++#endif
+   if (r) {
+     ${out} = porf_node_cstr(r);
+     free(r);
 diff --git a/runtime/node/os.js b/runtime/node/os.js
 index 3b2deb7..fd68a9c 100644
 --- a/runtime/node/os.js
