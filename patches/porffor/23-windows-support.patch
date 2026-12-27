@@ -88,7 +88,7 @@ index 981c0ba..1f4ae86 100755
  }
  
 diff --git a/compiler/render.js b/compiler/render.js
-index 595bed7..ae530cd 100644
+index 595bed7..d346f03 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
 @@ -152,7 +152,8 @@ const DATA_MAP = `#include <fcntl.h>
@@ -415,7 +415,7 @@ index 595bed7..ae530cd 100644
        else if (porf_jv_eq(exception, porf_box(0.0, ${TYPES.__porffor_generator}))) exception = porf_exception;
      porf_try_depth = depth;
    }
-@@ -6568,7 +6652,25 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
+@@ -6568,7 +6652,27 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
  
  static int porf_argc;
  static char** porf_argv;
@@ -424,9 +424,11 @@ index 595bed7..ae530cd 100644
 +  EXCEPTION_RECORD *r = ep->ExceptionRecord;
 +  if (r->ExceptionCode < 0x80000000ul) return EXCEPTION_CONTINUE_SEARCH;
 +  void *base = (void*)GetModuleHandleA(NULL);
-+  fprintf(stderr, "porffor: win32 exception 0x%08lx at %p (rva=0x%llx, mem=%p, info0=%p, info1=%p)\\n",
++  void *ret = ep->ContextRecord && ep->ContextRecord->Rsp ? *(void**)ep->ContextRecord->Rsp : NULL;
++  fprintf(stderr, "porffor: win32 exception 0x%08lx at %p (rva=0x%llx, ret=%p, ret_rva=0x%llx, mem=%p, info0=%p, info1=%p)\\n",
 +    (unsigned long)r->ExceptionCode, r->ExceptionAddress,
 +    (unsigned long long)((uintptr_t)r->ExceptionAddress - (uintptr_t)base),
++    ret, (unsigned long long)((uintptr_t)ret - (uintptr_t)base),
 +    (void*)porf_mem,
 +    r->NumberParameters > 0 ? (void*)r->ExceptionInformation[0] : NULL,
 +    r->NumberParameters > 1 ? (void*)r->ExceptionInformation[1] : NULL);
@@ -1451,7 +1453,7 @@ index 2ae534a..48dbefb 100644
 -export default posix;
 +export default native;
 diff --git a/runtime/node/process.js b/runtime/node/process.js
-index dfa60a4..32aff86 100644
+index dfa60a4..1c259f8 100644
 --- a/runtime/node/process.js
 +++ b/runtime/node/process.js
 @@ -10,7 +10,11 @@ import { getcwd, setCwd, platform } from './internal/host.js';
@@ -1503,7 +1505,7 @@ index dfa60a4..32aff86 100644
 +#ifdef _WIN32
 +switch ((i32)porf_jv_val(${which})) {
 +  case 0: ${out} = (f64)GetCurrentProcessId(); break;
-+  case 1: ${out} = (f64)uv_os_getppid(); break;
++  case 1: porf_uv_ensure(); ${out} = (f64)uv_os_getppid(); break;
 +  default: ${out} = 0; break;
 +}
 +#else
