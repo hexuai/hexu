@@ -55,6 +55,8 @@ else ifneq ($(filter Windows_NT MINGW% MSYS%,$(UNAME_S)),)
   EXE := .exe
 endif
 EXE ?=
+ROOT_NATIVE := $(if $(EXE),$(shell cygpath -m "$(ROOT)"),$(ROOT))
+BUILD_DIR_NATIVE := $(if $(EXE),$(shell cygpath -m "$(BUILD_DIR)"),$(BUILD_DIR))
 
 ifndef HOST_TARGET
   $(error unsupported host $(UNAME_S)/$(UNAME_M); set HOST_TARGET and HOST_NAME)
@@ -191,10 +193,10 @@ porffor-cli-c: porffor-build
 	mkdir -p "$(BUILD_DIR)/porffor"
 	cd "$(PASEO)" && $(PORF) c $(PORFFOR_OPT) packages/cli/src/index.ts -o "$(BUILD_DIR)/porffor/paseo-cli.c"
 
-PORFFOR_TERMINAL_ALIASES := "--alias:node-pty=$(ROOT)/native/porffor/pty.mjs" \
-  "--alias:@xterm/headless=$(BUILD_DIR)/porffor/xterm/headless.js" \
-  "--alias:@xterm/addon-serialize=$(BUILD_DIR)/porffor/xterm/addon-serialize.js" \
-  "--alias:@xterm/addon-unicode-graphemes=$(BUILD_DIR)/porffor/xterm/addon-unicode-graphemes.js"
+PORFFOR_TERMINAL_ALIASES := "--alias:node-pty=$(ROOT_NATIVE)/native/porffor/pty.mjs" \
+  "--alias:@xterm/headless=$(BUILD_DIR_NATIVE)/porffor/xterm/headless.js" \
+  "--alias:@xterm/addon-serialize=$(BUILD_DIR_NATIVE)/porffor/xterm/addon-serialize.js" \
+  "--alias:@xterm/addon-unicode-graphemes=$(BUILD_DIR_NATIVE)/porffor/xterm/addon-unicode-graphemes.js"
 ifeq ($(UNAME_S),Darwin)
   PORFFOR_PTY_LIB := libpaseo-pty.dylib
   PORFFOR_PTY_LINK := -dynamiclib
@@ -293,7 +295,7 @@ porffor-speech-worker: porffor-build $(SHERPA_HEADER)
 	  $(PORFFOR_SPEECH_LINK_LIBS) -o "$(BUILD_DIR)/porffor/$(PORFFOR_SPEECH_LIB)"
 	cp -P $(addprefix "$(SHERPA_PLATFORM_PKG)"/,$(PORFFOR_SPEECH_GLOBS)) "$(BUILD_DIR)/porffor/"
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) \
-	  "--alias:./sherpa-onnx-node-loader.js=$(ROOT)/native/sherpa/porffor.ts" \
+	  "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts" \
 	  packages/server/src/server/speech/providers/local/worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
 	mkdir -p "$(BUILD_DIR)/porffor/assets"
 	cp "$(PASEO)/packages/server/src/server/speech/providers/local/sherpa/assets/silero_vad.onnx" "$(BUILD_DIR)/porffor/assets/"
