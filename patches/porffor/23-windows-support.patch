@@ -1698,7 +1698,7 @@ index d9bd5c1..0f31824 100644
    }
  }`;
 diff --git a/runtime/node/module.js b/runtime/node/module.js
-index 79cbe35..958df04 100644
+index 79cbe35..b0153ac 100644
 --- a/runtime/node/module.js
 +++ b/runtime/node/module.js
 @@ -36,7 +36,12 @@ const nativeRead = path => {
@@ -1715,6 +1715,46 @@ index 79cbe35..958df04 100644
    if (r) {
      ${out} = porf_node_cstr(r);
      free(r);
+@@ -102,8 +107,10 @@ const readPackage = dir => {
+ const nearestPackage = dir => {
+   for (;;) {
+     const pkg = readPackage(dir);
+-    if (pkg || dir === '/' || dir === '.') return pkg;
+-    dir = dirname(dir);
++    if (pkg) return pkg;
++    const parent = dirname(dir);
++    if (parent === dir || dir === '.') return null;
++    dir = parent;
+   }
+ };
+ 
+@@ -229,17 +236,22 @@ export class Module {
+   static _cache = Object.create(null);
+   static _extensions = Object.create(null);
+   static _pathCache = Object.create(null);
+-  static globalPaths = (process.env.NODE_PATH ?? '').split(':').filter(Boolean);
++  static globalPaths = (process.env.NODE_PATH ?? '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
+   static builtinModules = builtinModules;
+   static isBuiltin = isBuiltin;
+ 
+   // skips dirs that are themselves node_modules
+   static _nodeModulePaths(from) {
+     const paths = [];
+-    for (let dir = resolvePath(from); dir !== '/'; dir = dirname(dir)) {
+-      if (basename(dir) !== 'node_modules') paths.push(dir + '/node_modules');
++    for (let dir = resolvePath(from);;) {
++      const parent = dirname(dir);
++      if (parent === dir) {
++        paths.push(join(dir, 'node_modules'));
++        break;
++      }
++      if (basename(dir) !== 'node_modules') paths.push(join(dir, 'node_modules'));
++      dir = parent;
+     }
+-    paths.push('/node_modules');
+     return paths;
+   }
+ 
 diff --git a/runtime/node/os.js b/runtime/node/os.js
 index 3b2deb7..fd68a9c 100644
 --- a/runtime/node/os.js
