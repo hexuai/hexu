@@ -168,6 +168,11 @@ static DWORD WINAPI waiter_thread_win(LPVOID arg) {
   lock_slots();
   s->child_gone = 1;
   s->exit_code = exit_code;
+  HPCON hPC = s->hPC;
+  s->hPC = NULL;
+  unlock_slots();
+  if (hPC) ClosePseudoConsole(hPC);
+  lock_slots();
   s->exited = 1;
   s->waiter_done = 1;
   slot_maybe_free(s);
@@ -310,14 +315,17 @@ PTY_API int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t sta
 
 PTY_API void pty_release(int32_t handle, pty_event_cb cb, void *ctx) {
   (void)cb; (void)ctx;
+  HPCON hPC = NULL;
   lock_slots();
   struct pty_slot *s = slot_get(handle);
   if (s && !s->released) {
     s->released = 1;
-    if (s->hPC) { ClosePseudoConsole(s->hPC); s->hPC = NULL; }
+    hPC = s->hPC;
+    s->hPC = NULL;
     slot_maybe_free(s);
   }
   unlock_slots();
+  if (hPC) ClosePseudoConsole(hPC);
 }
 
 PTY_API int32_t pty_write(int32_t handle, const uint8_t *data, size_t len) {

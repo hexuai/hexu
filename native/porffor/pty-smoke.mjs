@@ -23,6 +23,6 @@ pty.onExit(({ exitCode }) => {
   clearTimeout(limit);
   assert.equal(exitCode, 0);
   if (!isWin) assert.ok(output.includes("40 100"));
-  assert.ok(output.includes("received: porffor"));
+  assert.ok(output.includes("received: porffor"), `unexpected PTY output: ${JSON.stringify(output)}`);
   console.log("PTY spawn, I/O, resize, and exit passed");
 });
