@@ -1025,6 +1025,23 @@ index 469e615..9a5f5aa 100644
  
  export const types = {
    __proto__: null,
+diff --git a/runtime/node/internal/bytes.js b/runtime/node/internal/bytes.js
+index 51d558d..90bfde0 100644
+--- a/runtime/node/internal/bytes.js
++++ b/runtime/node/internal/bytes.js
+@@ -146,7 +146,12 @@ const writeNative = (fd, data, bytes, len) => {
+   for (size_t off = 0; off < n;) {
+     const ssize_t w = write(f, p + off, n - off);
+     if (w < 0) {
++#ifdef _WIN32
++      const DWORD we = GetLastError();
++      ${err} = (we == ERROR_BROKEN_PIPE || we == ERROR_NO_DATA) ? EPIPE : errno;
++#else
+       ${err} = errno;
++#endif
+       break;
+     }
+     off += w;
 diff --git a/runtime/node/internal/fetch.js b/runtime/node/internal/fetch.js
 index 574a62f..e2948c9 100644
 --- a/runtime/node/internal/fetch.js
