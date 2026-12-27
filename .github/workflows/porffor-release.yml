@@ -93,6 +93,7 @@ jobs:
             "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" \
             >> "$GITHUB_ENV"
       - name: Setup MSYS2 (Windows)
+        id: msys2
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
@@ -112,14 +113,16 @@ jobs:
             unzip
       - name: Configure Windows toolchain environment
         if: runner.os == 'Windows'
-        shell: bash
+        shell: msys2 {0}
         run: |
-          printf 'C:\\msys64\\clang64\\bin\n' >> "$GITHUB_PATH"
-          printf 'C:\\msys64\\usr\\bin\n' >> "$GITHUB_PATH"
-          printf 'CC=C:/msys64/clang64/bin/clang\nCXX=C:/msys64/clang64/bin/clang++\n' >> "$GITHUB_ENV"
-          printf 'PKG_CONFIG_PATH=C:/msys64/clang64/lib/pkgconfig\n' >> "$GITHUB_ENV"
+          clang64=$(cygpath -m /clang64)
+          usrbin=$(cygpath -w /usr/bin)
+          clang64w=$(cygpath -w /clang64/bin)
+          printf '%s\n%s\n' "$clang64w" "$usrbin" >> "$GITHUB_PATH"
+          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64" >> "$GITHUB_ENV"
+          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64" >> "$GITHUB_ENV"
           printf 'PYTHON=python\n' >> "$GITHUB_ENV"
-          C:/msys64/clang64/bin/clang --version
+          "$clang64/bin/clang" --version
       # Porffor recompiles only the C units whose content changed.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
