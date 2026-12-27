@@ -116,9 +116,10 @@ jobs:
         run: |
           printf 'C:\\msys64\\clang64\\bin\n' >> "$GITHUB_PATH"
           printf 'C:\\msys64\\usr\\bin\n' >> "$GITHUB_PATH"
-          printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
+          printf 'CC=C:/msys64/clang64/bin/clang\nCXX=C:/msys64/clang64/bin/clang++\n' >> "$GITHUB_ENV"
           printf 'PKG_CONFIG_PATH=C:/msys64/clang64/lib/pkgconfig\n' >> "$GITHUB_ENV"
           printf 'PYTHON=python\n' >> "$GITHUB_ENV"
+          C:/msys64/clang64/bin/clang --version
       # Porffor recompiles only the C units whose content changed.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
