@@ -57,7 +57,7 @@ index 678062f..1ba3919 100644
          ...(isTinyCC ? [] : linkStripArgs)
        ];
 diff --git a/compiler/precompile.js b/compiler/precompile.js
-index 981c0ba..1f4ae86 100755
+index 981c0ba..7252279 100755
 --- a/compiler/precompile.js
 +++ b/compiler/precompile.js
 @@ -9,7 +9,7 @@ globalThis.process = process;
@@ -69,15 +69,21 @@ index 981c0ba..1f4ae86 100755
  
  const __dirname = fileURLToPath(new URL('.', import.meta.url));
  globalThis.precompile = true;
-@@ -56,7 +56,7 @@ const compile = async (file, _funcs) => {
-   let first = source.slice(0, source.indexOf('\n'));
+@@ -53,11 +53,11 @@ const hostLength = name => {
+ 
+ const compile = async (file, _funcs) => {
+   let source = fs.readFileSync(file, 'utf8');
+-  let first = source.slice(0, source.indexOf('\n'));
++  let first = source.slice(0, source.indexOf('\n')).trimEnd();
  
    if (first.startsWith('export default')) {
 -    source = await (await import('file://' + file)).default({ TYPES, TYPE_NAMES, ERROR_NAMES });
+-    first = source.slice(0, source.indexOf('\n'));
 +    source = await (await import(pathToFileURL(file).href)).default({ TYPES, TYPE_NAMES, ERROR_NAMES });
-     first = source.slice(0, source.indexOf('\n'));
++    first = source.slice(0, source.indexOf('\n')).trimEnd();
    }
  
+   let args = ['--module', '--fast-length', '--parse-types', '--opt-types', '--no-closures', '--never-fallback-builtin-proto', '--no-ic'];
 @@ -568,7 +568,7 @@ export const BuiltinFuncs = x => {
  }`;
  };

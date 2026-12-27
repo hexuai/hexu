@@ -66,6 +66,7 @@ endif
 porffor-compiler: $(PORFFOR_DIR)/.ready
 $(PORFFOR_DIR)/.ready:
 	git init -q "$(PORFFOR_DIR)"
+	git -C "$(PORFFOR_DIR)" config core.autocrlf false
 	git -C "$(PORFFOR_DIR)" fetch -q --depth=1 $(PORFFOR_REPO) $(PORFFOR_REVISION)
 	git -C "$(PORFFOR_DIR)" checkout -q --force --detach $(PORFFOR_REVISION)
 	@set -e; for patch in "$(PATCH_DIR)"/porffor/*.patch; do git -C "$(PORFFOR_DIR)" apply "$$patch"; done
