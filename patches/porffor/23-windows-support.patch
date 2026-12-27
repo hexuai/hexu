@@ -1,5 +1,5 @@
 diff --git a/compiler/index.js b/compiler/index.js
-index 678062f..fc05601 100644
+index 678062f..1ba3919 100644
 --- a/compiler/index.js
 +++ b/compiler/index.js
 @@ -5,6 +5,8 @@ import { hashId } from './modules.js';
@@ -11,6 +11,15 @@ index 678062f..fc05601 100644
  const { execSync, spawnSync } = (typeof process?.version !== 'undefined' ? (await import('node:child_process')) : {});
  const uwebsockets = (typeof process?.version !== 'undefined' ? (await import('./uwebsockets.js')) : undefined);
  const ada = (typeof process?.version !== 'undefined' ? (await import('./ada.js')) : undefined);
+@@ -179,7 +181,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+       }
+       const linkStripArgs = process.platform === 'darwin' ?
+         [ '-Wl,-stack_size,0x4000000', ...(Prefs.d ? [] : [ '-Wl,-dead_strip', '-Wl,-dead_strip_dylibs', '-Wl,-x', '-Wl,-exported_symbol,_main', '-Wl,-no_compact_unwind' ]) ] :
+-        [ '-Wl,--gc-sections', ...(process.platform === 'linux' && !Prefs.musl ? [ '-Wl,-z,pack-relative-relocs' ] : []) ];
++        [ '-Wl,--gc-sections', ...(process.platform === 'win32' ? [ '-Wl,--stack,67108864' ] : []), ...(process.platform === 'linux' && !Prefs.musl ? [ '-Wl,-z,pack-relative-relocs' ] : []) ];
+       const releaseCompileArgs = (process.platform === 'darwin' || process.platform === 'linux') && !Prefs.d && !isTinyCC ? [ '-fvisibility=hidden' ] : [];
+       const libs = linkFlags(cg.linkLibs);
+       // headers-only uses too: unused helpers kept at -O0 still reference it, and the archive links only what is used
 @@ -203,8 +205,8 @@ export default (code, module = Prefs.module, opts = {}) => {
  
        // content-cached units: only changed ones recompile, all of them when porf.h or flags change
@@ -79,7 +88,7 @@ index 981c0ba..1f4ae86 100755
  }
  
 diff --git a/compiler/render.js b/compiler/render.js
-index 595bed7..6bc6291 100644
+index 595bed7..3fa4e6f 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
 @@ -152,7 +152,8 @@ const DATA_MAP = `#include <fcntl.h>
@@ -298,8 +307,8 @@ index 595bed7..6bc6291 100644
  #include <stdlib.h>
  #include <setjmp.h>
 +#ifdef _WIN32
-+#define PORF_SETJMP(b) setjmp(b)
-+#define PORF_LONGJMP(b, v) longjmp(b, v)
++#define PORF_SETJMP(b) _setjmp((b), NULL)
++#define PORF_LONGJMP(b, v) longjmp((b), (v))
 +#else
 +#define PORF_SETJMP(b) _setjmp(b)
 +#define PORF_LONGJMP(b, v) _longjmp(b, v)
@@ -1416,7 +1425,7 @@ index 2ae534a..48dbefb 100644
 -export default posix;
 +export default native;
 diff --git a/runtime/node/process.js b/runtime/node/process.js
-index dfa60a4..c5d324f 100644
+index dfa60a4..32aff86 100644
 --- a/runtime/node/process.js
 +++ b/runtime/node/process.js
 @@ -10,7 +10,11 @@ import { getcwd, setCwd, platform } from './internal/host.js';
@@ -1452,6 +1461,15 @@ index dfa60a4..c5d324f 100644
  }`;
    return [ columns, rows ];
  };
+@@ -38,7 +51,7 @@ const argAt = i => {
+ 
+ const envAt = i => {
+   let out;
+-  Porffor.c`${out} = environ[(i32)porf_jv_val(${i})] ? porf_node_cstr(environ[(i32)porf_jv_val(${i})]) : JV_UNDEFINED;`;
++  Porffor.c`${out} = (environ && environ[(i32)porf_jv_val(${i})]) ? porf_node_cstr(environ[(i32)porf_jv_val(${i})]) : JV_UNDEFINED;`;
+   return out;
+ };
+ 
 @@ -56,6 +69,13 @@ const nativeArch = () => {
  const nativeId = which => {
    let out = 0;
