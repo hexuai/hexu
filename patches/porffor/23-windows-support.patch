@@ -1,5 +1,5 @@
 diff --git a/compiler/index.js b/compiler/index.js
-index 678062f..1218f24 100644
+index 678062f..fc05601 100644
 --- a/compiler/index.js
 +++ b/compiler/index.js
 @@ -5,6 +5,8 @@ import { hashId } from './modules.js';
@@ -43,7 +43,7 @@ index 678062f..1218f24 100644
          ...(adaLib ? [ adaLib.archive ] : []),
          '-lm', // link math.h
          ...libs.ldflags,
-+        ...(process.platform === 'win32' ? [ '-lbcrypt', '-lcrypt32', '-lpsapi', '-lws2_32', '-liphlpapi', '-luserenv', '-ldbghelp', '-lole32', '-ladvapi32' ] : []),
++        ...(process.platform === 'win32' ? [ '-Wl,-Bstatic', '-lpthread', '-Wl,-Bdynamic', '-lbcrypt', '-lcrypt32', '-lpsapi', '-lws2_32', '-liphlpapi', '-luserenv', '-ldbghelp', '-lole32', '-ladvapi32' ] : []),
          ...(objects ? [ ...compilerArgs, `-O${Prefs.O ?? 3}` ] : []),
          ...(isTinyCC ? [] : linkStripArgs)
        ];
