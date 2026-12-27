@@ -279,6 +279,7 @@ endif
 porffor-worker: porffor-build porffor-terminal-worker $(PORFFOR_SPEECH_TARGET)
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/server/daemon-worker.ts -o "$(BUILD_DIR)/porffor/paseo-worker"
 	@set -eu; $(call copy_porffor_assets,$(BUILD_DIR)/porffor)
+	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(BUILD_DIR)/porffor/plugin-runtime"
 
 porffor-worker-c: porffor-build porffor-xterm
 	mkdir -p "$(BUILD_DIR)/porffor"
@@ -372,6 +373,7 @@ porffor-package: porffor-web-ui
 	  dest="$$stage/$(PORFFOR_PACKAGE_NAME)"; \
 	  $(call copy_porffor_assets,$$dest) \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
+	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
 	  cp $(addprefix "$(BUILD_DIR)/porffor/",paseo paseo-daemon paseo-worker paseo-terminal-worker $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  cd "$$stage"; \
 	  tar -czf "$(PORFFOR_PACKAGE_NAME).tar.gz" "$(PORFFOR_PACKAGE_NAME)"; \

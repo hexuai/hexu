@@ -25,6 +25,7 @@ Rules for every experiment:
 | Latest Porffor | On alpha 28 with 13 patches. |
 | Binary size | 144 MB for the five executables, from 483 MB. |
 | Build time | One quadratic compile removed. |
+| External plugins (2026-12-27) | Compiled and run by a Node.js 22+ process from `PATH`, using the bundled `plugin-runtime/` (29 MB) ([port log](porffor-port.md#suite-and-real-state-verification)). |
 
 Details are in [performance](performance.md).
 
@@ -32,7 +33,6 @@ Details are in [performance](performance.md).
 
 | # | Experiment | Why now |
 | --- | --- | --- |
-| E7 | External plugins | The only feature known not to work |
 | E8 | Send compiler patches upstream | Each merged patch is one less to rebase |
 | E2 | Small HTTP responses | Node is still ahead |
 | E5 | Profile-guided build | Likely gain after `-O2`, experimental |
@@ -78,17 +78,6 @@ out why the largest units are linked; [#506](https://github.com/CanadaHonk/porff
 modules being kept.
 
 **Adopt** any step that costs under 3% CPU.
-
-## E7: external plugins
-
-Agents and relay passed on 2026-12-24 ([port log](porffor-port.md#native-verification)).
-Paseo compiles and evaluates external plugins at run time, which Porffor cannot do, so
-installing one reports that it is unsupported.
-
-**Question.** Is a sidecar JavaScript runtime for plugin processes worth its size?
-
-**Done when** external plugins pass the four browser tests that install one, or the
-README keeps listing them as unsupported.
 
 ## E8: send patches upstream
 

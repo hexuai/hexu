@@ -7,7 +7,7 @@ A native [Paseo](https://github.com/getpaseo/paseo) v0.22.4 port using Porffor.
 The `paseo` submodule tracks `maci0/paseo` (`0.22.4-bun`), carrying the guarded Porffor
 runtime paths directly. Builds apply compiler patches in `patches/porffor/` and dependency
 patches in `patches/porffor-node-modules/`. Native binaries go to `builds/` (Paseo's to
-`builds/porffor/`), candidate archives to `dist/`. Daemon and suite verification remain open.
+`builds/porffor/`), candidate archives to `dist/`.
 
 ## Install
 
@@ -67,9 +67,10 @@ with its built-in plugins, and keeps terminals across a daemon restart. On one m
 started the daemon in 0.8 s (Node: 3.2 s) with about half the memory.
 [Benchmarks](docs/performance.md)
 
-Claude and OpenCode agents, relay, speech and the browser app work natively. Only
-built-in plugins run; external ones are not supported. Only Linux x64 is built, and the
-release workflow passes on Ubuntu 24.04.
+Claude and OpenCode agents, relay, speech and the browser app work natively. Built-in
+plugins run natively; external ones run in a separate process and need Node.js 22 or newer
+on the daemon's `PATH`. Only Linux x64 is built, and the release workflow passes on
+Ubuntu 24.04.
 
 [Porffor verification and methodology](docs/porffor-port.md) ·
 [Research](docs/porffor-research.md) ·

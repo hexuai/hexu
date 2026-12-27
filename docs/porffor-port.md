@@ -305,6 +305,45 @@ Porffor update workflow.
 To run Paseo's browser tests against a native daemon, set `PASEO_TEST_DAEMON` to the
 absolute path of `paseo-daemon`.
 
+### Suite and real-state verification
+
+On 2026-12-27 and 28 Paseo's own suites ran against `paseo-daemon` and `paseo` on the
+development host. The CLI and lifecycle suites, browser shard 8 and the last browser reruns
+used the final binaries; shards 1 to 7 used a build from before the last plugin SDK fixes
+(ACP JSON values, usage above 100%).
+
+| Check | Result |
+| --- | --- |
+| Browser app, all 8 shards | 1,498 tests: 1,481 pass (29 of them on a rerun), 15 skip, 2 fail. |
+| CLI suite | 51 of 52 pass. |
+| Daemon lifecycle suite | 19 pass, 1 skips. |
+| Copy of a real state folder, 190 active agents | Same plugins, agents, history, workspaces, timelines and search results as Node. Startup 4.6 s (Node: 22.8 s), memory 1.3 to 1.6 GB (Node: 1.6 to 1.8 GB). Eight agents resumed and the daemon stopped cleanly. |
+
+The two browser failures are frame-timing tests (`running-indicators`,
+`agent-timeline-scroll-smoothness`) that also fail here with unmodified Paseo on Node. The CLI
+failure is `15-provider`: in a new home OpenCode first downloads its plugin packages, which took
+longer than the test's 60 s limit, on Node too. It passes once they are installed.
+
+The state copy ran without network, in its own process namespace, with the rest of the disk
+read-only.
+
+These runs found faults in the fork, now fixed in `0.22.4-bun`:
+
+- The daemon exited when Git failed in a deleted workspace, or when a Claude query was
+  returned from an async function.
+- Workspace tabs painted a frame after the chat, the composer missed some caret moves, hovered
+  timestamps had the wrong color, and usage above a quota showed as 100%.
+- `daemon pair`, `daemon set-password`, onboarding and `hub` failed on a `readline` import
+  cycle; compiler patch 24 fixes it.
+
+External plugins now run in a Node.js 22+ process from `PATH`.
+
+Not covered natively: unit tests and test helpers that run the daemon in their own process,
+22 specs that need provider accounts, and the desktop, mobile, Windows and macOS suites.
+
+To repeat the browser tests, use a temporary `HOME`, a short `TMPDIR` outside any Git
+repository, `opencode-ai` 1.x and both Playwright Chromium builds.
+
 ## Paseo v0.20.1 rebase
 
 Both submodules pin `ccec0727196aa4790a681349656ac01bdd51100e`.
