@@ -88,7 +88,7 @@ index 981c0ba..1f4ae86 100755
  }
  
 diff --git a/compiler/render.js b/compiler/render.js
-index 595bed7..3fa4e6f 100644
+index 595bed7..cb433d5 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
 @@ -152,7 +152,8 @@ const DATA_MAP = `#include <fcntl.h>
@@ -415,6 +415,28 @@ index 595bed7..3fa4e6f 100644
        else if (porf_jv_eq(exception, porf_box(0.0, ${TYPES.__porffor_generator}))) exception = porf_exception;
      porf_try_depth = depth;
    }
+@@ -6568,7 +6652,21 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
+ 
+ static int porf_argc;
+ static char** porf_argv;
++#ifdef _WIN32
++static LONG WINAPI porf_win_crash(EXCEPTION_POINTERS *ep) {
++  EXCEPTION_RECORD *r = ep->ExceptionRecord;
++  fprintf(stderr, "porffor: win32 exception 0x%08lx at %p (mem %p, info0=%p, info1=%p)\\n",
++    (unsigned long)r->ExceptionCode, r->ExceptionAddress, (void*)porf_mem,
++    r->NumberParameters > 0 ? (void*)r->ExceptionInformation[0] : NULL,
++    r->NumberParameters > 1 ? (void*)r->ExceptionInformation[1] : NULL);
++  fflush(stderr);
++  return EXCEPTION_CONTINUE_SEARCH;
++}
++#endif
+ static void porf_init(int argc, char** argv) {
++#ifdef _WIN32
++  SetUnhandledExceptionFilter(porf_win_crash);
++#endif
+   porf_argc = argc;
+   porf_argv = argv;
+   porf_arena_init();
 diff --git a/compiler/uwebsockets/porf_uws.cpp b/compiler/uwebsockets/porf_uws.cpp
 index 0197aea..569ebe7 100644
 --- a/compiler/uwebsockets/porf_uws.cpp
