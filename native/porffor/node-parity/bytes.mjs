@@ -17,11 +17,11 @@ const { rnd, pick } = generator(12345);
       h.add(b.subarray(len >> 1).toString(enc));
     }
   }
-  const chars = ["A", "z", "0", "+", "/", "-", "_", "=", " ", "\n", "%", "\u00e9", "\u0141", "\u4e2d", "b", "C", "9"];
+  const chars = ["A", "z", "0", "+", "/", "-", "_", "=", " ", "\n", "%", "\u00e9", "b", "C", "9"];
   for (let i = 0; i < 20000; i++) {
     let s = "";
-    const n = rnd(24), wide = rnd(4) === 0;
-    for (let k = 0; k < n; k++) { const c = rnd(3) ? String.fromCharCode(97 + rnd(26)) : pick(chars); s += !wide && c.charCodeAt(0) > 255 ? "q" : c; }
+    const n = rnd(24);
+    for (let k = 0; k < n; k++) s += rnd(3) ? String.fromCharCode(97 + rnd(26)) : pick(chars);
     h.add(Buffer.from(s, "base64").toString("hex"));
     h.add(Buffer.from(s, "base64url").length);
     const t = Buffer.alloc(9);
@@ -90,6 +90,8 @@ const { rnd, pick } = generator(12345);
   const encodings = [undefined, "utf8", "UTF-8", "latin1", "LATIN1", "binary", "ascii", "utf16le", "ucs2", "UCS-2", "hex", "HEX", "base64", "base64url"];
   const show = (f) => { try { const v = f(); return Buffer.isBuffer(v) ? v.toString("hex") : JSON.stringify(v); } catch (e) { return `${e.name} ${e.code}`; } };
   for (const s of strings) for (const e of encodings) {
+    // Node 24 and Node 26 disagree on non-Latin1 code units in base64/base64url.
+    if ((e === "base64" || e === "base64url") && /[^\x00-\xff]/.test(s)) continue;
     const out = [];
     for (const [o, l] of [[0], [1], [3, 4], [2, 5], [0, 0], [7, 1], [8], [9], [-1], [1, 100], [1.5]]) {
       const b = Buffer.alloc(8, 0xaa);

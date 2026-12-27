@@ -42,8 +42,8 @@ const { rnd, pick } = generator(4242);
 {
   const h = hash(); const seg = ["a", "bc", ".", "..", "...", ".x", "x.", "..y", "", "\u4e2d", "\u00e9", "/", "//", "a.b", " "];
   const p = () => { let s = rnd(3) ? "" : "/"; for (let k = rnd(6); k > 0; k--) s += pick(seg) + (rnd(4) ? "/" : ""); return s; };
-  for (let i = 0; i < 30000; i++) { const a = p(), b = p(), c = p(); for (const P of [path.posix]) { h.add(P.normalize(a)); h.add(P.join(a, b, c)); h.add(P.join(a)); h.add(P.basename(a)); h.add(P.dirname(a)); h.add(P.extname(a)); } h.add(path.resolve("/r", a, b)); h.add(path.resolve("/" + a)); h.add(path.relative("/q/" + a, "/q/" + b)); }
-  h.add(path.join()); h.add(path.resolve() === process.cwd()); h.add(path.resolve("x") === process.cwd() + "/x"); h.add(attempt(() => path.join("a", 5))); h.add(attempt(() => path.normalize(null)));
+  for (let i = 0; i < 30000; i++) { const a = p(), b = p(), c = p(); for (const P of [path.posix]) { h.add(P.normalize(a)); h.add(P.join(a, b, c)); h.add(P.join(a)); h.add(P.basename(a)); h.add(P.dirname(a)); h.add(P.extname(a)); } h.add(path.posix.resolve("/r", a, b)); h.add(path.posix.resolve("/" + a)); h.add(path.posix.relative("/q/" + a, "/q/" + b)); }
+  h.add(path.posix.join()); h.add(path.resolve() === process.cwd()); h.add(path.resolve("x") === process.cwd() + path.sep + "x"); h.add(attempt(() => path.posix.join("a", 5))); h.add(attempt(() => path.posix.normalize(null)));
   console.log("path", h.get());
 }
 
