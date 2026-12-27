@@ -68,7 +68,7 @@ index 678062f..1ba3919 100644
          ...(isTinyCC ? [] : linkStripArgs)
        ];
 diff --git a/compiler/modules.js b/compiler/modules.js
-index 685332b..11b28d3 100644
+index 685332b..a272f7f 100644
 --- a/compiler/modules.js
 +++ b/compiler/modules.js
 @@ -4,14 +4,27 @@ import lowerTs from './typescript.js';
@@ -165,6 +165,24 @@ index 685332b..11b28d3 100644
  };
  
  // data: urls are [mime][;base64],data
+@@ -1003,7 +1020,7 @@ export default (entrySource, entryFile, opts = {}) => {
+     // data: urls are javascript or json, esm imports check their type attribute against the module's format
+     const mime = file.startsWith('data:') ? file.slice(5, file.search(/[,;]/)) : null;
+     const json = file.endsWith('.json') || mime === 'application/json';
+-    const url = file.startsWith('data:') ? file : 'file://' + file;
++    const url = file.startsWith('data:') ? file : (file[0] === '/' ? 'file://' : 'file:///') + file;
+     const formatError = mime != null && mime !== 'text/javascript' && mime !== 'application/json' ? { error: `Unknown module format: ${mime} for URL ${file}`, errorType: 'TypeError', code: 'ERR_UNKNOWN_MODULE_FORMAT' } :
+       !node.attributes || file.startsWith(RUNTIME_ROOT) ? null :
+       type != null && type !== 'json' && type !== 'text' ? { error: `Import attribute "type" with value "${type}" is not supported`, errorType: 'TypeError', code: 'ERR_IMPORT_ATTRIBUTE_UNSUPPORTED' } :
+@@ -2012,7 +2029,7 @@ export default (entrySource, entryFile, opts = {}) => {
+     }
+     // data: modules have no file
+     const data = mod.file.startsWith('data:');
+-    const url = data ? mod.file : 'file://' + encodeURI(mod.file).replace(/[?#]/g, encodeURIComponent);
++    const url = data ? mod.file : (mod.file[0] === '/' ? 'file://' : 'file:///') + encodeURI(mod.file).replace(/[?#]/g, encodeURIComponent);
+     if (mod.metaUsed) mod.body.unshift(varDecl('var', `#meta#m${mod.id}`, { type: 'ObjectExpression', properties: [
+       property(ident('__proto__'), literal(null)),
+       ...(data ? [] : [ property(ident('dirname'), literal(dirname(mod.file))), property(ident('filename'), literal(mod.file)) ]),
 diff --git a/compiler/parse.js b/compiler/parse.js
 index c41ec23..07fb024 100644
 --- a/compiler/parse.js
@@ -1241,6 +1259,22 @@ index 574a62f..e2948c9 100644
  
  // names are tokens: letters, digits and these
  const tokenPunctuation = "!#$%&'*+-.^_`|~";
+diff --git a/runtime/node/internal/file-url.js b/runtime/node/internal/file-url.js
+index 14e8614..4e30595 100644
+--- a/runtime/node/internal/file-url.js
++++ b/runtime/node/internal/file-url.js
+@@ -14,5 +14,10 @@ export const fileURLObjectPathname = url => {
+ 
+ export const fileURLObjectToPath = url => {
+   const pathname = fileURLObjectPathname(url);
+-  return pathname.includes('%') ? decodeURIComponent(pathname) : pathname;
++  let out = pathname.includes('%') ? decodeURIComponent(pathname) : pathname;
++  if (platform === 'win32') {
++    if (out.length >= 3 && out[0] === '/' && out[2] === ':') out = out.slice(1);
++    out = out.replaceAll('/', '\\');
++  }
++  return out;
+ };
 diff --git a/runtime/node/internal/fs/binding.js b/runtime/node/internal/fs/binding.js
 index c790e6e..2e479e4 100644
 --- a/runtime/node/internal/fs/binding.js
@@ -1698,7 +1732,7 @@ index d9bd5c1..0f31824 100644
    }
  }`;
 diff --git a/runtime/node/module.js b/runtime/node/module.js
-index 79cbe35..b0153ac 100644
+index 79cbe35..af32d57 100644
 --- a/runtime/node/module.js
 +++ b/runtime/node/module.js
 @@ -36,7 +36,12 @@ const nativeRead = path => {
@@ -1755,6 +1789,16 @@ index 79cbe35..b0153ac 100644
      return paths;
    }
  
+@@ -458,7 +470,8 @@ export const metaResolve = parentURL => (specifier, parent = parentURL) => {
+ 
+ // import() of a runtime specifier: the compiled module's file, or node:id for builtins
+ export const importResolve = (parentFile, specifier) => {
+-  const url = metaResolve('file://' + parentFile)(specifier);
++  const normParent = parentFile.replaceAll('\\', '/');
++  const url = metaResolve((normParent[0] === '/' ? 'file://' : 'file:///') + normParent)(specifier);
+   if (!url.startsWith('file:')) return url;
+   const file = fileURLToPath(url);
+   if (nativeStat(file) !== 0) throw codedError(Error, 'ERR_MODULE_NOT_FOUND', `Cannot find module '${file}' imported from ${parentFile}`);
 diff --git a/runtime/node/os.js b/runtime/node/os.js
 index 3b2deb7..fd68a9c 100644
 --- a/runtime/node/os.js
@@ -2335,6 +2379,20 @@ index c1a7eb3..d5b4ea5 100644
  }`;
    return err;
  };
+diff --git a/runtime/node/url.js b/runtime/node/url.js
+index 6b877a3..a9d8a9b 100644
+--- a/runtime/node/url.js
++++ b/runtime/node/url.js
+@@ -508,7 +508,8 @@ for (const c of "!$&'()*+,-./0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghij
+ export const pathToFileURL = filepath => {
+   validateString(filepath, 'path');
+   let resolved = resolvePath(filepath);
+-  if (filepath.endsWith('/') && !resolved.endsWith('/')) resolved += '/';
++  if (resolved.includes('\\')) resolved = '/' + resolved.replaceAll('\\', '/');
++  if ((filepath.endsWith('/') || filepath.endsWith('\\')) && !resolved.endsWith('/')) resolved += '/';
+   let path = '';
+   for (const byte of encodeUtf8(resolved.toWellFormed())) path += filePathSafe[byte] === 1 ? String.fromCharCode(byte) : `%${byte < 16 ? '0' : ''}${byte.toString(16).toUpperCase()}`;
+   return new URL(`file://${path}`);
 diff --git a/runtime/node/worker_threads.js b/runtime/node/worker_threads.js
 index c46748f..2ecc091 100644
 --- a/runtime/node/worker_threads.js
