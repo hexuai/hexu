@@ -1,0 +1,1203 @@
+diff --git a/compiler/builtins/_internal_object.ts b/compiler/builtins/_internal_object.ts
+index 459aab7..c745b10 100644
+--- a/compiler/builtins/_internal_object.ts
++++ b/compiler/builtins/_internal_object.ts
+@@ -112,7 +112,7 @@ export const __Porffor_object_writeKey = (ptr: i32, key: any, hash: i32): void =
+ 
+ // capacity rounded up for a key index, 0 if too small or large for one
+ export const __Porffor_object_indexedCapacity = (capacity: i32): i32 => {
+-  if (Porffor.fastOr(capacity < 16, capacity > 32768)) return 0;
++  if (Porffor.fastOr(capacity < 16, capacity > 65536)) return 0;
+   let out: i32 = 16;
+   while (out < capacity) out *= 2;
+   return out;
+@@ -151,7 +151,7 @@ export const __Porffor_object_ensureCapacity = (obj: any, needed: i32): i32 => {
+       Porffor.IR.storeF64(__Porffor_object_valueAt(values, i), 0, Porffor.IR.loadF64(__Porffor_object_valueAt(entriesPtr, i), 0));
+       Porffor.IR.storeU8(__Porffor_object_typeAt(values, i), 0, Porffor.IR.loadU8(__Porffor_object_typeAt(entriesPtr, i), 0));
+     }
+-    Porffor.IR.storeU16(obj, 2, capacity);
++    Porffor.IR.storeU16(obj, 2, Math.min(capacity, 65535));
+     Porffor.IR.storeI32(obj, 12, values);
+     Porffor.IR.gcBarrier(obj, Porffor.TYPES.object);
+     return values;
+@@ -165,7 +165,7 @@ export const __Porffor_object_ensureCapacity = (obj: any, needed: i32): i32 => {
+     Porffor.IR.copy(newEntriesPtr, entriesPtr, size * 20);
+   }
+ 
+-  Porffor.IR.storeU16(obj, 2, capacity);
++  Porffor.IR.storeU16(obj, 2, Math.min(capacity, 65535));
+   Porffor.IR.storeI32(obj, 12, newEntriesPtr);
+   if (indexed != 0) {
+     Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b1000);
+@@ -390,7 +390,7 @@ export const __Porffor_object_valuesToEntries = (obj: any): i32 => {
+     Porffor.IR.storeU8(entryPtr, 17, Porffor.IR.loadU8(__Porffor_object_typeAt(values, i), 0));
+   }
+ 
+-  Porffor.IR.storeU16(obj, 2, capacity);
++  Porffor.IR.storeU16(obj, 2, Math.min(capacity, 65535));
+   Porffor.IR.storeI32(obj, 12, entries);
+   Porffor.IR.storeU16(obj, 6, 0);
+   if (indexed != 0) Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b101000);
+@@ -557,6 +557,10 @@ export const __Porffor_object_slotRead = (obj: any, i: i32, receiver: any): any
+   return __Porffor_object_slotValue(obj, i);
+ };
+ 
++// objects given more keys than this become dictionaries: 64 for computed keys, 256 while a static key is added,
++// as large class instances are few and read through inline caches
++let shapedKeys: i32 = 64;
++
+ // adds an absent key with flags, returns its index (the caller writes the value or accessor pair)
+ export const __Porffor_object_add = (obj: any, key: any, hash: i32, flags: i32): i32 => {
+   __Porffor_object_icInvalidate(obj);
+@@ -573,11 +577,12 @@ export const __Porffor_object_add = (obj: any, key: any, hash: i32, flags: i32):
+   }
+ 
+   const size: i32 = Porffor.IR.loadU16(obj, 0);
++  // sizes are 16-bit: one more would wrap to an empty object
++  if (size == 65535) throw new RangeError('Too many properties in object');
+   const shape: i32 = Porffor.IR.loadU16(obj, 6);
+   if (shape != 0) {
+-    // objects grown key by key past 64 are used as dictionaries
+     let next: i32 = 0;
+-    if (size < 64) next = __Porffor_object_shapeTransition(shape, key, hash, flags);
++    if (size < shapedKeys) next = __Porffor_object_shapeTransition(shape, key, hash, flags);
+     if (next != 0) {
+       const values: i32 = __Porffor_object_ensureCapacity(obj, size + 1);
+       Porffor.IR.storeU8(__Porffor_object_typeAt(values, size), 0, 0);
+@@ -668,11 +673,17 @@ export const __Porffor_object_icFlagChain = (obj: any): boolean => {
+   }
+ };
+ 
++// a full 65536 is stored as 65535 in its 16 bits, which no other indexed capacity (a power of two) is
++export const __Porffor_object_indexCapacity = (obj: any): i32 => {
++  const capacity: i32 = Porffor.IR.loadU16(obj, 2);
++  return capacity == 65535 ? 65536 : capacity;
++};
++
+ export const __Porffor_object_indexSlot = (index: i32, n: i32): i32 => index + (n >> 3) * 20 + (n & 7) * 2;
+ 
+ export const __Porffor_object_rebuildIndex = (obj: any): void => {
+   const size: i32 = Porffor.IR.loadU16(obj, 0);
+-  const capacity: i32 = Porffor.IR.loadU16(obj, 2);
++  const capacity: i32 = __Porffor_object_indexCapacity(obj);
+   const entriesPtr: i32 = Porffor.IR.loadI32(obj, 12);
+   const index: i32 = entriesPtr + capacity * 20;
+   const mask: i32 = capacity * 2 - 1;
+@@ -688,7 +699,7 @@ export const __Porffor_object_rebuildIndex = (obj: any): void => {
+ // entry i was just added: index it if the index is current
+ export const __Porffor_object_indexAppend = (obj: any, i: i32, hash: i32): void => {
+   if ((Porffor.IR.loadU8(obj, 4) & 0b101000) != 0b1000) return;
+-  const capacity: i32 = Porffor.IR.loadU16(obj, 2);
++  const capacity: i32 = __Porffor_object_indexCapacity(obj);
+   const index: i32 = Porffor.IR.loadI32(obj, 12) + capacity * 20;
+   const mask: i32 = capacity * 2 - 1;
+   let slot: i32 = hash & mask;
+@@ -1211,14 +1222,19 @@ export const __Porffor_object_slotWriteAccessor = (obj: any, i: i32, get: i32, s
+   __Porffor_object_markSetKey(__Porffor_object_slotHash(obj, i));
+ };
+ 
+-// a setter, read-only prop or proxy up a prototype chain is only possible for marked keys
+-export const __Porffor_object_mayHaveSetter = (hash: i32): boolean => {
+-  if (Porffor.comptime.flag`hasFunc.Proxy`) return true;
++// a setter or read-only prop up a prototype chain without proxies is only possible for marked keys
++export const __Porffor_object_isSetKey = (hash: i32): boolean => {
+   let bit: i32 = 0;
+   Porffor.c`${bit} = (porf_accessor_keys[((u32)${hash} >> 5) & 63] >> ((u32)${hash} & 31)) & 1;`;
+   return bit != 0;
+ };
+ 
++// the same for any chain
++export const __Porffor_object_mayHaveSetter = (hash: i32): boolean => {
++  if (Porffor.comptime.flag`hasFunc.Proxy`) return true;
++  return __Porffor_object_isSetKey(hash);
++};
++
+ // the entry of a key, converting obj to a dictionary
+ export const __Porffor_object_lookup = (obj: any, target: any, targetHash: i32): i32 => {
+   if (Porffor.IR.ptr(obj) == 0) return 0;
+@@ -1244,7 +1260,7 @@ export const __Porffor_object_lookupEntry = (obj: any, target: any, targetHash:
+ 
+   if (Porffor.IR.loadU8(obj, 4) & 0b1000) {
+     if (Porffor.IR.loadU8(obj, 4) & 0b100000) __Porffor_object_rebuildIndex(obj);
+-    const capacity: i32 = Porffor.IR.loadU16(obj, 2);
++    const capacity: i32 = __Porffor_object_indexCapacity(obj);
+     const index: i32 = ptr + capacity * 20;
+     const mask: i32 = capacity * 2 - 1;
+     let slot: i32 = targetHash & mask;
+@@ -1415,6 +1431,7 @@ export const __Porffor_object_getWithReceiver = (obj: any, key: any, receiver: a
+ //  0-3: own data hits, direct mapped by shape & 3, each (shape << 16) | slot index
+ //  4-7, 8-11: prototype hits [receiver shape, holder (0: absent), (holder shape << 16) | holder slot index, epoch]
+ //   holder shape only for data slots of shaped holders, epoch -1 for the receiver's own prototype, else icEpoch
++//   receivers that are not objects have a type tag above the shape: 0x1 functions, 0x100 | type the rest (always icEpoch, no holder shape)
+ // icMega: misses shared by all sites, the same 4 words (epoch -2: own) then the key pointer, as keys can share a hash
+ let icMega: i32 = 0;
+ 
+@@ -1473,6 +1490,110 @@ export const __Porffor_object_get_ic = (_obj: any, key: i32, slot: i32): any =>
+ };
+ 
+ // function props live in their underlying object, whose shape doesn't fix the prototype: their shape keys are tagged
++export const __Porffor_object_icMegaAt = (shapeKey: i32, hash: i32): i32 =>
++  icMega + (__Porffor_object_hashAvalanche(hash ^ (shapeKey << 15) ^ (shapeKey >>> 16)) & 4095) * 20;
++
++// 0 for an entry of another epoch or prototype, -1 for a key absent from the chain, else its slot index + 1
++export const __Porffor_object_icExoticEntry = (under: i32, p: i32): i32 => {
++  if (Porffor.IR.loadI32(p, 12) != icEpoch) return 0;
++  if (under != 0) {
++    const proto: i32 = Porffor.IR.loadI32(under, 8);
++    if (Porffor.fastAnd(proto != 0, (Porffor.IR.loadU8(proto, 4) & 0b10000) == 0)) return 0;
++  }
++  if (Porffor.IR.loadI32(p, 4) == 0) return -1;
++  return (Porffor.IR.loadI32(p, 8) & 0xffff) + 1;
++};
++
++// reads on arrays, typed arrays, collections and primitives: cached by type and the shape of the underlying object, if any
++export const __Porffor_object_get_icExotic = (_obj: any, key: any, hash: i32, slot: i32): any => {
++  const type: i32 = Porffor.type(_obj);
++  let under: i32 = 0;
++  if (Porffor.fastAnd(type != Porffor.TYPES.number, type != Porffor.TYPES.boolean, (type | 0b10000000) != Porffor.TYPES.bytestring)) {
++    if (Porffor.fastOr(type <= 0x05, type == Porffor.TYPES.proxy)) return __Porffor_object_get_withHash(_obj, key, hash);
++    under = __Porffor_object_underlyingPtr(_obj);
++    if (under == 0) {
++      // own props not materialized yet
++      if (Porffor.fastOr(
++        type == Porffor.TYPES.regexp, type == Porffor.TYPES.stringobject,
++        Porffor.fastAnd(type >= Porffor.TYPES.error, type <= Porffor.TYPES.suppressederror),
++        type == Porffor.TYPES.__porffor_generator, type == Porffor.TYPES.__porffor_asyncgenerator
++      )) return __Porffor_object_get_withHash(_obj, key, hash);
++    }
++  }
++
++  let shape: i32 = 0;
++  if (under != 0) {
++    shape = Porffor.IR.loadU16(under, 6);
++    if (shape == 0) return __Porffor_object_get_withHash(_obj, key, hash);
++
++    const own: i32 = Porffor.IR.loadI32(slot + (shape & 3) * 4, 0);
++    if (((own >> 16) & 0xffff) == shape) return __Porffor_object_slotValue(Porffor.as(under, Porffor.TYPES.object), own & 0xffff);
++  }
++
++  const shapeKey: i32 = shape | ((0x100 | type) << 16);
++  for (let p: i32 = slot + 16; p < slot + 48; p += 16) {
++    if (Porffor.IR.loadI32(p, 0) != shapeKey) continue;
++    const found: i32 = __Porffor_object_icExoticEntry(under, p);
++    if (found == -1) return undefined;
++    if (found != 0) return __Porffor_object_slotRead(Porffor.as(Porffor.IR.loadI32(p, 4), Porffor.TYPES.object), found - 1, _obj);
++    break;
++  }
++
++  if (icMega != 0) {
++    const p: i32 = __Porffor_object_icMegaAt(shapeKey, hash);
++    if (Porffor.fastAnd(Porffor.IR.loadI32(p, 0) == shapeKey, Porffor.IR.loadI32(p, 16) == Porffor.IR.ptr(key))) {
++      const found: i32 = __Porffor_object_icExoticEntry(under, p);
++      if (found != 0) {
++        const holder: i32 = Porffor.IR.loadI32(p, 4);
++        __Porffor_object_icStoreProto(slot, shapeKey, holder, Porffor.IR.loadI32(p, 8), icEpoch);
++        if (found == -1) return undefined;
++        return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), found - 1, _obj);
++      }
++    }
++  }
++
++  // keys some of these types answer themselves: indexes, length, lastIndex, and __proto__
++  const c: i32 = (key as bytestring).charCodeAt(0);
++  if (Porffor.fastOr(
++    (key as bytestring).length == 0, Porffor.fastAnd(c >= 48, c <= 57), c == 45, c == 73, c == 78,
++    hash == 212292208, Porffor.strcmp(key, 'length'), Porffor.strcmp(key, 'lastIndex')
++  )) return __Porffor_object_get_withHash(_obj, key, hash);
++
++  if (under != 0) {
++    const own: i32 = __Porffor_object_find(Porffor.as(under, Porffor.TYPES.object), key, hash);
++    if (own != 0) {
++      if ((__Porffor_object_slotFlags(Porffor.as(under, Porffor.TYPES.object), own - 1) & 0b0001) == 0)
++        Porffor.IR.storeI32(slot + (shape & 3) * 4, 0, (shape << 16) | (own - 1));
++      return __Porffor_object_slotRead(Porffor.as(under, Porffor.TYPES.object), own - 1, _obj);
++    }
++  }
++
++  let obj: any = under == 0 ? __Porffor_object_getHiddenPrototype(type) : __Porffor_object_getPrototypeWithHidden(Porffor.as(under, Porffor.TYPES.object), type);
++  // Array.prototype is an array
++  if (Porffor.type(obj) == Porffor.TYPES.array) obj = __Porffor_object_underlying(obj);
++  const first: any = obj;
++  while (true) {
++    if (Porffor.fastOr(Porffor.type(obj) != Porffor.TYPES.object, Porffor.IR.ptr(obj) == 0)) return __Porffor_object_get_withHash(_obj, key, hash);
++
++    const found: i32 = __Porffor_object_find(obj, key, hash);
++    let next: any = undefined;
++    if (found == 0) {
++      next = __Porffor_object_getPrototype(obj);
++      if (Porffor.type(next) == Porffor.TYPES.undefined) next = __Object_prototype;
++    }
++    if (Porffor.fastOr(found != 0, Porffor.fastAnd(Porffor.type(next) == Porffor.TYPES.object, Porffor.fastOr(Porffor.IR.ptr(next) == 0, Porffor.IR.ptr(next) == Porffor.IR.ptr(obj))))) {
++      __Porffor_object_icFlagChainTo(first, obj);
++      const holder: i32 = found == 0 ? 0 : Porffor.IR.ptr(obj);
++      const at: i32 = found == 0 ? 0 : found - 1;
++      __Porffor_object_icStoreMega(shapeKey, hash, Porffor.IR.ptr(key), holder, at, icEpoch);
++      __Porffor_object_icStoreProto(slot, shapeKey, holder, at, icEpoch);
++      if (found == 0) return undefined;
++      return __Porffor_object_slotRead(obj, found - 1, _obj);
++    }
++    obj = next;
++  }
++};
++
+ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any => {
+   const hash: i32 = __Porffor_object_icHash(key, slot);
+   let obj: i32 = 0;
+@@ -1481,7 +1602,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
+     else if (Porffor.type(_obj) == Porffor.TYPES.function) {
+       obj = __Porffor_object_underlyingPtr(_obj);
+       tag = 0x10000;
+-    }
++    } else return __Porffor_object_get_icExotic(_obj, key, hash, slot);
+ 
+   if (obj != 0) {
+     const shape: i32 = Porffor.IR.loadU16(obj, 6);
+@@ -1515,7 +1636,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
+       }
+ 
+       if (icMega != 0) {
+-        const p: i32 = icMega + (__Porffor_object_hashAvalanche(hash ^ (shapeKey << 15)) & 4095) * 20;
++        const p: i32 = __Porffor_object_icMegaAt(shapeKey, hash);
+         if (Porffor.fastAnd(Porffor.IR.loadI32(p, 0) == shapeKey, Porffor.IR.loadI32(p, 16) == Porffor.IR.ptr(key))) {
+           const i: i32 = __Porffor_object_icEntry(obj, p, hash);
+           if (i != 0) {
+@@ -1628,7 +1749,7 @@ export const __Porffor_object_icStoreMega = (shape: i32, hash: i32, keyPtr: i32,
+     icMega = Porffor.malloc(4096 * 20);
+     Porffor.IR.fill(icMega, 0, 4096 * 20);
+   }
+-  const p: i32 = icMega + (__Porffor_object_hashAvalanche(hash ^ (shape << 15)) & 4095) * 20;
++  const p: i32 = __Porffor_object_icMegaAt(shape, hash);
+   Porffor.IR.storeI32(p, 0, shape);
+   Porffor.IR.storeI32(p, 4, holder);
+   Porffor.IR.storeI32(p, 8, i);
+@@ -2257,7 +2378,7 @@ export const __Porffor_object_set_ic = (_obj: any, key: i32, value: any, slot: i
+     if (Porffor.IR.ptr(_obj) != 0) {
+       const shape: i32 = Porffor.IR.loadU16(_obj, 6);
+       if (shape != 0) {
+-        const values: i32 = Porffor.IR.loadI32(_obj, 12);
++        let values: i32 = Porffor.IR.loadI32(_obj, 12);
+         const own: i32 = Porffor.IR.loadI32(slot + (shape & 3) * 4, 0);
+         if (((own >> 16) & 0xffff) == shape) {
+           const i: i32 = own & 0xffff;
+@@ -2272,9 +2393,10 @@ export const __Porffor_object_set_ic = (_obj: any, key: i32, value: any, slot: i
+           const proto: i32 = Porffor.IR.loadI32(_obj, 8);
+           const size: i32 = Porffor.IR.loadU16(_obj, 0);
+           if (Porffor.fastAnd(
+-            Porffor.IR.loadU8(_obj, 4) == 0, size < Porffor.IR.loadU16(_obj, 2),
++            Porffor.IR.loadU8(_obj, 4) == 0,
+             Porffor.fastOr(proto == 0, (Porffor.IR.loadU8(proto, 4) & 0b10000) != 0)
+           )) {
++            if (size >= Porffor.IR.loadU16(_obj, 2)) values = __Porffor_object_ensureCapacity(_obj, size + 1);
+             Porffor.IR.storeF64(__Porffor_object_valueAt(values, size), 0, value);
+             Porffor.IR.storeU8(__Porffor_object_typeAt(values, size), 0, Porffor.type(value));
+             Porffor.IR.storeU16(_obj, 0, size + 1);
+@@ -2311,8 +2433,11 @@ export const __Porffor_object_set_icMiss = (_obj: any, key: any, value: any, has
+   }
+ 
+   let out: any;
++  // a setter that throws leaves the limit raised until the next class field or large append
++  if (size >= 64) shapedKeys = 256;
+   if (strict) out = __Porffor_object_setStrict_withHash(_obj, key, value, hash);
+     else out = __Porffor_object_set_withHash(_obj, key, value, hash);
++  if (size >= 64) shapedKeys = 64;
+ 
+   if (shape != 0) {
+     const after: i32 = Porffor.IR.loadU16(_obj, 6);
+@@ -2320,7 +2445,8 @@ export const __Porffor_object_set_icMiss = (_obj: any, key: any, value: any, has
+       const found: i32 = __Porffor_object_find(_obj, key, hash);
+       if (found == size + 1) {
+         // appended without a setter: cache the transition while the chain stays flagged
+-        if (!__Porffor_object_mayHaveSetter(hash) && __Porffor_object_icFlagChain(_obj)) {
++        // (a chain with a proxy is never flagged)
++        if (!__Porffor_object_isSetKey(hash) && __Porffor_object_icFlagChain(_obj)) {
+           let p: i32 = slot + 16;
+           if (Porffor.fastAnd(Porffor.IR.loadI32(p, 0) != shape, Porffor.IR.loadI32(p, 0) != 0)) p = slot + 28;
+           Porffor.IR.storeI32(p, 0, shape);
+@@ -2545,6 +2671,43 @@ export const __Porffor_object_removeEntry = (obj: any, entryPtr: i32): void => {
+ 
+ 
+ // used for { foo: 5 }
++// a static literal key after a spread, on the unshared new object: words 0-3 of the site cache keys it overwrites as
++// (shape << 16) | slot index, words 4-7 keys it appends as (shape << 16) | next shape, both direct mapped by shape & 3
++export const __Porffor_object_expr_initIc = (obj: any, key: any, value: any, slot: i32): void => {
++  const shape: i32 = Porffor.IR.loadU16(obj, 6);
++  const size: i32 = Porffor.IR.loadU16(obj, 0);
++  if (shape != 0) {
++    let i: i32 = -1;
++    const own: i32 = Porffor.IR.loadI32(slot + (shape & 3) * 4, 0);
++    const append: i32 = Porffor.IR.loadI32(slot + (shape & 3) * 4, 16);
++    if (((own >> 16) & 0xffff) == shape) i = own & 0xffff;
++      else if (((append >> 16) & 0xffff) == shape) {
++        i = size;
++        if (size >= Porffor.IR.loadU16(obj, 2)) __Porffor_object_ensureCapacity(obj, size + 1);
++      }
++    if (i != -1) {
++      const values: i32 = Porffor.IR.loadI32(obj, 12);
++      Porffor.IR.storeF64(__Porffor_object_valueAt(values, i), 0, value);
++      Porffor.IR.storeU8(__Porffor_object_typeAt(values, i), 0, Porffor.type(value));
++      if (i == size) {
++        Porffor.IR.storeU16(obj, 0, size + 1);
++        Porffor.IR.storeU16(obj, 6, append & 0xffff);
++      }
++      Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, value);
++      return;
++    }
++  }
++
++  __Porffor_object_expr_init(obj, key, value);
++  const after: i32 = Porffor.IR.loadU16(obj, 6);
++  if (Porffor.fastOr(shape == 0, after == 0)) return;
++  if (Porffor.IR.loadU16(obj, 0) == size + 1) {
++    Porffor.IR.storeI32(slot + (shape & 3) * 4, 16, (shape << 16) | after);
++    return;
++  }
++  Porffor.IR.storeI32(slot + (shape & 3) * 4, 0, (shape << 16) | (__Porffor_object_find(obj, key, __Porffor_object_hash(key)) - 1));
++};
++
+ export const __Porffor_object_expr_init = (obj: any, key: any, value: any): void => {
+   if (Porffor.type(obj) != Porffor.TYPES.object) obj = __Porffor_object_underlying(obj);
+ 
+@@ -2612,7 +2775,9 @@ export const __Porffor_object_class_value = (obj: any, key: any, value: any): vo
+     if (__Porffor_object_isInextensible(obj)) {
+       throw new TypeError('Cannot define property, object is inextensible');
+     }
++    shapedKeys = 256;
+     slot = __Porffor_object_add(obj, key, hash, 0b1110) + 1;
++    shapedKeys = 64;
+   } else {
+     if ((__Porffor_object_slotFlags(obj, slot - 1) & 0b0010) == 0) throw new TypeError('Cannot redefine property');
+     __Porffor_object_setSlotFlags(obj, slot - 1, 0b1110);
+diff --git a/compiler/builtins/array.ts b/compiler/builtins/array.ts
+index 4a7b2d6..6d9daf0 100644
+--- a/compiler/builtins/array.ts
++++ b/compiler/builtins/array.ts
+@@ -1232,6 +1232,11 @@ export const __Array_prototype_indexOf = function (this: any, searchElement: any
+   // 10. Repeat, while k < len,
+   if (Porffor.type(O) == Porffor.TYPES.array) {
+     const arr: any[] = O;
++    let found: number = -1;
++    Porffor.c`${found} = porf_arr_index_of((u32)${arr}.val, ${searchElement}, (u32)${k}, (u32)${len});`;
++    if (found >= 0) return found;
++    // a hole or slots past the capacity: the rest reads the prototype chain
++    k = found == -1 ? Math.max(k, Porffor.IR.loadI32(arr, 8)) : -2 - found;
+     for (; k < len; k++) {
+       if (__Porffor_array_has(arr, k)) {
+         if (arr[k] === searchElement) return k;
+@@ -1334,6 +1339,15 @@ export const __Array_prototype_includes = function (this: any, searchElement: an
+     if (k < 0) k = 0;
+   }
+ 
++  // SameValueZero is === for anything but NaN
++  if (Porffor.type(O) == Porffor.TYPES.array && searchElement === searchElement) {
++    const arr: any[] = O;
++    let found: number = -1;
++    Porffor.c`${found} = porf_arr_index_of((u32)${arr}.val, ${searchElement}, (u32)${k}, (u32)${len});`;
++    if (found >= 0) return true;
++    k = found == -1 ? Math.max(k, Porffor.IR.loadI32(arr, 8)) : -2 - found;
++  }
++
+   // 10. Repeat, while k < len,
+   for (; k < len; k++) {
+     // a. Let elementK be ? Get(O, ! ToString(𝔽(k))).
+@@ -2037,21 +2051,6 @@ export const __Array_prototype_reduceRight = function (this: any, _argc: i32, ca
+ };
+ 
+ // a < b for strings
+-export const __Porffor_strlt = (a: string|bytestring, b: string|bytestring) => {
+-  const aLen: i32 = a.length;
+-  const bLen: i32 = b.length;
+-  const len: i32 = aLen < bLen ? aLen : bLen;
+-  for (let i: i32 = 0; i < len; i++) {
+-    const ac: i32 = a.charCodeAt(i);
+-    const bc: i32 = b.charCodeAt(i);
+-
+-    if (ac < bc) return true;
+-    if (ac > bc) return false;
+-  }
+-
+-  return aLen < bLen;
+-};
+-
+ // 23.1.3.30.2 CompareArrayElements (x, y, comparefn)
+ // https://tc39.es/ecma262/#sec-comparearrayelements
+ export const __ecma262_CompareArrayElements = (x: any, y: any, comparefn: any): number => {
+@@ -2139,16 +2138,10 @@ export const __Porffor_array_defaultCompare = (x: any, y: any): number => {
+   // 6. Let yString be ? ToString(y).
+   const yString: any = ecma262.ToString(y);
+ 
+-  // 7. Let xSmaller be ! IsLessThan(xString, yString, true).
+-  // 8. If xSmaller is true, return -1𝔽.
+-  if (__Porffor_strlt(xString, yString)) return -1;
+-
+-  // 9. Let ySmaller be ! IsLessThan(yString, xString, true).
+-  // 10. If ySmaller is true, return 1𝔽.
+-  if (__Porffor_strlt(yString, xString)) return 1;
+-
+-  // 11. Return +0𝔽.
+-  return 0;
++  // 7-11. -1, 1 or 0 by code units
++  let order: number = 0;
++  Porffor.c`${order} = porf_cmp(${xString}, ${yString});`;
++  return order;
+ };
+ 
+ // 23.1.3.30 Array.prototype.sort (comparefn)
+diff --git a/compiler/builtins/date.ts b/compiler/builtins/date.ts
+index e3fae41..e292807 100644
+--- a/compiler/builtins/date.ts
++++ b/compiler/builtins/date.ts
+@@ -414,6 +414,11 @@ export const __Porffor_date_digits = (ptr: i32, count: i32, endPtr: i32): number
+ 
+ // DTSF parser
+ export const __ecma262_ParseDTSF = (string: bytestring): number => {
++  let iso: f64 = 0;
++  let parsed: i32 = 0;
++  Porffor.c`${parsed} = porf_iso_parse((u32)${string}.val, &${iso});`;
++  if (parsed) return iso;
++
+   // YYYY[-MM[-DD]][THH:mm[:ss[.sss]][Z|+HH:mm|-HH:mm]], expanded years are +YYYYYY or -YYYYYY
+   let ptr: i32 = Porffor.IR.ptr(string);
+   const endPtr: i32 = ptr + string.length;
+@@ -1646,9 +1651,13 @@ export const __Porffor_bytestring_appendPadNum = (str: bytestring, num: number,
+ 
+ // Timestamp to UTC DTSF
+ export const __ecma262_ToUTCDTSF = (t: number): bytestring => {
+-  const year: number = __ecma262_YearFromTime(t);
+-
+   const out: bytestring = Porffor.malloc(64);
++  const time: f64 = t;
++  let written: i32 = 0;
++  Porffor.c`${written} = porf_iso_format(${time}, (u32)${out}.val);`;
++  if (written) return out;
++
++  const year: number = __ecma262_YearFromTime(t);
+   Porffor.IR.storeI32(out, 0, 0);
+   if (Porffor.fastOr(year < 0, year >= 10000)) {
+     // extended year format
+diff --git a/compiler/builtins/json.ts b/compiler/builtins/json.ts
+index 2fa96e8..f3e8011 100644
+--- a/compiler/builtins/json.ts
++++ b/compiler/builtins/json.ts
+@@ -311,7 +311,7 @@ export const __JSON_stringify = (value: any, replacer: any, space: any) => {
+ 
+ export const __Porffor_json_skipWhitespace = (text: bytestring, pos: i32, len: i32): i32 => {
+   while (pos < len) {
+-    const c: i32 = text.charCodeAt(pos);
++    const c: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+     if (c > 32) break; // fast path
+ 
+     if (c == 32 || c == 9 || c == 10 || c == 13) pos++;
+@@ -323,7 +323,7 @@ export const __Porffor_json_skipWhitespace = (text: bytestring, pos: i32, len: i
+ 
+ export const __Porffor_json_skipDigits = (text: bytestring, pos: i32, len: i32): i32 => {
+   while (pos < len) {
+-    const c: i32 = text.charCodeAt(pos);
++    const c: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+     if (c < 48 || c > 57) break;
+     pos++;
+   }
+@@ -347,12 +347,12 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+   let pos: i32 = __Porffor_json_skipWhitespace(text, Porffor.IR.loadI32(posPtr, 0), len);
+   if (pos >= len) throw new SyntaxError('Unexpected end of JSON input');
+ 
+-  const c: i32 = text.charCodeAt(pos);
++  const c: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+   if (c == 110) { // 'n' - null
+     if (pos + 4 <= len &&
+-        text.charCodeAt(pos + 1) == 117 && // 'u'
+-        text.charCodeAt(pos + 2) == 108 && // 'l'
+-        text.charCodeAt(pos + 3) == 108) { // 'l'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 1, 4) == 117 && // 'u'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 2, 4) == 108 && // 'l'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 3, 4) == 108) { // 'l'
+       pos += 4;
+       Porffor.IR.storeI32(posPtr, 0, pos);
+       return null;
+@@ -362,9 +362,9 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+   if (c == 116) { // 't' - true
+     if (pos + 4 <= len &&
+-        text.charCodeAt(pos + 1) == 114 && // 'r'
+-        text.charCodeAt(pos + 2) == 117 && // 'u'
+-        text.charCodeAt(pos + 3) == 101) { // 'e'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 1, 4) == 114 && // 'r'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 2, 4) == 117 && // 'u'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 3, 4) == 101) { // 'e'
+       pos += 4;
+       Porffor.IR.storeI32(posPtr, 0, pos);
+       return true;
+@@ -374,10 +374,10 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+   if (c == 102) { // 'f' - false
+     if (pos + 5 <= len &&
+-        text.charCodeAt(pos + 1) == 97 && // 'a'
+-        text.charCodeAt(pos + 2) == 108 && // 'l'
+-        text.charCodeAt(pos + 3) == 115 && // 's'
+-        text.charCodeAt(pos + 4) == 101) { // 'e'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 1, 4) == 97 && // 'a'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 2, 4) == 108 && // 'l'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 3, 4) == 115 && // 's'
++        Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos + 4, 4) == 101) { // 'e'
+       pos += 5;
+       Porffor.IR.storeI32(posPtr, 0, pos);
+       return false;
+@@ -390,9 +390,18 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+     const start: i32 = pos;
+ 
+     let strEnd: i32 = pos;
++    Porffor.c`${strEnd} = (i32)porf_json_run((u32)${text}.val, (u32)${pos}, (u32)${len});`;
++    if (strEnd < len && Porffor.IR.loadU8(Porffor.IR.ptr(text) + strEnd, 4) == 34) {
++      const plain: bytestring = Porffor.malloc(6 + (strEnd - pos));
++      Porffor.IR.storeI32(plain, 0, strEnd - pos);
++      Porffor.IR.copy(Porffor.IR.ptr(plain) + 4, Porffor.IR.ptr(text) + 4 + pos, strEnd - pos);
++      Porffor.IR.storeI32(posPtr, 0, strEnd + 1);
++      return plain;
++    }
++
+     let hasEscape: boolean = false;
+     while (strEnd < len) {
+-      const ch: i32 = text.charCodeAt(strEnd);
++      const ch: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + strEnd, 4);
+       if (ch == 34) break;
+       if (ch == 92) {
+         hasEscape = true;
+@@ -407,7 +416,7 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+     if (!hasEscape) {
+       while (pos < strEnd) {
+-        const ch: i32 = text.charCodeAt(pos);
++        const ch: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+         if (ch >= 0x00 && ch <= 0x1f) throw new SyntaxError('Unescaped control character');
+         Porffor.bytestring.appendChar(out, ch);
+         pos++;
+@@ -418,7 +427,7 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+     }
+ 
+     while (pos < len) {
+-      const ch: i32 = text.charCodeAt(pos);
++      const ch: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+       if (ch == 34) { // closing "
+         pos++;
+         Porffor.IR.storeI32(posPtr, 0, pos);
+@@ -428,7 +437,7 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+         pos++;
+         if (pos >= len) throw new SyntaxError('Unterminated string');
+ 
+-        const esc: i32 = text.charCodeAt(pos++);
++        const esc: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos++, 4);
+         if (esc == 34) Porffor.bytestring.appendChar(out, 34); // \"
+           else if (esc == 92) Porffor.bytestring.appendChar(out, 92); // \\
+           else if (esc == 47) Porffor.bytestring.appendChar(out, 47); // \/
+@@ -445,8 +454,12 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+           } else throw new SyntaxError('Invalid escape sequence');
+       } else {
+         if (ch >= 0x00 && ch <= 0x1f) throw new SyntaxError('Unescaped control character');
+-        Porffor.bytestring.appendChar(out, ch);
+-        pos++;
++        let runEnd: i32 = pos;
++        Porffor.c`${runEnd} = (i32)porf_json_run((u32)${text}.val, (u32)${pos}, (u32)${len});`;
++        const at: i32 = Porffor.IR.loadI32(out, 0);
++        Porffor.IR.copy(Porffor.IR.ptr(out) + 4 + at, Porffor.IR.ptr(text) + 4 + pos, runEnd - pos);
++        Porffor.IR.storeI32(out, 0, at + runEnd - pos);
++        pos = runEnd;
+       }
+     }
+     throw new SyntaxError('Unterminated string');
+@@ -455,10 +468,10 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+   if (c == 91) { // '[' - array
+     pos++;
+     const arr: any[] = Porffor.array.new(4);
+-    if (rec !== undefined) rec[1] = Porffor.array.new(4);
++    if (Porffor.type(rec) != Porffor.TYPES.undefined) rec[1] = Porffor.array.new(4);
+     pos = __Porffor_json_skipWhitespace(text, pos, len);
+ 
+-    if (pos < len && text.charCodeAt(pos) == 93) { // empty array
++    if (pos < len && Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) == 93) { // empty array
+       pos++;
+       Porffor.IR.storeI32(posPtr, 0, pos);
+       return arr;
+@@ -466,7 +479,7 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+     while (true) {
+       Porffor.IR.storeI32(posPtr, 0, pos);
+-      if (rec === undefined) {
++      if (Porffor.type(rec) == Porffor.TYPES.undefined) {
+         Porffor.array.fastPush(arr, __Porffor_json_parseValue(text, posPtr, len, undefined));
+       } else {
+         const child: any[] = __Porffor_json_parseRecord(text, posPtr, len);
+@@ -476,7 +489,7 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+       pos = __Porffor_json_skipWhitespace(text, Porffor.IR.loadI32(posPtr, 0), len);
+       if (pos >= len) throw new SyntaxError('Unterminated array');
+ 
+-      const next: i32 = text.charCodeAt(pos);
++      const next: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+       if (next == 93) { // ]
+         pos++;
+         Porffor.IR.storeI32(posPtr, 0, pos);
+@@ -493,11 +506,11 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+   if (c == 123) { // '{' - object
+     pos++;
+-    const obj: any = {};
+-    if (rec !== undefined) rec[1] = __Object_create(null);
++    const obj: any = __Porffor_object_new(4);
++    if (Porffor.type(rec) != Porffor.TYPES.undefined) rec[1] = __Object_create(null);
+     pos = __Porffor_json_skipWhitespace(text, pos, len);
+ 
+-    if (pos < len && text.charCodeAt(pos) == 125) { // empty object
++    if (pos < len && Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) == 125) { // empty object
+       pos++;
+       Porffor.IR.storeI32(posPtr, 0, pos);
+       return obj;
+@@ -505,17 +518,39 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+     while (true) {
+       pos = __Porffor_json_skipWhitespace(text, pos, len);
+-      if (pos >= len || text.charCodeAt(pos) != 34) throw new SyntaxError('Expected string key');
++      if (pos >= len || Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) != 34) throw new SyntaxError('Expected string key');
+ 
+       Porffor.IR.storeI32(posPtr, 0, pos);
+-      const key: any = __Porffor_json_parseValue(text, posPtr, len, undefined);
++      const shape: i32 = Porffor.IR.loadU16(obj, 6);
++      let predicted: i32 = 0;
++      if (Porffor.type(rec) == Porffor.TYPES.undefined) Porffor.c`${predicted} = (i32)porf_json_next_key((u32)${text}.val, (u32)${pos}, (u32)${len}, (u32)${shape}, (u32)${posPtr});`;
++
++      let key: any = undefined;
++      let predictable: boolean = false;
++      if (predicted == 0) {
++        key = __Porffor_json_parseValue(text, posPtr, len, undefined);
++        // escapes are longer than what they stand for
++        if (Porffor.type(key) == Porffor.TYPES.bytestring) predictable = Porffor.IR.loadI32(posPtr, 0) - pos == Porffor.IR.loadI32(key, 0) + 2;
++      }
+       pos = __Porffor_json_skipWhitespace(text, Porffor.IR.loadI32(posPtr, 0), len);
+-      if (pos >= len || text.charCodeAt(pos) != 58) throw new SyntaxError('Expected :');
++      if (pos >= len || Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) != 58) throw new SyntaxError('Expected :');
+       pos++;
+ 
+       Porffor.IR.storeI32(posPtr, 0, pos);
+-      if (rec === undefined) {
++      if (predicted != 0) {
++        const value: any = __Porffor_json_parseValue(text, posPtr, len, undefined);
++        const size: i32 = Porffor.IR.loadU16(obj, 0);
++        const values: i32 = __Porffor_object_ensureCapacity(obj, size + 1);
++        Porffor.IR.storeF64(__Porffor_object_valueAt(values, size), 0, value);
++        Porffor.IR.storeU8(__Porffor_object_typeAt(values, size), 0, Porffor.type(value));
++        Porffor.IR.storeU16(obj, 0, size + 1);
++        Porffor.IR.storeU16(obj, 6, predicted);
++        Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, value);
++      } else if (Porffor.type(rec) == Porffor.TYPES.undefined) {
++        const size: i32 = Porffor.IR.loadU16(obj, 0);
+         __Porffor_object_define(obj, key, __Porffor_json_parseValue(text, posPtr, len, undefined), 0b1110);
++        const after: i32 = Porffor.IR.loadU16(obj, 6);
++        if (Porffor.fastAnd(predictable, shape != 0, after != 0, Porffor.IR.loadU16(obj, 0) == size + 1)) Porffor.c`porf_json_next_add((u32)${shape}, (u32)${after});`;
+       } else {
+         const child: any[] = __Porffor_json_parseRecord(text, posPtr, len);
+         __Porffor_object_define(rec[1], key, child, 0b1110);
+@@ -525,7 +560,7 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+       pos = __Porffor_json_skipWhitespace(text, Porffor.IR.loadI32(posPtr, 0), len);
+       if (pos >= len) throw new SyntaxError('Unterminated object');
+ 
+-      const next: i32 = text.charCodeAt(pos);
++      const next: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
+       if (next == 125) { // }
+         pos++;
+         Porffor.IR.storeI32(posPtr, 0, pos);
+@@ -547,18 +582,33 @@ export const __Porffor_json_parseValue = (text: bytestring, posPtr: i32, len: i3
+ 
+     // int part is 0 or starts with 1-9
+     const intStart: i32 = pos;
+-    pos = __Porffor_json_skipDigits(text, pos, len);
+-    if (pos == intStart || (text.charCodeAt(intStart) == 48 && pos > intStart + 1)) throw new SyntaxError('Invalid number');
++    let int: number = 0;
++    while (pos < len) {
++      const d: i32 = Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4);
++      if (d < 48 || d > 57) break;
++      int = int * 10 + (d - 48);
++      pos++;
++    }
++    if (pos == intStart || (Porffor.IR.loadU8(Porffor.IR.ptr(text) + intStart, 4) == 48 && pos > intStart + 1)) throw new SyntaxError('Invalid number');
++
++    // integers of up to 15 digits are exact
++    if (pos - intStart <= 15) {
++      const after: i32 = pos < len ? Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) : 0;
++      if (Porffor.fastAnd(after != 46, (after | 32) != 101)) {
++        Porffor.IR.storeI32(posPtr, 0, pos);
++        return c == 45 ? -int : int;
++      }
++    }
+ 
+-    if (pos < len && text.charCodeAt(pos) == 46) { // .
++    if (pos < len && Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) == 46) { // .
+       const fracStart: i32 = ++pos;
+       pos = __Porffor_json_skipDigits(text, pos, len);
+       if (pos == fracStart) throw new SyntaxError('Invalid number');
+     }
+ 
+-    if (pos < len && (text.charCodeAt(pos) | 32) == 101) { // e E
++    if (pos < len && (Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) | 32) == 101) { // e E
+       pos++;
+-      if (pos < len && (text.charCodeAt(pos) == 43 || text.charCodeAt(pos) == 45)) pos++; // + -
++      if (pos < len && (Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) == 43 || Porffor.IR.loadU8(Porffor.IR.ptr(text) + pos, 4) == 45)) pos++; // + -
+       const expStart: i32 = pos;
+       pos = __Porffor_json_skipDigits(text, pos, len);
+       if (pos == expStart) throw new SyntaxError('Invalid number');
+diff --git a/compiler/builtins/object.ts b/compiler/builtins/object.ts
+index 7c5e0fd..701a983 100644
+--- a/compiler/builtins/object.ts
++++ b/compiler/builtins/object.ts
+@@ -934,6 +934,31 @@ export const __Object_prototype___lookupSetter__ = function (this: any, P: any)
+ };
+ 
+ 
++// into a new object from one whose keys are all plain data: the same shape and a copy of the values
++export const __Porffor_object_spreadShape = (dst: any, src: any, size: i32): boolean => {
++  const shape: i32 = Porffor.IR.loadU16(src, 6);
++  if (Porffor.fastOr(size == 0, shape == 0, Porffor.type(dst) != Porffor.TYPES.object)) return false;
++  // empty, extensible, no prototype set, nothing cached on it
++  if (Porffor.fastOr(Porffor.IR.loadU16(dst, 0) != 0, Porffor.IR.loadU16(dst, 6) != 1, Porffor.IR.loadU8(dst, 4) != 0)) return false;
++
++  // shapes also stand for a prototype
++  if (Porffor.fastOr(Porffor.IR.loadU8(src, 5) != Porffor.IR.loadU8(dst, 5), Porffor.IR.loadI32(src, 8) != Porffor.IR.loadI32(dst, 8))) return false;
++
++  const desc: i32 = __Porffor_object_shapeDescriptors(shape) + 8;
++  for (let i: i32 = 0; i < size; i++) if (Porffor.IR.loadU8(desc + i * 12, 8) != 0b1110) return false;
++
++  const to: i32 = __Porffor_object_ensureCapacity(dst, size);
++  const from: i32 = Porffor.IR.loadI32(src, 12);
++  for (let i: i32 = 0; i < size; i++) {
++    Porffor.IR.storeF64(__Porffor_object_valueAt(to, i), 0, Porffor.IR.loadF64(__Porffor_object_valueAt(from, i), 0));
++    Porffor.IR.storeU8(__Porffor_object_typeAt(to, i), 0, Porffor.IR.loadU8(__Porffor_object_typeAt(from, i), 0));
++  }
++  Porffor.IR.storeU16(dst, 0, size);
++  Porffor.IR.storeU16(dst, 6, shape);
++  Porffor.IR.gcBarrier(dst, Porffor.TYPES.object);
++  return true;
++};
++
+ export const __Porffor_object_spread = (dst: object, src: any): object => {
+   if (src == null) return dst;
+ 
+@@ -958,6 +983,7 @@ export const __Porffor_object_spread = (dst: object, src: any): object => {
+   src = __Porffor_object_underlying(src);
+   if (Porffor.type(src) == Porffor.TYPES.object) {
+     const size: i32 = Porffor.IR.loadU16(src, 0);
++    if (__Porffor_object_spreadShape(dst, src, size)) return dst;
+     for (let n: i32 = 0; n < size; n++) {
+       if ((__Porffor_object_slotFlags(src, n) & 0b0100) == 0) continue; // not enumerable
+ 
+diff --git a/compiler/builtins/string.ts b/compiler/builtins/string.ts
+index a04f882..de4a377 100644
+--- a/compiler/builtins/string.ts
++++ b/compiler/builtins/string.ts
+@@ -65,9 +65,12 @@ export const __Porffor_string_get = (str: any, index: number): any => {
+ 
+   if (Porffor.type(str) == Porffor.TYPES.bytestring) return __Porffor_bytestring_char(Porffor.IR.loadU8(Porffor.IR.ptr(str) + index, 4));
+ 
++  const unit: i32 = Porffor.IR.loadU16(Porffor.IR.ptr(str) + index * 2, 4);
++  if (unit < 256) return __Porffor_bytestring_char(unit);
++
+   const out: string = Porffor.malloc(8);
+   Porffor.IR.storeI32(out, 0, 1);
+-  Porffor.IR.storeU16(Porffor.IR.ptr(out), 4, Porffor.IR.loadU16(Porffor.IR.ptr(str) + index * 2, 4));
++  Porffor.IR.storeU16(Porffor.IR.ptr(out), 4, unit);
+   return out;
+ };
+ 
+diff --git a/compiler/builtins/typedarray.js b/compiler/builtins/typedarray.js
+index cbdfa0a..719e963 100644
+--- a/compiler/builtins/typedarray.js
++++ b/compiler/builtins/typedarray.js
+@@ -78,7 +78,18 @@ export const __Porffor_typedArray_validIndex = (ta: any, n: number): boolean =>
+   return Porffor.fastAnd(n >= 0, n < __Porffor_typedArray_length(ta));
+ };
+ 
+-export const __Porffor_typedArray_getIndex = (ta: any, n: number): any => ta[n];
++export const __Porffor_typedArray_getIndexSlow = (ta: any, n: number): any => ta[n];
++
++// a leaf: the slow part is another function so the common path saves no registers
++export const __Porffor_typedArray_getIndex = (ta: any, n: number): any => {
++  const type: i32 = Porffor.type(ta);
++  const at: f64 = n;
++  let value: f64 = 0;
++  let found: i32 = 0;
++  Porffor.c\`\${found} = porf_typed_index((u32)\${ta}.val, \${type}, \${at}, &\${value});\`;
++  if (found) return value;
++  return __Porffor_typedArray_getIndexSlow(ta, n);
++};
+ 
+ export const __Porffor_typedArray_setIndex = (ta: any, n: number, value: any): any => {
+   ta[n] = value;
+@@ -464,7 +475,14 @@ export const __TypedArray_prototype_fill = function (this: any, value: any, star
+   const newLen: i32 = __Porffor_typedArray_validate(this);
+   if (final > newLen) final = newLen;
+ 
+-  for (let i: i32 = k; i < final; i++) this[i] = v;
++  if (k >= final) return this;
++  this[k] = v;
++  if (__Porffor_typedArray_bpe(Porffor.type(this)) == 1) {
++    const first: i32 = Porffor.IR.loadI32(this, 4) + 4 + k;
++    Porffor.IR.fill(first + 1, Porffor.IR.loadU8(first, 0), final - k - 1);
++    return this;
++  }
++  for (let i: i32 = k + 1; i < final; i++) this[i] = v;
+   return this;
+ };
+ 
+diff --git a/compiler/codegen.js b/compiler/codegen.js
+index 6e78146..53a35ad 100644
+--- a/compiler/codegen.js
++++ b/compiler/codegen.js
+@@ -5220,8 +5220,10 @@ const generateObject = (scope, decl) => {
+       slot++;
+     } else {
+       settle();
++      const cached = !computed && kind === 'init' && !globalThis.precompile && !runsOnce(scope) && typeof key.value === 'string';
+       const k = reuse(scope, toPropertyKey(scope, generate(scope, key), computed));
+-      exprStmt(scope, builtinCall(scope, `__Porffor_object_expr_${kind}`, [ obj, k, nameByKey(scope, value, k, computed, kind) ]));
++      if (cached) exprStmt(scope, builtinCall(scope, '__Porffor_object_expr_initIc', [ obj, k, nameByKey(scope, value, k, computed, kind), icSlot(scope) ]));
++        else exprStmt(scope, builtinCall(scope, `__Porffor_object_expr_${kind}`, [ obj, k, nameByKey(scope, value, k, computed, kind) ]));
+     }
+   }
+ 
+@@ -5477,13 +5479,14 @@ const generateMember = (scope, decl, objValue = null) => {
+     if (known == null) extraBC = bc;
+   }
+ 
+-  const hash = ctHash(decl);
++  // a nullish optional object left the chain above
++  const hash = ctHash({ property: decl.property, computed: decl.computed });
+ 
+   const genericMemberGet = () => {
+     const key = prop[N_TYPE] === T.jsval ? prop : valNumber(prop);
+     if (hash == null) return builtinCall(scope, '__Porffor_object_get', [ obj, key ]);
+ 
+-    if (Prefs.ic && !runsOnce(scope) && (known == null || known === TYPES.object)) return icGet(scope, obj, key, icSlot(scope), decl.object.type === 'ThisExpression');
++    if (Prefs.ic && !runsOnce(scope)) return icGet(scope, obj, key, icSlot(scope), decl.object.type === 'ThisExpression');
+ 
+     return builtinCall(scope, '__Porffor_object_get_withHash', [ obj, key, Const(T.i32, hash) ]);
+   };
+@@ -5543,7 +5546,7 @@ const generateMember = (scope, decl, objValue = null) => {
+ 
+   if (!decl.computed && decl.property.name === 'length') return lengthMemberGet();
+ 
+-  // unknown receivers share one dispatch, loops keep array and string reads inline
++  // unknown receivers share one dispatch, which loops skip for arrays, strings and typed arrays
+   if (decl.computed && known == null && (propertyKnown == null || propertyKnown === TYPES.number) && !globalThis.precompile && !Prefs.d && !decl._sharedDispatch) {
+     const func = sharedFunc('((o, k) => o[k])');
+     if (!scope.loops) return Call(func.index, [ obj, coerceValue(prop, T.jsval) ], func.retType);
+@@ -5556,7 +5559,9 @@ const generateMember = (scope, decl, objValue = null) => {
+       const { idx, valid } = denseArrayIndexKey(scope, k);
+       emitIf(scope, valid, () => assign(scope, res, arrayIndexGet(scope, reuse(scope, JvPtr(o)), idx)), shared);
+     }, () => emitIf(scope, Bin('&&', T.i32, Bin('==', T.i32, Bin('|', T.i32, t, Const(T.i32, 0b10000000)), Const(T.i32, TYPES.bytestring)), JvIsNum(k)),
+-      () => assign(scope, res, builtinCall(scope, '__Porffor_string_get', [ o, k ])), shared));
++      () => assign(scope, res, builtinCall(scope, '__Porffor_string_get', [ o, k ])),
++      () => emitIf(scope, Bin('&&', T.i32, Bin('<=', T.u32, Bin('-', T.u32, t, Const(T.u32, TYPED_ARRAY_TYPES[0])), Const(T.u32, TYPED_ARRAY_TYPES.at(-1) - TYPED_ARRAY_TYPES[0])), JvIsNum(k)),
++        () => assign(scope, res, builtinCall(scope, '__Porffor_typedArray_getIndex', [ o, k ])), shared)));
+     return res;
+   }
+   if (decl.computed) return typeSwitch(scope, prop, propertyKnown, {
+diff --git a/compiler/intl/intl.js b/compiler/intl/intl.js
+index eb2d899..f2c3d1a 100644
+--- a/compiler/intl/intl.js
++++ b/compiler/intl/intl.js
+@@ -2064,8 +2064,45 @@ const I$primaryRank = c => {
+   if (c >= 48 && c <= 57) return 0x10000 + c;
+   return 0x20000 + c;
+ };
++// the order of two ascii strings without building their collation elements, 2 when either is not ascii
++const I$compareAscii = (o, x, y) => {
++  const xl = x.length, yl = y.length, numeric = o.numeric;
++  let i = 0, j = 0, cased = 0;
++  while (i < xl && j < yl) {
++    const a = x.charCodeAt(i), b = y.charCodeAt(j);
++    if (a > 127 || b > 127) return 2;
++    if (numeric && a >= 48 && a <= 57 && b >= 48 && b <= 57) {
++      let ie = i, je = j;
++      while (ie < xl && x.charCodeAt(ie) >= 48 && x.charCodeAt(ie) <= 57) ie++;
++      while (je < yl && y.charCodeAt(je) >= 48 && y.charCodeAt(je) <= 57) je++;
++      while (ie - i > 1 && x.charCodeAt(i) === 48) i++;
++      while (je - j > 1 && y.charCodeAt(j) === 48) j++;
++      if (ie - i !== je - j) return ie - i < je - j ? -1 : 1;
++      for (; i < ie; i++, j++) {
++        const da = x.charCodeAt(i), db = y.charCodeAt(j);
++        if (da !== db) return da < db ? -1 : 1;
++      }
++      continue;
++    }
++    if (a !== b) {
++      const la = a >= 65 && a <= 90 ? a + 32 : a, lb = b >= 65 && b <= 90 ? b + 32 : b;
++      if (la !== lb) return I$primaryRank(la) < I$primaryRank(lb) ? -1 : 1;
++      if (cased === 0) cased = la !== a ? 1 : -1;
++    }
++    i++;
++    j++;
++  }
++  if (i < xl) return x.charCodeAt(i) > 127 ? 2 : 1;
++  if (j < yl) return y.charCodeAt(j) > 127 ? 2 : -1;
++  if (cased === 0 || (o.sensitivity !== 'case' && o.sensitivity !== 'variant')) return 0;
++  return o.caseFirst === 'upper' ? -cased : cased;
++};
+ const I$compareStrings = (o, x, y) => {
+   if (x === y) return 0;
++  if (!o.ignorePunctuation) {
++    const order = I$compareAscii(o, x, y);
++    if (order !== 2) return order;
++  }
+   const a = I$collationElements(o, x), b = I$collationElements(o, y);
+   const n = a.length < b.length ? a.length : b.length;
+   for (let i = 0; i < n; i++) {
+@@ -3648,6 +3685,7 @@ const I$dateToLocale = (x, locales, options, required, defaults) => {
+   if (t !== t) return 'Invalid Date';
+   return I$formatDateTime(I$createDateTimeFormat(locales, options, required, defaults), t);
+ };
++let I$lastCollator, I$lastCollatorLocale;
+ $IntlHooks$ = {
+   number(x, locales, options) {
+     x = I$thisNumberValue(x);
+@@ -3660,6 +3698,14 @@ $IntlHooks$ = {
+   localeCompare(x, that, locales, options) {
+     const s = I$requireCoercibleString(x, 'localeCompare');
+     that = I$toStr(that);
++    // a locale string alone always resolves to the same collator, options can have getters
++    if (options === undefined && (locales === undefined || typeof locales === 'string')) {
++      if (I$lastCollator === undefined || I$lastCollatorLocale !== locales) {
++        I$lastCollator = I$internalSlots.get(new I$Collator(locales, undefined));
++        I$lastCollatorLocale = locales;
++      }
++      return I$compareStrings(I$lastCollator, s, that);
++    }
+     const c = new I$Collator(locales, options);
+     return I$compareStrings(I$internalSlots.get(c), s, that);
+   },
+diff --git a/compiler/render.js b/compiler/render.js
+index f6eca01..e513793 100644
+--- a/compiler/render.js
++++ b/compiler/render.js
+@@ -35,7 +35,7 @@ const BIN_PREC = {
+ 
+ // inlining these has little perf benefit and significantly increases binary size
+ const NEVER_INLINE = new Set([
+-  '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
++  '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet', '__Porffor_typedArray_getIndexSlow',
+   '__ecma262_ToNumeric', '__RegExp_prototype_exec'
+ ]);
+ 
+@@ -610,7 +610,13 @@ export default ({ funcs, data = [], dataUnits = [], globals = [], entry = null,
+       case K.JvPtr: return [`(u32)${rx(node[N_A], P_POSTFIX)}.val`, P_CAST];
+       case K.JvBits: return [`porf_pack(${rx(node[N_A], P_COMMA)})`, P_POSTFIX];
+       case K.JvIsNum: return [`porf_jv_is_num(${rx(node[N_A], P_COMMA)})`, P_POSTFIX];
+-      case K.Eq: return [`${node[N_A] === 2 ? 'porf_loose_eq_raw' : node[N_A] ? 'porf_strict_eq' : 'porf_loose_eq'}(${jsArg(node[N_B])}, ${jsArg(node[N_C])})`, P_POSTFIX];
++      case K.Eq: {
++        const l = jsArg(node[N_B]), r = jsArg(node[N_C]);
++        // a variable against a number literal, the usual state machine test, compares inline
++        const num = node[N_A] !== 2 && /^[a-z_]\w*$/i.test(l) && /^porf_box_num\((-?[\d.]+)\)$/.exec(r)?.[1];
++        if (num) return [node[N_A] ? `(porf_jv_is_num(${l}) && ${l}.val == ${num})` : `(porf_jv_is_num(${l}) ? ${l}.val == ${num} : porf_loose_eq(${l}, ${r}))`, P_POSTFIX];
++        return [`${node[N_A] === 2 ? 'porf_loose_eq_raw' : node[N_A] ? 'porf_strict_eq' : 'porf_loose_eq'}(${l}, ${r})`, P_POSTFIX];
++      }
+       case K.Add: return [`porf_add(${jsArg(node[N_A])}, ${jsArg(node[N_B])})`, P_POSTFIX];
+       case K.Cmp: return [`porf_cmp(${jsArg(node[N_A])}, ${jsArg(node[N_B])})`, P_POSTFIX];
+       case K.JvTruthy: return [`porf_truthy(${jsArg(node[N_A])})`, P_POSTFIX];
+@@ -4202,9 +4208,9 @@ static u64 porf_gc_settled_live(void) {
+   return least;
+ }
+ 
+-// while most allocations survive the budget is twice live
++// while most allocations survive the budget is twice live up to 32MB, then as much as is live
+ static i64 porf_gc_budget(void) {
+-  const i64 grown = (i64)porf_gc_last_live_bytes * 2;
++  const i64 live = (i64)porf_gc_last_live_bytes, grown = live * 2 < 33554432 ? live * 2 : live > 33554432 ? live : 33554432;
+   return porf_gc_survival > 50 && grown > (i64)porf_gc_nursery_bytes ? grown : (i64)porf_gc_nursery_bytes;
+ }
+ 
+@@ -5168,7 +5174,7 @@ ${st}PORF_NOINLINE void porf_str_seal_call(u32 p) {
+   for (u32 i = 0; i < PORF_STR_BUILDERS; i++) if (porf_str_builders[i] == p) porf_str_builder_caps[i] = 0;
+ }
+ 
+-${sti}jsval porf_str_seal(jsval v) {
++static inline __attribute__((always_inline)) jsval porf_str_seal(jsval v) {
+   if (v.type == ${TYPES.string} || v.type == ${TYPES.bytestring}) porf_str_seal_call((u32)v.val);
+   return v;
+ }
+@@ -5334,6 +5340,41 @@ ${st}jsval porf_bstr_of(const char* buf, u32 len) {
+   return porf_box((f64)s, ${TYPES.bytestring});
+ }
+ 
++// end of the run of bytes from i that a JSON string holds as they are: no quote, backslash or control character
++${st}u32 porf_json_run(u32 str, u32 i, u32 len) {
++  const u8* s = MEM + str + 4;
++  for (u64 x; i + 8 <= len; i += 8) {
++    memcpy(&x, s + i, 8);
++    const u64 q = x ^ 0x2222222222222222ull, b = x ^ 0x5c5c5c5c5c5c5c5cull, ones = 0x0101010101010101ull;
++    // zero byte tests: exact for the lowest match, which the loop below then finds
++    if ((((q - ones) & ~q) | ((b - ones) & ~b) | ((x - 0x2020202020202020ull) & ~x)) & 0x8080808080808080ull) break;
++  }
++  while (i < len && s[i] >= 0x20 && s[i] != 34 && s[i] != 92) i++;
++  return i;
++}
++
++// JSON.parse key prediction: the last two shapes that followed each shape (ids are never reused), so a repeated key is
++// one compare instead of a string, a hash and two lookups. only keys written without escapes are entered
++static u16 porf_json_next[65536][2];
++static u32 porf_shape_table;
++// the predicted child of shape if its key is the one at pos (its opening quote), with *end past the closing quote, else 0
++${st}u32 porf_json_next_key(u32 text, u32 pos, u32 len, u32 shape, u32 end) {
++  const u8* s = MEM + text + 4 + pos + 1;
++  for (u32 i = 0; i < 2; i++) {
++    const u32 child = porf_json_next[shape][i];
++    if (child == 0) return 0;
++    const u32 key = *(u32*)(MEM + porf_shape_table + child * 24u + 16u), n = *(u32*)(MEM + key);
++    if ((u64)pos + n + 2u > len || s[n] != 34 || memcmp(s, MEM + key + 4, n) != 0) continue;
++    *(u32*)(MEM + end) = pos + n + 2;
++    return child;
++  }
++  return 0;
++}
++${st}void porf_json_next_add(u32 shape, u32 child) {
++  porf_json_next[shape][1] = porf_json_next[shape][0];
++  porf_json_next[shape][0] = (u16)child;
++}
++
+ // would rounding x * 10^k to an integer hit an exact tie
+ static int porf_num_tie(f64 x, i32 k) {
+   x = fabs(x);
+@@ -6581,7 +6622,7 @@ static inline int porf_cmp_numish(jsval v) {
+   return t == ${TYPES.number} || t == ${TYPES.boolean} || t == ${TYPES.undefined} || (t == ${TYPES.object} && (u32)v.val == 0);
+ }
+ 
+-${sti}i32 porf_cmp(jsval a, jsval b) {
++${st}PORF_NOINLINE i32 porf_cmp_call(jsval a, jsval b) {
+   const i32 ta = porf_jv_type(a), tb = porf_jv_type(b);
+ ${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_bigint_cmp(a, b);
+ ` : ''}  if ((ta == ${TYPES.bytestring} || ta == ${TYPES.string}) && (tb == ${TYPES.bytestring} || tb == ${TYPES.string})) {
+@@ -6605,6 +6646,11 @@ ${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_b
+   if (x != x || y != y) return 2;
+   return x < y ? -1 : x > y ? 1 : 0;
+ }
++// two numbers inline
++static inline i32 porf_cmp(jsval a, jsval b) {
++  if (porf_jv_is_num(a) && porf_jv_is_num(b)) return a.val < b.val ? -1 : a.val > b.val ? 1 : a.val == b.val ? 0 : 2;
++  return porf_cmp_call(a, b);
++}
+ 
+ // loose ==: 0/1, or 2 when coercion is needed: codegen falls back to __Porffor_looseEq
+ static inline int porf_is_prim_type(i32 t) {
+@@ -6634,7 +6680,7 @@ ${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_b
+ }
+ 
+ // == inside builtins: pointer/zero checks (x == 0) must not coerce, strings only equal 0 when empty
+-${sti}i32 porf_loose_eq_raw(jsval a, jsval b) {
++${st}PORF_NOINLINE i32 porf_loose_eq_raw_call(jsval a, jsval b) {
+   const i32 r = porf_loose_eq(a, b);
+   if (r != 2) return r;
+   if (porf_jv_type(a) == ${TYPES.boolean}) a = porf_box_num((f64)(u32)a.val);
+@@ -6647,15 +6693,108 @@ ${sti}i32 porf_loose_eq_raw(jsval a, jsval b) {
+   return 0;
+ }
+ 
++static inline i32 porf_loose_eq_raw(jsval a, jsval b) {
++  if (porf_jv_is_num(a) && porf_jv_is_num(b)) return a.val == b.val;
++  return porf_loose_eq_raw_call(a, b);
++}
++
+ // === : numbers as f64, strings by content, else identity
+-${sti}i32 porf_strict_eq(jsval a, jsval b) {
+-  if (porf_jv_is_num(a)) return porf_jv_is_num(b) && a.val == b.val;
++${st}PORF_NOINLINE i32 porf_strict_eq_call(jsval a, jsval b) {
+   const i32 ta = porf_jv_type(a), tb = porf_jv_type(b);
+   if ((ta == ${TYPES.bytestring} || ta == ${TYPES.string}) && (tb == ${TYPES.bytestring} || tb == ${TYPES.string})) return porf_str_eq(a, b);
+   if (ta != tb) return 0;
+ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
+ ` : ''}  return (u32)a.val == (u32)b.val;
+ }
++static inline i32 porf_strict_eq(jsval a, jsval b) {
++  if (porf_jv_is_num(a)) return porf_jv_is_num(b) && a.val == b.val;
++  return porf_strict_eq_call(a, b);
++}
++
++// YYYY-MM-DDTHH:mm:ss.sssZ for years 0 to 9999, 0 for any other time
++// civil calendar from days in integers: https://howardhinnant.github.io/date_algorithms.html
++static i32 porf_iso_format(f64 t, u32 out) {
++  if (!(t >= -62167219200000.0 && t < 253402300800000.0)) return 0;
++  const i64 ms = (i64)floor(t) + 62162035200000ll; // since 0000-03-01
++  if (ms < 0) return 0;
++  const u32 days = (u32)(ms / 86400000), rest = (u32)(ms % 86400000);
++  const u32 era = days / 146097, doe = days % 146097;
++  const u32 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
++  const u32 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++  const u32 mp = (5 * doy + 2) / 153, month = mp < 10 ? mp + 3 : mp - 9;
++  const u32 year = yoe + era * 400 + (month <= 2);
++  const u32 parts[] = { year, month, doy - (153 * mp + 2) / 5 + 1, rest / 3600000, rest / 60000 % 60, rest / 1000 % 60, rest % 1000 };
++  char* p = (char*)MEM + out + 4;
++  for (int i = 0; i < 7; i++) {
++    const int digits = i == 0 ? 4 : i == 6 ? 3 : 2;
++    u32 n = parts[i];
++    for (int d = digits - 1; d >= 0; d--) { p[d] = (char)('0' + n % 10); n /= 10; }
++    p[digits] = "--T::.Z"[i];
++    p += digits + 1;
++  }
++  *(u32*)(MEM + out) = 24;
++  return 1;
++}
++
++// the inverse, 0 for any other form or an out of range field
++static i32 porf_iso_parse(u32 str, f64* out) {
++  if (*(u32*)(MEM + str) != 24) return 0;
++  const u8* s = MEM + str + 4;
++  i64 parts[7];
++  for (int i = 0; i < 7; i++) {
++    const int digits = i == 0 ? 4 : i == 6 ? 3 : 2;
++    i64 n = 0;
++    for (int d = 0; d < digits; d++) {
++      const u32 c = (u32)s[d] - '0';
++      if (c > 9) return 0;
++      n = n * 10 + c;
++    }
++    if (s[digits] != "--T::.Z"[i]) return 0;
++    parts[i] = n;
++    s += digits + 1;
++  }
++  const i64 month = parts[1], day = parts[2];
++  if (month < 1 || month > 12 || day < 1 || day > 31 || parts[3] > 23 || parts[4] > 59 || parts[5] > 59) return 0;
++  const i64 y = parts[0] - (month <= 2);
++  if (y < 0) return 0;
++  const i64 era = y / 400, yoe = y - era * 400, doy = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5;
++  const i64 days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy + day - 1 - 719468;
++  *out = (f64)(days * 86400000 + parts[3] * 3600000 + parts[4] * 60000 + parts[5] * 1000 + parts[6]);
++  return 1;
++}
++
++// in-range read of a fixed-length typed array, 0 for every other case
++static inline i32 porf_typed_index(u32 ta, i32 type, f64 n, f64* out) {
++  const u8* const at = MEM + *(u32*)(MEM + ta + 4) + 4;
++  const i32 len = *(i32*)(MEM + ta);
++  if (!(n >= 0 && n < (f64)len)) return 0;
++  const u32 i = (u32)n;
++  if ((f64)i != n) return 0;
++  switch (type) {
++    case ${TYPES.uint8array}: case ${TYPES.uint8clampedarray}: *out = at[i]; return 1;
++    case ${TYPES.int8array}: *out = ((const int8_t*)at)[i]; return 1;
++    case ${TYPES.uint16array}: *out = ((const u16*)at)[i]; return 1;
++    case ${TYPES.int16array}: *out = ((const int16_t*)at)[i]; return 1;
++    case ${TYPES.uint32array}: *out = ((const u32*)at)[i]; return 1;
++    case ${TYPES.int32array}: *out = ((const i32*)at)[i]; return 1;
++    case ${TYPES.float32array}: *out = ((const f32*)at)[i]; return 1;
++    case ${TYPES.float64array}: *out = ((const f64*)at)[i]; return 1;
++  }
++  return 0;
++}
++
++// index in [from, len) of the first element === search, -1 if none, -2 - i when slot i is a hole
++${st}f64 porf_arr_index_of(u32 a, jsval search, u32 from, u32 len) {
++  if (len > (u32)PORF_ARR_CAP(a)) len = (u32)PORF_ARR_CAP(a);
++  const jsbits* at = (const jsbits*)(MEM + PORF_ARR_ENT(a));
++  const int num = porf_jv_is_num(search);
++  for (u32 i = from; i < len; i++) {
++    if (at[i] == 0) return -2.0 - (f64)i;
++    const jsval el = porf_unpack(at[i]);
++    if (num ? porf_jv_is_num(el) && el.val == search.val : !porf_jv_is_num(el) && porf_strict_eq_call(el, search)) return (f64)i;
++  }
++  return -1.0;
++}
+ 
+ static int porf_argc;
+ static char** porf_argv;

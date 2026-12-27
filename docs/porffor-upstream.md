@@ -11,7 +11,7 @@ Claude Code, which has to be disclosed.
 Each fix is one commit on its own branch, checked out under `.scratch/porf-up/`;
 `fs-watch` is stacked on `process-signals`. Each reproduction in
 `.scratch/porf-up/repro/` was compiled and run on untouched `728a70c` and on the branch.
-Patches `14`–`22` are tracked in `patches/porffor/`.
+Patches `14`–`26` are tracked in `patches/porffor/`.
 
 | Branch | Reproduction | Node | `728a70c` | Branch |
 | --- | --- | --- | --- | --- |
@@ -246,6 +246,46 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
 - Measured (`n=20` alternating vs `v0.22.4-7`): `paseo --version` `12.84 → 9.29 ms`
   (min `8.15 ms`, `1.38×` faster), `--help` `15.83 → 12.32 ms` (`1.28×`), `-29` syscalls
   (`198 → 169`), `0` `io_uring_setup`, `0` `epoll_create1`.
+
+## `builtin-fast-paths`
+
+- Patch `24` (`compiler/builtins/*`, `compiler/intl/intl.js`, `compiler/codegen.js`,
+  `compiler/render.js`). No branch or reproduction yet; `make porffor-node-parity-check`
+  compares every changed builtin with Node.
+- Two bugs: an object given more than 65,535 keys lost data because sizes are 16-bit, and
+  now throws a `RangeError`; an object over 32,768 keys had no key index, so filling one was
+  quadratic (65,535 keys in assignment, `JSON.parse`, `fromEntries` and spread: 42 s, now
+  0.06 s).
+- Property reads: inline caches cover arrays, typed arrays, collections, functions and
+  primitives (keyed by type and shape), optional chains, and literal keys after a spread. A
+  spread into a new object copies the shape and values.
+- `JSON.parse`: plain runs of a string are copied whole, and the key that followed a shape
+  last time is compared in place before it is parsed.
+- `localeCompare` of ASCII letters and digits skips collation elements; `includes` and
+  `indexOf` scan in C; `Date` ISO text converts through the
+  [civil calendar algorithms](https://howardhinnant.github.io/date_algorithms.html).
+- GC: while most of a heap over 32 MB survives, the next collection comes after as much
+  allocation as is live instead of twice that. Peak RSS of parsing 300,000 records falls from
+  453 to 217 MB for 5% more instructions; splitting a million-line string costs 11% more.
+
+## `native-byte-and-string-loops`
+
+- Patch `25` (`runtime/node/{buffer,c-helpers,crypto,path}.js`,
+  `runtime/node/internal/{bytes,web}.js`).
+- Base64, UTF-8, Latin-1 and UTF-16 writes, comparison and copying run in C on whole ranges.
+  `Buffer.concat([], n)` returns an empty buffer like Node, not `n` zeros.
+- `crypto.randomUUID` draws random bytes for 128 ids per system call and clears each after
+  use; `structuredClone` copies plain objects and dense arrays without the class checks;
+  `path.join` and `relative` return paths that are already normal unchanged.
+
+## `readline-import-cycle`
+
+- Patch `26` (`runtime/node/readline.js`, `runtime/node/readline/promises.js`).
+- Reproduction: `await import("node:readline")` in a program that imports it nowhere else
+  prints `Class extends value is not a constructor or null`. `readline` and
+  `readline/promises` import each other, and loaded lazily the promise `Interface` was
+  evaluated before its parent. It broke `paseo daemon pair` and `daemon set-password`.
+- The promise `Interface` moves into `readline.js`, and `readline/promises` re-exports it.
 
 ## `render`: large dispatch switch
 

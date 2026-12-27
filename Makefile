@@ -85,7 +85,7 @@ porffor-latest:
 
 porffor-smoke: porffor-regexp-check porffor-event-loop-delay-check porffor-signal-check \
   porffor-async-return-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
-  porffor-fs-watch-check
+  porffor-fs-watch-check porffor-node-parity-check
 
 host: porffor-cli
 
@@ -228,6 +228,14 @@ porffor-regexp-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/regexp-smoke.mjs" -o "$(BUILD_DIR)/porffor/regexp-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/regexp-smoke$(EXE)"
+
+.PHONY: porffor-node-parity-check
+porffor-node-parity-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/node-parity/main.mjs" -o "$(BUILD_DIR)/porffor/node-parity$(EXE)"
+	$(NODE) "$(ROOT)/native/porffor/node-parity/main.mjs" > "$(BUILD_DIR)/porffor/node-parity.expected"
+	"$(BUILD_DIR)/porffor/node-parity$(EXE)" > "$(BUILD_DIR)/porffor/node-parity.actual"
+	diff "$(BUILD_DIR)/porffor/node-parity.expected" "$(BUILD_DIR)/porffor/node-parity.actual"
 
 .PHONY: porffor-bcrypt-check
 porffor-bcrypt-check: porffor-compiler porffor-patches

@@ -1,0 +1,476 @@
+diff --git a/runtime/node/buffer.js b/runtime/node/buffer.js
+index 3ef3ecf..092b8f6 100644
+--- a/runtime/node/buffer.js
++++ b/runtime/node/buffer.js
+@@ -1,4 +1,4 @@
+-import { encodeUtf8, encodeLatin1, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes } from './internal/bytes.js';
++import { moveBytes, writeUnits, writeUtf8, encodeUtf8, encodeLatin1, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, decodeBase64, encodeBase64, memcmp, normalizeEncoding, isUtf8Bytes, findBytes } from './internal/bytes.js';
+ import { errBufferOutOfBounds, errInvalidArgType, errInvalidBufferSize, errInvalidArgValue, errOutOfRange, errStringTooLong, errUnknownEncoding } from './internal/errors.js';
+ import { validateInteger, validateNumber, validateString } from './internal/validators.js';
+ import { Blob, File } from './internal/blob.js';
+@@ -18,13 +18,6 @@ const bytesOf = view => view instanceof Uint8Array ? view : new Uint8Array(view.
+ 
+ class FastBuffer extends Uint8Array {}
+ 
+-// node's lenient base64: either alphabet, junk skipped, padding optional, stops at the first =
+-const decodeBase64 = s => {
+-  const pad = s.indexOf('=');
+-  let clean = (pad === -1 ? s : s.slice(0, pad)).replace(/[^A-Za-z0-9+/\-_]/g, '').replace(/-/g, '+').replace(/_/g, '/');
+-  if (clean.length % 4 === 1) clean = clean.slice(0, -1);
+-  return Uint8Array.fromBase64(clean, { lastChunkHandling: 'loose' });
+-};
+ 
+ // hex decoding stops at the first invalid pair
+ const decodeHex = s => {
+@@ -35,11 +28,7 @@ const decodeHex = s => {
+ 
+ const encodeUtf16le = s => {
+   const out = new Uint8Array(s.length * 2);
+-  for (let i = 0; i < s.length; i++) {
+-    const c = s.charCodeAt(i);
+-    out[i * 2] = c & 0xff;
+-    out[i * 2 + 1] = c >> 8;
+-  }
++  writeUnits(out, 0, s, s.length, 2);
+   return out;
+ };
+ 
+@@ -61,6 +50,9 @@ const encodingOps = {
+ };
+ 
+ const getEncodingOps = encoding => {
++  if (encoding === undefined) return;
++  if (encoding === 'utf8') return encodingOps.utf8;
++  if (encoding === 'latin1') return encodingOps.latin1;
+   encoding += '';
+   return encoding === '' ? undefined : encodingOps[normalizeEncoding(encoding)];
+ };
+@@ -86,8 +78,8 @@ const slice = (buf, encoding, start, end) => {
+     case 'ascii': return decodeAscii(buf, start, end);
+     case 'utf16le': return decodeUtf16le(buf, start, end - (end - start) % 2);
+     case 'hex': return buf.subarray(start, end).toHex();
+-    case 'base64': return buf.subarray(start, end).toBase64();
+-    case 'base64url': return buf.subarray(start, end).toBase64({ alphabet: 'base64url', omitPadding: true });
++    case 'base64': return encodeBase64(buf, start, end, false);
++    case 'base64url': return encodeBase64(buf, start, end, true);
+   }
+ };
+ 
+@@ -96,10 +88,20 @@ const writeString = (buf, string, offset, length, ops) => {
+   if (offset < 0 || offset > buf.byteLength) throw errBufferOutOfBounds('offset');
+   if (length < 0 || length > buf.byteLength - offset) throw errBufferOutOfBounds('length');
+ 
++  const name = ops.encoding;
++  if (typeof string === 'string') {
++    offset = Math.trunc(offset) || 0;
++    length = Math.trunc(length) || 0;
++    if (name === 'utf8') return writeUtf8(buf, offset, string, length);
++    if (name === 'latin1' || name === 'ascii' || name === 'utf16le') {
++      const units = Math.min(string.length, name === 'utf16le' ? length >>> 1 : length);
++      writeUnits(buf, offset, string, units, ops.unit);
++      return units * ops.unit;
++    }
++  }
++
+   const bytes = ops.encode(string);
+-  let n = Math.min(bytes.length, length);
+-  if (ops.unit === 2) n -= n % 2;
+-    else if (ops.encoding === 'utf8' && n < bytes.length) while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
++  const n = Math.min(bytes.length, length);
+   buf.set(bytes.subarray(0, n), offset);
+   return n;
+ };
+@@ -208,6 +210,11 @@ Buffer.isBuffer = function isBuffer(b) {
+ 
+ const compareBytes = (a, aStart, aEnd, b, bStart, bEnd) => {
+   const n = Math.min(aEnd - aStart, bEnd - bStart);
++  if (n > 0 && a instanceof Uint8Array && b instanceof Uint8Array && aStart + n <= a.length && bStart + n <= b.length) {
++    const order = memcmp(a, aStart, b, bStart, n);
++    if (order !== 0) return order;
++    return aEnd - aStart > bEnd - bStart ? 1 : aEnd - aStart < bEnd - bStart ? -1 : 0;
++  }
+   for (let i = 0; i < n; i++) {
+     if (a[aStart + i] !== b[bStart + i]) return a[aStart + i] < b[bStart + i] ? -1 : 1;
+   }
+@@ -223,6 +230,7 @@ Buffer.isEncoding = function isEncoding(encoding) {
+ };
+ 
+ Buffer.concat = function concat(list, length) {
++  if (list.length === 0) return new FastBuffer();
+   if (length === undefined) {
+     length = 0;
+     for (let i = 0; i < list.length; i++) length += list[i].byteLength;
+@@ -267,13 +275,12 @@ proto.copy = function copy(target, targetStart = 0, sourceStart = 0, sourceEnd =
+   const nb = Math.min(sourceEnd - sourceStart, this.byteLength - sourceStart);
+   if (nb <= 0) return 0;
+ 
+-  const source = bytesOf(this).subarray(sourceStart, sourceStart + nb);
+-  bytesOf(target).set(source.buffer === target.buffer ? source.slice() : source, targetStart);
++  moveBytes(target, targetStart, this, sourceStart, nb);
+   return nb;
+ };
+ 
+ proto.toString = function toString(encoding, start, end) {
+-  if (arguments.length === 0) return slice(this, 'utf8', 0, this.length);
++  if (encoding === undefined && start === undefined && end === undefined) return slice(this, 'utf8', 0, this.length);
+ 
+   const bufferLength = this.length;
+   if (start <= 0) start = 0;
+diff --git a/runtime/node/c-helpers.js b/runtime/node/c-helpers.js
+index e2801e1..b584ba4 100644
+--- a/runtime/node/c-helpers.js
++++ b/runtime/node/c-helpers.js
+@@ -93,12 +93,20 @@ static char *porf_node_bytes(jsval v, size_t *len) {
+   return out;
+ }
+ 
++// the first n code units of a js string as latin1 (size 1) or utf-16le (size 2)
++static void porf_node_units_into(jsval v, char *out, u32 n, int size) {
++  const u32 ptr = porf_jv_ptr(v);
++  const int bytes = porf_jv_type(v) == PORF_NODE_BYTESTRING;
++  if (bytes == (size == 1)) memcpy(out, MEM + ptr + 4, (size_t)n * size);
++    else if (bytes) for (u32 i = 0; i < n; i++) { out[i * 2] = MEM[ptr + 4 + i]; out[i * 2 + 1] = 0; }
++    else for (u32 i = 0; i < n; i++) out[i] = ((const u16*)(MEM + ptr + 4))[i];
++}
++
+ // js string -> malloc'd bytes, one per code unit (latin1)
+ static char *porf_node_latin1(jsval v, size_t *len) {
+-  const u32 ptr = porf_jv_ptr(v), n = *(u32*)(MEM + ptr);
++  const u32 n = *(u32*)(MEM + porf_jv_ptr(v));
+   char *out = malloc(n + 1);
+-  if (porf_jv_type(v) == PORF_NODE_BYTESTRING) memcpy(out, MEM + ptr + 4, n);
+-    else for (u32 i = 0; i < n; i++) out[i] = ((const u16*)(MEM + ptr + 4))[i];
++  porf_node_units_into(v, out, n, 1);
+   *len = n;
+   return out;
+ }
+@@ -108,6 +116,79 @@ static char *porf_node_u8(jsval v) {
+   return (char*)(MEM + *(u32*)(MEM + porf_jv_ptr(v) + 4) + 4);
+ }
+ 
++// string -> malloc'd bytes: both alphabets, other characters skipped, stops at =
++static char *porf_node_base64_decode(jsval v, size_t *len) {
++  static u8 table[256];
++  if (table['/'] == 0) {
++    const char *alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++    memset(table, 0xff, 256);
++    for (u32 i = 0; i < 64; i++) table[(u8)alphabet[i]] = i;
++    table['-'] = 62;
++    table['_'] = 63;
++  }
++  const u32 ptr = porf_jv_ptr(v), n = *(u32*)(MEM + ptr);
++  const int wide = porf_jv_type(v) != PORF_NODE_BYTESTRING;
++  const u8 *s = MEM + ptr + 4;
++  const u16 *w = (const u16*)(MEM + ptr + 4);
++  u8 *out = malloc((size_t)n / 4 * 3 + 4);
++  size_t at = 0;
++  u32 i = 0, bits = 0, held = 0;
++  while (i < n) {
++    if (!wide && held == 0) {
++      for (; i + 4 <= n; i += 4) {
++        const u8 a = table[s[i]], b = table[s[i + 1]], c = table[s[i + 2]], d = table[s[i + 3]];
++        if ((a | b | c | d) & 0xc0) break;
++        out[at++] = a << 2 | b >> 4;
++        out[at++] = b << 4 | c >> 2;
++        out[at++] = c << 6 | d;
++      }
++      if (i >= n) break;
++    }
++    const u32 c = wide ? w[i] : s[i];
++    i++;
++    if (c == '=') break;
++    if (c > 255 || table[c] == 0xff) continue;
++    bits = bits << 6 | table[c];
++    if (++held == 4) {
++      out[at++] = bits >> 16;
++      out[at++] = bits >> 8;
++      out[at++] = bits;
++      bits = held = 0;
++    }
++  }
++  if (held == 2) out[at++] = bits >> 4;
++  if (held == 3) {
++    out[at++] = bits >> 10;
++    out[at++] = bits >> 2;
++  }
++  *len = at;
++  return (char*)out;
++}
++
++static jsval porf_node_base64_encode(const u8 *in, size_t n, int url) {
++  const char *alphabet = url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++  const u32 tail = n % 3, units = n / 3 * 4 + (tail == 0 ? 0 : url ? tail + 1 : 4);
++  const u32 str = porf_alloc(4 + units, PORF_NODE_BYTESTRING);
++  *(u32*)(MEM + str) = units;
++  u8 *out = MEM + str + 4;
++  size_t i = 0;
++  for (; i + 3 <= n; i += 3, out += 4) {
++    const u32 b = in[i] << 16 | in[i + 1] << 8 | in[i + 2];
++    out[0] = alphabet[b >> 18];
++    out[1] = alphabet[b >> 12 & 63];
++    out[2] = alphabet[b >> 6 & 63];
++    out[3] = alphabet[b & 63];
++  }
++  if (tail) {
++    const u32 b = in[i] << 16 | (tail == 2 ? in[i + 1] << 8 : 0);
++    *out++ = alphabet[b >> 18];
++    *out++ = alphabet[b >> 12 & 63];
++    if (tail == 2) *out++ = alphabet[b >> 6 & 63];
++    if (!url) for (u32 k = tail; k < 3; k++) *out++ = '=';
++  }
++  return porf_box((f64)str, PORF_NODE_BYTESTRING);
++}
++
+ // next code point of utf-8, invalid sequences become U+FFFD
+ static u32 porf_node_utf8_next(const u8 *s, size_t len, size_t *i) {
+   const u8 b = s[(*i)++];
+@@ -132,20 +213,57 @@ static jsval porf_node_wide(u32 units, u16 **data) {
+   return porf_box((f64)out, PORF_NODE_STRING);
+ }
+ 
++// is a posix path already normal: named segments only, one / between them (a leading and a trailing one are fine)
++static int porf_node_path_normal(jsval v) {
++  const u32 ptr = porf_jv_ptr(v), n = *(u32*)(MEM + ptr);
++  const u8 *b = MEM + ptr + 4;
++  const u16 *w = porf_jv_type(v) == PORF_NODE_BYTESTRING ? NULL : (const u16*)b;
++  u32 i = n > 0 && (w ? w[0] : b[0]) == '/', start = i, dots = 0;
++  if (i == n) return 0;
++  for (; i < n; i++) {
++    const u32 c = w ? w[i] : b[i];
++    if (c == '/') {
++      if (i - start == dots && dots <= 2) return 0; // empty, . or ..
++      start = i + 1;
++      dots = 0;
++    } else if (c == '.') dots++;
++  }
++  return start == n || i - start != dots || dots > 2;
++}
++
++// end of the ascii bytes from i
++static size_t porf_node_ascii_run(const u8 *s, size_t i, size_t len) {
++  for (u64 x[4]; i + 32 <= len; i += 32) {
++    memcpy(x, s + i, 32);
++    if ((x[0] | x[1] | x[2] | x[3]) & 0x8080808080808080ull) break;
++  }
++  while (i < len && s[i] < 0x80) i++;
++  return i;
++}
++
+ // utf-8 bytes -> js string, a bytestring when ascii
+ static jsval porf_node_str(const char *buf, size_t len) {
+   const u8 *s = (const u8*)buf;
+-  size_t units = 0;
+-  i32 ascii = 1;
+-  for (size_t i = 0; i < len;) {
+-    if (s[i] >= 0x80) ascii = 0;
+-    units += porf_node_utf8_next(s, len, &i) > 0xffff ? 2 : 1;
++  const size_t ascii = porf_node_ascii_run(s, 0, len);
++  if (ascii == len) return porf_bstr_of(buf, (u32)len);
++
++  size_t units = ascii;
++  for (size_t i = ascii; i < len;) {
++    if (s[i] < 0x80) {
++      const size_t end = porf_node_ascii_run(s, i, len);
++      units += end - i;
++      i = end;
++    } else units += porf_node_utf8_next(s, len, &i) > 0xffff ? 2 : 1;
+   }
+-  if (ascii) return porf_bstr_of(buf, (u32)len);
+ 
+   u16 *d;
+   const jsval out = porf_node_wide((u32)units, &d);
+   for (size_t i = 0; i < len;) {
++    if (s[i] < 0x80) {
++      const size_t end = porf_node_ascii_run(s, i, len);
++      while (i < end) *d++ = s[i++];
++      continue;
++    }
+     u32 c = porf_node_utf8_next(s, len, &i);
+     if (c > 0xffff) {
+       c -= 0x10000;
+diff --git a/runtime/node/crypto.js b/runtime/node/crypto.js
+index 3c3c3e2..1ebbba9 100644
+--- a/runtime/node/crypto.js
++++ b/runtime/node/crypto.js
+@@ -652,13 +652,31 @@ export const randomInt = (min, max, callback) => {
+ };
+ 
+ const formatUUID = b => {
+-  let out = '';
+-  for (let i = 0; i < 16; i++) out += (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + (b[i] < 16 ? '0' : '') + b[i].toString(16);
++  let out;
++  Porffor.c`{
++  const u8 *in = (const u8*)porf_crypto_in(${b});
++  char text[36], *at = text;
++  for (u32 i = 0; i < 16; i++) {
++    if (i == 4 || i == 6 || i == 8 || i == 10) *at++ = '-';
++    *at++ = "0123456789abcdef"[in[i] >> 4];
++    *at++ = "0123456789abcdef"[in[i] & 15];
++  }
++  ${out} = porf_bstr_of(text, 36);
++}`;
+   return out;
+ };
+ 
++// random bytes for 128 uuids per system call, each used once and then cleared
++const uuidPool = new Uint8Array(128 * 16);
++let uuidAt = uuidPool.length;
++
+ export const randomUUID = () => {
+-  const b = fillRandom(new Uint8Array(16));
++  if (uuidAt === uuidPool.length) {
++    fillRandom(uuidPool);
++    uuidAt = 0;
++  }
++  const b = uuidPool.slice(uuidAt, uuidAt + 16);
++  uuidPool.fill(0, uuidAt, uuidAt += 16);
+   b[6] = b[6] & 0x0f | 0x40;
+   b[8] = b[8] & 0x3f | 0x80;
+   return formatUUID(b);
+diff --git a/runtime/node/internal/bytes.js b/runtime/node/internal/bytes.js
+index 90bfde0..73f4fe9 100644
+--- a/runtime/node/internal/bytes.js
++++ b/runtime/node/internal/bytes.js
+@@ -48,6 +48,18 @@ export const encodeLatin1 = s => {
+   return adoptBytes(p, n);
+ };
+ 
++// writes n code units of a string, 1 (latin1) or 2 (utf-16le) bytes each, all in range
++export const writeUnits = (view, offset, s, n, size) => {
++  Porffor.c`porf_node_units_into(${s}, porf_node_u8(${view}) + (size_t)porf_jv_val(${offset}), (u32)porf_jv_val(${n}), (int)porf_jv_val(${size}));`;
++};
++
++// writes whole characters into at most cap bytes, returning the bytes written
++export const writeUtf8 = (view, offset, s, cap) => {
++  let n = 0;
++  Porffor.c`${n} = (f64)porf_node_utf8_into(${s}, (u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${offset}), (size_t)porf_jv_val(${cap}), NULL);`;
++  return n;
++};
++
+ export const utf8Length = s => {
+   let n = 0;
+   Porffor.c`${n} = porf_node_utf8_len(${s});`;
+@@ -60,6 +72,41 @@ export const decodeUtf8 = (view, start, end) => {
+   return out;
+ };
+ 
++// copies n bytes between two views, both in range, overlap allowed
++export const moveBytes = (to, toStart, from, fromStart, n) => {
++  Porffor.c`memmove(porf_node_u8(${to}) + (size_t)porf_jv_val(${toStart}), porf_node_u8(${from}) + (size_t)porf_jv_val(${fromStart}), (size_t)porf_jv_val(${n}));`;
++};
++
++// -1, 0 or 1 for n bytes of two typed arrays, both in range
++export const memcmp = (a, aStart, b, bStart, n) => {
++  let out = 0;
++  Porffor.c`{
++  const int order = memcmp(porf_node_u8(${a}) + (size_t)porf_jv_val(${aStart}), porf_node_u8(${b}) + (size_t)porf_jv_val(${bStart}), (size_t)porf_jv_val(${n}));
++  ${out} = order < 0 ? -1.0 : order > 0 ? 1.0 : 0.0;
++}`;
++  return out;
++};
++
++// node's lenient base64: either alphabet, junk skipped, padding optional, stops at the first =
++export const decodeBase64 = s => {
++  let p = 0, n = 0;
++  Porffor.c`{
++  size_t len = 0;
++  char *bytes = porf_node_base64_decode(${s}, &len);
++  ${p} = (f64)(u64)bytes; ${n} = (f64)len;
++}`;
++  return adoptBytes(p, n);
++};
++
++// url: the url alphabet without padding
++export const encodeBase64 = (view, start, end, url) => {
++  const bytes = end - start;
++  if (bytes <= 0) return '';
++  let out;
++  Porffor.c`${out} = porf_node_base64_encode((const u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${start}), (size_t)porf_jv_val(${bytes}), porf_jv_val(${url}) != 0);`;
++  return out;
++};
++
+ // the utf-16 length utf-8 bytes decode to
+ export const utf8DecodedLength = (view, start, end) => {
+   let out = 0;
+@@ -102,6 +149,7 @@ export const decodeUtf16le = (view, start, end) => {
+ export const normalizeEncoding = enc => {
+   if (enc == null || enc === 'utf8' || enc === 'utf-8') return 'utf8';
+   if (typeof enc !== 'string') return;
++  if (enc === 'latin1' || enc === 'base64' || enc === 'hex' || enc === 'utf16le' || enc === 'base64url' || enc === 'ascii') return enc;
+   switch (enc.toLowerCase()) {
+     case 'utf8': case 'utf-8': case '': return 'utf8';
+     case 'ucs2': case 'ucs-2': case 'utf16le': case 'utf-16le': return 'utf16le';
+diff --git a/runtime/node/internal/web.js b/runtime/node/internal/web.js
+index 21f359e..3b98e0e 100644
+--- a/runtime/node/internal/web.js
++++ b/runtime/node/internal/web.js
+@@ -32,6 +32,26 @@ const clone = (value, seen, transferred) => {
+   };
+   const inner = x => clone(x, seen, transferred);
+ 
++  // plain objects and dense arrays skip the checks for classes, which only match other prototypes
++  const proto = Object.getPrototypeOf(value), list = Array.isArray(value);
++  if (proto === (list ? Array.prototype : Object.prototype) && value[kClone] === undefined && !(Symbol.toStringTag in value) && !Error.isError(value) && !isDOMException(value)) {
++    const keys = Object.keys(value);
++    if (!list) {
++      const out = keep({});
++      for (const k of keys) {
++        const v = value[k], copy = typeof v === 'object' && v !== null || typeof v === 'function' || typeof v === 'symbol' ? inner(v) : v;
++        if (k === '__proto__') Object.defineProperty(out, k, { value: copy, writable: true, enumerable: true, configurable: true });
++          else out[k] = copy;
++      }
++      return out;
++    }
++    if (keys.length === value.length && (keys.length === 0 || keys[keys.length - 1] === String(keys.length - 1))) {
++      const out = keep([]);
++      for (let i = 0; i < keys.length; i++) out.push(inner(value[i]));
++      return out;
++    }
++  }
++
+   if (value instanceof ArrayBuffer) return keep(transferred.get(value) ?? value.slice(0));
+   if (value instanceof SharedArrayBuffer) return value;
+   if (ArrayBuffer.isView(value)) {
+diff --git a/runtime/node/path.js b/runtime/node/path.js
+index 48dbefb..296b95e 100644
+--- a/runtime/node/path.js
++++ b/runtime/node/path.js
+@@ -17,8 +17,15 @@ function isWindowsDeviceRoot(code) {
+   return (code >= CHAR_UPPERCASE_A && code <= CHAR_UPPERCASE_Z) || (code >= CHAR_LOWERCASE_A && code <= CHAR_LOWERCASE_Z);
+ }
+ 
++const isNormal = path => {
++  let out = 0;
++  Porffor.c`${out} = porf_node_path_normal(${path});`;
++  return out === 1;
++};
++
+ // resolves . and .. segments and drops empty ones
+ function normalizeString(path, allowAboveRoot, separator = '/', isSep = isPosixPathSeparator) {
++  if (separator === '/' && isNormal(path)) return path.slice(path[0] === '/' ? 1 : 0, path[path.length - 1] === '/' ? -1 : path.length);
+   let res = '';
+   let lastSegmentLength = 0;
+   let lastSlash = -1;
+@@ -454,6 +461,7 @@ const posix = {
+   normalize(path) {
+     validateString(path, 'path');
+     if (path.length === 0) return '.';
++    if (isNormal(path)) return path;
+ 
+     const isAbsolute = path[0] === '/';
+     const trailingSeparator = path[path.length - 1] === '/';
+@@ -469,8 +477,12 @@ const posix = {
+   },
+ 
+   join(...args) {
+-    for (const arg of args) validateString(arg, 'path');
+-    const joined = args.filter(arg => arg.length > 0).join('/');
++    let joined = '';
++    for (let i = 0; i < args.length; i++) {
++      const arg = args[i];
++      validateString(arg, 'path');
++      if (arg.length > 0) joined = joined.length === 0 ? arg : `${joined}/${arg}`;
++    }
+     return joined.length === 0 ? '.' : posix.normalize(joined);
+   },
+ 
