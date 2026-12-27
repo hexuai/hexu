@@ -475,10 +475,10 @@ index 0197aea..569ebe7 100644
    s.released = true;
    maybe_free(slot);
 diff --git a/runtime/node/c-helpers.js b/runtime/node/c-helpers.js
-index ff70123..f5fcafb 100644
+index ff70123..e2801e1 100644
 --- a/runtime/node/c-helpers.js
 +++ b/runtime/node/c-helpers.js
-@@ -2,8 +2,10 @@
+@@ -2,15 +2,19 @@
  Porffor.c`
  #include <errno.h>
  #include <fcntl.h>
@@ -489,7 +489,16 @@ index ff70123..f5fcafb 100644
  
  // TYPES.string, TYPES.bytestring, TYPES.array
  #define PORF_NODE_STRING 67
-@@ -179,7 +181,11 @@ static char *porf_node_slurp(FILE *f, size_t *len) {
+ #define PORF_NODE_BYTESTRING 195
+ #define PORF_NODE_ARRAY 72
+ 
++#ifndef _WIN32
+ extern char **environ;
++#endif
+ 
+ // utf-8 length of a js string
+ static size_t porf_node_utf8_len(jsval v) {
+@@ -179,7 +183,11 @@ static char *porf_node_slurp(FILE *f, size_t *len) {
  
  static i32 porf_node_rm(const char *path, i32 recursive) {
    struct stat st;
@@ -501,7 +510,7 @@ index ff70123..f5fcafb 100644
    if (!S_ISDIR(st.st_mode)) return unlink(path) != 0 ? errno : 0;
    if (!recursive) return EISDIR;
  
-@@ -200,8 +206,13 @@ static i32 porf_node_rm(const char *path, i32 recursive) {
+@@ -200,8 +208,13 @@ static i32 porf_node_rm(const char *path, i32 recursive) {
  
  // in the order of signalNames (internal/bytes.js)
  static const i32 porf_node_signals[] = {
@@ -515,7 +524,7 @@ index ff70123..f5fcafb 100644
  };
  
  // errno -> libuv's name and message
-@@ -229,7 +240,9 @@ static const porf_node_error porf_node_errors[] = {
+@@ -229,7 +242,9 @@ static const porf_node_error porf_node_errors[] = {
    { ENFILE, "ENFILE", "file table overflow" },
    { EMFILE, "EMFILE", "too many open files" },
    { ENOTTY, "ENOTTY", "inappropriate ioctl for device" },
@@ -525,7 +534,7 @@ index ff70123..f5fcafb 100644
    { EFBIG, "EFBIG", "file too large" },
    { ENOSPC, "ENOSPC", "no space left on device" },
    { ESPIPE, "ESPIPE", "invalid seek" },
-@@ -238,39 +251,97 @@ static const porf_node_error porf_node_errors[] = {
+@@ -238,39 +253,97 @@ static const porf_node_error porf_node_errors[] = {
    { EPIPE, "EPIPE", "broken pipe" },
    { ERANGE, "ERANGE", "result too large" },
    { EAGAIN, "EAGAIN", "resource temporarily unavailable" },

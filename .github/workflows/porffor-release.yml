@@ -134,6 +134,8 @@ jobs:
         run: make porffor-compiler
       - name: Build release assets
         shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           make porffor-smoke
           make porffor-pty-check
