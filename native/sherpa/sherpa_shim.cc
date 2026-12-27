@@ -75,8 +75,8 @@ struct Field {
   size_t offset;
 };
 
-// Keys are the addon's JavaScript paths. The tables hold the fields Paseo sets
-// (native/sherpa/INVENTORY.md); any other key is an error.
+// Keys are the addon's JavaScript paths. The tables hold the fields Paseo sets;
+// any other key is an error.
 #define SX_FIELD(Struct, key, type, member) {key, FieldType::type, offsetof(Struct, member)}
 
 const Field kVadFields[] = {

@@ -167,5 +167,3 @@ serve a socket that another listener accepted.
 
 - Whether the collector keeps a long-running daemon under alpha 28's 2 GiB limit.
 - Why the idle daemon uses more than twice Node's CPU.
-- Agent provider execution, external plugins and relay have never been checked
-  natively ([port log](porffor-port.md)).
