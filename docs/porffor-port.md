@@ -5,6 +5,74 @@ record observable Paseo behavior, replay it against the Porffor AOT build of the
 pinned TypeScript tree, and fix the differences (its `app record`, `app replay`
 and `app lift` steps).
 
+## Porffor alpha 30
+
+2026-12-28. The pin moved from alpha 28 to alpha 30 (`ec1cba0`). Each of the 23 patches was
+checked against an unpatched alpha 30; 8 remain and 3 are new (4,101 lines before, about 760 now).
+
+| Patch | Verdict on alpha 30 |
+| --- | --- |
+| `01`, `04`, `05`, `06`, `10` | Kept: their checks fail without them. |
+| `08` | Kept for the release build: it covers OpenSSL 3.0 and libuv 1.48, which alpha 30 does not. |
+| `11` | Kept, rewritten: the alpha 28 version crashed `http.createServer` through an import cycle. |
+| `13` | Kept, two lines: Porffor now watches files through libuv but does not wake for unreferenced watchers. |
+| `26` | New: `node:ffi` still used the BigInt layout from before alpha 30. BigInts passed in calls with five or more arguments became `0`, which broke SQLite. |
+| `27` | New: Porffor now enforces `maxBuffer` but rejected an explicit `undefined`, which Node reads as no limit. Paseo's short commands failed, so OpenCode 2 was taken for version 1. |
+| `28` | New, also needed on alpha 28: the collector freed values held only by the closure of a generator that had not started. The daemon crashed, or could save another object's data, while writing state files. v0.22.4-10 and older have this fault. |
+| `02`, `07`, `09`, `24` | Dropped: their checks pass without them. |
+| `14` | Dropped: about 379,000 concurrent WebSocket upgrades had no failure without it. |
+| `03` | Dropped: a build that aborts on the out-of-bounds scan it guarded against ran the browser suite without aborting. |
+| `12`, `15` to `22` | Dropped: no measurable loss below, apart from CLI startup. Alpha 30 has its own call table, lazy root certificates and single-pass `JSON.stringify`. |
+
+v0.22.4-10 against alpha 30 before patch `27`, alternating, best of three rounds on a busy
+machine:
+
+| Metric | v0.22.4-10 | Alpha 30 |
+| --- | --- | --- |
+| Daemon start, CPU | 510 ms | 310 ms |
+| Daemon start, wall | 629 ms | 511 ms |
+| Idle CPU over 4 s | 30 ms | 10 ms |
+| `daemon status` with no daemon, CPU | 25 ms | 18 ms |
+| `--version`, CPU | 3.1 ms | 5.2 ms |
+| `--help`, CPU | 5.4 ms | 7.4 ms |
+| Idle worker, private memory | 88 MB | 81 MB |
+| Process tree, resident | 156 MB | 181 MB (the difference is mapped program code) |
+| CPU per request round, 5,000 agents | 81 ms | 83 ms |
+
+Without patch `16`, hosts with libuv older than 1.53 start child processes with `fork`
+instead of `posix_spawn`. Large chunked HTTP responses (patch `20`) were not measured.
+
+## External plugins without Node.js
+
+2026-12-28. The package ships Paseo's plugin compiler and Porffor, both compiled by Porffor,
+with `esbuild` and the plugin SDK sources (`plugin-runtime/`, 73 MB). The daemon bundles a
+plugin's server code and compiles it to an executable in `<PASEO_HOME>/native-plugins`, keyed
+by bundle and compiler revision. It needs `clang` and the headers of the libraries Porffor
+links. Builds run one at a time. Client-only plugins need no compile.
+
+At startup the daemon waits 15 s for plugins that are not required, then accepts clients;
+`paseo plugin ls` shows the others as failed with "Plugin is still starting" until they run.
+Required plugins, schedules and resumed agents still wait. With an empty cache and seven
+plugins the first client connected after 15.9 s.
+
+Seven real plugins were loaded with `node`, `npm`, `bun` and `deno` blocked:
+
+| Metric | Result |
+| --- | --- |
+| Loaded and running | 7 of 7; calls to four of them returned valid results |
+| First load of a plugin with server code | 55 to 63 s with 16 jobs, longer on a busy machine |
+| Restart with cached plugins | 1 to 3 s |
+| Memory per plugin process | 22 to 58 MB (about 115 MB in Node.js) |
+| Peak compiler memory | 1.35 GB |
+
+A compiled plugin cannot start a worker from a string (`new Worker(code, { eval: true })`) or
+import a module by a path found at run time. `better-paseo` does both: it loads, but shows code
+without highlighting and cannot mark agents read.
+
+Local-folder installs had a 60 s client timeout, now 5 minutes like other sources. Older
+clients still time out, but the daemon finishes the install. `plugin enable` keeps 60 s: it
+compiles only if Paseo or the plugin changed while the plugin was disabled.
+
 ## v0.22.4-5–v0.22.4-8 performance updates
 
 2026-12-25. `v0.22.4-5` (Porffor patches `15`–`18`, `--compress-data`, and Paseo
@@ -336,7 +404,8 @@ These runs found faults in the fork, now fixed in `0.22.4-bun`:
 - `daemon pair`, `daemon set-password`, onboarding and `hub` failed on a `readline` import
   cycle; compiler patch 24 fixes it.
 
-External plugins now run in a Node.js 22+ process from `PATH`.
+External plugins ran in a Node.js 22+ process from `PATH` until alpha 30; see
+  [External plugins without Node.js](#external-plugins-without-nodejs).
 
 Not covered natively: unit tests and test helpers that run the daemon in their own process,
 22 specs that need provider accounts, and the desktop, mobile, Windows and macOS suites.

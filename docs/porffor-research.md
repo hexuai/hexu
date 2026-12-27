@@ -10,7 +10,7 @@ from. The experiments that follow from this are in the
 | Fact | Value | Basis |
 | --- | --- | --- |
 | Our pin | The latest release, in `porffor-revision`. Until 2026-12-24 it was alpha 27, `09fd45a0` | [releases](https://github.com/CanadaHonk/porffor/releases) |
-| Latest | `728a70c`, alpha 28, released 2026-12-16, 85 commits after the pin | [alpha 28](https://github.com/CanadaHonk/porffor/releases/tag/alpha-28), source |
+| Latest | `ec1cba0`, alpha 30 (checked 2026-12-28) | [alpha 30](https://github.com/CanadaHonk/porffor/releases/tag/alpha-30), source |
 | License | MIT | [repository](https://github.com/CanadaHonk/porffor) |
 | Maintainers | The last 100 commits on `main` are all by CanadaHonk | GitHub API |
 | Self-description | "alpha and still has a lot to do" | [porffor.dev](https://porffor.dev/) (undated) |

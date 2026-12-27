@@ -1,5 +1,5 @@
 diff --git a/runtime/node/perf_hooks.js b/runtime/node/perf_hooks.js
-index 9d60ff7..e3eb158 100644
+index aa67ccf..f161bc9 100644
 --- a/runtime/node/perf_hooks.js
 +++ b/runtime/node/perf_hooks.js
 @@ -1,4 +1,4 @@
@@ -7,8 +7,8 @@ index 9d60ff7..e3eb158 100644
 +import { clearInterval, setImmediate, setInterval } from './timers.js';
  import { DOMException } from './internal/domexception.js';
  import { structuredClone } from './internal/web.js';
- import { codedError, errIllegalConstructor } from './internal/errors.js';
-@@ -223,4 +223,68 @@ Object.assign(perf, {
+ import { codedError, errIllegalConstructor, errInvalidArgValue, errMissingArgs } from './internal/errors.js';
+@@ -234,4 +234,68 @@ Object.assign(perf, {
    }
  });
  

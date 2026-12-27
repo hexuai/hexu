@@ -1,8 +1,8 @@
 diff --git a/runtime/node/crypto.js b/runtime/node/crypto.js
-index 86e9d73..76f1fe1 100644
+index fdb422d..061707f 100644
 --- a/runtime/node/crypto.js
 +++ b/runtime/node/crypto.js
-@@ -327,7 +327,14 @@ const hashUpdate = (ctx, data) => {
+@@ -400,7 +400,14 @@ const hashUpdate = (ctx, data) => {
  
  const hashCopy = ctx => {
    let out = 0;
@@ -19,10 +19,10 @@ index 86e9d73..76f1fe1 100644
  };
  
 diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
-index 515c6a6..6e72bee 100644
+index 5b0dc7c..636559d 100644
 --- a/runtime/node/internal/uv.js
 +++ b/runtime/node/internal/uv.js
-@@ -453,7 +453,13 @@ export const tcpBind = (handle, host, port, flags) => {
+@@ -516,7 +516,13 @@ export const tcpBind = (handle, host, port, flags) => {
    struct sockaddr_storage addr;
    const i32 f = (i32)porf_jv_val(${flags});
    ${err} = porf_uv_sockaddr(${host}, porf_jv_val(${port}), &addr);
@@ -37,7 +37,7 @@ index 515c6a6..6e72bee 100644
  }`;
    return err;
  };
-@@ -688,7 +694,13 @@ export const udpBind = (handle, host, port, flags) => {
+@@ -751,7 +757,13 @@ export const udpBind = (handle, host, port, flags) => {
    struct sockaddr_storage addr;
    const i32 f = (i32)porf_jv_val(${flags});
    ${err} = porf_uv_sockaddr(${host}, porf_jv_val(${port}), &addr);
@@ -53,10 +53,10 @@ index 515c6a6..6e72bee 100644
    return err;
  };
 diff --git a/runtime/node/tls.js b/runtime/node/tls.js
-index d115349..f7f9b7b 100644
+index 3a2ecbe..d7063d5 100644
 --- a/runtime/node/tls.js
 +++ b/runtime/node/tls.js
-@@ -719,7 +719,11 @@ const caCertificates = (useSystem, useExtra) => {
+@@ -1003,7 +1003,11 @@ const caCertificates = (useSystem, useExtra) => {
    Porffor.c`{
    X509_STORE *s = X509_STORE_new();
    porf_tls_load_roots(s, (i32)porf_jv_val(${useSystem}), (i32)porf_jv_val(${useExtra}));
@@ -68,7 +68,7 @@ index d115349..f7f9b7b 100644
    BIO *b = BIO_new(BIO_s_mem());
    for (i32 i = 0; i < sk_X509_OBJECT_num(objects); i++) {
      X509 *cert = X509_OBJECT_get0_X509(sk_X509_OBJECT_value(objects, i));
-@@ -729,7 +733,9 @@ const caCertificates = (useSystem, useExtra) => {
+@@ -1013,7 +1017,9 @@ const caCertificates = (useSystem, useExtra) => {
    const long len = BIO_get_mem_data(b, &data);
    ${list} = porf_bstr_of(data, len);
    BIO_free(b);

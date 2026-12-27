@@ -79,7 +79,7 @@ porffor-latest:
 
 porffor-smoke: porffor-regexp-check porffor-event-loop-delay-check porffor-signal-check \
   porffor-async-return-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
-  porffor-fs-watch-check porffor-readline-check
+  porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check
 
 host: porffor-cli
 
@@ -279,7 +279,17 @@ endif
 porffor-worker: porffor-build porffor-terminal-worker $(PORFFOR_SPEECH_TARGET)
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/server/daemon-worker.ts -o "$(BUILD_DIR)/porffor/paseo-worker"
 	@set -eu; $(call copy_porffor_assets,$(BUILD_DIR)/porffor)
-	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(BUILD_DIR)/porffor/plugin-runtime"
+	$(MAKE) porffor-plugin-runtime
+
+# Lets a native daemon compile external plugins without Node.js: Paseo's plugin compiler, Porffor
+# compiled by itself, and the sources both need.
+.PHONY: porffor-plugin-runtime
+porffor-plugin-runtime: PLUGIN_RUNTIME := $(BUILD_DIR)/porffor/plugin-runtime
+porffor-plugin-runtime: porffor-build
+	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(PLUGIN_RUNTIME)" \
+	  --porffor-deps "$(HOME)/.cache/porffor/deps" --revision "$(PORFFOR_KEY)"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) packages/server/src/server/plugins/compiler-worker-native.ts -o "$(PLUGIN_RUNTIME)/paseo-plugin-compiler"
+	cd "$(PORFFOR_DIR)" && $(PORF) native -O2 -s -j=$(PORFFOR_JOBS) runtime/index.js -o "$(PLUGIN_RUNTIME)/porf"
 
 porffor-worker-c: porffor-build porffor-xterm
 	mkdir -p "$(BUILD_DIR)/porffor"
@@ -292,7 +302,7 @@ PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker
 PYTHON ?= python3
 
-.PHONY: porffor-parity-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check
+.PHONY: porffor-parity-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check
 porffor-web-stream-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-web-stream-check.mjs" -o "$(BUILD_DIR)/porffor/web-stream-check"
@@ -317,6 +327,16 @@ porffor-readline-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/readline-smoke.mjs" -o "$(BUILD_DIR)/porffor/readline-smoke"
 	"$(BUILD_DIR)/porffor/readline-smoke"
+
+porffor-child-process-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/child-process-smoke.mjs" -o "$(BUILD_DIR)/porffor/child-process-smoke"
+	"$(BUILD_DIR)/porffor/child-process-smoke"
+
+porffor-generator-gc-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/generator-gc-smoke.mjs" -o "$(BUILD_DIR)/porffor/generator-gc-smoke"
+	"$(BUILD_DIR)/porffor/generator-gc-smoke"
 
 porffor-async-return-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"

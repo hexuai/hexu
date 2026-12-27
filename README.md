@@ -67,10 +67,10 @@ with its built-in plugins, and keeps terminals across a daemon restart. On one m
 started the daemon in 0.8 s (Node: 3.2 s) with about half the memory.
 [Benchmarks](docs/performance.md)
 
-Claude and OpenCode agents, relay, speech and the browser app work natively. Built-in
-plugins run natively; external ones run in a separate process and need Node.js 22 or newer
-on the daemon's `PATH`. Only Linux x64 is built, and the release workflow passes on
-Ubuntu 24.04.
+Claude and OpenCode agents, relay, speech and the browser app work natively. Plugins
+run natively without Node.js. An external plugin with server code is compiled on first load,
+which needs `clang` and takes about a minute; the result is cached. Only Linux x64 is
+built, and the release workflow passes on Ubuntu 24.04.
 
 [Porffor verification and methodology](docs/porffor-port.md) ·
 [Research](docs/porffor-research.md) ·

@@ -120,7 +120,7 @@ def measure(binary, web_ui, runs, requests, idle_seconds, daemon_only):
                             cpu = tree_usage(daemon.pid)[0]
                             for _ in range(requests):
                                 start = time.perf_counter()
-                                conn.request("GET", route, headers={"Accept-Encoding": "br"})
+                                conn.request("GET", route, headers={"Accept-Encoding": "identity" if route == "/" else "br"})
                                 response = conn.getresponse()
                                 body = response.read()
                                 samples.append(time.perf_counter() - start)

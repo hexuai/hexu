@@ -22,10 +22,10 @@ Rules for every experiment:
 | Native baseline | v0.22.4 links and passes the native checks, the CLI suite and 37 browser spec files locally, apart from external plugins. The release workflow passes. |
 | Optimisation level | `-O2 -s` is the default. `-O3` gained nothing measurable on Paseo. |
 | Slow paths | `daemon status` fell from 3.5 s to 40 ms of CPU, start and stop now beat Node. Most of it came with v0.22.4, not `-O2`: `-O0` status already took 42 to 47 ms. |
-| Latest Porffor | On alpha 28 with 13 patches. |
+| Latest Porffor | On alpha 30 with 11 patches ([verdicts](porffor-port.md#porffor-alpha-30)). |
 | Binary size | 144 MB for the five executables, from 483 MB. |
 | Build time | One quadratic compile removed. |
-| External plugins (2026-12-27) | Compiled and run by a Node.js 22+ process from `PATH`, using the bundled `plugin-runtime/` (29 MB) ([port log](porffor-port.md#suite-and-real-state-verification)). |
+| External plugins (2026-12-28) | Compiled by the daemon and run without Node.js; needs `clang` ([port log](porffor-port.md#external-plugins-without-nodejs)). |
 
 Details are in [performance](performance.md).
 
@@ -81,8 +81,7 @@ modules being kept.
 
 ## E8: send patches upstream
 
-Six fixes are ready as branches with reproductions; see the
-[drafts](porffor-upstream.md). A person has to write the pull requests and disclose the AI
+The [drafts](porffor-upstream.md) target alpha 28. Alpha 30 fixed several of them. A person has to write the pull requests and disclose the AI
 use.
 
 ## E9: other platforms
