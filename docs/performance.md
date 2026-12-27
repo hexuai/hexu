@@ -1,5 +1,105 @@
 # Performance
 
+## Porffor patches 24–26 and the terminal codec
+
+2026-12-28, Ryzen 9 9950X (32 threads), shared host at load 25–75, so results compare
+user-space instructions, which vary by a few percent between runs where CPU time doubles.
+Before is `54aa1a1`. Node is v26.15.1 running the same Paseo.
+
+### Daemon load
+
+`scripts/porffor-load.mjs` starts an isolated daemon with 2,000 stored agents and sends fixed
+work. Million worker instructions per request, two paired runs before and after, one for Node:
+
+| Request | Before | After | Change | Node |
+| --- | ---: | ---: | ---: | ---: |
+| List 100 of 2,000 agents | 187.3 | 140.3 | -25% | 106.0 |
+| List workspaces | 214.4 | 159.1 | -26% | 132.0 |
+| Read a file | 7.5 | 5.6 | -25% | 2.4 |
+| List commits | 38.3 | 36.7 | -4% | 52.7 |
+| Diff of 40 files, highlighted once | 986 | 974 | within noise | 412 |
+| HTML page | 0.5 | 0.4 | -17% | 0.5 |
+| 2,000 lines of terminal output | 298.6 | 75.0 | -75% | 38.1 |
+| Ten-second mock agent turn | 910 | 868 | -5% | 353 |
+| Read a timeline | 6.5 | 4.7 | -27% | 2.8 |
+
+Private memory after the load is 171–188 MB (216–218 before, 212 on Node). Three seconds after
+start the worker holds 150 MB instead of 131 MB, because faster allocation gives the collector
+fewer early cycles; the idle collection two seconds later brings both to about 120 MB. The five
+binaries grow by 1.4 MB (1.0%).
+
+[Flamegraphs](porffor-flamegraph.html) show the worker before, after and as a difference.
+[Primitive sweeps](porffor-primitive-sweep.html) show CPU time per item from 1 to 10¹¹ items,
+measured, projected or impossible, and instructions for every primitive. Both pages are
+self-contained; the commands are at the end of this section.
+
+### What changed
+
+| Hot path | Before | After | Instructions per item |
+| --- | --- | --- | ---: |
+| Terminal frames between workers | A `Buffer` view per value | Short strings read in place | 3.7× fewer to read a frame |
+| `localeCompare` sort | Collation elements for every pair | Direct for ASCII letters and digits | 708,737 → 32,182 |
+| `Buffer.equals`, `compare` | JS loop | `memcmp` | 3,818 → 5 |
+| UTF-8 file to string | Per byte | Runs of ASCII, 32 bytes a step | 1,183 → 120 |
+| Base64 both ways, 12 bytes | JS loop | C table | 1,958 → 271 |
+| `crypto.randomUUID` | A system call each | Pool of 128 | 19,618 → 2,483 |
+| `includes` and `indexOf` | Generic equality | Scan by type | 233 → 37 |
+| Object spread | Key by key | Copy of shape and values | 4,134 → 1,054 |
+| `JSON.parse` of records | Every key parsed and looked up | Next key predicted from the shape | 11,058 → 4,017 |
+| Date to ISO text | Generic year search | Civil calendar arithmetic | 2,290 → 841 |
+| `structuredClone` of records | Class checks per object | Plain objects first | 18,506 → 7,640 |
+| Optional and non-plain property reads | Full lookup | Inline cache by type and shape | in the daemon load |
+
+Slower: `RegExp.test` by 11%, throwing and catching by 6%, `parseInt` by 5%.
+
+The collector let garbage reach twice the live heap while most of it survived. Above 32 MB it
+now stops at the live size: parsing 300,000 records peaks at 217 MB instead of 453 MB for 5%
+more instructions, and splitting a million-line string costs 11% more for 13% less memory.
+
+Filling an object with 65,535 keys was quadratic past 32,768 and is now linear. More keys than
+that silently emptied the object and now throw a `RangeError`; Node has no such limit.
+
+### Tried and rejected
+
+| Experiment | Result |
+| --- | --- |
+| Highlighter units at `-O2` instead of `-Oz` | 7.5% fewer instructions alone, none in the daemon diff, 213 KB more code |
+| Inline cache for regular expressions without own properties | No change in any regular expression case |
+| The protocol schema unit at `-O1` or `-Oz` | Still 230 s of one core: clang's scalar replacement on one function with over 8,000 locals |
+
+### What remains
+
+- Highlighting is most of a first diff and 2.4 times Node's cost. It is spread over the parser's
+  small methods, without a dominant frame.
+- Deleting keys from a large object rebuilds its key index: 13,200 instructions per key at
+  1,000 keys. No measured request does it.
+- `uint8` reads in a loop cost 16 times Node's, which compiles them to loads. That needs type
+  inference in Porffor, not another fast path.
+- Splitting large module initializers would shorten the longest compile unit, and with it the
+  build.
+
+Not measured: macOS, Windows, arm64, and real provider sessions.
+
+### Checks
+
+`make porffor-smoke` includes `porffor-node-parity-check`, which runs the changed builtins
+natively and under Node and compares the output. PTY, bcrypt, terminal, speech and CLI parity
+checks pass. Three CLI suite tests fail before and after, `37-hub-deploy`, `44-usage` and
+`47-hub-run`; `44-usage` needs a third-party plugin, which native builds refuse. On
+test262's Array, Date, Object, String and TypedArray directories, all 77 tests whose result
+differed under tcc, which crashes at random with both compilers, agree when built with clang.
+
+```sh
+node scripts/porffor-load.mjs <paseo> <web-ui-dir> [--perf out.data]
+python3 scripts/porffor-primitive-sweep.py --base <old> --new <new> \
+  --load base=<a.json> new=<b.json> node=<c.json> \
+  --out-json docs/porffor-primitive-sweep.json --out-html docs/porffor-primitive-sweep.html
+python3 scripts/porffor-flamegraph.py --before <old.data> --after <new.data> \
+  --out-json docs/porffor-flamegraph.json --out-html docs/porffor-flamegraph.html
+```
+
+`--from-json` redraws either page from its saved results.
+
 ## Paseo v0.22.4-8
 
 2026-12-25, quiet Linux x64 host (4-core Intel Xeon @ 2.00 GHz, 15.64 GiB RAM, glibc 2.39,
