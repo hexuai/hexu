@@ -3,7 +3,7 @@ import { spawn } from "./pty.mjs";
 
 const isWin = process.platform === "win32";
 const pty = isWin
-  ? spawn("cmd.exe", ["/Q", "/C", "echo ready && set /p line= && echo received: %line%"])
+  ? spawn("cmd.exe", ["/V:ON", "/Q", "/C", "echo ready && set /p line= && echo received: !line!"])
   : spawn("/bin/sh", ["-c", "stty -echo; echo ready; read line; stty size; printf 'received: %s\\n' \"$line\""]);
 let output = "";
 let sent = false;

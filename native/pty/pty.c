@@ -226,6 +226,7 @@ PTY_API int32_t pty_spawn_cstr(const char *file, const uint8_t *argv, size_t arg
   STARTUPINFOEXW siEx;
   memset(&siEx, 0, sizeof siEx);
   siEx.StartupInfo.cb = sizeof siEx;
+  siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   siEx.lpAttributeList = attrList;
 
   PROCESS_INFORMATION pi;
