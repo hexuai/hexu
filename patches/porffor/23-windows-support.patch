@@ -1720,7 +1720,7 @@ index 539f7d7..bee3c65 100644
  if (stdin !== _fileStdin) {
    // like node, an unread stdin doesn't keep the process alive
 diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
-index d9bd5c1..0f31824 100644
+index d9bd5c1..d363d37 100644
 --- a/runtime/node/internal/uv.js
 +++ b/runtime/node/internal/uv.js
 @@ -782,11 +782,13 @@ export const pipeOpen = (handle, fd) => {
@@ -1750,6 +1750,24 @@ index d9bd5c1..0f31824 100644
 +      else ${err} = setsockopt(sock, IPPROTO_IP, IP_TOS, (const char*)&v, sizeof(v));
      if (${err}) ${err} = -errno;
    }
+ }`;
+@@ -1036,7 +1039,16 @@ export const tcpOpen = (handle, fd) => {
+ export const guessHandle = fd => {
+   let out;
+   Porffor.c`{
+-  const uv_handle_type t = uv_guess_handle((uv_file)porf_jv_val(${fd}));
++  uv_handle_type t = uv_guess_handle((uv_file)porf_jv_val(${fd}));
++#ifdef _WIN32
++  if (t == UV_UNKNOWN_HANDLE) {
++    int so_type = 0, so_len = sizeof(so_type);
++    if (getsockopt((SOCKET)(uintptr_t)porf_jv_val(${fd}), SOL_SOCKET, SO_TYPE, (char*)&so_type, &so_len) == 0) {
++      if (so_type == SOCK_STREAM) t = UV_TCP;
++      else if (so_type == SOCK_DGRAM) t = UV_UDP;
++    }
++  }
++#endif
+   const char *name = t == UV_TCP ? "TCP" : t == UV_TTY ? "TTY" : t == UV_UDP ? "UDP" : t == UV_NAMED_PIPE ? "PIPE" : t == UV_FILE ? "FILE" : "UNKNOWN";
+   ${out} = porf_bstr_of(name, strlen(name));
  }`;
 diff --git a/runtime/node/module.js b/runtime/node/module.js
 index 79cbe35..af32d57 100644
