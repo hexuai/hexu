@@ -284,7 +284,7 @@ $(SHERPA_HEADER):
 	mkdir -p "$(@D)"
 	@set -eu; tmp=$$(mktemp "$(@D)/c-api.h.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
 	  curl -fsSL https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.12.28/sherpa-onnx/c-api/c-api.h -o "$$tmp"; \
-	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c; \
+	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c -; \
 	  mv "$$tmp" "$@"
 
 .PHONY: porffor-speech-worker porffor-speech-check

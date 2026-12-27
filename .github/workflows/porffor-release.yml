@@ -158,7 +158,7 @@ jobs:
           verify_archive() {
             sha256_check() {
               if command -v sha256sum >/dev/null 2>&1; then
-                sha256sum --check "$@"
+                sha256sum -c "$@"
               else
                 shasum -a 256 -c "$@"
               fi
@@ -221,10 +221,7 @@ jobs:
           path: |
             dist/paseo-*-porffor-${{ matrix.host }}.tar.gz
             dist/paseo-*-porffor-${{ matrix.host }}.tar.gz.sha256
-            dist/tp-${{ matrix.host }}
-            dist/tp-${{ matrix.host }}.sha256
-            dist/tp-${{ matrix.host }}.exe
-            dist/tp-${{ matrix.host }}.exe.sha256
+            dist/tp-${{ matrix.host }}*
           if-no-files-found: error
 
       - name: Compare with Node Paseo
