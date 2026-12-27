@@ -94,7 +94,7 @@ index 981c0ba..7252279 100755
  }
  
 diff --git a/compiler/render.js b/compiler/render.js
-index 595bed7..16171a8 100644
+index 595bed7..f6eca01 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
 @@ -152,7 +152,8 @@ const DATA_MAP = `#include <fcntl.h>
@@ -332,7 +332,7 @@ index 595bed7..16171a8 100644
  #endif
    porf_heap_committed = wanted;
  }
-@@ -4296,17 +4345,37 @@ const RUNTIME_HEAD = (prefs, toStr = null, iterClose = null, bigints = true, fat
+@@ -4296,17 +4345,38 @@ const RUNTIME_HEAD = (prefs, toStr = null, iterClose = null, bigints = true, fat
  #include <stdio.h>
  #include <stdlib.h>
  #include <setjmp.h>
@@ -361,6 +361,7 @@ index 595bed7..16171a8 100644
 +#include <io.h>
 +#include <direct.h>
 +#include <process.h>
++#include <locale.h>
 +#define getentropy(buf, len) (BCryptGenRandom(NULL, (PUCHAR)(buf), (ULONG)(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1)
 +#else
 +#include <sys/random.h>
@@ -372,7 +373,7 @@ index 595bed7..16171a8 100644
  #include <time.h>
  #if defined(__APPLE__) && !defined(__TINYC__)
  #include <mach-o/dyld.h>
-@@ -4645,6 +4714,17 @@ static int porf_tz_known(void) {
+@@ -4645,6 +4715,17 @@ static int porf_tz_known(void) {
  // local offset in ms at utc t, and its abbreviation
  static f64 porf_tz_offset_at(f64 t, char* name) {
    const time_t s = (time_t)floor(t / 1000.0);
@@ -390,7 +391,7 @@ index 595bed7..16171a8 100644
    struct tm tm;
    if (!porf_tz_known() || localtime_r(&s, &tm) == NULL) {
      if (name) strcpy(name, "UTC");
-@@ -4658,6 +4738,7 @@ static f64 porf_tz_offset_at(f64 t, char* name) {
+@@ -4658,6 +4739,7 @@ static f64 porf_tz_offset_at(f64 t, char* name) {
      name[n] = 0;
    }
    return (f64)tm.tm_gmtoff * 1000.0;
@@ -398,7 +399,7 @@ index 595bed7..16171a8 100644
  }
  
  // offsets change at most once an hour
-@@ -4734,10 +4815,15 @@ ${st}i32 porf_local_zone_id(char* out, i32 cap) {
+@@ -4734,10 +4816,15 @@ ${st}i32 porf_local_zone_id(char* out, i32 cap) {
    if (tz && tz[0]) {
      if (tz[0] == ':') tz++;
    } else {
@@ -414,7 +415,7 @@ index 595bed7..16171a8 100644
    }
    const char* z = strstr(tz, "zoneinfo/");
    if (z) tz = z + 9;
-@@ -4797,7 +4883,7 @@ PORF_NORETURN ${st}void porf_throw(jsval v) {
+@@ -4797,7 +4884,7 @@ PORF_NORETURN ${st}void porf_throw(jsval v) {
    porf_exception = v;
  ${iterClose ? `  porf_iter_unwind();
  ` : ''}\
@@ -423,7 +424,7 @@ index 595bed7..16171a8 100644
  ${fatal ? `  ${fatal}(v);
  ` : ''}\
  ${toStr ? `
-@@ -4861,8 +4947,12 @@ ${st}__attribute__((noinline)) void porf_scrub_stack(void) {
+@@ -4861,8 +4948,12 @@ ${st}__attribute__((noinline)) void porf_scrub_stack(void) {
  ${st}void porf_idle_sleep(f64 ms) {
    const i64 idle_in = porf_gc_idle_due();
    const f64 now = idle_in >= 0 && (f64)idle_in < ms ? (f64)idle_in : ms;
@@ -436,7 +437,7 @@ index 595bed7..16171a8 100644
    if (now == ms) return;
    porf_gc_idle();
    porf_idle_sleep(ms - now);
-@@ -4993,7 +5083,7 @@ static void porf_iter_unwind(void) {
+@@ -4993,7 +5084,7 @@ static void porf_iter_unwind(void) {
      const jsval rec = porf_iter_open;
      porf_iter_open = porf_arr_get((u32)rec.val, 4);
      const i32 depth = porf_try_depth++;
@@ -445,7 +446,7 @@ index 595bed7..16171a8 100644
        else if (porf_jv_eq(exception, porf_box(0.0, ${TYPES.__porffor_generator}))) exception = porf_exception;
      porf_try_depth = depth;
    }
-@@ -6568,7 +6658,27 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
+@@ -6568,7 +6659,28 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
  
  static int porf_argc;
  static char** porf_argv;
@@ -468,6 +469,7 @@ index 595bed7..16171a8 100644
 +#endif
  static void porf_init(int argc, char** argv) {
 +#ifdef _WIN32
++  setlocale(LC_CTYPE, ".UTF8");
 +  AddVectoredExceptionHandler(1, porf_win_crash);
 +#endif
    porf_argc = argc;
