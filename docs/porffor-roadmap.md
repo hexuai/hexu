@@ -55,8 +55,11 @@ Compiler patch 13 uses libuv instead and is drafted for [upstream](porffor-upstr
 Passed on 2026-12-25 with patch 13: no failed request in three hours, idle CPU at or below
 Node's, and a flat heap without agent turns ([results](performance.md#three-hour-soak)).
 
-**Still open.** How the daemon fails near Porffor's 2 GiB heap limit, and heap growth with
-a real agent provider.
+On alpha 28 the heap grew under a load on real state; on alpha 30 it stayed flat for 2.5
+hours ([results](porffor-port.md#porffor-alpha-30)).
+
+**Still open.** How the daemon fails near Porffor's 2 GiB heap limit, and heap growth over
+several days or with a real agent provider.
 
 ## E5: profile-guided build
 

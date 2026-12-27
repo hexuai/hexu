@@ -165,5 +165,5 @@ serve a socket that another listener accepted.
 
 ## Open questions
 
-- Whether the collector keeps a long-running daemon under alpha 28's 2 GiB limit.
+- Whether the collector keeps a daemon under the 2 GiB limit for days. Alpha 30 did for 2.5 hours.
 - Why the idle daemon uses more than twice Node's CPU.

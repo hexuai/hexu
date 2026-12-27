@@ -42,6 +42,28 @@ machine:
 Without patch `16`, hosts with libuv older than 1.53 start child processes with `fork`
 instead of `posix_spawn`. Large chunked HTTP responses (patch `20`) were not measured.
 
+Worker memory under the same load on a copy of real state (agents, plugins and Git
+requests at a fixed pace):
+
+| Build | Run | Operations | Mean RSS, first half | Second half | At the end |
+| --- | --- | --- | --- | --- | --- |
+| Alpha 28 | 148 min | 47,771 | 628 MB | 906 MB | 1,008 MB |
+| Alpha 30 | 151 min | 54,115 | 333 MB | 301 MB | 322 MB |
+| Node.js | 151 min | 63,866 | 420 MB | 413 MB | 453 MB |
+
+Means leave out the first five minutes. About 10% of the operations return errors on all
+three builds.
+
+Browser suite: all eight shards ran without a crash, and 70 of about 1,480 tests failed.
+Rerun with OpenCode 1 and longer time limits, all but these passed:
+
+- Six fail the same way on Node.js: `agent-consecutive-turns` (three), `composer-autocomplete:956`,
+  `new-workspace-isolation-memory:49` and `plugin-theme:98`.
+- `plugin-management:424` expects the app's "Allow plugin" dialog after a second install. A
+  compiled plugin starts sooner, so the dialog opens first and covers the button.
+- Tests that install a plugin with server code need more than their 10 s assertion limit for
+  the first compile.
+
 ## External plugins without Node.js
 
 2026-12-28. The package ships Paseo's plugin compiler and Porffor, both compiled by Porffor,
