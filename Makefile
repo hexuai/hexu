@@ -25,6 +25,7 @@ PORFFOR_SUPERVISOR_OPT ?= -Os -s -j=$(PORFFOR_JOBS)
 PORFFOR_WORKER_OPT ?= -O2 -s -j=$(PORFFOR_JOBS) --compress-data
 NPM ?= npm
 NODE ?= node
+SHA256SUM := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256)
 
 # Host platform for archive and installer names.
 UNAME_S := $(shell uname -s)
@@ -245,26 +246,35 @@ cp "$(OPENCODE_DIST)/v2/bridge-plugin.bundle.mjs" "$(OPENCODE_DIST)/v2/state.mjs
 cp "$(PASEO)/LICENSE" "$(PASEO)/packages/server/package.json" "$(1)/";
 endef
 
-ifeq ($(UNAME_S),Linux)
-  PORFFOR_SPEECH_FILES := paseo-speech-worker libpaseo-sherpa.so libsherpa-onnx-c-api.so libonnxruntime.so
+ifneq ($(filter Linux Darwin,$(UNAME_S)),)
   PORFFOR_SPEECH_TARGET := porffor-speech-worker
   SHERPA_PLATFORM_PKG := $(PASEO)/node_modules/sherpa-onnx-$(HOST_NAME)
   SHERPA_INCLUDE := $(BUILD_DIR)/porffor/sherpa-include
   SHERPA_HEADER := $(SHERPA_INCLUDE)/sherpa-onnx/c-api/c-api.h
   SHERPA_HEADER_SHA256 := 47c30e8f60e8cd78ca34acac2623f33aec3a3dc93b1994d36ec789db06e1d9de
+ifeq ($(UNAME_S),Darwin)
+  PORFFOR_SPEECH_LIB := libpaseo-sherpa.dylib
+  PORFFOR_SPEECH_LINK := -dynamiclib -Wl,-rpath,@loader_path
+  PORFFOR_SPEECH_GLOBS := libsherpa-onnx-c-api.dylib libonnxruntime*.dylib
+else
+  PORFFOR_SPEECH_LIB := libpaseo-sherpa.so
+  PORFFOR_SPEECH_LINK := -shared -Wl,-rpath,'$$ORIGIN'
+  PORFFOR_SPEECH_GLOBS := libsherpa-onnx-c-api.so libonnxruntime.so
+endif
+  PORFFOR_SPEECH_FILES := paseo-speech-worker $(PORFFOR_SPEECH_LIB)
 
 $(SHERPA_HEADER):
 	mkdir -p "$(@D)"
 	@set -eu; tmp=$$(mktemp "$(@D)/c-api.h.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
 	  curl -fsSL https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.12.28/sherpa-onnx/c-api/c-api.h -o "$$tmp"; \
-	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | sha256sum --check; \
+	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c; \
 	  mv "$$tmp" "$@"
 
 .PHONY: porffor-speech-worker porffor-speech-check
 porffor-speech-worker: porffor-build $(SHERPA_HEADER)
-	$(CXX) -std=c++17 -O2 -fPIC -shared -pthread -I"$(SHERPA_INCLUDE)" "$(ROOT)/native/sherpa/sherpa_shim.cc" \
-	  -L"$(SHERPA_PLATFORM_PKG)" -Wl,-rpath,'$$ORIGIN' -lsherpa-onnx-c-api -o "$(BUILD_DIR)/porffor/libpaseo-sherpa.so"
-	cp "$(SHERPA_PLATFORM_PKG)/libsherpa-onnx-c-api.so" "$(SHERPA_PLATFORM_PKG)/libonnxruntime.so" "$(BUILD_DIR)/porffor/"
+	$(CXX) -std=c++17 -O2 -fPIC $(PORFFOR_SPEECH_LINK) -pthread -I"$(SHERPA_INCLUDE)" "$(ROOT)/native/sherpa/sherpa_shim.cc" \
+	  -L"$(SHERPA_PLATFORM_PKG)" -lsherpa-onnx-c-api -o "$(BUILD_DIR)/porffor/$(PORFFOR_SPEECH_LIB)"
+	cp -P $(addprefix "$(SHERPA_PLATFORM_PKG)"/,$(PORFFOR_SPEECH_GLOBS)) "$(BUILD_DIR)/porffor/"
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) \
 	  "--alias:./sherpa-onnx-node-loader.js=$(ROOT)/native/sherpa/porffor.ts" \
 	  packages/server/src/server/speech/providers/local/worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-speech-worker"
@@ -347,7 +357,7 @@ dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker tp
 	$(MAKE) porffor-package
 	cp "$(BUILD_DIR)/tp-$(HOST_NAME)" "$(DIST_DIR)/"
-	cd "$(DIST_DIR)" && sha256sum "tp-$(HOST_NAME)" > "tp-$(HOST_NAME).sha256"
+	cd "$(DIST_DIR)" && $(SHA256SUM) "tp-$(HOST_NAME)" > "tp-$(HOST_NAME).sha256"
 
 PASEO_VERSION = $(shell $(NODE) -p 'require(process.argv[1]).version' "$(PASEO)/packages/server/package.json")
 PORFFOR_PACKAGE_NAME = paseo-$(PASEO_VERSION)-porffor-$(HOST_NAME)
@@ -367,10 +377,10 @@ porffor-package: porffor-web-ui
 	  dest="$$stage/$(PORFFOR_PACKAGE_NAME)"; \
 	  $(call copy_porffor_assets,$$dest) \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
-	  cp $(addprefix "$(BUILD_DIR)/porffor/",paseo paseo-daemon paseo-worker paseo-terminal-worker $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
+	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo paseo-daemon paseo-worker paseo-terminal-worker $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) $(if $(PORFFOR_SPEECH_GLOBS),$(addprefix "$(BUILD_DIR)/porffor"/,$(PORFFOR_SPEECH_GLOBS))) "$$dest/"; \
 	  cd "$$stage"; \
 	  tar -czf "$(PORFFOR_PACKAGE_NAME).tar.gz" "$(PORFFOR_PACKAGE_NAME)"; \
-	  sha256sum "$(PORFFOR_PACKAGE_NAME).tar.gz" > "$(PORFFOR_PACKAGE_NAME).tar.gz.sha256"; \
+	  $(SHA256SUM) "$(PORFFOR_PACKAGE_NAME).tar.gz" > "$(PORFFOR_PACKAGE_NAME).tar.gz.sha256"; \
 	  mv "$(PORFFOR_PACKAGE_NAME).tar.gz" "$(PORFFOR_PACKAGE_NAME).tar.gz.sha256" "$(DIST_DIR)/"
 
 SERVER_DIST := $(PASEO)/packages/server/dist/server

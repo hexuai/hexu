@@ -31,9 +31,22 @@ concurrency:
 
 jobs:
   build:
-    name: Build and verify Linux x64
-    runs-on: ubuntu-24.04
+    name: Build and verify ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x64
+            label: Linux x64
+            runner: ubuntu-24.04
+          - host: darwin-arm64
+            label: macOS arm64
+            runner: macos-15
+          - host: darwin-x64
+            label: macOS x64
+            runner: macos-15-intel
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -50,38 +63,73 @@ jobs:
           version=$(node -p 'require("./paseo/packages/server/package.json").version')
           # A -N suffix marks a rebuild of the same Paseo version.
           [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-[1-9][0-9]*)?$ ]]
-      - name: Install native build dependencies
+      - name: Install native build dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
             libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+      - name: Install native build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libuv openssl@3 brotli zstd pkg-config
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          cat > "$RUNNER_TEMP/pkgconfig/zlib.pc" <<'EOF'
+          Name: zlib
+          Description: macOS system zlib
+          Version: 1.2.12
+          Libs: -lz
+          EOF
+          printf 'PKG_CONFIG_PATH=%s\n' \
+            "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" \
+            >> "$GITHUB_ENV"
       # Porffor recompiles only the C units whose content changed.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/porffor
-          key: porffor-units-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
-          restore-keys: porffor-units-
+          key: porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
+          restore-keys: porffor-units-${{ matrix.host }}-
       - name: Prepare pinned Porffor compiler
         run: make porffor-compiler
       - name: Build release assets
         run: |
           make porffor-smoke
+          make porffor-pty-check
           make porffor-deps
           make dist
       - name: Verify the installed archive
         id: archive_verification
+        env:
+          HOST_NAME: ${{ matrix.host }}
         run: |
           verification_log="$RUNNER_TEMP/archive-verification.log"
           verify_archive() {
+            sha256_check() {
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum --check "$@"
+              else
+                shasum -a 256 -c "$@"
+              fi
+            }
             cd dist
             version=$(node -p 'require("../paseo/packages/server/package.json").version')
-            archive="paseo-$version-porffor-linux-x64.tar.gz"
-            sha256sum --check "$archive.sha256" tp-linux-x64.sha256
+            archive="paseo-$version-porffor-$HOST_NAME.tar.gz"
+            sha256_check "$archive.sha256" "tp-$HOST_NAME.sha256"
             prefix="$RUNNER_TEMP/installed"
-            PATH=/usr/bin:/bin TP_PREFIX="$prefix" ./tp-linux-x64 install "$archive"
+            PATH=/usr/bin:/bin TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
             test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
             cd ..
             candidate=$(readlink -f "$prefix/bin/paseo")
+            if [ "$(uname -s)" = "Darwin" ]; then
+              for bin in "$candidate" "$(dirname "$candidate")/paseo-daemon" \
+                "$(dirname "$candidate")/paseo-worker" "$(dirname "$candidate")/paseo-terminal-worker" \
+                "$(dirname "$candidate")/paseo-speech-worker" "$PWD/dist/tp-$HOST_NAME"; do
+                if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local/opt'; then
+                  echo "Unexpected Homebrew dynamic library dependency in $bin" >&2
+                  exit 1
+                fi
+              done
+            fi
             (
               mv paseo paseo-build-source
               trap 'mv paseo-build-source paseo' EXIT
@@ -105,12 +153,12 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: porffor-linux-x64
+          name: porffor-${{ matrix.host }}
           path: |
-            dist/paseo-*-porffor-linux-x64.tar.gz
-            dist/paseo-*-porffor-linux-x64.tar.gz.sha256
-            dist/tp-linux-x64
-            dist/tp-linux-x64.sha256
+            dist/paseo-*-porffor-${{ matrix.host }}.tar.gz
+            dist/paseo-*-porffor-${{ matrix.host }}.tar.gz.sha256
+            dist/tp-${{ matrix.host }}
+            dist/tp-${{ matrix.host }}.sha256
           if-no-files-found: error
 
       - name: Compare with Node Paseo
@@ -127,7 +175,7 @@ jobs:
           python3 scripts/porffor-bench.py "$candidate" "$web" \
             --requests 100 | tee benchmark-results/porffor.json
           {
-            printf '## Paseo %s performance\n\n' "$version"
+            printf '## Paseo %s performance (%s)\n\n' "$version" "${{ matrix.label }}"
             for variant in node porffor; do
               printf '### %s\n\n```json\n' "$variant"
               cat "benchmark-results/$variant.json"
@@ -137,7 +185,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && inputs.compare_performance && steps.archive_verification.outputs.smoke_passed == 'true' }}
         with:
-          name: paseo-performance
+          name: paseo-performance-${{ matrix.host }}
           path: benchmark-results
           if-no-files-found: error
 
@@ -152,16 +200,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: porffor-linux-x64
+          pattern: porffor-*
+          merge-multiple: true
           path: release
       - name: Publish verified assets
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          archives=(paseo-*-porffor-linux-x64.tar.gz)
-          test "${#archives[@]}" -eq 1
-          archive=${archives[0]}
-          sha256sum --check "$archive.sha256" tp-linux-x64.sha256
+          shopt -s nullglob
+          sums=(*.sha256)
+          test "${#sums[@]}" -gt 0
+          for sum in "${sums[@]}"; do
+            sha256sum --check "$sum"
+          done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --generate-notes "$archive" "$archive.sha256" tp-linux-x64 tp-linux-x64.sha256
+            --verify-tag --latest --generate-notes -- *
