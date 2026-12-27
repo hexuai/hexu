@@ -286,11 +286,17 @@ const SherpaOnnxGeneratedAudio *job_audio(int32_t job) {
 
 }  // namespace
 
+#ifdef _WIN32
+#define SX_API __declspec(dllexport)
+#else
+#define SX_API
+#endif
+
 extern "C" {
 
 // Copies the message of the last failure on this thread into out and returns
 // its full length.
-int32_t sx_last_error(uint8_t *out, size_t out_bytes) {
+SX_API int32_t sx_last_error(uint8_t *out, size_t out_bytes) {
   try {
     return copy_out(last_error, out, out_bytes);
   } catch (...) {
