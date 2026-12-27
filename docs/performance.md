@@ -84,8 +84,9 @@ Not measured: macOS, Windows, arm64, and real provider sessions.
 
 `make porffor-smoke` includes `porffor-node-parity-check`, which runs the changed builtins
 natively and under Node and compares the output. PTY, bcrypt, terminal, speech and CLI parity
-checks pass. Three CLI suite tests fail before and after, `37-hub-deploy`, `44-usage` and
-`47-hub-run`; `44-usage` needs a third-party plugin, which native builds refuse. On
+checks pass. The CLI suite passes 51 of 52 tests: `44-usage` fails before and after, because it
+needs a third-party plugin, which native builds refuse. `37-hub-deploy` and `47-hub-run` failed
+before and pass since patch 26 removed the `node:readline` import cycle. On
 test262's Array, Date, Object, String and TypedArray directories, all 77 tests whose result
 differed under tcc, which crashes at random with both compilers, agree when built with clang.
 
