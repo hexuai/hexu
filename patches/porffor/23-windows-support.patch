@@ -1402,6 +1402,34 @@ index 0e17be8..40adc96 100644
  #ifdef O_SYMLINK
    ${oSymlink} = O_SYMLINK;
  #endif
+diff --git a/runtime/node/internal/fs/watchers.js b/runtime/node/internal/fs/watchers.js
+index 009e135..c029596 100644
+--- a/runtime/node/internal/fs/watchers.js
++++ b/runtime/node/internal/fs/watchers.js
+@@ -3,7 +3,7 @@ import { EventEmitter } from '../../events.js';
+ import { basename, join, resolve } from '../../path.js';
+ import { setInterval, clearInterval } from '../../timers.js';
+ import { nextTick } from '../loop.js';
+-import { startWatch, refWatch, stopWatch } from '../uv.js';
++import { startWatch, refWatch, stopWatch, uvException } from '../uv.js';
+ import { validateFunction } from '../validators.js';
+ import * as binding from './binding.js';
+ import { Stats, getOptions, getValidatedPath } from './utils.js';
+@@ -44,12 +44,12 @@ class FSWatcher extends EventEmitter {
+       if (this.#handle === null) return;
+       if (status < 0) {
+         this.close();
+-        this.emit('error', Object.assign(binding.uvException(-status, 'watch', path), { filename: path }));
++        this.emit('error', Object.assign(uvException(status, 'watch'), { path, filename: path }));
+         return;
+       }
+       this.emit('change', status === 1 ? 'rename' : 'change', name);
+     });
+-    if (status < 0) throw Object.assign(binding.uvException(-status, 'watch', path), { filename: path });
++    if (status < 0) throw Object.assign(uvException(status, 'watch'), { path, filename: path });
+     this.#handle = handle;
+     if (!persistent) refWatch(handle, false);
+   }
 diff --git a/runtime/node/internal/glob.js b/runtime/node/internal/glob.js
 index 57455ea..c9294f9 100644
 --- a/runtime/node/internal/glob.js
