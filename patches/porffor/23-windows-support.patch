@@ -600,17 +600,23 @@ index 595bed7..f6eca01 100644
    porf_argv = argv;
    porf_arena_init();
 diff --git a/compiler/uwebsockets.js b/compiler/uwebsockets.js
-index b8d621c..a18010a 100644
+index b8d621c..72227fe 100644
 --- a/compiler/uwebsockets.js
 +++ b/compiler/uwebsockets.js
-@@ -50,6 +50,7 @@ export const cachedDep = (name, files, fill) => {
+@@ -50,10 +50,11 @@ export const cachedDep = (name, files, fill) => {
  export const ensureUWebSockets = () => {
    return cachedDep(`uWebSockets-${UWS_COMMIT}-${hashId(patches.join(''))}${Prefs.musl ? '-musl' : ''}`, [ 'src/App.h', 'uSockets/src' ], dir => {
      run('git', [ 'init' ], { cwd: dir });
 +    run('git', [ 'config', 'core.autocrlf', 'false' ], { cwd: dir });
      run('git', [ 'remote', 'add', 'origin', UWS_REPO_URL ], { cwd: dir });
      run('git', [ 'fetch', '--depth', '1', 'origin', UWS_COMMIT ], { cwd: dir });
-     run('git', [ 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
+-    run('git', [ 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
+-    run('git', [ 'submodule', 'update', '--init', '--depth', '1', 'uSockets' ], { cwd: dir });
++    run('git', [ '-c', 'core.autocrlf=false', 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
++    run('git', [ '-c', 'core.autocrlf=false', 'submodule', 'update', '--init', '--depth', '1', 'uSockets' ], { cwd: dir });
+     for (const patch of patches) run('git', [ 'apply' ], { cwd: dir, input: patch });
+   });
+ };
 @@ -93,7 +94,7 @@ export const uwsBuild = (cc, cxx, cflags, ssl) => {
      unit: { name: 'porf_uws.cpp', c: uwsShim },
      cxxflags: [
