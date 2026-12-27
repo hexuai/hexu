@@ -15,7 +15,7 @@ PORFFOR_REPO ?= https://github.com/CanadaHonk/porffor.git
 PORFFOR_REVISION := $(shell cat "$(ROOT)/porffor-revision")
 PORFFOR_KEY := $(shell cat "$(ROOT)/porffor-revision" "$(PATCH_DIR)"/porffor/*.patch | git hash-object --stdin | cut -c1-12)
 PORFFOR_DIR ?= $(ROOT)/.scratch/porffor/$(PORFFOR_KEY)
-PORF ?= $(NODE) --max-old-space-size=8192 --experimental-import-text $(PORFFOR_DIR)/runtime/index.js
+PORF ?= $(NODE) --max-old-space-size=8192 $(if $(EXE),,--stack-size=4096) --experimental-import-text $(PORFFOR_DIR)/runtime/index.js
 PORFFOR_JOBS ?= 4
 # CLI and helper workers use uncompressed -Oz for small binaries and demand-paged startup.
 PORFFOR_OPT ?= -Oz -s -j=$(PORFFOR_JOBS)
