@@ -112,8 +112,10 @@ function unpack(tarball: string, tag: string): void {
   const stage = join(OPT, ".stage");
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
-  // tar(1): the runtime has no tar or gzip reader.
-  const tar = spawnSync("tar", ["-xzf", tarball, "-C", stage], { stdio: "inherit" });
+  // tar(1): the runtime has no tar or gzip reader. On Windows prefer System32 bsdtar over MSYS GNU tar.
+  const winTar = IS_WIN ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "";
+  const tarBin = IS_WIN && existsSync(winTar) ? winTar : "tar";
+  const tar = spawnSync(tarBin, ["-xzf", tarball, "-C", stage], { stdio: "inherit" });
   if (tar.status !== 0) fail(`tar failed on ${tarball}`);
   if (!existsSync(join(stage, name, `paseo${EXE}`))) fail(`${tarball} holds no ${name}/paseo${EXE}`);
   rmSync(join(OPT, name), { recursive: true, force: true });

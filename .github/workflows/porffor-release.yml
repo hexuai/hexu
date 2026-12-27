@@ -136,6 +136,7 @@ jobs:
           path: ~/.cache/porffor
           key: porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
           restore-keys: porffor-units-${{ matrix.host }}-
+          save-always: true
       - name: Prepare pinned Porffor compiler
         shell: bash
         run: make porffor-compiler
