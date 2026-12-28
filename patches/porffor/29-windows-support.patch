@@ -1040,10 +1040,22 @@ index 18a57cf..6aed738 100644
    for (let i = 1; i < parts.length; i++) {
      const next = `${real}/${parts[i]}`;
 diff --git a/runtime/node/internal/bytes.js b/runtime/node/internal/bytes.js
-index 87a56f0..1da4a63 100644
+index 87a56f0..cc5ba23 100644
 --- a/runtime/node/internal/bytes.js
 +++ b/runtime/node/internal/bytes.js
-@@ -213,11 +213,19 @@ const writeNative = (fd, data, bytes, len) => {
+@@ -1,6 +1,10 @@
+ import '../c-helpers.js';
+ 
+-Porffor.c`#include <poll.h>`;
++Porffor.c`
++#ifndef _WIN32
++#include <poll.h>
++#endif
++`;
+ 
+ const copyFree = (view, p, n) => {
+   Porffor.c`memcpy(porf_node_u8(${view}), (char*)(u64)porf_jv_val(${p}), (size_t)porf_jv_val(${n})); free((void*)(u64)porf_jv_val(${p}));`;
+@@ -213,11 +217,19 @@ const writeNative = (fd, data, bytes, len) => {
    for (size_t off = 0; off < n;) {
      const ssize_t w = write(f, p + off, n - off);
      if (w >= 0) off += w;
@@ -1198,6 +1210,38 @@ index efcdfd2..67ddea3 100644
  })();
  
  export const getcwd = () => {
+diff --git a/runtime/node/internal/loop.js b/runtime/node/internal/loop.js
+index fb17fd6..4db0c61 100644
+--- a/runtime/node/internal/loop.js
++++ b/runtime/node/internal/loop.js
+@@ -3,11 +3,13 @@ import { errInvalidArgType } from './errors.js';
+ 
+ Porffor.c`
+ #include <errno.h>
++#ifndef _WIN32
+ #include <poll.h>
+ #ifndef __APPLE__
+ #include <stdio_ext.h>
+ #define fpurge __fpurge
+ #endif
++#endif
+ `;
+ 
+ const getContext = () => __Porffor_promise_getContext();
+@@ -38,9 +40,13 @@ const checkConsole = () => {
+   let failed = 0, message;
+   Porffor.c`if (ferror(stdout)) {
+   // flushing again gives the errno
++#ifdef _WIN32
++  int err = fflush(stdout) ? errno : 0;
++#else
+   int err;
+   while ((err = fflush(stdout) ? errno : 0) == EAGAIN) poll(&(struct pollfd){ 1, POLLOUT, 0 }, 1, -1);
+   if (err) fpurge(stdout);
++#endif
+   clearerr(stdout);
+   ${failed} = err;
+   ${message} = porf_bstr_of(strerror(err), strlen(strerror(err)));
 diff --git a/runtime/node/internal/stdin.js b/runtime/node/internal/stdin.js
 index e382f37..3f8bece 100644
 --- a/runtime/node/internal/stdin.js
@@ -1252,6 +1296,27 @@ index a95e669..d675867 100644
    const char *name = t == UV_TCP ? "TCP" : t == UV_TTY ? "TTY" : t == UV_UDP ? "UDP" : t == UV_NAMED_PIPE ? "PIPE" : t == UV_FILE ? "FILE" : "UNKNOWN";
    ${out} = porf_bstr_of(name, strlen(name));
  }`;
+diff --git a/runtime/node/internal/web.js b/runtime/node/internal/web.js
+index f128b81..046128b 100644
+--- a/runtime/node/internal/web.js
++++ b/runtime/node/internal/web.js
+@@ -9,7 +9,15 @@ const nav = navigator;
+ 
+ const cpuCount = () => {
+   let out = 0;
+-  Porffor.c`${out} = sysconf(_SC_NPROCESSORS_ONLN);`;
++  Porffor.c`
++#ifdef _WIN32
++  SYSTEM_INFO si;
++  GetSystemInfo(&si);
++  ${out} = (f64)si.dwNumberOfProcessors;
++#else
++  ${out} = sysconf(_SC_NPROCESSORS_ONLN);
++#endif
++`;
+   return out;
+ };
+ 
 diff --git a/runtime/node/module.js b/runtime/node/module.js
 index 79cbe35..af32d57 100644
 --- a/runtime/node/module.js
@@ -1862,10 +1927,23 @@ index b2b11b4..18ddef2 100644
    for (const byte of encodeUtf8(resolved.toWellFormed())) path += filePathSafe[byte] === 1 ? String.fromCharCode(byte) : `%${byte < 16 ? '0' : ''}${byte.toString(16).toUpperCase()}`;
    return new URL(`file://${path}`);
 diff --git a/runtime/node/worker_threads.js b/runtime/node/worker_threads.js
-index 5f834be..e3e5111 100644
+index 5f834be..12ba59d 100644
 --- a/runtime/node/worker_threads.js
 +++ b/runtime/node/worker_threads.js
-@@ -286,7 +286,9 @@ const readLine = fd => {
+@@ -14,7 +14,11 @@ import { errWorkerUnserializableError } from './internal/errors.js';
+ import * as uv from './internal/uv.js';
+ 
+ // recv() for the ipc pipe below
+-Porffor.c`#include <sys/socket.h>`;
++Porffor.c`
++#ifndef _WIN32
++#include <sys/socket.h>
++#endif
++`;
+ 
+ export const SHARE_ENV = Symbol.for('nodejs.worker_threads.SHARE_ENV');
+ 
+@@ -286,7 +290,9 @@ const readLine = fd => {
    const i32 f = (i32)porf_jv_val(${fd});
    size_t cap = 65536, len = 0;
    char *buf = malloc(cap), *end = NULL;
