@@ -1547,6 +1547,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if row.selected || row.submenu || !(row.detail.is_empty() || row.detail_at_edge) {
         right -= 22.0;
     }
+    let mut cut_off = false;
     if !row.detail.is_empty() {
         let avail = (right - left).max(0.0);
         let label_w = cached_no_wrap_galley(
@@ -1557,7 +1558,8 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         )
         .size()
         .x;
-        let max_detail = (avail - label_w.min(avail * 0.5) - 10.0).max(avail * 0.5);
+        // The label is what the row is picked by, so it is cut after the detail.
+        let max_detail = avail - label_w.min(avail * 0.65) - 10.0;
         let galley = truncated_galley(
             ui.painter(),
             row.detail,
@@ -1565,6 +1567,15 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
             p.foreground_extra_muted,
             max_detail,
         );
+        let whole_w = cached_no_wrap_galley(
+            ui.painter(),
+            row.detail,
+            ui_font(Weight::Regular, 12.0),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+        cut_off = label_w + whole_w + 10.0 > avail;
         right -= galley.size().x;
         ui.painter().galley(
             Pos2::new(right, row_galley_top(ui.painter(), cy, &galley)),
@@ -1593,7 +1604,11 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if resp.clicked() && !row.submenu {
         ui.close();
     }
-    resp
+    if !cut_off || !resp.contains_pointer() {
+        return resp;
+    }
+    let whole = format!("{} · {}", row.label, row.detail);
+    text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
 
 /// How wide a menu has to be for rows with these labels and details, within reason.
