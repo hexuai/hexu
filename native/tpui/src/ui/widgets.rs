@@ -308,6 +308,7 @@ pub fn paint_spinner(
 pub struct IconButton<'a> {
     icon: Icon,
     tooltip: &'a str,
+    tooltip_palette: Option<&'a Palette>,
     shortcut: Option<&'a str>,
     size: f32,
     icon_size: f32,
@@ -322,6 +323,7 @@ impl<'a> IconButton<'a> {
         Self {
             icon,
             tooltip,
+            tooltip_palette: None,
             shortcut: None,
             size: 28.0,
             icon_size: 16.0,
@@ -330,6 +332,12 @@ impl<'a> IconButton<'a> {
             warning: false,
             danger: false,
         }
+    }
+
+    /// For a button with other colours than the theme: tooltips keep those of the theme.
+    pub const fn tooltip_palette(mut self, p: &'a Palette) -> Self {
+        self.tooltip_palette = Some(p);
+        self
     }
 
     /// ` or ` separates keys that do the same.
@@ -426,7 +434,7 @@ impl<'a> IconButton<'a> {
         resp.widget_info(|| {
             WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip)
         });
-        tooltip(resp, p, self.tooltip, self.shortcut)
+        tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut)
     }
 }
 

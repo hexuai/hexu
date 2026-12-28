@@ -1,0 +1,1739 @@
+//! The agents as a galaxy. Projects are star systems around the user, a working agent is a star
+//! and a resting one a planet, its size is the length of its history, and messages fly between
+//! them. The same picture turns between 3D and 2D, and the time line replays how it came about.
+
+mod atlas;
+
+use crate::agent_graph::{
+    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, Vec3, chance, radius_of,
+};
+use crate::icons::Icon;
+use crate::motion;
+use crate::protocol::AgentStatus;
+use crate::state::{AppState, ConnectionState, format_compact_count, relative_time};
+use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
+use crate::ui::frame_stats::STRIP;
+use crate::ui::widgets::{
+    ButtonKind, IconButton, TextButton, cached_no_wrap_galley, elided_galley, hover_fill, menu_separator,
+    paint_cached_text, paint_icon, paint_meter, paint_truncated_text, segmented_control,
+    truncated_galley,
+};
+use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, light, surface_of};
+use egui::{
+    Align2, Color32, ColorImage, CornerRadius, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense,
+    Shape, Stroke, TextureHandle, TextureId, Ui, Vec2, WidgetInfo,
+};
+use fastframe_fonts::Weight;
+use std::collections::HashSet;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+const SKY: Color32 = Color32::from_rgb(6, 7, 12);
+const INK: Color32 = Color32::from_rgb(232, 235, 244);
+const SOFT_INK: Color32 = Color32::from_rgb(164, 170, 190);
+/// The light of the user.
+const WARM: Color32 = Color32::from_rgb(255, 226, 178);
+const PLATE: Color32 = Color32::from_rgba_premultiplied(12, 14, 22, 226);
+
+const MARGIN: f32 = 14.0;
+const CARD_WIDTH: f32 = 296.0;
+const BAR_HEIGHT: f32 = 58.0;
+/// How long the whole time line takes to play, in seconds.
+const REPLAY_SECS: f64 = 30.0;
+/// Bodies with a name at once.
+const MOST_NAMES: usize = 26;
+/// Rows of connections in the card.
+const LISTED: usize = 6;
+/// How far above the middle of the view the camera looks in 3D, where the disc comes closer
+/// towards the bottom. A share of the height.
+const RAISED: f32 = 0.09;
+/// From this size on the screen a planet shows its surface.
+const DETAIL: f32 = 7.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Camera {
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    target: Vec3,
+    /// 0 in 3D, 1 in 2D.
+    flat: f32,
+}
+
+/// Where a point is on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    at: Pos2,
+    /// Points per unit there.
+    scale: f32,
+    /// Away from the viewer, from the point the camera looks at.
+    depth: f32,
+}
+
+impl Camera {
+    /// The angles in use: 2D looks straight down with north up.
+    fn angles(&self) -> (f32, f32) {
+        let flat = smooth(self.flat);
+        (self.yaw * (1.0 - flat), egui::lerp(self.pitch..=FRAC_PI_2, flat))
+    }
+
+    /// Where the point is that the camera looks at.
+    fn middle(&self, view: Rect) -> Pos2 {
+        view.center() - Vec2::new(0.0, RAISED * view.height() * (1.0 - smooth(self.flat)))
+    }
+
+    fn see(&self, view: Rect, at: Vec3) -> Option<Seen> {
+        let (yaw, pitch) = self.angles();
+        let (yaw_sin, yaw_cos) = yaw.sin_cos();
+        let (pitch_sin, pitch_cos) = pitch.sin_cos();
+        let rise = 1.0 - smooth(self.flat);
+        let rel = at - self.target;
+        let (x, y, z) = (rel.x * yaw_cos - rel.z * yaw_sin, rel.y * rise, rel.x * yaw_sin + rel.z * yaw_cos);
+        let depth = z * pitch_cos - y * pitch_sin;
+        let away = self.dist + depth * rise;
+        if away < self.dist * 0.06 + 4.0 {
+            return None;
+        }
+        let scale = focal(view) / away;
+        let up = y * pitch_cos + z * pitch_sin;
+        Some(Seen { at: self.middle(view) + Vec2::new(x, -up) * scale, scale, depth })
+    }
+
+    /// Whether it is still on its way to `goal`.
+    fn differs(&self, goal: &Self, is_flat: bool) -> bool {
+        (self.dist / goal.dist).ln().abs() > 0.004
+            || (self.target - goal.target).length() > self.dist * 0.002
+            || (self.yaw - goal.yaw).abs() > 0.02
+            || (self.pitch - goal.pitch).abs() > 0.004
+            || self.flat != f32::from(u8::from(is_flat))
+    }
+
+    /// The step on the plane of the screen that moves the picture by `by` points.
+    fn step(&self, view: Rect, by: Vec2) -> Vec3 {
+        let (yaw, pitch) = self.angles();
+        let by = by * (self.dist / focal(view));
+        let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+        let up = Vec3::new(yaw.sin() * pitch.sin(), pitch.cos(), yaw.cos() * pitch.sin());
+        right * by.x - up * by.y
+    }
+}
+
+fn focal(view: Rect) -> f32 {
+    view.height().max(view.width() * 0.6)
+}
+
+fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How the user looks at the graph.
+pub struct View {
+    now: Camera,
+    goal: Camera,
+    is_flat: bool,
+    /// The user chose where to look, so the camera no longer keeps everything in view.
+    moved: bool,
+    /// The camera stays with the chosen agent.
+    follows: bool,
+    selected: Option<String>,
+    /// The past moment on screen, in Unix seconds.
+    time: Option<f64>,
+    playing: bool,
+    legend: bool,
+    archived: bool,
+    /// The last frame and the last touch, in seconds since the app started.
+    drawn: f64,
+    touched: f64,
+    /// The part of the window that shows the sky.
+    rect: Rect,
+    /// Where the card was, so that the picture below it does not react.
+    card: Rect,
+    texture: Option<TextureHandle>,
+    drawing: Option<JoinHandle<ColorImage>>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        let camera = Camera { yaw: 0.6, pitch: 0.56, dist: 60.0, target: Vec3::default(), flat: 0.0 };
+        Self {
+            now: camera,
+            goal: camera,
+            is_flat: false,
+            moved: false,
+            follows: false,
+            selected: None,
+            time: None,
+            playing: false,
+            legend: true,
+            archived: true,
+            drawn: 0.0,
+            touched: 0.0,
+            rect: Rect::NOTHING,
+            card: Rect::NOTHING,
+            texture: None,
+            drawing: None,
+        }
+    }
+}
+
+impl View {
+    /// Leaves the past or the chosen agent. Returns whether there was one.
+    pub fn step_back(&mut self) -> bool {
+        if self.time.take().is_some() {
+            self.playing = false;
+            return true;
+        }
+        self.follows = false;
+        self.selected.take().is_some()
+    }
+
+    /// The texture for everything in the sky, once it is computed. That takes several frames, so a
+    /// thread does it when the graph first opens.
+    fn texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
+        if self.texture.is_none() {
+            let done = self.drawing.take_if(|drawing| drawing.is_finished()).map(JoinHandle::join);
+            let image = match done {
+                Some(Ok(image)) => Some(image),
+                Some(Err(_)) => return None,
+                None if self.drawing.is_some() => None,
+                None => {
+                    let thread = std::thread::Builder::new().name("paseo-graph".into());
+                    self.drawing = thread.spawn(atlas::draw).ok();
+                    self.drawing.is_none().then(atlas::draw)
+                }
+            };
+            let options = egui::TextureOptions::LINEAR;
+            self.texture = image.map(|image| ctx.load_texture("agent-graph", image, options));
+        }
+        self.texture.as_ref().map(TextureHandle::id)
+    }
+
+    fn select(&mut self, body: &Body) {
+        self.selected = Some(body.id.clone());
+        (self.follows, self.moved) = (true, true);
+        self.goal.target = body.at;
+        // Close enough to see its surface, far enough to see its neighbours.
+        let size = radius_of(body.entries.unwrap_or(0) as f32);
+        self.goal.dist = (focal(self.rect) * size / 58.0).max(210.0).min(self.goal.dist);
+    }
+
+    fn look_at(&mut self, at: Vec3, radius: f32) {
+        (self.moved, self.follows) = (true, false);
+        self.goal.target = at;
+        self.goal.dist = fitting(self.rect, radius, self.is_flat);
+    }
+
+    /// Eases the camera to where it should be.
+    fn glide(&mut self, galaxy: &Galaxy, dt: f32) {
+        if !self.moved {
+            self.goal.target = Vec3::default();
+            self.goal.dist = fitting(self.rect, galaxy.radius(), self.is_flat);
+        }
+        if self.follows
+            && let Some(at) = self.selected.as_ref().and_then(|id| galaxy.find(id))
+        {
+            self.goal.target = galaxy.bodies[at].at;
+        }
+        let turned = (self.goal.yaw / TAU).round() * TAU;
+        if turned != 0.0 {
+            self.goal.yaw -= turned;
+            self.now.yaw -= turned;
+        }
+        let ease = |speed: f32| 1.0 - (-dt * speed).exp();
+        let (turn, travel) = (ease(11.0), ease(if self.follows { 4.2 } else { 7.0 }));
+        self.now.yaw += (self.goal.yaw - self.now.yaw) * turn;
+        self.now.pitch += (self.goal.pitch - self.now.pitch) * turn;
+        // Distances ease by their ratio, so that zooming feels even.
+        self.now.dist *= (self.goal.dist / self.now.dist).powf(travel);
+        self.now.target = self.now.target.lerp(self.goal.target, travel);
+        let to = f32::from(u8::from(self.is_flat));
+        let step = dt / 0.9;
+        self.now.flat += (to - self.now.flat).clamp(-step, step);
+    }
+}
+
+/// The distance from which a circle of `radius` fits into the view.
+fn fitting(view: Rect, radius: f32, is_flat: bool) -> f32 {
+    let room = Vec2::new(view.width() - 40.0, view.height() - BAR_HEIGHT - 70.0).max(Vec2::splat(120.0));
+    if is_flat {
+        focal(view) * radius / (0.5 * room.min_elem())
+    } else {
+        focal(view) * radius / (0.5 * room.x.min(room.y * 1.5)) + radius * 0.32
+    }
+}
+
+pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
+    state.read_for_graph();
+    let mut graph = std::mem::take(&mut state.graph);
+    graph.sync(&state.agents);
+    let view = ui.available_rect_before_wrap();
+    let dark = Palette::for_theme(ThemeKind::PaseoDark);
+    let p = if state.palette.dark { state.palette } else { dark };
+    let mut open = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(view));
+        if !state.palette.dark {
+            // The sky stays dark, so what lies on it needs light text on every theme.
+            ui.visuals_mut().override_text_color = Some(INK);
+        }
+        open = Scene { state, graph: &mut graph, p, view }.show(ui);
+    });
+    state.graph = graph;
+    if let Some(id) = open {
+        state.select_agent(id);
+    }
+}
+
+struct Scene<'a> {
+    state: &'a AppState,
+    graph: &'a mut AgentGraph,
+    p: Palette,
+    view: Rect,
+}
+
+/// A body on the screen.
+struct Shown {
+    body: usize,
+    seen: Seen,
+    /// Its radius in points.
+    radius: f32,
+    /// How clear it is: further away and beside the point is dimmer.
+    clear: f32,
+}
+
+impl Scene<'_> {
+    /// Returns the agent to open.
+    fn show(mut self, ui: &mut Ui) -> Option<String> {
+        let (now, focused) = ui.input(|i| (i.time, i.focused));
+        let dt = (now - self.graph.view.drawn).clamp(0.0, 0.1) as f32;
+        let moves = motion::is_on();
+        // What only turns or shines stands still without motion.
+        let turn = if moves { now as f32 } else { 0.0 };
+        self.graph.view.drawn = now;
+        self.graph.view.rect = self.view;
+        self.play(f64::from(dt));
+        self.graph.galaxy.hide_archived = !self.graph.view.archived;
+        let time = self.graph.view.time.map(|time| time as i64);
+        self.graph.galaxy.advance(dt, time);
+
+        let sky = ui.interact(self.view, ui.scope_id().with("sky"), Sense::click_and_drag());
+        self.steer(ui, &sky, now, dt);
+        // Without motion the camera is where it should be at once.
+        self.graph.view.glide(&self.graph.galaxy, if moves { dt } else { 60.0 });
+
+        let texture = self.graph.view.texture(ui.ctx());
+        let mut shown = self.project();
+        let hovered = sky.hover_pos().filter(|at| !self.graph.view.card.contains(*at));
+        let under = hovered.filter(|_| !sky.dragged()).and_then(|at| body_at(&shown, at));
+        let selected = self.graph.view.selected.as_ref().and_then(|id| self.graph.galaxy.find(id));
+        // One that is not there yet at this moment leaves the others as they are.
+        let focus = under.or(selected).filter(|at| shown.iter().any(|shown| shown.body == *at));
+        let near = focus.map(|at| self.graph.galaxy.around(at));
+        if let Some(near) = &near {
+            for body in shown.iter_mut().filter(|shown| !near.contains(&shown.body)) {
+                body.clear *= 0.22;
+            }
+        }
+
+        let painter = ui.painter().clone();
+        painter.rect_filled(self.view, crate::ui::CARD_RADIUS, SKY);
+        if let Some(texture) = texture {
+            let mut canvas = Canvas::new(texture);
+            self.draw_sky(&mut canvas, turn);
+            self.draw_links(&mut canvas, &shown, near.as_ref(), focus, turn);
+            for body in &shown {
+                self.draw_body(&mut canvas, body, Some(body.body) == selected, turn);
+            }
+            painter.add(Shape::mesh(canvas.mesh));
+        }
+        let system = self.draw_names(ui, &painter, &shown, near.as_ref(), selected, hovered);
+
+        let mut open = None;
+        if let Some(at) = under {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let body = &self.graph.galaxy.bodies[at];
+            if sky.double_clicked() {
+                open = (!body.archived).then(|| body.id.clone());
+            } else if sky.clicked() {
+                self.graph.view.select(body);
+            }
+            if let Some(shown) = shown.iter().find(|shown| shown.body == at)
+                && Some(at) != selected
+            {
+                self.draw_note(&painter, shown);
+            }
+        } else if let Some(system) = system {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if sky.clicked() {
+                let system = &self.graph.galaxy.systems[system];
+                self.graph.view.look_at(system.at, system.radius * 1.25);
+            }
+        } else if sky.clicked() {
+            self.graph.view.selected = None;
+            self.graph.view.follows = false;
+        }
+        let count = self.graph.galaxy.bodies.len();
+        sky.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, format!("Agent graph, {count} agents")));
+
+        self.show_title(&painter);
+        self.show_controls(ui, now);
+        self.show_time_line(ui);
+        if self.graph.view.legend && self.view.width() > 720.0 {
+            self.show_legend(ui);
+        }
+        self.graph.view.card = Rect::NOTHING;
+        if let Some(at) = selected {
+            open = self.show_card(ui, at).or(open);
+        }
+        // Slow turning needs no full frame rate, and even less behind other windows.
+        let view = &self.graph.view;
+        let is_busy = view.texture.is_none()
+            || now - view.touched < 2.0
+            || view.time.is_some()
+            || !self.graph.galaxy.flights.is_empty()
+            || self.graph.galaxy.is_settling()
+            || view.now.differs(&view.goal, view.is_flat);
+        let pause = if !moves && !is_busy {
+            500
+        } else if !focused {
+            50
+        } else if is_busy {
+            16
+        } else {
+            33
+        };
+        ui.ctx().request_repaint_after(Duration::from_millis(pause));
+        open
+    }
+
+    /// Moves the time line on while it plays.
+    fn play(&mut self, dt: f64) {
+        let (first, last) = self.graph.galaxy.span;
+        let Some(time) = self.graph.view.time.filter(|_| self.graph.view.playing) else {
+            return;
+        };
+        // Quiet stretches pass faster than busy ones.
+        let busy = self.graph.galaxy.activity[self.graph.galaxy.bucket(time as i64)].sqrt();
+        let pace = (last - first) as f64 / REPLAY_SECS / f64::from(0.35 + 1.3 * busy);
+        let next = time + dt * pace;
+        self.graph.galaxy.replay(time as i64, next as i64);
+        let is_over = next >= last as f64;
+        self.graph.view.time = (!is_over).then_some(next);
+        self.graph.view.playing = !is_over;
+    }
+
+    fn start_replay(&mut self) {
+        let view = &mut self.graph.view;
+        view.playing = !view.playing;
+        if view.playing && view.time.is_none() {
+            view.time = Some(self.graph.galaxy.span.0 as f64);
+        }
+    }
+
+    /// Turns pointer and keys into camera moves.
+    fn steer(&mut self, ui: &Ui, sky: &egui::Response, now: f64, dt: f32) {
+        let view = self.view;
+        let over_card = sky.hover_pos().is_some_and(|at| self.graph.view.card.contains(at));
+        let look = &mut self.graph.view;
+        if sky.dragged() {
+            let by = sky.drag_delta();
+            let shift = ui.input(|i| i.modifiers.shift);
+            if look.is_flat || shift || !sky.dragged_by(PointerButton::Primary) {
+                look.goal.target = look.goal.target - look.goal.step(view, by);
+                // The hand holds the picture, so it does not lag behind.
+                look.now.target = look.goal.target;
+                (look.moved, look.follows) = (true, false);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else {
+                look.goal.yaw -= by.x * 0.006;
+                look.goal.pitch = (look.goal.pitch + by.y * 0.005).clamp(-0.25, 1.5);
+            }
+            look.touched = now;
+        }
+        if let Some(at) = sky.hover_pos().filter(|_| !over_card) {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let by = pinch * (scroll * 0.0024).exp();
+            if by != 1.0 {
+                let before = look.goal.dist;
+                let most = fitting(view, self.graph.galaxy.radius(), look.is_flat) * 2.5;
+                look.goal.dist = (before / by).clamp(24.0, most.max(400.0));
+                if !look.follows {
+                    // What is under the pointer stays there.
+                    let step = look.goal.step(view, at - look.goal.middle(view));
+                    look.goal.target = look.goal.target + step * (1.0 - look.goal.dist / before);
+                }
+                look.moved = true;
+                look.touched = now;
+            }
+        }
+        let is_free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        if is_free {
+            let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            if pressed(Key::Space) {
+                self.start_replay();
+            }
+            let look = &mut self.graph.view;
+            if pressed(Key::F) {
+                (look.moved, look.follows) = (false, false);
+            }
+            for (key, is_flat) in [(Key::Num2, true), (Key::Num3, false)] {
+                if pressed(key) {
+                    look.is_flat = is_flat;
+                    look.touched = now;
+                }
+            }
+            let held = |key| f32::from(u8::from(ui.input(|i| i.modifiers.is_none() && i.key_down(key))));
+            let way = Vec2::new(
+                held(Key::ArrowRight) - held(Key::ArrowLeft),
+                held(Key::ArrowDown) - held(Key::ArrowUp),
+            );
+            if way != Vec2::ZERO {
+                look.touched = now;
+                if look.is_flat {
+                    look.goal.target = look.goal.target + look.goal.step(view, way * dt * 700.0);
+                    (look.moved, look.follows) = (true, false);
+                } else {
+                    look.goal.yaw += way.x * dt * 1.3;
+                    look.goal.pitch = (look.goal.pitch - way.y * dt).clamp(-0.25, 1.5);
+                }
+            }
+        }
+        let look = &mut self.graph.view;
+        if motion::is_on() && !look.is_flat && !look.follows && now - look.touched > 3.0 {
+            look.goal.yaw += dt * 0.045;
+        }
+    }
+
+    /// The bodies in view, those furthest away first.
+    fn project(&self) -> Vec<Shown> {
+        let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
+        let reach = galaxy.radius().max(1.0);
+        let mut shown: Vec<Shown> = galaxy
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body.presence > 0.02)
+            .filter_map(|(at, body)| {
+                let seen = camera.see(self.view, body.at)?;
+                let radius = body.radius * seen.scale * (0.4 + 0.6 * body.presence);
+                let fog = (seen.depth / reach).clamp(0.0, 1.0) * (1.0 - camera.flat) * 0.5;
+                // Right in front of the camera a body would fill the view.
+                let close = ((camera.dist + seen.depth) / (camera.dist * 0.3)).clamp(0.0, 1.0);
+                let clear = body.presence * (1.0 - fog) * if camera.flat > 0.5 { 1.0 } else { close };
+                self.view.expand(radius * 3.0 + 60.0).contains(seen.at).then_some(Shown {
+                    body: at,
+                    seen,
+                    radius: radius.max(1.6),
+                    clear,
+                })
+            })
+            .collect();
+        shown.sort_by(|a, b| b.seen.depth.total_cmp(&a.seen.depth));
+        shown
+    }
+
+    /// Stars, dust, the nebula of each project and the user in the middle.
+    fn draw_sky(&self, canvas: &mut Canvas, t: f32) {
+        let (view, camera, galaxy) = (self.view, self.graph.view.now, &self.graph.galaxy);
+        let (yaw, pitch) = camera.angles();
+        let (yaw_sin, yaw_cos) = yaw.sin_cos();
+        let (pitch_sin, pitch_cos) = pitch.sin_cos();
+        let wide = view.size().max_elem();
+        canvas.glow(view.center(), wide * 0.85, light(Color32::from_rgb(22, 30, 58), 0.9));
+        for i in 0..520_u32 {
+            // Far away, so that only turning the camera moves them.
+            let turn = chance(i * 3 + 7000) * TAU;
+            let y = chance(i * 3 + 7001) * 2.0 - 1.0;
+            let out = (1.0 - y * y).sqrt();
+            let (sx, sz) = (turn.cos() * out, turn.sin() * out);
+            let (x, z) = (sx * yaw_cos - sz * yaw_sin, sx * yaw_sin + sz * yaw_cos);
+            let (up, depth) = (y * pitch_cos + z * pitch_sin, z * pitch_cos - y * pitch_sin);
+            if depth < 0.15 {
+                continue;
+            }
+            let at = view.center() + Vec2::new(x, -up) * (wide * 0.62 / depth);
+            if view.contains(at) {
+                let big = chance(i * 3 + 7002).powi(5);
+                let twinkle = 0.75 + 0.25 * (t * (0.5 + chance(i) * 1.6) + i as f32).sin();
+                let tint = Color32::from_rgb(190, 208, 255).lerp_to_gamma(WARM, chance(i + 90));
+                canvas.glow(at, 2.4 + 5.0 * big, light(tint, (0.34 + 0.6 * big) * twinkle));
+            }
+        }
+        let reach = galaxy.radius();
+        // Two arms of dust that wind around the user.
+        for i in 0..900_u32 {
+            let way = 0.06 + 1.05 * chance(i * 4 + 20).powf(0.7);
+            let arm = f32::from(u8::from(i % 2 == 0)) * PI;
+            let loose = (chance(i * 4 + 21) - 0.5) * (0.5 + 1.0 * chance(i * 4 + 22));
+            let turn = arm + way * 4.6 + loose - t * 0.006;
+            let lift = (chance(i * 4 + 23) - 0.5) * 34.0;
+            let at = Vec3::new(turn.cos() * way * reach, lift, turn.sin() * way * reach);
+            if let Some(seen) = camera.see(view, at).filter(|seen| view.contains(seen.at)) {
+                let cool = Color32::from_rgb(116, 142, 214);
+                let tint = WARM.lerp_to_gamma(cool, (way * 1.7).min(1.0));
+                let size = (seen.scale * (2.2 + 4.0 * chance(i + 60))).clamp(1.6, 16.0);
+                canvas.glow(seen.at, size, light(tint, 0.15 + 0.15 * chance(i + 61)));
+            }
+        }
+        let mut order: Vec<_> = galaxy
+            .systems
+            .iter()
+            .enumerate()
+            .filter(|(_, system)| system.members > 0)
+            .filter_map(|(at, system)| Some((at, system, camera.see(view, system.at)?)))
+            .collect();
+        order.sort_by(|a, b| b.2.depth.total_cmp(&a.2.depth));
+        for (at, system, seen) in order {
+            let size = system.radius * seen.scale;
+            let turn = at as f32 * 1.7 + t * 0.008;
+            let tall = egui::lerp(0.55 + 0.45 * pitch_sin..=1.0, camera.flat);
+            for (cell, big, strength) in [(NEBULAE[at % 2], 2.0, 0.26), (NEBULAE[(at + 1) % 2], 1.35, 0.16)] {
+                let half = Vec2::new(size * big, size * big * tall);
+                canvas.sprite(cell, seen.at, half, turn * if big > 1.5 { 1.0 } else { -1.0 }, light(system.color, strength));
+            }
+            let ring = self.orbit(system.at, system.radius, 0.0, TAU, 72, |_| (1.1, light(system.color, 0.2)));
+            canvas.beam(&ring);
+        }
+        if let Some(seen) = camera.see(view, Vec3::default()) {
+            let size = 15.0 * seen.scale;
+            let beat = 1.0 + 0.04 * (t * 1.3).sin();
+            canvas.glow(seen.at, size * 9.0 * beat, light(WARM, 0.30));
+            canvas.glow(seen.at, size * 3.6, light(WARM, 0.55));
+            canvas.sprite(RAYS, seen.at, Vec2::splat(size * 5.4 * beat), t * 0.03, light(WARM, 0.75));
+            canvas.glow(seen.at, size * 1.7, light(Color32::WHITE, 1.0));
+        }
+    }
+
+    /// A part of a circle on the disc as a line. `look` gives width and colour along the way.
+    fn orbit(
+        &self,
+        center: Vec3,
+        radius: f32,
+        from: f32,
+        to: f32,
+        steps: u16,
+        look: impl Fn(f32) -> (f32, Color32),
+    ) -> Vec<(Pos2, f32, Color32)> {
+        let camera = self.graph.view.now;
+        (0..=steps)
+            .filter_map(|step| {
+                let part = f32::from(step) / f32::from(steps);
+                let turn = egui::lerp(from..=to, part);
+                let at = center + Vec3::new(turn.cos() * radius, 0.0, turn.sin() * radius);
+                let (width, color) = look(part);
+                Some((camera.see(self.view, at)?.at, width, color))
+            })
+            .collect()
+    }
+
+    /// A point on the curve of a link. It rises above the disc in 3D and bends aside in 2D, to the
+    /// right of its direction, so that both directions stay apart.
+    fn along(&self, link: &Link, way: f32) -> Vec3 {
+        let galaxy = &self.graph.galaxy;
+        let from = link.from.map_or(Vec3::default(), |at| galaxy.bodies[at].at);
+        let to = galaxy.bodies[link.to].at;
+        let gap = to - from;
+        let far = gap.length();
+        let (rise, bend) = match link.kind {
+            LinkKind::Started => (0.0, 0.05),
+            LinkKind::Wrote => (0.30 * (1.0 - smooth(self.graph.view.now.flat)), 0.15),
+        };
+        let lift = Vec3::new(-gap.z * bend, far * rise, gap.x * bend);
+        // Twice the lift, because the curve reaches half of what pulls it.
+        let middle = from.lerp(to, 0.5) + lift * 2.0;
+        from.lerp(middle, way).lerp(middle.lerp(to, way), way)
+    }
+
+    fn draw_links(
+        &self,
+        canvas: &mut Canvas,
+        shown: &[Shown],
+        near: Option<&HashSet<usize>>,
+        focus: Option<usize>,
+        t: f32,
+    ) {
+        let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
+        let time = self.time();
+        let mut clear = vec![0.0_f32; galaxy.bodies.len()];
+        for body in shown {
+            clear[body.body] = body.clear;
+        }
+        let recent = galaxy.span.1 - 86_400;
+        for link in &galaxy.links {
+            let count = link.count_at(time);
+            let to = &galaxy.bodies[link.to];
+            let from = link.from.map(|at| &galaxy.bodies[at]);
+            let ends = [link.from, Some(link.to)];
+            let is_focus = focus.is_some_and(|at| ends.contains(&Some(at)));
+            let presence = to.presence.min(from.map_or(1.0, |from| from.presence));
+            if count == 0 || presence < 0.05 {
+                continue;
+            }
+            let mut strength = presence * if is_focus { 1.0 } else if near.is_some() { 0.10 } else { 0.62 };
+            // Everyone hears from the user, so only what is recent shows without a focus.
+            if link.from.is_none() && !is_focus {
+                if link.times[count - 1] < recent && time == i64::MAX {
+                    continue;
+                }
+                strength *= 0.35;
+            }
+            let color = |at: Option<usize>| at.map_or(WARM, |at| galaxy.systems[galaxy.bodies[at].system].color);
+            let (start, end) = match link.kind {
+                LinkKind::Started => (SOFT_INK, SOFT_INK),
+                LinkKind::Wrote => (color(link.from), color(Some(link.to))),
+            };
+            let sight = clear[link.to].max(link.from.map_or(0.0, |at| clear[at])).max(0.25);
+            strength *= if is_focus { 1.0 } else { sight };
+            let width = match link.kind {
+                LinkKind::Started => 0.9,
+                LinkKind::Wrote => 1.0 + 0.42 * (count as f32).log2(),
+            };
+            let seen = |way: f32| camera.see(self.view, self.along(link, way));
+            let (Some(a), Some(b)) = (seen(0.0), seen(1.0)) else {
+                continue;
+            };
+            if !self.view.expand(80.0).intersects(Rect::from_two_pos(a.at, b.at)) {
+                continue;
+            }
+            let steps = ((a.at.distance(b.at) / 16.0) as u16).clamp(5, 26);
+            let base = if link.kind == LinkKind::Started { 0.30 } else { 0.42 };
+            let line: Vec<_> = (0..=steps)
+                .filter_map(|step| {
+                    let way = f32::from(step) / f32::from(steps);
+                    let seen = seen(way)?;
+                    let tint = start.lerp_to_gamma(end, way);
+                    let wide = width * (seen.scale * 0.9).clamp(0.6, 1.8);
+                    Some((seen.at, wide, light(tint, strength * base * (0.55 + 0.65 * way))))
+                })
+                .collect();
+            canvas.beam(&line);
+            // Small lights show which way messages went.
+            if link.kind == LinkKind::Wrote && (link.from.is_some() || is_focus) && self.graph.view.time.is_none() {
+                let lights = (1.0 + (count as f32).log2()).min(5.0) as u16;
+                let own = chance(link.to as u32 * 31 + link.from.map_or(0, |at| at as u32 + 1));
+                for i in 0..lights {
+                    let way = (t * 0.16 + own + f32::from(i) / f32::from(lights)).fract();
+                    if let Some(seen) = seen(way) {
+                        let fade = (PI * way).sin().sqrt();
+                        let tint = start.lerp_to_gamma(end, way).lerp_to_gamma(Color32::WHITE, 0.4);
+                        let size = (3.2 * width.sqrt() * seen.scale).clamp(2.6, 11.0);
+                        canvas.glow(seen.at, size, light(tint, strength * fade * 1.1));
+                    }
+                }
+            }
+        }
+        for flight in &galaxy.flights {
+            let link = Link {
+                from: flight.from,
+                to: flight.to,
+                kind: LinkKind::Wrote,
+                times: Vec::new(),
+                text: String::new(),
+            };
+            let presence = galaxy.bodies[flight.to].presence;
+            let color = flight.from.map_or(WARM, |at| galaxy.systems[galaxy.bodies[at].system].color);
+            let head = smooth(flight.way.min(1.0));
+            let tail: Vec<_> = (0..=12_u16)
+                .filter_map(|i| {
+                    let part = f32::from(i) / 12.0;
+                    let seen = camera.see(self.view, self.along(&link, (head - 0.24 * (1.0 - part)).max(0.0)))?;
+                    let wide = (0.6 + 3.2 * part) * seen.scale.clamp(0.6, 2.0);
+                    Some((seen.at, wide, light(color, presence * part * part)))
+                })
+                .collect();
+            canvas.beam(&tail);
+            if let Some(seen) = camera.see(self.view, self.along(&link, head)) {
+                let size = seen.scale.clamp(0.7, 2.2);
+                canvas.glow(seen.at, 20.0 * size, light(color, presence * 0.9));
+                canvas.glow(seen.at, 7.0 * size, light(Color32::WHITE, presence));
+            }
+        }
+    }
+
+    fn draw_body(&self, canvas: &mut Canvas, shown: &Shown, is_selected: bool, t: f32) {
+        let galaxy = &self.graph.galaxy;
+        let body = &galaxy.bodies[shown.body];
+        let (at, radius, clear) = (shown.seen.at, shown.radius, shown.clear);
+        let past = self.graph.view.time.is_some();
+        let own = galaxy.systems[body.system].color;
+        let color = if body.archived { own.lerp_to_gamma(Color32::from_rgb(92, 96, 112), 0.68) } else { own };
+        let clear = if body.archived && !is_selected { clear * 0.72 } else { clear };
+        let own_time = t + body.seed as f32 % 97.0;
+
+        // The air around a planet, and the glow of a star.
+        canvas.glow(at, radius * 2.1 + 3.0, light(color, clear * 0.34));
+        if body.heat > 0.02 {
+            let beat = 1.0 + 0.06 * (own_time * 2.1).sin();
+            let warm = color.lerp_to_gamma(Color32::WHITE, 0.25);
+            canvas.glow(at, (radius * 5.2 + 10.0) * beat, light(color, clear * body.heat * 0.55));
+            canvas.glow(at, radius * 2.7 + 5.0, light(warm, clear * body.heat * 0.75));
+            for (turn, big) in [(0.09, 3.6), (-0.06, 2.9)] {
+                let half = Vec2::splat((radius * big + 7.0) * beat);
+                canvas.sprite(RAYS, at, half, own_time * turn, light(warm, clear * body.heat * 0.6));
+            }
+        }
+
+        // The context window as a ring in the plane of the disc, filled from the front left.
+        let (yaw, _) = self.graph.view.now.angles();
+        let ring = body.context.filter(|_| radius > 5.0 && !past);
+        let ring_radius = body.radius * 1.62 + 2.0;
+        let ring_width = (radius * 0.12).clamp(0.9, 4.5);
+        let front = yaw.cos().atan2(yaw.sin()) + FRAC_PI_2;
+        let half_ring = |canvas: &mut Canvas, from: f32| {
+            let Some(used) = ring else {
+                return;
+            };
+            let tint = color.lerp_to_gamma(Color32::WHITE, 0.45);
+            let turn = |part: f32| front + part * TAU;
+            canvas.beam(&self.orbit(body.at, ring_radius, turn(from), turn(from + 0.5), 28, |_| {
+                (ring_width * 0.7, light(tint, clear * 0.16))
+            }));
+            let to = used.clamp(from, from + 0.5);
+            if to > from {
+                canvas.beam(&self.orbit(body.at, ring_radius, turn(from), turn(to), 28, |_| {
+                    (ring_width, light(tint, clear * 0.95))
+                }));
+            }
+        };
+        half_ring(canvas, 0.5);
+
+        if radius >= DETAIL {
+            canvas.planet(at, radius, &Planet {
+                surface: if body.heat > 0.5 { 0 } else { surface_of(&body.provider) },
+                color,
+                spin: own_time * (0.010 + 0.012 * chance(body.seed ^ 9)),
+                tilt: (chance(body.seed ^ 5) - 0.5) * 0.9,
+                heat: smooth(body.heat.clamp(0.0, 1.0)),
+                presence: clear,
+            });
+        } else {
+            let hot = color.lerp_to_gamma(Color32::WHITE, 0.2 + 0.6 * body.heat);
+            canvas.sprite(BALL, at, Vec2::splat(radius / 0.9), 0.0, hot.gamma_multiply(clear));
+        }
+        if body.heat > 0.02 {
+            let shine = clear * smooth(body.heat.clamp(0.0, 1.0));
+            canvas.glow(at, radius * 1.75, light(color, shine * 0.7));
+            canvas.glow(at, radius * 1.1, light(Color32::WHITE, shine * 0.85));
+        }
+        half_ring(canvas, 0.0);
+
+        // Background tasks circle it as moons.
+        let moons = if past { 0 } else { body.tasks.min(5) as u16 };
+        for moon in 0..moons {
+            let turn = own_time * 0.7 + f32::from(moon) / f32::from(moons) * TAU;
+            let out = body.radius * 2.05 + 5.0;
+            let spot = body.at + Vec3::new(turn.cos() * out, 0.0, turn.sin() * out);
+            if let Some(seen) = self.graph.view.now.see(self.view, spot) {
+                let size = (radius * 0.16).clamp(1.8, 5.0);
+                canvas.glow(seen.at, size * 3.0, light(color, clear * 0.7));
+                canvas.sprite(BALL, seen.at, Vec2::splat(size), 0.0, INK.gamma_multiply(clear));
+            }
+        }
+
+        let alarm = match body.status {
+            AgentStatus::NeedsInput => Some(self.p.dot_warning),
+            AgentStatus::Failed => Some(self.p.dot_danger),
+            _ => None,
+        };
+        if let Some(alarm) = alarm.filter(|_| !past && !body.archived) {
+            for shift in [0.0, 0.5] {
+                let wave = (own_time * 0.55 + shift).fract();
+                let half = Vec2::splat((radius + 5.0) * (1.1 + 1.3 * wave));
+                canvas.sprite(CIRCLE, at, half, 0.0, light(alarm, clear * (1.0 - wave)));
+            }
+            canvas.sprite(CIRCLE, at, Vec2::splat(radius * 1.25 + 5.0), 0.0, light(alarm, clear));
+        }
+        if body.status == AgentStatus::Unread && !past && !body.archived {
+            canvas.sprite(CIRCLE, at, Vec2::splat(radius * 1.25 + 5.0), 0.0, light(self.p.dot_success, clear));
+        }
+        if body.shock > 0.0 {
+            let wave = 1.0 - body.shock;
+            let half = Vec2::splat(radius * (1.2 + 3.4 * wave) + 22.0 * wave);
+            canvas.sprite(CIRCLE, at, half, 0.0, light(own.lerp_to_gamma(Color32::WHITE, 0.5), body.shock * clear));
+            canvas.glow(at, radius * 3.4 + 12.0, light(own, body.shock.powi(2) * clear * 0.8));
+        }
+        if is_selected {
+            let reach = radius * 1.3 + 9.0;
+            for quarter in 0..4_u16 {
+                let from = f32::from(quarter) * FRAC_PI_2 + 0.3 + t * 0.12;
+                let arc: Vec<_> = (0..=10_u16)
+                    .map(|i| {
+                        let turn = from + f32::from(i) / 10.0 * (FRAC_PI_2 - 0.6);
+                        (at + Vec2::angled(turn) * reach, 1.4, light(INK, 0.9))
+                    })
+                    .collect();
+                canvas.beam(&arc);
+            }
+        }
+    }
+
+    /// Writes names where they fit. Returns the project whose name is under the pointer.
+    fn draw_names(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        shown: &[Shown],
+        near: Option<&HashSet<usize>>,
+        selected: Option<usize>,
+        pointer: Option<Pos2>,
+    ) -> Option<usize> {
+        let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
+        let mut taken = vec![
+            Rect::from_min_size(self.view.min, Vec2::new(300.0, 58.0)),
+            self.time_line_rect(),
+            self.graph.view.card,
+        ];
+        let mut free = |rect: Rect| {
+            let is_free = self.view.contains_rect(rect) && !taken.iter().any(|t| t.intersects(rect));
+            if is_free {
+                taken.push(rect.expand(3.0));
+            }
+            is_free
+        };
+        if let Some(seen) = camera.see(self.view, Vec3::default()) {
+            let galley = cached_no_wrap_galley(painter, "You", ui_font(Weight::SemiBold, 13.0), INK);
+            let at = seen.at + Vec2::new(-galley.size().x * 0.5, 15.0 * seen.scale + 6.0);
+            if free(Rect::from_min_size(at, galley.size())) {
+                write(painter, at, galley, if near.is_some() { 0.45 } else { 1.0 });
+            }
+        }
+        // First those one looks for, then the largest.
+        let rank = |shown: &Shown| {
+            let body = &galaxy.bodies[shown.body];
+            let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Running);
+            let is_near = near.is_some_and(|near| near.contains(&shown.body));
+            (Some(shown.body) == selected, is_near, calls && !body.archived)
+        };
+        let mut order: Vec<&Shown> = shown.iter().filter(|s| s.clear > 0.3 && s.radius > 3.0).collect();
+        order.sort_by(|a, b| rank(b).cmp(&rank(a)).then(b.radius.total_cmp(&a.radius)));
+
+        let mut found = None;
+        let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|at| galaxy.systems[*at].members > 0).collect();
+        systems.sort_by(|a, b| galaxy.systems[*b].radius.total_cmp(&galaxy.systems[*a].radius));
+        for at in systems {
+            let system = &galaxy.systems[at];
+            let (yaw, _) = camera.angles();
+            // The point of the circle nearest to the viewer.
+            let edge = system.at + Vec3::new(-yaw.sin(), 0.0, -yaw.cos()) * system.radius;
+            let (Some(edge), Some(middle)) = (camera.see(self.view, edge), camera.see(self.view, system.at)) else {
+                continue;
+            };
+            if system.radius * middle.scale < 16.0 {
+                continue;
+            }
+            let font = ui_font(Weight::SemiBold, 13.0);
+            let galley = truncated_galley(painter, &system.name, font, INK, 180.0);
+            let size = galley.size() + Vec2::new(14.0, 0.0);
+            let min = Pos2::new(edge.at.x - size.x * 0.5, edge.at.y + 5.0);
+            let rect = Rect::from_min_size(min, size);
+            if !free(rect) {
+                continue;
+            }
+            let is_hot = pointer.is_some_and(|at| rect.expand(4.0).contains(at));
+            if is_hot {
+                found = Some(at);
+                painter.rect_filled(rect.expand2(Vec2::new(6.0, 3.0)), CornerRadius::same(6), PLATE);
+            }
+            let clear = if near.is_some() && !is_hot { 0.45 } else { 0.95 };
+            let dot = Pos2::new(min.x + 4.0, rect.center().y);
+            painter.circle_filled(dot, 3.5, system.color.gamma_multiply(clear));
+            write(painter, min + Vec2::new(14.0, 0.0), galley, clear);
+        }
+        let mut names = 0;
+        for shown in order {
+            if names == MOST_NAMES {
+                break;
+            }
+            let body = &galaxy.bodies[shown.body];
+            let (is_selected, _, calls) = rank(shown);
+            let is_near = near.is_some_and(|near| near.contains(&shown.body));
+            if shown.radius < 9.0 && !calls && !is_near || near.is_some() && !is_near {
+                continue;
+            }
+            let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
+            let mark = calls && self.graph.view.time.is_none();
+            let wide = galley.size().x + if mark { 16.0 } else { 0.0 };
+            // Below the marks around the chosen one.
+            let below = if is_selected { shown.radius * 1.3 + 14.0 } else { shown.radius + 7.0 };
+            let min = shown.seen.at + Vec2::new(-wide * 0.5, below);
+            if !free(Rect::from_min_size(min, Vec2::new(wide, galley.size().y))) {
+                continue;
+            }
+            let mut left = min.x;
+            if mark {
+                let (icon, color, _) = self.status(body);
+                let at = Pos2::new(left + 6.0, min.y + galley.size().y * 0.5);
+                paint_icon(ui, icon, at, 12.0, color);
+                left += 16.0;
+            }
+            write(painter, Pos2::new(left, min.y), galley, (shown.clear + 0.2).min(0.92));
+            names += 1;
+        }
+        found
+    }
+
+    fn status(&self, body: &Body) -> (Icon, Color32, &'static str) {
+        if body.archived {
+            return (Icon::Archive, SOFT_INK, "Archived");
+        }
+        match body.status {
+            AgentStatus::NeedsInput => (Icon::CircleAlert, self.p.dot_warning, "Waiting for you"),
+            AgentStatus::Running => (Icon::Zap, self.p.dot_running, "Working"),
+            AgentStatus::Failed => (Icon::CircleX, self.p.dot_danger, "Failed"),
+            AgentStatus::Unread => (Icon::CircleCheck, self.p.dot_success, "Finished"),
+            AgentStatus::Idle => (Icon::Circle, SOFT_INK, "Idle"),
+        }
+    }
+
+    /// Who the body under the pointer is.
+    fn draw_note(&self, painter: &Painter, shown: &Shown) {
+        let body = &self.graph.galaxy.bodies[shown.body];
+        let project = &self.graph.galaxy.systems[body.system].name;
+        let (_, _, status) = self.status(body);
+        let size = body.entries.map_or("reading".to_owned(), |n| format!("{} entries", grouped(n as usize)));
+        let about = format!("{project} · {status} · {size}");
+        let rows = [
+            truncated_galley(painter, &body.title, ui_font(Weight::SemiBold, 13.0), INK, 300.0),
+            truncated_galley(painter, &about, ui_font(Weight::Regular, 12.0), SOFT_INK, 300.0),
+        ];
+        let wide = rows[0].size().x.max(rows[1].size().x) + 20.0;
+        let tall = rows[0].size().y + rows[1].size().y + 16.0;
+        let room = self.view.shrink(8.0);
+        let mut min = shown.seen.at - Vec2::new(wide * 0.5, shown.radius + tall + 14.0);
+        min.x = min.x.min(room.right() - wide).max(room.left());
+        if min.y < room.top() {
+            min.y = shown.seen.at.y + shown.radius + 14.0;
+        }
+        plate(painter, Rect::from_min_size(min, Vec2::new(wide, tall)));
+        let mut y = min.y + 7.0;
+        for row in rows {
+            let next = y + row.size().y + 2.0;
+            painter.galley(Pos2::new(min.x + 10.0, y), row, INK);
+            y = next;
+        }
+    }
+
+    /// The moment on screen.
+    fn time(&self) -> i64 {
+        self.graph.view.time.map_or(i64::MAX, |time| time as i64)
+    }
+
+    fn show_title(&self, painter: &Painter) {
+        let galaxy = &self.graph.galaxy;
+        let at = self.view.min + Vec2::new(MARGIN + 4.0, MARGIN);
+        let title = cached_no_wrap_galley(painter, "Agent graph", ui_font(Weight::SemiBold, 17.0), INK);
+        let below = at.y + title.size().y + 3.0;
+        write(painter, at, title, 1.0);
+        let (read, all) = self.graph.progress(&self.state.agents);
+        let is_connected = matches!(self.state.connection, ConnectionState::Connected(_));
+        let text = if all == 0 {
+            if is_connected { "No agents yet" } else { "Waiting for the daemon" }.to_owned()
+        } else if read < all && is_connected {
+            format!("Reading the history of {all} agents, {read} done")
+        } else {
+            let time = self.time();
+            let there = || galaxy.bodies.iter().filter(|body| body.created <= time);
+            let entries = there().map(|body| f64::from(body.entries_at(time))).sum::<f64>();
+            let plural = |n: usize, what: &str| format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" });
+            [
+                plural(there().count(), "agent"),
+                plural(galaxy.messages(time), "message"),
+                format!("{} history entries", format_compact_count(entries as usize)),
+            ]
+            .join(" · ")
+        };
+        let room = (self.view.width() - 250.0).max(120.0);
+        let line = truncated_galley(painter, &text, ui_font(Weight::Regular, 12.5), SOFT_INK, room);
+        write(painter, Pos2::new(at.x, below), line, 1.0);
+    }
+
+    fn show_controls(&mut self, ui: &mut Ui, now: f64) {
+        let (p, tips) = (self.p, &self.state.palette);
+        let room = Rect::from_min_max(
+            Pos2::new(self.view.right() - 240.0, self.view.top() + MARGIN),
+            Pos2::new(self.view.right() - MARGIN, self.view.top() + MARGIN + 32.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let look = &mut self.graph.view;
+                let choices = [(false, "3D"), (true, "2D")];
+                if let Some(is_flat) = segmented_control(ui, &p, &choices, look.is_flat) {
+                    look.is_flat = is_flat;
+                    look.touched = now;
+                }
+                ui.add_space(4.0);
+                let all = IconButton::new(Icon::Maximize2, "Show everything").shortcut("F").tooltip_palette(tips);
+                if all.show(ui, &p).clicked() {
+                    (look.moved, look.follows) = (false, false);
+                }
+                let tip = if look.archived { "Hide archived agents" } else { "Show archived agents" };
+                if IconButton::new(Icon::Archive, tip).tooltip_palette(tips).active(look.archived).show(ui, &p).clicked() {
+                    look.archived = !look.archived;
+                }
+                let tip = if look.legend { "Hide the legend" } else { "Show the legend" };
+                if IconButton::new(Icon::Info, tip).tooltip_palette(tips).active(look.legend).show(ui, &p).clicked() {
+                    look.legend = !look.legend;
+                }
+            });
+        });
+    }
+
+    fn show_legend(&self, ui: &Ui) {
+        const LINES: [(Icon, &str); 7] = [
+            (Icon::Circle, "Size: length of the history"),
+            (Icon::Zap, "Shines while it works"),
+            (Icon::CircleAlert, "Halo: waits for you, or is done"),
+            (Icon::Gauge, "Ring: context window in use"),
+            (Icon::CircleDot, "Moons: background tasks"),
+            (Icon::MessageSquare, "Moving lights: messages"),
+            (Icon::GitFork, "Pale line: started that agent"),
+        ];
+        let row = ui_row(20.0);
+        let tall = LINES.len() as f32 * row + 14.0;
+        let bottom = self.time_line_rect().top() - 10.0;
+        // Beside the time line where there is room, else above it.
+        let is_beside = self.time_line_rect().left() - self.view.left() > 236.0;
+        let bottom = if is_beside { self.view.bottom() - MARGIN } else { bottom };
+        let rect = Rect::from_min_size(Pos2::new(self.view.left() + MARGIN, bottom - tall), Vec2::new(212.0, tall));
+        plate(ui.painter(), rect);
+        for (at, (icon, text)) in LINES.into_iter().enumerate() {
+            let y = rect.top() + 7.0 + (at as f32 + 0.5) * row;
+            paint_icon(ui, icon, Pos2::new(rect.left() + 16.0, y), 12.0, SOFT_INK);
+            let font = ui_font(Weight::Regular, 12.0);
+            paint_truncated_text(ui.painter(), rect.left() + 30.0, y, rect.width() - 38.0, text, font, SOFT_INK);
+        }
+    }
+
+    fn time_line_rect(&self) -> Rect {
+        let wide = (self.view.width() - 2.0 * MARGIN).min(720.0);
+        let left = self.view.center().x - wide * 0.5;
+        // The frame counter is in the corner.
+        let is_wide = self.view.right() - left - wide > 170.0;
+        let below = if self.state.frame_stats.show_hud && !is_wide { STRIP } else { MARGIN };
+        Rect::from_min_size(Pos2::new(left, self.view.bottom() - below - BAR_HEIGHT), Vec2::new(wide, BAR_HEIGHT))
+    }
+
+    /// The history of everyone, to drag through or to play.
+    fn show_time_line(&mut self, ui: &Ui) {
+        let (p, rect) = (self.p, self.time_line_rect());
+        if self.graph.galaxy.bodies.is_empty() {
+            return;
+        }
+        let painter = ui.painter();
+        plate(painter, rect);
+        ui.interact(rect, ui.scope_id().with("time_plate"), Sense::click_and_drag());
+        let playing = self.graph.view.playing;
+        let (icon, tip) = if playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Replay the history") };
+        let button = IconButton::new(icon, tip).shortcut("Space").tooltip_palette(&self.state.palette);
+        let at = Pos2::new(rect.left() + 24.0, rect.center().y);
+        if button.show_at(ui, &p, at, ui.scope_id().with("play")).clicked() {
+            self.start_replay();
+        }
+
+        let (first, last) = self.graph.galaxy.span;
+        let bars = Rect::from_min_max(
+            Pos2::new(rect.left() + 48.0, rect.top() + 8.0),
+            Pos2::new(rect.right() - 104.0, rect.bottom() - 20.0),
+        );
+        let part_of = |time: f64| ((time - first as f64) / (last - first).max(1) as f64).clamp(0.0, 1.0) as f32;
+        let time_at = |x: f32| {
+            let part = f64::from(((x - bars.left()) / bars.width()).clamp(0.0, 1.0));
+            first as f64 + part * (last - first) as f64
+        };
+        let id = ui.scope_id().with("time_line");
+        let resp = ui.interact(bars.expand2(Vec2::new(4.0, 8.0)), id, Sense::click_and_drag());
+        if let Some(at) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+            // The right end is now.
+            let time = (at.x < bars.right() - 2.0).then(|| time_at(at.x));
+            if let (Some(before), Some(after)) = (self.graph.view.time, time)
+                && after > before
+            {
+                self.graph.galaxy.replay(before as i64, after as i64);
+            }
+            self.graph.view.time = time;
+            self.graph.view.playing &= time.is_some() && !resp.dragged();
+        }
+        let time = self.graph.view.time;
+        let head = bars.left() + bars.width() * time.map_or(1.0, part_of);
+        let step = bars.width() / BUCKETS as f32;
+        for (at, share) in self.graph.galaxy.activity.iter().enumerate() {
+            let x = bars.left() + at as f32 * step;
+            let tall = 2.0 + (bars.height() - 2.0) * share.sqrt();
+            let bar = Rect::from_min_max(Pos2::new(x, bars.bottom() - tall), Pos2::new(x + (step - 1.0).max(1.0), bars.bottom()));
+            painter.rect_filled(bar, 1.0, if x <= head { WARM.gamma_multiply(0.72) } else { INK.gamma_multiply(0.2) });
+        }
+        painter.vline(head, bars.top() - 3.0..=bars.bottom() + 3.0, Stroke::new(1.5, INK));
+        painter.circle_filled(Pos2::new(head, bars.top() - 3.0), 3.0, INK);
+
+        let font = ui_font(Weight::Regular, 11.0);
+        let below = rect.bottom() - 10.0;
+        let mark = |x: f32, align: Align2, text: String| {
+            paint_cached_text(painter, Pos2::new(x, below), align, text, font.clone(), SOFT_INK);
+        };
+        if let Some(at) = resp.hover_pos() {
+            let x = at.x.clamp(bars.left(), bars.right());
+            painter.vline(x, bars.y_range(), Stroke::new(1.0, INK.gamma_multiply(0.5)));
+            let half = 44.0_f32.min(bars.width() * 0.5);
+            mark(x.clamp(bars.left() + half, bars.right() - half), Align2::CENTER_CENTER, moment(time_at(x) as i64));
+        } else {
+            mark(bars.left(), Align2::LEFT_CENTER, moment(first));
+            mark(bars.right(), Align2::RIGHT_CENTER, "Now".to_owned());
+        }
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, "Time line"));
+
+        let side = Rect::from_min_max(Pos2::new(bars.right() + 8.0, rect.top()), rect.right_bottom()).shrink(6.0);
+        let Some(time) = time else {
+            let at = Pos2::new(side.left() + 8.0, side.center().y);
+            painter.circle_filled(at, 3.5, self.p.dot_success);
+            paint_cached_text(painter, at + Vec2::new(11.0, 0.0), Align2::LEFT_CENTER, "Live", ui_font(Weight::Medium, 13.0), INK);
+            return;
+        };
+        let resp = ui.interact(side, ui.scope_id().with("live"), Sense::click());
+        if resp.hovered() || resp.has_focus() {
+            painter.rect_filled(side, CornerRadius::same(6), hover_fill(&p));
+        }
+        let (day, clock) = day_and_clock(time as i64);
+        for (y, text, color) in [(-8.0, day, INK), (8.0, clock, SOFT_INK)] {
+            let at = Pos2::new(side.center().x, side.center().y + y);
+            paint_cached_text(painter, at, Align2::CENTER_CENTER, text, ui_font(Weight::Medium, 12.0), color);
+        }
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "Back to now"));
+        if crate::ui::widgets::tooltip(resp, &self.state.palette, "Back to now", Some("Esc")).clicked() {
+            (self.graph.view.time, self.graph.view.playing) = (None, false);
+        }
+    }
+
+    /// Everything about the chosen agent. Returns the agent to open.
+    fn show_card(&mut self, ui: &mut Ui, at: usize) -> Option<String> {
+        let p = self.p;
+        let wide = CARD_WIDTH.min(self.view.width() - 2.0 * MARGIN);
+        let min = Pos2::new(self.view.right() - MARGIN - wide, self.view.top() + MARGIN + 42.0);
+        let most = self.time_line_rect().top() - 12.0 - min.y;
+        if most < 140.0 {
+            return None;
+        }
+        let mut open = None;
+        let mut next = None;
+        let mut close = false;
+        let area = Rect::from_min_size(min, Vec2::new(wide, most));
+        let shape = ui.painter().add(Shape::Noop);
+        let catch = ui.scope_id().with("card");
+        let last = ui.data(|d| d.get_temp::<Rect>(catch)).unwrap_or(area);
+        // Clicks on the card do not reach the sky.
+        ui.interact(last.intersect(area), catch.with("plate"), Sense::click_and_drag());
+        let inner = area.shrink2(Vec2::new(14.0, 12.0));
+        let used = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(area));
+                ui.set_width(inner.width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                self.show_about(ui, at, &mut open, &mut close);
+                next = self.show_connections(ui, at, inner.bottom());
+            })
+            .response
+            .rect;
+        let card = Rect::from_min_max(min, Pos2::new(min.x + wide, (used.bottom() + 12.0).min(area.bottom())));
+        ui.data_mut(|d| d.insert_temp(catch, card));
+        ui.painter().set(shape, plate_shape(card, p.border_accent));
+        self.graph.view.card = card;
+        if let Some(at) = next {
+            self.graph.view.select(&self.graph.galaxy.bodies[at]);
+        } else if close {
+            self.graph.view.step_back();
+        }
+        open
+    }
+
+    fn show_about(&self, ui: &mut Ui, at: usize, open: &mut Option<String>, close: &mut bool) {
+        let p = self.p;
+        let galaxy = &self.graph.galaxy;
+        let body = &galaxy.bodies[at];
+        let wide = ui.available_width();
+        let font = ui_font(Weight::SemiBold, 14.0);
+        let mut job = egui::text::LayoutJob::simple(body.title.clone(), font, INK, wide - 30.0);
+        job.wrap.max_rows = 2;
+        let title = elided_galley(ui.painter(), job);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, title.size().y + 4.0), Sense::hover());
+        ui.painter().galley(rect.min, title, INK);
+        let button = IconButton::new(Icon::X, "Close").tooltip_palette(&self.state.palette).small();
+        let corner = Pos2::new(rect.right() - 8.0, rect.top() + 9.0);
+        *close = button.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked();
+
+        let entry = self.graph.entry(&self.state.agents, &body.id);
+        let line = |ui: &mut Ui, paint: &dyn Fn(&Ui, f32, f32)| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, ui_row(21.0)), Sense::hover());
+            paint(ui, rect.left(), rect.center().y);
+        };
+        let small = ui_font(Weight::Regular, 12.5);
+        let words = |ui: &Ui, x: f32, y: f32, text: &str, color: Color32| {
+            let room = rect.right() - x;
+            paint_truncated_text(ui.painter(), x, y, room, text, small.clone(), color);
+        };
+        line(ui, &|ui, x, y| {
+            ui.painter().circle_filled(Pos2::new(x + 6.0, y), 4.0, galaxy.systems[body.system].color);
+            words(ui, x + 20.0, y, &galaxy.systems[body.system].name, SOFT_INK);
+        });
+        line(ui, &|ui, x, y| {
+            paint_icon(ui, Icon::for_provider(&body.provider), Pos2::new(x + 6.0, y), 13.0, SOFT_INK);
+            let model = entry.and_then(|entry| entry.snapshot.model.as_deref()).unwrap_or(&body.provider);
+            words(ui, x + 20.0, y, model, SOFT_INK);
+        });
+        let (time, is_past) = (self.time(), self.graph.view.time.is_some());
+        line(ui, &|ui, x, y| {
+            if is_past {
+                paint_icon(ui, Icon::Clock, Pos2::new(x + 6.0, y), 13.0, SOFT_INK);
+                words(ui, x + 20.0, y, &format!("As of {}", moment(time)), INK);
+                return;
+            }
+            let (icon, color, label) = self.status(body);
+            paint_icon(ui, icon, Pos2::new(x + 6.0, y), 13.0, color);
+            let active = relative_time(body.updated, self.state.frame_now_secs);
+            let since = if active == "now" { "active now".to_owned() } else { format!("active {active} ago") };
+            words(ui, x + 20.0, y, &format!("{label}, {since}"), INK);
+        });
+        ui.add_space(6.0);
+        // Above the figures, so that a low window cuts those off and not the button.
+        if !body.archived {
+            if TextButton::new(ButtonKind::Primary, "Open chat").show(ui, &p).clicked() {
+                *open = Some(body.id.clone());
+            }
+            ui.add_space(8.0);
+        }
+
+        let figure = |ui: &mut Ui, label: &str, value: String| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, ui_row(21.0)), Sense::hover());
+            let y = rect.center().y;
+            paint_cached_text(ui.painter(), Pos2::new(rect.left(), y), Align2::LEFT_CENTER, label, small.clone(), SOFT_INK);
+            let font = ui_font(Weight::Medium, 12.5);
+            paint_cached_text(ui.painter(), Pos2::new(rect.right(), y), Align2::RIGHT_CENTER, value, font, INK);
+        };
+        let entries = body.entries.map_or("Reading".to_owned(), |all| {
+            let count = if is_past { body.entries_at(time) as usize } else { all as usize };
+            format!("{} entries", grouped(count))
+        });
+        figure(ui, "History", entries);
+        figure(ui, "Started", moment(body.created));
+        let sum = |of: &dyn Fn(&&Link) -> bool| {
+            let all = galaxy.links.iter().filter(|link| link.kind == LinkKind::Wrote).filter(of);
+            all.map(|link| link.count_at(time)).sum::<usize>()
+        };
+        // Histories are read from their end, so older messages may be missing.
+        let least = |count: usize| grouped(count) + if body.partial { "+" } else { "" };
+        figure(ui, "Messages from you", least(sum(&|link| link.to == at && link.from.is_none())));
+        figure(ui, "Messages from agents", least(sum(&|link| link.to == at && link.from.is_some())));
+        figure(ui, "Messages to agents", grouped(sum(&|link| link.from == Some(at))));
+        if body.tasks > 0 && !is_past {
+            figure(ui, "Background tasks", grouped(body.tasks));
+        }
+        if let Some(used) = body.context.filter(|_| !is_past) {
+            figure(ui, "Context window", format!("{:.0}%", used * 100.0));
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, 8.0), Sense::hover());
+            let color = galaxy.systems[body.system].color;
+            paint_meter(ui, &p, rect.with_max_y(rect.top() + 4.0), used, color);
+        }
+    }
+
+    /// The agents that belong to this one, as far as there is room. Returns the one clicked.
+    fn show_connections(&self, ui: &mut Ui, at: usize, bottom: f32) -> Option<usize> {
+        let p = self.p;
+        let galaxy = &self.graph.galaxy;
+        let time = self.time();
+        let mut rows: Vec<(usize, Icon, String, &str)> = Vec::new();
+        for link in &galaxy.links {
+            let count = link.count_at(time);
+            let Some(from) = link.from.filter(|_| count > 0) else {
+                continue;
+            };
+            let (other, is_out) = if from == at {
+                (link.to, true)
+            } else if link.to == at {
+                (from, false)
+            } else {
+                continue;
+            };
+            let (icon, note) = match (link.kind, is_out) {
+                (LinkKind::Started, true) => (Icon::GitFork, "started".to_owned()),
+                (LinkKind::Started, false) => (Icon::GitFork, "its starter".to_owned()),
+                (LinkKind::Wrote, true) => (Icon::ArrowRight, grouped(count)),
+                (LinkKind::Wrote, false) => (Icon::ArrowLeft, grouped(count)),
+            };
+            rows.push((other, icon, note, &link.text));
+        }
+        rows.sort_by_key(|(other, ..)| std::cmp::Reverse(galaxy.bodies[*other].updated));
+        let (row, mut picked, mut listed) = (ui_row(26.0), None, 0);
+        if rows.is_empty() || ui.cursor().top() + 14.0 + row > bottom {
+            return None;
+        }
+        ui.add_space(6.0);
+        menu_separator(ui, &p);
+        for (other, icon, note, text) in &rows {
+            if listed == LISTED || ui.cursor().top() + row > bottom {
+                break;
+            }
+            listed += 1;
+            let other_body = &galaxy.bodies[*other];
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row), Sense::click());
+            if resp.hovered() || resp.has_focus() {
+                ui.painter().rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), CornerRadius::same(5), hover_fill(&p));
+            }
+            let y = rect.center().y;
+            paint_icon(ui, *icon, Pos2::new(rect.left() + 6.0, y), 12.0, SOFT_INK);
+            let font = ui_font(Weight::Regular, 12.0);
+            let end = Pos2::new(rect.right(), y);
+            let taken = cached_no_wrap_galley(ui.painter(), note, font.clone(), SOFT_INK).size().x;
+            paint_cached_text(ui.painter(), end, Align2::RIGHT_CENTER, note.as_str(), font, SOFT_INK);
+            let left = rect.left() + 20.0;
+            let font = ui_font(Weight::Regular, 12.5);
+            paint_truncated_text(ui.painter(), left, y, rect.right() - taken - 8.0 - left, &other_body.title, font, INK);
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &other_body.title));
+            let resp = if text.is_empty() { resp } else { crate::ui::widgets::tooltip(resp, &self.state.palette, text, None) };
+            if resp.clicked() {
+                picked = Some(*other);
+            }
+        }
+        if rows.len() > listed && ui.cursor().top() + row <= bottom {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(20.0)), Sense::hover());
+            let text = format!("{} more", rows.len() - listed);
+            let at = Pos2::new(rect.left() + 20.0, rect.center().y);
+            paint_cached_text(ui.painter(), at, Align2::LEFT_CENTER, text, ui_font(Weight::Regular, 12.0), SOFT_INK);
+        }
+        picked
+    }
+}
+
+/// The body under the pointer, the nearest to the viewer first. Small ones are easier to hit than
+/// they look.
+fn body_at(shown: &[Shown], at: Pos2) -> Option<usize> {
+    let reach = |shown: &&Shown| (shown.radius + 3.0).max(9.0);
+    let hit = |shown: &&Shown| shown.clear > 0.05 && shown.seen.at.distance(at) <= reach(shown);
+    shown.iter().rev().find(hit).map(|shown| shown.body)
+}
+
+/// Text on a soft shadow, readable on any part of the sky.
+fn write(painter: &Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>, clear: f32) {
+    let shadow = SKY.gamma_multiply(0.85 * clear);
+    let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(7.0, 2.0));
+    let soft = egui::epaint::RectShape::filled(back, CornerRadius::same(8), SKY.gamma_multiply(0.45 * clear));
+    painter.add(soft.with_blur_width(9.0));
+    for by in [Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)] {
+        painter.galley_with_override_text_color(at + by, galley.clone(), shadow);
+    }
+    painter.galley_with_override_text_color(at, galley, INK.gamma_multiply(clear));
+}
+
+fn plate_shape(rect: Rect, border: Color32) -> Shape {
+    let stroke = Stroke::new(1.0, border);
+    let radius = CornerRadius::same(10);
+    Shape::Rect(egui::epaint::RectShape::new(rect, radius, PLATE, stroke, egui::StrokeKind::Inside))
+}
+
+fn plate(painter: &Painter, rect: Rect) {
+    painter.add(plate_shape(rect, INK.gamma_multiply(0.1)));
+}
+
+/// A number with a comma between each three digits.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+fn local(secs: i64, format: &str) -> String {
+    let at = jiff::Timestamp::from_second(secs).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime(format).to_string()
+}
+
+fn moment(secs: i64) -> String {
+    local(secs, "%b %-d, %H:%M")
+}
+
+fn day_and_clock(secs: i64) -> (String, String) {
+    (local(secs, "%b %-d"), local(secs, "%H:%M"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_graph::{HistoryRead, Speaker, Talk};
+    use crate::config::AppConfig;
+    use crate::protocol::AgentSnapshot;
+    use crate::state::{ActiveView, AgentEntry};
+
+    const VIEW: Rect = Rect { min: Pos2::new(300.0, 0.0), max: Pos2::new(1500.0, 900.0) };
+
+    fn camera(flat: f32) -> Camera {
+        Camera { yaw: 0.7, pitch: 0.5, dist: 500.0, target: Vec3::new(20.0, 5.0, -40.0), flat }
+    }
+
+    #[test]
+    fn dragging_moves_the_picture_with_the_pointer() {
+        for flat in [0.0, 1.0] {
+            let camera = camera(flat);
+            let by = Vec2::new(37.0, -22.0);
+            let before = camera.see(VIEW, camera.target).unwrap();
+            assert_eq!(before.at, camera.middle(VIEW));
+            let moved = Camera { target: camera.target - camera.step(VIEW, by), ..camera };
+            let after = moved.see(VIEW, camera.target).unwrap();
+            assert!((after.at - before.at - by).length() < 0.1, "{flat}: {:?}", after.at - before.at);
+        }
+    }
+
+    #[test]
+    fn height_shows_in_3d_only_and_what_is_near_looks_larger() {
+        let (low, high) = (Vec3::new(60.0, 0.0, 10.0), Vec3::new(60.0, 80.0, 10.0));
+        let flat = camera(1.0);
+        let (a, b) = (flat.see(VIEW, low).unwrap(), flat.see(VIEW, high).unwrap());
+        assert!(a.at.distance(b.at) < 0.01 && a.scale == b.scale);
+        let deep = camera(0.0);
+        assert!(deep.see(VIEW, high).unwrap().at.y < deep.see(VIEW, low).unwrap().at.y - 20.0);
+
+        let ahead = Vec3::new(deep.yaw.sin(), 0.0, deep.yaw.cos());
+        let (near, far) = (deep.target - ahead * 200.0, deep.target + ahead * 200.0);
+        let (near, far) = (deep.see(VIEW, near).unwrap(), deep.see(VIEW, far).unwrap());
+        assert!(near.scale > far.scale && near.depth < far.depth && near.at.y > far.at.y);
+        assert_eq!(deep.see(VIEW, deep.target - ahead * 5000.0), None, "behind the viewer");
+    }
+
+    #[test]
+    fn the_whole_galaxy_fits_into_the_view() {
+        for size in [Vec2::new(1200.0, 900.0), Vec2::new(420.0, 700.0), Vec2::new(1900.0, 600.0)] {
+            let view = Rect::from_min_size(Pos2::ZERO, size);
+            for flat in [0.0, 1.0] {
+                let dist = fitting(view, 640.0, flat == 1.0);
+                let camera = Camera { target: Vec3::default(), dist, ..camera(flat) };
+                for i in 0..64_u16 {
+                    let turn = f32::from(i) / 64.0 * TAU;
+                    let at = Vec3::new(turn.cos() * 640.0, 0.0, turn.sin() * 640.0);
+                    let seen = camera.see(view, at).expect("in front of the viewer");
+                    assert!(view.expand(size.x * 0.06).contains(seen.at), "{size:?} {flat} {:?}", seen.at);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_pointer_takes_the_nearest_body_and_small_ones_are_easy_to_hit() {
+        let shown = |body: usize, x: f32, radius: f32, clear: f32| Shown {
+            body,
+            seen: Seen { at: Pos2::new(x, 0.0), scale: 1.0, depth: -(body as f32) },
+            radius,
+            clear,
+        };
+        // In the order they are drawn: the last one is nearest.
+        let all = [shown(0, 0.0, 30.0, 1.0), shown(1, 20.0, 12.0, 1.0), shown(2, 100.0, 2.0, 1.0), shown(3, 0.0, 40.0, 0.0)];
+        assert_eq!(body_at(&all, Pos2::new(18.0, 0.0)), Some(1));
+        assert_eq!(body_at(&all, Pos2::new(-10.0, 0.0)), Some(0));
+        assert_eq!(body_at(&all, Pos2::new(107.0, 0.0)), Some(2));
+        assert_eq!(body_at(&all, Pos2::new(60.0, 0.0)), None);
+    }
+
+    #[test]
+    fn large_numbers_get_commas() {
+        let texts = [0, 12, 999, 1_000, 45_678, 1_234_567].map(grouped);
+        assert_eq!(texts, ["0", "12", "999", "1,000", "45,678", "1,234,567"]);
+    }
+
+    struct App {
+        ctx: egui::Context,
+        state: AppState,
+        time: f64,
+        size: Vec2,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            fastframe_icons::install::<Icon>(&ctx);
+            let text_rendering = fastframe_text::detect();
+            let mut fonts = fastframe_fonts::FontSetup::default()
+                .primary(fastframe_fonts::Primary::Inter)
+                .system_fallbacks(false)
+                .definitions();
+            text_rendering.apply_to(&mut fonts);
+            ctx.set_fonts(fonts);
+            let theme = ThemeKind::PaseoDark;
+            crate::theme::apply_theme(&ctx, theme, &text_rendering);
+            let url = "ws://127.0.0.1:1/ws".to_owned();
+            let mut state = AppState::new(url, None, theme, text_rendering, None, AppConfig::default());
+            for (id, project, parent) in [("a", "p", None), ("b", "p", Some("a")), ("c", "q", None)] {
+                let snapshot = AgentSnapshot {
+                    id: id.into(),
+                    title: Some(format!("Agent {id}")),
+                    cwd: format!("/work/{project}"),
+                    status: "idle".into(),
+                    created_at: Some("2026-01-01T00:00:00Z".into()),
+                    updated_at: Some("2026-01-02T00:00:00Z".into()),
+                    labels: parent.map(|p: &str| [("paseo.parent-agent-id".to_owned(), p.to_owned())].into()),
+                    ..Default::default()
+                };
+                state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+            }
+            state.rebuild_sorted_agents();
+            let talks = vec![Talk { from: Speaker::Agent("c".into()), at: 1_767_250_000, text: "ping".into() }];
+            let read = HistoryRead { entries: 12_345, talks, ..Default::default() };
+            state.graph.learn("a".into(), Some(read));
+            Self { ctx, state, time: 0.0, size: Vec2::new(1280.0, 820.0) }
+        }
+
+        /// The texts on screen after a frame with `events`.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let state = &mut self.state;
+            let mut out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        }
+
+        fn click(&mut self, pos: Pos2) -> Vec<(String, Pos2)> {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.frame(Vec::new())
+        }
+
+        fn key(&mut self, key: Key) -> Vec<(String, Pos2)> {
+            self.frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            self.frame(Vec::new())
+        }
+
+        fn settle(&mut self) -> Vec<(String, Pos2)> {
+            for _ in 0..160 {
+                self.frame(Vec::new());
+            }
+            self.frame(Vec::new())
+        }
+
+        fn place(&self, id: &str) -> Pos2 {
+            let (galaxy, view) = (&self.state.graph.galaxy, &self.state.graph.view);
+            let at = galaxy.bodies[galaxy.find(id).unwrap()].at;
+            view.now.see(view.rect, at).unwrap().at
+        }
+    }
+
+    fn find(texts: &[(String, Pos2)], text: &str) -> Option<Pos2> {
+        texts.iter().find(|(t, _)| t == text).map(|(_, at)| *at)
+    }
+
+    #[test]
+    fn the_sidebar_opens_the_graph_and_a_click_on_an_agent_tells_about_it() {
+        let mut app = App::new();
+        app.frame(Vec::new());
+        let texts = app.frame(Vec::new());
+        app.click(find(&texts, "Agent graph").expect("a row in the sidebar"));
+        assert_eq!(app.state.active_view, ActiveView::AgentGraph);
+        app.key(Key::Num2);
+        let texts = app.settle();
+        assert!(find(&texts, "3 agents · 1 message · 12.3k history entries").is_some(), "{texts:?}");
+
+        let texts = app.click(app.place("a"));
+        assert_eq!(app.state.graph.view.selected.as_deref(), Some("a"));
+        for text in ["12,345 entries", "Messages from agents", "Open chat"] {
+            assert!(find(&texts, text).is_some(), "{text} in {texts:?}");
+        }
+
+        // Escape leaves the past, then the agent, then the graph.
+        app.key(Key::Space);
+        assert!(app.state.graph.view.time.is_some());
+        app.key(Key::Escape);
+        assert!(app.state.graph.view.time.is_none() && app.state.graph.view.selected.is_some());
+        app.key(Key::Escape);
+        assert!(app.state.graph.view.selected.is_none());
+        assert_eq!(app.state.active_view, ActiveView::AgentGraph);
+        app.key(Key::Escape);
+        assert_eq!(app.state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn the_switch_turns_the_picture_flat_and_back() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        let texts = app.settle();
+        app.click(find(&texts, "2D").expect("the switch"));
+        assert!(app.state.graph.view.is_flat);
+        app.settle();
+        assert_eq!(app.state.graph.view.now.flat, 1.0);
+        app.click(find(&texts, "3D").unwrap());
+        assert!(!app.state.graph.view.is_flat);
+        app.key(Key::Num2);
+        assert!(app.state.graph.view.is_flat);
+    }
+
+    #[test]
+    fn the_card_opens_the_chat() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.settle();
+        app.state.graph.view.selected = Some("c".into());
+        app.frame(Vec::new());
+        let texts = app.frame(Vec::new());
+        app.click(find(&texts, "Open chat").expect("the button"));
+        assert_eq!(app.state.active_view, ActiveView::Conversation);
+        assert_eq!(app.state.selected_agent_id.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn the_replay_ends_in_the_present() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.frame(Vec::new());
+        app.key(Key::Space);
+        let start = app.state.graph.view.time.expect("a past moment");
+        for _ in 0..20 {
+            app.frame(Vec::new());
+        }
+        assert!(app.state.graph.view.time.expect("still on its way") > start);
+        for _ in 0..4 {
+            app.settle();
+        }
+        assert!(app.state.graph.view.time.is_none() && !app.state.graph.view.playing);
+    }
+
+    #[test]
+    fn the_graph_draws_without_agents_and_in_the_smallest_window() {
+        let mut app = App::new();
+        app.state.agents.clear();
+        app.state.rebuild_sorted_agents();
+        app.state.graph = AgentGraph::default();
+        app.state.open_view(ActiveView::AgentGraph);
+        assert!(find(&app.settle(), "Waiting for the daemon").is_some());
+
+        let mut app = App::new();
+        app.size = Vec2::new(640.0, 440.0);
+        app.state.open_view(ActiveView::AgentGraph);
+        app.state.graph.view.selected = Some("a".into());
+        app.settle();
+        let view = &app.state.graph.view;
+        assert!(view.card == Rect::NOTHING || view.rect.contains_rect(view.card), "{:?}", view.card);
+    }
+}

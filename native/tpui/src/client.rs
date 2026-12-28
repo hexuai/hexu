@@ -1,3 +1,4 @@
+use crate::agent_graph::HistoryRead;
 use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{self, Ask};
 use crate::band::Band;
@@ -15,7 +16,8 @@ use crate::protocol::{
     build_create_agent, build_daemon_get_status, build_delete_agent,
     build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
     build_dictation_stream_start, build_directory_suggestions,
-    build_fetch_agents, build_fetch_provider_subagent_timeline, build_fetch_timeline,
+    build_fetch_agents, build_fetch_archived_agents, build_fetch_provider_subagent_timeline,
+    build_fetch_timeline,
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
     build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
     build_heartbeat, build_hello, build_list_provider_subagents, build_list_terminals, build_permission_response,
@@ -23,7 +25,7 @@ use crate::protocol::{
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_release_subscription, build_schedule_delete, build_schedule_list, build_schedule_logs,
+    build_read_history, build_release_subscription, build_schedule_delete, build_schedule_list, build_schedule_logs,
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
@@ -41,6 +43,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+/// Entries of a history that the agent graph reads at once.
+const HISTORY_PAGE: u32 = 400;
+/// Pages of 200 archived agents that the agent graph shows.
+const ARCHIVE_PAGES: usize = 2;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -88,6 +95,12 @@ pub enum UiCommand {
         before: Option<TimelineCursor>,
         limit: u32,
     },
+    /// Asks for the last entries, or those behind `after`, for the agent graph.
+    ReadHistory {
+        agent_id: String,
+        after: Option<TimelineCursor>,
+    },
+    ListArchivedAgents,
     SubscribeTimelines {
         agent_ids: Vec<String>,
     },
@@ -300,6 +313,10 @@ struct Requests {
     plugin_calls: HashMap<String, (String, String, u64)>,
     /// Agent by request.
     timelines: HashMap<String, String>,
+    /// Agent by request, for the agent graph.
+    history_reads: HashMap<String, String>,
+    /// How many more pages of archived agents to ask for.
+    archive_pages: usize,
     /// Schedule operation by request.
     schedules: HashMap<String, ScheduleRequest>,
     /// Folder and text of a branch search by request.
@@ -431,6 +448,16 @@ fn replace_subscription(current: &mut Option<String>, payload: &Value) -> Option
     Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
 }
 
+/// The agents in a page of the directory, without those that cannot be read.
+fn directory_entries(payload: &Value) -> Option<Vec<(AgentSnapshot, Option<ProjectPlacement>)>> {
+    let read = |entry: &Value| {
+        let agent = AgentSnapshot::deserialize(entry.get("agent")?).ok()?;
+        let project = entry.get("project").and_then(|p| ProjectPlacement::deserialize(p).ok());
+        Some((agent, project))
+    };
+    Some(payload.get("entries")?.as_array()?.iter().filter_map(read).collect())
+}
+
 fn response_error(payload: &Value) -> String {
     let error = payload.get("error").and_then(Value::as_str);
     error.unwrap_or("The daemon gave no reason").to_owned()
@@ -513,6 +540,13 @@ pub enum DaemonEvent {
         agent_id: String,
         reason: String,
     },
+    /// What the agent graph asked for. `None` if the daemon could not read it.
+    HistoryRead {
+        agent_id: String,
+        read: Option<HistoryRead>,
+    },
+    /// A page of the archived agents.
+    ArchivedAgentsListed(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     TimelineStreamItem {
         agent_id: String,
         live: LiveItem,
@@ -932,6 +966,21 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
+                                UiCommand::ReadHistory { agent_id, after } => {
+                                    let req_id = next_req_id("hist");
+                                    let payload = build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE);
+                                    requests.history_reads.insert(req_id, agent_id);
+                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                UiCommand::ListArchivedAgents => {
+                                    requests.archive_pages = ARCHIVE_PAGES - 1;
+                                    let payload = build_fetch_archived_agents(&next_req_id("arch"), None);
+                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
                                 UiCommand::SearchGithubRepos { query } => {
                                     let req_id = next_req_id("ghrepo");
                                     let payload = build_github_search_repositories(&req_id, &query, 30);
@@ -1276,6 +1325,8 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PluginCall { .. }
         | UiCommand::FetchDiff { .. }
         | UiCommand::FetchTimeline { .. }
+        | UiCommand::ReadHistory { .. }
+        | UiCommand::ListArchivedAgents
         | UiCommand::ListSchedules
         | UiCommand::FetchScheduleLogs { .. }
         | UiCommand::PauseSchedule { .. }
@@ -1596,18 +1647,7 @@ fn handle_inbound_text(
             }
         }
         "fetch_agents_response" => {
-            if let Some(entries) = payload.get("entries").and_then(Value::as_array) {
-                let mut list = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    if let Some(agent_val) = entry.get("agent")
-                        && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
-                    {
-                        let project = entry
-                            .get("project")
-                            .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
-                        list.push((agent, project));
-                    }
-                }
+            if let Some(list) = directory_entries(payload) {
                 if let Some(band) = &requests.band {
                     for (agent, _) in &list {
                         band.set_status(&agent.id, agent.agent_status());
@@ -1616,6 +1656,16 @@ fn handle_inbound_text(
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             }
             return replace_subscription(&mut requests.agent_subscription, payload);
+        }
+        "fetch_agent_history_response" => {
+            if let Some(mut list) = directory_entries(payload) {
+                // Older daemons send active agents too.
+                list.retain(|(agent, _)| agent.archived_at.is_some());
+                emit(tx, ctx, DaemonEvent::ArchivedAgentsListed(list));
+            }
+            let next = payload.get("pageInfo")?.get("nextCursor")?.as_str()?;
+            requests.archive_pages = requests.archive_pages.checked_sub(1)?;
+            return Some(vec![build_fetch_archived_agents(&next_req_id("arch"), Some(next))]);
         }
         "agent_update" => {
             let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -1722,6 +1772,11 @@ fn handle_inbound_text(
         }
         "fetch_agent_timeline_response" => {
             if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
+                if let Some(agent_id) = requests.history_reads.remove(req_id) {
+                    let read = HistoryRead::from_page(payload);
+                    emit(tx, ctx, DaemonEvent::HistoryRead { agent_id, read });
+                    return None;
+                }
                 requests.timelines.remove(req_id);
             }
             let agent_id = payload
@@ -2325,6 +2380,8 @@ fn handle_inbound_text(
                 requests.fail_diff(tx, ctx, reason);
             } else if let Some(agent_id) = req_id.and_then(|id| requests.timelines.remove(id)) {
                 emit(tx, ctx, DaemonEvent::TimelineFailed { agent_id, reason });
+            } else if let Some(agent_id) = req_id.and_then(|id| requests.history_reads.remove(id)) {
+                emit(tx, ctx, DaemonEvent::HistoryRead { agent_id, read: None });
             } else if let Some(query) = req_id.and_then(|id| requests.dir_queries.remove(id)) {
                 let found = Err(reason);
                 emit(tx, ctx, DaemonEvent::DirectorySuggestionsLoaded { query, found });
@@ -2859,6 +2916,45 @@ mod tests {
             [DaemonEvent::ScheduleActionFailed { schedule_id, reason }]
                 if schedule_id == "s1" && reason.contains("already running")
         ));
+    }
+
+    #[test]
+    fn a_history_read_for_the_graph_does_not_open_the_chat() {
+        let mut requests = Requests::default();
+        for id in ["hist-1", "hist-2"] {
+            requests.history_reads.insert(id.into(), "a".into());
+        }
+        let page = json!({ "type": "fetch_agent_timeline_response", "payload": {
+            "requestId": "hist-1", "agentId": "a", "direction": "tail", "hasOlder": false, "error": null,
+            "window": { "minSeq": 1, "maxSeq": 42 }, "endCursor": { "epoch": "e", "seq": 42 }, "entries": [],
+        } });
+        let (events, _) = receive(&mut requests, &page);
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::HistoryRead { agent_id, read: Some(read) }] if agent_id == "a" && read.entries == 42));
+        let refusal = json!({ "type": "rpc_error", "payload": { "requestId": "hist-2", "error": "no" } });
+        let (events, _) = receive(&mut requests, &refusal);
+        assert!(matches!(events.as_slice(), [DaemonEvent::HistoryRead { agent_id, read: None }] if agent_id == "a"));
+        assert!(requests.history_reads.is_empty());
+    }
+
+    #[test]
+    fn archived_agents_are_listed_for_a_few_pages() {
+        let mut requests = Requests { archive_pages: 1, ..Default::default() };
+        let agent = |id: &str, archived: Value| json!({ "agent": {
+            "id": id, "provider": "claude", "cwd": "/w", "status": "idle", "archivedAt": archived,
+        } });
+        let page = json!({ "type": "fetch_agent_history_response", "payload": {
+            "requestId": "arch-1", "pageInfo": { "nextCursor": "more" },
+            "entries": [agent("a", json!("2026-01-01T00:00:00Z")), agent("b", Value::Null)],
+        } });
+        for has_next in [true, false] {
+            let (events, sent) = receive(&mut requests, &page);
+            let [DaemonEvent::ArchivedAgentsListed(list)] = events.as_slice() else {
+                panic!("expected agents, got {events:?}");
+            };
+            assert_eq!(list.iter().map(|(agent, _)| agent.id.as_str()).collect::<Vec<_>>(), ["a"]);
+            assert_eq!(sent.iter().any(|sent| sent.contains("more")), has_next);
+        }
     }
 
     #[test]

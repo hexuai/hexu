@@ -1,0 +1,399 @@
+//! The textures of the agent graph, computed once: lights, nebulae and the surfaces of planets.
+//! One texture holds them all, so the whole sky is a few draw calls.
+
+use crate::agent_graph::{Vec3, chance};
+use egui::epaint::Vertex;
+use egui::{Color32, ColorImage, Mesh, Pos2, TextureId, Vec2};
+use std::f32::consts::{PI, TAU};
+
+const WIDTH: usize = 1024;
+const HEIGHT: usize = 768;
+/// Pixels around a planet. The texture holds two turns, so that any half of one lies in a row.
+const TURN: usize = 256;
+const SURFACE_HEIGHT: usize = 128;
+pub const SURFACES: usize = 6;
+
+/// A part of the texture, in pixels.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    x: usize,
+    y: usize,
+    size: usize,
+}
+
+/// Light that fades from its middle.
+pub const GLOW: Cell = Cell { x: 0, y: 0, size: 256 };
+/// A star with rays.
+pub const RAYS: Cell = Cell { x: 256, y: 0, size: 256 };
+pub const NEBULAE: [Cell; 2] = [Cell { x: 512, y: 0, size: 256 }, Cell { x: 768, y: 0, size: 256 }];
+/// A small ball in the light.
+pub const BALL: Cell = Cell { x: 0, y: 640, size: 128 };
+/// A thin circle.
+pub const CIRCLE: Cell = Cell { x: 128, y: 640, size: 128 };
+/// A line of light, bright along its middle.
+const BEAM: Cell = Cell { x: 256, y: 640, size: 128 };
+
+impl Cell {
+    /// The texture coordinates of a point in the cell, whose sides are 0 and 1.
+    fn uv(self, x: f32, y: f32) -> Pos2 {
+        // Half a pixel inside, or the neighbour shines through.
+        let along = |start: usize, part: f32| start as f32 + 1.0 + part * (self.size as f32 - 2.0);
+        Pos2::new(along(self.x, x) / WIDTH as f32, along(self.y, y) / HEIGHT as f32)
+    }
+}
+
+/// `color` as light: it adds to what is behind it.
+pub fn light(color: Color32, strength: f32) -> Color32 {
+    let part = |value: u8| (f32::from(value) * strength).clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_premultiplied(part(color.r()), part(color.g()), part(color.b()), 0)
+}
+
+/// The surface that planets of a provider have.
+pub fn surface_of(provider: &str) -> usize {
+    let has = |name: &str| provider.contains(name);
+    if has("claude") {
+        1
+    } else if has("codex") || has("openai") {
+        2
+    } else if has("copilot") {
+        3
+    } else if has("opencode") {
+        4
+    } else if has("gemini") || has("antigravity") {
+        5
+    } else {
+        1 + provider.bytes().map(usize::from).sum::<usize>() % (SURFACES - 1)
+    }
+}
+
+fn lattice(x: i32, y: i32, z: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343)
+        ^ (y as u32).wrapping_mul(0xd816_3841)
+        ^ (z as u32).wrapping_mul(0xcb1a_b31f);
+    h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+    ((h ^ (h >> 15)) & 0xffff) as f32 / 65_535.0
+}
+
+/// Smooth noise from 0 to 1.
+fn noise(p: Vec3) -> f32 {
+    let floor = [p.x.floor(), p.y.floor(), p.z.floor()];
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let t = [ease(p.x - floor[0]), ease(p.y - floor[1]), ease(p.z - floor[2])];
+    let [x, y, z] = floor.map(|v| v as i32);
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let row = |y, z| mix(lattice(x, y, z), lattice(x + 1, y, z), t[0]);
+    let sheet = |z| mix(row(y, z), row(y + 1, z), t[1]);
+    mix(sheet(z), sheet(z + 1), t[2])
+}
+
+/// Noise with detail in `octaves` sizes, from 0 to 1.
+fn cloud(p: Vec3, octaves: u32) -> f32 {
+    let (mut sum, mut most, mut share, mut scale) = (0.0, 0.0, 1.0, 1.0);
+    for octave in 0..octaves {
+        let shift = octave as f32 * 17.3;
+        sum += share * noise(p * scale + Vec3::new(shift, shift, shift));
+        most += share;
+        share *= 0.5;
+        scale *= 2.03;
+    }
+    sum / most
+}
+
+/// How bright a surface is at `p` on the unit ball.
+fn surface(kind: usize, p: Vec3) -> f32 {
+    match kind {
+        // A star: grains and darker spots.
+        0 => {
+            let spots = ((cloud(p * 2.6, 3) - 0.60) * 6.0).clamp(0.0, 1.0);
+            0.70 + 0.42 * cloud(p * 11.0, 2) - 0.34 * spots
+        }
+        // Bands of gas.
+        1 => {
+            let swirl = cloud(p * 2.6, 4) * 1.5 + cloud(Vec3::new(p.x * 2.0, p.y * 12.0, p.z * 2.0), 2);
+            0.68 + 0.27 * (p.y * 13.0 + swirl * 2.6).sin()
+        }
+        // Continents, seas and ice at the poles.
+        2 => {
+            let height = cloud(p * 2.3, 5);
+            let ice = ((p.y.abs() + (height - 0.5) * 0.5 - 0.80) * 14.0).clamp(0.0, 1.0);
+            let land = ((height - 0.51) * 22.0).clamp(0.0, 1.0);
+            let ground = egui::lerp(0.40 + height * 0.18..=0.62 + (height - 0.5) * 1.7, land);
+            egui::lerp(ground..=1.0, ice)
+        }
+        // Craters.
+        3 => {
+            let mut shade = 0.60 + 0.36 * (cloud(p * 5.0, 4) - 0.5);
+            for i in 0..34_u32 {
+                let turn = chance(i * 3 + 400) * TAU;
+                let y = chance(i * 3 + 401) * 2.0 - 1.0;
+                let out = (1.0 - y * y).sqrt();
+                let far = (p - Vec3::new(turn.cos() * out, y, turn.sin() * out)).length();
+                let part = far / (0.07 + 0.24 * chance(i * 3 + 402).powi(3));
+                if part < 0.82 {
+                    shade -= 0.15;
+                } else if part < 1.1 {
+                    shade += 0.26 * (1.0 - ((part - 0.96) / 0.14).abs()).max(0.0);
+                }
+            }
+            shade
+        }
+        // Storms.
+        4 => {
+            let bend = cloud(p * 1.7, 3) * 3.4;
+            0.36 + 0.66 * cloud(p * 2.1 + Vec3::new(bend, bend * 0.6, -bend), 4)
+        }
+        // Ice with cracks.
+        _ => {
+            let ridge = 1.0 - (cloud(p * 3.1, 4) * 2.0 - 1.0).abs() * 3.2;
+            0.90 - 0.48 * ridge.clamp(0.0, 1.0).powi(3) - 0.16 * cloud(p * 1.4, 2)
+        }
+    }
+}
+
+/// The value of a cell at a point whose coordinates go from -1 to 1.
+fn cell_value(x: f32, y: f32, which: usize) -> f32 {
+    let far = x.hypot(y);
+    let rim = (1.0 - far).clamp(0.0, 1.0);
+    let fall = |sharp: f32| (1.0 / (1.0 + far * far * sharp) - 1.0 / (1.0 + sharp)).max(0.0) * rim.sqrt();
+    match which {
+        0 => 0.78 * fall(22.0) + 0.22 * rim * rim,
+        1 => {
+            let turn = y.atan2(x);
+            let rays = 0.5 + 0.5 * (turn * 6.0).cos() * (turn * 11.0 + 1.0).cos();
+            let cross = (-(x * y).abs() * 260.0).exp() * rim.powi(3);
+            0.7 * fall(60.0) + 0.24 * rays.powi(3) * rim.powi(2) + 0.42 * cross
+        }
+        _ => {
+            let p = Vec3::new(x * 1.9, y * 1.9, which as f32 * 9.0);
+            let bend = cloud(p, 3) * 1.6;
+            let gas = cloud(p * 1.25 + Vec3::new(bend, -bend, 0.0), 5);
+            ((gas - 0.36) * 2.1).clamp(0.0, 1.0) * rim.powf(1.3)
+        }
+    }
+}
+
+pub fn draw() -> ColorImage {
+    let mut pixels = vec![Color32::TRANSPARENT; WIDTH * HEIGHT];
+    let mut put = |x: usize, y: usize, color: Color32| pixels[y * WIDTH + x] = color;
+    // Noise below one step of brightness hides the edges between the steps.
+    let level = |value: f32, x: usize, y: usize| {
+        let dither = lattice(x as i32, y as i32, 5) - 0.5;
+        (value * 255.0 + dither).clamp(0.0, 255.0).round() as u8
+    };
+    for (which, cell) in [GLOW, RAYS, NEBULAE[0], NEBULAE[1]].into_iter().enumerate() {
+        for y in 0..cell.size {
+            for x in 0..cell.size {
+                let at = |i: usize| (i as f32 + 0.5) / cell.size as f32 * 2.0 - 1.0;
+                let value = level(cell_value(at(x), at(y), which), x, y);
+                put(cell.x + x, cell.y + y, Color32::from_white_alpha(value));
+            }
+        }
+    }
+    for kind in 0..SURFACES {
+        let (left, top) = surface_origin(kind);
+        for y in 0..SURFACE_HEIGHT {
+            let up = ((y as f32 + 0.5) / SURFACE_HEIGHT as f32 - 0.5) * PI;
+            for x in 0..TURN {
+                let turn = (x as f32 + 0.5) / TURN as f32 * TAU;
+                let p = Vec3::new(up.cos() * turn.cos(), up.sin(), up.cos() * turn.sin());
+                let shade = Color32::from_gray(level(surface(kind, p), x, y));
+                put(left + x, top + y, shade);
+                put(left + x + TURN, top + y, shade);
+            }
+        }
+    }
+    for y in 0..BALL.size {
+        for x in 0..BALL.size {
+            let at = |i: usize| (i as f32 + 0.5) / BALL.size as f32 * 2.0 - 1.0;
+            let (u, v) = (at(x), at(y));
+            // The ball fills nine tenths, for a soft edge.
+            let far = u.hypot(v) / 0.9;
+            let cover = ((1.0 - far) * 24.0 + 0.5).clamp(0.0, 1.0);
+            let shade = lit(u / 0.9, v / 0.9) * cover;
+            let gray = level(shade, x, y);
+            put(BALL.x + x, BALL.y + y, Color32::from_rgba_premultiplied(gray, gray, gray, level(cover, x, y)));
+            let line = (1.0 - ((u.hypot(v) - 0.9) / 0.06).abs()).max(0.0);
+            put(CIRCLE.x + x, CIRCLE.y + y, Color32::from_white_alpha(level(line, x, y)));
+            let beam = (-v * v * 9.0).exp() * (1.0 - v * v);
+            put(BEAM.x + x, BEAM.y + y, Color32::from_white_alpha(level(beam, x, y)));
+        }
+    }
+    ColorImage::new([WIDTH, HEIGHT], pixels)
+}
+
+fn surface_origin(kind: usize) -> (usize, usize) {
+    (kind % 2 * 2 * TURN, 256 + kind / 2 * SURFACE_HEIGHT)
+}
+
+/// The light on a ball at a point of its face, from above on the left.
+fn lit(x: f32, y: f32) -> f32 {
+    let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+    let sun = (-0.52 * x - 0.58 * y + 0.63 * z).max(0.0);
+    0.07 + 1.0 * sun.powf(0.85)
+}
+
+/// Collects everything that uses the texture, in the order it is drawn.
+pub struct Canvas {
+    pub mesh: Mesh,
+}
+
+impl Canvas {
+    pub fn new(texture: TextureId) -> Self {
+        Self { mesh: Mesh::with_texture(texture) }
+    }
+
+    pub fn sprite(&mut self, cell: Cell, at: Pos2, half: Vec2, turn: f32, color: Color32) {
+        let first = self.mesh.vertices.len() as u32;
+        let (sin, cos) = turn.sin_cos();
+        for (x, y) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let (dx, dy) = (x * half.x, y * half.y);
+            self.mesh.vertices.push(Vertex {
+                pos: at + Vec2::new(dx * cos - dy * sin, dx * sin + dy * cos),
+                uv: cell.uv(x * 0.5 + 0.5, y * 0.5 + 0.5),
+                color,
+            });
+        }
+        self.mesh.add_triangle(first, first + 1, first + 2);
+        self.mesh.add_triangle(first, first + 2, first + 3);
+    }
+
+    pub fn glow(&mut self, at: Pos2, radius: f32, color: Color32) {
+        self.sprite(GLOW, at, Vec2::splat(radius), 0.0, color);
+    }
+
+    /// A line of light through `points`, each with its width and colour.
+    pub fn beam(&mut self, points: &[(Pos2, f32, Color32)]) {
+        for (i, &(at, width, color)) in points.iter().enumerate() {
+            let (before, after) = (points[i.saturating_sub(1)].0, points[(i + 1).min(points.len() - 1)].0);
+            // The texture is dark at its edges, so the quad is wider than the line.
+            let side = (after - before).normalized().rot90() * width * 1.4;
+            let first = self.mesh.vertices.len() as u32;
+            for (out, v) in [(side, 0.0), (-side, 1.0)] {
+                self.mesh.vertices.push(Vertex { pos: at + out, uv: BEAM.uv(0.5, v), color });
+            }
+            if i > 0 {
+                self.mesh.add_triangle(first - 2, first - 1, first);
+                self.mesh.add_triangle(first - 1, first, first + 1);
+            }
+        }
+    }
+
+    /// A turning ball. `heat` makes it shine by itself.
+    pub fn planet(&mut self, at: Pos2, radius: f32, look: &Planet) {
+        let sectors: u32 = if radius > 70.0 { 56 } else if radius > 28.0 { 36 } else { 22 };
+        const RINGS: [f32; 7] = [0.0, 0.3, 0.55, 0.75, 0.89, 0.97, 1.0];
+        let (left, top) = surface_origin(look.surface);
+        let first = self.mesh.vertices.len() as u32;
+        let (tilt_sin, tilt_cos) = look.tilt.sin_cos();
+        for ring in 0..=RINGS.len() {
+            // One more ring outside, clear, makes the edge soft.
+            let out = RINGS[ring.min(RINGS.len() - 1)];
+            let reach = if ring == RINGS.len() { radius + 1.0 } else { radius * out };
+            for sector in 0..sectors {
+                let (y, x) = (TAU * sector as f32 / sectors as f32).sin_cos();
+                let (nx, ny) = (x * out, y * out);
+                let nz = (1.0 - out * out).max(0.0).sqrt();
+                let (tx, ty) = (nx * tilt_cos + ny * tilt_sin, ny * tilt_cos - nx * tilt_sin);
+                let across = 0.25 + tx.atan2(nz) / TAU + look.spin.rem_euclid(1.0);
+                let down = 0.5 + ty.clamp(-1.0, 1.0).asin() / PI;
+                let uv = Pos2::new(
+                    (left as f32 + across * TURN as f32) / WIDTH as f32,
+                    (top as f32 + 1.0 + down * (SURFACE_HEIGHT as f32 - 2.0)) / HEIGHT as f32,
+                );
+                let day = dim(look.color, lit(nx, ny));
+                // White in the middle, its own colour towards the edge.
+                let own = look.color.lerp_to_gamma(Color32::WHITE, 0.12 + 0.6 * nz.powi(2));
+                let mut color = day.lerp_to_gamma(own, look.heat);
+                color = color.gamma_multiply(look.presence);
+                if ring == RINGS.len() {
+                    color = Color32::TRANSPARENT;
+                }
+                self.mesh.vertices.push(Vertex { pos: at + Vec2::new(x, y) * reach, uv, color });
+                if ring > 0 {
+                    let below = first + (ring as u32 - 1) * sectors;
+                    let (a, b) = (below + sector, below + (sector + 1) % sectors);
+                    self.mesh.add_triangle(a, b, a + sectors);
+                    self.mesh.add_triangle(b, a + sectors, b + sectors);
+                }
+            }
+        }
+    }
+}
+
+pub struct Planet {
+    pub surface: usize,
+    pub color: Color32,
+    /// Turns around its axis.
+    pub spin: f32,
+    /// The lean of the axis, in radians.
+    pub tilt: f32,
+    pub heat: f32,
+    pub presence: f32,
+}
+
+/// `color` with less light on it. Stays opaque.
+fn dim(color: Color32, by: f32) -> Color32 {
+    let part = |value: u8| (f32::from(value) * by).clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(part(color.r()), part(color.g()), part(color.b()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Rect;
+
+    fn area(cell: Cell) -> Rect {
+        Rect::from_min_max(cell.uv(0.0, 0.0), cell.uv(1.0, 1.0))
+    }
+
+    #[test]
+    fn the_cells_lie_apart_and_inside_the_texture() {
+        let mut cells = [GLOW, RAYS, NEBULAE[0], NEBULAE[1], BALL, CIRCLE, BEAM].map(area).to_vec();
+        for kind in 0..SURFACES {
+            let (x, y) = surface_origin(kind);
+            let uv = |x: usize, y: usize| Pos2::new(x as f32 / WIDTH as f32, y as f32 / HEIGHT as f32);
+            cells.push(Rect::from_min_max(uv(x, y), uv(x + 2 * TURN, y + SURFACE_HEIGHT)).shrink(1e-4));
+        }
+        for (i, a) in cells.iter().enumerate() {
+            assert!(Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)).contains_rect(*a), "{i}");
+            assert!(cells[i + 1..].iter().all(|b| !a.intersects(*b)), "{i}");
+        }
+    }
+
+    #[test]
+    fn a_planet_samples_only_its_own_surface() {
+        for surface in 0..SURFACES {
+            let (x, y) = surface_origin(surface);
+            for spin in [0.0, 0.4, 0.999, 7.3, -0.2] {
+                let mut canvas = Canvas::new(TextureId::default());
+                let look = Planet { surface, color: Color32::RED, spin, tilt: 0.4, heat: 0.0, presence: 1.0 };
+                canvas.planet(Pos2::ZERO, 80.0, &look);
+                for vertex in &canvas.mesh.vertices {
+                    let (px, py) = (vertex.uv.x * WIDTH as f32, vertex.uv.y * HEIGHT as f32);
+                    assert!((x as f32..=(x + 2 * TURN) as f32).contains(&px), "{surface} {spin} {px}");
+                    assert!((y as f32..=(y + SURFACE_HEIGHT) as f32).contains(&py), "{surface} {spin} {py}");
+                }
+                assert!(canvas.mesh.is_valid());
+            }
+        }
+    }
+
+    #[test]
+    fn every_surface_has_detail_and_every_light_fades_at_its_edge() {
+        let image = draw();
+        let at = |x: usize, y: usize| image.pixels()[y * WIDTH + x];
+        for kind in 0..SURFACES {
+            let (x, y) = surface_origin(kind);
+            let row: Vec<u8> = (0..TURN).map(|i| at(x + i, y + 40).r()).collect();
+            let (least, most) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+            assert!(most - least > 12, "surface {kind} is flat");
+            assert_eq!(at(x + 3, y + 40), at(x + 3 + TURN, y + 40), "both turns are the same");
+        }
+        for cell in [GLOW, RAYS, NEBULAE[0], NEBULAE[1]] {
+            for i in 0..cell.size {
+                assert!(at(cell.x + i, cell.y).a() <= 2 && at(cell.x, cell.y + i).a() <= 2);
+            }
+        }
+        assert!(at(GLOW.x + 128, GLOW.y + 128).a() > 200);
+    }
+}

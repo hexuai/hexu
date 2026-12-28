@@ -1856,6 +1856,43 @@ pub fn build_fetch_timeline(
     wrap_session(msg)
 }
 
+/// Asks for the last `limit` entries, or the first ones behind `after`, without completing turns.
+pub fn build_read_history(
+    request_id: &str,
+    agent_id: &str,
+    after: Option<&TimelineCursor>,
+    limit: u32,
+) -> String {
+    let mut msg = json!({
+        "type": "fetch_agent_timeline_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "direction": "tail",
+        "limit": limit,
+        "projection": "projected"
+    });
+    if let Some(after) = after {
+        msg["direction"] = json!("after");
+        msg["cursor"] = json!(after);
+    }
+    wrap_session(msg)
+}
+
+/// Asks for a page of the archived agents, those last active first.
+pub fn build_fetch_archived_agents(request_id: &str, cursor: Option<&str>) -> String {
+    let mut page = json!({ "limit": 200 });
+    if let Some(cursor) = cursor {
+        page["cursor"] = json!(cursor);
+    }
+    wrap_session(json!({
+        "type": "fetch_agent_history_request",
+        "requestId": request_id,
+        "filter": { "includeArchived": true, "archivedOnly": true },
+        "sort": [{ "key": "updated_at", "direction": "desc" }],
+        "page": page
+    }))
+}
+
 pub fn build_release_subscription(request_id: &str, subscription_id: &str) -> String {
     wrap_session(json!({
         "type": "subscription.release.request",

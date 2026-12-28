@@ -219,6 +219,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     }
     let active_schedules = count(state.active_schedule_count());
     row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
+    row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
     if state.sees_processes() {
         let figure = NavFigure::Cpu {
             cpu: state.busy_total,

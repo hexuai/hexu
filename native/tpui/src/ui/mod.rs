@@ -1,5 +1,6 @@
 pub mod add_project;
 pub mod agent_data;
+pub mod agent_graph;
 pub mod better_paseo;
 pub mod command_center;
 pub mod completions;
@@ -214,10 +215,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             painter.rect_filled(shown, CARD_RADIUS, p.surface0);
             let page_from = motion::mark(ui);
             let mut page = card;
-            // The message boxes leave room for the frame counter themselves.
-            let has_message_box =
-                matches!(state.active_view, ActiveView::Conversation | ActiveView::NewWorkspace);
-            if state.frame_stats.show_hud && !has_message_box {
+            // The message boxes and the graph leave room for the frame counter themselves.
+            let leaves_room = matches!(
+                state.active_view,
+                ActiveView::Conversation | ActiveView::NewWorkspace | ActiveView::AgentGraph
+            );
+            if state.frame_stats.show_hud && !leaves_room {
                 page.max.y -= frame_stats::STRIP;
             }
             let mut content = ui.new_child(
@@ -419,6 +422,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             }
         }
         ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
+        ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::Processes => processes::show_processes_screen(ui, state),
         ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
         ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
@@ -1146,6 +1150,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 state.sidebar_tree.mark_dirty();
             } else if on_board && better_paseo::deselect_task() {
                 // Only the details closed.
+            } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
+                // Back from the past, or from the chosen agent.
             } else if state.active_view != ActiveView::Conversation {
                 state.active_view = ActiveView::Conversation;
             } else if let Some(id) = state.selected_agent_id.clone()

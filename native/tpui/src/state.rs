@@ -95,6 +95,7 @@ pub enum ActiveView {
     Cleanup,
     AotPlugin,
     Settings,
+    AgentGraph,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1425,6 +1426,7 @@ pub struct AppState {
     /// Open Block Details side panel target (Better Paseo).
     pub block_details: Option<crate::ui::better_paseo::BlockDetailsTarget>,
 
+    pub graph: crate::agent_graph::AgentGraph,
     pub processes: ProcessMonitor,
     pub folder_sizes: FolderSizes,
     pub agent_data: AgentData,
@@ -1598,6 +1600,7 @@ impl AppState {
             plugin_rpc_cache: BTreeMap::new(),
             plugin_settings_cache: BTreeMap::new(),
             block_details: None,
+            graph: crate::agent_graph::AgentGraph::default(),
             processes: ProcessMonitor::default(),
             folder_sizes: FolderSizes::default(),
             agent_data: AgentData::default(),
@@ -2618,6 +2621,19 @@ impl AppState {
         });
     }
 
+    /// Asks for what the agent graph does not know yet. Only while it is on screen.
+    pub fn read_for_graph(&mut self) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            return;
+        }
+        if self.graph.wants_archive() {
+            self.send_cmd(UiCommand::ListArchivedAgents);
+        }
+        for (agent_id, after) in self.graph.next_reads(&self.agents, Instant::now()) {
+            self.send_cmd(UiCommand::ReadHistory { agent_id, after });
+        }
+    }
+
     pub fn refresh_schedules(&mut self) {
         self.schedules.loading = true;
         // Counts from here, so that one that fails is not asked for again at once.
@@ -2878,6 +2894,7 @@ impl AppState {
                 DaemonEvent::Disconnected { reason } => {
                     self.connection = ConnectionState::Disconnected(reason);
                     self.forget_requests();
+                    self.graph.disconnected();
                     // The answer to these is lost.
                     if std::mem::take(&mut self.creating) {
                         self.show_toast("The connection dropped before the daemon answered");
@@ -3002,6 +3019,18 @@ impl AppState {
                     }
                     (agents_dirty, listed) = (true, true);
                     warm = true;
+                }
+                DaemonEvent::HistoryRead { agent_id, read } => self.graph.learn(agent_id, read),
+                DaemonEvent::ArchivedAgentsListed(list) => {
+                    let entry = |(snap, proj)| {
+                        let mut entry = AgentEntry::from_snapshot(snap, proj);
+                        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
+                            entry.project_label = custom.to_owned();
+                        }
+                        entry
+                    };
+                    let list: Vec<_> = list.into_iter().map(entry).collect();
+                    self.graph.add_archived(list);
                 }
                 DaemonEvent::AgentUpsert(snap, proj) => {
                     if snap.archived_at.is_some() {

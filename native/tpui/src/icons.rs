@@ -130,6 +130,7 @@ fastframe_icons::icons! {
         Unlink => "lucide/unlink",
         Users => "lucide/users",
         Wallet => "lucide/wallet",
+        Waypoints => "lucide/waypoints",
         Wrench => "lucide/wrench",
         X => "lucide/x",
         Zap => "lucide/zap",

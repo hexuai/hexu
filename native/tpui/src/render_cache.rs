@@ -929,6 +929,7 @@ pub fn compute_frame_key(
         ActiveView::Cleanup => 8,
         ActiveView::AotPlugin => 9,
         ActiveView::Settings => 10,
+        ActiveView::AgentGraph => 11,
     };
     let flags: u64 = view_tag
         | (u64::from(state.show_left_sidebar) << 8)
@@ -1088,6 +1089,7 @@ pub fn check_cache_eligibility(
         || state.wayland_dnd_hovering
         || state.scrolling.is_active()
         || state.active_view == ActiveView::Processes
+        || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
@@ -1637,6 +1639,7 @@ fn try_retained_frame_in_place(
         || state.restart_requested
         || state.wayland_dnd_hovering
         || state.active_view == ActiveView::Processes
+        || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer

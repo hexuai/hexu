@@ -77,6 +77,7 @@ enum Command {
 enum Page {
     Tasks,
     Schedules,
+    AgentGraph,
     Processes,
     Subscriptions,
     Aliases,
@@ -88,6 +89,7 @@ impl Page {
         match self {
             Self::Tasks => ActiveView::BetterPaseoTasks,
             Self::Schedules => ActiveView::Schedules,
+            Self::AgentGraph => ActiveView::AgentGraph,
             Self::Processes => ActiveView::Processes,
             Self::Subscriptions => ActiveView::Subscriptions,
             Self::Aliases => ActiveView::Aliases,
@@ -99,7 +101,7 @@ impl Page {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
-            Self::Schedules => true,
+            Self::Schedules | Self::AgentGraph => true,
             Self::Processes => state.sees_processes(),
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
@@ -111,7 +113,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 48] = [
+    const ALL: [Self; 49] = [
         Self::AnswerRequest { allow: true },
         Self::AnswerRequest { allow: false },
         Self::NewWorkspace,
@@ -127,6 +129,7 @@ impl Command {
         Self::ArchiveWorkspace,
         Self::Open(Page::Tasks),
         Self::Open(Page::Schedules),
+        Self::Open(Page::AgentGraph),
         Self::Open(Page::Processes),
         Self::Open(Page::Subscriptions),
         Self::Open(Page::Aliases),
@@ -240,6 +243,7 @@ impl Command {
             Self::ArchiveWorkspace => "Archive current workspace",
             Self::Open(Page::Tasks) => "Tasks",
             Self::Open(Page::Schedules) => "Schedules",
+            Self::Open(Page::AgentGraph) => "Agent graph",
             Self::Open(Page::Processes) => "Resources",
             Self::Open(Page::Subscriptions) => "Subscriptions",
             Self::Open(Page::Aliases) => "Aliases",
@@ -299,6 +303,7 @@ impl Command {
             Self::ArchiveWorkspace => "delete remove hide",
             Self::Open(Page::Tasks) => "kanban board todo issues",
             Self::Open(Page::Schedules) => "cron timer automation",
+            Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Processes) => "cpu memory monitor system",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
             Self::Open(Page::Aliases) => "slash shortcuts prompts macros",
@@ -347,6 +352,7 @@ impl Command {
             Self::ArchiveAgent | Self::ArchiveWorkspace => Icon::Archive,
             Self::Open(Page::Tasks) => Icon::SquareKanban,
             Self::Open(Page::Schedules) => Icon::Clock,
+            Self::Open(Page::AgentGraph) => Icon::Waypoints,
             Self::Open(Page::Processes) => Icon::Cpu,
             Self::Open(Page::Subscriptions) => Icon::Gauge,
             Self::Open(Page::Aliases) => Icon::SquareSlash,
