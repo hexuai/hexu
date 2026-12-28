@@ -391,7 +391,8 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
     spawn_system_opener(&target)
 }
 
-/// Opens a link from a message or document: a web address, or a file that is relative to `cwd`.
+/// Opens a web link or a file resolved against `cwd`. Markdown files preview in the app
+/// unless the click requests an external browser.
 pub fn open_link(
     ctx: &egui::Context,
     link: &str,
@@ -431,7 +432,10 @@ pub fn open_link(
 /// percent-encoded and can end in a position such as `#L12` or `:12:3`.
 fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let link = link.trim();
-    if link.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://")) {
+    if link
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
         return url::Url::parse(link).ok()?.to_file_path().ok();
     }
     if link.is_empty() || link.starts_with('#') || is_safe_external_url(link) {
@@ -3338,7 +3342,10 @@ mod tests {
         }
         assert_eq!(file("dist/gone.m4a"), Some(root.join("dist/gone.m4a")));
         assert!(open_link(&egui::Context::default(), "dist/gone.m4a", Some(cwd), false).is_err());
-        assert_eq!(file(&path_to_file_url(&song)), Some(song));
+        assert_eq!(
+            file(&path_to_file_url(&song)).and_then(|path| path.canonicalize().ok()),
+            Some(song.canonicalize().unwrap()),
+        );
         for link in [
             "https://paseo.sh/docs",
             "mailto:a@example.com",

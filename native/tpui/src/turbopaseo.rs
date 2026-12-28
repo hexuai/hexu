@@ -3701,6 +3701,124 @@ impl TurbopaseoClientSession {
                         return;
                     }
                 }
+                "fetch_agent_timeline_request" => {
+                    if let (Some(req), Some(agent_id), Some(limit)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("agentId").and_then(Value::as_str),
+                        msg.get("limit").and_then(Value::as_u64),
+                    ) {
+                        let dir = match msg.get("direction").and_then(Value::as_str) {
+                            Some("before") => 1u8,
+                            Some("after") => 2u8,
+                            _ => 0u8,
+                        };
+                        let canonical = msg.get("projection").and_then(Value::as_str) == Some("canonical");
+                        let whole_turns = msg.get("wholeTurns").and_then(Value::as_bool).unwrap_or(false);
+                        let cursor = msg.get("cursor").and_then(|c| {
+                            Some((c.get("epoch")?.as_str()?, c.get("seq")?.as_u64()?))
+                        });
+                        let mut flags = dir;
+                        if canonical { flags |= 4; }
+                        if whole_turns { flags |= 8; }
+                        if cursor.is_some() { flags |= 16; }
+                        self.tx_buf.push(c2s::FETCH_TIMELINE);
+                        self.tx_buf.push(flags);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, agent_id);
+                        write_varuint(&mut self.tx_buf, limit);
+                        if let Some((epoch, seq)) = cursor {
+                            self.tx_intern.write(&mut self.tx_buf, epoch);
+                            write_varuint(&mut self.tx_buf, seq);
+                        }
+                        return;
+                    }
+                }
+                "send_agent_message_request" => {
+                    if let (Some(req), Some(agent_id), Some(text), Some(msg_id), Some(behavior)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("agentId").and_then(Value::as_str),
+                        msg.get("text").and_then(Value::as_str),
+                        msg.get("messageId").and_then(Value::as_str),
+                        msg.get("activeTurnBehavior").and_then(Value::as_str),
+                    ) {
+                        self.tx_buf.push(c2s::SEND_MESSAGE);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, agent_id);
+                        self.tx_intern.write(&mut self.tx_buf, msg_id);
+                        self.tx_intern.write(&mut self.tx_buf, behavior);
+                        write_raw_str(&mut self.tx_buf, text);
+                        let imgs = msg.get("images").and_then(Value::as_array);
+                        let count = imgs.map_or(0, Vec::len);
+                        write_varuint(&mut self.tx_buf, count as u64);
+                        if let Some(imgs) = imgs {
+                            for img in imgs {
+                                self.tx_intern.write(
+                                    &mut self.tx_buf,
+                                    img.get("mimeType").and_then(Value::as_str).unwrap_or(""),
+                                );
+                                write_raw_str(
+                                    &mut self.tx_buf,
+                                    img.get("data").and_then(Value::as_str).unwrap_or(""),
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
+                "file_explorer_request" => {
+                    if let (Some(req), Some(cwd), Some(mode)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("cwd").and_then(Value::as_str),
+                        msg.get("mode").and_then(Value::as_str),
+                    ) {
+                        let is_file = mode == "file";
+                        let path = msg.get("path").and_then(Value::as_str).filter(|p| !p.is_empty());
+                        let mut flags = u8::from(is_file);
+                        if path.is_some() { flags |= 2; }
+                        self.tx_buf.push(c2s::FILE_EXPLORER);
+                        self.tx_buf.push(flags);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, cwd);
+                        if let Some(p) = path {
+                            self.tx_intern.write(&mut self.tx_buf, p);
+                        }
+                        return;
+                    }
+                }
+                "clear_agent_attention"
+                | "cancel_agent_request"
+                | "archive_agent_request"
+                | "delete_agent_request"
+                | "refresh_agent_request" => {
+                    if let Some(agent_id) = msg.get("agentId").and_then(Value::as_str) {
+                        let action = match msg_type {
+                            "clear_agent_attention" => agent_action::CLEAR_ATTENTION,
+                            "cancel_agent_request" => agent_action::CANCEL,
+                            "archive_agent_request" => agent_action::ARCHIVE,
+                            "delete_agent_request" => agent_action::DELETE,
+                            _ => agent_action::RELOAD,
+                        };
+                        let req = msg.get("requestId").and_then(Value::as_str).unwrap_or("");
+                        self.tx_buf.push(c2s::AGENT_ACTION);
+                        self.tx_buf.push(action);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, agent_id);
+                        return;
+                    }
+                }
+                "terminal_input" => {
+                    if let (Some(tid), Some(data)) = (
+                        msg.get("terminalId").and_then(Value::as_str),
+                        msg.get("message")
+                            .and_then(|m| m.get("data"))
+                            .and_then(Value::as_str),
+                    ) {
+                        self.tx_buf.push(c2s::TERMINAL_INPUT);
+                        self.tx_intern.write(&mut self.tx_buf, tid);
+                        write_raw_str(&mut self.tx_buf, data);
+                        return;
+                    }
+                }
                 _ => {}
             }
         }
