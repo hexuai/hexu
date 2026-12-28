@@ -784,6 +784,25 @@ mod tests {
     }
 
     #[test]
+    fn reggae_uses_a_faster_grid_and_answers_edits_with_steelpan() {
+        let style = SoundStyle::Reggae;
+        let key = Mood::Aurora.key_for(style);
+        assert_eq!(key.bpm, 96.0);
+        assert_eq!(Mood::Aurora.key_for(SoundStyle::Focus).bpm, 72.0);
+        let mut synth = Synth::new();
+        let mut block = [[0.0; 2]; BLOCK];
+        synth.render(0.0, Score { style, ..score(32, 1.0, Vec::new()) }, &mut block);
+        for tone in [Tone::Steelpan, Tone::Shaker, Tone::Bass] {
+            assert!(synth.voices.iter().any(|v| v.tone == tone));
+        }
+        let at = key.step();
+        let edit = Note { at, touch: Touch::Edit, weight: 0.8, hz: 220.0, pan: 0.0 };
+        synth.render(at, Score { style, ..score(32, 1.0, vec![edit]) }, &mut block);
+        assert!(synth.voices.iter().any(|v| v.tone == Tone::Steelpan && v.hz == 440.0 && v.age == BLOCK));
+        assert!(block.iter().flatten().all(|s| s.is_finite() && s.abs() < 1.0));
+    }
+
+    #[test]
     fn fifty_simultaneous_edits_leave_room_for_a_question() {
         let edit = Note { at: 1.0, touch: Touch::Edit, weight: 0.25, hz: 220.0, pan: 0.0 };
         let mut burst = vec![edit; 50];

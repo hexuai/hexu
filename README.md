@@ -108,7 +108,8 @@ choose **Built-in** for standalone use. To use an installed `paseo-yolo`, choose
 
 Choose a sound in the top bar or press **S** to cycle through **Orbit**, **Focus**, **Drive**,
 **Reggae** and **Classic**. In Classic, reads ring bells, edits pluck louder as more lines change,
-and commands play drums. The other styles sync to local **Resources** by default. CPU use adds
+and commands play drums. Reggae moves to a faster beat with steelpan on reads and edits.
+All styles except Classic sync to local **Resources** by default. CPU use adds
 accents, memory use widens the stereo field and disk activity adds echo. Turn off **Sync to Resources**
 in the sound menu to disable this. Press **V** to change the mood, key and tempo.
 
