@@ -121,6 +121,26 @@ pub fn recall_open_flag(id: u64) -> bool {
     })
 }
 
+/// Zero-allocation lookup for `"turn/<16-hex>"` boolean flags (avoids `format!` per collapsed turn).
+pub fn recall_turn_open(user_row: u64) -> Option<bool> {
+    with_memory(|m| {
+        if m.values.is_empty() {
+            return None;
+        }
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 21];
+        buf[..5].copy_from_slice(b"turn/");
+        for i in 0..16 {
+            let nibble = ((user_row >> ((15 - i) * 4)) & 0xf) as usize;
+            buf[5 + i] = HEX[nibble];
+        }
+        let key = std::str::from_utf8(&buf).ok()?;
+        let kept = m.values.get_mut(key)?;
+        kept.age = 0;
+        kept.value.as_bool()
+    })
+}
+
 pub fn forget(key: &str) {
     with_memory(|m| m.values.remove(key));
 }
