@@ -98,6 +98,29 @@ pub fn recall<T: DeserializeOwned>(key: &str) -> Option<T> {
     })
 }
 
+/// Fast path for `recall::<bool>(&format!("open/{id:016x}"))` without heap allocation.
+pub fn recall_open_flag(id: u64) -> bool {
+    with_memory(|m| {
+        if m.values.is_empty() {
+            return false;
+        }
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 21];
+        buf[..5].copy_from_slice(b"open/");
+        for i in 0..16 {
+            let nibble = ((id >> ((15 - i) * 4)) & 0xf) as usize;
+            buf[5 + i] = HEX[nibble];
+        }
+        // SAFETY: `buf` contains only ASCII bytes.
+        let key = unsafe { std::str::from_utf8_unchecked(&buf) };
+        let Some(kept) = m.values.get_mut(key) else {
+            return false;
+        };
+        kept.age = 0;
+        kept.value.as_bool().unwrap_or(false)
+    })
+}
+
 pub fn forget(key: &str) {
     with_memory(|m| m.values.remove(key));
 }

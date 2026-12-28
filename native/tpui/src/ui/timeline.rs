@@ -106,6 +106,8 @@ struct RowContext<'a> {
     first: &'a Cell<Option<(u64, f32)>>,
     /// Side-effect emitted by a Better Paseo control (open details, quote, copy toast).
     action: &'a RefCell<Option<TimelineAction>>,
+    /// True only when the active Find bar has a non-empty query.
+    find_active: bool,
 }
 
 impl<'a> RowContext<'a> {
@@ -296,6 +298,7 @@ pub fn show_timeline_for(
         wanted_top: &wanted_top,
         first: &first,
         action: &timeline_action,
+        find_active: is_active_pane && state.find.open && !state.find.query.trim().is_empty(),
     };
     let mut decision = None;
     let now = ui.input(|i| i.time);
@@ -372,7 +375,8 @@ pub fn show_timeline_for(
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.set_width(content_w);
                     let shown = rows_before_requests(&tl.rows, permissions);
-                    show_rows(ui, &mut tl.rows[..shown], &ctx, running);
+                    let last_user = tl.last_user_index(shown);
+                    show_rows(ui, &mut tl.rows[..shown], last_user, &ctx, running);
                     if is_active_pane {
                         find::follow(ui, &mut state.find, find::end());
                     }
@@ -602,6 +606,7 @@ fn show_provider_subagent_timeline(
         wanted_top: &wanted_top,
         first: &first,
         action: &timeline_action,
+        find_active: false,
     };
     let list = egui::Id::unique(("timeline_flow", parent_id, subagent_id));
     if std::mem::take(&mut tl.to_end) && !flow::go_to_end(list) {
@@ -626,7 +631,8 @@ fn show_provider_subagent_timeline(
             |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_width(content_w);
-                show_rows(ui, &mut tl.rows, &ctx, running);
+                let last_user = tl.last_user_index(tl.rows.len());
+                show_rows(ui, &mut tl.rows, last_user, &ctx, running);
             },
         );
         ui.add_space(20.0);
@@ -776,7 +782,13 @@ fn turn_key(user_row: u64) -> String {
     format!("turn/{user_row:016x}")
 }
 
-fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, running: bool) {
+fn show_rows(
+    ui: &mut Ui,
+    rows: &mut [TimelineRow],
+    last_user: Option<usize>,
+    ctx: &RowContext<'_>,
+    running: bool,
+) {
     let mut i = 0;
     let mut previous: Option<Spacing> = None;
     // Rows before these indices belong to a turn whose header is closed or open.
@@ -784,8 +796,6 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
     let mut rail_top = 0.0;
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
-    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    let last_user = rows.iter().rposition(is_user);
     let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
@@ -973,8 +983,10 @@ fn show_next_row(
     if row.last_height > 4.0
         && (top + row.last_height < clip.top() - 160.0 || top > clip.bottom() + 160.0)
     {
-        let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row.last_height));
-        find::skip_row(row.id, area);
+        if ctx.find_active {
+            let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row.last_height));
+            find::skip_row(row.id, area);
+        }
         ui.add_space(row.last_height);
     } else {
         let worked_secs = match (turn.start_secs, row.ts_secs) {

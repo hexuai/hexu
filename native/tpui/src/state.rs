@@ -356,6 +356,18 @@ pub struct AgentTimeline {
     /// The oldest entry shown, if there are older ones.
     older: Option<TimelineCursor>,
     fetching_older: bool,
+    /// Number of unconfirmed `sent: Some(_)` user rows, avoiding O(N) scans in `confirm`.
+    unconfirmed_sent: usize,
+    /// Maps non-empty `ToolCall.call_id` to its index in `rows` for O(1) updates.
+    call_id_index: HashMap<String, usize>,
+    /// Index of the newest non-empty `Todo` row for O(1) `latest_todos`.
+    latest_todo_row: Option<usize>,
+    /// Index of the newest `User` row for O(1) `last_user` lookup.
+    last_user_row: Option<usize>,
+    /// Cached timestamp parse/format for repeated identical timestamps.
+    last_ts_raw: String,
+    last_ts_secs: Option<i64>,
+    last_clock: String,
 }
 
 impl AgentTimeline {
@@ -375,7 +387,74 @@ impl AgentTimeline {
             end: None,
             older: None,
             fetching_older: false,
+            unconfirmed_sent: 0,
+            call_id_index: HashMap::new(),
+            latest_todo_row: None,
+            last_user_row: None,
+            last_ts_raw: String::new(),
+            last_ts_secs: None,
+            last_clock: String::new(),
         }
+    }
+
+    /// Recomputes auxiliary row indices after bulk replacement, prepending, or removal.
+    pub fn rebuild_indices(&mut self) {
+        self.unconfirmed_sent = 0;
+        self.call_id_index.clear();
+        self.latest_todo_row = None;
+        self.last_user_row = None;
+        for (idx, row) in self.rows.iter().enumerate() {
+            match &row.kind {
+                TimelineRowKind::User { sent, .. } => {
+                    if sent.is_some() {
+                        self.unconfirmed_sent += 1;
+                    }
+                    self.last_user_row = Some(idx);
+                }
+                TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
+                    self.call_id_index.insert(call_id.clone(), idx);
+                }
+                TimelineRowKind::Todo { items } if !items.is_empty() => {
+                    self.latest_todo_row = Some(idx);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Newest non-empty task list in O(1).
+    pub fn latest_todos(&self) -> Option<&[TodoItem]> {
+        let idx = self.latest_todo_row?;
+        match &self.rows.get(idx)?.kind {
+            TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// Index of the newest `User` row strictly before `limit` (O(1) on the common full-slice path).
+    pub fn last_user_index(&self, limit: usize) -> Option<usize> {
+        if let Some(idx) = self.last_user_row
+            && idx < limit
+        {
+            return Some(idx);
+        }
+        self.rows[..limit.min(self.rows.len())]
+            .iter()
+            .rposition(|row| matches!(row.kind, TimelineRowKind::User { .. }))
+    }
+
+    fn resolve_timestamp(&mut self, timestamp: &str) -> (String, Option<i64>) {
+        if !timestamp.is_empty() && timestamp == self.last_ts_raw {
+            return (self.last_clock.clone(), self.last_ts_secs);
+        }
+        let parsed = timestamp.parse::<jiff::Timestamp>().ok();
+        let ts_secs = parsed.map(jiff::Timestamp::as_second);
+        let clock = parsed.map_or_else(String::new, clock_time_from_timestamp);
+        self.last_ts_raw.clear();
+        self.last_ts_raw.push_str(timestamp);
+        self.last_ts_secs = ts_secs;
+        self.last_clock.clone_from(&clock);
+        (clock, ts_secs)
     }
 
     /// The place in the history before which messages are not loaded, if there are any.
@@ -412,6 +491,10 @@ impl AgentTimeline {
             return; // The rows it belongs above are gone.
         }
         let mut old = std::mem::take(&mut self.rows);
+        self.unconfirmed_sent = 0;
+        self.call_id_index.clear();
+        self.latest_todo_row = None;
+        self.last_user_row = None;
         // What was sent since the page was asked for is not in it.
         let sent = if page.is_older {
             Vec::new()
@@ -427,6 +510,7 @@ impl AgentTimeline {
         self.older = page.start.filter(|_| page.has_older);
         if page.is_older {
             self.rows.extend(old);
+            self.rebuild_indices();
             if !self.stick_to_bottom {
                 self.restore_view(agent_id);
             }
@@ -444,6 +528,7 @@ impl AgentTimeline {
                 row.kind = before.kind;
             }
         }
+        self.rebuild_indices();
         self.end = page.end;
         self.loaded = true;
         self.error = None;
@@ -476,6 +561,9 @@ impl AgentTimeline {
     /// Marks a message sent from here as part of the history. The agent may have gone on before it
     /// got the message, which then belongs below that. Returns whether there was one.
     fn confirm(&mut self, item: &TimelineItem) -> bool {
+        if self.unconfirmed_sent == 0 || !matches!(item, TimelineItem::UserMessage { .. }) {
+            return false;
+        }
         let Some(at) = self.rows.iter().position(|row| row.is_confirmed_by(item)) else {
             return false;
         };
@@ -508,6 +596,7 @@ impl AgentTimeline {
             }
         }
         self.rows.push(row);
+        self.rebuild_indices();
         true
     }
 
@@ -601,15 +690,29 @@ impl AgentTimeline {
         if let TimelineRowKind::ToolCall { expanded, .. }
         | TimelineRowKind::Reasoning { expanded, .. } = &mut kind
         {
-            *expanded = recall(&open_key(id)).unwrap_or(false);
+            *expanded = crate::session::recall_open_flag(id);
         }
+        let idx = self.rows.len();
+        match &kind {
+            TimelineRowKind::User { sent, .. } => {
+                if sent.is_some() {
+                    self.unconfirmed_sent += 1;
+                }
+                self.last_user_row = Some(idx);
+            }
+            TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
+                self.call_id_index.insert(call_id.clone(), idx);
+            }
+            TimelineRowKind::Todo { items } if !items.is_empty() => {
+                self.latest_todo_row = Some(idx);
+            }
+            _ => {}
+        }
+        let (time, ts_secs) = self.resolve_timestamp(timestamp);
         self.rows.push(TimelineRow {
             id,
-            time: clock_time(timestamp),
-            ts_secs: timestamp
-                .parse::<jiff::Timestamp>()
-                .ok()
-                .map(jiff::Timestamp::as_second),
+            time,
+            ts_secs,
             last_height: 0.0,
             kind,
         });
@@ -635,14 +738,23 @@ impl AgentTimeline {
                 }
             }
             TimelineItem::AssistantMessage { text, message_id } => {
-                if let Some(last) = self.rows.last_mut()
-                    && let TimelineRowKind::Assistant { md, message_id: shown } = &mut last.kind
-                    && continues(shown.as_deref(), message_id.as_deref())
-                {
-                    md.append(&text);
-                    if let Ok(ts) = timestamp.parse::<jiff::Timestamp>() {
-                        last.ts_secs = Some(ts.as_second());
-                        last.time = clock_time(timestamp);
+                let can_merge = self.rows.last().is_some_and(|last| {
+                    matches!(
+                        &last.kind,
+                        TimelineRowKind::Assistant { message_id: shown, .. }
+                            if continues(shown.as_deref(), message_id.as_deref())
+                    )
+                });
+                if can_merge {
+                    let (clock, ts_secs) = self.resolve_timestamp(timestamp);
+                    if let Some(last) = self.rows.last_mut()
+                        && let TimelineRowKind::Assistant { md, .. } = &mut last.kind
+                    {
+                        md.append(&text);
+                        if ts_secs.is_some() {
+                            last.ts_secs = ts_secs;
+                            last.time = clock;
+                        }
                     }
                     return;
                 }
@@ -687,17 +799,20 @@ impl AgentTimeline {
                 let error = error.as_ref().map(tool_error_text);
                 let diff_stats = detail.as_ref().map(ToolCallDetail::diff_stats);
                 if !call_id.is_empty()
-                    && let Some(TimelineRowKind::ToolCall {
-                        name: shown,
-                        status: st,
-                        summary: sum,
-                        detail: det,
-                        error: err,
-                        diff_stats: stats,
+                    && let Some(&existing_idx) = self.call_id_index.get(&call_id)
+                    && let Some(TimelineRow {
+                        kind:
+                            TimelineRowKind::ToolCall {
+                                name: shown,
+                                status: st,
+                                summary: sum,
+                                detail: det,
+                                error: err,
+                                diff_stats: stats,
+                                ..
+                            },
                         ..
-                    }) = self.rows.iter_mut().rev().map(|r| &mut r.kind).find(|kind| {
-                        matches!(kind, TimelineRowKind::ToolCall { call_id: cid, .. } if cid == &call_id)
-                    })
+                    }) = self.rows.get_mut(existing_idx)
                 {
                     *st = status;
                     if plan.is_some() {
@@ -731,7 +846,16 @@ impl AgentTimeline {
                 if let Some(last) = self.rows.last_mut()
                     && let TimelineRowKind::Todo { items: shown } = &mut last.kind
                 {
+                    let non_empty = !items.is_empty();
                     *shown = items;
+                    let last_idx = self.rows.len() - 1;
+                    if non_empty {
+                        self.latest_todo_row = Some(last_idx);
+                    } else if self.latest_todo_row == Some(last_idx) {
+                        self.latest_todo_row = self.rows[..last_idx].iter().rposition(|row| {
+                            matches!(&row.kind, TimelineRowKind::Todo { items } if !items.is_empty())
+                        });
+                    }
                     return;
                 }
                 TimelineRowKind::Todo { items }
@@ -4788,6 +4912,7 @@ impl AppState {
             tl.rows.retain(|row| {
                 !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
             });
+            tl.rebuild_indices();
         }
         // The daemon may have kept the message, and the agent still shows as running.
         self.fetch_timeline(agent_id);
@@ -6426,10 +6551,7 @@ pub fn relative_time(secs: i64, now: i64) -> String {
 }
 
 /// The local time of an ISO timestamp, such as "14:32", or "Dec 24, 14:32" on another day.
-pub fn clock_time(iso: &str) -> String {
-    let Ok(timestamp) = iso.parse::<jiff::Timestamp>() else {
-        return String::new();
-    };
+fn clock_time_from_timestamp(timestamp: jiff::Timestamp) -> String {
     let zone = jiff::tz::TimeZone::system();
     let at = timestamp.to_zoned_datetime(zone.clone());
     let today = jiff::Timestamp::now().to_zoned_datetime(zone).date();
@@ -6439,6 +6561,13 @@ pub fn clock_time(iso: &str) -> String {
         "%b %-d, %H:%M"
     };
     at.strftime(format).to_string()
+}
+
+pub fn clock_time(iso: &str) -> String {
+    let Ok(timestamp) = iso.parse::<jiff::Timestamp>() else {
+        return String::new();
+    };
+    clock_time_from_timestamp(timestamp)
 }
 
 #[cfg(test)]
