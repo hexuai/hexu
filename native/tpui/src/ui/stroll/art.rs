@@ -11,7 +11,7 @@ pub(super) struct Sheet {
 impl Sheet {
     /// `cell` without the half texel at its rim, where the filter blends in the picture next to it.
     fn inside(&self, cell: Rect) -> Rect {
-        cell.shrink2(Vec2::splat(0.5) / self.texture.size_vec2())
+        cell.shrink2(Vec2::splat(0.5) / self.texture.resolution_vec2())
     }
 
     fn load(ctx: &egui::Context, name: &str, bytes: &[u8], cols: usize, rows: usize) -> Self {

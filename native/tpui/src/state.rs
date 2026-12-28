@@ -1,4 +1,5 @@
 use crate::agent_data::AgentData;
+use crate::ask::Ask;
 use crate::client::{ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
 use crate::compaction;
@@ -2498,6 +2499,7 @@ pub struct AppState {
     /// The workspace whose archiving the toast on screen can undo.
     pub toast_undo: Option<String>,
     pub detach_confirm_agent: Option<String>,
+    pub archive_question: Option<crate::archive::ArchiveQuestion>,
     pending_detaches: HashSet<String>,
     /// What was archived last, when, and how many of them in a row.
     pending_archives: HashSet<ArchiveTarget>,
@@ -2762,6 +2764,7 @@ impl AppState {
             plugin_events: Vec::new(),
             toast_undo: None,
             detach_confirm_agent: None,
+            archive_question: None,
             pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
             archive_confirmed: 0,
@@ -3353,7 +3356,7 @@ impl AppState {
                     self.archive_agent(agent_id);
                 }
                 crate::plugin_aot::PluginEffect::ArchiveWorkspace { workspace_id } => {
-                    self.archive_workspace(workspace_id);
+                    self.archive_workspace(workspace_id, false);
                 }
                 crate::plugin_aot::PluginEffect::ReloadAgent { agent_id, call } => {
                     let plugin_id = plugin_id.to_owned();
@@ -6080,7 +6083,7 @@ impl AppState {
         if self.pending_archives.is_empty() {
             self.show_archive_outcome();
         } else if sent > 0 {
-            self.show_toast(format!("Archive requested for {}", plural(sent, label)));
+            self.show_toast(format!("Archiving {}", plural(sent, label)));
         }
     }
 
@@ -6472,7 +6475,8 @@ impl AppState {
         self.rebuild_sorted_workspaces();
     }
 
-    pub fn archive_workspace(&mut self, workspace_id: String) {
+    /// Archives a workspace at once. `force` says that the user agreed to what is lost with it.
+    pub fn archive_workspace(&mut self, workspace_id: String, force: bool) {
         let page = self.active_view;
         self.workspaces.remove(&workspace_id);
         self.pinned_ids.remove(&workspace_id);
@@ -6503,7 +6507,8 @@ impl AppState {
         }
         self.new_workspace.workspace_id.take_if(|id| *id == workspace_id);
         self.stay_on(page);
-        self.send_cmd(UiCommand::ArchiveWorkspace { workspace_id: workspace_id.clone() });
+        self.sidebar_tree.mark_dirty();
+        self.ask(Ask::ArchiveWorkspace { workspace_id: workspace_id.clone(), force });
         let several = self.tell_archived("Workspace") > 1;
         let can_undo = self.features().workspace_archive_undo && !several;
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
@@ -11351,7 +11356,7 @@ mod tests {
         assert!(state.agents.contains_key("idle"));
         assert_eq!(
             state.toast.as_ref().map(|t| t.0.as_str()),
-            Some("Archive requested for 6 subagents"),
+            Some("Archiving 6 subagents"),
         );
         assert!(!state.has_finished_subagents("main"));
         state.archive_finished_subagents("main");

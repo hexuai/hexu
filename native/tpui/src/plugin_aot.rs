@@ -2868,7 +2868,7 @@ fn render_row(
                     let resp =
                         paint_own_button_styled(ui, p, children, btn_style.as_ref(), true, min_w);
                     if index == active_idx {
-                        pill.select(ui, egui::Id::new(("aot_seg_tab", index)), resp.rect);
+                        pill.select(ui, egui::Id::unique(("aot_seg_tab", index)), resp.rect);
                     }
                     let clicked = resp.clicked();
                     if !tip.is_empty() && !tip.eq_ignore_ascii_case(plain_text_of(children).trim())

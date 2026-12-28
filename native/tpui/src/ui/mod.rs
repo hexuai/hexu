@@ -334,6 +334,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
+    show_archive_question(&ctx, state);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -1127,6 +1128,36 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
+/// Asks before an archive that stops work or deletes files.
+fn show_archive_question(ctx: &egui::Context, state: &mut AppState) {
+    /// Most checks are over sooner, and a dialog that goes at once would only flash.
+    const PATIENCE: Duration = Duration::from_millis(300);
+    let Some(question) = &state.archive_question else {
+        return;
+    };
+    let checking = question.checking.is_some();
+    if let Some(wait) = question.checking.and_then(|since| PATIENCE.checked_sub(since.elapsed())) {
+        ctx.request_repaint_after(wait);
+        return;
+    }
+    let p = state.palette;
+    let title = format!("Archive “{}”?", question.name);
+    let content = |ui: &mut egui::Ui| {
+        if checking {
+            ui.label(muted(&p, "Checking what would be lost"));
+        }
+        ui.spacing_mut().item_spacing.y = 8.0;
+        for loss in &question.losses {
+            widgets::icon_line(ui, &p, loss.icon, p.status_warning, &loss.text);
+        }
+    };
+    let archive = TextButton::new(ButtonKind::Danger, "Archive");
+    let archive = if checking { archive.busy() } else { archive.icon(Icon::Archive) };
+    if let Some(answer) = confirm_dialog(ctx, &p, "archive_question", 420.0, &title, content, archive) {
+        state.answer_archive_question(answer);
+    }
+}
+
 /// Warns the user before enabling YOLO mode.
 fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
     if !state.yolo_confirm_open {
@@ -1186,6 +1217,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
+        || state.archive_question.is_some()
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
@@ -1376,6 +1408,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let covered = state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
+        || state.archive_question.is_some()
         || (state.active_view == ActiveView::Skills && state.skills.pending.is_some())
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)

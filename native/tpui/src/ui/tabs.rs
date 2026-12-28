@@ -2060,7 +2060,7 @@ fn paint_tab_preview_card(
 fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
     match action {
         Some(Action::Archive(id)) => {
-            state.archive_agent(id);
+            state.ask_to_archive_agent(id);
             state.sidebar_tree.mark_dirty();
         }
         Some(Action::CloseOthers(id)) => state.close_other_tabs(&id),

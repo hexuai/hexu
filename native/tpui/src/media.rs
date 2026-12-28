@@ -1862,7 +1862,7 @@ fn image_pixels(
     match ctx.try_load_image(uri, SizeHint::Scale(2.0.into())) {
         Ok(ImagePoll::Ready { image }) => {
             let rgba = image.pixels().iter().flat_map(|px| px.to_srgba_unmultiplied()).collect();
-            let [width, height] = image.size();
+            let [width, height] = image.resolution();
             Some((width, height, rgba))
         }
         Ok(ImagePoll::Pending { .. }) => None,

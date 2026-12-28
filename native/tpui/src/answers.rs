@@ -7,9 +7,10 @@ use crate::config::SendBehavior;
 use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
-use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind};
+use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind, home_relative};
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -132,6 +133,19 @@ impl AppState {
             Ask::SearchConversation { agent_id, generation, .. } => {
                 self.command_center.conversation_search.answer(agent_id, generation, output);
             }
+            Ask::InspectArchive { workspace_id } => self.take_inspection(workspace_id, output),
+            Ask::ArchiveWorkspace { .. } => match output {
+                Ok(answer) => {
+                    if let Some(path) = answer.get("directoryLeftBehind").and_then(Value::as_str) {
+                        let path = home_relative(Path::new(path));
+                        self.show_toast(format!("Workspace archived. Its folder is still there: {path}"));
+                    }
+                }
+                Err(reason) => {
+                    self.send_cmd(UiCommand::RefreshAll);
+                    self.show_toast(format!("Workspace not archived: {reason}"));
+                }
+            },
             Ask::UndoArchive { workspace_id } => {
                 let accepted = output.as_ref().is_ok_and(|a| a.get("accepted") == Some(&Value::Bool(true)));
                 if accepted {
@@ -162,6 +176,7 @@ impl AppState {
         self.file_hits = FileHits::default();
         self.slash_commands.clear();
         self.stopping_work.clear();
+        self.archive_question = None;
     }
 
     /// Follows the messages that wait for the agent on screen.

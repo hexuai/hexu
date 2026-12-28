@@ -2168,7 +2168,7 @@ mod tests {
         app.key(Key::Num2);
         app.settle();
         let (a, away) = (app.place("a"), app.state.graph.view.rect.left_bottom() + Vec2::new(20.0, -150.0));
-        let mut step = |app: &mut App, at: Option<Pos2>| {
+        let step = |app: &mut App, at: Option<Pos2>| {
             app.time -= 0.1 - 1.0 / 60.0;
             app.frame(at.map(egui::Event::PointerMoved).into_iter().collect())
         };

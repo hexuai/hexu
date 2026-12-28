@@ -32,6 +32,10 @@ pub enum Ask {
     /// Where the history of an agent has `query`, from `cursor` on.
     FindInHistory { agent_id: String, query: String, cursor: Option<u64> },
     SearchConversation { agent_id: String, query: String, generation: u64 },
+    /// What an archive of the workspace would stop or delete.
+    InspectArchive { workspace_id: String },
+    /// Archives a workspace. The warnings of the daemon stop it unless it is forced.
+    ArchiveWorkspace { workspace_id: String, force: bool },
     UndoArchive { workspace_id: String },
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
@@ -86,6 +90,15 @@ impl Ask {
                 "query": query,
                 "pageSize": 1,
             }),
+            Self::InspectArchive { workspace_id } => json!({
+                "type": "workspace.archive.inspect.request",
+                "workspaceIds": [workspace_id],
+            }),
+            Self::ArchiveWorkspace { workspace_id, force } => json!({
+                "type": "archive_workspace_request",
+                "workspaceId": workspace_id,
+                "force": force.then_some(true),
+            }),
             Self::UndoArchive { workspace_id } => json!({
                 "type": "workspace.archive.undo.request",
                 "workspaceId": workspace_id,
@@ -135,6 +148,13 @@ mod tests {
             json!({ "type": "agent.timeline.search.request", "requestId": "r1", "agentId": "a", "query": "fix" })
         );
         assert_eq!(sent(&find(Some(7)))["cursor"], 7);
+    }
+
+    #[test]
+    fn an_archive_is_forced_only_when_asked_to() {
+        let archive = |force| sent(&Ask::ArchiveWorkspace { workspace_id: "w".into(), force });
+        assert_eq!(archive(true)["force"], true);
+        assert_eq!(archive(false).get("force"), None);
     }
 
     #[test]

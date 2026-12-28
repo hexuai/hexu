@@ -2619,17 +2619,20 @@ pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
         .stroke(Stroke::new(1.0, tone.fill(p).gamma_multiply(0.25)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            let font = ui_font(Weight::Regular, 13.0);
-            let galley = wrapped_galley(ui, message, font, p.foreground, width - 24.0);
-            let first_row = galley.rows.first().map_or(18.0, |row| row.size.y);
-            let size = Vec2::new(width, galley.size().y);
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let icon_at = Pos2::new(rect.left() + 8.0, rect.top() + first_row * 0.5);
-            paint_icon(ui, icon, icon_at, 16.0, tint);
-            label_at(ui, rect.min + Vec2::new(24.0, 0.0), galley);
-        });
+        .show(ui, |ui| icon_line(ui, p, icon, tint, message));
+}
+
+/// A text across the whole width, with an icon before its first row.
+pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str) {
+    let width = ui.available_width();
+    let font = ui_font(Weight::Regular, 13.0);
+    let galley = wrapped_galley(ui, text, font, p.foreground, width - 24.0);
+    let first_row = galley.rows.first().map_or(18.0, |row| row.size.y);
+    let size = Vec2::new(width, galley.size().y);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let icon_at = Pos2::new(rect.left() + 8.0, rect.top() + first_row * 0.5);
+    paint_icon(ui, icon, icon_at, 16.0, tint);
+    label_at(ui, rect.min + Vec2::new(24.0, 0.0), galley);
 }
 
 /// Widest line of an empty state's hint.
@@ -3036,7 +3039,7 @@ mod tests {
                     let mut text = ["line"; 40].join("\n");
                     let font = FontId::proportional(size);
                     let area = egui::ScrollArea::vertical().max_height(message_box_height(ui, size));
-                    let id = egui::Id::new("message");
+                    let id = egui::Id::unique("message");
                     let shown = area.show(ui, |ui| message_editor(ui, &p, &mut text, id, font, "", 2));
                     let line = shown.content_size.y / 40.0;
                     assert!(shown.inner_rect.height() <= SCREEN.height() * 0.4 + 0.1);

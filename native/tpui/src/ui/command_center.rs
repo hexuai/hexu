@@ -3404,13 +3404,13 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::ArchiveAgent => {
             if let Some(id) = state.selected_agent_id.clone() {
-                state.archive_agent(id);
+                state.ask_to_archive_agent(id);
                 state.sidebar_tree.mark_dirty();
             }
         }
         Command::ArchiveWorkspace => {
             if let Some(id) = state.selected_workspace_id.clone() {
-                state.archive_workspace(id);
+                state.ask_to_archive_workspace(id);
                 state.sidebar_tree.mark_dirty();
             }
         }

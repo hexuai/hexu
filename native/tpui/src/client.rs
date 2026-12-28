@@ -12,7 +12,7 @@ use crate::protocol::{
     ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
     AgentMetric, TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
-    build_archive_provider_subagents, build_archive_workspace, build_branch_suggestions,
+    build_archive_provider_subagents, build_branch_suggestions,
     build_browser_automation_response, build_browser_host_register,
     build_cancel_agent, build_clear_attention,
     build_create_agent, build_daemon_get_status, build_delete_agent,
@@ -169,9 +169,6 @@ pub enum UiCommand {
     },
     Archive(ArchiveTarget),
     DetachAgent(String),
-    ArchiveWorkspace {
-        workspace_id: String,
-    },
     SetWorkspacePin {
         workspace_id: String,
         pinned: bool,
@@ -1775,13 +1772,6 @@ async fn run_client_loop(
                                         value: thinking_option_id,
                                     });
                                 }
-                                UiCommand::ArchiveWorkspace { workspace_id } => {
-                                    pending_ops.push(TpC2sOp::WorkspaceAction {
-                                        kind: 0,
-                                        request_id: next_req_id("archive_ws"),
-                                        workspace_id,
-                                    });
-                                }
                                 UiCommand::SetWorkspacePin { workspace_id, pinned } => {
                                     pending_ops.push(TpC2sOp::WorkspaceAction {
                                         kind: if pinned { 1 } else { 2 },
@@ -2203,10 +2193,6 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::CancelAgent { agent_id } => {
             Some(build_cancel_agent(&next_req_id("cancel"), &agent_id))
         }
-        UiCommand::ArchiveWorkspace { workspace_id } => Some(build_archive_workspace(
-            &next_req_id("archive_ws"),
-            &workspace_id,
-        )),
         UiCommand::SetWorkspacePin {
             workspace_id,
             pinned,

@@ -35,6 +35,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub workspace_archive_undo: bool,
     #[serde(default)]
+    pub workspace_archive_warnings: bool,
+    #[serde(default)]
     pub skill_management: bool,
     #[serde(default)]
     pub terminal_create_with_id: bool,

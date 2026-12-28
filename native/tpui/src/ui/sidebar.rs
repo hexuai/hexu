@@ -1076,11 +1076,11 @@ fn apply_actions(
         state.open_new_workspace_in_dir(dir);
     }
     if let Some(id) = actions.archive_workspace {
-        state.archive_workspace(id);
+        state.ask_to_archive_workspace(id);
         tree.mark_dirty();
     }
     if let Some(id) = actions.archive_agent {
-        state.archive_agent(id);
+        state.ask_to_archive_agent(id);
         tree.mark_dirty();
     }
     if let Some(id) = actions.toggle_pin_workspace {

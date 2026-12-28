@@ -2,6 +2,7 @@ mod agent_data;
 mod agent_graph;
 mod alerts;
 mod answers;
+mod archive;
 mod arena;
 mod ask;
 mod band;

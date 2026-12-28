@@ -1453,7 +1453,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         Some(KanbanAction::OpenAgent(id)) => state.select_agent(id),
         Some(KanbanAction::StopAgent(id)) => state.stop_agent(id),
         Some(KanbanAction::MarkRead(id)) => state.send_cmd(UiCommand::ClearAttention { agent_id: id }),
-        Some(KanbanAction::ArchiveAgent(id)) => state.archive_agent(id),
+        Some(KanbanAction::ArchiveAgent(id)) => state.ask_to_archive_agent(id),
         Some(KanbanAction::RespondPermission { agent_id, request_id, behavior }) => {
             let answer = PermissionAnswer::from_behavior(behavior, None);
             state.respond_permission(&agent_id, &request_id, answer);

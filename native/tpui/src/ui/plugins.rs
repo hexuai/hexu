@@ -290,10 +290,10 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
         }
         Some(BoardAction::StopAgent(id)) => state.stop_agent(id),
         Some(BoardAction::ArchiveWorkspace(ws_id)) => {
-            state.archive_workspace(ws_id);
+            state.ask_to_archive_workspace(ws_id);
         }
         Some(BoardAction::ArchiveAgent(id)) => {
-            state.archive_agent(id);
+            state.ask_to_archive_agent(id);
         }
         Some(BoardAction::TerminalsWorkspace(ws_id)) => {
             state.select_workspace(ws_id);
