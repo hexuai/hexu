@@ -5,7 +5,7 @@ mod web;
 
 use crate::arena::{ModelChoice, available};
 use crate::flow;
-use crate::icons::Icon;
+use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::session::{recall, remember};
 use crate::spydr::{
@@ -1475,14 +1475,20 @@ fn model_selects(
             ui.spacing_mut().item_spacing = Vec2::splat(8.0);
             let name = provider_name(providers, &choice.provider);
             let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
-            let icon = (!choice.provider.is_empty()).then(|| Icon::for_provider(&choice.provider));
-            let style = SelectStyle { icon, width: Some(width), ..Default::default() };
+            let brand = (!choice.provider.is_empty())
+                .then(|| BrandIcon::for_provider(&choice.provider))
+                .flatten();
+            let icon = (!choice.provider.is_empty() && brand.is_none())
+                .then(|| Icon::for_provider(&choice.provider));
+            let style = SelectStyle { icon, brand, width: Some(width), ..Default::default() };
             let mut picked = None;
             select(ui, p, "provider", text, style, |ui| {
                 for provider in providers.iter().filter(|provider| available(provider)) {
                     let label = provider_name(providers, &provider.provider);
+                    let brand = BrandIcon::for_provider(&provider.provider);
                     let row = MenuRow {
-                        icon: Some(Icon::for_provider(&provider.provider)),
+                        icon: brand.is_none().then(|| Icon::for_provider(&provider.provider)),
+                        brand,
                         label: &label,
                         selected: provider.provider == choice.provider,
                         ..Default::default()
@@ -1499,8 +1505,22 @@ fn model_selects(
             let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
             let model = choice.model.as_deref();
             let text = model.map_or("Provider default", |id| model_name(providers, &choice.provider, id));
+            let model_brand = model
+                .and_then(|id| BrandIcon::for_model(id, text, &choice.provider))
+                .or_else(|| {
+                    models
+                        .iter()
+                        .find(|m| m.is_default == Some(true))
+                        .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &choice.provider))
+                })
+                .or_else(|| BrandIcon::for_provider(&choice.provider));
             let menu_width = model_menu_width(ui, models, true);
-            let style = SelectStyle { width: Some(width), menu_width, ..Default::default() };
+            let style = SelectStyle {
+                brand: model_brand,
+                width: Some(width),
+                menu_width,
+                ..Default::default()
+            };
             let mut model = None;
             select(ui, p, "model", text, style, |ui| {
                 model = model_menu(ui, menu, models, choice.model.as_deref(), true);

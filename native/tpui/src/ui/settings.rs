@@ -16,6 +16,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
 use crate::ui::plugins::PAGE_WIDTH;
+use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState, VoiceView};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, SelectStyle, TextButton, Tone, card, hairline, menu_row,
     muted, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
@@ -49,6 +50,7 @@ enum SettingsSection {
     BetterPaseo,
     Sidebar,
     Agents,
+    Voice,
     Skills,
     Budgets,
     Git,
@@ -58,7 +60,7 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Appearance,
         Self::Typography,
         Self::Chat,
@@ -66,6 +68,7 @@ impl SettingsSection {
         Self::BetterPaseo,
         Self::Sidebar,
         Self::Agents,
+        Self::Voice,
         Self::Skills,
         Self::Budgets,
         Self::Git,
@@ -83,6 +86,7 @@ impl SettingsSection {
             Self::BetterPaseo => "Better Paseo",
             Self::Sidebar => "Sidebar",
             Self::Agents => "Agents",
+            Self::Voice => "Voice",
             Self::Skills => "Skills",
             Self::Budgets => "Budgets",
             Self::Git => "Git",
@@ -101,6 +105,7 @@ impl SettingsSection {
             Self::BetterPaseo => Icon::Sparkles,
             Self::Sidebar => Icon::PanelLeft,
             Self::Agents => Icon::Bot,
+            Self::Voice => Icon::MicVocal,
             Self::Skills => Icon::FileText,
             Self::Budgets => Icon::Gauge,
             Self::Git => Icon::GitBranch,
@@ -136,6 +141,13 @@ pub struct PluginsView<'a> {
     pub aot_themes: &'a [(String, AotPluginTheme)],
 }
 
+/// Voice state passed into Settings → Voice (borrows `DaemonConfig` via `DaemonView`).
+pub struct VoiceParams<'a> {
+    pub supported: bool,
+    pub models: &'a mut VoiceModelsState,
+    pub drafts: &'a mut VoiceDrafts,
+}
+
 /// Actions emitted by `show_settings_screen` for the host shell to apply.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsAction {
@@ -146,6 +158,7 @@ pub struct SettingsAction {
     pub restart: bool,
     /// Settings of the daemon to change.
     pub daemon_patch: Option<Value>,
+    pub voice_action: Option<VoiceAction>,
     pub test_alert: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub install_tpui_skills: bool,
@@ -174,6 +187,7 @@ pub fn open_budgets_section() {
 
 /// Full-view structured Settings screen with left section navigation. `build` says whether a new
 /// build waits, and when this one was made.
+#[allow(clippy::too_many_arguments)]
 pub fn show_settings_screen(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -183,6 +197,7 @@ pub fn show_settings_screen(
     password_draft: &mut String,
     build: (bool, Option<&str>),
     daemon: DaemonView<'_>,
+    voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     paseo_skills_host: Option<&str>,
 ) -> SettingsAction {
@@ -213,6 +228,7 @@ pub fn show_settings_screen(
                 password_draft,
                 build,
                 daemon,
+                voice,
                 plugins_view,
                 paseo_skills_host,
                 &mut action,
@@ -243,6 +259,7 @@ pub fn show_settings_screen(
                 password_draft,
                 build,
                 daemon,
+                voice,
                 plugins_view,
                 paseo_skills_host,
                 &mut action,
@@ -328,6 +345,7 @@ fn show_section_body(
     password_draft: &mut String,
     build: (bool, Option<&str>),
     daemon: DaemonView<'_>,
+    voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     paseo_skills_host: Option<&str>,
     action: &mut SettingsAction,
@@ -343,6 +361,21 @@ fn show_section_body(
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
+        SettingsSection::Voice => {
+            let outcome = voice_settings::show(
+                ui,
+                p,
+                VoiceView {
+                    connected: connection.0 == ConnectionTone::Connected,
+                    supported: voice.supported,
+                    config: daemon.config,
+                    models: voice.models,
+                    drafts: voice.drafts,
+                },
+            );
+            action.daemon_patch = outcome.daemon_patch;
+            action.voice_action = outcome.action;
+        }
         SettingsSection::Skills => {
             show_skills_section(ui, p, connection.0, paseo_skills_host, action)
         }

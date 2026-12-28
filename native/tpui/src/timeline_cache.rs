@@ -16,7 +16,7 @@ use crate::perf;
 use crate::places;
 use crate::protocol::{
     AgentMetric, McpTool, TimelineCursor, TimelineEntryPayload, TimelineItem, TodoItem,
-    ToolCallDetail, ToolInput,
+    ToolCallDetail, ToolInput, UploadedImage,
 };
 use crate::session::state_dir;
 use crate::state::AgentTimeline;
@@ -44,7 +44,7 @@ pub(crate) const MAX_CACHED_TIMELINES: i64 = 256;
 /// Prune the LRU table after every N writes.
 const PRUNE_EVERY_WRITES: usize = 16;
 /// Compressed payload format version prefix byte.
-const CACHE_FORMAT_VERSION: u8 = 1;
+const CACHE_FORMAT_VERSION: u8 = 2;
 /// Minimum tail rows loaded per agent when reading from the local cache.
 const MIN_CACHE_TAIL_ROWS: u32 = 100;
 
@@ -960,8 +960,8 @@ enum CachedItem {
         message_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_message_id: Option<String>,
-        #[serde(default)]
-        image_count: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<UploadedImage>,
     },
     Assistant {
         text: String,
@@ -1143,7 +1143,7 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
                     text: text.clone(),
                     message_id: message_id.clone(),
                     client_message_id: client_message_id.clone(),
-                    image_count: images.len(),
+                    images: images.clone(),
                 },
                 TimelineItem::AssistantMessage { text, message_id } => CachedItem::Assistant {
                     text: text.clone(),
@@ -1254,12 +1254,12 @@ fn decode_cached_page(bytes: &[u8]) -> Option<TimelinePage> {
                     text,
                     message_id,
                     client_message_id,
-                    image_count,
+                    images,
                 } => TimelineItem::UserMessage {
                     text,
                     message_id,
                     client_message_id,
-                    images: vec![serde::de::IgnoredAny; image_count],
+                    images,
                 },
                 CachedItem::Assistant { text, message_id } => {
                     TimelineItem::AssistantMessage { text, message_id }
@@ -1535,7 +1535,22 @@ mod tests {
                         text: "ping".into(),
                         message_id: Some("m1".into()),
                         client_message_id: None,
-                        images: vec![serde::de::IgnoredAny; 2],
+                        images: vec![
+                            UploadedImage {
+                                id: "up-1".into(),
+                                file_name: "a.png".into(),
+                                mime_type: "image/png".into(),
+                                size: 128,
+                                path: "/tmp/a.png".into(),
+                            },
+                            UploadedImage {
+                                id: "up-2".into(),
+                                file_name: "b.png".into(),
+                                mime_type: "image/png".into(),
+                                size: 256,
+                                path: "/tmp/b.png".into(),
+                            },
+                        ],
                     },
                     turn_id: Some("t1".into()),
                     timestamp: "2026-12-28T10:00:00Z".into(),
@@ -1605,7 +1620,11 @@ mod tests {
         assert_eq!(hit2.timeline.rows.len(), 2);
         assert!(matches!(
             &hit2.timeline.rows[0].kind,
-            TimelineRowKind::User { text, image_count: 2, .. } if text == "ping"
+            TimelineRowKind::User { text, images, .. }
+                if text == "ping"
+                    && images.len() == 2
+                    && images[0].path == "/tmp/a.png"
+                    && images[1].file_name == "b.png"
         ));
         assert!(matches!(
             &hit2.timeline.rows[1].kind,

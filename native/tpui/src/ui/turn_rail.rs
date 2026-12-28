@@ -599,7 +599,7 @@ mod tests {
                 60.0,
                 TimelineRowKind::User {
                     text: "\n  First prompt line\nSecond line".into(),
-                    image_count: 0,
+                    images: Vec::new(),
                     sent: None,
                 },
             ),
@@ -623,7 +623,7 @@ mod tests {
                 80.0,
                 TimelineRowKind::User {
                     text: "Second prompt".into(),
-                    image_count: 0,
+                    images: Vec::new(),
                     sent: None,
                 },
             ),
@@ -667,7 +667,7 @@ mod tests {
                 60.0,
                 TimelineRowKind::User {
                     text: "Prompt".into(),
-                    image_count: 0,
+                    images: Vec::new(),
                     sent: None,
                 },
             )

@@ -1,0 +1,1625 @@
+//! Voice and transcription settings managed by the connected Paseo daemon.
+
+use crate::icons::Icon;
+use crate::protocol::{
+    DaemonConfig, LocalSpeechModel, SpeechSttSettings, SpeechTtsSettings,
+};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::settings::{
+    field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with,
+};
+use crate::ui::widgets::{
+    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, muted,
+    notice, paint_hover, paint_icon, segmented_control, select, selected_fill, text_field,
+    toggle_switch,
+};
+use egui::{Align, Align2, CornerRadius, Pos2, RichText, Sense, Ui, Vec2};
+use fastframe_fonts::Weight;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+const DOWNLOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const DEFAULT_OPENAI_OFFICIAL_STT_MODEL: &str = "gpt-transcribe";
+const DEFAULT_OPENAI_CUSTOM_STT_MODEL: &str = "whisper-1";
+const DEFAULT_OPENAI_TTS_MODEL: &str = "tts-1";
+const DEFAULT_OPENAI_VOICE: &str = "alloy";
+const OPENAI_TTS_MODELS: &[&str] = &["tts-1", "tts-1-hd", "gpt-4o-mini-tts"];
+const OPENAI_VOICES: &[&str] = &[
+    "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderChoice {
+    Local,
+    OpenAi,
+}
+
+impl ProviderChoice {
+    fn from_str(provider: &str) -> Option<Self> {
+        match provider {
+            "local" => Some(Self::Local),
+            "openai" => Some(Self::OpenAi),
+            _ => None,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::OpenAi => "openai",
+        }
+    }
+}
+
+/// Daemon local speech model catalog and polling state.
+#[derive(Clone, Debug, Default)]
+pub struct VoiceModelsState {
+    pub models: Vec<LocalSpeechModel>,
+    pub loaded: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub last_poll: Option<Instant>,
+}
+
+/// Unsaved form drafts for Voice settings fields.
+#[derive(Clone, Debug, Default)]
+pub struct VoiceDrafts {
+    pub dictation: SiteDraft,
+    pub voice_stt: SiteDraft,
+    pub voice_tts: SiteDraft,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SiteDraft {
+    synced_key: String,
+    language: String,
+    api_key: String,
+    clear_api_key: bool,
+    base_url: String,
+    model: String,
+    voice: String,
+}
+
+impl SiteDraft {
+    fn sync_stt(&mut self, site: &SpeechSttSettings, is_custom_base_url: bool) {
+        let model = resolve_openai_stt_model(site.model.as_deref(), is_custom_base_url);
+        let key = format!(
+            "stt|{}|{}|{}|{}|{}|{is_custom_base_url}",
+            site.provider,
+            site.model.as_deref().unwrap_or(""),
+            site.language.as_deref().unwrap_or(""),
+            site.base_url.as_deref().unwrap_or(""),
+            site.has_api_key,
+        );
+        if self.synced_key != key {
+            self.synced_key = key;
+            self.language = site.language.clone().unwrap_or_default();
+            self.api_key.clear();
+            self.clear_api_key = false;
+            self.base_url = site.base_url.clone().unwrap_or_default();
+            self.model = model;
+            self.voice.clear();
+        }
+    }
+
+    fn sync_tts(&mut self, site: &SpeechTtsSettings) {
+        let key = format!(
+            "tts|{}|{}|{}|{}|{}",
+            site.provider,
+            site.model.as_deref().unwrap_or(""),
+            site.base_url.as_deref().unwrap_or(""),
+            site.has_api_key,
+            site.voice.as_deref().unwrap_or(""),
+        );
+        if self.synced_key != key {
+            self.synced_key = key;
+            self.language.clear();
+            self.api_key.clear();
+            self.clear_api_key = false;
+            self.base_url = site.base_url.clone().unwrap_or_default();
+            self.model = site
+                .model
+                .clone()
+                .unwrap_or_else(|| DEFAULT_OPENAI_TTS_MODEL.to_owned());
+            self.voice = site
+                .voice
+                .clone()
+                .unwrap_or_else(|| DEFAULT_OPENAI_VOICE.to_owned());
+        }
+    }
+}
+
+pub struct VoiceView<'a> {
+    pub connected: bool,
+    pub supported: bool,
+    pub config: Option<&'a mut DaemonConfig>,
+    pub models: &'a mut VoiceModelsState,
+    pub drafts: &'a mut VoiceDrafts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceAction {
+    RefreshModels,
+    DownloadModel(String),
+    DeleteModel(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VoiceOutcome {
+    pub daemon_patch: Option<Value>,
+    pub action: Option<VoiceAction>,
+}
+
+/// Renders Settings → Voice and returns any daemon config patch or local model action.
+pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
+    let mut out = VoiceOutcome::default();
+    let VoiceView {
+        connected,
+        supported,
+        config,
+        models,
+        drafts,
+    } = voice;
+
+    if !connected {
+        notice(
+            ui,
+            p,
+            Icon::Info,
+            Tone::Warning,
+            "Not connected. The daemon keeps voice and transcription settings.",
+        );
+        return out;
+    }
+
+    let Some(config) = config else {
+        ui.label(muted(p, "Loading daemon settings…"));
+        return out;
+    };
+
+    if !supported || config.features.is_none() {
+        notice(
+            ui,
+            p,
+            Icon::Info,
+            Tone::Warning,
+            "This daemon does not support voice and transcription settings. Update Paseo to configure them here.",
+        );
+        return out;
+    }
+
+    // Load the local model catalog on first visit, and poll while downloads or extractions run.
+    let now = Instant::now();
+    if !models.loaded && !models.loading {
+        models.loading = true;
+        models.last_poll = Some(now);
+        out.action = Some(VoiceAction::RefreshModels);
+    } else if models.models.iter().any(LocalSpeechModel::is_busy) {
+        ui.ctx().request_repaint_after(DOWNLOAD_POLL_INTERVAL);
+        if !models.loading
+            && models
+                .last_poll
+                .is_none_or(|prev| now.saturating_duration_since(prev) >= DOWNLOAD_POLL_INTERVAL)
+        {
+            models.loading = true;
+            models.last_poll = Some(now);
+            out.action = Some(VoiceAction::RefreshModels);
+        }
+    }
+
+    let env_overrides = config.env_overrides.clone();
+    let features = config.features.as_mut().expect("checked above");
+
+    // -----------------------------------------------------------------------
+    // 1. Dictation (primary transcription configuration)
+    // -----------------------------------------------------------------------
+    section_heading(
+        ui,
+        p,
+        "Dictation",
+        "Transcription used for composer dictation and Vibe Mode.",
+    );
+    card(ui, p, |ui| {
+        let enabled_env = env_overrides.get("features.dictation.enabled");
+        let hint = enabled_env
+            .map(|v| format!("Set by {v}"))
+            .unwrap_or_else(|| "Transcribe speech from your microphone into prompts.".to_owned());
+        setting_row(ui, p, "Enable dictation", &hint, |ui| {
+            ui.add_enabled_ui(enabled_env.is_none(), |ui| {
+                if toggle_switch(ui, p, &mut features.dictation.enabled, "Enable dictation") {
+                    out.daemon_patch = Some(json!({
+                        "features": { "dictation": { "enabled": features.dictation.enabled } }
+                    }));
+                }
+            });
+        });
+
+        row_rule(ui, p);
+        show_stt_provider_row(
+            ui,
+            p,
+            "features.dictation.stt",
+            &mut features.dictation.stt,
+            &env_overrides,
+            &mut out,
+            |provider| json!({ "features": { "dictation": { "stt": { "provider": provider } } } }),
+        );
+
+        match features.dictation.stt.provider.as_str() {
+            "local" => {
+                row_rule(ui, p);
+                show_local_language_row(
+                    ui,
+                    p,
+                    "dictation_local_lang",
+                    "features.dictation.stt",
+                    &mut features.dictation.stt,
+                    &env_overrides,
+                    &mut drafts.dictation,
+                    &mut out,
+                    |language| {
+                        json!({
+                            "features": {
+                                "dictation": { "stt": { "provider": "local", "language": language } }
+                            }
+                        })
+                    },
+                );
+            }
+            "openai" => {
+                row_rule(ui, p);
+                show_openai_stt_fields(
+                    ui,
+                    p,
+                    "dictation_openai",
+                    "features.dictation.stt",
+                    &mut features.dictation.stt,
+                    &env_overrides,
+                    &mut drafts.dictation,
+                    &mut out,
+                    |site_patch| json!({ "features": { "dictation": { "stt": site_patch } } }),
+                );
+            }
+            other => {
+                row_rule(ui, p);
+                notice(
+                    ui,
+                    p,
+                    Icon::Info,
+                    Tone::Neutral,
+                    &format!("Dictation uses an unrecognized provider: {other}."),
+                );
+            }
+        }
+    });
+
+    if features.dictation.stt.provider == "local" {
+        section_gap(ui);
+        let model_env = env_overrides.get("features.dictation.stt.model");
+        let subtitle = model_env
+            .map(|v| format!("Locked by {v}. Models run locally via sherpa-onnx on CPU."))
+            .unwrap_or_else(|| {
+                "Pick a local sherpa-onnx model. Selecting an uninstalled model downloads it on the daemon."
+                    .to_owned()
+            });
+        section_heading(ui, p, "Local transcription model", &subtitle);
+        let saved_dictation_model = features.dictation.stt.model.clone();
+        show_local_model_catalog(
+            ui,
+            p,
+            "stt",
+            saved_dictation_model.as_deref(),
+            model_env.is_some(),
+            models,
+            &mut out,
+            |model_id| {
+                features.dictation.stt.model = Some(model_id.to_owned());
+                json!({
+                    "features": {
+                        "dictation": { "stt": { "provider": "local", "model": model_id } }
+                    }
+                })
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Voice mode (optional hands-free STT + TTS)
+    // -----------------------------------------------------------------------
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Voice mode",
+        "Hands-free spoken conversation with agents on this daemon.",
+    );
+    card(ui, p, |ui| {
+        let enabled_env = env_overrides.get("features.voiceMode.enabled");
+        let hint = enabled_env
+            .map(|v| format!("Set by {v}"))
+            .unwrap_or_else(|| "Downloads voice models when enabled on the daemon.".to_owned());
+        setting_row(ui, p, "Enable voice mode", &hint, |ui| {
+            ui.add_enabled_ui(enabled_env.is_none(), |ui| {
+                if toggle_switch(ui, p, &mut features.voice_mode.enabled, "Enable voice mode") {
+                    out.daemon_patch = Some(json!({
+                        "features": { "voiceMode": { "enabled": features.voice_mode.enabled } }
+                    }));
+                }
+            });
+        });
+
+        row_rule(ui, p);
+        show_stt_provider_row(
+            ui,
+            p,
+            "features.voiceMode.stt",
+            &mut features.voice_mode.stt,
+            &env_overrides,
+            &mut out,
+            |provider| json!({ "features": { "voiceMode": { "stt": { "provider": provider } } } }),
+        );
+
+        match features.voice_mode.stt.provider.as_str() {
+            "local" => {
+                row_rule(ui, p);
+                show_local_model_select_row(
+                    ui,
+                    p,
+                    "voice_mode_stt_model",
+                    "Listening model",
+                    "features.voiceMode.stt.model",
+                    "stt",
+                    &mut features.voice_mode.stt.model,
+                    &env_overrides,
+                    &models.models,
+                    &mut out,
+                    |id| {
+                        json!({
+                            "features": {
+                                "voiceMode": { "stt": { "provider": "local", "model": id } }
+                            }
+                        })
+                    },
+                );
+                row_rule(ui, p);
+                show_local_language_row(
+                    ui,
+                    p,
+                    "voice_mode_local_lang",
+                    "features.voiceMode.stt",
+                    &mut features.voice_mode.stt,
+                    &env_overrides,
+                    &mut drafts.voice_stt,
+                    &mut out,
+                    |language| {
+                        json!({
+                            "features": {
+                                "voiceMode": { "stt": { "provider": "local", "language": language } }
+                            }
+                        })
+                    },
+                );
+            }
+            "openai" => {
+                row_rule(ui, p);
+                show_openai_stt_fields(
+                    ui,
+                    p,
+                    "voice_mode_openai_stt",
+                    "features.voiceMode.stt",
+                    &mut features.voice_mode.stt,
+                    &env_overrides,
+                    &mut drafts.voice_stt,
+                    &mut out,
+                    |site_patch| json!({ "features": { "voiceMode": { "stt": site_patch } } }),
+                );
+            }
+            other => {
+                row_rule(ui, p);
+                notice(
+                    ui,
+                    p,
+                    Icon::Info,
+                    Tone::Neutral,
+                    &format!("Voice listening uses an unrecognized provider: {other}."),
+                );
+            }
+        }
+
+        row_rule(ui, p);
+        show_tts_provider_row(
+            ui,
+            p,
+            &mut features.voice_mode.tts,
+            &env_overrides,
+            &mut out,
+        );
+
+        match features.voice_mode.tts.provider.as_str() {
+            "local" => {
+                row_rule(ui, p);
+                show_local_model_select_row(
+                    ui,
+                    p,
+                    "voice_mode_tts_model",
+                    "Speaking voice",
+                    "features.voiceMode.tts.model",
+                    "tts",
+                    &mut features.voice_mode.tts.model,
+                    &env_overrides,
+                    &models.models,
+                    &mut out,
+                    |id| {
+                        json!({
+                            "features": {
+                                "voiceMode": { "tts": { "provider": "local", "model": id } }
+                            }
+                        })
+                    },
+                );
+            }
+            "openai" => {
+                row_rule(ui, p);
+                show_openai_tts_fields(
+                    ui,
+                    p,
+                    &mut features.voice_mode.tts,
+                    &env_overrides,
+                    &mut drafts.voice_tts,
+                    &mut out,
+                );
+            }
+            other => {
+                row_rule(ui, p);
+                notice(
+                    ui,
+                    p,
+                    Icon::Info,
+                    Tone::Neutral,
+                    &format!("Voice speaking uses an unrecognized provider: {other}."),
+                );
+            }
+        }
+    });
+
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_stt_provider_row(
+    ui: &mut Ui,
+    p: &Palette,
+    site_path: &str,
+    stt: &mut SpeechSttSettings,
+    env_overrides: &BTreeMap<String, String>,
+    out: &mut VoiceOutcome,
+    build_patch: impl FnOnce(&str) -> Value,
+) {
+    let provider_env = env_overrides.get(&format!("{site_path}.provider"));
+    let hint = provider_env
+        .map(|v| format!("Set by {v}"))
+        .unwrap_or_else(|| "Run models locally on the daemon or send audio to an OpenAI endpoint.".to_owned());
+    let title = if site_path.contains("dictation") {
+        "Transcription provider"
+    } else {
+        "Listening provider"
+    };
+    setting_row(ui, p, title, &hint, |ui| {
+        ui.add_enabled_ui(provider_env.is_none(), |ui| {
+            let current = ProviderChoice::from_str(&stt.provider).unwrap_or(ProviderChoice::Local);
+            let choices = [
+                (ProviderChoice::Local, "Local"),
+                (ProviderChoice::OpenAi, "OpenAI"),
+            ];
+            if let Some(next) = segmented_control(ui, p, &choices, current) {
+                stt.provider = next.as_str().to_owned();
+                out.daemon_patch = Some(build_patch(next.as_str()));
+            }
+        });
+    });
+}
+
+fn show_tts_provider_row(
+    ui: &mut Ui,
+    p: &Palette,
+    tts: &mut SpeechTtsSettings,
+    env_overrides: &BTreeMap<String, String>,
+    out: &mut VoiceOutcome,
+) {
+    let provider_env = env_overrides.get("features.voiceMode.tts.provider");
+    let hint = provider_env
+        .map(|v| format!("Set by {v}"))
+        .unwrap_or_else(|| "Local ONNX voice or a custom OpenAI-compatible speech server.".to_owned());
+    setting_row(ui, p, "Speaking provider", &hint, |ui| {
+        ui.add_enabled_ui(provider_env.is_none(), |ui| {
+            let current = ProviderChoice::from_str(&tts.provider).unwrap_or(ProviderChoice::Local);
+            let choices = [
+                (ProviderChoice::Local, "Local"),
+                (ProviderChoice::OpenAi, "OpenAI-compatible"),
+            ];
+            if let Some(next) = segmented_control(ui, p, &choices, current) {
+                tts.provider = next.as_str().to_owned();
+                out.daemon_patch = Some(json!({
+                    "features": { "voiceMode": { "tts": { "provider": next.as_str() } } }
+                }));
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_local_language_row(
+    ui: &mut Ui,
+    p: &Palette,
+    id: &str,
+    site_path: &str,
+    stt: &mut SpeechSttSettings,
+    env_overrides: &BTreeMap<String, String>,
+    draft: &mut SiteDraft,
+    out: &mut VoiceOutcome,
+    build_patch: impl FnOnce(Option<&str>) -> Value,
+) {
+    draft.sync_stt(stt, false);
+    let lang_env = env_overrides.get(&format!("{site_path}.language"));
+    let hint = lang_env
+        .map(|v| format!("Set by {v}"))
+        .unwrap_or_else(|| "Optional BCP 47 tag (e.g. en). Leave blank to auto-detect.".to_owned());
+    field_label(ui, p, "Language");
+    ui.label(muted(p, &hint));
+    ui.add_space(6.0);
+    let width = ui.available_width();
+    ui.add_enabled_ui(lang_env.is_none(), |ui| {
+        text_field(
+            ui,
+            p,
+            id,
+            &mut draft.language,
+            "Auto-detect",
+            width,
+            FieldStyle::default(),
+        );
+    });
+    let saved = stt.language.clone().unwrap_or_default();
+    let trimmed = draft.language.trim().to_owned();
+    if lang_env.is_none() && trimmed != saved {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if TextButton::new(ButtonKind::Primary, "Save")
+                .show(ui, p)
+                .clicked()
+            {
+                let value = (!trimmed.is_empty()).then_some(trimmed.as_str());
+                stt.language = value.map(ToOwned::to_owned);
+                out.daemon_patch = Some(build_patch(value));
+            }
+            if TextButton::new(ButtonKind::Secondary, "Discard")
+                .show(ui, p)
+                .clicked()
+            {
+                draft.language = saved.clone();
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_local_model_catalog(
+    ui: &mut Ui,
+    p: &Palette,
+    kind: &str,
+    saved_model: Option<&str>,
+    locked: bool,
+    models: &VoiceModelsState,
+    out: &mut VoiceOutcome,
+    mut build_patch: impl FnMut(&str) -> Value,
+) {
+    let kind_models: Vec<&LocalSpeechModel> = models
+        .models
+        .iter()
+        .filter(|m| m.kind == kind)
+        .collect();
+
+    card(ui, p, |ui| {
+        if kind_models.is_empty() {
+            if let Some(err) = &models.error {
+                setting_row_with(
+                    ui,
+                    p,
+                    ("Could not load local models", err.as_str(), Tone::Danger.color(p)),
+                    |ui| {
+                        if TextButton::new(ButtonKind::Secondary, "Retry")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            out.action = Some(VoiceAction::RefreshModels);
+                        }
+                    },
+                );
+            } else if models.loading || !models.loaded {
+                ui.label(muted(p, "Loading local models…"));
+            } else {
+                ui.label(muted(p, "No local models available on this daemon."));
+            }
+            return;
+        }
+
+        let selected_id = saved_model
+            .filter(|id| !id.is_empty())
+            .or_else(|| kind_models.iter().find(|m| m.is_default).map(|m| m.id.as_str()));
+
+        for (index, model) in kind_models.iter().enumerate() {
+            if index > 0 {
+                row_rule(ui, p);
+            }
+            let selected = selected_id == Some(model.id.as_str());
+            show_local_model_row(ui, p, model, selected, locked, out, &mut build_patch);
+        }
+    });
+}
+
+fn show_local_model_row(
+    ui: &mut Ui,
+    p: &Palette,
+    model: &LocalSpeechModel,
+    selected: bool,
+    locked: bool,
+    out: &mut VoiceOutcome,
+    build_patch: &mut impl FnMut(&str) -> Value,
+) {
+    let size_text = format_model_size(model.download_size_bytes);
+    let lang_text = format_languages_short(&model.languages);
+    let meta = format!("{size_text} · {lang_text}");
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+
+        // Left clickable selection area (radio indicator + label + badges).
+        let select_id = ui.make_persistent_id(("voice_model_select", &model.id));
+        let row_h = ui_row(26.0);
+        let button_reserve = 112.0;
+        let left_w = (ui.available_width() - button_reserve).max(160.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(left_w, row_h), Sense::click());
+        let hot = !locked && (resp.hovered() || resp.has_focus());
+        if selected {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), selected_fill(p));
+        } else {
+            paint_hover(ui, p, select_id, rect, CornerRadius::same(6), hot);
+        }
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::RadioButton,
+                !locked,
+                selected,
+                model.label.as_str(),
+            )
+        });
+
+        let cy = rect.center().y;
+        let icon = if selected { Icon::CircleCheck } else { Icon::Circle };
+        let icon_color = if selected {
+            p.accent_bright
+        } else {
+            p.foreground_muted
+        };
+        paint_icon(ui, icon, Pos2::new(rect.left() + 14.0, cy), 14.0, icon_color);
+        let text_left = rect.left() + 28.0;
+        ui.painter().text(
+            Pos2::new(text_left, cy),
+            Align2::LEFT_CENTER,
+            &model.label,
+            ui_font(if selected { Weight::SemiBold } else { Weight::Medium }, 13.0),
+            p.foreground,
+        );
+
+        if resp.clicked() && !locked && !selected {
+            out.daemon_patch = Some(build_patch(&model.id));
+        }
+
+        // Right-aligned status / download / delete controls.
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            match model.status.as_str() {
+                "installed" => {
+                    if !model.in_use
+                        && TextButton::new(ButtonKind::Secondary, "Delete")
+                            .show(ui, p)
+                            .clicked()
+                    {
+                        out.action = Some(VoiceAction::DeleteModel(model.id.clone()));
+                    }
+                    let label = if model.in_use { "In use" } else { "Downloaded" };
+                    badge(ui, p, Tone::Success, label);
+                }
+                "downloading" => {
+                    let text = match (model.received_bytes, model.total_bytes) {
+                        (Some(rx), Some(total)) if total > 0 => {
+                            let pct = ((rx.saturating_mul(100)) / total).min(100);
+                            format!("Downloading {pct}%")
+                        }
+                        _ => "Downloading…".to_owned(),
+                    };
+                    badge(ui, p, Tone::Info, &text);
+                }
+                "extracting" => {
+                    badge(ui, p, Tone::Info, "Extracting…");
+                }
+                "failed" => {
+                    if TextButton::new(ButtonKind::Secondary, "Retry")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        out.action = Some(VoiceAction::DownloadModel(model.id.clone()));
+                    }
+                }
+                _ => {
+                    if TextButton::new(ButtonKind::Secondary, "Download")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        out.action = Some(VoiceAction::DownloadModel(model.id.clone()));
+                    }
+                }
+            }
+            if model.is_default {
+                badge(ui, p, Tone::Neutral, "Default");
+            }
+        });
+    });
+
+    ui.add_space(3.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(28.0);
+        ui.label(muted(p, &format!("{} — {}", model.description, meta)));
+    });
+
+    if model.status == "failed"
+        && let Some(err) = model.error.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(28.0);
+            ui.label(
+                RichText::new(err)
+                    .font(ui_font(Weight::Regular, 12.0))
+                    .color(Tone::Danger.color(p)),
+            );
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_local_model_select_row(
+    ui: &mut Ui,
+    p: &Palette,
+    id_salt: &str,
+    title: &str,
+    env_key: &str,
+    kind: &str,
+    model_field: &mut Option<String>,
+    env_overrides: &BTreeMap<String, String>,
+    models: &[LocalSpeechModel],
+    out: &mut VoiceOutcome,
+    build_patch: impl FnOnce(&str) -> Value,
+) {
+    let model_env = env_overrides.get(env_key);
+    let kind_models: Vec<&LocalSpeechModel> = models.iter().filter(|m| m.kind == kind).collect();
+    let current_id = model_field
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| kind_models.iter().find(|m| m.is_default).map(|m| m.id.as_str()));
+    let current_label = current_id
+        .and_then(|id| kind_models.iter().find(|m| m.id == id).map(|m| m.label.as_str()))
+        .or(current_id)
+        .unwrap_or("Default");
+    let hint = model_env
+        .map(|v| format!("Set by {v}"))
+        .unwrap_or_else(|| {
+            if kind == "stt" {
+                "Local sherpa-onnx model used during voice mode.".to_owned()
+            } else {
+                "Local ONNX voice used for spoken replies.".to_owned()
+            }
+        });
+    let mut chosen: Option<String> = None;
+    setting_row(ui, p, title, &hint, |ui| {
+        ui.add_enabled_ui(model_env.is_none() && !kind_models.is_empty(), |ui| {
+            select(
+                ui,
+                p,
+                id_salt,
+                current_label,
+                SelectStyle {
+                    width: Some(210.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    for entry in &kind_models {
+                        let suffix = format_model_size(entry.download_size_bytes);
+                        let row = MenuRow {
+                            label: entry.label.as_str(),
+                            detail: suffix.as_str(),
+                            selected: current_id == Some(entry.id.as_str()),
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked() && current_id != Some(entry.id.as_str()) {
+                            chosen = Some(entry.id.clone());
+                        }
+                    }
+                },
+            );
+        });
+    });
+    if let Some(id) = chosen {
+        *model_field = Some(id.clone());
+        out.daemon_patch = Some(build_patch(&id));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_openai_stt_fields(
+    ui: &mut Ui,
+    p: &Palette,
+    id_prefix: &str,
+    site_path: &str,
+    stt: &mut SpeechSttSettings,
+    env_overrides: &BTreeMap<String, String>,
+    draft: &mut SiteDraft,
+    out: &mut VoiceOutcome,
+    build_patch: impl FnOnce(Value) -> Value,
+) {
+    let saved_custom = is_custom_openai_base_url(
+        stt.base_url.as_deref(),
+        stt.has_custom_base_url,
+        env_overrides.contains_key(&format!("{site_path}.baseUrl")),
+    );
+    draft.sync_stt(stt, saved_custom);
+
+    let draft_custom = is_custom_openai_base_url(
+        Some(&draft.base_url),
+        stt.has_custom_base_url,
+        env_overrides.contains_key(&format!("{site_path}.baseUrl")),
+    );
+    let model_env = env_overrides.get(&format!("{site_path}.model"));
+    let base_url_env = env_overrides.get(&format!("{site_path}.baseUrl"));
+    let api_key_env = env_overrides.get(&format!("{site_path}.apiKey"));
+    let lang_env = env_overrides.get(&format!("{site_path}.language"));
+    let width = ui.available_width();
+
+    // Model + presets
+    field_label(ui, p, "Model");
+    if let Some(env_name) = model_env {
+        ui.label(muted(p, &format!("Set by {env_name}")));
+        ui.add_space(4.0);
+    }
+    ui.add_enabled_ui(model_env.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let preset_w = 112.0;
+            let field_w = (width - preset_w - 8.0).max(140.0);
+            let placeholder = if draft_custom {
+                DEFAULT_OPENAI_CUSTOM_STT_MODEL
+            } else {
+                DEFAULT_OPENAI_OFFICIAL_STT_MODEL
+            };
+            text_field(
+                ui,
+                p,
+                format!("{id_prefix}_model"),
+                &mut draft.model,
+                placeholder,
+                field_w,
+                FieldStyle { mono: true, ..Default::default() },
+            );
+            select(
+                ui,
+                p,
+                format!("{id_prefix}_model_preset"),
+                "Presets",
+                SelectStyle {
+                    width: Some(preset_w),
+                    ..Default::default()
+                },
+                |ui| {
+                    let presets: &[&str] = if draft_custom {
+                        &[DEFAULT_OPENAI_CUSTOM_STT_MODEL, DEFAULT_OPENAI_OFFICIAL_STT_MODEL]
+                    } else {
+                        &[DEFAULT_OPENAI_OFFICIAL_STT_MODEL]
+                    };
+                    for &preset in presets {
+                        let row = MenuRow {
+                            label: preset,
+                            selected: draft.model.trim() == preset,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked() {
+                            draft.model = preset.to_owned();
+                        }
+                    }
+                },
+            );
+        });
+    });
+
+    ui.add_space(12.0);
+    field_label(ui, p, "Base URL");
+    if let Some(env_name) = base_url_env {
+        ui.label(muted(p, &format!("Fallback from {env_name}")));
+        ui.add_space(4.0);
+    }
+    text_field(
+        ui,
+        p,
+        format!("{id_prefix}_base_url"),
+        &mut draft.base_url,
+        "https://api.openai.com/v1",
+        width,
+        FieldStyle { mono: true, ..Default::default() },
+    );
+
+    ui.add_space(12.0);
+    field_label(ui, p, "API key");
+    let key_placeholder = if stt.has_api_key && !draft.clear_api_key {
+        "Saved — enter a new key to replace"
+    } else if draft_custom {
+        "Optional for custom servers"
+    } else {
+        "sk-..."
+    };
+    if let Some(env_name) = api_key_env
+        && !stt.has_api_key
+    {
+        ui.label(muted(p, &format!("Fallback from {env_name}")));
+        ui.add_space(4.0);
+    }
+    if text_field(
+        ui,
+        p,
+        format!("{id_prefix}_api_key"),
+        &mut draft.api_key,
+        key_placeholder,
+        width,
+        FieldStyle { password: true, ..Default::default() },
+    )
+    .changed()
+        && !draft.api_key.trim().is_empty()
+    {
+        draft.clear_api_key = false;
+    }
+    if stt.has_api_key && draft.api_key.trim().is_empty() {
+        ui.add_space(6.0);
+        let label = if draft.clear_api_key {
+            "Keep saved key"
+        } else {
+            "Clear saved key"
+        };
+        if TextButton::new(ButtonKind::Secondary, label)
+            .show(ui, p)
+            .clicked()
+        {
+            draft.clear_api_key = !draft.clear_api_key;
+        }
+    }
+
+    ui.add_space(12.0);
+    field_label(ui, p, "Language");
+    if let Some(env_name) = lang_env {
+        ui.label(muted(p, &format!("Set by {env_name}")));
+        ui.add_space(4.0);
+    }
+    ui.add_enabled_ui(lang_env.is_none(), |ui| {
+        text_field(
+            ui,
+            p,
+            format!("{id_prefix}_lang"),
+            &mut draft.language,
+            "Auto-detect",
+            width,
+            FieldStyle::default(),
+        );
+    });
+
+    let saved_model = resolve_openai_stt_model(stt.model.as_deref(), saved_custom);
+    let saved_base_url = stt.base_url.clone().unwrap_or_default();
+    let saved_lang = stt.language.clone().unwrap_or_default();
+    let dirty = draft.model.trim() != saved_model
+        || draft.base_url.trim() != saved_base_url
+        || draft.language.trim() != saved_lang
+        || !draft.api_key.trim().is_empty()
+        || draft.clear_api_key;
+
+    if dirty {
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if TextButton::new(ButtonKind::Primary, "Save")
+                .show(ui, p)
+                .clicked()
+            {
+                let mut map = Map::new();
+                map.insert("provider".into(), Value::String("openai".into()));
+                if model_env.is_none() && draft.model.trim() != saved_model {
+                    let val = draft.model.trim();
+                    map.insert(
+                        "model".into(),
+                        if val.is_empty() {
+                            Value::Null
+                        } else {
+                            Value::String(val.to_owned())
+                        },
+                    );
+                    stt.model = (!val.is_empty()).then(|| val.to_owned());
+                }
+                if draft.base_url.trim() != saved_base_url {
+                    let val = draft.base_url.trim();
+                    map.insert(
+                        "baseUrl".into(),
+                        if val.is_empty() {
+                            Value::Null
+                        } else {
+                            Value::String(val.to_owned())
+                        },
+                    );
+                    stt.base_url = (!val.is_empty()).then(|| val.to_owned());
+                }
+                if !draft.api_key.trim().is_empty() {
+                    map.insert("apiKey".into(), Value::String(draft.api_key.trim().to_owned()));
+                    stt.has_api_key = true;
+                    draft.api_key.clear();
+                } else if draft.clear_api_key {
+                    map.insert("apiKey".into(), Value::Null);
+                    stt.has_api_key = false;
+                    draft.clear_api_key = false;
+                }
+                if lang_env.is_none() && draft.language.trim() != saved_lang {
+                    let val = draft.language.trim();
+                    map.insert(
+                        "language".into(),
+                        if val.is_empty() {
+                            Value::Null
+                        } else {
+                            Value::String(val.to_owned())
+                        },
+                    );
+                    stt.language = (!val.is_empty()).then(|| val.to_owned());
+                }
+                out.daemon_patch = Some(build_patch(Value::Object(map)));
+            }
+            if TextButton::new(ButtonKind::Secondary, "Discard")
+                .show(ui, p)
+                .clicked()
+            {
+                draft.synced_key.clear();
+                draft.sync_stt(stt, saved_custom);
+            }
+        });
+    }
+}
+
+fn show_openai_tts_fields(
+    ui: &mut Ui,
+    p: &Palette,
+    tts: &mut SpeechTtsSettings,
+    env_overrides: &BTreeMap<String, String>,
+    draft: &mut SiteDraft,
+    out: &mut VoiceOutcome,
+) {
+    draft.sync_tts(tts);
+
+    let has_custom_env_base = env_overrides.contains_key("features.voiceMode.tts.baseUrl")
+        && tts.has_custom_base_url.unwrap_or(true);
+    let base_url_error = validate_openai_tts_base_url(&draft.base_url, has_custom_env_base);
+    if let Some(err) = base_url_error {
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, err);
+        ui.add_space(10.0);
+    }
+
+    let width = ui.available_width();
+    let model_env = env_overrides.get("features.voiceMode.tts.model");
+    let voice_env = env_overrides.get("features.voiceMode.tts.voice");
+
+    field_label(ui, p, "Base URL");
+    text_field(
+        ui,
+        p,
+        "voice_mode_tts_base_url",
+        &mut draft.base_url,
+        "https://your-server/v1",
+        width,
+        FieldStyle { mono: true, ..Default::default() },
+    );
+
+    ui.add_space(12.0);
+    field_label(ui, p, "API key");
+    let key_placeholder = if tts.has_api_key && !draft.clear_api_key {
+        "Saved — enter a new key to replace"
+    } else {
+        "Optional"
+    };
+    if text_field(
+        ui,
+        p,
+        "voice_mode_tts_api_key",
+        &mut draft.api_key,
+        key_placeholder,
+        width,
+        FieldStyle { password: true, ..Default::default() },
+    )
+    .changed()
+        && !draft.api_key.trim().is_empty()
+    {
+        draft.clear_api_key = false;
+    }
+
+    ui.add_space(12.0);
+    field_label(ui, p, "Model");
+    ui.add_enabled_ui(model_env.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let preset_w = 112.0;
+            let field_w = (width - preset_w - 8.0).max(140.0);
+            text_field(
+                ui,
+                p,
+                "voice_mode_tts_model_input",
+                &mut draft.model,
+                DEFAULT_OPENAI_TTS_MODEL,
+                field_w,
+                FieldStyle { mono: true, ..Default::default() },
+            );
+            select(
+                ui,
+                p,
+                "voice_mode_tts_model_presets",
+                "Presets",
+                SelectStyle {
+                    width: Some(preset_w),
+                    ..Default::default()
+                },
+                |ui| {
+                    for &preset in OPENAI_TTS_MODELS {
+                        let row = MenuRow {
+                            label: preset,
+                            selected: draft.model.trim() == preset,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked() {
+                            draft.model = preset.to_owned();
+                        }
+                    }
+                },
+            );
+        });
+    });
+
+    ui.add_space(12.0);
+    field_label(ui, p, "Voice");
+    ui.add_enabled_ui(voice_env.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let preset_w = 112.0;
+            let field_w = (width - preset_w - 8.0).max(140.0);
+            text_field(
+                ui,
+                p,
+                "voice_mode_tts_voice_input",
+                &mut draft.voice,
+                DEFAULT_OPENAI_VOICE,
+                field_w,
+                FieldStyle { mono: true, ..Default::default() },
+            );
+            select(
+                ui,
+                p,
+                "voice_mode_tts_voice_presets",
+                "Presets",
+                SelectStyle {
+                    width: Some(preset_w),
+                    ..Default::default()
+                },
+                |ui| {
+                    for &voice in OPENAI_VOICES {
+                        let row = MenuRow {
+                            label: voice,
+                            selected: draft.voice.trim() == voice,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked() {
+                            draft.voice = voice.to_owned();
+                        }
+                    }
+                },
+            );
+        });
+    });
+
+    let saved_base = tts.base_url.clone().unwrap_or_default();
+    let saved_model = tts
+        .model
+        .clone()
+        .unwrap_or_else(|| DEFAULT_OPENAI_TTS_MODEL.to_owned());
+    let saved_voice = tts
+        .voice
+        .clone()
+        .unwrap_or_else(|| DEFAULT_OPENAI_VOICE.to_owned());
+    let dirty = draft.base_url.trim() != saved_base
+        || draft.model.trim() != saved_model
+        || draft.voice.trim() != saved_voice
+        || !draft.api_key.trim().is_empty()
+        || draft.clear_api_key;
+
+    if dirty {
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_enabled_ui(base_url_error.is_none(), |ui| {
+                if TextButton::new(ButtonKind::Primary, "Save")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    let mut map = Map::new();
+                    map.insert("provider".into(), Value::String("openai".into()));
+                    if draft.base_url.trim() != saved_base {
+                        let val = draft.base_url.trim();
+                        map.insert(
+                            "baseUrl".into(),
+                            if val.is_empty() {
+                                Value::Null
+                            } else {
+                                Value::String(val.to_owned())
+                            },
+                        );
+                        tts.base_url = (!val.is_empty()).then(|| val.to_owned());
+                    }
+                    if !draft.api_key.trim().is_empty() {
+                        map.insert("apiKey".into(), Value::String(draft.api_key.trim().to_owned()));
+                        tts.has_api_key = true;
+                        draft.api_key.clear();
+                    } else if draft.clear_api_key {
+                        map.insert("apiKey".into(), Value::Null);
+                        tts.has_api_key = false;
+                        draft.clear_api_key = false;
+                    }
+                    if model_env.is_none() && draft.model.trim() != saved_model {
+                        let val = draft.model.trim();
+                        map.insert(
+                            "model".into(),
+                            if val.is_empty() {
+                                Value::Null
+                            } else {
+                                Value::String(val.to_owned())
+                            },
+                        );
+                        tts.model = (!val.is_empty()).then(|| val.to_owned());
+                    }
+                    if voice_env.is_none() && draft.voice.trim() != saved_voice {
+                        let val = draft.voice.trim();
+                        map.insert(
+                            "voice".into(),
+                            if val.is_empty() {
+                                Value::Null
+                            } else {
+                                Value::String(val.to_owned())
+                            },
+                        );
+                        tts.voice = (!val.is_empty()).then(|| val.to_owned());
+                    }
+                    out.daemon_patch = Some(json!({
+                        "features": { "voiceMode": { "tts": Value::Object(map) } }
+                    }));
+                }
+            });
+            if TextButton::new(ButtonKind::Secondary, "Discard")
+                .show(ui, p)
+                .clicked()
+            {
+                draft.synced_key.clear();
+                draft.sync_tts(tts);
+            }
+        });
+    }
+}
+
+fn is_official_openai_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some(after_scheme) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host.eq_ignore_ascii_case("api.openai.com")
+}
+
+fn is_valid_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(after_scheme) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
+}
+
+fn is_custom_openai_base_url(
+    base_url: Option<&str>,
+    has_custom_base_url: Option<bool>,
+    has_env_base_url: bool,
+) -> bool {
+    if let Some(url) = base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return is_valid_http_url(url) && !is_official_openai_url(url);
+    }
+    has_custom_base_url.unwrap_or(has_env_base_url)
+}
+
+fn resolve_openai_stt_model(model: Option<&str>, is_custom_base_url: bool) -> String {
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        return m.to_owned();
+    }
+    if is_custom_base_url {
+        DEFAULT_OPENAI_CUSTOM_STT_MODEL.to_owned()
+    } else {
+        DEFAULT_OPENAI_OFFICIAL_STT_MODEL.to_owned()
+    }
+}
+
+fn validate_openai_tts_base_url(base_url: &str, has_custom_env_base: bool) -> Option<&'static str> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return (!has_custom_env_base).then_some(
+            "Enter an OpenAI-compatible server URL. OpenAI discontinued hosted /v1/audio/speech.",
+        );
+    }
+    if !is_valid_http_url(trimmed) {
+        return Some("Base URL must start with http:// or https://.");
+    }
+    if is_official_openai_url(trimmed) {
+        return Some("OpenAI discontinued hosted /v1/audio/speech. Use a custom server URL or Local.");
+    }
+    None
+}
+
+fn format_model_size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else {
+        format!("{} MB", mb.round() as u64)
+    }
+}
+
+fn format_languages_short(languages: &[String]) -> String {
+    match languages {
+        [] => "Unknown language".to_owned(),
+        [only] => match only.as_str() {
+            "en" | "en-US" | "en-GB" => "English".to_owned(),
+            "ja" => "Japanese".to_owned(),
+            "ru" => "Russian".to_owned(),
+            "de" => "German".to_owned(),
+            "fr" => "French".to_owned(),
+            "es" => "Spanish".to_owned(),
+            other => other.to_uppercase(),
+        },
+        many if many.len() <= 5 => many
+            .iter()
+            .map(|code| code.to_uppercase())
+            .collect::<Vec<_>>()
+            .join(", "),
+        many => format!("{} languages", many.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        DictationFeatureSettings, SpeechFeatures, VoiceModeFeatureSettings,
+    };
+    use crate::theme::ThemeKind;
+    use egui::{Pos2, Rect, Vec2};
+
+    fn sample_config() -> DaemonConfig {
+        DaemonConfig {
+            features: Some(SpeechFeatures {
+                dictation: DictationFeatureSettings {
+                    enabled: true,
+                    stt: SpeechSttSettings {
+                        provider: "local".into(),
+                        model: Some("parakeet-tdt-0.6b-v2-int8".into()),
+                        ..Default::default()
+                    },
+                },
+                voice_mode: VoiceModeFeatureSettings {
+                    enabled: false,
+                    stt: SpeechSttSettings {
+                        provider: "local".into(),
+                        model: Some("parakeet-tdt-0.6b-v2-int8".into()),
+                        ..Default::default()
+                    },
+                    tts: SpeechTtsSettings {
+                        provider: "local".into(),
+                        model: Some("kokoro-en-v0_19".into()),
+                        ..Default::default()
+                    },
+                },
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn sample_models() -> VoiceModelsState {
+        VoiceModelsState {
+            loaded: true,
+            loading: false,
+            error: None,
+            last_poll: None,
+            models: vec![
+                LocalSpeechModel {
+                    id: "parakeet-tdt-0.6b-v2-int8".into(),
+                    kind: "stt".into(),
+                    label: "Parakeet v2".into(),
+                    description: "Accurate English transcription.".into(),
+                    languages: vec!["en".into()],
+                    download_size_bytes: 482_423_982,
+                    is_default: true,
+                    in_use: true,
+                    status: "installed".into(),
+                    ..Default::default()
+                },
+                LocalSpeechModel {
+                    id: "whisper-base".into(),
+                    kind: "stt".into(),
+                    label: "Whisper Base".into(),
+                    description: "Compact Whisper model.".into(),
+                    languages: (0..99).map(|i| format!("l{i}")).collect(),
+                    download_size_bytes: 207_557_382,
+                    is_default: false,
+                    in_use: false,
+                    status: "not_installed".into(),
+                    ..Default::default()
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn selecting_local_stt_model_emits_daemon_patch() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = sample_config();
+        let mut models = sample_models();
+        let mut drafts = VoiceDrafts::default();
+        let mut controls = Vec::new();
+        let mut time = 0.0;
+
+        let mut pass = |events: Vec<egui::Event>,
+                        config: &mut DaemonConfig,
+                        models: &mut VoiceModelsState,
+                        drafts: &mut VoiceDrafts,
+                        controls: &mut Vec<(String, Pos2)>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 1600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut outcome = VoiceOutcome::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(680.0);
+                outcome = show(
+                    ui,
+                    &Palette::for_theme(ThemeKind::Light),
+                    VoiceView {
+                        connected: true,
+                        supported: true,
+                        config: Some(config),
+                        models,
+                        drafts,
+                    },
+                );
+            });
+            let update = output.platform_output.accesskit_update.take().expect("accesskit");
+            output.drop_without_applying_deltas();
+            controls.clear();
+            for (_, node) in &update.nodes {
+                if let Some(bounds) = node.bounds()
+                    && let Some(label) = node.label().or_else(|| node.value())
+                {
+                    let center =
+                        Pos2::new((bounds.x0 + bounds.x1) as f32, (bounds.y0 + bounds.y1) as f32)
+                            * 0.5;
+                    controls.push((label.to_owned(), center));
+                }
+            }
+            outcome
+        };
+
+        pass(Vec::new(), &mut config, &mut models, &mut drafts, &mut controls);
+        let pos = controls
+            .iter()
+            .find(|(label, _)| label == "Whisper Base")
+            .unwrap_or_else(|| panic!("no Whisper Base in {controls:?}"))
+            .1;
+        pass(
+            vec![egui::Event::PointerMoved(pos)],
+            &mut config,
+            &mut models,
+            &mut drafts,
+            &mut controls,
+        );
+        pass(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut models,
+            &mut drafts,
+            &mut controls,
+        );
+        let outcome = pass(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut models,
+            &mut drafts,
+            &mut controls,
+        );
+        assert_eq!(
+            outcome.daemon_patch,
+            Some(json!({
+                "features": {
+                    "dictation": {
+                        "stt": {
+                            "provider": "local",
+                            "model": "whisper-base"
+                        }
+                    }
+                }
+            }))
+        );
+    }
+
+    #[test]
+    fn openai_tts_base_url_validation_rejects_official_openai() {
+        assert!(validate_openai_tts_base_url("", false).is_some());
+        assert!(validate_openai_tts_base_url("", true).is_none());
+        assert!(validate_openai_tts_base_url("https://api.openai.com/v1", false).is_some());
+        assert!(validate_openai_tts_base_url("https://localhost:8000/v1", false).is_none());
+        assert!(validate_openai_tts_base_url("not-a-url", false).is_some());
+    }
+
+    #[test]
+    fn formats_model_sizes_and_languages() {
+        assert_eq!(format_model_size(482_423_982), "482 MB");
+        assert_eq!(format_model_size(1_250_000_000), "1.2 GB");
+        assert_eq!(format_languages_short(&["en".into()]), "English");
+        assert_eq!(
+            format_languages_short(&["zh".into(), "en".into(), "ja".into()]),
+            "ZH, EN, JA"
+        );
+        let many: Vec<String> = (0..25).map(|i| format!("l{i}")).collect();
+        assert_eq!(format_languages_short(&many), "25 languages");
+    }
+}

@@ -379,6 +379,329 @@ pub fn preview_attachments(ctx: &egui::Context, images: &[crate::clipboard::Past
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
+/// Opens a sent message's attached images in the lightbox gallery starting at `index`.
+pub fn preview_user_images(
+    ctx: &egui::Context,
+    images: &[crate::state::UserImage],
+    remote: &HashMap<String, crate::state::RemoteImageState>,
+    index: usize,
+) {
+    let mut gallery_images = Vec::with_capacity(images.len());
+    let mut selected = 0usize;
+    let total = images.len();
+    for (i, img) in images.iter().enumerate() {
+        let cached = remote.get(&img.path).and_then(|s| match s {
+            crate::state::RemoteImageState::Loaded(bytes) => Some(bytes),
+            _ => None,
+        });
+        let Some((uri, bytes)) = img.load_source(cached) else {
+            continue;
+        };
+        if i == index {
+            selected = gallery_images.len();
+        }
+        let name = img.display_name();
+        let label = if total == 1 {
+            name.to_owned()
+        } else {
+            format!("{name}  ·  {} of {total}", i + 1)
+        };
+        let title = if img.width > 0 && img.height > 0 {
+            format!("{label}  ·  {} × {}", img.width, img.height)
+        } else {
+            label
+        };
+        gallery_images.push(LightboxImage { uri, title, bytes });
+    }
+    if gallery_images.is_empty() {
+        return;
+    }
+    let gallery = LightboxState {
+        index: selected.min(gallery_images.len().saturating_sub(1)),
+        images: Arc::from(gallery_images),
+        return_focus: None,
+        view: LightboxView::default(),
+    };
+    ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
+}
+
+/// Opens a local image file (raster or SVG) directly in the lightbox.
+pub fn open_image_file(ctx: &egui::Context, path: &Path) {
+    let raw = path.to_string_lossy();
+    let uri = resolve_image_uri(&raw, None);
+    if uri.is_empty() {
+        return;
+    }
+    let title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Image")
+        .to_owned();
+    let gallery = LightboxState::single(uri, title, None);
+    ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
+}
+
+/// Thumbnail dimensions for user message images in chat history.
+pub fn user_image_tile_bounds(count: usize, max_width: f32) -> Vec2 {
+    if count <= 1 {
+        vec2(max_width.min(240.0).max(80.0), 160.0)
+    } else {
+        vec2(max_width.min(132.0).max(64.0), 88.0)
+    }
+}
+
+/// Estimates the width needed by `show_user_images` inside a user message bubble (capped at `max_width`).
+pub fn user_images_width(
+    ui: &Ui,
+    images: &[crate::state::UserImage],
+    remote: &HashMap<String, crate::state::RemoteImageState>,
+    max_width: f32,
+) -> f32 {
+    if images.is_empty() {
+        return 0.0;
+    }
+    let bounds = user_image_tile_bounds(images.len(), max_width);
+    let mut total = 0.0f32;
+    for (idx, img) in images.iter().enumerate() {
+        if idx > 0 {
+            total += 8.0;
+        }
+        let cached = (!img.path.is_empty()).then(|| remote.get(&img.path)).flatten();
+        let remote_bytes = match cached {
+            Some(crate::state::RemoteImageState::Loaded(bytes)) => Some(bytes),
+            _ => None,
+        };
+        let tile_w = if let Some((uri, _)) = img.load_source(remote_bytes) {
+            let known = (img.width > 0 && img.height > 0)
+                .then(|| vec2(img.width as f32, img.height as f32))
+                .or_else(|| {
+                    match ui.data(|d| d.get_temp::<PreviewGeometry>(Id::unique(("user_img_size", &uri)))) {
+                        Some(PreviewGeometry::Image(s)) => Some(s),
+                        _ => None,
+                    }
+                });
+            match known {
+                Some(size) => fit_within(size, bounds).x.max(48.0),
+                None => bounds.x.min(112.0),
+            }
+        } else {
+            bounds.x.min(112.0)
+        };
+        total += tile_w;
+        if total >= max_width {
+            return max_width;
+        }
+    }
+    total.min(max_width)
+}
+
+/// Renders clickable image thumbnails for a user message inside its chat bubble.
+/// Returns any remote daemon paths that need to be fetched.
+pub fn show_user_images(
+    ui: &mut Ui,
+    p: &Palette,
+    images: &[crate::state::UserImage],
+    remote: &HashMap<String, crate::state::RemoteImageState>,
+    max_width: f32,
+) -> Vec<String> {
+    let mut need_remote = Vec::new();
+    if images.is_empty() {
+        return need_remote;
+    }
+    let bounds = user_image_tile_bounds(images.len(), max_width);
+    let radius = CornerRadius::same(8);
+    let mut open_idx: Option<usize> = None;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (idx, img) in images.iter().enumerate() {
+            let remote_state = (!img.path.is_empty()).then(|| remote.get(&img.path)).flatten();
+            let remote_bytes = match remote_state {
+                Some(crate::state::RemoteImageState::Loaded(bytes)) => Some(bytes),
+                _ => None,
+            };
+            let source = img.load_source(remote_bytes);
+            let name = img.display_name();
+
+            let Some((uri, bytes)) = source else {
+                // Needs remote download or unavailable on disk.
+                let failed = match remote_state {
+                    Some(crate::state::RemoteImageState::Failed(err)) => Some(err.as_str()),
+                    Some(crate::state::RemoteImageState::Pending) => None,
+                    _ if !img.path.is_empty() => {
+                        need_remote.push(img.path.clone());
+                        None
+                    }
+                    _ => Some("Image preview is unavailable"),
+                };
+                if let Some(err) = failed {
+                    let label = ui.painter().layout_no_wrap(
+                        name.to_owned(),
+                        ui_font(Weight::Regular, 12.0),
+                        p.foreground_muted,
+                    );
+                    let w = (label.size().x + 34.0).min(max_width);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(8),
+                        p.surface3,
+                        Stroke::new(1.0, p.border),
+                        StrokeKind::Inside,
+                    );
+                    let cy = rect.center().y;
+                    paint_icon(ui, Icon::ImageOff, pos2(rect.left() + 14.0, cy), 14.0, p.foreground_muted);
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + 26.0,
+                        cy,
+                        rect.width() - 34.0,
+                        name,
+                        ui_font(Weight::Regular, 12.0),
+                        p.foreground_muted,
+                    );
+                    tooltip(resp, p, err, None);
+                } else {
+                    let placeholder = vec2(bounds.x.min(112.0), bounds.y.min(76.0));
+                    let (rect, _) = ui.allocate_exact_size(placeholder, Sense::hover());
+                    ui.painter().rect(
+                        rect,
+                        radius,
+                        p.surface0,
+                        Stroke::new(1.0, p.border),
+                        StrokeKind::Inside,
+                    );
+                    paint_spinner(
+                        ui.painter(),
+                        rect.center(),
+                        7.0,
+                        p.foreground_muted,
+                        ui.input(|i| i.time),
+                    );
+                    ui.ctx().request_repaint();
+                }
+                continue;
+            };
+
+            let known_size = (img.width > 0 && img.height > 0)
+                .then(|| vec2(img.width as f32, img.height as f32));
+            let size_id = Id::unique(("user_img_size", &uri));
+            let image = image_source(uri.clone(), bytes.as_ref())
+                .fit_to_exact_size(bounds)
+                .maintain_aspect_ratio(true)
+                .corner_radius(radius);
+
+            match image.load_for_size(ui.ctx(), bounds) {
+                Ok(TexturePoll::Ready { texture }) => {
+                    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(texture.size)));
+                    let content = fit_within(texture.size, bounds);
+                    let tile = vec2(content.x.max(48.0), content.y.max(48.0));
+                    let (rect, resp) = ui.allocate_exact_size(tile, Sense::click());
+                    let resp = resp.on_hover_cursor(CursorIcon::ZoomIn);
+                    let active = resp.hovered() || resp.has_focus();
+                    if ui.is_rect_visible(rect) {
+                        ui.painter().rect_filled(rect, radius, p.surface0);
+                        let img_rect = Rect::from_center_size(rect.center(), content)
+                            .round_to_pixels(ui.pixels_per_point());
+                        egui::widgets::paint_texture_at(
+                            ui.painter(),
+                            img_rect,
+                            image.image_options(),
+                            &texture,
+                        );
+                        ui.painter().rect_stroke(
+                            rect,
+                            radius,
+                            if active {
+                                Stroke::new(2.0, p.accent_bright)
+                            } else {
+                                Stroke::new(1.0, p.border_accent)
+                            },
+                            StrokeKind::Inside,
+                        );
+                    }
+                    let tip = format!(
+                        "{name}  ·  {}  ·  Click to view",
+                        format_dimensions(texture.size, false)
+                    );
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip)
+                    });
+                    if resp.clicked() {
+                        open_idx = Some(idx);
+                    }
+                    image_menu(&resp, p, || copy_image(ui.ctx(), &uri, bytes.as_ref()));
+                    tooltip(resp, p, &tip, None);
+                }
+                Ok(TexturePoll::Pending { size }) => {
+                    let est = size
+                        .or(known_size)
+                        .or_else(|| match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
+                            Some(PreviewGeometry::Image(s)) => Some(s),
+                            _ => None,
+                        });
+                    let tile = est.map_or(vec2(bounds.x.min(112.0), bounds.y.min(76.0)), |s| {
+                        let c = fit_within(s, bounds);
+                        vec2(c.x.max(48.0), c.y.max(48.0))
+                    });
+                    let (rect, _) = ui.allocate_exact_size(tile, Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        ui.painter().rect(
+                            rect,
+                            radius,
+                            p.surface0,
+                            Stroke::new(1.0, p.border),
+                            StrokeKind::Inside,
+                        );
+                        paint_spinner(
+                            ui.painter(),
+                            rect.center(),
+                            7.0,
+                            p.foreground_muted,
+                            ui.input(|i| i.time),
+                        );
+                    }
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => {
+                    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
+                    let label = ui.painter().layout_no_wrap(
+                        name.to_owned(),
+                        ui_font(Weight::Regular, 12.0),
+                        p.foreground_muted,
+                    );
+                    let w = (label.size().x + 34.0).min(max_width);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(8),
+                        p.surface3,
+                        Stroke::new(1.0, p.border),
+                        StrokeKind::Inside,
+                    );
+                    let cy = rect.center().y;
+                    paint_icon(ui, Icon::ImageOff, pos2(rect.left() + 14.0, cy), 14.0, p.foreground_muted);
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + 26.0,
+                        cy,
+                        rect.width() - 34.0,
+                        name,
+                        ui_font(Weight::Regular, 12.0),
+                        p.foreground_muted,
+                    );
+                    tooltip(resp, p, &error_text(&error), None);
+                }
+            }
+        }
+    });
+
+    if let Some(idx) = open_idx {
+        preview_user_images(ui.ctx(), images, remote, idx);
+    }
+    need_remote
+}
+
 #[derive(Clone)]
 struct CachedSvg {
     uri: String,

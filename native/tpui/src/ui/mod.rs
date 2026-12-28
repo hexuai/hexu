@@ -48,6 +48,7 @@ pub mod timeline;
 pub mod turn_rail;
 pub mod units;
 pub mod vibe;
+pub mod voice_settings;
 pub mod widgets;
 pub mod yolo;
 
@@ -677,6 +678,10 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         _ => None,
     };
+    let speech_supported = matches!(
+        &state.connection,
+        ConnectionState::Connected(info) if info.features.speech_settings
+    );
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -690,6 +695,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             providers: &mut state.providers,
             drafts: &mut state.daemon_drafts,
         },
+        settings::VoiceParams {
+            supported: speech_supported,
+            models: &mut state.voice_models,
+            drafts: &mut state.voice_drafts,
+        },
         settings::PluginsView {
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
@@ -702,6 +712,19 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     state.restart_requested |= action.restart;
     if let Some(patch) = action.daemon_patch {
         state.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+    if let Some(va) = action.voice_action {
+        match va {
+            voice_settings::VoiceAction::RefreshModels => {
+                state.send_cmd(UiCommand::ListLocalSpeechModels);
+            }
+            voice_settings::VoiceAction::DownloadModel(model_id) => {
+                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
+            }
+            voice_settings::VoiceAction::DeleteModel(model_id) => {
+                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
+            }
+        }
     }
     if action.test_alert {
         state.test_alert();

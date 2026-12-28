@@ -550,6 +550,15 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
     let Some((path, mut document)) = preview.or(previous) else {
         return;
     };
+    let is_markdown = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+    let lang = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let mut open = true;
     let title = path
         .file_name()
@@ -564,28 +573,41 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
         .show(ctx, |ui| match &mut document {
             Ok(document) => {
                 let mode_id = window_id.with("source");
-                let mut source = ui
-                    .data(|data| data.get_temp::<bool>(mode_id))
-                    .unwrap_or(false);
+                let mut source = if is_markdown {
+                    ui.data(|data| data.get_temp::<bool>(mode_id))
+                        .unwrap_or(false)
+                } else {
+                    true
+                };
                 let browser_error_id = window_id.with("browser_error");
                 ui.horizontal(|ui| {
-                    if let Some(picked) =
-                        segmented_control(ui, p, &[(false, "Preview"), (true, "Source")], source)
+                    if is_markdown
+                        && let Some(picked) =
+                            segmented_control(ui, p, &[(false, "Preview"), (true, "Source")], source)
                     {
                         source = picked;
                         ui.data_mut(|data| data.insert_temp(mode_id, source));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if IconButton::new(Icon::ExternalLink, "Open in browser")
+                        let ext_tip = if is_markdown {
+                            "Open in browser"
+                        } else {
+                            "Open externally"
+                        };
+                        if IconButton::new(Icon::ExternalLink, ext_tip)
                             .show(ui, p)
                             .clicked()
                         {
-                            let result = crate::browser::open_link(
-                                ui.ctx(),
-                                &crate::browser::path_to_file_url(&path),
-                                None,
-                                true,
-                            );
+                            let result = if is_markdown {
+                                crate::browser::open_link(
+                                    ui.ctx(),
+                                    &crate::browser::path_to_file_url(&path),
+                                    None,
+                                    true,
+                                )
+                            } else {
+                                crate::browser::open_external_file(&path)
+                            };
                             ui.data_mut(|data| {
                                 data.remove::<String>(browser_error_id);
                                 if let Err(error) = result {
@@ -593,7 +615,8 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                                 }
                             });
                         }
-                        copy_button(ui, p, "Copy Markdown", &document.source);
+                        let copy_tip = if is_markdown { "Copy Markdown" } else { "Copy file" };
+                        copy_button(ui, p, copy_tip, &document.source);
                     });
                 });
                 if let Some(error) = ui.data(|data| data.get_temp::<String>(browser_error_id)) {
@@ -613,8 +636,9 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if source {
+                            let syntax = if is_markdown { "markdown" } else { lang.as_str() };
                             let job = highlighted_source(
-                                ui, p, &document.source, "markdown", style.code_font_size,
+                                ui, p, &document.source, syntax, style.code_font_size,
                             );
                             code_area(ui, "source", job.as_ref().clone());
                         } else {
@@ -644,6 +668,10 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
             }
             Err(error) => {
                 ui.label(error.as_str());
+                ui.add_space(6.0);
+                if ui.button("Open externally").clicked() {
+                    let _ = crate::browser::open_external_file(&path);
+                }
             }
         });
     if open {

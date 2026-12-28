@@ -1111,6 +1111,22 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.staged_switches.len() as u64);
     h = hash_u64(h, state.pasted_images.len() as u64);
     h = hash_u64(h, state.new_workspace_images.len() as u64);
+    let remote_loaded = state
+        .remote_images
+        .values()
+        .filter(|s| matches!(s, crate::state::RemoteImageState::Loaded(_)))
+        .count() as u64;
+    let remote_failed = state
+        .remote_images
+        .values()
+        .filter(|s| matches!(s, crate::state::RemoteImageState::Failed(_)))
+        .count() as u64;
+    h = hash_u64(
+        h,
+        (state.remote_images.len() as u64)
+            ^ (remote_loaded.wrapping_shl(20))
+            ^ (remote_failed.wrapping_shl(40)),
+    );
     h = hash_u64(h, state.plugins.len() as u64);
     h = hash_u64(h, state.providers.len() as u64);
     h = hash_u64(h, state.schedules.items.len() as u64);
@@ -1216,6 +1232,13 @@ pub fn compute_frame_key(
                 h,
                 a.snapshot.pending_permissions.as_ref().map_or(0, Vec::len) as u64,
             );
+            if let Some(progress) = a.snapshot.progress() {
+                h = hash_u64(h, u64::from(progress.percent) | (1 << 8));
+                h = hash_opt_str(h, progress.status.as_deref());
+                h = hash_opt_str(h, progress.updated_at.as_deref());
+            } else {
+                h = hash_u64(h, 0);
+            }
         }
         if let Some(tl) = state.timelines.get(id) {
             h = hash_u64(
@@ -1231,7 +1254,9 @@ pub fn compute_frame_key(
             if let Some(last) = tl.rows.last() {
                 h = hash_u64(h, last.id);
                 let tail_len = match &last.kind {
-                    TimelineRowKind::User { text, .. } => text.len(),
+                    TimelineRowKind::User { text, images, .. } => {
+                        text.len() ^ (images.len() << 24)
+                    }
                     TimelineRowKind::Assistant { md, .. } => md.source.len(),
                     TimelineRowKind::Reasoning { md, .. } => md.source.len(),
                     TimelineRowKind::ToolCall { status, .. } => status.len(),

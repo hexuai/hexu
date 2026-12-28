@@ -695,7 +695,7 @@ mod tests {
     }
 
     fn user(id: u64, text: &str) -> TimelineRow {
-        row(id, TimelineRowKind::User { text: text.into(), image_count: 0, sent: None })
+        row(id, TimelineRowKind::User { text: text.into(), images: Vec::new(), sent: None })
     }
 
     fn reply(id: u64, text: &str) -> TimelineRow {

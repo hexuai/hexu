@@ -1,10 +1,10 @@
 use crate::client::UiCommand;
 use crate::config::{AgentStepsLevel, AppConfig, SendBehavior, SendShortcut};
-use crate::icons::Icon;
+use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
 use crate::plugins::{
-    DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
+    DaybreakState, SubscriptionAccount, UsageWindow, check_codex_daybreak_eligibility, daybreak_state,
     expand_draft_alias,
 };
 use crate::protocol::{AgentMode, AgentStatus, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
@@ -19,11 +19,11 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
 };
 use egui::{
-    Align, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
-    Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Modifiers, Pos2, Rect, RectAlign,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use fastframe_fonts::Weight;
 use serde_json::json;
@@ -70,11 +70,14 @@ fn handle_session_drop(response: &egui::Response, ui: &Ui, state: &mut AppState,
 /// One toolbar select: what it shows, and what it says when there is only room for its icon.
 pub struct Pill<'a> {
     pub icon: Icon,
+    pub brand: Option<BrandIcon>,
     pub text: std::borrow::Cow<'a, str>,
     pub tooltip: String,
     pub tint: Option<Color32>,
     pub gauge: Option<(f32, Color32)>,
 }
+
+pub(crate) const USAGE_PANEL_WIDTH: f32 = 272.0;
 
 /// Where the message box goes in the panel: centred, at most as wide as the conversation.
 pub fn composer_column(ui: &Ui, state: &AppState) -> Rect {
@@ -225,6 +228,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let mut new_thinking: Option<Option<String>> = None;
     let mut new_sub_account: Option<Option<String>> = None;
     let mut toggle_daybreak: Option<bool> = None;
+    let mut refresh_usage = false;
 
     // Live alias expansion preview (from `paseo-alias`)
     let alias_preview = state
@@ -469,6 +473,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             mode: current_mode.as_deref(),
                             accounts: &accounts,
                             account: account_id,
+                            refreshing_usage: state.subscriptions_refreshing,
                             session_metrics: state.agents.get(&agent_id).map_or(&[], |agent| {
                                 agent.snapshot.session_metrics.as_slice()
                             }),
@@ -482,6 +487,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut new_mode,
                         &mut new_sub_account,
                         &mut toggle_daybreak,
+                        &mut refresh_usage,
                         &mut aot_event,
                     );
                 });
@@ -632,6 +638,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             }),
         });
         state.show_toast("Switching account");
+    }
+    if refresh_usage {
+        state.refresh_subscriptions_usage();
+        ui.ctx().request_repaint();
     }
     if let Some(value) = toggle_daybreak {
         state.send_cmd(UiCommand::PluginRpc {
@@ -1193,6 +1203,37 @@ fn show_status_pills(
     in_overview: bool,
 ) -> Option<PillAction> {
     let mut action = None;
+    if let Some(progress) = state
+        .agents
+        .get(agent_id)
+        .and_then(|a| a.snapshot.progress())
+        .filter(|progress| !in_overview && (progress.percent < 100 || progress.status.is_some()))
+    {
+        let label = match progress.status.as_deref() {
+            Some(status) => {
+                let compact: String = status.chars().take(28).collect();
+                if status.chars().count() > 28 {
+                    format!("{}% · {compact}…", progress.percent)
+                } else {
+                    format!("{}% · {compact}", progress.percent)
+                }
+            }
+            None => format!("{}%", progress.percent),
+        };
+        let tip = match progress.status.as_deref() {
+            Some(status) => format!("{status} — {}%", progress.percent),
+            None => format!("Progress: {}%", progress.percent),
+        };
+        let icon = if progress.percent >= 100 {
+            Mark::Tinted(Icon::CircleCheck, p.status_success)
+        } else {
+            Mark::Icon(Icon::Gauge)
+        };
+        let resp = pill(ui, state, p, &[(icon, label.clone())], false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, &tip));
+        tooltip(resp, p, &tip, None);
+    }
+
     if let Some(items) = latest_todos(state, agent_id).filter(|items| !in_overview && items.iter().any(|item| !item.is_done())) {
         let label = format!("{}/{} tasks", items.iter().filter(|t| t.is_done()).count(), items.len());
         let popup_id = ui.make_persistent_id("composer_tasks");
@@ -1426,6 +1467,7 @@ struct AgentSettings<'a> {
     mode: Option<&'a str>,
     accounts: &'a [&'a SubscriptionAccount],
     account: Option<&'a str>,
+    refreshing_usage: bool,
     session_metrics: &'a [crate::protocol::AgentMetric],
     follows_default: bool,
     daybreak: Option<&'a DaybreakState>,
@@ -1472,6 +1514,7 @@ fn show_agent_settings(
     new_mode: &mut Option<String>,
     new_account: &mut Option<Option<String>>,
     toggle_daybreak: &mut Option<bool>,
+    refresh_usage: &mut bool,
     aot_event: &mut Option<(String, crate::plugin_aot::PluginUiEvent)>,
 ) {
     let models = agent.entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -1485,6 +1528,14 @@ fn show_agent_settings(
         (_, Some(id)) => id.rsplit('/').next().unwrap_or(id),
         _ => "Default model",
     };
+    let model_brand = model
+        .and_then(|m| BrandIcon::for_model(&m.id, m.name(), agent.provider))
+        .or_else(|| {
+            agent
+                .model
+                .and_then(|id| BrandIcon::for_model(id, model_text, agent.provider))
+        })
+        .or_else(|| BrandIcon::for_provider(agent.provider));
     let provider_name_label = agent
         .entry
         .and_then(|e| e.label.as_deref())
@@ -1493,6 +1544,7 @@ fn show_agent_settings(
     let provider_at = agent.can_switch.then(|| {
         pills.push(Pill {
             icon: Icon::for_provider(agent.provider),
+            brand: BrandIcon::for_provider(agent.provider),
             text: std::borrow::Cow::Borrowed(provider_name_label),
             tooltip: if agent.staged {
                 format!("Switching to {provider_name_label} on next message")
@@ -1511,6 +1563,7 @@ fn show_agent_settings(
             } else {
                 Icon::for_provider(agent.provider)
             },
+            brand: model_brand,
             text: std::borrow::Cow::Borrowed(model_text),
             tooltip: if agent.staged && agent.model.is_none() && model.is_some() {
                 format!("{model_text} · Provider default")
@@ -1536,6 +1589,7 @@ fn show_agent_settings(
         };
         pills.push(Pill {
             icon: Icon::Brain,
+            brand: None,
             tooltip: format!("Thinking: {text}"),
             text,
             tint: None,
@@ -1552,6 +1606,7 @@ fn show_agent_settings(
             .unwrap_or("Default");
         pills.push(Pill {
             icon: Icon::ShieldCheck,
+            brand: None,
             text: std::borrow::Cow::Borrowed(text),
             tooltip: format!("Mode: {text}"),
             tint: None,
@@ -1564,6 +1619,7 @@ fn show_agent_settings(
         None => agent.accounts.iter().find(|a| a.is_default),
     };
     let active_api = account.filter(|a| a.is_api() && agent.account == Some(a.id.as_str()));
+    let active_sub = account.copied().filter(|a| !a.is_api());
     let account_at = (!agent.accounts.is_empty()).then(|| {
         let used = account.filter(|a| !a.is_api()).and_then(|a| a.max_used_percent());
         let base = account.map_or("Account", |a| a.label.as_str());
@@ -1573,6 +1629,7 @@ fn show_agent_settings(
         };
         pills.push(Pill {
             icon: if account.is_some_and(|a| a.is_api()) { Icon::KeyRound } else { Icon::CircleUserRound },
+            brand: None,
             text,
             tooltip: match account {
                 Some(acc) => {
@@ -1609,6 +1666,7 @@ fn show_agent_settings(
                     .flatten();
                 pills.push(Pill {
                     icon,
+                    brand: None,
                     text: std::borrow::Cow::Borrowed(label_text),
                     tooltip: aot_select_tooltip(&sel),
                     tint,
@@ -1636,6 +1694,7 @@ fn show_agent_settings(
         };
         pills.push(Pill {
             icon: Icon::Sunrise,
+            brand: None,
             text: std::borrow::Cow::Borrowed(label),
             tooltip: tip.to_owned(),
             tint: if db.error.is_some() {
@@ -1652,6 +1711,7 @@ fn show_agent_settings(
     let widths = fit_pills(ui, &pills);
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
+        brand: pills[i].brand,
         gauge: pills[i].gauge,
         tooltip: &pills[i].tooltip,
         max_text_width: widths[i],
@@ -1679,8 +1739,10 @@ fn show_agent_settings(
                 } else {
                     ""
                 };
+                let brand = BrandIcon::for_provider(&entry.provider);
                 let row = MenuRow {
-                    icon: Some(Icon::for_provider(&entry.provider)),
+                    icon: brand.is_none().then(|| Icon::for_provider(&entry.provider)),
+                    brand,
                     label: &label,
                     detail,
                     selected: agent.provider == entry.provider,
@@ -1709,6 +1771,10 @@ fn show_agent_settings(
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
         *new_model = model_menu(ui, p, models, agent.model, agent.staged);
+        if let Some(active) = active_sub {
+            *refresh_usage |=
+                show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
+        }
     });
     if let Some(i) = thinking_at {
         select(ui, p, "composer_thinking", text(i), style(i), |ui| {
@@ -1750,13 +1816,17 @@ fn show_agent_settings(
         if need_details {
             let rows = agent.accounts.iter().zip(&details);
             account_style.menu_width = menu_width(ui, rows.map(|(a, d)| (&*a.label, &**d))) + 22.0;
-            if active_api.is_some() {
-                account_style.menu_width = account_style.menu_width.max(280.0);
+            if active_api.is_some() || active_sub.is_some() {
+                account_style.menu_width = account_style.menu_width.max(USAGE_PANEL_WIDTH + 16.0);
             }
         }
         select(ui, p, "composer_account", text(i), account_style, |ui| {
             if let Some(active) = active_api {
                 show_api_session_summary(ui, p, active, agent.session_metrics);
+            } else if let Some(active) = active_sub {
+                *refresh_usage |=
+                    show_subscription_usage_card(ui, p, active, agent.refreshing_usage);
+                menu_separator(ui, p);
             }
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
@@ -2010,6 +2080,379 @@ fn show_api_session_summary(
             ui_mono(14.0), p.foreground,
         );
     }
+}
+
+/// Groups an account's usage windows into display sections (such as Antigravity's
+/// `Gemini Models` and `Claude and GPT models`), with cleaned row labels.
+fn group_usage_windows(account: &SubscriptionAccount) -> Vec<(Option<&'static str>, Vec<(&UsageWindow, String)>)> {
+    let Some(usage) = &account.usage else {
+        return Vec::new();
+    };
+    if usage.windows.is_empty() {
+        return Vec::new();
+    }
+    if account.family == "antigravity" {
+        let mut gemini = Vec::new();
+        let mut claude_gpt = Vec::new();
+        let mut other = Vec::new();
+        for window in &usage.windows {
+            let id = window.id.to_ascii_lowercase();
+            let label = window.label.to_ascii_lowercase();
+            if id.starts_with("agy-gemini") || label.contains("gemini") {
+                gemini.push(window);
+            } else if id.starts_with("agy-claude") || label.contains("claude") || label.contains("gpt") {
+                claude_gpt.push(window);
+            } else {
+                other.push(window);
+            }
+        }
+        let has_named = !gemini.is_empty() || !claude_gpt.is_empty();
+        let mut groups = Vec::new();
+        for (title, mut windows) in [
+            (Some("Gemini Models"), gemini),
+            (Some("Claude and GPT models"), claude_gpt),
+            (has_named.then_some("Other models"), other),
+        ] {
+            if windows.is_empty() {
+                continue;
+            }
+            windows.sort_by_key(|w| w.rank());
+            let rows = windows
+                .into_iter()
+                .map(|w| (w, usage_window_display_label(w, title.is_some())))
+                .collect();
+            groups.push((title, rows));
+        }
+        return groups;
+    }
+    let mut windows: Vec<_> = usage.windows.iter().collect();
+    windows.sort_by_key(|w| w.rank());
+    let rows = windows
+        .into_iter()
+        .map(|w| (w, usage_window_display_label(w, false)))
+        .collect();
+    vec![(None, rows)]
+}
+
+/// Normalises a window label for the compact usage popover (`"5-hour"` -> `"5h limit"`,
+/// `"Weekly"` -> `"Weekly limit"`, stripping redundant pool prefixes when grouped).
+fn usage_window_display_label(window: &UsageWindow, grouped: bool) -> String {
+    let mut raw = window.label.trim();
+    if grouped {
+        for sep in [" · ", " - ", ": "] {
+            if let Some((head, tail)) = raw.split_once(sep) {
+                let h = head.to_ascii_lowercase();
+                if h.contains("gemini") || h.contains("claude") || h.contains("gpt") {
+                    raw = tail.trim();
+                    break;
+                }
+            }
+        }
+        for prefix in [
+            "Gemini Models ",
+            "Gemini models ",
+            "Gemini ",
+            "Claude and GPT models ",
+            "Claude and GPT ",
+            "Claude & GPT ",
+        ] {
+            if let Some(rest) = raw.strip_prefix(prefix) {
+                raw = rest.trim();
+                break;
+            }
+        }
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower == "5-hour" || lower == "5h" || lower == "5 hour" || lower == "5 hours" {
+        "5h limit".to_owned()
+    } else if lower == "weekly" || lower == "7-day" || lower == "7d" {
+        "Weekly limit".to_owned()
+    } else if raw.is_empty() {
+        let id = window.id.to_ascii_lowercase();
+        if id.contains("5h") || id.contains("five") || id.contains("hour") {
+            "5h limit".to_owned()
+        } else if id.contains("week") {
+            "Weekly limit".to_owned()
+        } else {
+            "Limit".to_owned()
+        }
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Remaining fraction (`0.0..=1.0`), ring stroke colour, and label colour for a `% left` readout.
+fn remaining_quota_style(p: &Palette, remaining_percent: f64) -> (f32, Color32, Color32) {
+    let clamped = remaining_percent.clamp(0.0, 100.0);
+    if clamped <= 0.5 {
+        (0.0, p.foreground_extra_muted, Tone::Warning.color(p))
+    } else if clamped <= 10.0 {
+        ((clamped / 100.0) as f32, Tone::Danger.fill(p), Tone::Danger.color(p))
+    } else if clamped <= 25.0 {
+        ((clamped / 100.0) as f32, Tone::Warning.fill(p), Tone::Warning.color(p))
+    } else {
+        ((clamped / 100.0) as f32, Tone::Success.fill(p), p.foreground_muted)
+    }
+}
+
+/// Paints the Antigravity-style usage breakdown (grouped limits, reset times, `% left`, rings).
+/// Returns whether the user clicked the refresh button.
+fn show_usage_panel(
+    ui: &mut Ui,
+    p: &Palette,
+    account: &SubscriptionAccount,
+    refreshing: bool,
+    show_account_name: bool,
+) -> bool {
+    let mut refresh = false;
+    let width = if ui.is_sizing_pass() {
+        USAGE_PANEL_WIDTH - 20.0
+    } else {
+        ui.available_width()
+    };
+
+    // Header row: "Usage" (with optional account name) + refresh button.
+    let header_h = ui_row(22.0);
+    let (header, _) = ui.allocate_exact_size(Vec2::new(width, header_h), Sense::hover());
+    let cy = header.center().y;
+    let title = if show_account_name && !account.label.is_empty() {
+        format!("Usage · {}", account.label)
+    } else {
+        "Usage".to_owned()
+    };
+    let btn_at = Pos2::new(header.right() - 10.0, cy);
+    paint_truncated_text(
+        ui.painter(),
+        header.left(),
+        cy,
+        (header.width() - 28.0).max(0.0),
+        &title,
+        ui_font(Weight::Medium, 12.0),
+        p.foreground_muted,
+    );
+    if refreshing {
+        paint_spinner(ui.painter(), btn_at, 5.5, p.foreground_muted, ui.input(|i| i.time));
+        ui.ctx().request_repaint();
+    } else {
+        let refresh_id = ui.scope_id().with(("usage_panel_refresh", &account.id));
+        if IconButton::new(Icon::RefreshCw, "Refresh usage")
+            .small()
+            .show_at(ui, p, btn_at, refresh_id)
+            .clicked()
+        {
+            refresh = true;
+        }
+    }
+
+    let groups = group_usage_windows(account);
+    if groups.is_empty() {
+        ui.add_space(4.0);
+        let msg = account
+            .usage
+            .as_ref()
+            .and_then(|u| u.error.as_deref())
+            .filter(|e| !e.trim().is_empty())
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| account.problem().map(std::borrow::Cow::Owned))
+            .unwrap_or(std::borrow::Cow::Borrowed("No usage data yet"));
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(20.0)), Sense::hover());
+        paint_truncated_text(
+            ui.painter(),
+            rect.left(),
+            rect.center().y,
+            rect.width(),
+            &msg,
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_extra_muted,
+        );
+        return refresh;
+    }
+
+    for (gi, (group_title, windows)) in groups.into_iter().enumerate() {
+        ui.add_space(if gi == 0 { 6.0 } else { 10.0 });
+        if let Some(heading) = group_title {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(20.0)), Sense::hover());
+            paint_truncated_text(
+                ui.painter(),
+                rect.left(),
+                rect.center().y,
+                rect.width(),
+                heading,
+                ui_font(Weight::SemiBold, 13.0),
+                p.foreground,
+            );
+            ui.add_space(4.0);
+        }
+        for (wi, (window, label)) in windows.into_iter().enumerate() {
+            if wi > 0 {
+                ui.add_space(4.0);
+            }
+            let remaining = (100.0 - window.used_percent).clamp(0.0, 100.0);
+            let reset = window
+                .resets_at
+                .as_deref()
+                .and_then(crate::ui::plugins::time_until);
+            let row_h = ui_row(if reset.is_some() { 34.0 } else { 20.0 });
+            let (row, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+            let top_y = row.top() + ui_row(10.0);
+            let (frac, ring_color, pct_color) = remaining_quota_style(p, remaining);
+            let pct_text = format!("{remaining:.0}% left");
+            let ring_r = 6.5;
+            let ring_center = Pos2::new(row.right() - ring_r - 1.5, top_y);
+            paint_quota_ring(ui, p, ring_center, ring_r, 2.0, frac, ring_color);
+            let pct_rect = paint_cached_text(
+                ui.painter(),
+                Pos2::new(ring_center.x - ring_r - 8.0, top_y),
+                Align2::RIGHT_CENTER,
+                pct_text,
+                ui_font(Weight::Medium, 12.0),
+                pct_color,
+            );
+            let label_max_w = (pct_rect.left() - row.left() - 10.0).max(40.0);
+            paint_truncated_text(
+                ui.painter(),
+                row.left(),
+                top_y,
+                label_max_w,
+                &label,
+                ui_font(Weight::Regular, 12.5),
+                p.foreground_muted,
+            );
+            if let Some(left) = reset {
+                paint_truncated_text(
+                    ui.painter(),
+                    row.left(),
+                    row.top() + ui_row(26.0),
+                    row.width() - 4.0,
+                    &format!("Resets in {left}"),
+                    ui_font(Weight::Regular, 11.5),
+                    p.foreground_extra_muted,
+                );
+            }
+        }
+    }
+    refresh
+}
+
+/// Framed usage card rendered at the top of the Account menu. Returns whether refresh was clicked.
+pub(crate) fn show_subscription_usage_card(
+    ui: &mut Ui,
+    p: &Palette,
+    account: &SubscriptionAccount,
+    refreshing: bool,
+) -> bool {
+    let mut refresh = false;
+    let fill = p.foreground.gamma_multiply(if p.dark { 0.035 } else { 0.03 });
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(10, 8))
+        .outer_margin(Margin::symmetric(2, 3))
+        .show(ui, |ui| {
+            refresh = show_usage_panel(ui, p, account, refreshing, true);
+        });
+    refresh
+}
+
+/// Footer row (`View Usage >`) inside a model menu that opens a side popover with quota rings.
+/// Returns whether refresh was clicked.
+pub(crate) fn show_model_usage_submenu(
+    ui: &mut Ui,
+    p: &Palette,
+    id_salt: &str,
+    account: &SubscriptionAccount,
+    refreshing: bool,
+) -> bool {
+    menu_separator(ui, p);
+    let row_resp = menu_row(
+        ui,
+        p,
+        MenuRow {
+            icon: Some(Icon::Gauge),
+            label: "View Usage",
+            submenu: true,
+            ..Default::default()
+        },
+    );
+
+    let open_id = ui.make_persistent_id((id_salt, "open"));
+    let pinned_id = ui.make_persistent_id((id_salt, "pinned"));
+    let rect_id = ui.make_persistent_id((id_salt, "rect"));
+    let popup_id = ui.make_persistent_id((id_salt, "popup"));
+
+    let just_opened = menu_opened(ui);
+    let mut is_open = !just_opened && ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let mut pinned = !just_opened && ui.ctx().data(|d| d.get_temp::<bool>(pinned_id)).unwrap_or(false);
+    let last_pop_rect = (!just_opened)
+        .then(|| ui.ctx().data(|d| d.get_temp::<Rect>(rect_id)))
+        .flatten();
+
+    if row_resp.clicked() {
+        pinned = !pinned;
+        is_open = pinned;
+    } else if row_resp.hovered() {
+        is_open = true;
+    } else if is_open && !pinned {
+        let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
+        let in_popover = pointer.is_some_and(|pos| {
+            last_pop_rect.is_some_and(|r| r.expand(12.0).contains(pos))
+        });
+        let in_bridge = pointer.is_some_and(|pos| {
+            last_pop_rect.is_some_and(|r| {
+                let min_x = row_resp.rect.left().min(r.left());
+                let max_x = row_resp.rect.right().max(r.right());
+                let min_y = row_resp.rect.top().min(r.top()) - 6.0;
+                let max_y = row_resp.rect.bottom().max(r.bottom()) + 6.0;
+                // Keep open while crossing the gap between the menu row and the side popover.
+                let over_gap = (pos.x >= row_resp.rect.right() - 2.0 && pos.x <= r.left() + 2.0)
+                    || (pos.x >= r.right() - 2.0 && pos.x <= row_resp.rect.left() + 2.0);
+                over_gap && pos.x >= min_x && pos.x <= max_x && pos.y >= min_y && pos.y <= max_y
+            })
+        });
+        if !in_popover && !in_bridge {
+            let over_parent = pointer.is_some_and(|pos| ui.max_rect().expand(6.0).contains(pos));
+            if over_parent {
+                is_open = false;
+            }
+        }
+    }
+
+    let mut refresh = false;
+    if is_open {
+        let screen = ui.ctx().viewport_rect();
+        let anchor = row_resp.rect.expand2(Vec2::new(5.0, 0.0));
+        let align = if anchor.right() + USAGE_PANEL_WIDTH + 14.0 <= screen.right() {
+            RectAlign::RIGHT_END
+        } else {
+            RectAlign::LEFT_END
+        };
+        let mut pop_rect = None;
+        egui::Popup::new(popup_id, ui.ctx().clone(), anchor, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(Layout::top_down_justified(Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .align(align)
+            .gap(6.0)
+            .show(|ui| {
+                ui.set_width(USAGE_PANEL_WIDTH);
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        refresh = show_usage_panel(ui, p, account, refreshing, true);
+                    });
+                pop_rect = Some(ui.min_rect());
+            });
+        if let Some(r) = pop_rect {
+            ui.ctx().data_mut(|d| d.insert_temp(rect_id, r));
+        }
+    }
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(open_id, is_open);
+        d.insert_temp(pinned_id, pinned);
+    });
+    refresh
 }
 
 /// Account details shared by the chat and new-workspace pickers.
@@ -2826,5 +3269,65 @@ mod tests {
             partition_aot_composer_items(std::iter::once(("paseo-subscriptions", &dup_non_select)));
         assert!(selects.is_empty());
         assert_eq!(pills.len(), 1);
+    }
+
+    #[test]
+    fn usage_panel_groups_antigravity_pools_and_formats_labels() {
+        let account: SubscriptionAccount = serde_json::from_value(json!({
+            "id": "agy-1",
+            "family": "antigravity",
+            "label": "Personal",
+            "usage": {
+                "windows": [
+                    {"id": "agy-claude-and-gpt-weekly", "label": "Claude and GPT · Weekly", "usedPercent": 100.0},
+                    {"id": "agy-claude-and-gpt-5h", "label": "Claude and GPT · 5-hour", "usedPercent": 0.0},
+                    {"id": "agy-gemini-models-weekly", "label": "Gemini Models · Weekly", "usedPercent": 33.0},
+                    {"id": "agy-gemini-models-5h", "label": "Gemini Models · 5-hour", "usedPercent": 1.0}
+                ]
+            }
+        }))
+        .unwrap();
+
+        let groups = group_usage_windows(&account);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, Some("Gemini Models"));
+        assert_eq!(
+            groups[0].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
+            vec!["5h limit", "Weekly limit"]
+        );
+        assert_eq!(groups[1].0, Some("Claude and GPT models"));
+        assert_eq!(
+            groups[1].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
+            vec!["5h limit", "Weekly limit"]
+        );
+
+        let claude: SubscriptionAccount = serde_json::from_value(json!({
+            "id": "cl-1",
+            "family": "claude",
+            "label": "Work",
+            "usage": {
+                "windows": [
+                    {"id": "weekly", "label": "Weekly", "usedPercent": 61.0},
+                    {"id": "five_hour", "label": "5-hour", "usedPercent": 42.0}
+                ]
+            }
+        }))
+        .unwrap();
+        let claude_groups = group_usage_windows(&claude);
+        assert_eq!(claude_groups.len(), 1);
+        assert_eq!(claude_groups[0].0, None);
+        assert_eq!(
+            claude_groups[0].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
+            vec!["5h limit", "Weekly limit"]
+        );
+
+        let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Antigravity);
+        let (frac0, _, pct0) = remaining_quota_style(&p, 0.0);
+        assert_eq!(frac0, 0.0);
+        assert_eq!(pct0, Tone::Warning.color(&p));
+        let (frac67, ring67, pct67) = remaining_quota_style(&p, 67.0);
+        assert!((frac67 - 0.67).abs() < 0.01);
+        assert_eq!(ring67, Tone::Success.fill(&p));
+        assert_eq!(pct67, p.foreground_muted);
     }
 }

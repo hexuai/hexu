@@ -4,7 +4,7 @@ use crate::client::UiCommand;
 use crate::clipboard::write_clipboard_text;
 use crate::cron::{self, Picked, Repeat};
 use crate::flow;
-use crate::icons::Icon;
+use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{ScheduleCadence, ScheduleRun, ScheduleSummary, ScheduleTarget};
 use crate::session::{recall, remember};
 use crate::state::{
@@ -775,16 +775,10 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Opti
             ui.horizontal(|ui| {
                 ui.label(muted(p, "On which day of the month?"));
                 let style = SelectStyle {
-                    icon: None,
-                    project: None,
-                    dot: None,
-                    gauge: None,
-                    tooltip: "",
                     width: Some(80.0),
                     max_text_width: 60.0,
                     menu_width: 100.0,
-                    opens_up: false,
-                    tint: None,
+                    ..Default::default()
                 };
                 select(ui, p, "schedule_date", &picked.date.to_string(), style, |ui| {
                     egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -922,17 +916,13 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
 
 /// The project and the provider that a new schedule starts its agents with.
 fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleDraft) {
-    let style = |icon| SelectStyle {
+    let style = |icon, brand| SelectStyle {
         icon: Some(icon),
-        project: None,
-        dot: None,
-        gauge: None,
-        tooltip: "",
+        brand,
         width: Some(220.0),
         max_text_width: 200.0,
         menu_width: 260.0,
-        opens_up: false,
-        tint: None,
+        ..Default::default()
     };
     let mut projects: Vec<_> = state.projects.values().collect();
     projects.sort_by_key(|project| project.effective_name());
@@ -945,7 +935,7 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        select(ui, p, "schedule_project", project_label, style(Icon::Folder), |ui| {
+        select(ui, p, "schedule_project", project_label, style(Icon::Folder, None), |ui| {
             for project in &projects {
                 let row = MenuRow {
                     label: project.effective_name(),
@@ -958,11 +948,14 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
             }
         });
         let icon = Icon::for_provider(&draft.provider);
-        select(ui, p, "schedule_provider", &provider_label, style(icon), |ui| {
+        let brand = BrandIcon::for_provider(&draft.provider);
+        select(ui, p, "schedule_provider", &provider_label, style(icon, brand), |ui| {
             for provider in usable_providers(state) {
                 let label = provider_name(&state.providers, provider);
+                let brand = BrandIcon::for_provider(provider);
                 let row = MenuRow {
-                    icon: Some(Icon::for_provider(provider)),
+                    icon: brand.is_none().then(|| Icon::for_provider(provider)),
+                    brand,
                     label: &label,
                     selected: provider == draft.provider,
                     ..Default::default()

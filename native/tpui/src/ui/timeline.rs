@@ -9,8 +9,9 @@ use crate::protocol::{
 };
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
-    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, Reading, TimelineRow, TimelineRowKind,
-    format_duration_secs, home_relative, model_name, open_key, plural, reading_key,
+    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, Reading, RemoteImageState,
+    TimelineRow, TimelineRowKind, UserImage, format_duration_secs, home_relative, model_name,
+    open_key, plural, reading_key,
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::better_paseo::{
@@ -38,7 +39,7 @@ use fastframe_fonts::Weight;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The hover fill of a tool row reaches this far past the text column, so its icon lines up with
@@ -79,6 +80,7 @@ pub struct TimelineOpts {
 enum TimelineAction {
     OpenDetails(BlockDetailsTarget),
     OpenProviderSubagent(String),
+    OpenAttachedFile(PathBuf),
     Quote(String),
     Toast(String),
 }
@@ -310,6 +312,8 @@ pub(super) struct RowContext<'a> {
     anchor: &'a Anchor,
     /// Side-effect emitted by a Better Paseo control (open details, quote, copy toast).
     action: &'a RefCell<Option<TimelineAction>>,
+    remote_images: &'a HashMap<String, RemoteImageState>,
+    remote_image_requests: &'a RefCell<Vec<String>>,
     /// True only when the active Find bar has a non-empty query.
     find_active: bool,
     execution_selection: &'a Cell<Option<u64>>,
@@ -621,6 +625,7 @@ pub fn show_timeline_for(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     let timeline_action = RefCell::new(None);
+    let remote_image_requests = RefCell::new(Vec::new());
     let provider_subagents = state
         .provider_subagents
         .get(&agent_id)
@@ -647,6 +652,8 @@ pub fn show_timeline_for(
         first: &first,
         anchor: &anchor,
         action: &timeline_action,
+        remote_images: &state.remote_images,
+        remote_image_requests: &remote_image_requests,
         find_active: is_active_pane && state.find.open && !state.find.query.trim().is_empty(),
         execution_selection: &execution_selection,
         execution_jump: &execution_jump,
@@ -888,12 +895,18 @@ pub fn show_timeline_for(
     if let Some((request_id, answer)) = decision {
         state.respond_permission(&agent_id, &request_id, answer);
     }
+    for path in remote_image_requests.into_inner() {
+        state.request_remote_image(&path);
+    }
     match timeline_action.into_inner() {
         Some(TimelineAction::OpenDetails(target)) => {
             state.block_details = Some(target);
         }
         Some(TimelineAction::OpenProviderSubagent(subagent_id)) => {
             state.open_provider_subagent(agent_id, subagent_id);
+        }
+        Some(TimelineAction::OpenAttachedFile(path)) => {
+            open_attached_file(ui.ctx(), state, path);
         }
         Some(TimelineAction::Quote(text)) => {
             insert_quote_into_composer(state, &text);
@@ -1020,6 +1033,7 @@ fn show_provider_subagent_timeline(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     let timeline_action = RefCell::new(None);
+    let remote_image_requests = RefCell::new(Vec::new());
     let provider_subagents = state
         .provider_subagents
         .get(parent_id)
@@ -1044,6 +1058,8 @@ fn show_provider_subagent_timeline(
         first: &first,
         anchor: &anchor,
         action: &timeline_action,
+        remote_images: &state.remote_images,
+        remote_image_requests: &remote_image_requests,
         find_active: false,
         execution_selection: &execution_selection,
         execution_jump: &execution_jump,
@@ -1105,12 +1121,18 @@ fn show_provider_subagent_timeline(
         ui.ctx().request_repaint();
     }
 
+    for path in remote_image_requests.into_inner() {
+        state.request_remote_image(&path);
+    }
     match timeline_action.into_inner() {
         Some(TimelineAction::OpenDetails(target)) => {
             state.block_details = Some(target);
         }
         Some(TimelineAction::OpenProviderSubagent(nested_id)) => {
             state.open_provider_subagent(parent_id.to_owned(), nested_id);
+        }
+        Some(TimelineAction::OpenAttachedFile(path)) => {
+            open_attached_file(ui.ctx(), state, path);
         }
         Some(TimelineAction::Quote(text)) => {
             insert_quote_into_composer(state, &text);
@@ -1598,10 +1620,18 @@ fn estimated_row_height(
         lines.max(1) as f32 * line_h
     };
     match &rows[i].kind {
-        TimelineRowKind::User { text, image_count, .. } => {
+        TimelineRowKind::User { text, images, .. } => {
             let body = if text.is_empty() { 0.0 } else { estimate_text(text, 0.80) };
-            let images = if *image_count == 0 { 0.0 } else if text.is_empty() { 24.0 } else { 32.0 };
-            body + images + 26.0 + FOOTER_HEIGHT
+            let img_h = if images.is_empty() {
+                0.0
+            } else if images.len() == 1 {
+                160.0 + if text.is_empty() { 0.0 } else { 8.0 }
+            } else {
+                let per_row = ((avail_w * 0.80) / 140.0).floor().max(1.0) as usize;
+                let img_rows = images.len().div_ceil(per_row);
+                img_rows as f32 * 96.0 + if text.is_empty() { 0.0 } else { 8.0 }
+            };
+            body + img_h + 26.0 + FOOTER_HEIGHT
         }
         TimelineRowKind::Assistant { md, .. } => {
             (estimate_text(&md.source, 1.0) + FOOTER_HEIGHT + 8.0).max(44.0)
@@ -1868,9 +1898,9 @@ fn show_row(
 ) {
     let p = ctx.p;
     match &mut row.kind {
-        TimelineRowKind::User { text, image_count, .. } => {
+        TimelineRowKind::User { text, images, .. } => {
             find::enter_row(Some(row.id));
-            show_user_message(ui, row.id, text, *image_count, &row.time, ctx);
+            show_user_message(ui, row.id, text, images, &row.time, ctx);
             find::enter_row(None);
         }
         TimelineRowKind::Assistant { md, .. } => {
@@ -1921,11 +1951,199 @@ fn show_row(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AttachedFile {
+    name: String,
+    path: PathBuf,
+    display_path: String,
+}
+
+fn is_previewable_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"
+            )
+        })
+}
+
+fn is_probably_text_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read as _;
+    let mut sample = [0u8; 4096];
+    let Ok(n) = file.read(&mut sample) else {
+        return false;
+    };
+    !sample[..n].contains(&0) && std::str::from_utf8(&sample[..n]).is_ok()
+}
+
+fn open_attached_file(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
+    if !path.is_file() {
+        state.show_toast(format!("File not found: {}", path.display()));
+        return;
+    }
+    if is_previewable_image_path(&path) {
+        crate::media::open_image_file(ctx, &path);
+        return;
+    }
+    if is_probably_text_file(&path) {
+        crate::markdown::request_file_preview(ctx, path);
+        return;
+    }
+    if let Err(err) = crate::browser::open_external_file(&path) {
+        state.show_toast(err);
+    }
+}
+
+fn resolve_candidate_file(raw: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return None;
+    }
+    let resolved = if let Some(rest) = trimmed.strip_prefix("~/") {
+        PathBuf::from(std::env::var_os("HOME")?).join(rest)
+    } else if Path::new(trimmed).is_absolute() {
+        PathBuf::from(trimmed)
+    } else if let Some(base) = cwd.filter(|c| !c.trim().is_empty()) {
+        Path::new(base.trim()).join(trimmed)
+    } else {
+        return None;
+    };
+    resolved.is_file().then_some(resolved)
+}
+
+/// Finds `@path` and quoted `"path"` file attachments in a user message that exist on disk.
+fn extract_attached_files(text: &str, cwd: Option<&str>, images: &[UserImage]) -> Vec<AttachedFile> {
+    if text.is_empty() || (!text.contains('@') && !text.contains('"')) {
+        return Vec::new();
+    }
+    let mut out: Vec<AttachedFile> = Vec::new();
+    let mut seen: Vec<PathBuf> = images
+        .iter()
+        .filter(|im| !im.path.is_empty())
+        .map(|im| PathBuf::from(&im.path))
+        .collect();
+
+    let mut try_push = |candidate: &str| {
+        let path = resolve_candidate_file(candidate, cwd).or_else(|| {
+            let trimmed = candidate.trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | ']' | '.' | ':'));
+            (trimmed != candidate).then(|| resolve_candidate_file(trimmed, cwd)).flatten()
+        });
+        let Some(path) = path else {
+            return;
+        };
+        if seen.iter().any(|existing| existing == &path) {
+            return;
+        }
+        seen.push(path.clone());
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(candidate)
+            .to_owned();
+        let display_path = home_relative(&path);
+        out.push(AttachedFile { name, path, display_path });
+    };
+
+    // 1. `@path` tokens (inserted by drag-and-drop).
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let prev_ok = i == 0
+                || text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{'));
+            if prev_ok {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() {
+                    let ch = text[end..].chars().next().unwrap_or(' ');
+                    if ch.is_whitespace() {
+                        break;
+                    }
+                    end += ch.len_utf8();
+                }
+                if end > start {
+                    try_push(&text[start..end]);
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    // 2. Quoted `"path"` tokens (inserted by `@` file completion).
+    let mut chars = text.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let mut buf = String::new();
+        let mut closed = false;
+        while let Some((_, c)) = chars.next() {
+            if c == '\\'
+                && let Some(&(_, next_c)) = chars.peek()
+                && (next_c == '"' || next_c == '\\')
+            {
+                chars.next();
+                buf.push(next_c);
+                continue;
+            }
+            if c == '"' {
+                closed = true;
+                break;
+            }
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            buf.push(c);
+        }
+        let _ = idx;
+        if closed && !buf.is_empty() && (buf.contains('/') || buf.contains('.')) {
+            try_push(&buf);
+        }
+    }
+
+    out
+}
+
+fn cached_attached_files(
+    ui: &Ui,
+    row_id: u64,
+    text: &str,
+    cwd: Option<&str>,
+    images: &[UserImage],
+) -> Vec<AttachedFile> {
+    if text.is_empty() || (!text.contains('@') && !text.contains('"')) {
+        return Vec::new();
+    }
+    let key = ui.scope_id().with(("user_attached_files", row_id, text.len(), images.len(), cwd));
+    if let Some(cached) = ui.data(|d| d.get_temp::<Vec<AttachedFile>>(key)) {
+        return cached;
+    }
+    let parsed = extract_attached_files(text, cwd, images);
+    ui.data_mut(|d| d.insert_temp(key, parsed.clone()));
+    parsed
+}
+
 fn show_user_message(
     ui: &mut Ui,
     row_id: u64,
     text: &str,
-    image_count: usize,
+    images: &[UserImage],
     time: &str,
     ctx: &RowContext<'_>,
 ) {
@@ -1958,17 +2176,36 @@ fn show_user_message(
         let body = Weight::Regular.font_id(ctx.opts.content_font_size);
         wrapped_galley(ui, text, body, p.foreground, max_text)
     });
-    let images = (image_count > 0).then(|| {
-        let label = plural(image_count, "image");
-        ui.painter()
-            .layout_no_wrap(label, ui_font(Weight::Regular, 12.0), p.foreground_muted)
-    });
+    let attached_files = cached_attached_files(ui, row_id, text, ctx.cwd, images);
+    let file_galleys: Vec<_> = attached_files
+        .iter()
+        .map(|file| {
+            ui.painter().layout_no_wrap(
+                file.name.clone(),
+                ui_font(Weight::Regular, 12.0),
+                p.foreground,
+            )
+        })
+        .collect();
+    let files_width = if file_galleys.is_empty() {
+        0.0
+    } else {
+        let mut total = 0.0f32;
+        for (idx, g) in file_galleys.iter().enumerate() {
+            if idx > 0 {
+                total += 6.0;
+            }
+            total += (g.size().x + 34.0).min(max_text);
+        }
+        total.min(max_text)
+    };
+    let images_width = crate::media::user_images_width(ui, images, ctx.remote_images, max_text);
     let text_width = match (&paragraph, &galley) {
         (Some(g), _) | (_, Some(g)) => g.size().x,
         _ if markdown => max_text,
         _ => 0.0,
     };
-    let inner_w = text_width.max(images.as_ref().map_or(0.0, |g| g.size().x + 34.0));
+    let inner_w = text_width.max(images_width).max(files_width).min(max_text);
     let top = ui.cursor().top();
     let right = ui.cursor().left() + column;
     let bubble_left = right - inner_w - margins;
@@ -1984,31 +2221,80 @@ fn show_user_message(
     let shown = frame.show(&mut bubble, |ui| {
         ui.set_min_width(inner_w);
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut has_above = false;
         if let Some(md) = parsed.as_mut() {
             if let Some(galley) = paragraph {
                 md.render_single_paragraph(ui, p, galley, ctx.cwd);
             } else {
                 md.render(ui, p, style, ctx.cwd);
             }
+            has_above = true;
         } else if let Some(galley) = galley {
             let slot = find::slot(ui);
             let label = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
             find::mark(ui, slot, label.rect.min, &galley);
+            has_above = true;
         }
-        if let Some(label) = images {
-            if !text.is_empty() {
+        if !images.is_empty() {
+            if has_above {
                 ui.add_space(8.0);
             }
-            let (rect, _) = ui.allocate_exact_size(
-                Vec2::new(label.size().x + 34.0, 24.0),
-                Sense::hover(),
-            );
-            ui.painter().rect_filled(rect, CornerRadius::same(12), p.surface3);
-            let cy = rect.center().y;
-            let icon_at = Pos2::new(rect.left() + 13.0, cy);
-            paint_icon(ui, Icon::Image, icon_at, 14.0, p.foreground_muted);
-            let at = Pos2::new(rect.left() + 25.0, row_galley_top(ui.painter(), cy, &label));
-            ui.painter().galley(at, label, p.foreground_muted);
+            let needed = crate::media::show_user_images(ui, p, images, ctx.remote_images, inner_w);
+            if !needed.is_empty() {
+                ctx.remote_image_requests.borrow_mut().extend(needed);
+            }
+            has_above = true;
+        }
+        if !attached_files.is_empty() {
+            if has_above {
+                ui.add_space(8.0);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                for (file, label) in attached_files.iter().zip(file_galleys) {
+                    let chip_w = (label.size().x + 34.0).min(inner_w);
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(chip_w, 26.0),
+                        Sense::click(),
+                    );
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let active = resp.hovered() || resp.has_focus();
+                    let fill = if active { hover_fill(p) } else { p.surface3 };
+                    let stroke = if active {
+                        Stroke::new(1.0, p.accent_bright)
+                    } else {
+                        Stroke::new(1.0, p.border)
+                    };
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(8),
+                        fill,
+                        stroke,
+                        StrokeKind::Inside,
+                    );
+                    let cy = rect.center().y;
+                    let icon_at = Pos2::new(rect.left() + 13.0, cy);
+                    paint_file_icon(ui, FileIcon::for_name(&file.name), icon_at, 14.0);
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + 25.0,
+                        cy,
+                        (rect.width() - 33.0).max(1.0),
+                        &file.name,
+                        ui_font(Weight::Regular, 12.0),
+                        p.foreground,
+                    );
+                    let tip = format!("{}  ·  Click to view", file.display_path);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip)
+                    });
+                    if resp.clicked() {
+                        *ctx.action.borrow_mut() =
+                            Some(TimelineAction::OpenAttachedFile(file.path.clone()));
+                    }
+                    tooltip(resp, p, &tip, None);
+                }
+            });
         }
     });
 
@@ -4391,6 +4677,8 @@ mod tests {
             let wanted_top = Cell::new(None);
             let first = Cell::new(None);
             let action = RefCell::new(None);
+            let remote_images = HashMap::new();
+            let remote_image_requests = RefCell::new(Vec::new());
             let exec_sel = Cell::new(None);
             let exec_jump = Cell::new(None);
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
@@ -4416,6 +4704,8 @@ mod tests {
                     first: &first,
                     anchor: &anchor,
                     action: &action,
+                    remote_images: &remote_images,
+                    remote_image_requests: &remote_image_requests,
                     find_active: false,
                     execution_selection: &exec_sel,
                     execution_jump: &exec_jump,
@@ -4501,5 +4791,43 @@ mod tests {
             "texts={texts:?}"
         );
         assert!(!texts.iter().any(|t| t == "No details"), "texts={texts:?}");
+    }
+
+    #[test]
+    fn extract_attached_files_finds_dropped_and_quoted_files_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-attached-files-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(dir.join("src"));
+        let drop_file = dir.join("report.md");
+        let rel_file = dir.join("src/main.rs");
+        let img_file = dir.join("shot.png");
+        std::fs::write(&drop_file, "# Report").unwrap();
+        std::fs::write(&rel_file, "fn main() {}").unwrap();
+        std::fs::write(&img_file, [0u8; 4]).unwrap();
+
+        let text = format!(
+            "Email user@example.com about @{} and \"src/main.rs\" and @{} and @/nonexistent/file.txt and @{}",
+            drop_file.display(),
+            drop_file.display(),
+            img_file.display(),
+        );
+        let already_images = vec![UserImage::from_uploaded(crate::protocol::UploadedImage {
+            id: "u1".into(),
+            file_name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            size: 4,
+            path: img_file.to_string_lossy().into_owned(),
+        })];
+
+        let files = extract_attached_files(&text, dir.to_str(), &already_images);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "report.md");
+        assert_eq!(files[0].path, drop_file);
+        assert_eq!(files[1].name, "main.rs");
+        assert_eq!(files[1].path, rel_file);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

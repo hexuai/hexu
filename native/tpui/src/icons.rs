@@ -158,6 +158,25 @@ fastframe_icons::icons! {
 }
 
 fastframe_icons::icons! {
+    /// Provider and model-family marks painted in their brand colours.
+    pub enum BrandIcon {
+        prefix: "paseo-brand-icon-",
+        directory: "../assets/icons/brands-color/",
+        Antigravity => "antigravity",
+        Claude => "claude",
+        Cursor => "cursor",
+        Copilot => "githubcopilot",
+        Gemini => "googlegemini",
+        Grok => "grok",
+        Mistral => "mistralai",
+        OpenAi => "openai",
+        OpenCode => "opencode",
+        Pi => "pi",
+        Qwen => "qwen",
+    }
+}
+
+fastframe_icons::icons! {
     /// Material file-type icons, painted in their own colours.
     pub enum FileIcon {
         prefix: "paseo-file-icon-",
@@ -253,6 +272,94 @@ impl Icon {
         } else {
             Self::Bot
         }
+    }
+}
+
+impl BrandIcon {
+    /// The coloured mark of an agent provider, or `None` when it has no brand mark.
+    pub fn for_provider(provider: &str) -> Option<Self> {
+        let p = provider.to_ascii_lowercase();
+        let has = |needle: &str| p.contains(needle);
+        if has("claude") || has("anthropic") {
+            Some(Self::Claude)
+        } else if has("opencode") {
+            Some(Self::OpenCode)
+        } else if has("copilot") {
+            Some(Self::Copilot)
+        } else if has("gemini") {
+            Some(Self::Gemini)
+        } else if has("cursor") {
+            Some(Self::Cursor)
+        } else if has("qwen") {
+            Some(Self::Qwen)
+        } else if has("mistral") {
+            Some(Self::Mistral)
+        } else if p == "pi" || p == "omp" {
+            Some(Self::Pi)
+        } else if has("codex") || has("openai") {
+            Some(Self::OpenAi)
+        } else if has("antigravity") {
+            Some(Self::Antigravity)
+        } else if has("grok") {
+            Some(Self::Grok)
+        } else {
+            None
+        }
+    }
+
+    /// The coloured mark of a model, inferred from its id and label before falling back to its provider.
+    pub fn for_model(id: &str, label: &str, provider: &str) -> Option<Self> {
+        let combined = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
+        let has = |needle: &str| combined.contains(needle);
+        let has_token = |needle: &str| {
+            combined
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == needle)
+        };
+        if has("claude")
+            || has("anthropic")
+            || has_token("opus")
+            || has_token("sonnet")
+            || has_token("haiku")
+            || has_token("fable")
+        {
+            Some(Self::Claude)
+        } else if has("orchestrator") {
+            Some(Self::Antigravity)
+        } else if has("gemini") {
+            Some(Self::Gemini)
+        } else if has("gpt")
+            || has("codex")
+            || has("openai")
+            || has_token("o1")
+            || has_token("o3")
+            || has_token("o4")
+        {
+            Some(Self::OpenAi)
+        } else if has("grok") || has_token("xai") {
+            Some(Self::Grok)
+        } else if has("mistral")
+            || has("devstral")
+            || has("codestral")
+            || has("pixtral")
+            || has("ministral")
+        {
+            Some(Self::Mistral)
+        } else if has("qwen") {
+            Some(Self::Qwen)
+        } else {
+            Self::for_provider(provider)
+        }
+    }
+
+    /// The icon in colours that read on a dark or a light surface.
+    pub fn image_on(self, dark: bool, size: f32) -> egui::Image<'static> {
+        if dark {
+            return self.image(Color32::WHITE, size);
+        }
+        let svg = std::str::from_utf8(self.bytes()).unwrap_or_default();
+        egui::Image::from_bytes(format!("{}-light.svg", self.uri()), darken_pale(svg).into_bytes())
+            .fit_to_exact_size(egui::Vec2::splat(size))
     }
 }
 
@@ -379,6 +486,7 @@ mod tests {
             .iter()
             .map(|i| (i.uri(), i.bytes()))
             .chain(FileIcon::ALL.iter().map(|i| (i.uri(), i.bytes())))
+            .chain(BrandIcon::ALL.iter().map(|i| (i.uri(), i.bytes())))
         {
             let img = load_svg_bytes(bytes, &options).unwrap_or_else(|e| panic!("{uri}: {e}"));
             assert!(img.pixels().iter().any(|px| px.a() > 0), "{uri} is blank");
@@ -413,5 +521,26 @@ mod tests {
         assert_eq!(Icon::for_provider("codex"), Icon::BrandOpenAi);
         assert_eq!(Icon::for_provider("pi"), Icon::BrandPi);
         assert_eq!(Icon::for_provider("pipeline"), Icon::Bot);
+    }
+
+    #[test]
+    fn brand_icons_resolve_model_families_and_show_on_light_surfaces() {
+        assert_eq!(BrandIcon::for_model("gemini-4-neon", "Gemini Neon", "antigravity"), Some(BrandIcon::Gemini));
+        assert_eq!(BrandIcon::for_model("claude-opus-5-5", "Claude Opus 5.5", "antigravity"), Some(BrandIcon::Claude));
+        assert_eq!(
+            BrandIcon::for_model("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", "antigravity"),
+            Some(BrandIcon::Antigravity)
+        );
+        assert_eq!(BrandIcon::for_model("gpt-5.4", "GPT-5.4", "opencode"), Some(BrandIcon::OpenAi));
+        assert_eq!(BrandIcon::for_model("custom-local", "Custom", "opencode"), Some(BrandIcon::OpenCode));
+        assert_eq!(BrandIcon::for_model("custom-local", "Custom", "microagent"), None);
+
+        for icon in BrandIcon::ALL {
+            let svg = darken_pale(std::str::from_utf8(icon.bytes()).unwrap());
+            let img = load_svg_bytes(svg.as_bytes(), &Default::default()).unwrap();
+            let solid = img.pixels().iter().filter(|px| px.a() == 255);
+            let palest = solid.map(|px| contrast(*px, Color32::WHITE)).fold(f32::MAX, f32::min);
+            assert!(palest > LIGHT_CONTRAST - 0.1, "{icon:?}: {palest}");
+        }
     }
 }

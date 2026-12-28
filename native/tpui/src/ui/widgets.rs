@@ -1,4 +1,4 @@
-use crate::icons::{FileIcon, Icon};
+use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
 use crate::motion;
 use crate::protocol::{AgentModelDefinition, AgentStatus};
@@ -221,6 +221,20 @@ pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
     let rect = snapped_square_ppp(ppp, center, size);
     let dark = ui.visuals().dark_mode;
     if let Some(entry) = crate::icon_atlas::file_icon_entry(ui.ctx(), ctx_uid, icon, dark, size, ppp)
+    {
+        ui.painter().image(entry.tex_id, rect, entry.uv, Color32::WHITE);
+        return;
+    }
+    icon.image_on(dark, size).paint_at(ui, rect);
+}
+
+/// Paints a provider or model brand mark in its own colours, darkened on light themes.
+pub fn paint_brand_icon(ui: &Ui, icon: BrandIcon, center: Pos2, size: f32) {
+    let size = icon_px(size);
+    let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
+    let rect = snapped_square_ppp(ppp, center, size);
+    let dark = ui.visuals().dark_mode;
+    if let Some(entry) = crate::icon_atlas::brand_icon_entry(ui.ctx(), ctx_uid, icon, dark, size, ppp)
     {
         ui.painter().image(entry.tex_id, rect, entry.uv, Color32::WHITE);
         return;
@@ -1194,6 +1208,8 @@ fn paint_hint(ui: &Ui, at: egui::layers::ShapeIdx, id: Id, pos: Pos2, hint: Arc<
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectStyle<'a> {
     pub icon: Option<Icon>,
+    /// A coloured brand mark in place of `icon`.
+    pub brand: Option<BrandIcon>,
     /// A project's icon in place of `icon`.
     pub project: Option<ProjectMark<'a>>,
     /// A status dot in place of an icon.
@@ -1223,7 +1239,11 @@ pub fn select(
 ) -> Response {
     let framed = style.width.is_some();
     let pad = if framed { 9.0 } else { 8.0 };
-    let icon_w = if style.icon.is_some() || style.project.is_some() || style.gauge.is_some() {
+    let icon_w = if style.icon.is_some()
+        || style.brand.is_some()
+        || style.project.is_some()
+        || style.gauge.is_some()
+    {
         20.0
     } else if style.dot.is_some() {
         16.0
@@ -1277,6 +1297,8 @@ pub fn select(
         project.paint(ui, Pos2::new(x + 7.0, cy));
     } else if let Some((fraction, gauge_color)) = style.gauge {
         paint_quota_ring(ui, p, Pos2::new(x + 7.0, cy), 5.5, 1.8, fraction, gauge_color);
+    } else if let Some(brand) = style.brand {
+        paint_brand_icon(ui, brand, Pos2::new(x + 7.0, cy), 14.0);
     } else if let Some(icon) = style.icon {
         paint_icon(ui, icon, Pos2::new(x + 7.0, cy), 14.0, color);
     } else if let Some(dot) = style.dot {
@@ -1361,6 +1383,8 @@ impl ProjectMark<'_> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MenuRow<'a> {
     pub icon: Option<Icon>,
+    /// A coloured brand mark in place of an icon.
+    pub brand: Option<BrandIcon>,
     /// A project's icon in place of an icon.
     pub project: Option<ProjectMark<'a>>,
     /// A theme's colour disc in place of an icon.
@@ -1372,6 +1396,8 @@ pub struct MenuRow<'a> {
     /// A key cap at the right edge, for menus without check marks.
     pub shortcut: &'a str,
     pub selected: bool,
+    /// Shows a trailing chevron and keeps the parent menu open when clicked.
+    pub submenu: bool,
     pub danger: bool,
 }
 
@@ -1384,6 +1410,7 @@ impl MenuRow<'_> {
         };
         let mut total = 16.0 + width(self.label, Weight::Regular, 13.0);
         if self.icon.is_some()
+            || self.brand.is_some()
             || self.project.is_some()
             || self.swatch.is_some()
             || self.gauge.is_some()
@@ -1396,7 +1423,7 @@ impl MenuRow<'_> {
         if !self.detail.is_empty() {
             total += 20.0 + width(self.detail, Weight::Regular, 12.0);
         }
-        if self.selected || !self.detail.is_empty() {
+        if self.selected || self.submenu || !self.detail.is_empty() {
             total += 22.0;
         }
         total.ceil() + 1.0
@@ -1436,6 +1463,9 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if let Some((fraction, gauge_color)) = row.gauge {
         paint_quota_ring(ui, p, Pos2::new(left + 7.0, cy), 5.0, 1.7, fraction, gauge_color);
         left += 22.0;
+    } else if let Some(brand) = row.brand {
+        paint_brand_icon(ui, brand, Pos2::new(left + 7.0, cy), 14.0);
+        left += 22.0;
     } else if let Some(icon) = row.icon {
         paint_icon(ui, icon, Pos2::new(left + 7.0, cy), 14.0, icon_tint);
         left += 22.0;
@@ -1454,6 +1484,14 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
             14.0,
             p.accent_bright,
         );
+    } else if row.submenu {
+        paint_icon(
+            ui,
+            Icon::ChevronRight,
+            Pos2::new(right - 7.0, cy),
+            12.0,
+            p.foreground_muted,
+        );
     }
     if !row.shortcut.is_empty() {
         let area = rect.with_max_x(right);
@@ -1463,7 +1501,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         right = slot.min_rect().left() - 10.0;
     }
     // Details line up whether or not their row has the check mark.
-    if row.selected || !row.detail.is_empty() {
+    if row.selected || row.submenu || !row.detail.is_empty() {
         right -= 22.0;
     }
     if !row.detail.is_empty() {
@@ -1509,7 +1547,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     resp.widget_info(|| {
         WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label)
     });
-    if resp.clicked() {
+    if resp.clicked() && !row.submenu {
         ui.close();
     }
     resp
@@ -1547,21 +1585,27 @@ pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default:
     if models.len() > PLAIN_MODELS {
         return MAX_MENU_WIDTH;
     }
+    let has_brand = models
+        .iter()
+        .any(|m| BrandIcon::for_model(&m.id, m.name(), &m.provider).is_some());
+    let icon_pad = if has_brand { 22.0 } else { 0.0 };
     let default = allow_default.then(|| default_model_row(models, false));
-    menu_width(
+    (menu_width(
         ui,
         model_rows(models)
             .into_iter()
             .chain(default.map(|row| (row.label, row.detail))),
-    )
-    .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
-    .min(MAX_MENU_WIDTH)
+    ) + icon_pad)
+        .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
+        .min(MAX_MENU_WIDTH)
 }
 
 fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow<'_> {
     let model = models.iter().find(|model| model.is_default == Some(true));
+    let brand = model.and_then(|m| BrandIcon::for_model(&m.id, m.name(), &m.provider));
     MenuRow {
-        icon: Some(Icon::Sparkles),
+        icon: brand.is_none().then_some(Icon::Sparkles),
+        brand,
         label: "Provider default",
         detail: model.map_or("", AgentModelDefinition::name),
         selected,
@@ -1589,9 +1633,17 @@ pub fn model_menu(
         menu_message(ui, p, "No models reported");
     }
     let rows = model_rows(models);
+    let brands: Vec<_> = models
+        .iter()
+        .map(|m| BrandIcon::for_model(&m.id, m.name(), &m.provider))
+        .collect();
+    let has_brand = brands.iter().any(Option::is_some);
     let show_row = |ui: &mut Ui, i: usize| {
         let (label, detail) = rows[i];
+        let brand = brands[i];
         let row = MenuRow {
+            icon: (has_brand && brand.is_none()).then_some(Icon::Sparkles),
+            brand,
             label,
             detail,
             selected: selected == Some(models[i].id.as_str()),

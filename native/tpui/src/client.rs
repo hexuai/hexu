@@ -8,7 +8,7 @@ use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
     AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem, BranchItem, CreateAgentParams, CreateWorkspaceParams,
-    DaemonConfig, DaemonStatus, DiffHunk, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
+    DaemonConfig, DaemonStatus, DiffHunk, FileEntry, GithubRepoItem, LocalSpeechModel, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
     ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
     AgentMetric, TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
@@ -20,6 +20,7 @@ use crate::protocol::{
     build_dictation_stream_start, build_directory_suggestions,
     build_fetch_agents, build_fetch_archived_agents, build_fetch_provider_subagent_timeline,
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
+    build_file_explorer_read_image,
     build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
     build_heartbeat, build_hello_with_options, build_list_provider_subagents, build_list_terminals,
     build_permission_response,
@@ -33,6 +34,8 @@ use crate::protocol::{
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
+    build_speech_local_models_delete, build_speech_local_models_download,
+    build_speech_local_models_list,
     build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input, build_unwatch_terminals, build_workspace_create,
 };
 use crate::state::error_text;
@@ -199,6 +202,9 @@ pub enum UiCommand {
         cwd: String,
         path: String,
     },
+    FetchUploadedImage {
+        path: String,
+    },
     FetchDiff {
         cwd: String,
         ignore_whitespace: bool,
@@ -267,6 +273,13 @@ pub enum UiCommand {
     },
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
+    ListLocalSpeechModels,
+    DownloadLocalSpeechModel {
+        model_id: String,
+    },
+    DeleteLocalSpeechModel {
+        model_id: String,
+    },
     ReconcileAgentSkills,
     ListSchedules,
     FetchScheduleLogs {
@@ -415,6 +428,8 @@ struct Requests {
     timelines: HashMap<String, String>,
     /// Agent by request, for the agent graph.
     history_reads: HashMap<String, String>,
+    /// Daemon upload path by request, for remote timeline image previews.
+    image_reads: HashMap<String, String>,
     /// How many more pages of archived agents to ask for.
     archive_pages: usize,
     /// Schedule operation by request.
@@ -870,6 +885,11 @@ pub enum DaemonEvent {
         content: String,
         error: Option<String>,
     },
+    UploadedImageLoaded {
+        path: String,
+        bytes: Option<Vec<u8>>,
+        error: Option<String>,
+    },
     DiffLoaded {
         cwd: String,
         files: Vec<ParsedDiffFile>,
@@ -937,6 +957,8 @@ pub enum DaemonEvent {
     },
     PluginNotification(PluginNotification),
     DaemonConfigLoaded(DaemonConfig),
+    LocalSpeechModelsLoaded(Result<Vec<LocalSpeechModel>, String>),
+    LocalSpeechModelActionFailed(String),
     AgentSkillsReconciled { installed: usize },
     /// The daemon took a message, or refused it for the reason in `error`.
     MessageAnswered {
@@ -1099,6 +1121,27 @@ impl Replay {
 /// Providers word the refusal differently, and binary errors omit the request type.
 fn permission_already_answered(request_id: &str, reason: &str) -> bool {
     reason.contains("No pending ") && reason.ends_with(&format!("permission request with id '{request_id}'"))
+}
+
+fn emit_uploaded_image_result(
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    path: String,
+    content: String,
+    error: Option<String>,
+) {
+    use base64::Engine as _;
+    let (bytes, error) = if let Some(err) = error {
+        (None, Some(err))
+    } else if content.is_empty() {
+        (None, Some("Empty image response".to_owned()))
+    } else {
+        match base64::engine::general_purpose::STANDARD.decode(content.trim()) {
+            Ok(decoded) => (Some(decoded), None),
+            Err(err) => (None, Some(format!("Invalid image data: {err}"))),
+        }
+    };
+    emit(tx, ctx, DaemonEvent::UploadedImageLoaded { path, bytes, error });
 }
 
 fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
@@ -1769,6 +1812,21 @@ async fn run_client_loop(
                                         is_file: true,
                                     });
                                 }
+                                UiCommand::FetchUploadedImage { path } => {
+                                    let p = std::path::Path::new(&path);
+                                    let (cwd, rel) = match (
+                                        p.parent().and_then(|d| d.to_str()).filter(|d| !d.is_empty()),
+                                        p.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()),
+                                    ) {
+                                        (Some(parent), Some(name)) => (parent.to_owned(), name.to_owned()),
+                                        _ => ("/".to_owned(), path.clone()),
+                                    };
+                                    let req_id = next_req_id("img");
+                                    requests.image_reads.insert(req_id.clone(), path);
+                                    pending_ops.push(TpC2sOp::RawJson(
+                                        build_file_explorer_read_image(&req_id, &cwd, &rel),
+                                    ));
+                                }
                                 UiCommand::SendMessage {
                                     agent_id,
                                     text,
@@ -2168,6 +2226,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::SearchGithubRepos { .. }
         | UiCommand::DirectorySuggestions { .. }
         | UiCommand::BranchSuggestions { .. }
+        | UiCommand::FetchUploadedImage { .. }
         | UiCommand::Ask(_)
         | UiCommand::SetAlerts(_)
         | UiCommand::PlayFor(_)
@@ -2253,6 +2312,15 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         }))),
         UiCommand::SetDaemonConfig(patch) => {
             Some(build_set_daemon_config(&next_req_id("dcfgset"), &patch))
+        }
+        UiCommand::ListLocalSpeechModels => {
+            Some(build_speech_local_models_list(&next_req_id("slmlist")))
+        }
+        UiCommand::DownloadLocalSpeechModel { model_id } => {
+            Some(build_speech_local_models_download(&next_req_id("slmdown"), &model_id))
+        }
+        UiCommand::DeleteLocalSpeechModel { model_id } => {
+            Some(build_speech_local_models_delete(&next_req_id("slmdel"), &model_id))
         }
         UiCommand::ListProviderSubagents { parent_agent_id } => {
             Some(build_list_provider_subagents(&next_req_id("pslist"), &parent_agent_id))
@@ -2808,14 +2876,20 @@ fn handle_inbound_tp_message(
             None
         }
         TpInboundMessage::FileExplorerResponse {
+            request_id,
             cwd,
             path,
             is_file,
             error,
             content,
             entries,
-            ..
         } => {
+            if let Some(full_path) =
+                request_id.as_deref().and_then(|id| requests.image_reads.remove(id))
+            {
+                emit_uploaded_image_result(tx, ctx, full_path, content, error);
+                return None;
+            }
             if is_file {
                 emit(tx, ctx, DaemonEvent::FileContentLoaded { cwd, path, content, error });
             } else {
@@ -3162,6 +3236,37 @@ fn handle_inbound_session_value(
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
             emit_daemon_config(payload, tx, ctx);
+        }
+        "speech.local_models.list.response" => {
+            if let Some(err) = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                emit(tx, ctx, DaemonEvent::LocalSpeechModelsLoaded(Err(err.to_owned())));
+            } else if let Some(models_val) = payload.get("models")
+                && let Some(models) = readable::<LocalSpeechModel>(models_val)
+            {
+                emit(tx, ctx, DaemonEvent::LocalSpeechModelsLoaded(Ok(models)));
+            } else {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::LocalSpeechModelsLoaded(Err(
+                        "Invalid local speech models response".to_owned(),
+                    )),
+                );
+            }
+        }
+        "speech.local_models.download.response" | "speech.local_models.delete.response" => {
+            if let Some(err) = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                emit(tx, ctx, DaemonEvent::LocalSpeechModelActionFailed(err.to_owned()));
+            }
+            return Some(vec![build_speech_local_models_list(&next_req_id("slmlist"))]);
         }
         "project.list.response" => {
             if let Some(proj_val) = payload.get("projects")
@@ -3850,6 +3955,7 @@ fn handle_inbound_session_value(
             }
         }
         "file_explorer_response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
             let cwd = payload
                 .get("cwd")
                 .and_then(Value::as_str)
@@ -3865,6 +3971,18 @@ fn handle_inbound_session_value(
                 .get("error")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
+            if let Some(full_path) =
+                request_id.and_then(|id| requests.image_reads.remove(id))
+            {
+                let content = payload
+                    .get("file")
+                    .and_then(|f| f.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                emit_uploaded_image_result(tx, ctx, full_path, content, error);
+                return None;
+            }
             if mode == "list" {
                 let entries = payload
                     .get("directory")

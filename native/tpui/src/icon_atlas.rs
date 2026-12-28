@@ -4,7 +4,7 @@
 //! per-icon `TextureId` switches into a single batched texture, cutting both CPU
 //! tessellation splits and GPU draw calls.
 
-use crate::icons::{FileIcon, Icon, darken_pale};
+use crate::icons::{BrandIcon, FileIcon, Icon, darken_pale};
 use crate::ui::widgets::FxBuildHasher;
 use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions};
 use std::cell::RefCell;
@@ -302,6 +302,27 @@ pub fn file_icon_entry(
 ) -> Option<AtlasEntry> {
     let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
     let kind = if dark { 1 } else { 2 };
+    lookup_or_pack(ctx, ctx_id, kind, icon as u16, px, |p| {
+        if dark {
+            rasterize_svg(icon.bytes(), p)
+        } else {
+            let svg = std::str::from_utf8(icon.bytes()).unwrap_or_default();
+            rasterize_svg(darken_pale(svg).as_bytes(), p)
+        }
+    })
+}
+
+#[inline]
+pub fn brand_icon_entry(
+    ctx: &egui::Context,
+    ctx_id: u64,
+    icon: BrandIcon,
+    dark: bool,
+    size: f32,
+    ppp: f32,
+) -> Option<AtlasEntry> {
+    let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
+    let kind = if dark { 3 } else { 4 };
     lookup_or_pack(ctx, ctx_id, kind, icon as u16, px, |p| {
         if dark {
             rasterize_svg(icon.bytes(), p)

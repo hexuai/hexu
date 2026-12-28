@@ -2809,11 +2809,32 @@ fn read_timeline_item(
             let text = r.raw_str()?;
             let message_id = if flags & 1 != 0 { Some(intern.read_str(r)?) } else { None };
             let client_message_id = if flags & 2 != 0 { Some(intern.read_str(r)?) } else { None };
+            let images = if flags & 4 != 0 {
+                let count = (r.varuint()? as usize).min(256);
+                let mut imgs = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = intern.read_str(r)?;
+                    let file_name = intern.read_str(r)?;
+                    let mime_type = intern.read_str(r)?;
+                    let size = r.varuint()?;
+                    let path = intern.read_str(r)?;
+                    imgs.push(crate::protocol::UploadedImage {
+                        id,
+                        file_name,
+                        mime_type,
+                        size,
+                        path,
+                    });
+                }
+                imgs
+            } else {
+                Vec::new()
+            };
             Ok(TimelineItem::UserMessage {
                 text,
                 message_id,
                 client_message_id,
-                images: Vec::new(),
+                images,
             })
         }
         1 => {
@@ -5629,11 +5650,17 @@ impl TurbopaseoClientSession {
                     }
                 }
                 "file_explorer_request" => {
-                    if let (Some(req), Some(cwd), Some(mode)) = (
-                        msg.get("requestId").and_then(Value::as_str),
-                        msg.get("cwd").and_then(Value::as_str),
-                        msg.get("mode").and_then(Value::as_str),
-                    ) {
+                    let custom_limit = msg
+                        .get("maxBytes")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|limit| limit != 262144);
+                    if !custom_limit
+                        && let (Some(req), Some(cwd), Some(mode)) = (
+                            msg.get("requestId").and_then(Value::as_str),
+                            msg.get("cwd").and_then(Value::as_str),
+                            msg.get("mode").and_then(Value::as_str),
+                        )
+                    {
                         let is_file = mode == "file";
                         let path = msg.get("path").and_then(Value::as_str).filter(|p| !p.is_empty());
                         let mut flags = u8::from(is_file);
@@ -7193,5 +7220,58 @@ mod tests {
         })
         .unwrap();
         assert_eq!(resolved, "src/alpha.rs");
+    }
+
+    #[test]
+    fn read_timeline_item_decodes_user_message_images_and_stays_backwards_compatible() {
+        let mut enc = InternEncoder::new();
+        let mut dec = InternDecoder::new();
+
+        // With images (flags bit 2 set)
+        let mut buf = Vec::new();
+        buf.push(0); // user_message
+        buf.push(1 | 4); // messageId + images
+        write_raw_str(&mut buf, "Look at this");
+        enc.write(&mut buf, "msg-1");
+        write_varuint(&mut buf, 1);
+        enc.write(&mut buf, "upload_abc");
+        enc.write(&mut buf, "image.png");
+        enc.write(&mut buf, "image/png");
+        write_varuint(&mut buf, 4096);
+        enc.write(&mut buf, "/home/user/.paseo/uploads/upload_abc/image.png");
+
+        let mut reader = ByteReader::new(&buf);
+        let item = read_timeline_item(&mut reader, &mut dec).expect("decode user_message with images");
+        match item {
+            TimelineItem::UserMessage {
+                text,
+                message_id,
+                client_message_id,
+                images,
+            } => {
+                assert_eq!(text, "Look at this");
+                assert_eq!(message_id.as_deref(), Some("msg-1"));
+                assert_eq!(client_message_id, None);
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].id, "upload_abc");
+                assert_eq!(images[0].file_name, "image.png");
+                assert_eq!(images[0].mime_type, "image/png");
+                assert_eq!(images[0].size, 4096);
+                assert_eq!(images[0].path, "/home/user/.paseo/uploads/upload_abc/image.png");
+            }
+            other => panic!("expected UserMessage, got {other:?}"),
+        }
+
+        // Legacy frame without images (flags bit 2 unset)
+        let mut legacy = Vec::new();
+        legacy.push(0);
+        legacy.push(0);
+        write_raw_str(&mut legacy, "Plain");
+        let mut reader = ByteReader::new(&legacy);
+        let item = read_timeline_item(&mut reader, &mut dec).expect("decode legacy user_message");
+        assert!(matches!(
+            item,
+            TimelineItem::UserMessage { text, images, .. } if text == "Plain" && images.is_empty()
+        ));
     }
 }

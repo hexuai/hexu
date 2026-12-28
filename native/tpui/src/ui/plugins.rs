@@ -75,7 +75,7 @@ fn format_minutes(minutes: i64) -> String {
 }
 
 /// How long until an ISO timestamp, or `None` when it has passed or does not parse.
-fn time_until(iso: &str) -> Option<String> {
+pub(crate) fn time_until(iso: &str) -> Option<String> {
     let at = iso.parse::<jiff::Timestamp>().ok()?.as_second();
     let seconds = at - jiff::Timestamp::now().as_second();
     (seconds > 0).then(|| format_minutes((seconds + 59) / 60))

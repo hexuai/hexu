@@ -344,6 +344,7 @@ fn attention_row(
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
+    let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
     let (label, color, detail) = match status {
         AgentStatus::NeedsInput => (
@@ -354,8 +355,14 @@ fn attention_row(
         AgentStatus::Failed => ("Failed", p.dot_danger, agent.last_error.as_deref()),
         AgentStatus::RateLimited => ("Limited", p.dot_rate_limit, agent.last_error.as_deref()),
         AgentStatus::Unread => ("Done", p.dot_success, None),
-        AgentStatus::Running => ("Working", p.dot_running,
-            tasks.iter().find(|task| task.is_active()).map(|task| task.text.as_str())),
+        AgentStatus::Running => (
+            "Working",
+            p.dot_running,
+            agent_progress
+                .as_ref()
+                .and_then(|progress| progress.status.as_deref())
+                .or_else(|| tasks.iter().find(|task| task.is_active()).map(|task| task.text.as_str())),
+        ),
         AgentStatus::Idle => return,
     };
     let project = agent.cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
@@ -369,12 +376,24 @@ fn attention_row(
     paint_status_indicator(painter, Pos2::new(slot.left() + ICON_COLUMN_X, top), status, p, state.anim_time());
     let title = agent.display_title();
     paint_truncated_text(painter, x, top, right - x, title, ui_font(Weight::Medium, 13.0), p.foreground);
-    let progress = running && !tasks.is_empty();
-    let count = progress.then(|| format!("{}/{}", tasks.iter().filter(|t| t.is_done()).count(), tasks.len()));
+    let has_percent = running && agent_progress.is_some();
+    let progress = running && !has_percent && !tasks.is_empty();
+    let count = if let Some(prog) = agent_progress.as_ref().filter(|_| running) {
+        Some(format!("{}%", prog.percent))
+    } else if progress {
+        Some(format!("{}/{}", tasks.iter().filter(|t| t.is_done()).count(), tasks.len()))
+    } else {
+        None
+    };
     let tag = paint_cached_text(painter, Pos2::new(right, bottom), Align2::RIGHT_CENTER,
         count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), color);
     let mut end = tag.left() - 8.0;
-    if progress && tasks.len() <= 8 && end - x > 115.0 {
+    if let Some(prog) = agent_progress.as_ref().filter(|_| running && end - x > 115.0) {
+        let bar = Rect::from_center_size(Pos2::new(end - 18.0, bottom), Vec2::new(36.0, 4.0));
+        let fill = if prog.percent >= 100 { p.dot_success } else { color };
+        super::widgets::paint_meter(ui, p, bar, f32::from(prog.percent) / 100.0, fill);
+        end = bar.left() - 8.0;
+    } else if progress && tasks.len() <= 8 && end - x > 115.0 {
         for task in tasks.iter().rev() {
             let tint = if task.is_done() { p.dot_success } else if task.is_active() { color } else { p.surface4 };
             let tick = Rect::from_center_size(Pos2::new(end - 2.0, bottom), Vec2::new(4.0, 8.0));

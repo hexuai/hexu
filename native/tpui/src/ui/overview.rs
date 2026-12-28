@@ -3,8 +3,10 @@
 
 use crate::compaction;
 use crate::icons::Icon;
-use crate::protocol::AgentUsage;
-use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs};
+use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
+use crate::state::{
+    ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs, relative_time,
+};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, latest_todos, usage_tone};
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
@@ -160,6 +162,35 @@ fn show_sections(
         tooltip(resp, p, &tip, None);
     }
 
+    if let Some(progress) = agent.and_then(AgentSnapshot::progress) {
+        menu_separator(ui, p);
+        let pct = format!("{}%", progress.percent);
+        let rect = heading(ui, p, "Progress", &pct);
+        let share = f32::from(progress.percent) / 100.0;
+        let color = if progress.percent >= 100 { p.status_success } else { p.meter() };
+        let bar = meter(ui, p, share, color);
+        let mut hover_rect = rect.union(bar);
+        if let Some(status) = progress.status.as_deref() {
+            let status_resp = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(status)
+                                .font(ui_font(Weight::Regular, 12.0))
+                                .color(p.foreground_muted),
+                        )
+                        .wrap(),
+                    );
+                })
+                .response;
+            hover_rect = hover_rect.union(status_resp.rect);
+        }
+        let tip = progress_tooltip(&progress, jiff::Timestamp::now().as_second());
+        let resp = ui.interact(hover_rect, ui.scope_id().with("progress"), Sense::hover());
+        tooltip(resp, p, &tip, None);
+    }
+
     if let Some(items) = latest_todos(state, agent_id) {
         menu_separator(ui, p);
         let done = items.iter().filter(|t| t.is_done()).count();
@@ -215,6 +246,27 @@ fn show_sections(
 fn context_use(usage: &AgentUsage) -> Option<(u64, u64)> {
     let most = usage.context_window_max_tokens.filter(|most| *most > 0)?;
     Some((usage.context_window_used_tokens?.min(most), most))
+}
+
+fn progress_tooltip(progress: &AgentProgress, now_secs: i64) -> String {
+    let mut tip = match progress.status.as_deref() {
+        Some(status) => format!("{status} — {}%", progress.percent),
+        None => format!("{}% complete", progress.percent),
+    };
+    if let Some(secs) = progress
+        .updated_at
+        .as_deref()
+        .and_then(|ts| ts.parse::<jiff::Timestamp>().ok())
+        .map(jiff::Timestamp::as_second)
+    {
+        let ago = relative_time(secs, now_secs);
+        if ago == "now" {
+            tip += "\nUpdated just now";
+        } else {
+            tip += &format!("\nUpdated {ago} ago");
+        }
+    }
+    tip
 }
 
 fn heading(ui: &mut Ui, p: &Palette, title: &str, figure: &str) -> Rect {
@@ -332,5 +384,19 @@ mod tests {
         assert_eq!(context_use(&usage(Some(300), Some(200))), Some((200, 200)));
         assert_eq!(context_use(&usage(None, Some(200))), None);
         assert_eq!(context_use(&usage(Some(5), Some(0))), None);
+    }
+
+    #[test]
+    fn progress_tooltip_includes_status_and_relative_time() {
+        let now = "2026-12-29T04:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        let with_status = AgentProgress {
+            percent: 65,
+            status: Some("Indexing workspace".into()),
+            updated_at: Some("2026-12-29T03:55:00Z".into()),
+        };
+        assert_eq!(progress_tooltip(&with_status, now), "Indexing workspace — 65%\nUpdated 5m ago");
+
+        let bare = AgentProgress { percent: 100, status: None, updated_at: None };
+        assert_eq!(progress_tooltip(&bare, now), "100% complete");
     }
 }

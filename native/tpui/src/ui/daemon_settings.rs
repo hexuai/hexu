@@ -5,18 +5,22 @@ use crate::protocol::{DaemonConfig, ProviderSnapshotEntry};
 use crate::state::plural;
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
-use crate::ui::widgets::{ButtonKind, TextButton, Tone, card, growing_field, muted, notice, toggle_switch};
+use crate::ui::widgets::{
+    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, growing_field, menu_row,
+    muted, notice, select, text_field, toggle_switch,
+};
 use egui::Ui;
 use serde_json::{Value, json};
 
 /// What the daemon tells an agent that it resumes, unless it is set.
 const RESUME_PROMPT: &str = "Resume working.";
 
-/// Prompts that are typed and not saved yet.
+/// Prompts and custom fields that are typed and not saved yet.
 #[derive(Clone, Debug, Default)]
 pub struct Drafts {
     resume_prompt: Option<String>,
     system_prompt: Option<String>,
+    agent_shell: Option<String>,
 }
 
 pub struct DaemonView<'a> {
@@ -99,6 +103,148 @@ fn prompt_field(
     })
 }
 
+fn shell_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(path)
+}
+
+fn agent_shell_button_label(
+    saved: Option<&str>,
+    inherited: Option<&str>,
+    editing_custom: bool,
+) -> String {
+    if editing_custom {
+        return "Custom path…".to_owned();
+    }
+    match saved {
+        Some(path) => shell_basename(path).to_owned(),
+        None => match inherited {
+            Some(default) => format!("System default ({})", shell_basename(default)),
+            None => "System default".to_owned(),
+        },
+    }
+}
+
+fn show_agent_shell_row(
+    rows: &mut Rows<'_>,
+    saved: &mut Option<String>,
+    inherited: Option<&str>,
+    available: &[String],
+    draft: &mut Option<String>,
+) {
+    rows.separate();
+    let is_custom = saved.as_deref().is_some_and(|path| !available.iter().any(|item| item == path));
+    let editing_custom = draft.is_some();
+    let button_label = agent_shell_button_label(saved.as_deref(), inherited, editing_custom);
+    let hint = match saved.as_deref() {
+        Some(path) => format!("Agents start with {path}. Terminals keep your default shell."),
+        None => "Shell used when starting agents. Terminals keep your default shell.".to_owned(),
+    };
+    let mut selected_patch: Option<Option<String>> = None;
+    let mut open_custom = false;
+    setting_row(rows.ui, rows.p, "Shell", &hint, |ui| {
+        let style = SelectStyle { width: Some(210.0), ..Default::default() };
+        select(ui, rows.p, "agent_shell_select", &button_label, style, |ui| {
+            let default_detail = inherited.unwrap_or("");
+            if menu_row(
+                ui,
+                rows.p,
+                MenuRow {
+                    label: "System default",
+                    detail: default_detail,
+                    selected: saved.is_none() && !editing_custom,
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                selected_patch = Some(None);
+                ui.close();
+            }
+            for shell in available {
+                let is_selected = !editing_custom && saved.as_deref() == Some(shell.as_str());
+                if menu_row(
+                    ui,
+                    rows.p,
+                    MenuRow {
+                        label: shell_basename(shell),
+                        detail: shell,
+                        selected: is_selected,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    selected_patch = Some(Some(shell.clone()));
+                    ui.close();
+                }
+            }
+            let custom_detail = if is_custom { saved.as_deref().unwrap_or("") } else { "" };
+            if menu_row(
+                ui,
+                rows.p,
+                MenuRow {
+                    label: "Custom path…",
+                    detail: custom_detail,
+                    selected: editing_custom || is_custom,
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                open_custom = true;
+                ui.close();
+            }
+        });
+    });
+
+    if let Some(next_shell) = selected_patch {
+        *draft = None;
+        if *saved != next_shell {
+            *saved = next_shell.clone();
+            rows.patch = Some(json!({ "agentShell": next_shell }));
+        }
+    } else if open_custom {
+        *draft = Some(saved.clone().unwrap_or_default());
+    }
+
+    if let Some(text) = draft.as_mut() {
+        rows.ui.add_space(8.0);
+        field_label(rows.ui, rows.p, "Shell executable path");
+        let width = rows.ui.available_width();
+        let resp = text_field(
+            rows.ui,
+            rows.p,
+            "agent_shell_custom",
+            text,
+            "/bin/bash",
+            width,
+            FieldStyle { mono: true, ..Default::default() },
+        );
+        let enter = resp.lost_focus() && rows.ui.input(|i| i.key_pressed(egui::Key::Enter));
+        rows.ui.add_space(8.0);
+        let (save, cancel) = rows
+            .ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let save = TextButton::new(ButtonKind::Primary, "Save").show(ui, rows.p).clicked();
+                let cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, rows.p).clicked();
+                (save, cancel)
+            })
+            .inner;
+        if save || enter {
+            let trimmed = text.trim();
+            let next_shell = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            *draft = None;
+            if *saved != next_shell {
+                *saved = next_shell.clone();
+                rows.patch = Some(json!({ "agentShell": next_shell }));
+            }
+        } else if cancel {
+            *draft = None;
+        }
+    }
+}
+
 /// Shows the settings and changes `daemon` at once. Returns what to tell the daemon.
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
     let DaemonView { config, providers, drafts } = daemon;
@@ -109,6 +255,11 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
 
     section_heading(ui, p, "Running agents", "Applies to everyone who is connected to this daemon.");
     let mut patch = rows(ui, p, |rows| {
+        if let Some(saved) = &mut config.agent_shell {
+            let inherited = config.default_agent_shell.as_deref();
+            let available = config.available_agent_shells.as_deref().unwrap_or(&[]);
+            show_agent_shell_row(rows, saved, inherited, available, &mut drafts.agent_shell);
+        }
         rows.switch(
             &mut config.resume_on_startup,
             "Resume after a restart",
@@ -143,16 +294,26 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
         }
     });
 
-    if let Some(saved) = &mut config.append_system_prompt {
+    if config.default_system_prompt.is_some() || config.append_system_prompt.is_some() {
         section_gap(ui);
         section_heading(ui, p, "System prompt", "Added to the instructions of every agent.");
-        card(ui, p, |ui| {
-            let prompts = ("Always keep replies concise.", "");
-            let draft = &mut drafts.system_prompt;
-            if let Some(text) = prompt_field(ui, p, "system_prompt", saved, draft, prompts) {
-                patch = Some(json!({ "appendSystemPrompt": text }));
+        let changed = rows(ui, p, |rows| {
+            rows.switch(
+                &mut config.default_system_prompt,
+                "Paseo system prompt",
+                "Tells agents they run in Paseo and how to use enabled tools, including progress reporting.",
+                |on| json!({ "defaultSystemPrompt": on }),
+            );
+            if let Some(saved) = &mut config.append_system_prompt {
+                rows.separate();
+                let prompts = ("Always keep replies concise.", "");
+                let draft = &mut drafts.system_prompt;
+                if let Some(text) = prompt_field(rows.ui, p, "system_prompt", saved, draft, prompts) {
+                    rows.patch = Some(json!({ "appendSystemPrompt": text }));
+                }
             }
         });
+        patch = patch.or(changed);
     }
 
     let has_legacy_browser_tools = config.browser_tools.is_some();
@@ -349,20 +510,67 @@ mod tests {
             idle_runtime_cleanup: on,
             resume_on_startup: Some(false),
             resume_prompt: Some(RESUME_PROMPT.into()),
+            default_system_prompt: Some(false),
             append_system_prompt: Some(String::new()),
+            agent_shell: Some(None),
+            default_agent_shell: Some("/bin/zsh".into()),
+            available_agent_shells: Some(vec!["/bin/bash".into(), "/bin/sh".into(), "/bin/zsh".into()]),
             ..Default::default()
         }
     }
 
     #[test]
+    fn agent_shell_deserializes_absent_null_and_path() {
+        let absent: DaemonConfig = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.agent_shell, None);
+
+        let inherited: DaemonConfig = serde_json::from_value(json!({
+            "agentShell": null,
+            "defaultAgentShell": "/bin/zsh",
+            "availableAgentShells": ["/bin/bash", "/bin/zsh"],
+        }))
+        .unwrap();
+        assert_eq!(inherited.agent_shell, Some(None));
+        assert_eq!(inherited.default_agent_shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(
+            inherited.available_agent_shells.as_deref(),
+            Some(&["/bin/bash".to_owned(), "/bin/zsh".to_owned()][..])
+        );
+
+        let explicit: DaemonConfig =
+            serde_json::from_value(json!({ "agentShell": "/bin/bash" })).unwrap();
+        assert_eq!(explicit.agent_shell, Some(Some("/bin/bash".into())));
+    }
+
+    #[test]
+    fn agent_shell_custom_draft_saves_and_clears() {
+        let mut page = Page::new(Some(full()));
+        page.drafts.agent_shell = Some("  /usr/local/bin/bash  ".into());
+        page.pass(Vec::new());
+        page.click("Save");
+        assert_eq!(page.patches, [json!({ "agentShell": "/usr/local/bin/bash" })]);
+        assert_eq!(page.config.as_ref().unwrap().agent_shell, Some(Some("/usr/local/bin/bash".into())));
+
+        page.drafts.agent_shell = Some("   ".into());
+        page.pass(Vec::new());
+        page.click("Save");
+        assert_eq!(
+            page.patches,
+            [json!({ "agentShell": "/usr/local/bin/bash" }), json!({ "agentShell": null })]
+        );
+        assert_eq!(page.config.as_ref().unwrap().agent_shell, Some(None));
+    }
+
+    #[test]
     fn a_switch_changes_only_its_own_setting() {
         let mut page = Page::new(Some(full()));
-        for name in ["Resume after a restart", "Release idle agents", "Browser", "Codex"] {
+        for name in ["Resume after a restart", "Release idle agents", "Paseo system prompt", "Browser", "Codex"] {
             page.click(name);
         }
         let expected = [
             json!({ "resumeOnStartup": true }),
             json!({ "idleRuntimeCleanup": false }),
+            json!({ "defaultSystemPrompt": true }),
             json!({ "tools": { "groups": { "browser": true } } }),
             json!({ "providers": { "codex": { "enabled": false } } }),
         ];

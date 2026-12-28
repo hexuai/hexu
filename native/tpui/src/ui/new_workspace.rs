@@ -1,6 +1,6 @@
 use crate::client::UiCommand;
 use crate::config::WorkspaceIsolation;
-use crate::icons::Icon;
+use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
@@ -10,9 +10,11 @@ use crate::state::{
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
-    DISC, Pill, account_detail, attach_button, composer_column, composer_frame, dictation_disc,
-    fit_pills, quota_gauge, send_disc, set_cursor_to_end, show_alias_preview, show_attachments,
-    show_dictation_strip, space_below_composer, take_send_key, usage_tone,
+    DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
+    composer_column, composer_frame, dictation_disc, fit_pills, quota_gauge, send_disc,
+    set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
+    show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
+    usage_tone,
 };
 use crate::ui::home::show_home;
 use crate::ui::widgets::{
@@ -348,7 +350,7 @@ fn show_setup(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let mut pills = Vec::new();
     let mut add = |part, icon, text: &str, tooltip: String| {
         let text = single_line_summary(text, LONGEST_TEXT).into();
-        pills.push((part, Pill { icon, text, tooltip, tint: None, gauge: None }));
+        pills.push((part, Pill { icon, brand: None, text, tooltip, tint: None, gauge: None }));
     };
     if draft.placement == WorkspacePlacement::NoProject {
         let tip = "The workspace gets a folder of its own".to_owned();
@@ -712,6 +714,7 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
 
 fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let use_subscriptions = state.use_builtin_subscriptions();
+    let refreshing_usage = state.subscriptions_refreshing;
     let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -738,18 +741,34 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 .collect()
         })
         .unwrap_or_default();
-    let pill = |icon, text: String, tooltip: String| Pill {
+    let pill = |icon, brand, text: String, tooltip: String| Pill {
         icon,
+        brand,
         text: text.into(),
         tooltip,
         tint: None,
         gauge: None,
     };
     let provider = provider_name(providers, &draft.provider);
+    let model_brand = selected_model
+        .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &draft.provider))
+        .or_else(|| {
+            draft
+                .model
+                .as_deref()
+                .and_then(|id| BrandIcon::for_model(id, model, &draft.provider))
+        })
+        .or_else(|| BrandIcon::for_provider(&draft.provider));
     let mut pills = vec![
-        pill(Icon::for_provider(&draft.provider), provider.clone(), format!("Provider: {provider}")),
+        pill(
+            Icon::for_provider(&draft.provider),
+            BrandIcon::for_provider(&draft.provider),
+            provider.clone(),
+            format!("Provider: {provider}"),
+        ),
         pill(
             Icon::Sparkles,
+            model_brand,
             model.to_owned(),
             if draft.model.is_none() && selected_model.is_some() {
                 format!("{model} · Provider default")
@@ -766,26 +785,29 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 .map_or_else(|| thinking_label(id), |o| o.label.clone()),
             None => "Default".to_owned(),
         };
-        pills.push(pill(Icon::Brain, text.clone(), format!("Thinking: {text}")));
+        pills.push(pill(Icon::Brain, None, text.clone(), format!("Thinking: {text}")));
         pills.len() - 1
     });
+    let chosen_account = match draft.subscription_account_id.as_deref() {
+        Some(id) => accounts.iter().find(|a| a.id == id),
+        None => accounts.iter().find(|a| a.is_default),
+    }
+    .copied();
+    let active_sub = chosen_account.filter(|a| !a.is_api());
     let account_at = (!accounts.is_empty()).then(|| {
-        let chosen = match draft.subscription_account_id.as_deref() {
-            Some(id) => accounts.iter().find(|a| a.id == id),
-            None => accounts.iter().find(|a| a.is_default),
-        };
-        let used = chosen.and_then(|a| a.max_used_percent());
-        let base = chosen.map_or("Account", |a| a.label.as_str());
+        let used = chosen_account.filter(|a| !a.is_api()).and_then(|a| a.max_used_percent());
+        let base = chosen_account.map_or("Account", |a| a.label.as_str());
         let text = match used {
             Some(pct) => format!("{base} · {pct:.0}%"),
             None => base.to_owned(),
         };
-        let tooltip = match chosen {
+        let tooltip = match chosen_account {
             Some(acc) => format!("Account: {base} · {}", account_detail(acc)),
             None => format!("Account: {base}"),
         };
         pills.push(Pill {
             icon: Icon::CircleUserRound,
+            brand: None,
             text: text.into(),
             tooltip,
             tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
@@ -796,6 +818,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let widths = fit_pills(ui, &pills);
     let style = |i: usize, menu_width: f32| SelectStyle {
         icon: Some(pills[i].icon),
+        brand: pills[i].brand,
         gauge: pills[i].gauge,
         tooltip: &pills[i].tooltip,
         max_text_width: widths[i],
@@ -810,10 +833,13 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
     let mut picked_account: Option<Option<String>> = None;
+    let mut refresh_usage = false;
     select(ui, p, "new_ws_provider", text(0), style(0, 260.0), |ui| {
         let mut provider_row = |ui: &mut Ui, id: &str, label: &str, usable: bool| {
+            let brand = BrandIcon::for_provider(id);
             let row = MenuRow {
-                icon: Some(Icon::for_provider(id)),
+                icon: brand.is_none().then(|| Icon::for_provider(id)),
+                brand,
                 label,
                 detail: if usable { "" } else { "Unavailable" },
                 selected: draft.provider == id,
@@ -857,6 +883,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
         picked_model = model_menu(ui, p, models, draft.model.as_deref(), true);
+        if let Some(active) = active_sub {
+            refresh_usage |=
+                show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);
+        }
     });
     if let Some(i) = thinking_at {
         select(ui, p, "new_ws_thinking", text(i), style(i, 220.0), |ui| {
@@ -883,8 +913,16 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     if let Some(i) = account_at {
         let details: Vec<_> = accounts.iter().map(|a| account_detail(a)).collect();
         let rows = accounts.iter().zip(&details);
-        let width = menu_width(ui, rows.clone().map(|(a, d)| (&*a.label, &**d))) + 22.0;
+        let mut width = menu_width(ui, rows.clone().map(|(a, d)| (&*a.label, &**d))) + 22.0;
+        if active_sub.is_some() {
+            width = width.max(USAGE_PANEL_WIDTH + 16.0);
+        }
         select(ui, p, "new_ws_account", text(i), style(i, width), |ui| {
+            if let Some(active) = active_sub {
+                refresh_usage |=
+                    show_subscription_usage_card(ui, p, active, refreshing_usage);
+                menu_separator(ui, p);
+            }
             let follows_default = draft.subscription_account_id.is_none();
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
@@ -927,6 +965,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.model = None;
         draft.thinking_option_id = None;
         draft.subscription_account_id = None;
+    }
+    if refresh_usage {
+        state.refresh_subscriptions_usage();
+        ui.ctx().request_repaint();
     }
 }
 

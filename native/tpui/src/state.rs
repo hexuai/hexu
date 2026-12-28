@@ -21,7 +21,7 @@ use crate::protocol::{
     CreateWorkspaceParams, DaemonConfig, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry,
     ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ScheduleTarget, ServerInfo,
     SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineItem, TodoItem, ToolCallDetail,
-    WorkspaceDescriptor, WorkspaceSource, WorktreeAction,
+    UploadedImage, WorkspaceDescriptor, WorkspaceSource, WorktreeAction,
 };
 use crate::scratch::Scratch;
 use crate::search::DaemonSearch;
@@ -243,10 +243,190 @@ impl AgentEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct UserImage {
+    pub id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub path: String,
+    /// In-memory bytes kept from local paste/drop so the preview works immediately.
+    pub bytes: Option<Arc<[u8]>>,
+    /// Known pixel dimensions when pasted/dropped locally.
+    pub width: u32,
+    pub height: u32,
+    /// `bytes://` URI when `bytes` is present, or `file://` URI for local paths.
+    pub uri: String,
+}
+
+impl UserImage {
+    pub fn from_pasted(img: &PastedImage) -> Self {
+        Self {
+            id: format!("pasted-{}", img.id),
+            file_name: "image.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size: img.png_bytes.len() as u64,
+            path: String::new(),
+            bytes: Some(Arc::clone(&img.png_bytes)),
+            width: img.width,
+            height: img.height,
+            uri: img.uri.clone(),
+        }
+    }
+
+    pub fn from_uploaded(img: UploadedImage) -> Self {
+        let uri = if img.path.is_empty() {
+            String::new()
+        } else {
+            crate::media::resolve_image_uri(&img.path, None)
+        };
+        Self {
+            id: img.id,
+            file_name: img.file_name,
+            mime_type: img.mime_type,
+            size: img.size,
+            path: img.path,
+            bytes: None,
+            width: 0,
+            height: 0,
+            uri,
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        if !self.file_name.is_empty() {
+            return &self.file_name;
+        }
+        if !self.path.is_empty()
+            && let Some(name) = std::path::Path::new(&self.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+            && !name.is_empty()
+        {
+            return name;
+        }
+        "image"
+    }
+
+    pub fn is_local_file(&self) -> bool {
+        !self.path.is_empty() && std::path::Path::new(&self.path).is_file()
+    }
+
+    fn extension_hint(&self) -> &str {
+        if let Some(ext) = std::path::Path::new(self.display_name())
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+        {
+            return ext;
+        }
+        match self.mime_type.as_str() {
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/svg+xml" => "svg",
+            _ => "png",
+        }
+    }
+
+    /// Returns a loadable `(uri, bytes)` pair for `egui::Image` and the lightbox.
+    pub fn load_source(
+        &self,
+        remote: Option<&Arc<[u8]>>,
+    ) -> Option<(String, Option<Arc<[u8]>>)> {
+        if let Some(bytes) = &self.bytes {
+            let uri = if self.uri.starts_with("bytes://") {
+                self.uri.clone()
+            } else {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                self.id.hash(&mut h);
+                self.path.hash(&mut h);
+                format!("bytes://paseo-user-img-{:016x}.{}", h.finish(), self.extension_hint())
+            };
+            return Some((uri, Some(Arc::clone(bytes))));
+        }
+        if self.is_local_file() {
+            let uri = if self.uri.starts_with("file://") {
+                self.uri.clone()
+            } else {
+                crate::media::resolve_image_uri(&self.path, None)
+            };
+            return Some((uri, None));
+        }
+        if let Some(bytes) = remote {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.id.hash(&mut h);
+            self.path.hash(&mut h);
+            let uri = format!(
+                "bytes://paseo-remote-img-{:016x}.{}",
+                h.finish(),
+                self.extension_hint()
+            );
+            return Some((uri, Some(Arc::clone(bytes))));
+        }
+        None
+    }
+}
+
+/// Keeps local bytes/dimensions or previously loaded image entries when an echo/reload has less metadata.
+fn merge_user_images(incoming: &mut Vec<UserImage>, existing: &[UserImage]) {
+    if existing.is_empty() {
+        return;
+    }
+    if incoming.is_empty() {
+        *incoming = existing.to_vec();
+        return;
+    }
+    let same_len = incoming.len() == existing.len();
+    for (idx, inc) in incoming.iter_mut().enumerate() {
+        let matched = if !inc.id.is_empty() {
+            existing.iter().find(|old| old.id == inc.id)
+        } else {
+            None
+        }
+        .or_else(|| same_len.then(|| &existing[idx]));
+        let Some(old) = matched else {
+            continue;
+        };
+        if inc.path.is_empty() && !old.path.is_empty() {
+            inc.path.clone_from(&old.path);
+            if inc.uri.is_empty() {
+                inc.uri = crate::media::resolve_image_uri(&inc.path, None);
+            }
+        }
+        if inc.file_name.is_empty() && !old.file_name.is_empty() {
+            inc.file_name.clone_from(&old.file_name);
+        }
+        if inc.mime_type.is_empty() && !old.mime_type.is_empty() {
+            inc.mime_type.clone_from(&old.mime_type);
+        }
+        if inc.size == 0 && old.size > 0 {
+            inc.size = old.size;
+        }
+        if inc.width == 0 && old.width > 0 {
+            inc.width = old.width;
+            inc.height = old.height;
+        }
+        if inc.bytes.is_none() && old.bytes.is_some() {
+            inc.bytes.clone_from(&old.bytes);
+            if old.uri.starts_with("bytes://") {
+                inc.uri.clone_from(&old.uri);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum RemoteImageState {
+    Pending,
+    Loaded(Arc<[u8]>),
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
 pub enum TimelineRowKind {
     User {
         text: String,
-        image_count: usize,
+        images: Vec<UserImage>,
         /// The id it was sent from here with, until the daemon has it in the history.
         sent: Option<String>,
     },
@@ -619,10 +799,20 @@ impl AgentTimeline {
                 .rows
                 .extract_if(.., |row| row.is_sent())
                 .collect();
-            if !sent.is_empty() {
-                prepared.rows.extend(sent);
-                prepared.rebuild_indices();
+            for row in sent {
+                if let TimelineRowKind::User { text, images, .. } = &row.kind
+                    && let Some(existing) = prepared.rows.iter_mut().rev().find(|r| {
+                        matches!(&r.kind, TimelineRowKind::User { text: t, .. } if t == text)
+                    })
+                {
+                    if let TimelineRowKind::User { images: target, .. } = &mut existing.kind {
+                        merge_user_images(target, images);
+                    }
+                } else {
+                    prepared.rows.push(row);
+                }
             }
+            prepared.rebuild_indices();
         }
         self.rows = prepared.rows;
         self.unconfirmed_sent = prepared.unconfirmed_sent;
@@ -706,27 +896,46 @@ impl AgentTimeline {
             }
             return;
         }
-        let mut old: HashMap<_, _> = old.into_iter().map(|row| (row.id, row)).collect();
+        let mut old_by_id: HashMap<u64, TimelineRow> = HashMap::with_capacity(old.len());
+        let mut old_user_images: Vec<(String, Vec<UserImage>)> = Vec::new();
+        for row in old {
+            if let TimelineRowKind::User { text, images, .. } = &row.kind
+                && !images.is_empty()
+            {
+                old_user_images.push((text.clone(), images.clone()));
+            }
+            old_by_id.insert(row.id, row);
+        }
         for row in &mut self.rows {
-            let Some(before) = old.remove(&row.id) else {
-                continue;
-            };
-            row.last_height = before.last_height;
-            if let TimelineRowKind::Assistant { md, .. } = &row.kind
-                && matches!(&before.kind, TimelineRowKind::Assistant { md: old, .. } if old.source == md.source)
+            if let Some(before) = old_by_id.remove(&row.id) {
+                row.last_height = before.last_height;
+                if let TimelineRowKind::Assistant { md, .. } = &row.kind
+                    && matches!(&before.kind, TimelineRowKind::Assistant { md: old, .. } if old.source == md.source)
+                {
+                    row.kind = before.kind;
+                } else if let TimelineRowKind::Reasoning { md, .. } = &row.kind
+                    && matches!(&before.kind, TimelineRowKind::Reasoning { md: old, .. } if old.source == md.source)
+                {
+                    row.kind = before.kind;
+                } else if let (
+                    TimelineRowKind::User { images, .. },
+                    TimelineRowKind::User { images: prev, .. },
+                ) = (&mut row.kind, &before.kind)
+                {
+                    merge_user_images(images, prev);
+                } else if let (
+                    TimelineRowKind::ToolCall { timing, .. },
+                    TimelineRowKind::ToolCall { timing: old, .. },
+                ) = (&mut row.kind, &before.kind)
+                {
+                    timing.start_ms = old.start_ms.or(timing.start_ms);
+                    timing.finish_ms = old.finish_ms.or(timing.finish_ms);
+                }
+            } else if let TimelineRowKind::User { text, images, .. } = &mut row.kind
+                && let Some(pos) = old_user_images.iter().position(|(t, _)| t == text)
             {
-                row.kind = before.kind;
-            } else if let TimelineRowKind::Reasoning { md, .. } = &row.kind
-                && matches!(&before.kind, TimelineRowKind::Reasoning { md: old, .. } if old.source == md.source)
-            {
-                row.kind = before.kind;
-            } else if let (
-                TimelineRowKind::ToolCall { timing, .. },
-                TimelineRowKind::ToolCall { timing: old, .. },
-            ) = (&mut row.kind, &before.kind)
-            {
-                timing.start_ms = old.start_ms.or(timing.start_ms);
-                timing.finish_ms = old.finish_ms.or(timing.finish_ms);
+                let (_, prev) = old_user_images.remove(pos);
+                merge_user_images(images, &prev);
             }
         }
         self.rebuild_indices();
@@ -809,8 +1018,15 @@ impl AgentTimeline {
             return false;
         };
         let mut row = self.rows.remove(at);
-        if let TimelineRowKind::User { sent, .. } = &mut row.kind {
+        if let (
+            TimelineRowKind::User { images, sent, .. },
+            TimelineItem::UserMessage { images: incoming, .. },
+        ) = (&mut row.kind, item)
+        {
             *sent = None;
+            let mut next: Vec<UserImage> = incoming.iter().cloned().map(UserImage::from_uploaded).collect();
+            merge_user_images(&mut next, images);
+            *images = next;
         }
         // The message had cut a text in two.
         if at > 0
@@ -1013,15 +1229,21 @@ impl AgentTimeline {
         }
         let kind = match item {
             TimelineItem::UserMessage { text, images, .. } => {
-                if let Some(last) = self.rows.last()
-                    && let TimelineRowKind::User { text: prev, .. } = &last.kind
+                let mut incoming: Vec<UserImage> =
+                    images.into_iter().map(UserImage::from_uploaded).collect();
+                if let Some(last) = self.rows.last_mut()
+                    && let TimelineRowKind::User { text: prev, images: prev_images, .. } = &mut last.kind
                     && prev == &text
                 {
+                    if !incoming.is_empty() {
+                        merge_user_images(&mut incoming, prev_images);
+                        *prev_images = incoming;
+                    }
                     return;
                 }
                 TimelineRowKind::User {
                     text,
-                    image_count: images.len(),
+                    images: incoming,
                     sent: None,
                 }
             }
@@ -1253,6 +1475,10 @@ fn page_fingerprint(page: &TimelinePage) -> u64 {
                     h = fnv_bytes(h, id.as_bytes());
                 }
                 h = fnv_bytes(h, &(images.len() as u64).to_le_bytes());
+                for img in images {
+                    h = fnv_bytes(h, img.id.as_bytes());
+                    h = fnv_bytes(h, img.path.as_bytes());
+                }
             }
             TimelineItem::AssistantMessage { text, message_id } => {
                 h = fnv_bytes(h, &[2]);
@@ -1413,6 +1639,7 @@ pub fn tool_label(name: &str, detail: Option<&ToolCallDetail>) -> String {
             "get_agent_status" => return "Check agent".to_owned(),
             "get_agent_activity" => return "Read agent activity".to_owned(),
             "send_agent_prompt" => return "Send message".to_owned(),
+            "set_agent_progress" => return "Update progress".to_owned(),
             "subscribe_agent" => return "Subscribe to agent".to_owned(),
             "unsubscribe_agent" => return "Unsubscribe from agent".to_owned(),
             _ => tool,
@@ -2114,6 +2341,10 @@ pub struct AppState {
     pub daemon_config: Option<DaemonConfig>,
     /// What is typed in the settings of the daemon and not saved yet.
     pub daemon_drafts: crate::ui::daemon_settings::Drafts,
+    /// Local speech model catalog and polling state for Settings → Voice.
+    pub voice_models: crate::ui::voice_settings::VoiceModelsState,
+    /// Unsaved form drafts for Settings → Voice.
+    pub voice_drafts: crate::ui::voice_settings::VoiceDrafts,
     /// Daemon events were taken while the window was hidden, so the last frame is out of date.
     pub changed_while_hidden: bool,
 
@@ -2204,6 +2435,10 @@ pub struct AppState {
     pub cursor_to_end: bool,
     pub new_workspace: NewWorkspaceDraft,
     pub new_workspace_images: Vec<PastedImage>,
+    /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request.
+    new_workspace_sent_prompt: Option<String>,
+    /// Uploaded image bytes fetched from a remote daemon, keyed by daemon path.
+    pub remote_images: HashMap<String, RemoteImageState>,
 
     pub show_left_sidebar: bool,
     pub left_sidebar_width: f32,
@@ -2402,6 +2637,8 @@ impl AppState {
             daemon_status: None,
             daemon_config: None,
             daemon_drafts: Default::default(),
+            voice_models: Default::default(),
+            voice_drafts: Default::default(),
             changed_while_hidden: false,
             theme,
             palette: Palette::for_theme(theme),
@@ -2474,6 +2711,8 @@ impl AppState {
                 ..NewWorkspaceDraft::default()
             },
             new_workspace_images: Vec::new(),
+            new_workspace_sent_prompt: None,
+            remote_images: HashMap::new(),
             show_left_sidebar: true,
             left_sidebar_width: 280.0,
             show_right_explorer: false,
@@ -3269,6 +3508,17 @@ impl AppState {
         self.project_icon_for_cwd(dir)
     }
 
+    pub fn request_remote_image(&mut self, path: &str) {
+        if path.is_empty() || self.remote_images.contains_key(path) {
+            return;
+        }
+        self.remote_images
+            .insert(path.to_owned(), RemoteImageState::Pending);
+        self.send_cmd(UiCommand::FetchUploadedImage {
+            path: path.to_owned(),
+        });
+    }
+
     pub fn paste_images(&mut self, images: impl IntoIterator<Item = PastedImage>) {
         let target = match self.active_view {
             ActiveView::NewWorkspace if !self.creating => &mut self.new_workspace_images,
@@ -3307,7 +3557,12 @@ impl AppState {
         self.next_pasted_image_id += 1;
         let base64_png = base64::engine::general_purpose::STANDARD.encode(&png_vec);
         let uri = format!("bytes://paseo-dropped-img-{id}.png");
-        self.pasted_images.push(PastedImage {
+        let target = if self.active_view == ActiveView::NewWorkspace && !self.creating {
+            &mut self.new_workspace_images
+        } else {
+            &mut self.pasted_images
+        };
+        target.push(PastedImage {
             id,
             width: w,
             height: h,
@@ -3322,6 +3577,7 @@ impl AppState {
     pub fn handle_dropped_paths(&mut self, paths: &[std::path::PathBuf]) {
         let mut attached_imgs = 0usize;
         let mut attached_paths = 0usize;
+        let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
 
         for path in paths {
             let ext = path
@@ -3339,18 +3595,25 @@ impl AppState {
             }
             let s = path.to_string_lossy();
             if !s.is_empty() {
-                if !self.composer_text.is_empty() && !self.composer_text.ends_with(' ') {
-                    self.composer_text.push(' ');
+                let text = if in_new_workspace {
+                    &mut self.new_workspace.prompt
+                } else {
+                    &mut self.composer_text
+                };
+                if !text.is_empty() && !text.ends_with(' ') {
+                    text.push(' ');
                 }
-                self.composer_text.push('@');
-                self.composer_text.push_str(&s);
-                self.composer_text.push(' ');
+                text.push('@');
+                text.push_str(&s);
+                text.push(' ');
                 attached_paths += 1;
             }
         }
 
         if attached_imgs > 0 || attached_paths > 0 {
-            self.active_view = ActiveView::Conversation;
+            if !in_new_workspace {
+                self.active_view = ActiveView::Conversation;
+            }
             self.focus_composer = true;
             self.cursor_to_end |= attached_paths > 0;
             let images = plural(attached_imgs, "image");
@@ -3370,6 +3633,7 @@ impl AppState {
             None => return,
         };
         for ev in events {
+            let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
             match ev {
                 crate::wayland_dnd::WaylandDndEvent::Hovering(h) => {
                     self.wayland_dnd_hovering = h;
@@ -3381,18 +3645,27 @@ impl AppState {
                 crate::wayland_dnd::WaylandDndEvent::DroppedImage { bytes, mime } => {
                     self.wayland_dnd_hovering = false;
                     if self.attach_image_bytes(bytes, mime == "image/png") {
-                        self.active_view = ActiveView::Conversation;
+                        if !in_new_workspace {
+                            self.active_view = ActiveView::Conversation;
+                        }
                         self.focus_composer = true;
                         self.show_toast("Attached 1 image");
                     }
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedText(text) => {
                     self.wayland_dnd_hovering = false;
-                    if !self.composer_text.is_empty() && !self.composer_text.ends_with(' ') {
-                        self.composer_text.push(' ');
+                    let target = if in_new_workspace {
+                        &mut self.new_workspace.prompt
+                    } else {
+                        &mut self.composer_text
+                    };
+                    if !target.is_empty() && !target.ends_with(' ') {
+                        target.push(' ');
                     }
-                    self.composer_text.push_str(text.trim());
-                    self.active_view = ActiveView::Conversation;
+                    target.push_str(text.trim());
+                    if !in_new_workspace {
+                        self.active_view = ActiveView::Conversation;
+                    }
                     self.focus_composer = true;
                     self.cursor_to_end = true;
                     self.show_toast("Inserted dropped text");
@@ -4197,6 +4470,27 @@ impl AppState {
                 }
                 DaemonEvent::DaemonConfigLoaded(config) => {
                     self.daemon_config = Some(config);
+                    if self.voice_models.loaded && !self.voice_models.loading {
+                        self.voice_models.loading = true;
+                        self.voice_models.last_poll = Some(Instant::now());
+                        self.send_cmd(UiCommand::ListLocalSpeechModels);
+                    }
+                }
+                DaemonEvent::LocalSpeechModelsLoaded(result) => {
+                    self.voice_models.loading = false;
+                    self.voice_models.loaded = true;
+                    match result {
+                        Ok(models) => {
+                            self.voice_models.models = models;
+                            self.voice_models.error = None;
+                        }
+                        Err(err) => {
+                            self.voice_models.error = Some(err);
+                        }
+                    }
+                }
+                DaemonEvent::LocalSpeechModelActionFailed(err) => {
+                    self.show_toast(err);
                 }
                 DaemonEvent::ProvidersSnapshot(list) => {
                     if let Some(first_enabled) = list
@@ -4558,6 +4852,7 @@ impl AppState {
                     }
                 }
                 DaemonEvent::CreateFailed(error) => {
+                    self.new_workspace_sent_prompt = None;
                     self.finish_creating();
                     self.show_toast(format!("Could not start: {error}"));
                 }
@@ -4805,6 +5100,14 @@ impl AppState {
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
+                }
+                DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
+                    let state = match (bytes, error) {
+                        (Some(bytes), None) => RemoteImageState::Loaded(Arc::from(bytes)),
+                        (_, Some(err)) => RemoteImageState::Failed(err),
+                        (None, None) => RemoteImageState::Failed("Could not load image".into()),
+                    };
+                    self.remote_images.insert(path, state);
                 }
                 DaemonEvent::DiffLoaded { cwd, files, error, complete } => {
                     if !self.explorer.takes_answer_for(&cwd) {
@@ -6972,6 +7275,8 @@ impl AppState {
         self.empty_projects.clear();
         self.add_project = AddProjectState::default();
         self.creating = false;
+        self.new_workspace_sent_prompt = None;
+        self.remote_images.clear();
         self.new_workspace.workspace_id = None;
         self.new_workspace.set_project(None, String::new());
         self.sorted_workspace_ids.clear();
@@ -7015,6 +7320,8 @@ impl AppState {
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
+        self.voice_models = Default::default();
+        self.voice_drafts = Default::default();
         self.staged_switches.clear();
         self.yolo_mode = false;
         self.yolo_confirm_open = false;
@@ -8714,6 +9021,7 @@ impl AppState {
             .is_some_and(|a| a.snapshot.is_running());
         let queue_switch = staged_switch.is_some() && is_running && self.supports_agent_message_queue();
 
+        let user_images: Vec<UserImage> = draft.images.iter().map(UserImage::from_pasted).collect();
         self.unanswered.insert(
             client_message_id.clone(),
             UnansweredEntry {
@@ -8731,7 +9039,7 @@ impl AppState {
             &jiff::Timestamp::now().to_string(),
             TimelineRowKind::User {
                 text: text.clone(),
-                image_count: images.len(),
+                images: user_images,
                 sent: Some(client_message_id.clone()),
             },
             None,
@@ -8837,6 +9145,7 @@ impl AppState {
         draft.branch_name.clear();
         draft.ref_name = None;
         draft.worktree_action = WorktreeAction::default();
+        let sent_prompt = self.new_workspace_sent_prompt.take();
         let message = ComposerDraft {
             text: std::mem::take(&mut draft.prompt),
             images: std::mem::take(&mut self.new_workspace_images),
@@ -8844,6 +9153,26 @@ impl AppState {
         if let Some(error) = error {
             self.show_toast(format!("The message was not sent: {error}"));
             self.drafts.insert(id.clone(), message);
+        } else {
+            let text = sent_prompt.unwrap_or_else(|| message.text.trim().to_owned());
+            if !text.is_empty() || !message.images.is_empty() {
+                let sent_id = format!("ui-new-{}", self.client_msg_seq);
+                self.client_msg_seq += 1;
+                let tl = self
+                    .timelines
+                    .entry(id.clone())
+                    .or_insert_with(|| AgentTimeline::new(&id));
+                tl.push_row(
+                    &jiff::Timestamp::now().to_string(),
+                    TimelineRowKind::User {
+                        text,
+                        images: message.images.iter().map(UserImage::from_pasted).collect(),
+                        sent: Some(sent_id),
+                    },
+                    None,
+                );
+                tl.go_to_end();
+            }
         }
         id
     }
@@ -8888,6 +9217,8 @@ impl AppState {
                             .any(|a| a.id == *id && a.family == *family && !a.disabled)
                     })
         });
+        let initial_prompt = Some(prompt.clone()).filter(|prompt| !prompt.is_empty());
+        self.new_workspace_sent_prompt = Some(prompt);
         let params = CreateAgentParams {
             provider: self.new_workspace.provider.clone(),
             cwd: cwd.clone(),
@@ -8896,7 +9227,7 @@ impl AppState {
             mode_id: self.new_workspace.mode_id.clone(),
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
             subscription_account_id,
-            initial_prompt: Some(prompt).filter(|prompt| !prompt.is_empty()),
+            initial_prompt,
             images: self.new_workspace_images.iter()
                 .map(|image| (image.base64_png.clone(), "image/png".to_owned()))
                 .collect(),
@@ -11072,7 +11403,7 @@ mod tests {
             live(json!({"type": "user_message", "text": text, "clientMessageId": id}), seq)
         };
         let send = |tl: &mut AgentTimeline, text: &str, id: &str| {
-            let kind = TimelineRowKind::User { text: text.into(), image_count: 0, sent: Some(id.into()) };
+            let kind = TimelineRowKind::User { text: text.into(), images: Vec::new(), sent: Some(id.into()) };
             tl.push_row("2026-12-01T10:00:00Z", kind, None);
         };
 
@@ -12314,7 +12645,7 @@ mod tests {
             "2026-12-28T10:00:05Z",
             TimelineRowKind::User {
                 text: "pending".into(),
-                image_count: 0,
+                images: Vec::new(),
                 sent: Some("c1".into()),
             },
             None,
@@ -12343,5 +12674,176 @@ mod tests {
         assert!(!tl2.fetching);
         assert_eq!(tl2.rows[0].last_height, 123.5);
         assert_eq!(texts(&tl2), ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn new_chat_pasted_image_stays_previewable_through_creation_and_reload() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+        state.active_view = ActiveView::NewWorkspace;
+        state.new_workspace.cwd = "/work/demo".into();
+        state.new_workspace.prompt = "Check this screenshot".into();
+
+        let color_img = egui::ColorImage::new([4, 3], vec![egui::Color32::from_rgb(10, 20, 30); 12]);
+        let pasted = crate::clipboard::pasted_image_from_color_image(1, &color_img).unwrap();
+        let expected_bytes = Arc::clone(&pasted.png_bytes);
+        state.paste_images([pasted]);
+        assert_eq!(state.new_workspace_images.len(), 1);
+
+        state.create_new_agent(&ctx);
+        assert!(state.creating);
+
+        let snap = crate::protocol::AgentSnapshot {
+            id: "agent-new".into(),
+            cwd: "/work/demo".into(),
+            ..Default::default()
+        };
+        event_tx
+            .send(DaemonEvent::AgentCreated {
+                agent: snap,
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        // Optimistic initial row has full in-memory image bytes immediately.
+        let tl = state.timelines.get("agent-new").expect("seeded timeline");
+        assert_eq!(tl.rows.len(), 1);
+        match &tl.rows[0].kind {
+            TimelineRowKind::User { text, images, .. } => {
+                assert_eq!(text, "Check this screenshot");
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].width, 4);
+                assert_eq!(images[0].height, 3);
+                assert!(Arc::ptr_eq(images[0].bytes.as_ref().unwrap(), &expected_bytes));
+            }
+            other => panic!("expected user row, got {other:?}"),
+        }
+
+        // Daemon page without images (e.g. older TP3 daemon) must not wipe out the preview bytes.
+        let legacy_page = TimelinePage {
+            entries: vec![crate::protocol::TimelineEntryPayload {
+                provider: "claude".into(),
+                item: TimelineItem::UserMessage {
+                    text: "Check this screenshot".into(),
+                    message_id: Some("m-1".into()),
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                turn_id: Some("t-1".into()),
+                timestamp: "2026-12-29T04:00:00Z".into(),
+                seq_start: 1,
+                seq_end: 1,
+                turn_metrics: Vec::new(),
+            }],
+            is_older: false,
+            start: Some(TimelineCursor { epoch: "ep".into(), seq: 1 }),
+            end: Some(TimelineCursor { epoch: "ep".into(), seq: 1 }),
+            has_older: false,
+        };
+        event_tx
+            .send(DaemonEvent::TimelineLoaded {
+                agent_id: "agent-new".into(),
+                page: legacy_page,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        match &state.timelines["agent-new"].rows[0].kind {
+            TimelineRowKind::User { images, sent, .. } => {
+                assert!(sent.is_none());
+                assert_eq!(images.len(), 1);
+                assert!(images[0].bytes.is_some());
+            }
+            other => panic!("expected user row, got {other:?}"),
+        }
+
+        // Daemon page with canonical UploadedImage metadata preserves bytes and records the path.
+        let canonical_page = TimelinePage {
+            entries: vec![crate::protocol::TimelineEntryPayload {
+                provider: "claude".into(),
+                item: TimelineItem::UserMessage {
+                    text: "Check this screenshot".into(),
+                    message_id: Some("m-1".into()),
+                    client_message_id: None,
+                    images: vec![UploadedImage {
+                        id: "upload_123".into(),
+                        file_name: "image.png".into(),
+                        mime_type: "image/png".into(),
+                        size: expected_bytes.len() as u64,
+                        path: "/home/user/.paseo/uploads/upload_123/image.png".into(),
+                    }],
+                },
+                turn_id: Some("t-1".into()),
+                timestamp: "2026-12-29T04:00:00Z".into(),
+                seq_start: 1,
+                seq_end: 1,
+                turn_metrics: Vec::new(),
+            }],
+            is_older: false,
+            start: Some(TimelineCursor { epoch: "ep".into(), seq: 1 }),
+            end: Some(TimelineCursor { epoch: "ep".into(), seq: 1 }),
+            has_older: false,
+        };
+        event_tx
+            .send(DaemonEvent::TimelineLoaded {
+                agent_id: "agent-new".into(),
+                page: canonical_page,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        match &state.timelines["agent-new"].rows[0].kind {
+            TimelineRowKind::User { images, .. } => {
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].id, "upload_123");
+                assert_eq!(images[0].path, "/home/user/.paseo/uploads/upload_123/image.png");
+                assert!(images[0].bytes.is_some());
+            }
+            other => panic!("expected user row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dropping_files_in_new_chat_attaches_to_new_workspace() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-drop-new-chat-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let note_path = dir.join("notes.txt");
+        std::fs::write(&note_path, "hello").unwrap();
+
+        let img_path = dir.join("pic.png");
+        let color_img = egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
+        let pasted = crate::clipboard::pasted_image_from_color_image(1, &color_img).unwrap();
+        std::fs::write(&img_path, &pasted.png_bytes).unwrap();
+
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.active_view = ActiveView::NewWorkspace;
+        state.handle_dropped_paths(&[img_path.clone(), note_path.clone()]);
+
+        assert_eq!(state.active_view, ActiveView::NewWorkspace);
+        assert_eq!(state.new_workspace_images.len(), 1);
+        assert!(state.pasted_images.is_empty());
+        assert!(state.new_workspace.prompt.contains(&format!("@{}", note_path.display())));
+        assert!(state.composer_text.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

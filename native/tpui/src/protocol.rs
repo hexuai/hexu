@@ -41,7 +41,16 @@ pub struct ServerFeatures {
     #[serde(default, rename = "terminal-palette-ownership")]
     pub terminal_palette_ownership: bool,
     #[serde(default)]
+    pub speech_settings: bool,
+    #[serde(default)]
     pub turbopaseo: u8,
+}
+
+fn deserialize_present_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// The settings of the daemon that this window shows. One that is missing is not offered.
@@ -57,7 +66,19 @@ pub struct DaemonConfig {
     pub idle_runtime_cleanup: Option<bool>,
     pub resume_on_startup: Option<bool>,
     pub resume_prompt: Option<String>,
+    pub default_system_prompt: Option<bool>,
     pub append_system_prompt: Option<String>,
+    /// Configured shell (`SHELL`) for launched agents: `None` if unsupported by daemon,
+    /// `Some(None)` to inherit daemon shell, `Some(Some(path))` for an explicit shell.
+    #[serde(deserialize_with = "deserialize_present_option")]
+    pub agent_shell: Option<Option<String>>,
+    /// The shell inherited from the daemon environment when `agent_shell` is unset.
+    pub default_agent_shell: Option<String>,
+    /// Executable shells discovered on the daemon host.
+    pub available_agent_shells: Option<Vec<String>>,
+    pub features: Option<SpeechFeatures>,
+    #[serde(default)]
+    pub env_overrides: BTreeMap<String, String>,
 }
 
 impl DaemonConfig {
@@ -107,6 +128,77 @@ pub struct ToolGroups {
     pub schedules: Option<bool>,
     pub change_requests: Option<bool>,
     pub browser: Option<bool>,
+}
+
+/// Speech and voice settings reported by the daemon under `config.features`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpeechFeatures {
+    pub dictation: DictationFeatureSettings,
+    pub voice_mode: VoiceModeFeatureSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DictationFeatureSettings {
+    pub enabled: bool,
+    pub stt: SpeechSttSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VoiceModeFeatureSettings {
+    pub enabled: bool,
+    pub stt: SpeechSttSettings,
+    pub tts: SpeechTtsSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpeechSttSettings {
+    pub provider: String,
+    pub model: Option<String>,
+    pub language: Option<String>,
+    pub has_api_key: bool,
+    pub base_url: Option<String>,
+    pub has_custom_base_url: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpeechTtsSettings {
+    pub provider: String,
+    pub model: Option<String>,
+    pub has_api_key: bool,
+    pub base_url: Option<String>,
+    pub has_custom_base_url: Option<bool>,
+    pub voice: Option<String>,
+}
+
+/// A local sherpa-onnx speech model advertised by `speech.local_models.list.response`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalSpeechModel {
+    pub id: String,
+    /// `"stt"` or `"tts"`.
+    pub kind: String,
+    pub label: String,
+    pub description: String,
+    pub languages: Vec<String>,
+    pub download_size_bytes: u64,
+    pub is_default: bool,
+    pub in_use: bool,
+    /// `"installed" | "not_installed" | "downloading" | "extracting" | "failed"`.
+    pub status: String,
+    pub received_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl LocalSpeechModel {
+    pub fn is_busy(&self) -> bool {
+        self.status == "downloading" || self.status == "extracting"
+    }
 }
 
 /// Server info delivered upon successful `hello` handshake.
@@ -1101,7 +1193,46 @@ pub enum AttentionReason {
     Permission,
 }
 
+/// Metadata key storing an agent's self-reported work progress (`percent`, optional `status`,
+/// optional `updatedAt`).
+pub const AGENT_PROGRESS_METADATA_KEY: &str = "paseo.progress";
+
+/// Completion percentage and short status label reported by an agent for its current work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentProgress {
+    /// Whole-number completion percentage in `0..=100`.
+    pub percent: u8,
+    /// Optional short label describing what the agent is currently working on.
+    pub status: Option<String>,
+    /// Optional ISO-8601 timestamp when progress was last updated.
+    pub updated_at: Option<String>,
+}
+
 impl AgentSnapshot {
+    /// Parses `metadata["paseo.progress"]` if the agent reported progress.
+    pub fn progress(&self) -> Option<AgentProgress> {
+        let obj = self.metadata.get(AGENT_PROGRESS_METADATA_KEY)?.as_object()?;
+        let percent = obj
+            .get("percent")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())?
+            .clamp(0.0, 100.0)
+            .round() as u8;
+        let status = obj
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let updated_at = obj
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        Some(AgentProgress { percent, status, updated_at })
+    }
+
     /// How many background tasks run.
     pub fn background_tasks(&self) -> usize {
         self.background_work
@@ -1305,6 +1436,18 @@ fn brief_input(input: &Value) -> String {
         let text = value.as_str().unwrap_or_default().trim();
         (!text.is_empty()).then(|| text.to_owned())
     };
+    if let Some(percent) = fields.get("percent") {
+        if percent.is_null() {
+            return "Cleared".to_owned();
+        }
+        if let Some(n) = percent.as_f64().filter(|n| n.is_finite()) {
+            let pct = n.clamp(0.0, 100.0).round() as u8;
+            return match fields.get("status").and_then(text) {
+                Some(status) => format!("{pct}% — {status}"),
+                None => format!("{pct}%"),
+            };
+        }
+    }
     if let Some(text) = TELLING.iter().find_map(|key| text(fields.get(*key)?)) {
         return text;
     }
@@ -1441,6 +1584,20 @@ impl ToolCallDetail {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadedImage {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "fileName", default)]
+    pub file_name: String,
+    #[serde(rename = "mimeType", default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub path: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TimelineItem {
@@ -1452,7 +1609,7 @@ pub enum TimelineItem {
         #[serde(rename = "clientMessageId", default)]
         client_message_id: Option<String>,
         #[serde(default)]
-        images: Vec<serde::de::IgnoredAny>,
+        images: Vec<UploadedImage>,
     },
     AssistantMessage {
         #[serde(default)]
@@ -2460,6 +2617,29 @@ pub fn build_set_daemon_config(request_id: &str, patch: &Value) -> String {
     }))
 }
 
+pub fn build_speech_local_models_list(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "speech.local_models.list.request",
+        "requestId": request_id,
+    }))
+}
+
+pub fn build_speech_local_models_download(request_id: &str, model_id: &str) -> String {
+    wrap_session(json!({
+        "type": "speech.local_models.download.request",
+        "requestId": request_id,
+        "modelId": model_id,
+    }))
+}
+
+pub fn build_speech_local_models_delete(request_id: &str, model_id: &str) -> String {
+    wrap_session(json!({
+        "type": "speech.local_models.delete.request",
+        "requestId": request_id,
+        "modelId": model_id,
+    }))
+}
+
 pub fn build_cancel_agent(request_id: &str, agent_id: &str) -> String {
     wrap_session(json!({
         "type": "cancel_agent_request",
@@ -2898,6 +3078,17 @@ pub fn build_file_explorer_read(request_id: &str, cwd: &str, path: &str) -> Stri
         "path": path,
         "mode": "file",
         "maxBytes": 262144
+    }))
+}
+
+pub fn build_file_explorer_read_image(request_id: &str, cwd: &str, path: &str) -> String {
+    wrap_session(json!({
+        "type": "file_explorer_request",
+        "requestId": request_id,
+        "cwd": cwd,
+        "path": path,
+        "mode": "file",
+        "maxBytes": 16_777_216
     }))
 }
 
@@ -3553,5 +3744,47 @@ mod tests {
         }))
         .unwrap();
         assert!(question.auto_approve_answer().is_none());
+    }
+
+    #[test]
+    fn agent_snapshot_parses_progress_metadata_and_clamps_bounds() {
+        let mut snap = AgentSnapshot::default();
+        assert_eq!(snap.progress(), None);
+
+        snap.metadata.insert(
+            AGENT_PROGRESS_METADATA_KEY.into(),
+            json!({
+                "percent": 64.6,
+                "status": "  Running benchmarks  ",
+                "updatedAt": "2026-12-29T03:50:00.000Z"
+            }),
+        );
+        assert_eq!(
+            snap.progress(),
+            Some(AgentProgress {
+                percent: 65,
+                status: Some("Running benchmarks".into()),
+                updated_at: Some("2026-12-29T03:50:00.000Z".into()),
+            })
+        );
+
+        snap.metadata.insert(AGENT_PROGRESS_METADATA_KEY.into(), json!({ "percent": 150 }));
+        assert_eq!(
+            snap.progress(),
+            Some(AgentProgress { percent: 100, status: None, updated_at: None })
+        );
+
+        snap.metadata.insert(AGENT_PROGRESS_METADATA_KEY.into(), json!({ "percent": "bad" }));
+        assert_eq!(snap.progress(), None);
+    }
+
+    #[test]
+    fn brief_input_formats_progress_calls() {
+        assert_eq!(
+            ToolInput::from(json!({ "percent": 42, "status": "Migrating" })).brief,
+            "42% — Migrating"
+        );
+        assert_eq!(ToolInput::from(json!({ "percent": 100 })).brief, "100%");
+        assert_eq!(ToolInput::from(json!({ "percent": null })).brief, "Cleared");
     }
 }
