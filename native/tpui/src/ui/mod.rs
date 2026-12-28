@@ -162,19 +162,26 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
-    let eligible = !phone && crate::render_cache::check_cache_eligibility(&ctx, state, input_snap, had_events);
-    let frame_key = crate::render_cache::compute_frame_key(
-        ctx_uid,
-        input_snap.screen_rect,
-        ppp_bits,
-        atlas_bits,
-        state,
-    );
-
-    crate::render_cache::prepare_full_frame(&ctx, state, input_snap);
-    if eligible && crate::render_cache::should_record_next(state, frame_key) {
-        crate::render_cache::begin_recording();
-    }
+    let replay_active =
+        crate::render_cache::is_replay_enabled() || crate::render_cache::is_recording();
+    let (eligible, frame_key) = if replay_active {
+        let eligible = !phone
+            && crate::render_cache::check_cache_eligibility(&ctx, state, input_snap, had_events);
+        let frame_key = crate::render_cache::compute_frame_key(
+            ctx_uid,
+            input_snap.screen_rect,
+            ppp_bits,
+            atlas_bits,
+            state,
+        );
+        crate::render_cache::prepare_full_frame(&ctx, state, input_snap);
+        if eligible && crate::render_cache::should_record_next(state, frame_key) {
+            crate::render_cache::begin_recording();
+        }
+        (eligible, frame_key)
+    } else {
+        (false, 0)
+    };
 
     // 3. Clipboard shortcuts (image + text paste), active tab drag, and global keyboard shortcuts
     tab_drag::begin_frame(&ctx, state);
@@ -331,17 +338,19 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_discard("the view changed");
     }
 
-    crate::render_cache::finish_full_frame(
-        &ctx,
-        state,
-        frame_key,
-        ctx_uid,
-        input_snap.screen_rect,
-        f32::from_bits(ppp_bits),
-        atlas_bits,
-        input_snap.pointer_pos,
-        eligible,
-    );
+    if replay_active {
+        crate::render_cache::finish_full_frame(
+            &ctx,
+            state,
+            frame_key,
+            ctx_uid,
+            input_snap.screen_rect,
+            f32::from_bits(ppp_bits),
+            atlas_bits,
+            input_snap.pointer_pos,
+            eligible,
+        );
+    }
     frame_stats::show_frame_counter(&ctx, state);
     motion::pop_in(&ctx, crate::render_cache::hud_layer_id());
     flow::end_pass(&ctx, crate::render_cache::hud_layer_id());

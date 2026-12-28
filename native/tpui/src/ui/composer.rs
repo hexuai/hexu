@@ -1514,8 +1514,16 @@ fn show_agent_settings(
             }
         });
     }
+    let may_open_menu = ui.input(|i| {
+        i.pointer.any_released()
+            || i.key_pressed(Key::Enter)
+            || i.key_pressed(Key::Space)
+    });
     let mut model_style = style(model_at);
-    model_style.menu_width = model_menu_width(ui, models);
+    let model_popup_id = ui.make_persistent_id("composer_model");
+    if egui::Popup::is_id_open(ui.ctx(), model_popup_id) || may_open_menu {
+        model_style.menu_width = model_menu_width(ui, models);
+    }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
         if models.is_empty() {
             ui.add_space(6.0);
@@ -1568,10 +1576,18 @@ fn show_agent_settings(
         });
     }
     if let Some(i) = account_at {
-        let details: Vec<_> = agent.accounts.iter().map(|a| account_detail(a)).collect();
-        let rows = agent.accounts.iter().zip(&details);
         let mut account_style = style(i);
-        account_style.menu_width = menu_width(ui, rows.clone().map(|(a, d)| (&*a.label, &**d)));
+        let account_popup_id = ui.make_persistent_id("composer_account");
+        let need_details = egui::Popup::is_id_open(ui.ctx(), account_popup_id) || may_open_menu;
+        let details: Vec<_> = if need_details {
+            agent.accounts.iter().map(|a| account_detail(a)).collect()
+        } else {
+            Vec::new()
+        };
+        if need_details {
+            let rows = agent.accounts.iter().zip(&details);
+            account_style.menu_width = menu_width(ui, rows.map(|(a, d)| (&*a.label, &**d)));
+        }
         select(ui, p, "composer_account", text(i), account_style, |ui| {
             let row = MenuRow {
                 label: "Follow the default",
@@ -1582,7 +1598,7 @@ fn show_agent_settings(
                 *new_account = Some(None);
             }
             menu_separator(ui, p);
-            for (account, detail) in rows {
+            for (account, detail) in agent.accounts.iter().zip(&details) {
                 let row = MenuRow {
                     label: &account.label,
                     detail,

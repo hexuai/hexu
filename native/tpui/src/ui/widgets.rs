@@ -1464,7 +1464,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
 pub fn menu_width<'a>(ui: &Ui, rows: impl Iterator<Item = (&'a str, &'a str)>) -> f32 {
     let width = |text: &str, size: f32| {
         let font = ui_font(Weight::Regular, size);
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+        let galley = cached_no_wrap_galley(ui.painter(), text, font, Color32::PLACEHOLDER);
         galley.size().x
     };
     let widest = rows
@@ -2164,7 +2164,7 @@ pub fn first_baseline(galley: &egui::Galley) -> f32 {
 /// The whole pixel nearest to `y`. A half goes down the page even when `y` is a rounding error
 /// short of it, or texts of one row could end up a pixel apart.
 fn text_pixel(painter: &egui::Painter, y: f32) -> f32 {
-    let scale = painter.ctx().pixels_per_point();
+    let scale = f32::from_bits(frame_render_metrics(painter.ctx()).0);
     (y * scale + 0.05).round() / scale
 }
 

@@ -183,8 +183,14 @@ impl GpuSampler {
         let elapsed_ns = elapsed.map(|d| d.as_secs_f64().max(0.001) * 1e9);
         let mut next_prev_drm = HashMap::new();
 
-        // Only scan /proc/<pid>/fdinfo when there is at least one DRM card on the host.
-        let scan_drm = !self.drm_cards.is_empty();
+        // Only scan /proc/<pid>/fdinfo when at least one DRM card is not already covered by NVML.
+        let scan_drm = self.drm_cards.iter().any(|card| {
+            !card
+                .pci_slot
+                .as_ref()
+                .is_some_and(|slot| covered_slots.contains(slot))
+        });
+        let has_kfd = scan_drm && Path::new("/sys/class/kfd/kfd/proc").is_dir();
         for (&pid, &started) in tracked {
             let mut usage = nvml_procs.get(&pid).copied().unwrap_or_default();
 
@@ -193,6 +199,7 @@ impl GpuSampler {
                     pid,
                     started,
                     elapsed_ns,
+                    has_kfd,
                     &mut next_prev_drm,
                 );
                 usage.utilization = usage.utilization.max(drm_use.utilization);
@@ -214,10 +221,11 @@ impl GpuSampler {
         pid: u32,
         started: u64,
         elapsed_ns: Option<f64>,
+        has_kfd: bool,
         next_prev: &mut HashMap<u32, PrevProcessDrm>,
     ) -> ProcessGpuUse {
         let clients = read_process_drm_fdinfo(&self.proc_root, pid);
-        let kfd_vram = read_kfd_vram(pid);
+        let kfd_vram = if has_kfd { read_kfd_vram(pid) } else { 0 };
         if clients.is_empty() && kfd_vram == 0 {
             return ProcessGpuUse::default();
         }

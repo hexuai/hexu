@@ -126,6 +126,12 @@ pub fn begin_recording() {
     });
 }
 
+/// Whether a frame recording pass is currently active.
+#[inline]
+pub fn is_recording() -> bool {
+    RECORDER.with(|r| r.borrow().is_some())
+}
+
 fn take_recording() -> Option<FrameRecorder> {
     RECORDER.with(|r| r.borrow_mut().take())
 }
