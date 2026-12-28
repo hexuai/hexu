@@ -850,6 +850,23 @@ fn picker_agent_row(
     resp.clicked()
 }
 
+fn pane_candidates<'a>(
+    ids: impl Iterator<Item = &'a String>,
+    eligible: impl Fn(&String) -> bool,
+) -> Vec<&'a String> {
+    // The picker displays only the first 20 distinct eligible tabs, in encounter order.
+    let mut candidates = Vec::new();
+    for id in ids {
+        if eligible(id) && !candidates.contains(&id) {
+            candidates.push(id);
+            if candidates.len() == 20 {
+                break;
+            }
+        }
+    }
+    candidates
+}
+
 fn render_empty_pane(
     ui: &mut Ui,
     state: &AppState,
@@ -860,17 +877,10 @@ fn render_empty_pane(
     let avail = ui.available_rect_before_wrap();
     let box_w = (avail.width() - 32.0).clamp(180.0, 320.0);
     let shown = state.split_visible_agents();
-    let candidates: Vec<String> = state
-        .visual_workspace_tabs()
-        .into_iter()
-        .chain(state.listed_agent_ids.iter().cloned())
-        .filter(|id| state.agents.contains_key(id) && !shown.contains(id))
-        .fold(Vec::new(), |mut acc, id| {
-            if !acc.contains(&id) {
-                acc.push(id);
-            }
-            acc
-        });
+    let tabs = state.visual_workspace_tabs();
+    let candidates = pane_candidates(tabs.iter().chain(&state.listed_agent_ids), |id| {
+        state.agents.contains_key(id) && !shown.contains(id)
+    });
     // The list ends in the middle of a row where there are more.
     let row = ui_row(MENU_ROW_HEIGHT);
     let list = row * (candidates.len() as f32).min(6.5);
@@ -900,7 +910,7 @@ fn render_empty_pane(
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(list).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            for id in candidates.iter().take(20) {
+                            for id in candidates {
                                 if let Some(entry) = state.agents.get(id)
                                     && picker_agent_row(
                                         ui,
@@ -956,6 +966,17 @@ mod tests {
         };
         let mut out = ctx.run_ui(raw, |ui| render_app(ui, state));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn pane_picker_stops_after_twenty_distinct_eligible_agents() {
+        let ids: Vec<_> = (0..24).map(|i| i.to_string()).collect();
+        let tabs = [&ids[3], &ids[1], &ids[3], &ids[0]];
+        let listed = ids[..21].iter().chain(std::iter::once_with(|| panic!("read past visible choices")));
+        let choices = pane_candidates(tabs.into_iter().chain(listed), |id| id != "0");
+        let expected: Vec<_> = [3, 1, 2].into_iter().chain(4..=20).map(|i| &ids[i]).collect();
+        assert_eq!(choices, expected);
+        assert!(pane_candidates(ids.iter(), |_| false).is_empty());
     }
 
     #[test]

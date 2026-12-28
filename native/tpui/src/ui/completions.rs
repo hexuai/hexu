@@ -15,6 +15,7 @@ use fastframe_fonts::Weight;
 use std::{cmp::Reverse, ops::Range};
 
 const MAX_WIDTH: f32 = 620.0;
+const MIXED_SESSION_LIMIT: usize = 3;
 
 /// The part of a message that the list completes, as bytes of the text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -125,8 +126,22 @@ fn token_at(draft: &str, cursor: Option<usize>) -> Option<Token> {
 
 /// How well `name` fits what was typed, smaller being better.
 fn rank(name: &str, query: &str) -> Option<u8> {
-    let (name, query) = (name.to_lowercase(), query.to_lowercase());
-    let at = name.find(&query)?;
+    rank_lowered(name, &query.to_lowercase(), &mut String::new())
+}
+
+fn rank_lowered(name: &str, query: &str, scratch: &mut String) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    if name.is_ascii() {
+        scratch.clear();
+        scratch.push_str(name);
+        scratch.make_ascii_lowercase();
+    } else {
+        *scratch = name.to_lowercase();
+    }
+    let name = scratch.as_str();
+    let at = name.find(query)?;
     let word_start = name[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
     Some(match at {
         0 => 0,
@@ -173,16 +188,42 @@ fn session_offers<'a>(
     agents: impl Iterator<Item = (&'a String, &'a AgentEntry)>,
     limit: usize,
 ) -> Vec<Offer> {
-    let mut matches: Vec<_> = agents
-        .filter(|(id, _)| Some(id.as_str()) != current)
-        .filter_map(|(id, entry)| {
-            let title = entry.snapshot.display_title();
-            let score = rank(title, query).into_iter().chain(rank(id, query)).min()?;
-            Some((score, Reverse(entry.updated_secs), title, id, entry))
-        })
-        .collect();
-    matches.sort_unstable_by_key(|&(score, updated, title, id, _)| (score, updated, title, id));
-    matches.into_iter().take(limit).map(|(_, _, title, id, entry)| Offer {
+    let query = query.to_lowercase();
+    let mut scratch = String::new();
+    let mut matches = Vec::new();
+    for (id, entry) in agents {
+        if current == Some(id.as_str()) {
+            continue;
+        }
+        let title = entry.snapshot.display_title();
+        let title_score = rank_lowered(title, &query, &mut scratch);
+        let score = match title_score {
+            Some(0) => 0,
+            other => {
+                let by_id = rank_lowered(id, &query, &mut scratch);
+                let Some(score) = other.into_iter().chain(by_id).min() else { continue };
+                score
+            }
+        };
+        let key = (score, Reverse(entry.updated_secs), title, id);
+        if limit <= MIXED_SESSION_LIMIT {
+            // Insertion sort keeps the best three keys ordered. Larger lists use a full sort.
+            // https://doc.rust-lang.org/std/primitive.slice.html#method.partition_point
+            let at = matches.partition_point(|(existing, _)| *existing < key);
+            if at < limit {
+                if matches.len() == limit {
+                    matches.pop();
+                }
+                matches.insert(at, (key, entry));
+            }
+        } else {
+            matches.push((key, entry));
+        }
+    }
+    if limit > MIXED_SESSION_LIMIT {
+        matches.sort_unstable_by_key(|&(key, _)| key);
+    }
+    matches.into_iter().take(limit).map(|((_, _, title, id), entry)| Offer {
         label: title.to_owned(),
         after: format!("{} · {id}", entry.project_label),
         detail: String::new(),
@@ -214,7 +255,7 @@ impl Completions<'_> {
             if let Some(query) = token.query.strip_prefix("session:") {
                 return session_offers(query, self.agent_id, state.agents.iter(), usize::MAX);
             }
-            let sessions = session_offers(&token.query, self.agent_id, state.agents.iter(), 3);
+            let sessions = session_offers(&token.query, self.agent_id, state.agents.iter(), MIXED_SESSION_LIMIT);
             let hits = self.cwd.map(|cwd| state.files_for(cwd, &token.query)).unwrap_or_default();
             let mut offers: Vec<_> = hits.iter().map(file_offer).collect();
             let at = offers.len().min(3);
