@@ -631,14 +631,14 @@ impl MdBlock {
                 let galley = cache.get_or_build_galley(ui, p, size, width, || {
                     build_inline_job(spans, p, size, Weight::SemiBold, color)
                 });
-                inline_text(ui, p, galley, spans);
+                inline_text(ui, p, galley, spans, cwd);
             }
             BlockKind::Paragraph { spans } => {
                 let width = ui.available_width();
                 let galley = cache.get_or_build_galley(ui, p, size, width, || {
                     build_inline_job(spans, p, size, Weight::Regular, color)
                 });
-                inline_text(ui, p, galley, spans);
+                inline_text(ui, p, galley, spans, cwd);
             }
             BlockKind::Image { alt, src } => {
                 let width = ui.available_width();
@@ -703,7 +703,7 @@ impl MdBlock {
                 let first_row = galley.rows.first().map_or(size, |row| row.size.y);
                 let pos = ui.cursor().left_top();
                 paint_list_marker(ui, p, *marker, *depth, pos, first_row, size);
-                inline_text(ui, p, galley, spans);
+                inline_text(ui, p, galley, spans, cwd);
             }
             BlockKind::Table {
                 alignments,
@@ -711,7 +711,7 @@ impl MdBlock {
                 rows,
             } => {
                 let size = style.font_size - 1.0;
-                render_table(ui, idx, alignments, *has_header, rows, p, size, color);
+                render_table(ui, idx, alignments, *has_header, rows, p, size, color, cwd);
             }
             BlockKind::Rule => hairline(ui, p),
         }
@@ -782,7 +782,14 @@ fn paint_list_marker(
 }
 
 /// Shows selectable text whose links open on click and carry their address as a tooltip.
-fn inline_text(ui: &mut Ui, p: &Palette, galley: Arc<Galley>, spans: &[InlineSpan]) {
+/// Links to files are relative to `cwd`.
+fn inline_text(
+    ui: &mut Ui,
+    p: &Palette,
+    galley: Arc<Galley>,
+    spans: &[InlineSpan],
+    cwd: Option<&str>,
+) {
     let slot = find::slot(ui);
     let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
     find::mark(ui, slot, resp.rect.min, &galley);
@@ -837,9 +844,12 @@ fn inline_text(ui: &mut Ui, p: &Palette, galley: Arc<Galley>, spans: &[InlineSpa
     };
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     if resp.clicked() {
-        if let Err(err) = crate::browser::open_external_url(url) {
+        if let Err(err) = crate::browser::open_link(url, cwd) {
             log::warn!("failed to open markdown link {url}: {err}");
-            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            // Anything else would open relative to the folder tpui was started in.
+            if crate::browser::is_safe_external_url(url) {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
         }
     }
     // A tooltip is placed by `interact_rect`.
@@ -982,6 +992,7 @@ fn render_table(
     p: &Palette,
     font_size: f32,
     color: Color32,
+    cwd: Option<&str>,
 ) {
     const PAD_X: f32 = 12.0;
     const PAD_Y: f32 = 7.0;
@@ -1072,7 +1083,7 @@ fn render_table(
                                 .max_rect(Rect::from_min_size(min, galley.size()))
                                 .layout(Layout::top_down(Align::Min)),
                         );
-                        inline_text(&mut cell_ui, p, galley, &row[c].spans);
+                        inline_text(&mut cell_ui, p, galley, &row[c].spans, cwd);
                         x += width;
                     }
                     if r + 1 < row_count {

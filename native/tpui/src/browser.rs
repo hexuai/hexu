@@ -378,6 +378,48 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
     spawn_system_opener(&target)
 }
 
+/// Opens a link from a message or document: a web address, or a file that is relative to `cwd`.
+pub fn open_link(link: &str, cwd: Option<&str>) -> Result<(), String> {
+    match linked_file(link, cwd) {
+        Some(path) => open_external_file(&path),
+        None => open_external_url(link),
+    }
+}
+
+/// The file `link` names, or `None` for a web address. The file may be missing. A name can be
+/// percent-encoded and can end in a position such as `#L12` or `:12:3`.
+fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let link = link.trim();
+    if link.is_empty() || link.starts_with('#') || is_safe_external_url(link) {
+        return None;
+    }
+    let resolve = |name: &str| match name.strip_prefix("~/") {
+        Some(rest) => Some(PathBuf::from(std::env::var_os("HOME")?).join(rest)),
+        None if Path::new(name).is_absolute() => Some(PathBuf::from(name)),
+        None => Some(Path::new(cwd.filter(|cwd| !cwd.trim().is_empty())?).join(name)),
+    };
+    let decoded = crate::wayland_dnd::percent_decode(link);
+    let name = decoded.split('#').next().unwrap_or_default();
+    let is_position = |c: char| c.is_ascii_digit() || c == ':';
+    let without_position = name.trim_end_matches(is_position);
+    let without_position = match name[without_position.len()..].find(':') {
+        Some(at) => &name[..without_position.len() + at],
+        None => name,
+    };
+    let found = [link, &decoded, name, without_position]
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .filter_map(resolve)
+        .find(|path| path.exists());
+    // Without a file, "example.com/docs" and "localhost:3000" are web addresses.
+    let host = link.split(['/', '?', '#']).next().unwrap_or_default();
+    let is_path = host.is_empty()
+        || matches!(host, "." | ".." | "~")
+        || Path::new(link).is_absolute()
+        || (link.contains('/') && !host.contains(['.', ':']) && host != "localhost");
+    found.or_else(|| is_path.then(|| resolve(without_position)).flatten())
+}
+
 /// Opens a local file (such as an HTML preview) in the user's system browser/handler.
 pub fn open_external_file(path: &Path) -> Result<(), String> {
     if !path.exists() {
@@ -3166,6 +3208,37 @@ mod tests {
         assert!(!is_safe_external_url("javascript:alert(1)"));
         assert!(is_safe_external_url("https://paseo.sh"));
         assert!(is_safe_external_url("file:///tmp/test.html"));
+    }
+
+    #[test]
+    fn links_to_files_are_relative_to_the_workspace() {
+        let root = std::env::temp_dir().join(format!("tpui-links-{}", new_uuid_v4()));
+        std::fs::create_dir_all(root.join("dist/Vibe")).unwrap();
+        for name in ["dist/Vibe/reggae.m4a", "dist/my song.m4a", "README.md"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let cwd = root.to_str().unwrap();
+        let file = |link: &str| linked_file(link, Some(cwd));
+        let song = root.join("dist/Vibe/reggae.m4a");
+        assert_eq!(file("dist/Vibe/reggae.m4a"), Some(song.clone()));
+        assert_eq!(file(song.to_str().unwrap()), Some(song.clone()));
+        assert_eq!(file("dist/my%20song.m4a"), Some(root.join("dist/my song.m4a")));
+        for link in ["README.md", "README.md#L12", "README.md:12", "README.md:12:3"] {
+            assert_eq!(file(link), Some(root.join("README.md")), "{link}");
+        }
+        assert_eq!(file("dist/gone.m4a"), Some(root.join("dist/gone.m4a")));
+        assert!(open_link("dist/gone.m4a", Some(cwd)).is_err());
+        for link in [
+            "https://paseo.sh/docs",
+            "mailto:a@example.com",
+            "example.com/docs",
+            "localhost:3000/a",
+            "#usage",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(file(link), None, "{link}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
