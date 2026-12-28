@@ -96,6 +96,7 @@ pub enum ActiveView {
     Subscriptions,
     Aliases,
     Cleanup,
+    Yolo,
     AotPlugin,
     Settings,
     AgentGraph,
@@ -1271,6 +1272,42 @@ fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
     crate::motion::status_changed(&agent.id, workspace, before, agent.agent_status());
 }
 
+fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &str) -> bool {
+    let notice_at = match item {
+        TimelineItem::Plugin { plugin_id, kind, data, .. }
+            if plugin_id == "paseo-subscriptions" && kind == "zerosub-switch" =>
+        {
+            let stopped = matches!(data["reason"].as_str(), Some("limit" | "exhausted"))
+                && data["outcome"].as_str() == Some("stayed")
+                && data["continued"].as_bool() != Some(true)
+                && data["continuedIn"].is_null();
+            stopped.then(|| data["at"].as_str().unwrap_or(timestamp))
+        }
+        TimelineItem::AssistantMessage { text, .. } if agent.provider == "claude" => {
+            let notice = text.to_lowercase().replace('’', "'");
+            let stopped = (notice.starts_with("you've hit your ") || notice.starts_with("you've reached your "))
+                && notice.contains("limit")
+                && notice.contains("·")
+                && notice.contains("reset");
+            stopped.then_some(timestamp)
+        }
+        _ => None,
+    };
+    let Some(at) = notice_at.and_then(|at| at.parse::<jiff::Timestamp>().ok()) else {
+        return false;
+    };
+    if agent.rate_limit_notice_at.is_some_and(|previous| previous >= at) {
+        return false;
+    }
+    let before = agent.agent_status();
+    agent.rate_limit_notice_at = Some(at);
+    let changed = agent.agent_status() != before;
+    if changed {
+        note_status(agent, before);
+    }
+    changed
+}
+
 pub struct AppState {
     pub client: Option<DaemonClientHandle>,
     pub daemon_url: String,
@@ -1679,10 +1716,14 @@ impl AppState {
 
     /// Leaves any built-in plugin view that is currently disabled.
     pub fn enforce_active_view_enabled(&mut self) {
+        if !self.config.builtin_plugin_uis.use_yolo() {
+            self.disable_yolo_mode();
+        }
         let disabled = match self.active_view {
             ActiveView::Subscriptions => !self.use_builtin_subscriptions(),
             ActiveView::Aliases => !self.use_builtin_aliases(),
             ActiveView::Cleanup => !self.use_builtin_cleanup(),
+            ActiveView::Yolo => !self.config.builtin_plugin_uis.use_yolo(),
             ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
@@ -2639,9 +2680,9 @@ impl AppState {
         id.map(String::as_str)
     }
 
-    /// Runs the process sampler while something shows its figures, and takes its latest sample.
+    /// Runs the process sampler while a view uses its data and takes its latest sample.
     pub fn poll_processes(&mut self, ctx: &egui::Context) -> bool {
-        let shown = self.active_view == ActiveView::Processes || self.config.show_cpu_use;
+        let shown = self.active_view == ActiveView::Processes || self.config.show_cpu_use || self.vibe.tracks_resources();
         let active = shown && self.sees_processes();
         self.processes.set_active(active, ctx);
         let view = (active && self.active_view == ActiveView::Processes)
@@ -2971,7 +3012,7 @@ impl AppState {
                     let list: Vec<_> = list.into_iter().map(entry).collect();
                     self.graph.add_archived(list);
                 }
-                DaemonEvent::AgentUpsert(snap, proj) => {
+                DaemonEvent::AgentUpsert(mut snap, proj) => {
                     if snap.archived_at.is_some() {
                         self.agents.remove(&snap.id);
                         self.staged_switches.remove(&snap.id);
@@ -2987,8 +3028,13 @@ impl AppState {
                         let existing_proj =
                             proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
                         if let Some(before) = self.agents.get(&snap.id) {
-                            let before = before.snapshot.agent_status();
-                            note_status(&snap, before);
+                            let previous = &before.snapshot;
+                            if snap.provider == previous.provider
+                                && (!snap.is_running() || previous.is_running())
+                            {
+                                snap.rate_limit_notice_at = previous.rate_limit_notice_at;
+                            }
+                            note_status(&snap, previous.agent_status());
                         }
                         let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
                         if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
@@ -3083,6 +3129,13 @@ impl AppState {
                 }
                 DaemonEvent::TimelineLoaded { agent_id, page } => {
                     let is_open = self.open_tabs.contains(&agent_id);
+                    if !page.is_older
+                        && let Some(entry) = self.agents.get_mut(&agent_id)
+                    {
+                        for row in &page.entries {
+                            agents_dirty |= note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp);
+                        }
+                    }
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
                         tl.load(&agent_id, page);
                         tl.current = is_open;
@@ -3096,6 +3149,9 @@ impl AppState {
                     self.load_next_timeline();
                 }
                 DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    if let Some(entry) = self.agents.get_mut(&agent_id) {
+                        agents_dirty |= note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp);
+                    }
                     if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if plugin_id == "paseo-subscriptions")
                     {
                         self.refresh_subscriptions();
@@ -5575,7 +5631,7 @@ impl AppState {
     pub fn request_toggle_yolo_mode(&mut self) {
         if self.yolo_mode {
             self.disable_yolo_mode();
-        } else {
+        } else if self.config.builtin_plugin_uis.use_yolo() {
             self.yolo_confirm_open = true;
         }
     }
@@ -5583,6 +5639,9 @@ impl AppState {
     /// Turns YOLO mode on and approves any approval requests already waiting.
     pub fn enable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
+        if !self.config.builtin_plugin_uis.use_yolo() {
+            return;
+        }
         self.vibe.brought_yolo = false;
         self.yolo_mode = true;
         let approved = self.auto_approve_all_pending_permissions();
@@ -5708,7 +5767,7 @@ impl AppState {
         self.apply_dictation_actions(ctx, acts);
     }
 
-    /// Opens Vibe Mode, which has YOLO mode on.
+    /// Opens Vibe Mode and turns on YOLO mode when the built-in UI is selected.
     pub fn enter_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             return;
@@ -5732,7 +5791,7 @@ impl AppState {
             self.dictation.listen_mode = ListenMode::HandsFree;
             self.dictation.start_mic(Some(ctx.clone()));
         }
-        if !self.yolo_mode {
+        if !self.yolo_mode && self.config.builtin_plugin_uis.use_yolo() {
             self.enable_yolo_mode();
             self.vibe.brought_yolo = true;
         }
@@ -6117,6 +6176,46 @@ mod tests {
     }
 
     #[test]
+    fn yolo_plugin_ui_mode_switches_away_from_standalone_auto_approval() {
+        use crate::config::PluginUiMode;
+
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig {
+                experimental_aot_plugins: true,
+                ..AppConfig::default()
+            },
+        );
+        state.open_view(ActiveView::Yolo);
+        assert_eq!(state.active_view, ActiveView::Yolo);
+        assert!(!state.lists_compiled("paseo-yolo"));
+        state.enable_yolo_mode();
+        assert!(state.yolo_mode);
+
+        state.config.set_plugin_ui_mode("paseo-yolo", PluginUiMode::Plugin);
+        state.enforce_active_view_enabled();
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert!(state.lists_compiled("paseo-yolo"));
+        assert!(!state.yolo_mode);
+        state.request_toggle_yolo_mode();
+        assert!(!state.yolo_confirm_open);
+        state.enter_vibe_mode(&egui::Context::default());
+        assert!(!state.yolo_mode);
+
+        state.config.set_plugin_ui_mode("paseo-yolo", PluginUiMode::Off);
+        assert!(!state.lists_compiled("paseo-yolo"));
+        state.config.set_plugin_ui_mode("paseo-yolo", PluginUiMode::BuiltIn);
+        assert!(!state.lists_compiled("paseo-yolo"));
+        state.open_view(ActiveView::Yolo);
+        assert_eq!(state.active_view, ActiveView::Yolo);
+        assert!(!state.yolo_mode);
+    }
+
+    #[test]
     fn disabling_plugin_ui_components_uses_builtin_when_available_and_keeps_daemon_plugin() {
         use crate::config::PluginUiMode;
 
@@ -6132,11 +6231,11 @@ mod tests {
             },
         );
 
-        // Built-in UIs default on and suppress compiled UI components for all 6 built-in plugins.
         for id in [
             "paseo-subscriptions",
             "paseo-alias",
             "paseo-cleanup",
+            "paseo-yolo",
             "better-paseo",
             "paseo-daybreak",
             "nested-workspaces",

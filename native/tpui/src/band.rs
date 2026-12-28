@@ -27,6 +27,60 @@ const MAX_CALLS: usize = 32;
 const CHORD_BEATS: f64 = 8.0;
 pub const MAX_VOLUME: u8 = 10;
 
+/// Modulation depths in the range 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Load {
+    pub cpu: f32,
+    pub memory: f32,
+    pub disk: f32,
+}
+
+impl Load {
+    pub fn from_sample(sample: crate::processes::PerfSample, cores: usize, ram: u64) -> Self {
+        let io = sample.disk_read.saturating_add(sample.disk_write) as f32;
+        Self {
+            cpu: (sample.cpu / (100.0 * cores.max(1) as f32)).clamp(0.0, 1.0).sqrt(),
+            memory: if ram == 0 { 0.0 } else { (sample.memory as f32 / ram as f32).min(1.0).sqrt() },
+            disk: io / (io + 4.0 * 1024.0 * 1024.0),
+        }
+    }
+}
+
+/// Instrumentation is independent of the mood's key and tempo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundStyle {
+    #[default]
+    Orbit,
+    Focus,
+    Drive,
+    Reggae,
+    Classic,
+}
+
+impl SoundStyle {
+    pub const ALL: [Self; 5] = [Self::Orbit, Self::Focus, Self::Drive, Self::Reggae, Self::Classic];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Orbit => "Orbit",
+            Self::Focus => "Focus",
+            Self::Drive => "Drive",
+            Self::Reggae => "Reggae",
+            Self::Classic => "Classic",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Orbit => "Organ, strings and deep swells",
+            Self::Focus => "Soft keys and a quiet drone",
+            Self::Drive => "Pulsing bass and sequenced synth",
+            Self::Reggae => "Offbeat chords and one-drop drums",
+            Self::Classic => "Original bells, plucks and drums",
+        }
+    }
+}
+
 /// The colours and the key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mood {
@@ -216,6 +270,8 @@ impl Seat {
 /// What the sound thread needs for the next moment.
 pub struct Score {
     pub mood: Mood,
+    pub style: SoundStyle,
+    pub load: Load,
     pub notes: Vec<Note>,
     pub working: usize,
     pub waiting: usize,
@@ -226,6 +282,8 @@ pub struct Score {
 #[derive(Debug, Default)]
 struct Stage {
     mood: Mood,
+    style: SoundStyle,
+    load: Load,
     seats: Vec<Seat>,
     unplayed: VecDeque<Note>,
     tally: Tally,
@@ -470,6 +528,18 @@ impl Band {
         self.stage().mood = mood;
     }
 
+    pub fn style(&self) -> SoundStyle {
+        self.stage().style
+    }
+
+    pub fn set_style(&self, style: SoundStyle) {
+        self.stage().style = style;
+    }
+
+    pub fn set_load(&self, load: Load) {
+        self.stage().load = load;
+    }
+
     pub fn volume(&self) -> u8 {
         self.volume.load(Ordering::Relaxed)
     }
@@ -498,6 +568,8 @@ impl Band {
         let loudness = f32::from(self.volume()) / f32::from(MAX_VOLUME);
         Score {
             mood: stage.mood,
+            style: stage.style,
+            load: stage.load,
             working: count(AgentStatus::Running),
             waiting: count(AgentStatus::NeedsInput),
             gain: if self.hushed.load(Ordering::Relaxed) { 0.0 } else { loudness * loudness },

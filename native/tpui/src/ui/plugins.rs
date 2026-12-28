@@ -1,4 +1,4 @@
-//! Screens for `paseo-subscriptions`, `paseo-alias` and `paseo-cleanup`, and the task board.
+//! Built-in and compiled plugin screens.
 
 use crate::flow;
 use crate::motion;
@@ -28,6 +28,30 @@ use fastframe_fonts::Weight;
 use serde_json::json;
 
 pub const PAGE_WIDTH: f32 = 860.0;
+
+pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let enabled = state.yolo_mode;
+    page(ui, "paseo_yolo_screen", PAGE_WIDTH, |ui| {
+        let subtitle = "Automatically approve agent permission requests in this app.";
+        page_header(ui, &p, "YOLO mode", subtitle, |ui| {
+            let (kind, label) = if enabled {
+                (ButtonKind::Secondary, "Turn off")
+            } else {
+                (ButtonKind::Danger, "Enable YOLO mode")
+            };
+            if TextButton::new(kind, label).show(ui, &p).clicked() {
+                state.request_toggle_yolo_mode();
+            }
+        });
+        let (tone, detail) = if enabled {
+            (Tone::Warning, "YOLO mode is on. Agent permission requests are approved automatically.")
+        } else {
+            (Tone::Neutral, "YOLO mode is off.")
+        };
+        notice(ui, &p, Icon::Zap, tone, detail);
+    });
+}
 
 /// A bordered list whose rows run edge to edge.
 pub fn list_card(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui)) {

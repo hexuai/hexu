@@ -10,7 +10,7 @@ pub fn set_target_format(ctx: &egui::Context, format: wgpu::TextureFormat) {
 
 struct Corona {
     format: wgpu::TextureFormat,
-    params: [f32; 16],
+    params: [f32; 20],
 }
 
 pub(super) fn paint(painter: &Painter, scene: &Scene) {
@@ -22,6 +22,7 @@ pub(super) fn paint(painter: &Painter, scene: &Scene) {
     let center = (scene.record.center - rect.min) / scene.record.radius;
     let [r, g, b, _] = scene.near.to_normalized_gamma_f32();
     let [x, y, z, _] = scene.far.to_normalized_gamma_f32();
+    let focus = (scene.lens.focus - scene.record.center) / scene.record.radius;
     let params = [
         span.x,
         span.y,
@@ -39,6 +40,10 @@ pub(super) fn paint(painter: &Painter, scene: &Scene) {
         y,
         z,
         f32::from(format.is_srgb()),
+        focus.x,
+        focus.y,
+        scene.lens.strength,
+        scene.record.radius,
     ];
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, Corona { format, params }));
 }
@@ -79,7 +84,7 @@ impl Pipeline {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Vibe parameters"),
-            size: size_of::<[f32; 16]>() as u64,
+            size: size_of::<[f32; 20]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

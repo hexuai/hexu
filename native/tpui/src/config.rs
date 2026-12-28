@@ -503,6 +503,8 @@ pub struct BuiltinPluginUisConfig {
     #[serde(default = "default_true")]
     pub cleanup: bool,
     #[serde(default = "default_true")]
+    pub yolo: bool,
+    #[serde(default = "default_true")]
     pub better_paseo: bool,
     #[serde(default = "default_true")]
     pub daybreak: bool,
@@ -517,6 +519,7 @@ impl Default for BuiltinPluginUisConfig {
             subscriptions: true,
             aliases: true,
             cleanup: true,
+            yolo: true,
             better_paseo: true,
             daybreak: true,
             nested_workspaces: true,
@@ -537,6 +540,10 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.cleanup
     }
 
+    pub const fn use_yolo(&self) -> bool {
+        self.enabled && self.yolo
+    }
+
     pub const fn use_better_paseo(&self) -> bool {
         self.enabled && self.better_paseo
     }
@@ -555,6 +562,7 @@ impl BuiltinPluginUisConfig {
             "paseo-subscriptions"
                 | "paseo-alias"
                 | "paseo-cleanup"
+                | "paseo-yolo"
                 | "better-paseo"
                 | "paseo-daybreak"
                 | "nested-workspaces"
@@ -566,6 +574,7 @@ impl BuiltinPluginUisConfig {
             "paseo-subscriptions" => self.use_subscriptions(),
             "paseo-alias" => self.use_aliases(),
             "paseo-cleanup" => self.use_cleanup(),
+            "paseo-yolo" => self.use_yolo(),
             "better-paseo" => self.use_better_paseo(),
             "paseo-daybreak" => self.use_daybreak(),
             "nested-workspaces" => self.use_nested_workspaces(),
@@ -578,6 +587,7 @@ impl BuiltinPluginUisConfig {
             "paseo-subscriptions" => self.subscriptions = enabled,
             "paseo-alias" => self.aliases = enabled,
             "paseo-cleanup" => self.cleanup = enabled,
+            "paseo-yolo" => self.yolo = enabled,
             "better-paseo" => self.better_paseo = enabled,
             "paseo-daybreak" => self.daybreak = enabled,
             "nested-workspaces" => self.nested_workspaces = enabled,
@@ -830,6 +840,7 @@ impl AppConfig {
                         subscriptions: false,
                         aliases: false,
                         cleanup: false,
+                        yolo: false,
                         better_paseo: false,
                         daybreak: false,
                         nested_workspaces: false,

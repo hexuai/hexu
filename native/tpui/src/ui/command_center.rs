@@ -93,6 +93,7 @@ enum Page {
     Subscriptions,
     Aliases,
     Cleanup,
+    Yolo,
 }
 
 impl Page {
@@ -105,6 +106,7 @@ impl Page {
             Self::Subscriptions => ActiveView::Subscriptions,
             Self::Aliases => ActiveView::Aliases,
             Self::Cleanup => ActiveView::Cleanup,
+            Self::Yolo => ActiveView::Yolo,
         }
     }
 
@@ -119,12 +121,13 @@ impl Page {
             }
             Self::Aliases => state.use_builtin_aliases() && state.has_plugin("paseo-alias"),
             Self::Cleanup => state.use_builtin_cleanup() && state.has_plugin("paseo-cleanup"),
+            Self::Yolo => state.config.builtin_plugin_uis.use_yolo(),
         }
     }
 }
 
 impl Command {
-    const ALL: [Self; 58] = [
+    const ALL: [Self; 59] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -154,6 +157,7 @@ impl Command {
         Self::Open(Page::Subscriptions),
         Self::Open(Page::Aliases),
         Self::Open(Page::Cleanup),
+        Self::Open(Page::Yolo),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Terminals),
@@ -207,6 +211,7 @@ impl Command {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Open(page) => page.is_available(state),
+            Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::NewAgentInWorkspace | Self::TogglePinWorkspace | Self::ArchiveWorkspace => {
                 state.selected_workspace_id.is_some()
             }
@@ -293,6 +298,7 @@ impl Command {
             Self::Open(Page::Subscriptions) => "Subscriptions",
             Self::Open(Page::Aliases) => "Aliases",
             Self::Open(Page::Cleanup) => "Cleanup",
+            Self::Open(Page::Yolo) => "YOLO mode",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Terminals) => "Explorer: terminals",
@@ -364,6 +370,7 @@ impl Command {
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
             Self::Open(Page::Aliases) => "slash shortcuts prompts macros",
             Self::Open(Page::Cleanup) => "stuck prune sweep",
+            Self::Open(Page::Yolo) => "auto approve permissions",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Terminals) => "shell console bash",
@@ -423,6 +430,7 @@ impl Command {
             Self::Open(Page::Subscriptions) => Icon::Gauge,
             Self::Open(Page::Aliases) => Icon::SquareSlash,
             Self::Open(Page::Cleanup) => Icon::BrushCleaning,
+            Self::Open(Page::Yolo) => Icon::Zap,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Terminals) => Icon::SquareTerminal,

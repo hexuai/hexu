@@ -3,6 +3,7 @@ struct Params {
     clock: vec4f,
     inner: vec4f,
     outer: vec4f,
+    lens: vec4f,
 }
 @group(0) @binding(0) var<uniform> s: Params;
 
@@ -36,11 +37,41 @@ fn rotate(p: vec2f, angle: f32) -> vec2f {
     return p * d.x + vec2f(-p.y, p.x) * d.y;
 }
 
+// The light source is just beyond the planet's horizon.
+fn horizon(p: vec2f, t: f32, hue: vec3f) -> vec3f {
+    let width = s.view.x * .5;
+    let radius = clamp((width-1.)*.36, .18, .54);
+    let center = vec2f(width*.87 + .12*sin(.12*t), -.69 + .13*cos(t*.16));
+    let u = (p-center)/radius;
+    let r = length(u);
+    if r > 2.5 { return vec3f(0.); }
+    let sun = normalize(vec2f(-.85,.43+.24*sin(.21*t)));
+    let light = max(0., dot(sun,u) / max(.01,r));
+    let air = vec3f(1.,.54,.2);
+    let rim = mix(hue,air,light*light);
+    let altitude = abs(r-1.);
+    var color = rim*(.09+light*light)*(.94*exp2(-altitude*96.) + .3*exp2(-altitude*12.));
+    if r < 1. {
+        let globe = vec3f(u, sqrt(max(0.,1.-r*r)));
+        let shade = max(0., dot(globe, vec3f(sun,-.78)));
+        let q = rotate(u, .25) * vec2f(4.,18.) + vec2f(.14*t,globe.z*2.4);
+        let clouds = noise(q + noise(q*.53)) * .45 + noise(q*3.)*.25 + noise(q*7.2)*.3;
+        color += (.04+shade*shade)*mix(hue, air, shade) * clouds*.55;
+    }
+    let flare = u-sun;
+    color += vec3f(1.,.82,.53)*(exp2(-length(flare)*9.) + .6*exp2(-length(flare*vec2f(1.7,130.))));
+    return color * (1.-smoothstep(1.8,2.5,r));
+}
+
 @fragment
 fn fragment(v: Vertex) -> @location(0) vec4f {
-    let p = v.point;
+    let delta = v.point - s.lens.xy;
+    let square = dot(delta,delta) * s.lens.w * s.lens.w;
+    let edgeFade = max(0., 1. - square / 25600.);
+    let pull = s.lens.z * edgeFade * edgeFade * min(3.6, 3969. / (square + 256.));
+    let p = v.point - delta * (pull * inverseSqrt(1. + pull*pull));
     let r = length(p);
-    if r < .996 || r > 3.4 { return vec4f(0.); }
+    if r < .996 || abs(p.y) > 1.16 { return vec4f(0.); }
 
     let t = s.clock.x;
     let spin = s.clock.y;
@@ -77,8 +108,19 @@ fn fragment(v: Vertex) -> @location(0) vec4f {
     let hot = mix(s.inner.rgb, vec3f(1., .9, .74), .55);
     color += power * (hot * front + hue * (.75 * echo + wake)) * (.3 + .9 * side) * (.35 + gas);
 
+    // Parallel planes above and below the lens stretch into the distance.
+    let ray = rotate(p, .24 - .13*sin(t*.23));
+    let plane = vec2f(ray.x, 1.) / max(.04,abs(ray.y));
+    let cells = plane*vec2f(1.5, 2.2) - vec2f(0., spin);
+    let lines = abs(fract(cells+.5)-.5);
+    let edge = min(lines.x,lines.y) / (1.+plane.y*.32);
+    let beam = exp2(-edge*105.) + .25*exp2(-edge*19.);
+    let floorGlow = smoothstep(.14,.65,abs(ray.y)) * smoothstep(.08,.51,h);
+    let glass = hash(floor(cells));
+    let lattice = (.15*beam + .045*glass*glass) * floorGlow * mix(hue,hot,.42);
     var alpha = 0.;
-    color *= veil * (1. - smoothstep(.68, 1.08, abs(p.y)));
+    color = color * veil + lattice + horizon(p,t,hue);
+    color *= 1. - smoothstep(.85, 1.1, abs(p.y));
     if s.inner.w < .5 {
         alpha = clamp(max(color.r, max(color.g, color.b)), 0., .52);
         color = hue * alpha * .55;

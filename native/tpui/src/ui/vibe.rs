@@ -8,7 +8,7 @@ mod sky;
 
 pub use sky::set_target_format;
 
-use crate::band::{Band, MAX_VOLUME, Mood, Note, Seat, TURN, Tally, Touch};
+use crate::band::{Band, Load, MAX_VOLUME, Mood, Note, Seat, SoundStyle, TURN, Tally, Touch};
 use crate::dictation::{DictationPhase, ListenMode};
 use crate::icons::Icon;
 use crate::motion;
@@ -63,12 +63,20 @@ pub enum VibeLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Taste {
     mood: Mood,
+    #[serde(default)]
+    style: SoundStyle,
+    #[serde(default = "sync_default")]
+    sync_resources: bool,
     layout: VibeLayout,
     #[serde(default)]
     potato: bool,
     muted: bool,
     volume: u8,
     hands_free: bool,
+}
+
+fn sync_default() -> bool {
+    true
 }
 
 struct SentEcho {
@@ -95,6 +103,8 @@ pub struct VibeState {
     card: Option<(String, f64)>,
     sky: sky::Sky,
     panel_lamps: Option<egui::TextureHandle>,
+    sync_resources: bool,
+    next_sample: f64,
     last_frame: Option<Instant>,
     pointer: Option<Pos2>,
     pointer_moved: f64,
@@ -130,6 +140,8 @@ impl VibeState {
             card: None,
             sky: sky::Sky::default(),
             panel_lamps: None,
+            sync_resources: sync_default(),
+            next_sample: 0.0,
             last_frame: None,
             pointer: None,
             pointer_moved: 0.0,
@@ -156,6 +168,8 @@ impl VibeState {
             self.layout = taste.layout;
             self.potato = taste.potato;
             self.band.set_mood(taste.mood);
+            self.band.set_style(taste.style);
+            self.sync_resources = taste.sync_resources;
             self.band.set_volume(taste.volume);
         }
         if !taste.is_some_and(|taste| taste.muted) {
@@ -169,6 +183,11 @@ impl VibeState {
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         taste.is_some_and(|taste| taste.hands_free)
+    }
+
+    pub fn tracks_resources(&self) -> bool {
+        self.active && self.sync_resources && self.player.is_some() && self.band.style() != SoundStyle::Classic
+            && self.band.volume() > 0 && self.band.is_busy()
     }
 
     pub fn exit(&mut self, ctx: &egui::Context) {
@@ -327,6 +346,8 @@ fn keep_taste(state: &AppState) {
     let vibe = &state.vibe;
     let taste = Taste {
         mood: vibe.band.mood(),
+        style: vibe.band.style(),
+        sync_resources: vibe.sync_resources,
         layout: vibe.layout,
         potato: vibe.potato,
         muted: vibe.player.is_none(),
@@ -360,6 +381,13 @@ fn toggle_potato(state: &mut AppState) {
 fn next_mood(state: &mut AppState) {
     let mood = state.vibe.band.mood().next();
     state.vibe.band.set_mood(mood);
+    keep_taste(state);
+}
+
+fn choose_style(state: &mut AppState, style: SoundStyle, now: f64) {
+    state.vibe.band.set_style(style);
+    state.vibe.next_sample = 0.0;
+    state.vibe.pointer_moved = now;
     keep_taste(state);
 }
 
@@ -462,6 +490,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Talk,
         SendTalk,
         Mood,
+        Style,
         Layout,
         Potato,
         HandsFree,
@@ -474,6 +503,12 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Asking,
     }
     if state.yolo_confirm_open {
+        return;
+    }
+    if egui::Popup::is_id_open(ctx, Id::unique("vibe_styles")) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            egui::Popup::close_id(ctx, Id::unique("vibe_styles"));
+        }
         return;
     }
     let typing = state.vibe.typing;
@@ -506,6 +541,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         let keys = [
             (Key::Space, Act::Talk),
             (Key::V, Act::Mood),
+            (Key::S, Act::Style),
             (Key::T, Act::Layout),
             (Key::P, Act::Potato),
             (Key::H, Act::HandsFree),
@@ -544,6 +580,11 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Some(Act::Talk) => talk(ctx, state),
         Some(Act::SendTalk) => state.finish_dictation(ctx),
         Some(Act::Mood) => next_mood(state),
+        Some(Act::Style) => {
+            let current = state.vibe.band.style();
+            let next = (current as usize + 1) % SoundStyle::ALL.len();
+            choose_style(state, SoundStyle::ALL[next], now);
+        }
         Some(Act::Layout) => toggle_layout(state),
         Some(Act::Potato) => toggle_potato(state),
         Some(Act::HandsFree) => toggle_hands_free(ctx, state),
@@ -584,18 +625,30 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     state.apply_dictation_actions(&ctx, actions);
     state.vibe.band.hush(state.dictation.is_recording());
     follow_working(state);
+    if now >= state.vibe.next_sample || state.processes.has_pending() {
+        state.vibe.next_sample = now + 1.0;
+        state.poll_processes(&ctx);
+        let monitor = &state.processes;
+        let load = monitor.history.back().filter(|_| state.vibe.tracks_resources() && monitor.is_active())
+            .map(|&sample| Load::from_sample(sample, monitor.snapshot.cores, monitor.snapshot.total_memory))
+            .unwrap_or_default();
+        state.vibe.band.set_load(load);
+    }
 
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     if pointer.is_some() && pointer != state.vibe.pointer {
         (state.vibe.pointer, state.vibe.pointer_moved) = (pointer, now);
     }
     let screen = ctx.viewport_rect();
-    let on_hud = pointer.is_some_and(|pos| pos.y < screen.top() + HUD_HEIGHT);
+    let on_hud = pointer.is_some_and(|pos| pos.y < screen.top() + HUD_HEIGHT)
+        || egui::Popup::is_id_open(&ctx, Id::unique("vibe_styles"));
     let is_still = now - state.vibe.pointer_moved > HUD_STAYS;
     let hud = if on_hud || !is_still || state.vibe.typing { 1.0 } else { HUD_FADED };
     let step = if motion::is_on() { (dt * 6.5).min(1.0) } else { 1.0 };
     state.vibe.hud_alpha += (hud - state.vibe.hud_alpha) * step;
-    turn(&mut state.vibe);
+    if !state.vibe.potato {
+        turn(&mut state.vibe);
+    }
     if state.vibe.sent_echo.as_ref().is_some_and(|echo| now - echo.started > ECHO_STAYS) {
         state.vibe.sent_echo = None;
     }
@@ -621,6 +674,9 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 if state.vibe.potato {
                     panel::show(ui, state, stage, &c, now);
                 } else {
+                    let focus = pointer.filter(|pos| !is_still && stage.contains(*pos) && !state.vibe.typing
+                        && !state.yolo_confirm_open && !egui::Popup::is_any_open(&ctx));
+                    state.vibe.sky.lens.track(focus, ctx.input(|i| i.stable_dt));
                     let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
                     show_record(ui, state, stage.center(), radius, true, &c, now);
                     let top = rect.with_max_y(stage.top() + 8.0);
@@ -638,6 +694,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 }
             }
             VibeLayout::Stream => {
+                state.vibe.sky.lens = sky::Lens::default();
                 let radius = if state.vibe.potato { 32.0 } else { 74.0 };
                 let dock = 2.0 * radius + 28.0;
                 let caption_h = 64.0;
@@ -675,7 +732,12 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_millis(ms));
         return;
     }
-    ctx.request_repaint_after(next_frame(state, !is_still || state.vibe.sky.surging() || (hud - state.vibe.hud_alpha).abs() > 0.01));
+    let moving = !is_still || state.vibe.sky.surging() || (hud - state.vibe.hud_alpha).abs() > 0.01;
+    if motion::is_on() && ctx.input(|i| i.focused) && (moving || state.vibe.band.is_busy()) {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(next_frame(state, moving));
+    }
 }
 
 /// How long the picture can stay. Input and news from the daemon come through at once.
@@ -685,7 +747,7 @@ fn next_frame(state: &AppState, controls_move: bool) -> Duration {
     Duration::from_millis(match (is_live, motion::is_on() && !vibe.is_resting) {
         (true, _) => 16,
         (_, false) => 1000,
-        _ if vibe.band.seats().iter().any(|seat| seat.is_busy()) => 16,
+        _ if vibe.band.is_busy() => 16,
         _ => 33,
     })
 }
@@ -716,6 +778,20 @@ struct Groove {
     color: Color32,
     status: AgentStatus,
     notes: VecDeque<Note>,
+}
+
+impl Groove {
+    fn font(&self, size: f32, selected: bool) -> egui::FontId {
+        use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
+        let face = fnv_bytes(FNV_OFFSET, self.id.as_bytes()) % 4;
+        match (face, selected) {
+            (0, _) => crate::theme::ui_mono(size - 0.5),
+            (1, true) => ui_font(Weight::Bold, size),
+            (_, true) | (2, false) => ui_font(Weight::SemiBold, size),
+            (1, false) => ui_font(Weight::Regular, size + 0.5),
+            _ => ui_font(Weight::Medium, size),
+        }
+    }
 }
 
 /// The agents on the record from the outside in, and how many have no room.
@@ -765,9 +841,9 @@ fn around(center: Pos2, radius: f32, angle: f32) -> Pos2 {
     center + Vec2::new(angle.sin(), -angle.cos()) * radius
 }
 
-fn arc(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
+fn arc(center: Pos2, radius: f32, from: f32, to: f32, lens: sky::Lens) -> Vec<Pos2> {
     let steps = ((to - from).abs() * radius / 7.0).ceil().clamp(2.0, 160.0) as usize;
-    (0..=steps).map(|i| around(center, radius, from + (to - from) * i as f32 / steps as f32)).collect()
+    (0..=steps).map(|i| lens.pull(around(center, radius, from + (to - from) * i as f32 / steps as f32))).collect()
 }
 
 /// How visible a note is after `turned`, the part of a turn it has made. It is gone before it gets
@@ -787,6 +863,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
 
     let record = sky::Record { center, radius, label, large: is_large, edge: c.label, mood: c.mood, dark: p.dark };
     state.vibe.sky.paint(&painter, record, &grooves, clock, level);
+    let lens = state.vibe.sky.lens;
 
     let mut outer = radius - if is_large { 22.0 } else { 8.0 };
     let inner = label + if is_large { 26.0 } else { 8.0 };
@@ -823,12 +900,13 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
         // The line fades out before it reaches the names.
         for (from, to, part) in [(0.0, 0.62, 1.0), (0.62, 0.70, 0.7), (0.70, 0.77, 0.4), (0.77, 0.83, 0.15)] {
             let color = groove.color.gamma_multiply(strength * part);
-            painter.add(Shape::line(arc(center, at, from * TAU, to * TAU), Stroke::new(if is_selected { 1.6 } else { 1.0 }, color)));
+            let points = arc(center, at, from * TAU, to * TAU, lens);
+            painter.add(Shape::line(points, Stroke::new(if is_selected { 1.6 } else { 1.0 }, color)));
         }
         for note in &groove.notes {
             let age = clock - note.at;
             if (0.0..TURN).contains(&age) {
-                paint_note(&painter, center, at, note, age, scale, groove.color, &p);
+                paint_note(&painter, center, at, note, age, scale, groove.color, &p, lens);
             }
         }
         if has_names {
@@ -840,8 +918,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
             };
             let dot = Pos2::new(center.x - 15.0, center.y - at);
             paint_status_indicator(&painter, dot, groove.status, &p, state.anim_time());
-            let weight = if is_selected { Weight::SemiBold } else { Weight::Regular };
-            let font = ui_font(weight, 12.5);
+            let font = groove.font(12.5, is_selected);
             let name = truncated_galley(&painter, &groove.title, font, color, (dot.x - 12.0 - row.left()).max(20.0));
             painter.galley(Pos2::new(dot.x - 10.0 - name.size().x, dot.y - name.size().y * 0.5), name, color);
         }
@@ -875,6 +952,7 @@ fn paint_note(
     scale: f32,
     color: Color32,
     p: &Palette,
+    lens: sky::Lens,
 ) {
     let turned = (age / TURN) as f32;
     let seen = fade(turned);
@@ -882,7 +960,7 @@ fn paint_note(
         return;
     }
     let angle = turned * TAU;
-    let at = around(center, radius, angle);
+    let at = lens.pull(around(center, radius, angle));
     let color = match note.touch {
         Touch::Ask => p.dot_warning,
         Touch::Fail => p.dot_danger,
@@ -911,7 +989,7 @@ fn paint_note(
         Touch::Write | Touch::Think => {
             let long = (0.42 / TURN) as f32 * TAU;
             let width = if note.touch == Touch::Write { 2.6 } else { 1.2 };
-            painter.add(Shape::line(arc(center, radius, angle, angle + long), Stroke::new(width * scale.max(0.6), ink)));
+            painter.add(Shape::line(arc(center, radius, angle, angle + long, lens), Stroke::new(width * scale.max(0.6), ink)));
         }
         Touch::Start => {
             painter.circle_filled(at, 1.8 * scale, ink);
@@ -1018,7 +1096,7 @@ fn show_legend(ui: &Ui, state: &AppState, rect: Rect, c: &Colors) {
         let age = 1.0;
         let turned = (age / TURN) as f32 * TAU;
         let center = at - Vec2::new(turned.sin(), -turned.cos()) * 60.0;
-        paint_note(&painter, center, 60.0, &note, age, 1.0, c.text, &state.palette);
+        paint_note(&painter, center, 60.0, &note, age, 1.0, c.text, &state.palette, sky::Lens::default());
         painter.text(at + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, text, ui_font(Weight::Regular, 12.5), c.muted);
         y += 22.0;
     }
@@ -1029,7 +1107,7 @@ fn show_legend(ui: &Ui, state: &AppState, rect: Rect, c: &Colors) {
 // ---------------------------------------------------------------------------
 
 /// What the user says, what the chosen agent said last, or what this is.
-fn show_caption(ui: &mut Ui, state: &AppState, rect: Rect, c: &Colors, now: f64, connected: bool) {
+fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: f64, connected: bool) {
     let is_record = state.vibe.layout == VibeLayout::Record;
     let width = (rect.width() - 80.0).clamp(240.0, 720.0);
     let area = Rect::from_center_size(rect.center(), Vec2::new(width, rect.height()));
@@ -1106,6 +1184,9 @@ fn show_caption(ui: &mut Ui, state: &AppState, rect: Rect, c: &Colors, now: f64,
     line(&head(&above, 110), Weight::Regular, 13.0, c.muted);
     if let Some(words) = last_words(state, id, doing.is_some()) {
         line(&words, Weight::Regular, 16.5, c.text);
+        if !state.vibe.potato && motion::is_on() {
+            state.vibe.sky.caption(words);
+        }
     }
 }
 
@@ -1457,6 +1538,65 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     {
         state.request_toggle_yolo_mode();
     }
+    style_picker(ui, state, Pos2::new(x + 13.0, y), c);
+}
+
+fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
+    let current = state.vibe.band.style();
+    let width = if ui.ctx().viewport_rect().width() < 770.0 { 68.0 } else { 99.0 };
+    let rect = Rect::from_center_size(right - Vec2::new(width * 0.5, 0.0), Vec2::new(width, 30.0));
+    let resp = ui.interact(rect, Id::unique("vibe_style_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, current.label()));
+    let ink = if resp.hovered() { c.label } else { c.text };
+    if width > 70.0 {
+        for (i,h) in [3.0,6.0,4.0,7.0,2.5].into_iter().enumerate() {
+            ui.painter().vline(rect.left()+6.0+i as f32*3.5, right.y-h..=right.y+h, Stroke::new(2.0, c.label));
+        }
+    }
+    let at = right - Vec2::new(19.0, 0.0);
+    ui.painter().text(at, Align2::RIGHT_CENTER, current.label(), ui_font(Weight::Medium, 13.0), ink);
+    paint_icon(ui, Icon::ChevronDown, right - Vec2::new(9.0, 0.0), 13.0, ink);
+    let resp = tooltip(resp, &state.palette, "Sound style", Some("S"));
+    egui::Popup::menu(&resp).id(Id::unique("vibe_styles")).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        ui.set_width(245.0);
+        for style in SoundStyle::ALL {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            let selected = style == current;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, style.label()));
+            let p = &state.palette;
+            if selected || resp.hovered() {
+                ui.painter().rect_filled(rect, 4, p.foreground.gamma_multiply(if resp.hovered() { 0.13 } else { 0.07 }));
+            }
+            let at = rect.left_center() + Vec2::new(10.0,0.0);
+            let title = at - Vec2::new(0.0, 9.0);
+            let body = at + Vec2::new(0.0, 10.0);
+            ui.painter().text(title, Align2::LEFT_CENTER, style.label(), ui_font(Weight::SemiBold, 13.5), p.foreground);
+            ui.painter().text(body, Align2::LEFT_CENTER, style.description(), ui_font(Weight::Regular, 12.0), p.foreground_muted);
+            if selected {
+                paint_icon(ui, Icon::Check, rect.right_center()-Vec2::new(15.0, 8.0), 14.0, p.foreground);
+            }
+            if resp.clicked() {
+                choose_style(state, style, ui.input(|i| i.time));
+                ui.close();
+            }
+        }
+        ui.separator();
+        let enabled = state.vibe.band.style() != SoundStyle::Classic;
+        let sync = ui.add_enabled(enabled, egui::Checkbox::new(&mut state.vibe.sync_resources, "Sync to Resources"));
+        if sync.changed() {
+            state.vibe.next_sample = 0.0;
+            keep_taste(state);
+        }
+        let detail = if !enabled {
+            "Classic uses the original mix."
+        } else if !state.sees_processes() {
+            "Available with a local Resources monitor."
+        } else {
+            "CPU adds accents, memory widens the stereo field and disk activity adds echo."
+        };
+        ui.label(RichText::new(detail).size(12.0).color(state.palette.foreground_muted));
+    });
 }
 
 #[cfg(test)]

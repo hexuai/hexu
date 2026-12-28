@@ -255,6 +255,9 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         let stuck = count(trailing.max(state.cleanup.total_stuck_count()));
         aot_row(ui, "paseo-cleanup", Icon::BrushCleaning, "Cleanup", stuck);
     }
+    if state.config.builtin_plugin_uis.use_yolo() {
+        row(ui, Icon::Zap, "YOLO mode", count(0), ActiveView::Yolo);
+    }
     if state.config.experimental_aot_plugins {
         let aot_rows: Vec<(String, String, String, Icon, usize)> = state
             .aot_plugins
@@ -1449,20 +1452,22 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .accent(state.update_ready)
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
-    x -= button_step;
-    let yolo_tip = if state.yolo_mode {
-        "YOLO mode is on. Auto-approves agent approval requests. Click to turn off."
-    } else {
-        "YOLO mode. Auto-approve agent approval requests."
-    };
-    if IconButton::new(Icon::Zap, yolo_tip)
-        .small()
-        .warning(state.yolo_mode)
-        .pulse(state.yolo_mode)
-        .show_at(ui, p, Pos2::new(x, cy), id.with("yolo"))
-        .clicked()
-    {
-        state.request_toggle_yolo_mode();
+    if state.config.builtin_plugin_uis.use_yolo() {
+        x -= button_step;
+        let yolo_tip = if state.yolo_mode {
+            "YOLO mode is on. Auto-approves agent approval requests. Click to turn off."
+        } else {
+            "YOLO mode. Auto-approve agent approval requests."
+        };
+        if IconButton::new(Icon::Zap, yolo_tip)
+            .small()
+            .warning(state.yolo_mode)
+            .pulse(state.yolo_mode)
+            .show_at(ui, p, Pos2::new(x, cy), id.with("yolo"))
+            .clicked()
+        {
+            state.request_toggle_yolo_mode();
+        }
     }
 
     if crate::alerts::SUPPORTED {

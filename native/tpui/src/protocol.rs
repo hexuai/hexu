@@ -932,6 +932,8 @@ pub struct AgentSnapshot {
     pub last_usage: Option<AgentUsage>,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(skip)]
+    pub rate_limit_notice_at: Option<jiff::Timestamp>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -1070,7 +1072,14 @@ impl AgentSnapshot {
             AgentStatus::NeedsInput
         } else if self.is_running() {
             AgentStatus::Running
-        } else if self.status != "closed" && self.last_error.as_deref().is_some_and(is_rate_limit_error) {
+        } else if self.status != "closed"
+            && (self.last_error.as_deref().is_some_and(is_rate_limit_error)
+                || self.rate_limit_notice_at.is_some_and(|notice| {
+                    self.last_user_message_at
+                        .as_deref()
+                        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                        .is_none_or(|sent| sent < notice)
+                })) {
             AgentStatus::RateLimited
         } else if self.status == "error" {
             AgentStatus::Failed
@@ -1082,13 +1091,13 @@ impl AgentSnapshot {
     }
 }
 
-pub(crate) fn is_rate_limit_error(error: &str) -> bool {
+fn is_rate_limit_error(error: &str) -> bool {
     let error = error.to_lowercase().replace('’', "'");
     [
         "rate limit", "rate_limit", "usage_limit_reached", "usage limit has been reached",
         "hit your usage limit", "hit your limit", "reached your usage limit", "quota exceeded",
         "quota exhausted", "quota reached", "exhausted your quota", "too many requests",
-        "resource_exhausted",
+        "resource_exhausted", "usage limit reached",
     ]
     .iter()
     .any(|phrase| error.contains(phrase))
@@ -2745,6 +2754,26 @@ pub fn build_schedule_delete(request_id: &str, schedule_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_stops_take_precedence_over_unread_and_clear_for_new_work() {
+        let mut agent: AgentSnapshot = serde_json::from_value(json!({
+            "status": "idle", "requiresAttention": true, "lastError": "You’ve hit your usage limit"
+        }))
+        .unwrap();
+        assert_eq!(agent.agent_status(), AgentStatus::RateLimited);
+        agent.last_error = None;
+        agent.rate_limit_notice_at = Some("2026-12-28T00:01:00Z".parse().unwrap());
+        assert_eq!(agent.agent_status(), AgentStatus::RateLimited);
+        agent.status = "running".into();
+        assert_eq!(agent.agent_status(), AgentStatus::Running);
+        agent.status = "idle".into();
+        agent.last_user_message_at = Some("2026-12-28T00:02:00Z".into());
+        assert_eq!(agent.agent_status(), AgentStatus::Unread);
+        agent.status = "error".into();
+        agent.last_error = Some("Connection closed".into());
+        assert_eq!(agent.agent_status(), AgentStatus::Failed);
+    }
 
     #[test]
     fn modes_and_thinking_levels_read_as_names() {
