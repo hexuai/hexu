@@ -5234,8 +5234,7 @@ mod tests {
         assert!(!state.use_builtin_daybreak());
         assert!(state.lists_compiled("paseo-daybreak"));
 
-        // Disabling plugin UI falls back to built-in when available.
-        state.config.disable_plugin_ui_use_builtin("paseo-daybreak");
+        state.config.set_plugin_ui_mode("paseo-daybreak", PluginUiMode::BuiltIn);
         assert_eq!(state.config.plugin_ui_mode("paseo-daybreak"), PluginUiMode::BuiltIn);
         assert!(state.use_builtin_daybreak());
         assert!(!state.lists_compiled("paseo-daybreak"));
@@ -5246,10 +5245,10 @@ mod tests {
         assert!(!state.use_builtin_aliases());
         assert!(!state.lists_compiled("paseo-alias"));
 
-        // Third-party plugin without a built-in UI: disabling UI suppresses compiled UI only.
+        // A plugin without a built-in UI has none once its own is off.
         assert!(state.lists_compiled("windows-2000-theme"));
         state.open_aot_screen("windows-2000-theme".into(), "settings".into());
-        state.config.disable_plugin_ui_use_builtin("windows-2000-theme");
+        state.config.set_plugin_ui_mode("windows-2000-theme", PluginUiMode::Off);
         assert_eq!(state.config.plugin_ui_mode("windows-2000-theme"), PluginUiMode::Off);
         assert!(!state.lists_compiled("windows-2000-theme"));
         state.enforce_active_view_enabled();
@@ -5261,6 +5260,19 @@ mod tests {
         assert!(parsed.disabled_plugin_uis.contains("windows-2000-theme"));
         assert!(parsed.disabled_plugin_uis.contains("paseo-alias"));
         assert!(!parsed.disabled_plugin_uis.contains("paseo-daybreak"));
+    }
+
+    #[test]
+    fn picking_one_built_in_ui_leaves_the_others_off() {
+        use crate::config::PluginUiMode;
+
+        let mut config = AppConfig::default();
+        config.builtin_plugin_uis.enabled = false;
+        config.set_plugin_ui_mode("paseo-alias", PluginUiMode::BuiltIn);
+        assert_eq!(config.plugin_ui_mode("paseo-alias"), PluginUiMode::BuiltIn);
+        assert_eq!(config.plugin_ui_mode("better-paseo"), PluginUiMode::Plugin);
+        config.set_plugin_ui_mode("better-paseo", PluginUiMode::BuiltIn);
+        assert_eq!(config.plugin_ui_mode("paseo-alias"), PluginUiMode::BuiltIn);
     }
 
     #[test]

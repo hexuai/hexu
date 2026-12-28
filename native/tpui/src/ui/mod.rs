@@ -423,22 +423,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 let ctx = ui.ctx().clone();
                 state.compile_all_aot_plugins(&ctx);
             }
-            settings::PluginAction::LoadAot(plugin_id) => {
-                state
-                    .config
-                    .set_plugin_ui_mode(&plugin_id, crate::config::PluginUiMode::Plugin);
-                state.config.save();
-                state.aot_plugins.load_again(&plugin_id);
-                state.enforce_active_view_enabled();
-                state.sync_theme(ui.ctx());
-            }
-            settings::PluginAction::UnloadAot(plugin_id) => {
-                state.config.disable_plugin_ui_use_builtin(&plugin_id);
-                state.config.save();
-                state.aot_plugins.unload(&plugin_id);
-                state.enforce_active_view_enabled();
-                state.sync_theme(ui.ctx());
-            }
             settings::PluginAction::OpenAotScreen(plugin_id, screen_id) => {
                 state.open_aot_screen(plugin_id, screen_id);
             }

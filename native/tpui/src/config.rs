@@ -557,9 +557,9 @@ pub enum PluginUiMode {
 impl PluginUiMode {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::BuiltIn => "Built-in",
+            Self::BuiltIn => "Built-in UI",
             Self::Plugin => "Plugin UI",
-            Self::Off => "UI off",
+            Self::Off => "No UI",
         }
     }
 }
@@ -761,7 +761,18 @@ impl AppConfig {
     pub fn set_plugin_ui_mode(&mut self, plugin_id: &str, mode: PluginUiMode) {
         match mode {
             PluginUiMode::BuiltIn if BuiltinPluginUisConfig::has_builtin(plugin_id) => {
-                self.builtin_plugin_uis.enabled = true;
+                if !self.builtin_plugin_uis.enabled {
+                    // The switch for all of them kept the others off, so they stay off.
+                    self.builtin_plugin_uis = BuiltinPluginUisConfig {
+                        enabled: true,
+                        subscriptions: false,
+                        aliases: false,
+                        cleanup: false,
+                        better_paseo: false,
+                        daybreak: false,
+                        nested_workspaces: false,
+                    };
+                }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
                 self.disabled_plugin_uis.remove(plugin_id);
             }
@@ -773,15 +784,6 @@ impl AppConfig {
                 self.disabled_plugin_uis.remove(plugin_id);
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, false);
             }
-        }
-    }
-
-    /// Disables the plugin's own UI components only, falling back to its built-in UI if available.
-    pub fn disable_plugin_ui_use_builtin(&mut self, plugin_id: &str) {
-        if BuiltinPluginUisConfig::has_builtin(plugin_id) {
-            self.set_plugin_ui_mode(plugin_id, PluginUiMode::BuiltIn);
-        } else {
-            self.set_plugin_ui_mode(plugin_id, PluginUiMode::Off);
         }
     }
 

@@ -3396,13 +3396,6 @@ impl AotPluginHost {
         effects
     }
 
-    /// Loads the library of an unloaded plugin again at the next poll.
-    pub fn load_again(&mut self, plugin_id: &str) {
-        if let Some(entry) = self.entries.get_mut(plugin_id) {
-            entry.cached_checked = false;
-        }
-    }
-
     pub fn unload(&mut self, plugin_id: &str) {
         if let Some(entry) = self.entries.get_mut(plugin_id) {
             entry.drop_library();
