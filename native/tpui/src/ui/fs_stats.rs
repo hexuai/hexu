@@ -419,46 +419,18 @@ fn show_kernel_card(
         {
             *want_refresh = true;
         }
-        // 2m / 15m graph window toggle pill
-        let win_rect = Rect::from_min_max(
-            Pos2::new(rect.right() - 78.0, rect.top() + 9.0),
-            Pos2::new(rect.right() - 38.0, rect.bottom() - 9.0),
-        );
-        let win_resp = ui
-            .interact(win_rect, slot.id.with("fs_win"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(
-            win_rect,
-            CornerRadius::same(4),
-            if win_resp.hovered() { hover_fill(p) } else { neutral_fill(p) },
-        );
-        paint_cached_text(
-            ui.painter(),
-            win_rect.center(),
-            Align2::CENTER_CENTER,
-            page.window.label(),
-            ui_mono(10.5),
-            p.foreground_muted,
-        );
-        if win_resp.clicked() {
-            page.toggle_graph_window();
-        }
-        tooltip(win_resp, p, "Toggle graph history window (2m / 15m)", None);
-
-        let badge_right = rect.right() - 86.0;
+        let badge_right = rect.right() - 38.0;
         let badge_rect = Rect::from_min_max(
             Pos2::new((badge_right - 130.0).max(x + title_w + 8.0), rect.top() + 6.0),
             Pos2::new(badge_right, rect.bottom() - 6.0),
         );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(badge_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                let resp = badge(ui, p, health_tone(overall.level), &overall.label);
-                tooltip(resp, p, &overall.reason, None);
-            },
-        );
+        {
+            // A child, since a scope would move the row below up to its own end.
+            let place = egui::UiBuilder::new().max_rect(badge_rect).layout(egui::Layout::right_to_left(egui::Align::Center));
+            let ui = &mut ui.new_child(place);
+            let resp = badge(ui, p, health_tone(overall.level), &overall.label);
+            tooltip(resp, p, &overall.reason, None);
+        }
 
         hairline(ui, p);
 
@@ -1016,16 +988,13 @@ fn show_rich_fs_card(ui: &mut Ui, p: &Palette, fs: &MountedFs, page: &mut FsPage
             Pos2::new(type_x, rect.top() + 6.0),
             Pos2::new((type_x + 90.0).min(rect.right() - 120.0), rect.bottom() - 6.0),
         );
-        let mut after_badge_x = type_x;
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(type_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                let r = badge(ui, p, Tone::Neutral, &fs.fstype.to_uppercase());
-                after_badge_x = r.rect.right() + 8.0;
-            },
-        );
+        let after_badge_x;
+        {
+            let place = egui::UiBuilder::new().max_rect(type_rect).layout(egui::Layout::left_to_right(egui::Align::Center));
+            let ui = &mut ui.new_child(place);
+            let r = badge(ui, p, Tone::Neutral, &fs.fstype.to_uppercase());
+            after_badge_x = r.rect.right() + 8.0;
+        }
 
         let subtitle = fs_header_subtitle(fs);
         if !subtitle.is_empty() {
@@ -1045,15 +1014,12 @@ fn show_rich_fs_card(ui: &mut Ui, p: &Palette, fs: &MountedFs, page: &mut FsPage
             Pos2::new((rect.right() - 130.0).max(after_badge_x), rect.top() + 6.0),
             Pos2::new(rect.right() - 16.0, rect.bottom() - 6.0),
         );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(badge_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                let resp = badge(ui, p, health_tone(fs.health.level), &fs.health.label);
-                tooltip(resp, p, &fs.health.reason, None);
-            },
-        );
+        {
+            let place = egui::UiBuilder::new().max_rect(badge_rect).layout(egui::Layout::right_to_left(egui::Align::Center));
+            let ui = &mut ui.new_child(place);
+            let resp = badge(ui, p, health_tone(fs.health.level), &fs.health.label);
+            tooltip(resp, p, &fs.health.reason, None);
+        }
 
         hairline(ui, p);
 
@@ -2437,8 +2403,9 @@ fn paint_kpi_strip(ui: &mut Ui, p: &Palette, cells: &[KpiCell<'_>]) {
                 Stroke::new(1.0, p.border),
             );
         }
-        let x = crect.left() + 14.0;
-        let max = (crect.width() - 24.0).max(0.0);
+        let x = crect.left() + 16.0;
+        let max = (crect.width() - 28.0).max(0.0);
+        let color = if cell.value == "n/a" { p.foreground_muted } else { cell.color };
         paint_truncated_text(
             ui.painter(),
             x,
@@ -2455,7 +2422,7 @@ fn paint_kpi_strip(ui: &mut Ui, p: &Palette, cells: &[KpiCell<'_>]) {
             max,
             cell.value,
             ui_mono(12.5),
-            cell.color,
+            color,
         );
         if let Some(tip) = cell.tip {
             let r = ui.interact(crect, slot.id.with(i), Sense::hover());

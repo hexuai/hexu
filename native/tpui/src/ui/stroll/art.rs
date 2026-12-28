@@ -9,6 +9,11 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
+    /// `cell` without the half texel at its rim, where the filter blends in the picture next to it.
+    fn inside(&self, cell: Rect) -> Rect {
+        cell.shrink2(Vec2::splat(0.5) / self.texture.size_vec2())
+    }
+
     fn load(ctx: &egui::Context, name: &str, bytes: &[u8], cols: usize, rows: usize) -> Self {
         let image = image::load_from_memory(bytes).expect("embedded stroll artwork").into_rgba8();
         let size = [image.width() as usize, image.height() as usize];
@@ -26,7 +31,7 @@ impl Sheet {
                 continue;
             }
             let y = (frame / self.cols) as f32 * cell.y + (lighting.floor() + i as f32) / 3.0;
-            let mut uv = Rect::from_min_size(Pos2::new(x, y), cell);
+            let mut uv = self.inside(Rect::from_min_size(Pos2::new(x, y), cell));
             if flip {
                 std::mem::swap(&mut uv.min.x, &mut uv.max.x);
             }
@@ -78,4 +83,22 @@ pub(super) fn load(ctx: &egui::Context) -> Arc<OnceLock<Art>> {
         std::thread::spawn(decode);
     }
     cache
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_does_not_blend_with_its_neighbour_in_the_sheet() {
+        let ctx = egui::Context::default();
+        let pixels = egui::ColorImage::filled([20, 60], Color32::WHITE);
+        let sheet = Sheet { texture: ctx.load_texture("sheet", pixels, TextureOptions::LINEAR), cols: 2, rows: 1 };
+        let cell = Rect::from_min_size(Pos2::new(0.5, 1.0 / 3.0), Vec2::new(0.5, 1.0 / 3.0));
+        let uv = sheet.inside(cell);
+        // The outermost samples hit the middle of the first and the last texel.
+        for (at, texel) in [(uv.left() * 20.0, 10.5), (uv.right() * 20.0, 19.5), (uv.top() * 60.0, 20.5), (uv.bottom() * 60.0, 39.5)] {
+            assert!((at - texel).abs() < 1e-3, "{at} instead of {texel}");
+        }
+    }
 }

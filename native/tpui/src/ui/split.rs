@@ -136,7 +136,7 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
 /// Renders the active split layout inside `ui.max_rect()`.
 pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     if let Some(layout) = &mut state.split_layout {
-        layout.settle_focus();
+        layout.settle_focus(state.selected_agent_id.as_deref());
     }
     let Some(layout) = state.split_layout.clone() else {
         timeline::show_timeline(ui, state, opts);
@@ -883,7 +883,9 @@ fn render_empty_pane(
     });
     // The list ends in the middle of a row where there are more.
     let row = ui_row(MENU_ROW_HEIGHT);
-    let list = row * (candidates.len() as f32).min(6.5);
+    let room = avail.height() - 32.0 - ui_row(72.0) - 28.0;
+    let fit = ((room / row - 0.5).floor() + 0.5).clamp(1.5, 6.5);
+    let list = row * (candidates.len() as f32).min(fit);
     let block = ui_row(44.0) + if candidates.is_empty() { 0.0 } else { list + 20.0 } + ui_row(28.0);
     let top = avail.top() + ((avail.height() - block) * 0.42).max(16.0);
     let area = Rect::from_min_size(

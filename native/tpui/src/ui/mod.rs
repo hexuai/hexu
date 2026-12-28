@@ -114,7 +114,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         show_yolo_confirm_modal(&ctx, state);
         media::show_lightbox_if_open(&ctx, &p);
         mermaid::show_fullscreen_if_open(&ctx, &p);
-        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, 68.0);
+        // Below the controls and the YOLO badge.
+        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
         show_toast(&ctx, state, toast_anchor);
         if let Some(color) = state.vibe.exit_cover(input_snap.now_time, motion::is_on()) {
             paint_vibe_cover(&ctx, color);

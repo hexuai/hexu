@@ -54,6 +54,7 @@ pub fn close_active_tab(state: &AppState) {
 
 pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
+    ui.spacing_mut().item_spacing.y = 0.0;
     let active_tab = active_tab(state).cloned();
     if let Some(ref tab) = active_tab
         && state.browser.selected_tab_id.as_deref() != Some(tab.browser_id.as_str())
@@ -77,8 +78,28 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
         return;
     };
 
+    if is_blank(&tab) && !tab.is_loading && tab.title.trim().is_empty() {
+        state.sync_browser_screencast(false);
+        show_blank_tab(ui, state, &p, &tab);
+        return;
+    }
     state.sync_browser_screencast(true);
     show_viewport(ui, state, &p, &tab);
+}
+
+fn is_blank(tab: &BrowserTabSummary) -> bool {
+    matches!(tab.url.trim(), "" | "about:blank")
+}
+
+fn show_blank_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &BrowserTabSummary) {
+    let hint = "Enter an address above, or open what runs on this computer.";
+    let open = TextButton::new(ButtonKind::Secondary, "Open localhost:3000");
+    if empty_state(ui, p, Icon::Globe, "New tab", hint, Some(open))
+        && let Some(handle) = &state.browser.handle
+    {
+        let url = "http://localhost:3000".to_owned();
+        handle.send(BrowserCommand::Navigate { browser_id: tab.browser_id.clone(), url });
+    }
 }
 
 pub fn rail_width(state: &AppState, available: f32) -> f32 {
@@ -241,7 +262,7 @@ fn show_navigation_bar(
         p,
         url_id,
         &mut state.browser.url_draft,
-        "Enter URL (e.g. localhost:3000 or https://...)",
+        "Enter an address, such as localhost:3000",
         field_w,
         FieldStyle::default(),
     );
@@ -322,14 +343,14 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ui,
         p,
         Icon::Globe,
-        "Paseo Browser",
+        "No page open",
         &hint,
-        Some(TextButton::new(ButtonKind::Primary, "New Browser Tab")),
+        Some(TextButton::new(ButtonKind::Primary, "New tab")),
     );
     let open_local = ui
         .vertical_centered(|ui| {
             ui.add_space(8.0);
-            let clicked = TextButton::new(ButtonKind::Secondary, "Open Localhost")
+            let clicked = TextButton::new(ButtonKind::Secondary, "Open localhost:3000")
                 .show(ui, p)
                 .clicked();
             if let Some(ref bin) = state.browser.binary_path {
@@ -517,7 +538,7 @@ fn tab_label(tab: &BrowserTabSummary) -> String {
     }
     let url = tab.url.trim();
     if url.is_empty() || url == "about:blank" {
-        return "New Tab".to_owned();
+        return "New tab".to_owned();
     }
     url.strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

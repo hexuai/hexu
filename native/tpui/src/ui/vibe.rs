@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 const BANK_SIZE: usize = 10;
 /// Points between two grooves, at most and at least.
 const GROOVE_GAP: (f32, f32) = (38.0, 18.0);
-const HUD_HEIGHT: f32 = 52.0;
+pub(super) const HUD_HEIGHT: f32 = 52.0;
 /// Seconds without the pointer after which the controls fade.
 const HUD_STAYS: f64 = 2.6;
 const HUD_FADED: f32 = 0.12;
@@ -1016,8 +1016,8 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
             let dot = Pos2::new(center.x - 15.0, center.y - at);
             paint_status_indicator(&painter, dot, groove.status, &p, state.anim_time());
             let font = groove.font(12.5, is_selected);
-            let name = truncated_galley(&painter, &groove.title, font, color, (dot.x - 12.0 - row.left()).max(20.0));
-            let text_at = Pos2::new(dot.x - 10.0 - name.size().x, dot.y - name.size().y * 0.5);
+            let name = truncated_galley(&painter, &groove.title, font, color, (dot.x - 17.0 - row.left()).max(20.0));
+            let text_at = Pos2::new(dot.x - 15.0 - name.size().x, dot.y - name.size().y * 0.5);
             if is_selected || is_hovered {
                 let pill = Rect::from_min_max(
                     text_at - Vec2::new(8.0, 2.0),
