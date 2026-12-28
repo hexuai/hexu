@@ -248,6 +248,11 @@ pub fn begin(find: &Find, p: &Palette) {
     }));
 }
 
+/// Whether Find highlighting is currently active on this frame.
+pub fn is_active() -> bool {
+    MARKS.with_borrow(Option::is_some)
+}
+
 /// Where the current match is, and whether that is its exact place.
 pub fn end() -> Option<(Rect, bool)> {
     MARKS.take()?.at

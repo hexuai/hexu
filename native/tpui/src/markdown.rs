@@ -17,42 +17,115 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use std::ops::Range;
 use std::sync::Arc;
 
+/// Fixed line count per cached `Galley` chunk for large code blocks (> 64 lines).
+const CODE_CHUNK_LINES: usize = 64;
+
+#[derive(Clone, Debug)]
+struct CodeChunk {
+    job: LayoutJob,
+    galley_key: Option<(u32, u32)>,
+    galley: Option<Arc<Galley>>,
+    height: f32,
+    width: f32,
+    text_range: Range<usize>,
+}
+
 /// The finished lines of a code block in the colours of its language. While the block is being
-/// written, only what was added since has to be highlighted.
+/// written, only what was added since has to be highlighted. For blocks longer than
+/// `CODE_CHUNK_LINES`, completed chunks are shaped once into independent `Arc<Galley>`s and
+/// vertically culled during rendering, keeping streaming deltas O(1).
 #[derive(Clone, Debug)]
 struct CodeLines {
     key: LayoutCacheKey,
     /// After the last of the lines.
     highlighter: Option<LineHighlighter>,
-    /// Its text is the start of the code, up to and with a line break.
+    /// Completed `CODE_CHUNK_LINES`-line chunks (empty while the block has <= 64 lines).
+    chunks: Vec<CodeChunk>,
+    /// Maximum rendered width across all completed chunks.
+    max_chunk_width: f32,
+    /// Finished lines of the current tail chunk (up to and including their `\n` separator).
     job: LayoutJob,
+    /// Number of finished lines currently in `job` (`0..CODE_CHUNK_LINES`).
+    tail_lines: usize,
+    /// Total prefix byte length of `code` already highlighted into `chunks` + `job`.
+    consumed: usize,
 }
 
 impl CodeLines {
     fn new(lang: &str, key: LayoutCacheKey) -> Self {
-        Self { key, highlighter: LineHighlighter::new(lang), job: LayoutJob::default() }
+        Self {
+            key,
+            highlighter: LineHighlighter::new(lang),
+            chunks: Vec::new(),
+            max_chunk_width: 0.0,
+            job: LayoutJob::default(),
+            tail_lines: 0,
+            consumed: 0,
+        }
     }
 
-    /// Lays out `code`, which starts with the lines so far. The last line can still go on, so it is
-    /// not kept.
-    fn job(&mut self, code: &str, p: &Palette, font_size: f32) -> LayoutJob {
+    /// Highlights any newly completed lines in `code` and returns the tail `LayoutJob` (which is
+    /// the entire block while `chunks` is empty).
+    fn advance(&mut self, code: &str, p: &Palette, font_size: f32) -> LayoutJob {
         let format = TextFormat {
             font_id: FontId::new(font_size, FontFamily::Monospace),
             color: p.foreground,
             line_height: Some(line_height(font_size, 1.45)),
             ..Default::default()
         };
-        let mut rest = &code[self.job.text.len()..];
+        let mut rest = &code[self.consumed..];
         while let Some((line, after)) = rest.split_once('\n') {
             let spans = self.highlighter.as_mut().map(|h| h.next_line(line));
-            append_line(&mut self.job, line, &spans.unwrap_or_default(), &format, p);
-            self.job.append("\n", 0.0, format.clone());
+            if self.tail_lines + 1 == CODE_CHUNK_LINES {
+                // Finish this 64-line chunk without a trailing '\n' so stacked chunks have exact
+                // 64 * line_height geometry with zero blank separator row.
+                let chunk_start = self.consumed - self.job.text.len();
+                append_line(&mut self.job, line, &spans.unwrap_or_default(), &format, p);
+                let chunk_end = self.consumed + line.len() + 1;
+                let finished = std::mem::take(&mut self.job);
+                self.chunks.push(CodeChunk {
+                    job: finished,
+                    galley_key: None,
+                    galley: None,
+                    height: 0.0,
+                    width: 0.0,
+                    text_range: chunk_start..chunk_end,
+                });
+                self.tail_lines = 0;
+            } else {
+                append_line(&mut self.job, line, &spans.unwrap_or_default(), &format, p);
+                self.job.append("\n", 0.0, format.clone());
+                self.tail_lines += 1;
+            }
+            self.consumed += line.len() + 1;
             rest = after;
         }
         let mut job = self.job.clone();
         let spans = self.highlighter.clone().map(|mut h| h.next_line(rest));
         append_line(&mut job, rest, &spans.unwrap_or_default(), &format, p);
         job
+    }
+
+    /// Lays out `code`, which starts with the lines so far. The last line can still go on, so it is
+    /// not kept.
+    fn job(&mut self, code: &str, p: &Palette, font_size: f32) -> LayoutJob {
+        self.advance(code, p, font_size)
+    }
+
+    fn matches_prefix(&self, code: &str) -> bool {
+        if self.consumed > code.len() || !code.is_char_boundary(self.consumed) {
+            return false;
+        }
+        if self.chunks.is_empty() {
+            code.starts_with(&self.job.text)
+        } else {
+            let tail_start = self.consumed - self.job.text.len();
+            code[tail_start..self.consumed] == self.job.text
+                && self.chunks.last().is_none_or(|c| {
+                    code.get(c.text_range.start..c.text_range.end.saturating_sub(1))
+                        .is_some_and(|s| s == c.job.text)
+                })
+        }
     }
 }
 
@@ -105,6 +178,9 @@ pub struct CachedJob {
 }
 
 impl CachedJob {
+    /// Ensures `lines` and the tail `galley` are up to date for `code`, returning the tail galley.
+    /// For blocks > `CODE_CHUNK_LINES`, completed chunks live in `self.lines.chunks` and are shaped
+    /// once and culled during rendering.
     fn code_galley(&mut self, ui: &Ui, p: &Palette, size: f32, lang: &str, code: &str) -> Arc<Galley> {
         if self.job.is_none() || self.plain {
             let plain = !is_ready(lang, code, ui.ctx());
@@ -116,13 +192,15 @@ impl CachedJob {
         let key = LayoutCacheKey::new(p, size);
         let mut lines = self.lines.take();
         let galley = self.get_or_build_galley(ui, p, size, f32::INFINITY, || {
-            let kept = lines.take().filter(|l| l.key == key && code.starts_with(&l.job.text));
+            let kept = lines.take().filter(|l| l.key == key && l.matches_prefix(code));
             let mut now = kept.unwrap_or_else(|| Box::new(CodeLines::new(lang, key)));
-            let job = now.job(code, p, size);
+            let job = now.advance(code, p, size);
             lines = Some(now);
             job
         });
-        self.lines = lines.filter(|_| self.grows);
+        // Keep `lines` while growing OR when the block is split into multiple chunks.
+        let keep_chunks = lines.as_ref().is_some_and(|l| !l.chunks.is_empty());
+        self.lines = lines.filter(|_| self.grows || keep_chunks);
         galley
     }
 
@@ -262,6 +340,16 @@ pub enum BlockKind {
     Rule,
 }
 
+#[derive(Clone, Debug, Default)]
+struct TableCache {
+    natural_key: Option<LayoutCacheKey>,
+    measured_rows: usize,
+    natural_cols: Vec<f32>,
+    layout_key: Option<(LayoutCacheKey, u32, u32, u32)>,
+    widths: Vec<f32>,
+    row_heights: Vec<f32>,
+}
+
 #[derive(Clone, Debug)]
 struct MdBlock {
     kind: BlockKind,
@@ -269,6 +357,7 @@ struct MdBlock {
     indent: f32,
     quoted: bool,
     cache: CachedJob,
+    table_cache: Option<Box<TableCache>>,
     /// Height when last drawn, or 0 before the first time.
     height: f32,
 }
@@ -386,6 +475,25 @@ pub struct MdStyle {
     pub muted: bool,
 }
 
+/// Incremental streaming state for an open top-level fenced code block or GFM table at the end
+/// of `CachedMarkdown::blocks`, avoiding O(N) re-parses per streamed delta.
+#[derive(Clone, Debug, Default)]
+enum OpenTail {
+    #[default]
+    None,
+    FencedCode {
+        fence_char: u8,
+        fence_len: usize,
+        body_start: usize,
+        trailing_newlines: usize,
+    },
+    Table {
+        header_prefix: String,
+        settled_rows: usize,
+        tail_start: usize,
+    },
+}
+
 /// Pre-parsed markdown with per-block `LayoutJob` and `Galley` caching and height culling.
 #[derive(Clone, Debug, Default)]
 pub struct CachedMarkdown {
@@ -393,6 +501,7 @@ pub struct CachedMarkdown {
     blocks: Vec<MdBlock>,
     parsed_len: usize,
     settled: Settled,
+    open: OpenTail,
 }
 
 /// Byte and block counts for a prefix that survives appends.
@@ -408,8 +517,8 @@ struct Settled {
 
 impl CachedMarkdown {
     pub fn from_text(text: String) -> Self {
-        let Parsed { blocks, settled, .. } = parse_markdown(&text);
-        Self { blocks, parsed_len: text.len(), source: text, settled }
+        let Parsed { blocks, settled, open, .. } = parse_markdown(&text, 0);
+        Self { blocks, parsed_len: text.len(), source: text, settled, open }
     }
 
     pub fn append(&mut self, delta: &str) {
@@ -432,7 +541,7 @@ impl CachedMarkdown {
         let blocks = if self.parsed_len == self.source.len() {
             &self.blocks
         } else {
-            parsed = parse_markdown(&self.source).blocks;
+            parsed = parse_markdown(&self.source, 0).blocks;
             &parsed
         };
         let mut out = String::new();
@@ -463,13 +572,179 @@ impl CachedMarkdown {
         self.blocks.iter().map(|block| block.count_matches(needle)).sum()
     }
 
+    /// Fast-path append for an open top-level fenced code block (indent 0, no `\r`, no closing
+    /// fence line in the touched lines). Returns `true` if handled in O(|delta|).
+    fn try_append_open_fence(&mut self) -> bool {
+        let OpenTail::FencedCode {
+            fence_char,
+            fence_len,
+            body_start,
+            trailing_newlines,
+        } = &mut self.open
+        else {
+            return false;
+        };
+        let delta = &self.source[self.parsed_len..];
+        if delta.as_bytes().contains(&b'\r') {
+            return false;
+        }
+        let line_start = self.source[*body_start..self.parsed_len]
+            .rfind('\n')
+            .map_or(*body_start, |i| *body_start + i + 1);
+        let touched = &self.source[line_start..];
+        if touched.as_bytes().contains(fence_char)
+            && has_closing_fence_candidate(touched, *fence_char, *fence_len)
+        {
+            return false;
+        }
+        let Some(last_block) = self.blocks.last_mut() else {
+            return false;
+        };
+        let BlockKind::CodeBlock { code, .. } = &mut last_block.kind else {
+            return false;
+        };
+        let delta_trailing = delta.bytes().rev().take_while(|&b| b == b'\n').count();
+        if delta_trailing == delta.len() {
+            *trailing_newlines += delta.len();
+        } else {
+            if *trailing_newlines > 0 {
+                for _ in 0..*trailing_newlines {
+                    code.push('\n');
+                }
+            }
+            code.push_str(&delta[..delta.len() - delta_trailing]);
+            *trailing_newlines = delta_trailing;
+        }
+        last_block.cache.grows = true;
+        last_block.cache.galley_key = None;
+        last_block.cache.job_key = None;
+        self.parsed_len = self.source.len();
+        true
+    }
+
+    /// Fast-path append for an open top-level GFM table whose prefix rows are complete `\n`-ended
+    /// rows. Parses only `header_prefix + source[tail_start..]` in O(|tail|).
+    fn try_append_open_table(&mut self) -> bool {
+        let OpenTail::Table {
+            header_prefix,
+            settled_rows,
+            tail_start,
+        } = &self.open
+        else {
+            return false;
+        };
+        let settled_rows = *settled_rows;
+        let tail_start = *tail_start;
+        let tail = &self.source[tail_start..];
+        let mut frag = String::with_capacity(header_prefix.len() + tail.len());
+        frag.push_str(header_prefix);
+        frag.push_str(tail);
+        let parsed = parse_markdown(&frag, 0);
+        if parsed.has_definitions {
+            return false;
+        }
+        let Some(first) = parsed.blocks.first() else {
+            return false;
+        };
+        let Some(last_block) = self.blocks.last_mut() else {
+            return false;
+        };
+        let (
+            BlockKind::Table {
+                alignments: cur_align,
+                has_header: true,
+                rows: cur_rows,
+            },
+            BlockKind::Table {
+                alignments: new_align,
+                has_header: true,
+                rows: _,
+            },
+        ) = (&mut last_block.kind, &first.kind)
+        else {
+            return false;
+        };
+        if *cur_align != *new_align || cur_rows.len() < settled_rows {
+            return false;
+        }
+        let mut parsed_blocks = parsed.blocks;
+        let mut first_block = parsed_blocks.remove(0);
+        let BlockKind::Table {
+            rows: mut frag_rows,
+            ..
+        } = first_block.kind
+        else {
+            return false;
+        };
+        // Drop the synthetic header row (index 0) and splice only the tail rows after `settled_rows`.
+        if frag_rows.is_empty() {
+            return false;
+        }
+        frag_rows.remove(0);
+        let old_tail = cur_rows.split_off(settled_rows);
+        for (new_row, mut old_row) in frag_rows.iter_mut().zip(old_tail) {
+            for (new_cell, old_cell) in new_row
+                .iter_mut()
+                .zip(old_row.iter_mut())
+                .filter(|(n, o)| n.spans == o.spans)
+            {
+                new_cell.cache = std::mem::take(&mut old_cell.cache);
+                new_cell.natural_width = old_cell.natural_width;
+            }
+        }
+        cur_rows.append(&mut frag_rows);
+        if let Some(tc) = last_block.table_cache.as_mut() {
+            tc.measured_rows = tc.measured_rows.min(settled_rows);
+            tc.row_heights.truncate(settled_rows);
+        }
+        if !parsed_blocks.is_empty() {
+            // Table has ended and new blocks follow; advance settled state cleanly.
+            let prefix_len = header_prefix.len();
+            let extra_settled_len = parsed.settled.len.saturating_sub(prefix_len);
+            let extra_settled_blocks = parsed.settled.blocks.saturating_sub(1);
+            let table_block_idx = self.blocks.len() - 1;
+            self.blocks.append(&mut parsed_blocks);
+            if extra_settled_len > 0 {
+                self.settled = Settled {
+                    len: tail_start + extra_settled_len,
+                    blocks: table_block_idx + 1 + extra_settled_blocks,
+                };
+            }
+            self.open = rebase_open_tail(parsed.open, prefix_len, tail_start);
+        } else if let OpenTail::Table {
+            settled_rows: frag_settled,
+            tail_start: frag_tail,
+            ..
+        } = parsed.open
+        {
+            let prefix_len = header_prefix.len();
+            if frag_tail > prefix_len && frag_settled > 1 {
+                let added_settled_rows = frag_settled - 1;
+                if let OpenTail::Table {
+                    settled_rows: sr,
+                    tail_start: ts,
+                    ..
+                } = &mut self.open
+                {
+                    *sr += added_settled_rows;
+                    *ts = tail_start + (frag_tail - prefix_len);
+                }
+            }
+        }
+        self.parsed_len = self.source.len();
+        true
+    }
+
     fn ensure_parsed(&mut self) {
         if self.parsed_len != self.source.len() {
+            if self.try_append_open_fence() || self.try_append_open_table() {
+                return;
+            }
             let mut kept = self.settled;
-            let mut parsed = parse_markdown(&self.source[kept.len..]);
+            let mut parsed = parse_markdown(&self.source[kept.len..], kept.len);
             if parsed.has_definitions && kept.len > 0 {
                 kept = Settled::default();
-                parsed = parse_markdown(&self.source);
+                parsed = parse_markdown(&self.source, 0);
             }
             let old_blocks = self.blocks.split_off(kept.blocks);
             let last = parsed.blocks.len().saturating_sub(1);
@@ -478,10 +753,28 @@ impl CachedMarkdown {
                 if let (BlockKind::Table { rows: new_rows, .. }, BlockKind::Table { rows: old_rows, .. }) =
                     (&mut block.kind, &mut old.kind)
                 {
-                    let cells = new_rows.iter_mut().zip(old_rows).flat_map(|(new, old)| new.iter_mut().zip(old));
-                    for (new, old) in cells.filter(|(new, old)| new.spans == old.spans) {
-                        new.cache = std::mem::take(&mut old.cache);
-                        new.natural_width = old.natural_width;
+                    let mut matching_prefix = 0usize;
+                    let mut prefix_open = true;
+                    for (new_row, old_row) in new_rows.iter_mut().zip(old_rows) {
+                        let mut row_same = new_row.len() == old_row.len();
+                        for (new_cell, mut old_cell) in new_row.iter_mut().zip(old_row) {
+                            if new_cell.spans == old_cell.spans {
+                                new_cell.cache = std::mem::take(&mut old_cell.cache);
+                                new_cell.natural_width = old_cell.natural_width;
+                            } else {
+                                row_same = false;
+                            }
+                        }
+                        if prefix_open && row_same {
+                            matching_prefix += 1;
+                        } else {
+                            prefix_open = false;
+                        }
+                    }
+                    if let Some(mut tc) = old.table_cache.take() {
+                        tc.measured_rows = tc.measured_rows.min(matching_prefix);
+                        tc.row_heights.truncate(matching_prefix);
+                        block.table_cache = Some(tc);
                     }
                 }
                 if block.indent == old.indent
@@ -491,7 +784,9 @@ impl CachedMarkdown {
                     block.cache = old.cache;
                     if i < last {
                         block.cache.grows = false;
-                        block.cache.lines = None;
+                        if block.cache.lines.as_ref().is_none_or(|l| l.chunks.is_empty()) {
+                            block.cache.lines = None;
+                        }
                     }
                 } else if i == last
                     && let (
@@ -509,6 +804,7 @@ impl CachedMarkdown {
                 len: kept.len + parsed.settled.len,
                 blocks: kept.blocks + parsed.settled.blocks,
             };
+            self.open = parsed.open;
         }
     }
 
@@ -519,34 +815,56 @@ impl CachedMarkdown {
         let clip = ui.clip_rect();
         let origin_x = ui.cursor().left();
         let width = ui.available_width();
+        let find_active = find::is_active();
         // The first and last blocks of a quote share one bar, drawn when the quote ends.
         let mut quote_top: Option<f32> = None;
         let mut prev_gap: Option<(BlockGapKind, f32)> = None;
+        let mut skipped_space = 0.0_f32;
+        let mut cur_y = ui.cursor().top();
         for (idx, block) in self.blocks.iter_mut().enumerate() {
-            let bottom = ui.cursor().top();
-            if !block.quoted
-                && let Some(top) = quote_top.take()
-            {
-                paint_quote_bar(ui, p, origin_x, top, bottom);
+            if !block.quoted && quote_top.is_some() {
+                if skipped_space > 0.0 {
+                    ui.add_space(skipped_space);
+                    skipped_space = 0.0;
+                }
+                let bottom = ui.cursor().top();
+                if let Some(top) = quote_top.take() {
+                    paint_quote_bar(ui, p, origin_x, top, bottom);
+                }
+                cur_y = ui.cursor().top();
             }
             let cur_gap = (BlockGapKind::of(&block.kind), block.indent);
-            if let Some(prev) = prev_gap {
-                ui.add_space(gap_between_kinds(prev, cur_gap));
-            }
+            let gap = prev_gap.map_or(0.0, |prev| gap_between_kinds(prev, cur_gap));
             prev_gap = Some(cur_gap);
-            let _ = idx;
-            let top = ui.cursor().top();
+            let top = cur_y + gap;
             if block.quoted && quote_top.is_none() {
-                quote_top = Some(top);
-            }
-            if block.height > 0.0
+                if skipped_space > 0.0 {
+                    ui.add_space(skipped_space);
+                    skipped_space = 0.0;
+                }
+                if gap > 0.0 {
+                    ui.add_space(gap);
+                }
+                cur_y = ui.cursor().top();
+                quote_top = Some(cur_y);
+            } else if block.height > 0.0
                 && (top + block.height < clip.top() - 240.0 || top > clip.bottom() + 240.0)
             {
-                let area = Rect::from_min_size(pos2(origin_x, top), vec2(width, block.height));
-                find::skip(area, |needle| block.count_matches(needle));
-                ui.add_space(block.height);
+                if find_active {
+                    let area = Rect::from_min_size(pos2(origin_x, top), vec2(width, block.height));
+                    find::skip(area, |needle| block.count_matches(needle));
+                }
+                skipped_space += gap + block.height;
+                cur_y = top + block.height;
                 continue;
+            } else {
+                if skipped_space + gap > 0.0 {
+                    ui.add_space(skipped_space + gap);
+                    skipped_space = 0.0;
+                }
+                cur_y = ui.cursor().top();
             }
+            let render_top = cur_y;
             let mut left = (block.indent * style.font_size).round();
             if block.quoted {
                 left += QUOTE_INSET;
@@ -557,7 +875,7 @@ impl CachedMarkdown {
             };
             if left > 0.0 {
                 let rect = Rect::from_min_size(
-                    pos2(origin_x + left, top),
+                    pos2(origin_x + left, render_top),
                     vec2((width - left).max(60.0), f32::INFINITY),
                 );
                 ui.scope_builder(
@@ -569,11 +887,60 @@ impl CachedMarkdown {
             } else {
                 block.render(ui, p, idx, block_style, cwd);
             }
-            block.height = (ui.cursor().top() - top).max(1.0);
+            block.height = (ui.cursor().top() - render_top).max(1.0);
+            cur_y = ui.cursor().top();
+        }
+        if skipped_space > 0.0 {
+            ui.add_space(skipped_space);
         }
         if let Some(top) = quote_top {
             paint_quote_bar(ui, p, origin_x, top, ui.cursor().top());
         }
+    }
+}
+
+fn has_closing_fence_candidate(text: &str, fence_char: u8, fence_len: usize) -> bool {
+    for line in text.split('\n') {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+            i += 1;
+        }
+        let mut count = 0;
+        while i + count < bytes.len() && bytes[i + count] == fence_char {
+            count += 1;
+        }
+        if count >= fence_len {
+            return true;
+        }
+    }
+    false
+}
+
+fn rebase_open_tail(open: OpenTail, prefix_len: usize, tail_start: usize) -> OpenTail {
+    match open {
+        OpenTail::None => OpenTail::None,
+        OpenTail::FencedCode {
+            fence_char,
+            fence_len,
+            body_start,
+            trailing_newlines,
+        } if body_start >= prefix_len => OpenTail::FencedCode {
+            fence_char,
+            fence_len,
+            body_start: tail_start + (body_start - prefix_len),
+            trailing_newlines,
+        },
+        OpenTail::Table {
+            header_prefix,
+            settled_rows,
+            tail_start: ts,
+        } if ts >= prefix_len => OpenTail::Table {
+            header_prefix,
+            settled_rows,
+            tail_start: tail_start + (ts - prefix_len),
+        },
+        _ => OpenTail::None,
     }
 }
 
@@ -590,6 +957,7 @@ impl MdBlock {
             indent,
             quoted,
             cache: CachedJob::default(),
+            table_cache: None,
             height: 0.0,
         }
     }
@@ -680,8 +1048,14 @@ impl MdBlock {
                     |ui| copy_button(ui, p, "Copy code", code),
                     |ui| {
                         let size = style.code_font_size;
-                        let galley = cache.code_galley(ui, p, size, lang, code);
-                        code_area(ui, ("code_block", idx), galley);
+                        let tail = cache.code_galley(ui, p, size, lang, code);
+                        let has_chunks = cache.lines.as_ref().is_some_and(|l| !l.chunks.is_empty());
+                        if has_chunks {
+                            let lines = cache.lines.as_mut().expect("chunks present");
+                            code_area_chunked(ui, ("code_block", idx), lines, tail, code);
+                        } else {
+                            code_area(ui, ("code_block", idx), tail);
+                        }
                     },
                 );
             }
@@ -711,7 +1085,8 @@ impl MdBlock {
                 rows,
             } => {
                 let size = style.font_size - 1.0;
-                render_table(ui, idx, alignments, *has_header, rows, p, size, color, cwd);
+                let tc = self.table_cache.get_or_insert_with(Default::default);
+                render_table(ui, idx, alignments, *has_header, rows, tc, p, size, color, cwd);
             }
             BlockKind::Rule => hairline(ui, p),
         }
@@ -951,6 +1326,133 @@ pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, t
     });
 }
 
+/// Chunked variant of [`code_area`] for code blocks exceeding `CODE_CHUNK_LINES`: completed
+/// 64-line chunks are shaped once and vertically culled against `ui.clip_rect()`.
+fn code_area_chunked(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    lines: &mut CodeLines,
+    tail: Arc<Galley>,
+    code: &str,
+) {
+    const CORNER: f32 = 8.0;
+    let metrics = crate::ui::widgets::frame_render_metrics(ui.ctx());
+    let mut max_width = lines.max_chunk_width;
+    let mut need_recompute_max = false;
+    for chunk in &mut lines.chunks {
+        if chunk.galley_key != Some(metrics) || chunk.galley.is_none() {
+            let mut job = chunk.job.clone();
+            job.wrap.max_width = f32::INFINITY;
+            job.wrap.break_anywhere = false;
+            let galley = ui.painter().layout_job(job);
+            let size = galley.size();
+            chunk.height = size.y;
+            chunk.width = size.x;
+            chunk.galley = Some(galley);
+            chunk.galley_key = Some(metrics);
+            if chunk.width > max_width {
+                max_width = chunk.width;
+            } else {
+                need_recompute_max = true;
+            }
+        }
+    }
+    if need_recompute_max {
+        max_width = lines.chunks.iter().fold(0.0_f32, |acc, c| acc.max(c.width));
+    }
+    lines.max_chunk_width = max_width;
+    let total_width = max_width.max(tail.size().x);
+
+    let key = format!("code/{:016x}", ui.make_persistent_id(id_salt).value());
+    let bar = ui.available_rect_before_wrap().shrink2(vec2(CORNER, 0.0));
+    let area = egui::ScrollArea::horizontal()
+        .auto_shrink([false, true])
+        .scroll_bar_rect(bar);
+    ui.scope(|ui| {
+        let fade = std::mem::take(&mut ui.spacing_mut().scroll.fade.strength);
+        let output = kept_scroll(ui, &key, area, |ui, area| {
+            area.show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.set_min_width(total_width);
+                        let clip = ui.clip_rect();
+                        let origin_x = ui.cursor().left();
+                        let find_active = find::is_active();
+                        let mut skipped_y = 0.0_f32;
+                        let mut cur_y = ui.cursor().top();
+                        for chunk in &lines.chunks {
+                            let h = chunk.height;
+                            if cur_y + h < clip.top() - 240.0 || cur_y > clip.bottom() + 240.0 {
+                                if find_active {
+                                    let area = Rect::from_min_size(
+                                        pos2(origin_x, cur_y),
+                                        vec2(total_width, h),
+                                    );
+                                    let slice = code.get(chunk.text_range.clone()).unwrap_or("");
+                                    find::skip(area, |needle| find::count(slice, needle));
+                                }
+                                skipped_y += h;
+                                cur_y += h;
+                                continue;
+                            }
+                            if skipped_y > 0.0 {
+                                ui.add_space(skipped_y);
+                                skipped_y = 0.0;
+                            }
+                            let galley = Arc::clone(chunk.galley.as_ref().expect("chunk shaped"));
+                            let slot = if find_active { find::slot(ui) } else { None };
+                            let resp = ui.add(
+                                egui::Label::new(Arc::clone(&galley))
+                                    .selectable(true)
+                                    .extend(),
+                            );
+                            if find_active {
+                                find::mark(ui, slot, resp.rect.min, &galley);
+                            }
+                            cur_y = ui.cursor().top();
+                        }
+                        if skipped_y > 0.0 {
+                            ui.add_space(skipped_y);
+                        }
+                        let tail_h = tail.size().y;
+                        let tail_y = ui.cursor().top();
+                        if tail_y + tail_h < clip.top() - 240.0 || tail_y > clip.bottom() + 240.0 {
+                            if find_active {
+                                let area = Rect::from_min_size(
+                                    pos2(origin_x, tail_y),
+                                    vec2(total_width, tail_h),
+                                );
+                                let slice = code.get(lines.consumed..).unwrap_or("");
+                                find::skip(area, |needle| find::count(slice, needle));
+                            }
+                            ui.add_space(tail_h);
+                        } else {
+                            let slot = if find_active { find::slot(ui) } else { None };
+                            let resp = ui.add(
+                                egui::Label::new(Arc::clone(&tail))
+                                    .selectable(true)
+                                    .extend(),
+                            );
+                            if find_active {
+                                find::mark(ui, slot, resp.rect.min, &tail);
+                            }
+                        }
+                    });
+            })
+        });
+        ui.spacing_mut().scroll.fade.strength = fade;
+        let mut view = output.inner_rect.intersect(ui.min_rect());
+        view.max.y -= CORNER;
+        let left = output.state.clamped_offset().x;
+        let right = output.content_size.x - view.width() - left;
+        let fill = ui.stack().bg_color();
+        paint_edge_fade(ui, view, egui::Direction::LeftToRight, left, fill);
+        paint_edge_fade(ui, view, egui::Direction::RightToLeft, right, fill);
+    });
+}
+
 /// Gives each column its natural width, or shares `available` out when they do not all fit:
 /// narrow columns keep their width and the rest split what is left, down to `min` each.
 fn column_widths(natural: &[f32], available: f32, min: f32) -> Vec<f32> {
@@ -989,6 +1491,7 @@ fn render_table(
     alignments: &[Alignment],
     has_header: bool,
     rows: &mut [Vec<TableCell>],
+    tc: &mut TableCache,
     p: &Palette,
     font_size: f32,
     color: Color32,
@@ -1009,13 +1512,27 @@ fn render_table(
         }
     };
     let key = LayoutCacheKey::new(p, font_size);
-    let mut natural = vec![0.0_f32; columns];
-    for (r, row) in rows.iter_mut().enumerate() {
-        for (cell, widest) in row.iter_mut().zip(&mut natural) {
+    let (ppp_bits, atlas_resets) = crate::ui::widgets::frame_render_metrics(ui.ctx());
+    if tc.natural_key != Some(key) || tc.natural_cols.len() != columns {
+        tc.natural_key = Some(key);
+        tc.measured_rows = 0;
+        tc.natural_cols.clear();
+        tc.natural_cols.resize(columns, 0.0);
+        tc.row_heights.clear();
+    }
+    let start_row = tc.measured_rows.min(rows.len());
+    for (r, row) in rows.iter_mut().enumerate().skip(start_row) {
+        for (cell, widest) in row.iter_mut().zip(&mut tc.natural_cols) {
             let width = match cell.natural_width {
                 Some((k, width)) if k == key => width,
                 _ => {
                     let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
+                    // Save the built job on `cell.cache` so the subsequent layout pass reuses it
+                    // without rebuilding the inline job twice.
+                    if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
+                        cell.cache.job = Some(Arc::new(job.clone()));
+                        cell.cache.job_key = Some(key);
+                    }
                     job.wrap.max_width = f32::INFINITY;
                     let width = ui.painter().layout_job(job).size().x.ceil() + 1.0;
                     cell.natural_width = Some((key, width));
@@ -1025,20 +1542,59 @@ fn render_table(
             *widest = widest.max(width + 2.0 * PAD_X);
         }
     }
-    let widths = column_widths(&natural, ui.available_width() - 2.0, MIN_COLUMN);
-    let total: f32 = widths.iter().sum();
+    // Keep the last row unmeasured if rows are still streaming so partial last-row edits re-measure.
+    tc.measured_rows = rows.len().saturating_sub(1);
+
+    let avail_w = ui.available_width() - 2.0;
+    let layout_key = (key, avail_w.to_bits(), ppp_bits, atlas_resets);
+    let widths = column_widths(&tc.natural_cols, avail_w, MIN_COLUMN);
+    if tc.layout_key != Some(layout_key) || tc.widths != widths {
+        tc.layout_key = Some(layout_key);
+        tc.widths = widths;
+        tc.row_heights.clear();
+    }
+    let total: f32 = tc.widths.iter().sum();
 
     let framed = |ui: &mut Ui| {
-        let key = format!("table/{:016x}", ui.make_persistent_id(idx).value());
-        kept_scroll(ui, &key, egui::ScrollArea::horizontal(), |ui, area| {
+        let key_str = format!("table/{:016x}", ui.make_persistent_id(idx).value());
+        kept_scroll(ui, &key_str, egui::ScrollArea::horizontal(), |ui, area| {
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.set_width(total);
                 let row_count = rows.len();
+                let clip = ui.clip_rect();
+                let find_active = find::is_active();
+                let origin_x = ui.cursor().left();
+                let mut cur_y = ui.cursor().top();
+                let mut skipped_y = 0.0_f32;
                 for (r, row) in rows.iter_mut().enumerate() {
+                    let has_rule = r + 1 < row_count;
+                    if let Some(&cached_h) = tc.row_heights.get(r) {
+                        let step = cached_h + if has_rule { 1.0 } else { 0.0 };
+                        if cur_y + cached_h < clip.top() - 120.0 || cur_y > clip.bottom() + 120.0 {
+                            if find_active {
+                                let area = Rect::from_min_size(
+                                    pos2(origin_x, cur_y),
+                                    vec2(total, cached_h),
+                                );
+                                find::skip(area, |needle| {
+                                    row.iter()
+                                        .map(|cell| count_spans_matches(&cell.spans, needle))
+                                        .sum()
+                                });
+                            }
+                            skipped_y += step;
+                            cur_y += step;
+                            continue;
+                        }
+                    }
+                    if skipped_y > 0.0 {
+                        ui.add_space(skipped_y);
+                        skipped_y = 0.0;
+                    }
                     let galleys: Vec<_> = row
                         .iter_mut()
-                        .zip(&widths)
+                        .zip(&tc.widths)
                         .map(|(cell, width)| {
                             let spans = &cell.spans;
                             cell.cache.get_or_build_galley(
@@ -1050,13 +1606,18 @@ fn render_table(
                             )
                         })
                         .collect();
-                    let height = galleys
+                    let height = (galleys
                         .iter()
                         .map(|g| g.size().y)
                         .fold(line_height(font_size, 1.4), f32::max)
-                        + 2.0 * PAD_Y;
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(total, height.round()), Sense::hover());
+                        + 2.0 * PAD_Y)
+                        .round();
+                    if r < tc.row_heights.len() {
+                        tc.row_heights[r] = height;
+                    } else if r == tc.row_heights.len() {
+                        tc.row_heights.push(height);
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
                     if r == 0 && has_header {
                         let last = row_count == 1;
                         let bottom = if last { 7 } else { 0 };
@@ -1069,7 +1630,7 @@ fn render_table(
                         ui.painter().rect_filled(rect, radius, hover_fill(p));
                     }
                     let mut x = rect.left();
-                    for (c, (galley, width)) in galleys.into_iter().zip(&widths).enumerate() {
+                    for (c, (galley, width)) in galleys.into_iter().zip(&tc.widths).enumerate() {
                         let slack = width - 2.0 * PAD_X - galley.size().x;
                         let shift = match alignments.get(c) {
                             Some(Alignment::Right) => slack,
@@ -1086,9 +1647,13 @@ fn render_table(
                         inline_text(&mut cell_ui, p, galley, &row[c].spans, cwd);
                         x += width;
                     }
-                    if r + 1 < row_count {
+                    if has_rule {
                         hairline(ui, p);
                     }
+                    cur_y = ui.cursor().top();
+                }
+                if skipped_y > 0.0 {
+                    ui.add_space(skipped_y);
                 }
             })
         });
@@ -1097,6 +1662,13 @@ fn render_table(
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(8))
         .show(ui, framed);
+}
+
+fn count_spans_matches(spans: &[InlineSpan], needle: &[char]) -> usize {
+    match spans {
+        [span] => find::count(span.text(), needle),
+        _ => find::count(&spans.iter().map(InlineSpan::text).collect::<String>(), needle),
+    }
 }
 
 /// A line height on whole even points, so rows land on pixels and text stays centred in them.
@@ -1353,7 +1925,7 @@ const LIST_INDENT_EMS: f32 = 1.5;
 
 /// The first paragraph, heading or list item of `source`, without its markup.
 pub fn first_text(source: &str) -> Option<String> {
-    parse_markdown(source).blocks.iter().find_map(|block| {
+    parse_markdown(source, 0).blocks.iter().find_map(|block| {
         let (BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. }) =
             &block.kind
         else {
@@ -1368,9 +1940,10 @@ struct Parsed {
     blocks: Vec<MdBlock>,
     settled: Settled,
     has_definitions: bool,
+    open: OpenTail,
 }
 
-fn parse_markdown(input: &str) -> Parsed {
+fn parse_markdown(input: &str, base_offset: usize) -> Parsed {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = BlockBuilder::default();
     let mut code: Option<(String, String)> = None; // (language, text)
@@ -1380,6 +1953,11 @@ fn parse_markdown(input: &str) -> Parsed {
     let mut link: Option<(String, String)> = None; // (url, label)
     let mut image: Option<(String, String)> = None; // (src, alt)
     let mut table: Option<(Vec<Alignment>, Vec<Vec<TableCell>>)> = None;
+    let mut top_fenced_start: Option<usize> = None;
+    let mut top_fenced_end: Option<usize> = None;
+    let mut top_table_start: Option<usize> = None;
+    let mut top_table_settled: Option<(usize, usize)> = None; // (settled_rows, tail_start_rel)
+    let mut top_table_end: Option<usize> = None;
 
     let parser = Parser::new_ext(input, opts);
     let has_definitions = parser.reference_definitions().iter().next().is_some();
@@ -1392,6 +1970,7 @@ fn parse_markdown(input: &str) -> Parsed {
             let line = input[..range.start].trim_end_matches([' ', '\t']);
             settled = Settled { len: line.len(), blocks: out.blocks.len() };
         }
+        let was_depth = depth;
         match event {
             Event::Start(_) => depth += 1,
             Event::End(_) => depth -= 1,
@@ -1409,12 +1988,20 @@ fn parse_markdown(input: &str) -> Parsed {
                     out.quote_depth += 1;
                 }
                 Tag::CodeBlock(kind) => {
+                    let is_fenced = matches!(kind, CodeBlockKind::Fenced(_));
                     let lang = match kind {
                         CodeBlockKind::Fenced(info) => {
                             info.split_whitespace().next().unwrap_or("").to_owned()
                         }
                         CodeBlockKind::Indented => String::new(),
                     };
+                    if was_depth == 0 && is_fenced && !has_definitions {
+                        top_fenced_start = Some(range.start);
+                        top_fenced_end = None;
+                    } else {
+                        top_fenced_start = None;
+                    }
+                    top_table_start = None;
                     code = Some((lang, String::new()));
                 }
                 Tag::List(start) => {
@@ -1435,6 +2022,14 @@ fn parse_markdown(input: &str) -> Parsed {
                 }
                 Tag::Table(alignments) => {
                     out.flush();
+                    if was_depth == 0 && !has_definitions {
+                        top_table_start = Some(range.start);
+                        top_table_settled = None;
+                        top_table_end = None;
+                    } else {
+                        top_table_start = None;
+                    }
+                    top_fenced_start = None;
                     table = Some((alignments, Vec::new()));
                 }
                 Tag::TableHead | Tag::TableRow => {
@@ -1455,6 +2050,9 @@ fn parse_markdown(input: &str) -> Parsed {
                     out.quote_depth = out.quote_depth.saturating_sub(1);
                 }
                 TagEnd::CodeBlock => {
+                    if top_fenced_start.is_some() && depth == 0 {
+                        top_fenced_end = Some(range.end);
+                    }
                     if let Some((lang, text)) = code.take() {
                         prepare(&lang, &text, None);
                         out.push_standalone(BlockKind::CodeBlock {
@@ -1493,7 +2091,20 @@ fn parse_markdown(input: &str) -> Parsed {
                         row.push(cell);
                     }
                 }
+                TagEnd::TableRow => {
+                    if top_table_start.is_some()
+                        && depth == 1
+                        && range.end <= input.len()
+                        && input.as_bytes().get(range.end.saturating_sub(1)) == Some(&b'\n')
+                        && let Some((_, rows)) = &table
+                    {
+                        top_table_settled = Some((rows.len(), range.end));
+                    }
+                }
                 TagEnd::Table => {
+                    if top_table_start.is_some() && depth == 0 {
+                        top_table_end = Some(range.end);
+                    }
                     if let Some((alignments, rows)) = table.take() {
                         out.push_standalone(BlockKind::Table {
                             alignments,
@@ -1549,25 +2160,152 @@ fn parse_markdown(input: &str) -> Parsed {
         }
     }
     out.flush();
-    Parsed { blocks: out.blocks, settled, has_definitions }
+    let open = detect_open_tail(
+        input,
+        base_offset,
+        has_definitions,
+        &out.blocks,
+        top_fenced_start,
+        top_fenced_end,
+        top_table_start,
+        top_table_settled,
+        top_table_end,
+    );
+    Parsed { blocks: out.blocks, settled, has_definitions, open }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detect_open_tail(
+    input: &str,
+    base_offset: usize,
+    has_definitions: bool,
+    blocks: &[MdBlock],
+    top_fenced_start: Option<usize>,
+    top_fenced_end: Option<usize>,
+    top_table_start: Option<usize>,
+    top_table_settled: Option<(usize, usize)>,
+    top_table_end: Option<usize>,
+) -> OpenTail {
+    if has_definitions {
+        return OpenTail::None;
+    }
+    let Some(last) = blocks.last() else {
+        return OpenTail::None;
+    };
+    if last.indent != 0.0 || last.quoted {
+        return OpenTail::None;
+    }
+    if let (BlockKind::CodeBlock { code, .. }, Some(start), Some(end)) =
+        (&last.kind, top_fenced_start, top_fenced_end)
+        && end == input.len()
+    {
+        let slice = &input[start..];
+        if let Some(nl) = slice.find('\n') {
+            let open_line = slice[..nl].as_bytes();
+            let fence_char = open_line.first().copied().unwrap_or(0);
+            if matches!(fence_char, b'`' | b'~') {
+                let fence_len = open_line.iter().take_while(|&&b| b == fence_char).count();
+                let body = &slice[nl + 1..];
+                if fence_len >= 3
+                    && !body.as_bytes().contains(&b'\r')
+                    && !has_closing_fence_candidate(body, fence_char, fence_len)
+                {
+                    let trailing_newlines =
+                        body.bytes().rev().take_while(|&b| b == b'\n').count();
+                    if code.as_str() == &body[..body.len() - trailing_newlines] {
+                        return OpenTail::FencedCode {
+                            fence_char,
+                            fence_len,
+                            body_start: base_offset + start + nl + 1,
+                            trailing_newlines,
+                        };
+                    }
+                }
+            }
+        }
+    }
+    if let (
+        BlockKind::Table {
+            has_header: true,
+            rows,
+            ..
+        },
+        Some(start),
+        Some((settled_rows, tail_rel)),
+        Some(end),
+    ) = (&last.kind, top_table_start, top_table_settled, top_table_end)
+        && end == input.len()
+        && settled_rows >= 2
+        && settled_rows <= rows.len()
+    {
+        let slice = &input[start..];
+        if let Some(nl1) = slice.find('\n')
+            && let Some(nl2_rel) = slice[nl1 + 1..].find('\n')
+        {
+            let prefix_end = start + nl1 + 1 + nl2_rel + 1;
+            if prefix_end <= tail_rel && !slice[..nl1 + 1 + nl2_rel + 1].as_bytes().contains(&b'\r')
+            {
+                return OpenTail::Table {
+                    header_prefix: input[start..prefix_end].to_owned(),
+                    settled_rows,
+                    tail_start: base_offset + tail_rel,
+                };
+            }
+        }
+    }
+    OpenTail::None
 }
 
 /// Makes links of the web addresses written out in plain text.
 fn link_addresses(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
-    // The parser splits text at characters that could have been markup, such as "_".
-    let mut merged: Vec<InlineSpan> = Vec::with_capacity(spans.len());
-    for span in spans {
-        match (merged.last_mut(), span) {
-            (Some(InlineSpan::Text(text)), InlineSpan::Text(more)) => text.push_str(&more),
-            (_, span) => merged.push(span),
+    // Fast path: skip allocating when there are no adjacent `Text` spans and no `"http"`.
+    let mut needs_merge = false;
+    let mut has_http = false;
+    let mut prev_text = false;
+    for span in &spans {
+        if let InlineSpan::Text(t) = span {
+            if prev_text {
+                needs_merge = true;
+            }
+            if !has_http && t.contains("http") {
+                has_http = true;
+            }
+            prev_text = true;
+        } else {
+            prev_text = false;
         }
     }
+    if !needs_merge && !has_http {
+        return spans;
+    }
+
+    // The parser splits text at characters that could have been markup, such as "_".
+    let merged = if needs_merge {
+        let mut merged: Vec<InlineSpan> = Vec::with_capacity(spans.len());
+        for span in spans {
+            match (merged.last_mut(), span) {
+                (Some(InlineSpan::Text(text)), InlineSpan::Text(more)) => text.push_str(&more),
+                (_, span) => merged.push(span),
+            }
+        }
+        merged
+    } else {
+        spans
+    };
+    if !has_http {
+        return merged;
+    }
+
     let mut out = Vec::with_capacity(merged.len());
     for span in merged {
         let InlineSpan::Text(text) = span else {
             out.push(span);
             continue;
         };
+        if !text.contains("http") || web_address(&text).is_none() {
+            out.push(InlineSpan::Text(text));
+            continue;
+        }
         let mut rest = text.as_str();
         while let Some(range) = web_address(rest) {
             if range.start > 0 {
@@ -1783,7 +2521,7 @@ mod tests {
     #[test]
     fn web_addresses_in_text_are_links() {
         let linked = |source: &str| {
-            let blocks = parse_markdown(source).blocks;
+            let blocks = parse_markdown(source, 0).blocks;
             let BlockKind::Paragraph { spans } = &blocks[0].kind else {
                 panic!("expected a paragraph");
             };
@@ -1845,7 +2583,7 @@ mod tests {
             for _ in 0..2 + next(40) {
                 md.append(PARTS[next(PARTS.len())]);
                 md.ensure_parsed();
-                let whole = parse_markdown(&md.source).blocks;
+                let whole = parse_markdown(&md.source, 0).blocks;
                 let same = whole.len() == md.blocks.len()
                     && whole.iter().zip(&md.blocks).all(|(a, b)| {
                         a.indent == b.indent && a.quoted == b.quoted && block_kind_eq(&a.kind, &b.kind)
@@ -1877,7 +2615,7 @@ mod tests {
 
     /// Each block as `indent|kind|text`.
     fn outline(source: &str) -> Vec<String> {
-        parse_markdown(source)
+        parse_markdown(source, 0)
             .blocks
             .iter()
             .map(|block| {
