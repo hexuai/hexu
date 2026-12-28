@@ -43,14 +43,19 @@ impl Temp {
     }
 
     fn count_with(&self, known: &Known) -> Data {
+        self.run(known, true).expect("data")
+    }
+
+    /// What the run sends to the page.
+    fn run(&self, known: &Known, is_shown: bool) -> Option<Data> {
         let mut latest = None;
         let mut send = |news| match news {
             News::Data(data) => latest = Some(data),
             News::Failed(issue) => panic!("{issue}"),
         };
         let file = self.0.join("statistics.db");
-        run(&file, &self.homes(), Some(known), &Shared::default(), &mut send).expect("run");
-        latest.expect("data")
+        run(&file, &self.homes(), known, is_shown, &Shared::default(), &mut send).expect("run");
+        latest
     }
 }
 
@@ -463,6 +468,22 @@ fn counts_and_names_stay_when_the_folders_of_agents_and_paseo_are_gone() {
     assert_eq!(after.agents, HashMap::from([("s1".to_owned(), agent)]));
     let at = after.contexts.iter().position(|context| context.session == "s1").expect("session");
     assert_eq!(after.projects[at], "/w");
+}
+
+#[test]
+fn names_are_kept_while_the_page_is_hidden() {
+    let temp = Temp::new();
+    temp.write(".claude/projects/-w-app/s1.jsonl", claude_request("m1", "s1", "") + "\n");
+    let agent = ("a1".to_owned(), "Fix it".to_owned());
+    let known = Known {
+        projects: [("/w/app".to_owned(), "/w".to_owned())].into(),
+        agents: [("s1".to_owned(), agent.clone())].into(),
+        ..Known::default()
+    };
+    assert!(temp.run(&known, false).is_none());
+    let after = temp.count();
+    assert_eq!(after.projects, ["/w"]);
+    assert_eq!(after.agents, HashMap::from([("s1".to_owned(), agent)]));
 }
 
 #[test]

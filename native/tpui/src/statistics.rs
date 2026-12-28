@@ -361,11 +361,10 @@ impl Statistics {
                 let _ = tx.try_send(news);
                 ctx.request_repaint();
             };
-            // Nothing is sent to a page that is hidden.
-            let known = shown.then(|| Known::load(places, server.as_deref()));
+            let known = Known::load(places, server.as_deref());
             if let Err(error) = std::fs::create_dir_all(&dir)
                 .map_err(|error| error.to_string())
-                .and_then(|()| run(&file, &homes, known.as_ref(), &for_run, &mut send))
+                .and_then(|()| run(&file, &homes, &known, shown, &for_run, &mut send))
             {
                 log::warn!("cannot count what agents have used: {error}");
                 send(News::Failed("The statistics could not be updated."));
@@ -399,12 +398,13 @@ impl Statistics {
     }
 }
 
-/// Reads what is new in the transcripts of all agents, the newest first. Without `known` it sends
-/// no data.
+/// Reads what is new in the transcripts of all agents, the newest first. For a page that is hidden it
+/// keeps the names in `known` and sends no data.
 fn run(
     file: &Path,
     homes: &agent_data::Homes,
-    known: Option<&Known>,
+    known: &Known,
+    is_shown: bool,
     shared: &Shared,
     send: &mut impl FnMut(News),
 ) -> Result<(), String> {
@@ -412,12 +412,13 @@ fn run(
     let mut store = Store::open(file)?;
     let marks = store.marks().map_err(fail)?;
     let mut show = |store: &mut Store| -> rusqlite::Result<()> {
-        if let Some(known) = known {
-            send(News::Data(Data::load(store, known)?));
+        let data = Data::load(store, known)?;
+        if is_shown {
+            send(News::Data(data));
         }
         Ok(())
     };
-    if !marks.is_empty() {
+    if is_shown && !marks.is_empty() {
         show(&mut store).map_err(fail)?;
     }
     let mut sources = readers::sources(homes);
@@ -464,7 +465,7 @@ fn run(
                 result = Err(error);
                 return false;
             }
-            if shown.elapsed() >= REPORT {
+            if is_shown && shown.elapsed() >= REPORT {
                 result = show(&mut store);
                 shown = Instant::now();
             }
