@@ -175,7 +175,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let is_focused = ui.memory(|m| m.has_focus(composer_id));
 
     let mut link = None;
-    let mut trigger_send = None;
+    let advance = is_focused && !state.broadcast.active
+        && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command && m.alt && !m.shift));
+    let mut trigger_send = advance.then_some(state.config.send_behavior);
     let mut trigger_cancel = false;
     let mut cancel_staged_switch = false;
     let mut new_provider: Option<String> = None;
@@ -442,11 +444,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.config.better_paseo.agent_steps = level;
             state.config.save();
         }
+        Some(PillAction::Resources) => state.open_view(crate::state::ActiveView::Processes),
         Some(PillAction::Changes) => {
             state.focus_mode = false;
             state.show_right_explorer = true;
             state.explorer.active_tab = ExplorerTab::Changes;
-            state.refresh_explorer_for_selected();
+            state.sync_explorer_for_selected();
         }
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
         Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
@@ -466,7 +469,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         None => {}
     }
     if let Some(behavior) = trigger_send {
+        let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
         state.send_composer_message_as(behavior);
+        if advance && has_text && state.composer_text.is_empty() {
+            super::sidebar::next_attention(state);
+        }
     }
     match link {
         Some(Link::Open(id)) => state.select_agent(id),
@@ -616,6 +623,7 @@ fn aot_select_tooltip(sel: &crate::plugin_aot::ComposerSelect<'_>) -> String {
 
 /// Where the pills above the composer lead.
 enum PillAction {
+    Resources,
     Steps(AgentStepsLevel),
     Changes,
     ListBackgroundWork,
@@ -1046,7 +1054,17 @@ fn show_status_pills(
     in_overview: bool,
 ) -> Option<PillAction> {
     let mut action = None;
-    if let Some(items) = latest_todos(state, agent_id).filter(|_| !in_overview) {
+    if let Some(cpu) = state.busy_agents.get(agent_id).filter(|cpu| **cpu >= 100.0)
+        && state.sees_processes()
+    {
+        let label = format!("{cpu:.0}% CPU");
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Cpu), label)], false);
+        if resp.clicked() {
+            action = Some(PillAction::Resources);
+        }
+        tooltip(resp, p, "Inspect running processes", None);
+    }
+    if let Some(items) = latest_todos(state, agent_id).filter(|items| !in_overview && items.iter().any(|item| !item.is_done())) {
         let label = format!("{}/{} tasks", items.iter().filter(|t| t.is_done()).count(), items.len());
         let popup_id = ui.make_persistent_id("composer_tasks");
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);

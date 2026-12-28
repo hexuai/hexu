@@ -420,7 +420,7 @@ def summarize_samples(times_ms: list[float]) -> dict:
     if n == 0:
         return {"n": 0, "min_ms": None, "p50_ms": None, "p95_ms": None, "p99_ms": None, "max_ms": None}
     q = lambda p: s[min(n - 1, int((n - 1) * p))]
-    # Report p95 only for n>=20 and p99 only for n>=100 so tail quantiles are never fabricated.
+    # Report p95 only for n>=20 and p99 only for n>=100 to avoid fabricating tail quantiles.
     return {
         "n": n,
         "min_ms": round(s[0], 6),
@@ -1222,7 +1222,7 @@ def render_scaling_svg(sweep: dict, y_mode: str = "wall_ms") -> str:
     parts = [f'<svg viewBox="0 0 {W} {H}" class="chart-svg" role="img" aria-label="{html.escape(sweep["title"])}">']
     parts.append(f'<rect x="{PL}" y="{PT}" width="{PW}" height="{PH}" class="plot-bg" rx="4"/>')
 
-    # Shade common N/A tail if all series are N/A from some exponent onward.
+    # Shade the tail where every series remains N/A.
     na_start = None
     for exp in range(12):
         if all(sd["rows"][exp]["status"] == "N/A" for sd in sweep["series"].values()):

@@ -633,7 +633,7 @@ impl DictationController {
         if self.phase != DictationPhase::Recording {
             return actions;
         }
-        // Flush any remaining buffered PCM into a final chunk before finishing.
+        // Flush remaining PCM as the final chunk before finishing.
         if !stream.pending_pcm.is_empty() {
             let chunk_bytes = std::mem::take(&mut stream.pending_pcm);
             let encoded = base64::engine::general_purpose::STANDARD.encode(&chunk_bytes);
@@ -655,7 +655,7 @@ impl DictationController {
         }
 
         if stream.next_seq == 0 {
-            // Nothing was captured yet: cancel instead of finishing an empty stream.
+            // Cancel empty captures without finishing the stream.
             let id = stream.id.clone();
             self.stream = None;
             self.partial_text.clear();
@@ -842,7 +842,7 @@ impl DictationController {
                         stream.silence_secs += frame_dt;
                     }
 
-                    // Emit a chunk whenever we have batched ~160 ms of PCM.
+                    // Emit a chunk per ~160 ms of buffered PCM.
                     let chunk_target = FRAME_BYTES * FRAMES_PER_CHUNK;
                     while stream.pending_pcm.len() >= chunk_target {
                         let chunk: Vec<u8> = stream.pending_pcm.drain(..chunk_target).collect();
@@ -1030,7 +1030,7 @@ mod tests {
             other => panic!("expected DictationStreamStart, got {other:?}"),
         };
 
-        // Feed more speech frames before ack; chunks should queue until acked.
+        // Feed more speech before ack. Chunks should queue until acked.
         for _ in 0..6 {
             let acts = ctrl.ingest_frame(synthetic_frame(0.35, 440.0), true);
             assert!(acts.is_empty());
@@ -1149,7 +1149,7 @@ mod tests {
     #[test]
     fn one_shot_dictation_mutes_after_final_or_cancel() {
         let mut ctrl = DictationController::new();
-        // Simulate one-shot manual recording without spawning an OS capture process.
+        // Simulate one-shot manual recording without an OS capture process.
         ctrl.keep_mic_warm = false;
         let start = ctrl.begin_recording(true);
         let dict_id = match start.first() {

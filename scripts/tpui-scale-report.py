@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs/tpui-perf.json"
 PAGE = ROOT / "docs/tpui-perf.html"
 SIZES = [10**k for k in range(12)]
-# Cases that run at the same time, balanced to take about as long.
+# Concurrent cases balanced for similar duration.
 GROUPS = [
     "sort,message", "update", "history.load,stream.after", "stream.prose,stream.code", "stream.table,ui",
     "frame.hover,frame.long", "frame.scroll,frame.sidebar", "frame.board,compose", "palette", "find",

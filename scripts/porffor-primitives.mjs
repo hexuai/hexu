@@ -11,7 +11,7 @@ import { performance } from "node:perf_hooks";
 const only = process.argv[2] || "";
 const maxN = Number(process.argv[3] || 100000);
 const budgetMs = Number(process.argv[4] || 2000);
-// a fixed repetition count at size maxN only, for counting instructions from outside
+// fixed repetitions at maxN only for external instruction counting
 const fixedReps = process.argv[5] === undefined ? -1 : Number(process.argv[5]);
 const SAMPLES = 5, sampleMs = 8;
 let sink = 0;
@@ -122,7 +122,7 @@ for (const name in cases) {
         ms.push((cpu() - t0) / reps);
       }
       console.log(JSON.stringify({ name, n, reps, result: String(result), rssMb: Math.round(process.memoryUsage.rss() / 1048576), ms }));
-      // the next size would take about ten times as long
+      // the next size takes about 10× as long
       if (once * 10 * (SAMPLES + 1) > budgetMs) break;
     } catch (e) { console.log(JSON.stringify({ name, n, error: String(e) })); break; }
   }

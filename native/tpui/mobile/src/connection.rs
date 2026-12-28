@@ -4,6 +4,16 @@ use base64::{
 };
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
+use std::time::Duration;
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{
+        Error,
+        client::IntoClientRequest,
+        http::{HeaderValue, header::SEC_WEBSOCKET_PROTOCOL},
+        protocol::WebSocketConfig,
+    },
+};
 use url::Url;
 
 pub struct Connection {
@@ -41,7 +51,48 @@ struct RelayOffer {
     route_id: Option<String>,
 }
 
+const TURBOPASEO_WS_PROTOCOL: &str = "turbopaseo";
+
 impl Connection {
+    pub async fn open_socket(
+        &self,
+        config: Option<WebSocketConfig>,
+        disable_nagle: bool,
+    ) -> Result<crate::relay::Socket, String> {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            let mut request = self.url.as_str().into_client_request()?;
+            request.headers_mut().insert(
+                SEC_WEBSOCKET_PROTOCOL,
+                HeaderValue::from_static(TURBOPASEO_WS_PROTOCOL),
+            );
+            match connect_async_with_config(request, config, disable_nagle).await {
+                // Legacy daemons may echo unknown subprotocols.
+                Ok((socket, response))
+                    if response
+                        .headers()
+                        .get("x-turbopaseo-protocol")
+                        .is_some_and(|v| v == "1") =>
+                {
+                    return Ok(socket);
+                }
+                Ok(_) | Err(Error::Protocol(_) | Error::Http(_)) => {}
+                Err(error) => return Err(error),
+            }
+            connect_async_with_config(self.url.as_str(), config, disable_nagle)
+                .await
+                .map(|(socket, _)| socket)
+        })
+        .await
+        .map_err(|_| "Connection timed out")?
+        .map_err(|error| {
+            if self.relay.is_some() {
+                "Could not connect to the Paseo relay".into()
+            } else {
+                error.to_string()
+            }
+        })
+    }
+
     pub fn parse(input: &str) -> Result<Self, &'static str> {
         let input = input.trim();
         if let Some((_, encoded)) = input.split_once("#offer=") {
@@ -190,6 +241,52 @@ fn valid_route_id(route: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn prefers_turbopaseo_and_retries_legacy_upgrades() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::{
+            accept_async, accept_hdr_async,
+            tungstenite::handshake::server::{Request, Response},
+        };
+
+        for (echoes_protocol, confirms_turbopaseo) in [(true, true), (true, false), (false, false)]
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                accept_hdr_async(stream, |request: &Request, mut response: Response| {
+                    assert_eq!(
+                        request.headers()[SEC_WEBSOCKET_PROTOCOL],
+                        TURBOPASEO_WS_PROTOCOL
+                    );
+                    if echoes_protocol {
+                        response.headers_mut().insert(
+                            SEC_WEBSOCKET_PROTOCOL,
+                            HeaderValue::from_static(TURBOPASEO_WS_PROTOCOL),
+                        );
+                    }
+                    if confirms_turbopaseo {
+                        response
+                            .headers_mut()
+                            .insert("x-turbopaseo-protocol", HeaderValue::from_static("1"));
+                    }
+                    Ok(response)
+                })
+                .await
+                .unwrap();
+
+                if !confirms_turbopaseo {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    accept_async(stream).await.unwrap();
+                }
+            });
+            let connection = Connection::parse(&url).unwrap();
+            connection.open_socket(None, false).await.unwrap();
+            server.await.unwrap();
+        }
+    }
 
     #[test]
     fn pairing_offers_use_the_correct_relay_route() {

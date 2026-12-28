@@ -149,7 +149,7 @@ mod imp {
             .interface(NAME)?
             .path(PATH)?
             .build();
-        // A token that lets the window come to the front, which arrives before the click it is for.
+        // The window activation token arrives before its click.
         let mut token: Option<(u32, String)> = None;
         for msg in MessageIterator::for_match_rule(rule, conn, None)? {
             let msg = msg?;

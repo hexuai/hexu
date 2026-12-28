@@ -246,6 +246,9 @@ pub struct Session {
     sidebar: SidebarView,
     #[serde(deserialize_with = "lenient")]
     explorer: ExplorerPanel,
+    #[serde(deserialize_with = "lenient")]
+    workspace_panels: BTreeMap<String, crate::state::WorkspacePanel>,
+    sidebar_sections: [bool; 3],
     tabs: Vec<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     tab_order: BTreeMap<String, Vec<String>>,
@@ -343,8 +346,6 @@ struct ExplorerPanel {
     diff_mode: DiffViewMode,
     folded_files: BTreeSet<String>,
     collapsed_folders: BTreeSet<String>,
-    terminal: Option<String>,
-    terminal_input: String,
 }
 
 impl Default for ExplorerPanel {
@@ -361,8 +362,6 @@ impl Default for ExplorerPanel {
             diff_mode: DiffViewMode::default(),
             folded_files: BTreeSet::new(),
             collapsed_folders: BTreeSet::new(),
-            terminal: None,
-            terminal_input: String::new(),
         }
     }
 }
@@ -464,6 +463,8 @@ impl Session {
                 pinned: state.pinned_ids.iter().cloned().collect(),
                 filter: state.sidebar_filter.clone(),
             },
+            workspace_panels: state.workspace_panels.clone(),
+            sidebar_sections: [state.inbox_open, state.working_open, state.tools_open],
             explorer: ExplorerPanel {
                 shown: state.show_right_explorer,
                 width: state.right_explorer_width,
@@ -476,8 +477,6 @@ impl Session {
                 diff_mode,
                 folded_files,
                 collapsed_folders,
-                terminal: explorer.selected_terminal_id.clone(),
-                terminal_input: explorer.terminal_input.clone(),
             },
             tabs: state.open_tabs.clone(),
             tab_order: state.tab_order.clone(),
@@ -553,6 +552,8 @@ impl Session {
             return;
         }
 
+        state.workspace_panels = self.workspace_panels;
+        [state.inbox_open, state.working_open, state.tools_open] = self.sidebar_sections;
         state.yolo_mode = self.yolo_mode;
         state.open_tabs = self.tabs;
         state.tab_order = self.tab_order;
@@ -565,8 +566,6 @@ impl Session {
         state.explorer.current_cwd = self.explorer.cwd;
         state.explorer.current_path = self.explorer.path;
         state.explorer.preview_path = self.explorer.preview;
-        state.explorer.selected_terminal_id = self.explorer.terminal;
-        state.explorer.terminal_input = self.explorer.terminal_input;
         with_explorer_state(explorer_view_id(), |view| {
             view.file_filter = self.explorer.filter;
             view.changes_layout = self.explorer.changes_layout;
@@ -652,18 +651,25 @@ struct AsyncSessionJob {
     drafts: Vec<(String, String, Vec<u64>)>,
 }
 
+#[derive(Default)]
+struct SaveSlot {
+    pending: Option<AsyncSessionJob>,
+    stopped: bool,
+}
+
 struct AsyncSessionWriter {
-    slot: std::sync::Arc<(std::sync::Mutex<Option<AsyncSessionJob>>, std::sync::Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    slot: std::sync::Arc<(std::sync::Mutex<SaveSlot>, std::sync::Condvar)>,
 }
 
 impl AsyncSessionWriter {
     fn spawn() -> Self {
         let slot = std::sync::Arc::new((
-            std::sync::Mutex::new(None::<AsyncSessionJob>),
+            std::sync::Mutex::new(SaveSlot::default()),
             std::sync::Condvar::new(),
         ));
         let worker_slot = std::sync::Arc::clone(&slot);
-        let _ = std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("paseo-session-save".into())
             .spawn(move || {
                 crate::perf::make_thread_idle();
@@ -673,10 +679,13 @@ impl AsyncSessionWriter {
                 let (lock, cvar) = &*worker_slot;
                 let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    while guard.is_none() {
+                    while guard.pending.is_none() && !guard.stopped {
                         guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
                     }
-                    let Some(mut job) = guard.take() else {
+                    if guard.stopped {
+                        return;
+                    }
+                    let Some(mut job) = guard.pending.take() else {
                         continue;
                     };
                     drop(guard);
@@ -694,7 +703,7 @@ impl AsyncSessionWriter {
                     guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                 }
             });
-        Self { slot }
+        Self { slot, worker: worker.ok() }
     }
 
     fn enqueue(&self, job: AsyncSessionJob) {
@@ -702,8 +711,19 @@ impl AsyncSessionWriter {
         // Non-blocking try_lock: if the idle background thread is still finishing a previous
         // write, simply skip this tick so the UI thread NEVER waits on a worker mutex.
         if let Ok(mut guard) = lock.try_lock() {
-            *guard = Some(job);
+            guard.pending = Some(job);
             cvar.notify_one();
+        }
+    }
+}
+
+impl Drop for AsyncSessionWriter {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.slot;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+        cvar.notify_one();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -848,6 +868,11 @@ impl SessionKeeper {
 
     pub fn save(&mut self, ctx: &egui::Context, state: &AppState) {
         self.checked = Instant::now();
+        // Finish any in-flight write before replacing it with the final snapshot.
+        if self.async_writer.take().is_some() {
+            self.written.clear();
+            self.images.clear();
+        }
         let mut session = Session::capture(ctx, state, self.window);
         self.window = session.window;
         match self.write(&mut session, state) {
@@ -1013,6 +1038,41 @@ mod tests {
         assert_eq!(after.pasted_images[0].png_bytes, before.pasted_images[0].png_bytes);
         assert_ne!(after.pasted_images[0].id, after.new_workspace_images[0].id);
         assert_eq!(after.next_pasted_image_id, 3);
+    }
+
+    #[test]
+    fn closed_tabs_stay_closed_when_reentering_a_restored_workspace() {
+        let dir = TempDir::new("closed-tabs");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        keeper.checked -= MAX_DEFER;
+        keeper.tick(&ctx, &before);
+        assert!(keeper.async_writer.is_some());
+        before.close_tab("new");
+        keeper.save(&ctx, &before);
+        assert!(keeper.async_writer.is_none());
+
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        for (id, day) in [("old", "01"), ("new", "02")] {
+            let snapshot = crate::protocol::AgentSnapshot {
+                id: id.into(),
+                workspace_id: Some("ws".into()),
+                updated_at: Some(format!("2026-12-{day}T10:00:00Z")),
+                ..Default::default()
+            };
+            after.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(snapshot, None));
+        }
+        after.rebuild_sorted_agents();
+        after.rebuild_sorted_workspaces();
+        after.select_workspace("ws".into());
+        assert_eq!(after.selected_agent_id.as_deref(), Some("old"));
+        after.close_tab("old");
+        after.select_workspace("ws".into());
+        assert!(after.selected_agent_id.is_none());
+        after.reopen_tabs("ws".into());
+        assert_eq!(after.selected_agent_id.as_deref(), Some("new"));
     }
 
     #[test]

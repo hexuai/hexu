@@ -116,6 +116,7 @@ pub struct VibeState {
     is_resting: bool,
     entered: f64,
     sent_echo: Option<SentEcho>,
+    exit_fade: Option<(f64, Color32)>,
 }
 
 impl Default for VibeState {
@@ -152,6 +153,7 @@ impl VibeState {
             is_resting: false,
             entered: 0.0,
             sent_echo: None,
+            exit_fade: None,
         }
     }
 
@@ -196,11 +198,31 @@ impl VibeState {
             && self.band.is_busy()
     }
 
-    pub fn exit(&mut self, ctx: &egui::Context) {
+    pub fn exit(&mut self, ctx: &egui::Context, palette: &Palette, animated: bool) {
+        let exit_fade = animated.then(|| {
+            let now = ctx.input(|i| i.time);
+            (now, Colors::new(self.band.mood(), palette).bg)
+        });
         if !self.was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
-        *self = Self::new();
+        *self = Self { exit_fade, ..Self::new() };
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn is_exiting(&self) -> bool {
+        self.exit_fade.is_some()
+    }
+
+    pub(super) fn exit_cover(&mut self, now: f64, animated: bool) -> Option<Color32> {
+        let (started, color) = self.exit_fade?;
+        let progress = ((now - started) / 0.24).clamp(0.0, 1.0) as f32;
+        if !animated || progress >= 1.0 {
+            self.exit_fade = None;
+            return None;
+        }
+        let alpha = 1.0 - progress * progress * (3.0 - 2.0 * progress);
+        Some(color.gamma_multiply(alpha))
     }
 
     /// Turns the sound on or off. The record turns either way.
@@ -1627,13 +1649,13 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
 
 fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
     let current = state.vibe.band.style();
-    let width = if ui.ctx().viewport_rect().width() < 770.0 { 68.0 } else { 99.0 };
+    let width = if ui.ctx().viewport_rect().width() < 770.0 { 78.0 } else { 108.0 };
     let rect = Rect::from_center_size(right - Vec2::new(width * 0.5, 0.0), Vec2::new(width, 30.0));
     let resp =
         ui.interact(rect, Id::unique("vibe_style_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, current.label()));
     let ink = if resp.hovered() { c.label } else { c.text };
-    if width > 70.0 {
+    if width > 80.0 {
         for (i, h) in [3.0, 6.0, 4.0, 7.0, 2.5].into_iter().enumerate() {
             ui.painter().vline(
                 rect.left() + 6.0 + i as f32 * 3.5,
@@ -1648,38 +1670,41 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
     let resp = tooltip(resp, &state.palette, "Sound style", Some("S"));
     egui::Popup::menu(&resp).id(Id::unique("vibe_styles")).align(egui::RectAlign::BOTTOM_END).show(|ui| {
         ui.set_width(245.0);
-        for style in SoundStyle::ALL {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
-            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-            let selected = style == current;
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, style.label()));
-            let p = &state.palette;
-            if selected || resp.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    4,
-                    p.foreground.gamma_multiply(if resp.hovered() { 0.13 } else { 0.07 }),
+        let room = (ui.ctx().viewport_rect().height() - 160.0).max(96.0);
+        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+            for style in SoundStyle::ALL {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                let selected = style == current;
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, style.label()));
+                let p = &state.palette;
+                if selected || resp.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        4,
+                        p.foreground.gamma_multiply(if resp.hovered() { 0.13 } else { 0.07 }),
+                    );
+                }
+                let at = rect.left_center() + Vec2::new(10.0, 0.0);
+                let title = at - Vec2::new(0.0, 9.0);
+                let body = at + Vec2::new(0.0, 10.0);
+                ui.painter().text(title, Align2::LEFT_CENTER, style.label(), ui_font(Weight::SemiBold, 13.5), p.foreground);
+                ui.painter().text(
+                    body,
+                    Align2::LEFT_CENTER,
+                    style.description(),
+                    ui_font(Weight::Regular, 12.0),
+                    p.foreground_muted,
                 );
+                if selected {
+                    paint_icon(ui, Icon::Check, rect.right_center() - Vec2::new(15.0, 8.0), 14.0, p.foreground);
+                }
+                if resp.clicked() {
+                    choose_style(state, style, ui.input(|i| i.time));
+                    ui.close();
+                }
             }
-            let at = rect.left_center() + Vec2::new(10.0, 0.0);
-            let title = at - Vec2::new(0.0, 9.0);
-            let body = at + Vec2::new(0.0, 10.0);
-            ui.painter().text(title, Align2::LEFT_CENTER, style.label(), ui_font(Weight::SemiBold, 13.5), p.foreground);
-            ui.painter().text(
-                body,
-                Align2::LEFT_CENTER,
-                style.description(),
-                ui_font(Weight::Regular, 12.0),
-                p.foreground_muted,
-            );
-            if selected {
-                paint_icon(ui, Icon::Check, rect.right_center() - Vec2::new(15.0, 8.0), 14.0, p.foreground);
-            }
-            if resp.clicked() {
-                choose_style(state, style, ui.input(|i| i.time));
-                ui.close();
-            }
-        }
+        });
         ui.separator();
         let enabled = state.vibe.band.style() != SoundStyle::Classic;
         let sync = ui.add_enabled(enabled, egui::Checkbox::new(&mut state.vibe.sync_resources, "Sync to Resources"));
@@ -1784,6 +1809,28 @@ mod tests {
         assert_eq!(voice_command("approve", false), None, "nothing waits");
         assert_eq!(voice_command("Approve.", true), Some(VoiceCommand::Answer(true)));
         assert_eq!(voice_command("deny", true), Some(VoiceCommand::Answer(false)));
+    }
+
+    #[test]
+    fn vibe_exit_cover_fades_and_respects_the_animation_setting() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.config.animate_interface = true;
+        state.enter_vibe_mode(&ctx);
+        state.exit_vibe_mode(&ctx);
+
+        let now = ctx.input(|i| i.time);
+        assert!(!state.vibe.active);
+        assert_eq!(state.vibe.exit_cover(now, true).unwrap().a(), 255);
+        let halfway = state.vibe.exit_cover(now + 0.12, true).unwrap().a();
+        assert!(halfway > 0 && halfway < 255);
+        assert!(state.vibe.exit_cover(now + 0.25, true).is_none());
+        assert!(!state.vibe.is_exiting());
+
+        state.config.animate_interface = false;
+        state.enter_vibe_mode(&ctx);
+        state.exit_vibe_mode(&ctx);
+        assert!(!state.vibe.is_exiting());
     }
 
     #[test]
@@ -1901,6 +1948,18 @@ mod tests {
         let paddle = ctx.read_response(Id::unique(("vibe_paddle", "a"))).unwrap().rect;
         click(&ctx, &mut state, paddle.center_bottom() - Vec2::new(0.0, 30.0));
         assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn the_sound_shortcut_cycles_through_the_menu_in_order() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.enter_vibe_mode(&ctx);
+        state.vibe.band.set_style(SoundStyle::Orbit);
+        for (i, style) in SoundStyle::ALL.into_iter().cycle().skip(1).take(SoundStyle::ALL.len()).enumerate() {
+            frame(&ctx, &mut state, 1.0 + i as f64, &[Key::S]);
+            assert_eq!(state.vibe.band.style(), style);
+        }
     }
 
     #[test]

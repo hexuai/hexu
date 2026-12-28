@@ -1,6 +1,6 @@
-//! The strip of open agents above the content. Tabs can be grouped into collapsible colored
+//! Open agent tabs above or to the left of the content. Tabs can be grouped into collapsible colored
 //! chips, split into side-by-side or stacked panes, or selected together for multi-tab messaging.
-//! Tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
+//! Top tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
 //! at each end and a menu of every tab.
 
 use crate::flow;
@@ -96,7 +96,7 @@ fn fit_widths(widths: &mut [f32], room: f32) -> bool {
 
 /// Selects the tab `by` places from the current one, around the ends.
 pub fn step_tab(state: &mut AppState, by: isize) {
-    let tabs = state.visual_workspace_tabs();
+    let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
     if tabs.is_empty() {
         return;
     }
@@ -110,7 +110,7 @@ pub fn step_tab(state: &mut AppState, by: isize) {
 
 /// Selects the tab with this number, counted from 1. The number 9 stands for the last one.
 pub fn jump_to_tab(state: &mut AppState, number: usize) {
-    let tabs = state.visual_workspace_tabs();
+    let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
     let tab = if number == 9 {
         tabs.last()
     } else {
@@ -173,6 +173,109 @@ enum StripSlot {
     },
 }
 
+pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let raw_tabs = state.displayed_workspace_tabs();
+    let entries = state.tab_groups.ordered_strip(&raw_tabs);
+    let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
+    let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
+    let selected = state
+        .selected_agent_id
+        .as_deref()
+        .filter(|_| state.active_view == ActiveView::Conversation);
+
+    let mut action = None;
+    egui::Panel::left("paseo_left_tabs")
+        .resizable(true)
+        .default_size(240.0)
+        .size_range(160.0..=440.0)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(8))
+        .show(ui, |ui| {
+            ui.add_space(super::sidebar::BAR_HEIGHT - 8.0);
+            if entries.is_empty() {
+                let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
+                    "No matching tabs"
+                } else {
+                    "No open tabs"
+                };
+                ui.colored_label(p.foreground_muted, label);
+                return;
+            }
+            let reveal_id = ui.scope_id().with("revealed_tab");
+            let previous = ui.data_mut(|data| {
+                let previous = data.remove_temp::<String>(reveal_id);
+                if let Some(id) = selected {
+                    data.insert_temp(reveal_id, id.to_owned());
+                }
+                previous
+            });
+            let reveal = previous.as_deref() != selected;
+            ui.spacing_mut().item_spacing.y = GAP;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let pill = Pill::new(ui, Id::unique("left_tabs_pill"));
+                let render_tab = |ui: &mut Ui, id: &str, group: Option<&TabGroup>| {
+                    let active = selected == Some(id);
+                    let entry = &state.agents[id];
+                    let width = ui.available_width();
+                    let title = cached_no_wrap_galley(
+                        ui.painter(),
+                        entry.snapshot.display_title(),
+                        ui_font(Weight::Regular, 13.0),
+                        p.foreground,
+                    );
+                    let tab = Tab {
+                        id,
+                        entry,
+                        width,
+                        cut: width < MARK_W + title.size().x + CLOSE_W,
+                        active,
+                        in_split: split_visible.contains(id),
+                        in_broadcast: state.broadcast.is_targeted(id),
+                        group_id: group.map(|group| group.id.as_str()),
+                        group_color: group.map(|group| group.color.color(p.dark)),
+                        reveal,
+                        is_last: visual_tabs.last().is_some_and(|last| last == id),
+                        is_only: visual_tabs.len() == 1,
+                        vertical: true,
+                    };
+                    show_tab(ui, state, &p, &pill, &tab).1
+                };
+
+                for entry in &entries {
+                    match entry {
+                        StripEntry::Tab(id) => {
+                            action = render_tab(ui, id, None).or(action.take());
+                        }
+                        StripEntry::Group { group_id, members } => {
+                            let Some(group) = state.tab_groups.get(group_id) else {
+                                continue;
+                            };
+                            let width = ui.available_width();
+                            let (rect, asked) = show_group_chip(
+                                ui, state, &p, group, members, width, false, true,
+                            );
+                            action = asked.or(action.take());
+                            if group.collapsed {
+                                if reveal && members.iter().any(|id| selected == Some(id.as_str())) {
+                                    ui.scroll_to_rect(rect, None);
+                                }
+                            } else {
+                                ui.indent(group_id, |ui| {
+                                    for id in members {
+                                        action = render_tab(ui, id, Some(group)).or(action.take());
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+                pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
+            });
+        });
+    apply_action(ui, state, action);
+}
+
 /// Draws the open tabs within `span` and returns the right edge of what it took. A wheel anywhere
 /// over `bar` scrolls them.
 pub fn show_tabs(
@@ -185,8 +288,7 @@ pub fn show_tabs(
 ) -> f32 {
     let (left, right) = (*span.start(), *span.end());
     let bar_drag = tab_drag::tab_bar_drag(ui.ctx(), state, bar);
-    let mut raw_tabs = state.workspace_tabs();
-    raw_tabs.retain(|id| state.agents.contains_key(id));
+    let raw_tabs = state.displayed_workspace_tabs();
     if raw_tabs.is_empty() || right - left < 40.0 {
         return left;
     }
@@ -371,6 +473,7 @@ pub fn show_tabs(
                                     members,
                                     *width,
                                     is_dragged_group || drop_target_chip,
+                                    false,
                                 );
                                 slot_rects.push(rect);
                                 if asked.is_some() {
@@ -416,6 +519,7 @@ pub fn show_tabs(
                                 reveal: reveal && bar_drag.is_none(),
                                 is_last: visual_pos + 1 == visual_tabs.len(),
                                 is_only: visual_tabs.len() == 1,
+                                vertical: false,
                             };
                             let (from, before, left) = (motion::mark(ui), pill.place(), ui.cursor().left());
                             let (key, place) = (strip.with(id), left - content_left);
@@ -534,16 +638,19 @@ pub fn show_tabs(
                 ui.ctx().request_repaint();
             }
         }
-        if apply_bar_reorder(
-            state,
-            &bd,
-            &entries,
-            &visual_tabs,
-            &slots,
-            &slot_rects,
-            row,
-            hovered_collapsed_group.is_some(),
-        ) {
+        // Reordering the strip needs every open tab to preserve the full order.
+        if (state.tab_filter_query().is_none() || raw_tabs.len() == state.workspace_tabs().len())
+            && apply_bar_reorder(
+                state,
+                &bd,
+                &entries,
+                &visual_tabs,
+                &slots,
+                &slot_rects,
+                row,
+                hovered_collapsed_group.is_some(),
+            )
+        {
             tab_drag::mark_reordered_in_bar(ui.ctx());
             ui.ctx().request_repaint();
         }
@@ -1005,10 +1112,12 @@ fn show_group_chip(
     visible_members: &[String],
     width: f32,
     highlighted: bool,
+    vertical: bool,
 ) -> (Rect, Option<Action>) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click_and_drag());
+    let sense = if vertical { Sense::click() } else { Sense::click_and_drag() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), sense);
     crate::render_cache::record_widget(&resp);
-    if resp.is_pointer_button_down_on()
+    if !vertical && resp.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
     {
@@ -1085,7 +1194,12 @@ fn show_group_chip(
 
     let mut action = None;
     context_menu(&resp, |ui| {
-        if let Some(asked) = show_group_menu(ui, p, group, visible_members.len()) {
+        let member_count = if state.tab_filter_query().is_some() {
+            group.members.iter().filter(|id| state.agents.contains_key(*id)).count()
+        } else {
+            visible_members.len()
+        };
+        if let Some(asked) = show_group_menu(ui, p, group, member_count) {
             action = Some(asked);
         }
     });
@@ -1252,6 +1366,7 @@ struct Tab<'a> {
     reveal: bool,
     is_last: bool,
     is_only: bool,
+    vertical: bool,
 }
 
 fn show_tab(
@@ -1264,11 +1379,12 @@ fn show_tab(
     let Tab { id, entry, active, .. } = *tab;
     let mut action = None;
     let title = entry.snapshot.display_title();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, HEIGHT), Sense::click_and_drag());
+    let sense = if tab.vertical { Sense::click() } else { Sense::click_and_drag() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, HEIGHT), sense);
     crate::render_cache::record_widget(&resp);
     let cy = rect.center().y;
     let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, cy), Vec2::splat(20.0));
-    if resp.is_pointer_button_down_on()
+    if !tab.vertical && resp.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
         && !close_rect.contains(pos)
@@ -1282,7 +1398,8 @@ fn show_tab(
         );
     }
     if active && tab.reveal {
-        ui.scroll_to_rect(rect.expand2(Vec2::new(PEEK, 0.0)), None);
+        let peek = if tab.vertical { Vec2::new(0.0, PEEK) } else { Vec2::new(PEEK, 0.0) };
+        ui.scroll_to_rect(rect.expand2(peek), None);
     }
     let lit = resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
     let hot = active || lit;
@@ -1325,7 +1442,7 @@ fn show_tab(
         );
     }
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
-    // A cut title runs on below the close button, so that it does not change when that shows.
+    // A clipped title extends under the close button so it stays fixed when the button appears.
     let tail = if tab.cut { 8.0 } else { CLOSE_W };
     paint_truncated_text(
         ui.painter(),
@@ -1488,7 +1605,12 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if !tab.is_only && row(ui, Icon::X, "Close other tabs", "", false) {
         action = Some(Action::CloseOthers(id.clone()));
     }
-    if !tab.is_last && row(ui, Icon::ArrowRight, "Close tabs to the right", "", false) {
+    let (icon, label) = if tab.vertical {
+        (Icon::ArrowDown, "Close tabs below")
+    } else {
+        (Icon::ArrowRight, "Close tabs to the right")
+    };
+    if !tab.is_last && row(ui, icon, label, "", false) {
         action = Some(Action::CloseRight(id.clone()));
     }
     let cwd = &tab.entry.snapshot.cwd;

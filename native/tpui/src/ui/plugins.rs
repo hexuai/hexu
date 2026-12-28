@@ -9,7 +9,8 @@ use crate::plugins::{ScanAgent, StuckAgent, SubscriptionAccount, UsageWindow, va
 use crate::protocol::AgentStatus;
 use crate::session::{recall, remember, remember_flag};
 use crate::state::{
-    AppState, ExplorerTab, home_relative, plural, provider_label, provider_name, relative_time,
+    AppState, clock_time, home_relative, plural, provider_label, provider_name,
+    relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{take_enter, usage_tone};
@@ -316,15 +317,11 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
         }
         Some(BoardAction::TerminalsWorkspace(ws_id)) => {
             state.select_workspace(ws_id);
-            state.show_right_explorer = true;
-            state.explorer.active_tab = ExplorerTab::Terminals;
-            state.refresh_explorer_for_selected();
+            state.open_terminal_tabs();
         }
         Some(BoardAction::TerminalsAgent(id)) => {
             state.select_agent(id);
-            state.show_right_explorer = true;
-            state.explorer.active_tab = ExplorerTab::Terminals;
-            state.refresh_explorer_for_selected();
+            state.open_terminal_tabs();
         }
         None => {}
     }
@@ -628,10 +625,27 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             "Automatic switching between accounts is off."
         };
         page_header(ui, &p, "Subscriptions", subtitle, |ui| {
-            refresh |= TextButton::new(ButtonKind::Secondary, "Refresh usage")
-                .icon(Icon::RefreshCw)
-                .show(ui, &p)
-                .clicked();
+            let last_refresh = subs
+                .accounts
+                .iter()
+                .filter_map(|account| account.usage.as_ref())
+                .filter(|usage| usage.error.is_none())
+                .filter_map(|usage| {
+                    let timestamp = usage.fetched_at.parse::<jiff::Timestamp>().ok()?;
+                    Some((timestamp, usage.fetched_at.as_str()))
+                })
+                .max_by_key(|(timestamp, _)| *timestamp)
+                .map_or_else(
+                    || "No usage refresh recorded".to_owned(),
+                    |(_, fetched_at)| format!("Last refreshed {}", clock_time(fetched_at)),
+                );
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                refresh |= TextButton::new(ButtonKind::Secondary, "Refresh usage")
+                    .icon(Icon::RefreshCw)
+                    .show(ui, &p)
+                    .clicked();
+                ui.label(muted(&p, last_refresh));
+            });
         });
         for warning in &subs.warnings {
             notice(ui, &p, Icon::TriangleAlert, Tone::Warning, warning);
@@ -1218,17 +1232,33 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut scan = false;
     let mut purge = None;
+    let mut review = None;
+    let cleanup = &mut state.cleanup;
+    if let Some(deadline) = cleanup.scan_deadline
+        && (cleanup.scanning || !cleanup.provider_pending.is_empty())
+    {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            cleanup.provider_failed += cleanup.provider_pending.len();
+            cleanup.provider_pending.clear();
+            cleanup.claude_scan_failed |= std::mem::take(&mut cleanup.scanning);
+        } else {
+            ui.ctx().request_repaint_after(remaining);
+        }
+    }
     let cleanup = &state.cleanup;
+    let scanning = cleanup.scanning || !cleanup.provider_pending.is_empty();
+    let provider_candidates = state.cleanup_provider_candidates();
 
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Subagents that stopped making progress but still hold their session.";
+        let subtitle = "Find stuck subagents across coding agents.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
-            let label = if cleanup.scanning {
+            let label = if scanning {
                 "Scanning"
             } else {
                 "Scan again"
             };
-            ui.add_enabled_ui(!cleanup.scanning, |ui| {
+            ui.add_enabled_ui(!scanning, |ui| {
                 scan = TextButton::new(ButtonKind::Secondary, label)
                     .icon(Icon::RefreshCw)
                     .show(ui, &p)
@@ -1240,27 +1270,50 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(16.0);
         }
         if cleanup.unresolved > 0 {
-            let count = plural(cleanup.unresolved as usize, "session");
-            let text = format!("{count} could not be checked.");
+            let count = plural(cleanup.unresolved as usize, "Claude session");
+            let text = format!("Missing transcripts for {count}.");
             notice(ui, &p, Icon::Info, Tone::Info, &text);
             ui.add_space(16.0);
         }
-        if cleanup.stuck_agents.is_empty() {
-            let (title, detail) = if cleanup.scanning {
-                ("Scanning", "Looking through every session.")
+        if cleanup.claude_scan_failed {
+            notice(ui, &p, Icon::Info, Tone::Info, "Claude transcript scan failed.");
+            ui.add_space(16.0);
+        }
+        if cleanup.provider_failed > 0 {
+            let count = plural(cleanup.provider_failed, "agent");
+            let text = format!("Could not fetch subagent status for {count}.");
+            notice(ui, &p, Icon::Info, Tone::Info, &text);
+            ui.add_space(16.0);
+        }
+        if cleanup.stuck_agents.is_empty() && provider_candidates.is_empty() {
+            let (title, detail) = if scanning {
+                ("Scanning", "Checking transcripts and provider subagent status.")
             } else {
-                ("Nothing to clean up", "No subagent is stuck.")
+                ("No stuck subagents found", "")
             };
             empty_state(ui, &p, Icon::BrushCleaning, title, detail, None);
             return;
         }
-        let count = plural(cleanup.total_stuck_count(), "stuck subagent");
-        section_title(ui, &p, &count, None);
-        for agent in &cleanup.stuck_agents {
-            if stuck_agent_card(ui, &p, agent) {
-                purge = Some(agent.agent_id.clone());
+        if !cleanup.stuck_agents.is_empty() {
+            let count = plural(cleanup.total_stuck_count(), "stuck Claude subagent");
+            section_title(ui, &p, &count, None);
+            for agent in &cleanup.stuck_agents {
+                if stuck_agent_card(ui, &p, agent, false) {
+                    purge = Some(agent.agent_id.clone());
+                }
+                ui.add_space(8.0);
             }
-            ui.add_space(8.0);
+        }
+        if !provider_candidates.is_empty() {
+            section_title(ui, &p, "Subagents still reported running after an hour", None);
+            for agent in &provider_candidates {
+                if stuck_agent_card(ui, &p, agent, true) {
+                    let child_id = (agent.subagents.len() == 1)
+                        .then(|| agent.subagents[0].task_id.clone());
+                    review = Some((agent.agent_id.clone(), child_id));
+                }
+                ui.add_space(8.0);
+            }
         }
     });
 
@@ -1270,9 +1323,15 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     if let Some(agent_id) = purge {
         purge_agent(state, &agent_id);
     }
+    if let Some((parent_id, child_id)) = review {
+        state.select_agent(parent_id.clone());
+        if let Some(child_id) = child_id {
+            state.open_provider_subagent(parent_id, child_id);
+        }
+    }
 }
 
-fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent) -> bool {
+fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent, review: bool) -> bool {
     let mut purge = false;
     list_card(ui, p, |ui| {
         let width = ui.available_width();
@@ -1283,12 +1342,14 @@ fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent) -> bool {
                 .max_rect(head.with_max_x(right))
                 .layout(Layout::right_to_left(Align::Center)),
             |ui| {
-                let label = if agent.subagents.len() == 1 {
-                    "End subagent"
+                let (kind, label) = if review {
+                    (ButtonKind::Secondary, "Review")
+                } else if agent.subagents.len() == 1 {
+                    (ButtonKind::Danger, "End subagent")
                 } else {
-                    "End all"
+                    (ButtonKind::Danger, "End all")
                 };
-                let button = TextButton::new(ButtonKind::Danger, label).show(ui, p);
+                let button = TextButton::new(kind, label).show(ui, p);
                 purge = button.clicked();
                 right = button.rect.left() - 12.0;
             },
@@ -1326,7 +1387,12 @@ fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent) -> bool {
             let cy = row.center().y;
             let icon_at = Pos2::new(row.left() + 24.0, cy);
             paint_icon(ui, Icon::Bot, icon_at, 16.0, p.foreground_muted);
-            let idle = format!("Idle for {}", format_minutes((sub.idle_ms / 60_000.0) as i64));
+            let elapsed = format_minutes((sub.idle_ms / 60_000.0) as i64);
+            let idle = if review {
+                format!("Last update {elapsed} ago")
+            } else {
+                format!("Idle for {elapsed}")
+            };
             let font = ui_font(Weight::Regular, 12.0);
             let at = Pos2::new(row.right() - 16.0, cy);
             let idle_w = paint_cached_text(

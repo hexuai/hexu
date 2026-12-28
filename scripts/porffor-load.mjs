@@ -3,7 +3,7 @@
 //   node scripts/porffor-load.mjs <paseo> <web-ui-dir> [--agents 2000] [--scale 1] [--perf out.data]
 // Prints one JSON object: per workload the daemon tree's CPU ms, its worker's user instructions
 // (null without perf events) and request latency. --perf records the whole load with perf.
-// Needs a built paseo submodule for its daemon client. Exits 1 if any reply is wrong.
+// Needs the built paseo submodule's daemon client. Exits 1 on any wrong reply.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -44,7 +44,7 @@ const env = {
 };
 const run = (file, args, cwd = home) => execFileSync(file, args, { env, cwd, timeout: 60_000, stdio: "pipe" });
 
-// the same ids, dates and file contents on every run
+// fixed IDs, dates and file contents across runs
 const uuid = (n) => createHash("sha256").update(`agent ${n}`).digest("hex")
   .replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, "$1-$2-4$3-8$4-$5");
 function seed() {
@@ -80,7 +80,7 @@ function tree(root) {
     try {
       const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      // children that exited count too, so git subprocesses are included
+      // count exited children too, including git subprocesses
       const cpu = fields.slice(11, 15).reduce((sum, n) => sum + Number(n), 0) * TICK_MS;
       processes.set(Number(name), {
         parent: Number(fields[1]), cpu, own: (Number(fields[11]) + Number(fields[12])) * TICK_MS,

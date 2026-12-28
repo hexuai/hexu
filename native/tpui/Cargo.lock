@@ -5262,6 +5262,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64",
+ "cc",
  "crossbeam-channel",
  "eframe",
  "egui",
@@ -5272,6 +5273,7 @@ dependencies = [
  "fastframe-scroll",
  "fastframe-text",
  "fastframe-ui",
+ "flate2",
  "futures-util",
  "image",
  "jiff",
@@ -5290,6 +5292,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "two-face",
+ "ureq",
  "url",
  "wayland-backend",
  "wayland-client",

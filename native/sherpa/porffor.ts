@@ -541,8 +541,8 @@ export class OfflineTts {
     this.sampleRate = sxTtsSampleRate(this.handle);
   }
 
-  // Synthesizes on a native thread; the event loop keeps running meanwhile.
-  // Generations on one object run one after another, in call order.
+  // Synthesizes on a native thread without blocking the event loop.
+  // Each object runs generations serially in call order.
   generateAsync(request: TtsRequest): Promise<GeneratedAudio> {
     if (typeof request.text !== "string") {
       return Promise.reject(new TypeError("The object['text'] should be a string"));

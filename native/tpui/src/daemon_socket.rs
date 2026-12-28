@@ -1,14 +1,15 @@
-use crate::{connection::Connection, relay};
-use futures_util::{SinkExt, StreamExt};
-use std::time::Duration;
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{Error, Message, protocol::WebSocketConfig},
+use crate::{
+    connection::Connection,
+    relay,
+    turbopaseo::{TpInboundMessage, TurbopaseoClientSession},
 };
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
 pub struct DaemonSocket {
     socket: relay::Socket,
     channel: Option<relay::Channel>,
+    tp: Option<TurbopaseoClientSession>,
 }
 
 impl DaemonSocket {
@@ -25,19 +26,7 @@ impl DaemonSocket {
         let config = WebSocketConfig::default()
             .max_message_size(Some(max))
             .max_frame_size(Some(max));
-        let (mut socket, _) = tokio::time::timeout(
-            Duration::from_secs(12),
-            connect_async_with_config(connection.url.as_str(), Some(config), true),
-        )
-        .await
-        .map_err(|_| "Connection timed out")?
-        .map_err(|error| {
-            if connection.relay.is_some() {
-                "Could not connect to the Paseo relay".to_owned()
-            } else {
-                error.to_string()
-            }
-        })?;
+        let mut socket = connection.open_socket(Some(config), true).await?;
         let (channel, link_password) = match connection.relay {
             Some(relay) => (
                 Some(relay::Channel::open(&mut socket, &relay.key).await?),
@@ -49,13 +38,65 @@ impl DaemonSocket {
             .filter(|pw| !pw.is_empty())
             .map(str::to_owned)
             .or(link_password);
-        Ok((Self { socket, channel }, password))
+        Ok((Self { socket, channel, tp: None }, password))
+    }
+
+    pub fn enable_turbopaseo(&mut self) {
+        if self.tp.is_none() {
+            self.tp = Some(TurbopaseoClientSession::new());
+        }
+    }
+
+    pub fn is_turbopaseo(&self) -> bool {
+        self.tp.is_some()
+    }
+
+    pub fn tp_mut(&mut self) -> Option<&mut TurbopaseoClientSession> {
+        self.tp.as_mut()
+    }
+
+    pub fn decode_tp_frame(
+        &mut self,
+        frame: &[u8],
+        out: &mut Vec<TpInboundMessage>,
+    ) -> Result<(), &'static str> {
+        let Some(tp) = self.tp.as_mut() else {
+            return Err("turbopaseo not enabled");
+        };
+        tp.decode_frame(frame, out)
+    }
+
+    pub async fn send_json(&mut self, text: String) -> Result<(), Error> {
+        if let Some(tp) = self.tp.as_mut()
+            && let Some(bytes) = tp.encode_json_request(&text)
+        {
+            return self.send(Message::Binary(bytes.into())).await;
+        }
+        self.send(Message::Text(text.into())).await
+    }
+
+    pub async fn send_json_batch(&mut self, messages: &[String]) -> Result<(), Error> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        if let Some(tp) = self.tp.as_mut()
+            && let Some(bytes) = tp.encode_json_batch(messages)
+        {
+            return self.send(Message::Binary(bytes.into())).await;
+        }
+        for msg in messages {
+            self.send(Message::Text(msg.clone().into())).await?;
+        }
+        Ok(())
     }
 
     pub async fn send(&mut self, frame: Message) -> Result<(), Error> {
         let frame = match (&mut self.channel, frame) {
             (Some(channel), Message::Text(text)) => {
                 channel.send(text.to_string()).map_err(wire_error)?
+            }
+            (Some(channel), Message::Binary(bytes)) => {
+                channel.send_binary(&bytes).map_err(wire_error)?
             }
             (_, frame) => frame,
         };

@@ -19,6 +19,8 @@ const HANDSHAKE_FAILED: &str = "Could not authenticate the daemon through the re
 pub struct Channel {
     noise: TransportState,
     binary_wire: bool,
+    tx_chunk: Vec<u8>,
+    rx_plain: Vec<u8>,
 }
 
 impl Channel {
@@ -76,6 +78,8 @@ impl Channel {
                         return Ok(Self {
                             noise: noise.into_transport_mode().map_err(|_| HANDSHAKE_FAILED)?,
                             binary_wire: params[1] == 1,
+                            tx_chunk: Vec::with_capacity(1024),
+                            rx_plain: Vec::with_capacity(4096),
                         });
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -86,7 +90,14 @@ impl Channel {
     }
 
     pub fn send(&mut self, text: String) -> Result<Message, &'static str> {
-        let bytes = text.as_bytes();
+        self.send_kind(0, text.as_bytes())
+    }
+
+    pub fn send_binary(&mut self, bytes: &[u8]) -> Result<Message, &'static str> {
+        self.send_kind(1, bytes)
+    }
+
+    fn send_kind(&mut self, kind: u8, bytes: &[u8]) -> Result<Message, &'static str> {
         let count = bytes.len().div_ceil(MAX_CHUNK).max(1);
         let wire_len = bytes.len() + count * CHUNK_OVERHEAD;
         let message_len = if self.binary_wire {
@@ -98,12 +109,12 @@ impl Channel {
             return Err("Message is too large for the relay");
         }
         let mut wire = Vec::with_capacity(wire_len);
-        let mut chunk = Vec::with_capacity(bytes.len().min(MAX_CHUNK) + CHUNK_HEADER_LEN);
+        let chunk = &mut self.tx_chunk;
         for index in 0..count {
             let start = index * MAX_CHUNK;
             let end = (start + MAX_CHUNK).min(bytes.len());
             chunk.clear();
-            chunk.extend([0, flags(index, count)]);
+            chunk.extend([kind, flags(index, count)]);
             chunk.extend((bytes.len() as u32).to_be_bytes());
             chunk.extend(&bytes[start..end]);
             let encrypted_len = (chunk.len() + TAG_LEN) as u16;
@@ -111,7 +122,7 @@ impl Channel {
             let offset = wire.len();
             wire.resize(offset + encrypted_len as usize, 0);
             self.noise
-                .write_message(&chunk, &mut wire[offset..])
+                .write_message(chunk, &mut wire[offset..])
                 .map_err(|_| INVALID_RECORD)?;
         }
         Ok(if self.binary_wire {
@@ -141,7 +152,11 @@ impl Channel {
             other => return Ok(Some(other)),
         };
         let mut remaining = wire.as_ref();
-        let mut plaintext = vec![0; wire.len().min(MAX_CHUNK + CHUNK_HEADER_LEN)];
+        let need_plain = wire.len().min(MAX_CHUNK + CHUNK_HEADER_LEN);
+        if self.rx_plain.len() < need_plain {
+            self.rx_plain.resize(need_plain, 0);
+        }
+        let plaintext = &mut self.rx_plain[..need_plain];
         let mut text = Vec::new();
         let mut expected = None;
         let mut index = 0;
@@ -150,7 +165,7 @@ impl Channel {
             let (encrypted, tail) = rest.split_at_checked(size).ok_or(INVALID_RECORD)?;
             let size = self
                 .noise
-                .read_message(encrypted, &mut plaintext)
+                .read_message(encrypted, plaintext)
                 .map_err(|_| INVALID_RECORD)?;
             let (header, data) = plaintext[..size]
                 .split_first_chunk::<CHUNK_HEADER_LEN>()

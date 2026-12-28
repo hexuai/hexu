@@ -42,6 +42,7 @@ pub fn is_shown(state: &AppState, width: f32) -> bool {
 enum Action {
     Close,
     Explorer(ExplorerTab),
+    Browser,
     Link(Link),
 }
 
@@ -82,8 +83,9 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
             state.focus_mode = false;
             state.show_right_explorer = true;
             state.explorer.active_tab = tab;
-            state.refresh_explorer_for_selected();
+            state.sync_explorer_for_selected();
         }
+        Some(Action::Browser) => state.open_browser_view(),
         Some(Action::Link(Link::Open(id))) => state.select_agent(id),
         Some(Action::Link(Link::Archive(id))) => state.archive_agent(id),
         Some(Action::Link(Link::ArchiveFinished(id))) => state.archive_finished_subagents(&id),
@@ -113,13 +115,15 @@ fn show_sections(
     for (icon, label, tab) in [
         (Icon::FileDiff, "Changes", ExplorerTab::Changes),
         (Icon::Folder, "Files", ExplorerTab::Files),
-        (Icon::SquareTerminal, "Terminals", ExplorerTab::Terminals),
-        (Icon::Globe, "Browser", ExplorerTab::Browser),
     ] {
         let stats = if tab == ExplorerTab::Changes { changed_lines(state) } else { (0, 0) };
         if link_row(ui, p, icon, label, stats) {
             *action = Some(Action::Explorer(tab));
         }
+    }
+
+    if link_row(ui, p, Icon::Globe, "Browser", (0, 0)) {
+        *action = Some(Action::Browser);
     }
 
     let usage = state.agents.get(agent_id).and_then(|a| a.snapshot.last_usage.as_ref());
@@ -178,7 +182,7 @@ fn show_sections(
             shown += 1;
         }
         more(ui, p, total_children.saturating_sub(shown));
-        // Last, so that the rows above stay in place when it appears.
+        // Place last so its appearance doesn't move rows above.
         if state.has_finished_subagents(agent_id)
             && link_row(ui, p, Icon::Archive, ARCHIVE_FINISHED, (0, 0))
         {

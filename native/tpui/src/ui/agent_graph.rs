@@ -3,6 +3,7 @@
 //! them. The same picture turns between 3D and 2D, and the time line replays how it came about.
 
 mod atlas;
+mod skybox;
 
 use crate::agent_graph::{
     AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, Vec3, chance, radius_of,
@@ -117,6 +118,12 @@ impl Camera {
             || self.flat != f32::from(u8::from(is_flat))
     }
 
+    fn zoom_at(&mut self, view: Rect, at: Pos2, dist: f32) {
+        let offset = self.step(view, at - self.middle(view));
+        self.target = self.target + offset * (1.0 - dist / self.dist);
+        self.dist = dist;
+    }
+
     /// The step on the plane of the screen that moves the picture by `by` points.
     fn step(&self, view: Rect, by: Vec2) -> Vec3 {
         let (yaw, pitch) = self.angles();
@@ -158,7 +165,8 @@ pub struct View {
     /// Where the card was, so that the picture below it does not react.
     card: Rect,
     texture: Option<TextureHandle>,
-    drawing: Option<JoinHandle<ColorImage>>,
+    skybox: Option<TextureHandle>,
+    drawing: Option<JoinHandle<(ColorImage, Option<ColorImage>)>>,
 }
 
 impl Default for View {
@@ -180,6 +188,7 @@ impl Default for View {
             rect: Rect::NOTHING,
             card: Rect::NOTHING,
             texture: None,
+            skybox: None,
             drawing: None,
         }
     }
@@ -196,23 +205,28 @@ impl View {
         self.selected.take().is_some()
     }
 
-    /// The texture for everything in the sky, once it is computed. That takes several frames, so a
-    /// thread does it when the graph first opens.
+    /// Prepare the graph atlas and skybox off the UI thread on first open.
     fn texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
         if self.texture.is_none() {
             let done = self.drawing.take_if(|drawing| drawing.is_finished()).map(JoinHandle::join);
-            let image = match done {
+            let images = match done {
                 Some(Ok(image)) => Some(image),
                 Some(Err(_)) => return None,
                 None if self.drawing.is_some() => None,
                 None => {
                     let thread = std::thread::Builder::new().name("paseo-graph".into());
-                    self.drawing = thread.spawn(atlas::draw).ok();
-                    self.drawing.is_none().then(atlas::draw)
+                    let limit = ctx.input(|input| input.max_texture_side) as u32;
+                    let draw = move || (atlas::draw(), skybox::image(limit));
+                    self.drawing = thread.spawn(draw).ok();
+                    self.drawing.is_none().then(draw)
                 }
             };
-            let options = egui::TextureOptions::LINEAR;
-            self.texture = image.map(|image| ctx.load_texture("agent-graph", image, options));
+            if let Some((atlas, sky)) = images {
+                self.texture = Some(ctx.load_texture("agent-graph", atlas, egui::TextureOptions::LINEAR));
+                self.skybox = sky.map(|image| {
+                    ctx.load_texture("agent-graph-skybox", image, egui::TextureOptions::LINEAR_REPEAT)
+                });
+            }
         }
         self.texture.as_ref().map(TextureHandle::id)
     }
@@ -244,6 +258,7 @@ impl View {
         }
         if self.follows
             && let Some(at) = self.selected.as_ref().and_then(|id| galaxy.find(id))
+            && self.time.is_none_or(|t| galaxy.bodies[at].created <= t as i64)
         {
             self.goal.target = galaxy.bodies[at].at;
         }
@@ -256,7 +271,7 @@ impl View {
         let (turn, travel) = (ease(11.0), ease(if self.follows { 4.2 } else { 7.0 }));
         self.now.yaw += (self.goal.yaw - self.now.yaw) * turn;
         self.now.pitch += (self.goal.pitch - self.now.pitch) * turn;
-        // Distances ease by their ratio, so that zooming feels even.
+        // Ease distances by ratio for even zooming.
         self.now.dist *= (self.goal.dist / self.now.dist).powf(travel);
         self.now.target = self.now.target.lerp(self.goal.target, travel);
         let to = f32::from(u8::from(self.is_flat));
@@ -345,10 +360,12 @@ impl Scene<'_> {
         let mut shown = self.project();
         let hovered = sky.hover_pos().filter(|at| !self.graph.view.card.contains(*at));
         let under = hovered.filter(|_| !sky.dragged()).and_then(|at| body_at(&shown, at));
-        let selected = self.graph.view.selected.as_ref().and_then(|id| self.graph.galaxy.find(id));
+        let selected = self.graph.view.selected.as_ref()
+            .and_then(|id| self.graph.galaxy.find(id))
+            .filter(|&at| self.graph.galaxy.bodies[at].created <= self.time());
         // One that is not there yet at this moment leaves the others as they are.
         let focus = under.or(selected).filter(|at| shown.iter().any(|shown| shown.body == *at));
-        let near = focus.map(|at| self.graph.galaxy.around(at));
+        let near = focus.map(|at| self.graph.galaxy.around(at, self.time()));
         if let Some(near) = &near {
             for body in shown.iter_mut().filter(|shown| !near.contains(&shown.body)) {
                 body.clear *= 0.22;
@@ -357,6 +374,9 @@ impl Scene<'_> {
 
         let painter = ui.painter().clone();
         painter.rect_filled(self.view, crate::ui::CARD_RADIUS, SKY);
+        if let Some(sky) = &self.graph.view.skybox {
+            skybox::paint(&painter, self.view, self.graph.view.now, sky);
+        }
         if let Some(texture) = texture {
             let mut canvas = Canvas::new(texture);
             self.draw_sky(&mut canvas, turn);
@@ -392,7 +412,7 @@ impl Scene<'_> {
             self.graph.view.selected = None;
             self.graph.view.follows = false;
         }
-        let count = self.graph.galaxy.bodies.len();
+        let count: usize = self.graph.galaxy.systems.iter().map(|s| s.members).sum();
         sky.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, format!("Agent graph, {count} agents")));
 
         self.show_title(&painter);
@@ -471,13 +491,12 @@ impl Scene<'_> {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let by = pinch * (scroll * 0.0024).exp();
             if by != 1.0 {
-                let before = look.goal.dist;
                 let most = fitting(view, self.graph.galaxy.radius(), look.is_flat) * 2.5;
-                look.goal.dist = (before / by).clamp(24.0, most.max(400.0));
-                if !look.follows {
-                    // What is under the pointer stays there.
-                    let step = look.goal.step(view, at - look.goal.middle(view));
-                    look.goal.target = look.goal.target + step * (1.0 - look.goal.dist / before);
+                let dist = (look.goal.dist / by).clamp(24.0, most.max(400.0));
+                if look.follows {
+                    look.goal.dist = dist;
+                } else {
+                    look.goal.zoom_at(view, at, dist);
                 }
                 look.moved = true;
                 look.touched = now;
@@ -549,32 +568,14 @@ impl Scene<'_> {
         shown
     }
 
-    /// Stars, dust, the nebula of each project and the user in the middle.
+    /// Galaxy dust, project nebulae, and the user at the center.
     fn draw_sky(&self, canvas: &mut Canvas, t: f32) {
         let (view, camera, galaxy) = (self.view, self.graph.view.now, &self.graph.galaxy);
-        let (yaw, pitch) = camera.angles();
-        let (yaw_sin, yaw_cos) = yaw.sin_cos();
-        let (pitch_sin, pitch_cos) = pitch.sin_cos();
+        let (_, pitch) = camera.angles();
+        let pitch_sin = pitch.sin();
         let wide = view.size().max_elem();
-        canvas.glow(view.center(), wide * 0.85, light(Color32::from_rgb(22, 30, 58), 0.9));
-        for i in 0..520_u32 {
-            // Far away, so that only turning the camera moves them.
-            let turn = chance(i * 3 + 7000) * TAU;
-            let y = chance(i * 3 + 7001) * 2.0 - 1.0;
-            let out = (1.0 - y * y).sqrt();
-            let (sx, sz) = (turn.cos() * out, turn.sin() * out);
-            let (x, z) = (sx * yaw_cos - sz * yaw_sin, sx * yaw_sin + sz * yaw_cos);
-            let (up, depth) = (y * pitch_cos + z * pitch_sin, z * pitch_cos - y * pitch_sin);
-            if depth < 0.15 {
-                continue;
-            }
-            let at = view.center() + Vec2::new(x, -up) * (wide * 0.62 / depth);
-            if view.contains(at) {
-                let big = chance(i * 3 + 7002).powi(5);
-                let twinkle = 0.75 + 0.25 * (t * (0.5 + chance(i) * 1.6) + i as f32).sin();
-                let tint = Color32::from_rgb(190, 208, 255).lerp_to_gamma(WARM, chance(i + 90));
-                canvas.glow(at, 2.4 + 5.0 * big, light(tint, (0.34 + 0.6 * big) * twinkle));
-            }
+        if self.graph.view.skybox.is_none() {
+            canvas.glow(view.center(), wide * 0.85, light(Color32::from_rgb(22, 30, 58), 0.9));
         }
         let reach = galaxy.radius();
         // Two arms of dust that wind around the user.
@@ -771,8 +772,8 @@ impl Scene<'_> {
         let (at, radius, clear) = (shown.seen.at, shown.radius, shown.clear);
         let past = self.graph.view.time.is_some();
         let own = galaxy.systems[body.system].color;
-        let color = if body.archived { own.lerp_to_gamma(Color32::from_rgb(92, 96, 112), 0.68) } else { own };
-        let clear = if body.archived && !is_selected { clear * 0.72 } else { clear };
+        let color = if !past && body.archived { own.lerp_to_gamma(Color32::from_rgb(92, 96, 112), 0.68) } else { own };
+        let clear = if !past && body.archived && !is_selected { clear * 0.72 } else { clear };
         let own_time = t + body.seed as f32 % 97.0;
 
         // The air around a planet, and the glow of a star.
@@ -918,7 +919,7 @@ impl Scene<'_> {
             let body = &galaxy.bodies[shown.body];
             let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Running);
             let is_near = near.is_some_and(|near| near.contains(&shown.body));
-            (Some(shown.body) == selected, is_near, calls && !body.archived)
+            (Some(shown.body) == selected, is_near, calls && !body.archived && self.graph.view.time.is_none())
         };
         let mut order: Vec<&Shown> = shown.iter().filter(|s| s.clear > 0.3 && s.radius > 3.0).collect();
         order.sort_by(|a, b| rank(b).cmp(&rank(a)).then(b.radius.total_cmp(&a.radius)));
@@ -1006,9 +1007,13 @@ impl Scene<'_> {
     fn draw_note(&self, painter: &Painter, shown: &Shown) {
         let body = &self.graph.galaxy.bodies[shown.body];
         let project = &self.graph.galaxy.systems[body.system].name;
-        let (_, _, status) = self.status(body);
-        let size = body.entries.map_or("reading".to_owned(), |n| format!("{} entries", grouped(n as usize)));
-        let about = format!("{project} · {status} · {size}");
+        let about = if self.graph.view.time.is_some() {
+            format!("{project} · {} entries", grouped(body.entries_at(self.time()) as usize))
+        } else {
+            let (_, _, status) = self.status(body);
+            let size = body.entries.map_or("reading".to_owned(), |n| format!("{} entries", grouped(n as usize)));
+            format!("{project} · {status} · {size}")
+        };
         let rows = [
             truncated_galley(painter, &body.title, ui_font(Weight::SemiBold, 13.0), INK, 300.0),
             truncated_galley(painter, &about, ui_font(Weight::Regular, 12.0), SOFT_INK, 300.0),
@@ -1112,7 +1117,7 @@ impl Scene<'_> {
         let row = ui_row(20.0);
         let tall = LINES.len() as f32 * row + 14.0;
         let bottom = self.time_line_rect().top() - 10.0;
-        // Beside the time line where there is room, else above it.
+        // Beside the time line if space permits, otherwise above.
         let is_beside = self.time_line_rect().left() - self.view.left() > 236.0;
         let bottom = if is_beside { self.view.bottom() - MARGIN } else { bottom };
         let rect = Rect::from_min_size(Pos2::new(self.view.left() + MARGIN, bottom - tall), Vec2::new(212.0, tall));
@@ -1494,6 +1499,19 @@ mod tests {
     }
 
     #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        for flat in [0.0, 1.0] {
+            let mut camera = camera(flat);
+            let at = VIEW.center() + Vec2::new(150.0, -80.0);
+            let point = camera.target + camera.step(VIEW, at - camera.middle(VIEW));
+            for dist in [250.0, 800.0] {
+                camera.zoom_at(VIEW, at, dist);
+                assert!(camera.see(VIEW, point).unwrap().at.distance(at) < 0.01);
+            }
+        }
+    }
+
+    #[test]
     fn dragging_moves_the_picture_with_the_pointer() {
         for flat in [0.0, 1.0] {
             let camera = camera(flat);
@@ -1670,6 +1688,8 @@ mod tests {
         let mut app = App::new();
         app.frame(Vec::new());
         let texts = app.frame(Vec::new());
+        app.click(find(&texts, "Tools").expect("tools section"));
+        let texts = app.frame(Vec::new());
         app.click(find(&texts, "Agent graph").expect("a row in the sidebar"));
         assert_eq!(app.state.active_view, ActiveView::AgentGraph);
         app.key(Key::Num2);
@@ -1791,6 +1811,23 @@ mod tests {
         app.click(archive);
         assert!(!app.state.graph.view.archived && app.state.graph.view.selected.is_none());
         has(&mut app, "3 agents · 1 message · 12.4k history entries");
+    }
+
+    #[test]
+    fn rewinding_hides_the_selected_agents_card_immediately() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.settle();
+        app.click(app.place("a"));
+        let start = app.state.graph.galaxy.span.0;
+        app.state.graph.view.time = Some((start - 1) as f64);
+        let texts = app.frame(Vec::new());
+        assert!(find(&texts, "Open chat").is_none());
+        assert_eq!(app.state.graph.view.selected.as_deref(), Some("a"));
+        app.state.graph.view.time = Some(start as f64);
+        let texts = app.frame(Vec::new());
+        assert!(find(&texts, "Open chat").is_some());
+        assert!(find(&texts, "12,345 entries").is_none());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// The errors of tp: each kind has its own exit code, listed in `tp schema`.
+// Each tp error kind has its own exit code in `tp schema`.
 export const ERRORS = {
   internal: { exit_code: 1, retryable: false, description: "A failure tp does not expect; please report it." },
   usage: { exit_code: 2, retryable: false, description: "Unknown command or option, or a bad value. Nothing was changed." },

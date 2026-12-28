@@ -2,6 +2,8 @@ mod connection;
 #[path = "../../src/protocol.rs"]
 mod protocol;
 mod relay;
+#[path = "../../src/turbopaseo.rs"]
+mod turbopaseo;
 
 use connection::Connection;
 use futures_util::{SinkExt, StreamExt};
@@ -15,6 +17,9 @@ use tokio::{
     time::{self, Duration, Instant},
 };
 use tokio_tungstenite::tungstenite::Message;
+use turbopaseo::{
+    AgentSnapshotOrDelta, TURBOPASEO_PROTOCOL_VERSION, TpInboundMessage, TurbopaseoClientSession,
+};
 use uuid::Uuid;
 
 fn id() -> String {
@@ -37,16 +42,21 @@ struct Line {
     text: String,
 }
 
-fn line(entry: &Value) -> Option<Line> {
-    let (role, text) = match TimelineItem::deserialize(&entry["item"]).ok()? {
-        TimelineItem::UserMessage { text, .. } => ("You", text),
-        TimelineItem::AssistantMessage { text, .. } => ("Assistant", text),
-        TimelineItem::Error { message } => ("Error", message),
-        TimelineItem::Notification { message, .. } => ("Notice", message),
+fn line_from_item(item: &TimelineItem) -> Option<Line> {
+    let (role, text) = match item {
+        TimelineItem::UserMessage { text, .. } => ("You", text.clone()),
+        TimelineItem::AssistantMessage { text, .. } => ("Assistant", text.clone()),
+        TimelineItem::Error { message } => ("Error", message.clone()),
+        TimelineItem::Notification { message, .. } => ("Notice", message.clone()),
         TimelineItem::ToolCall { name, status, .. } => ("Tool", format!("{name} · {status}")),
         _ => return None,
     };
     (!text.is_empty()).then_some(Line { role, text })
+}
+
+fn line(entry: &Value) -> Option<Line> {
+    let item = TimelineItem::deserialize(&entry["item"]).ok()?;
+    line_from_item(&item)
 }
 
 #[derive(Default, Serialize)]
@@ -67,6 +77,7 @@ struct Session {
     subscription: Option<String>,
     timeline: String,
     refresh: bool,
+    turbopaseo: bool,
 }
 
 enum Command {
@@ -123,10 +134,7 @@ impl Session {
         }
     }
 
-    fn upsert(&mut self, value: &Value) {
-        let Ok(a) = AgentSnapshot::deserialize(value) else {
-            return;
-        };
+    fn upsert_snapshot(&mut self, a: AgentSnapshot) {
         self.view.agents.retain(|old| old.id != a.id);
         if !a.id.is_empty() && a.archived_at.is_none() {
             self.view.agents.push(Agent {
@@ -137,6 +145,142 @@ impl Session {
                 updated: a.updated_at,
             });
         }
+    }
+
+    fn upsert(&mut self, value: &Value) {
+        let Ok(a) = AgentSnapshot::deserialize(value) else {
+            return;
+        };
+        self.upsert_snapshot(a);
+    }
+
+    fn receive_tp(&mut self, msg: TpInboundMessage, out: &mut Vec<String>) -> Result<bool, String> {
+        match msg {
+            TpInboundMessage::FetchAgentsResponse { error, entries, .. } => {
+                if let Some(err) = error {
+                    return Err(err);
+                }
+                self.view.agents.clear();
+                for entry in entries {
+                    let agent = match entry {
+                        AgentSnapshotOrDelta::Full(a, _) => *a,
+                        AgentSnapshotOrDelta::FastDelta(d) => d.into_snapshot(),
+                        AgentSnapshotOrDelta::Delta(d) => d.into_snapshot(),
+                    };
+                    self.upsert_snapshot(agent);
+                }
+            }
+            TpInboundMessage::AgentRemove(id) => {
+                self.view.agents.retain(|a| a.id != id);
+            }
+            TpInboundMessage::AgentUpsert { agent, .. } => {
+                self.upsert_snapshot(*agent);
+            }
+            TpInboundMessage::AgentFastDelta(d) => {
+                if let Some(existing) = self.view.agents.iter_mut().find(|a| a.id == d.id.as_ref()) {
+                    if let Some(status) = d.status {
+                        existing.status = status.as_ref().to_owned();
+                    }
+                    if let Some(updated) = d.updated_at {
+                        existing.updated = Some(updated.to_iso_string());
+                    }
+                } else {
+                    self.upsert_snapshot(d.into_snapshot());
+                }
+            }
+            TpInboundMessage::AgentDelta(d) => {
+                if let Some(existing) = self.view.agents.iter_mut().find(|a| a.id == d.id) {
+                    if d.archived_at.is_some() {
+                        let id = d.id;
+                        self.view.agents.retain(|a| a.id != id);
+                    } else {
+                        if let Some(title) = d.title {
+                            existing.title = title;
+                        }
+                        if let Some(status) = d.status {
+                            existing.status = status;
+                        }
+                        if let Some(updated) = d.updated_at {
+                            existing.updated = Some(updated);
+                        }
+                    }
+                } else {
+                    self.upsert_snapshot(d.into_snapshot());
+                }
+            }
+            TpInboundMessage::SubscriptionResponse {
+                kind: 0,
+                subscription_id,
+                error,
+                ..
+            } => {
+                if let Some(next) = subscription_id
+                    && let Some(old) = self.subscription.replace(next.clone())
+                    && old != next
+                {
+                    out.push(build_release_subscription(&id(), &old));
+                }
+                let Some(error) = error else { return Ok(false) };
+                self.view.error = error;
+            }
+            TpInboundMessage::FetchTimelineResponse {
+                request_id,
+                agent_id,
+                error,
+                entries,
+                ..
+            } if request_id.as_deref() == Some(self.timeline.as_str())
+                && agent_id == self.view.selected =>
+            {
+                self.timeline.clear();
+                self.view.loading = false;
+                if let Some(err) = error {
+                    self.view.error = err;
+                } else {
+                    self.view.lines = entries.iter().filter_map(|e| line_from_item(&e.item)).collect();
+                }
+            }
+            TpInboundMessage::AgentStreamText { agent_id, .. }
+                if agent_id.as_ref() == self.view.selected =>
+            {
+                self.refresh = true;
+                return Ok(false);
+            }
+            TpInboundMessage::AgentStream { agent_id, .. }
+            | TpInboundMessage::TimelineInvalidate { agent_id, .. }
+                if agent_id == self.view.selected =>
+            {
+                self.refresh = true;
+                return Ok(false);
+            }
+            TpInboundMessage::SendMessageResponse {
+                request_id,
+                accepted,
+                error,
+                ..
+            } if request_id == self.view.pending => {
+                let request = std::mem::take(&mut self.view.pending);
+                if accepted {
+                    self.view.accepted = request;
+                    self.refresh = true;
+                } else {
+                    self.view.error = error.unwrap_or_else(|| "Message rejected".into());
+                }
+            }
+            TpInboundMessage::GenericSession { msg_type, payload } => {
+                let synth = serde_json::json!({
+                    "type": "session",
+                    "message": { "type": msg_type, "payload": payload },
+                });
+                return self.receive(&synth, out);
+            }
+            TpInboundMessage::GenericTop(val) => {
+                return self.receive(&val, out);
+            }
+            _ => return Ok(false),
+        }
+        self.view.agents.sort_by(|a, b| b.updated.cmp(&a.updated));
+        Ok(true)
     }
 
     fn receive(&mut self, frame: &Value, out: &mut Vec<String>) -> Result<bool, String> {
@@ -153,6 +297,8 @@ impl Session {
         match msg["type"].as_str().unwrap_or_default() {
             "status" if p["status"] == "server_info" && !self.view.connected => {
                 self.view.connected = true;
+                self.turbopaseo =
+                    p["features"]["turbopaseo"].as_u64() == Some(TURBOPASEO_PROTOCOL_VERSION as u64);
                 out.push(build_fetch_agents(&id()));
             }
             "fetch_agents_response" => {
@@ -226,26 +372,14 @@ async fn run(
     updates: &Updates,
     session: &mut Session,
 ) -> Result<(), String> {
-    use tokio_tungstenite::{connect_async_with_config, tungstenite::protocol::WebSocketConfig};
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
     let target = Connection::parse(&url)?;
     let config = target.relay.as_ref().map(|_| {
         WebSocketConfig::default()
             .max_message_size(Some(relay::MAX_MESSAGE))
             .max_frame_size(Some(relay::MAX_MESSAGE))
     });
-    let (mut ws, _) = time::timeout(
-        Duration::from_secs(12),
-        connect_async_with_config(target.url.as_str(), config, false),
-    )
-    .await
-    .map_err(|_| "Connection timed out")?
-    .map_err(|error| {
-        if target.relay.is_some() {
-            "Could not connect to the Paseo relay".into()
-        } else {
-            error.to_string()
-        }
-    })?;
+    let mut ws = target.open_socket(config, false).await?;
     let mut channel = match &target.relay {
         Some(relay) => Some(relay::Channel::open(&mut ws, &relay.key).await?),
         None => None,
@@ -262,6 +396,8 @@ async fn run(
     ws.send(session_message(&mut channel, hello)?)
         .await
         .map_err(|e| e.to_string())?;
+    let mut tp: Option<TurbopaseoClientSession> = None;
+    let mut tp_batch: Vec<TpInboundMessage> = Vec::with_capacity(8);
     let mut tick = time::interval(Duration::from_millis(750));
     let mut last = Instant::now();
     let mut ping = last;
@@ -276,20 +412,38 @@ async fn run(
             frame = ws.next() => {
                 let frame = frame.ok_or("Disconnected")?.map_err(|e| e.to_string())?;
                 last = Instant::now();
-                let text = match (&mut channel, frame) {
+                let decoded = match (&mut channel, frame) {
                     (_, Message::Close(_)) => return Err("Disconnected".into()),
-                    (Some(channel), frame) => match channel.receive(frame)? {
-                        Some(Message::Text(text)) => Some(text.to_string()),
-                        _ => None,
-                    },
-                    (None, Message::Text(text)) => Some(text.to_string()),
-                    (None, _) => None,
+                    (Some(channel), frame) => channel.receive(frame)?,
+                    (None, frame) => Some(frame),
                 };
-                if let Some(text) = text {
-                    let value = serde_json::from_str(&text).map_err(|_| "Invalid daemon response")?;
-                    session.receive(&value, &mut out)?
-                } else {
-                    false
+                match decoded {
+                    Some(Message::Text(text)) => {
+                        let value = serde_json::from_str(&text).map_err(|_| "Invalid daemon response")?;
+                        let dirty = session.receive(&value, &mut out)?;
+                        if session.turbopaseo && tp.is_none() {
+                            tp = Some(TurbopaseoClientSession::new());
+                        }
+                        dirty
+                    }
+                    Some(Message::Binary(bytes))
+                        if TurbopaseoClientSession::is_tp_frame(&bytes) =>
+                    {
+                        if let Some(tp_session) = tp.as_mut() {
+                            tp_batch.clear();
+                            tp_session
+                                .decode_frame(&bytes, &mut tp_batch)
+                                .map_err(|_| "Invalid Turbopaseo response")?;
+                            let mut dirty = false;
+                            for msg in tp_batch.drain(..) {
+                                dirty |= session.receive_tp(msg, &mut out)?;
+                            }
+                            dirty
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
                 }
             }
             _ = tick.tick() => {
@@ -309,10 +463,20 @@ async fn run(
         if changed {
             publish(updates, &session.view);
         }
-        for message in out {
-            ws.send(session_message(&mut channel, message)?)
-                .await
-                .map_err(|e| e.to_string())?;
+        if !out.is_empty() {
+            if let Some(tp_session) = tp.as_mut()
+                && let Some(bytes) = tp_session.encode_json_batch(&out)
+            {
+                ws.send(session_binary(&mut channel, &bytes)?)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                for message in out {
+                    ws.send(session_message(&mut channel, message)?)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
         }
     }
 }
@@ -324,6 +488,16 @@ fn session_message(
     match channel {
         Some(channel) => channel.send(text),
         None => Ok(Message::Text(text.into())),
+    }
+}
+
+fn session_binary(
+    channel: &mut Option<relay::Channel>,
+    bytes: &[u8],
+) -> Result<Message, &'static str> {
+    match channel {
+        Some(channel) => channel.send_binary(bytes),
+        None => Ok(Message::Binary(bytes.to_vec().into())),
     }
 }
 

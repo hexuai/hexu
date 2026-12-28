@@ -9,6 +9,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 base64 = "0.22"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 percent-encoding = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
 serde = { version = "1", features = ["derive"] }

@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn legacy_browser_tools_config_normalizes_and_patches_both_fields() {
-        let cfg: DaemonConfig = serde_json::from_value(json!({
+        let cfg = serde_json::from_value::<DaemonConfig>(json!({
             "browserTools": { "enabled": true }
         }))
         .unwrap()

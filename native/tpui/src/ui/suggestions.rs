@@ -14,7 +14,8 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::agent_data::{GONE, title_of};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{
-    Action, ProcessView, end_button, format_cpu, format_memory, paint_name,
+    Action, ProcessView, detect_workspace_cache_dirs, end_button, format_cpu, format_memory,
+    paint_name,
 };
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
@@ -234,12 +235,35 @@ fn scratch_cleanup_prompt(listing: &Listing, group: &scratch::Group, label: &str
     lines.join("\n")
 }
 
-fn folder_cleanup_prompt(folder: &str, bytes: u64) -> String {
+fn folder_cleanup_prompt(folder: &str, bytes: u64, caches: &[String]) -> String {
+    let cache_line = if caches.is_empty() {
+        String::new()
+    } else {
+        format!("\nDetected build/cache directories: {}.", caches.join(", "))
+    };
     format!(
-        "This workspace folder ({folder}) is currently using {} on disk (including any linked git worktrees).\n\
+        "This workspace folder ({folder}) is currently using {} on disk (including any linked git worktrees).{cache_line}\n\
 Please inspect large build artifacts, caches, old `.scratch` files, and stale linked git worktrees here, and safely clean up anything that is no longer needed without deleting uncommitted source changes. Report what was removed and how much disk space was reclaimed.",
         format_memory(bytes)
     )
+}
+
+fn archived_worktrees_cleanup_prompt(paths: &[String]) -> String {
+    let mut lines = vec![format!(
+        "These {} belong to archived Paseo workspaces or agents:",
+        plural(paths.len(), "git worktree")
+    )];
+    for path in paths.iter().take(MAX_PROMPT_PATHS) {
+        lines.push(format!("- {path}"));
+    }
+    if paths.len() > MAX_PROMPT_PATHS {
+        lines.push(format!("- …and {} more", paths.len() - MAX_PROMPT_PATHS));
+    }
+    lines.push(
+        "Check each worktree for uncommitted changes or unpushed commits. Remove safe, unneeded ones with `git worktree remove` and report what was cleaned up."
+            .into(),
+    );
+    lines.join("\n")
 }
 
 fn unit_cleanup_prompt(unit: &Unit) -> String {
@@ -520,14 +544,27 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
     for (bytes, agent, folder) in large_folders.into_iter().take(MAX_LARGE_FOLDERS) {
         let label = agent.project_label.clone();
         let rel = home_relative(Path::new(&folder));
+        let caches = detect_workspace_cache_dirs(&folder);
         let title = format!("Large workspace: {label}");
-        let detail = rel.clone();
+        let detail = if caches.is_empty() {
+            rel.clone()
+        } else {
+            let shown: Vec<&str> = caches.iter().take(3).map(String::as_str).collect();
+            format!("{rel} · {}", shown.join(", "))
+        };
         let figure = format_memory(bytes);
-        let tip = format!("{title}\n{rel}, with its git worktrees\nClick to show it in Disk space");
+        let tip = if caches.is_empty() {
+            format!("{title}\n{rel}, with its git worktrees\nClick to show it in Disk space")
+        } else {
+            format!(
+                "{title}\n{rel}, with its git worktrees\nDetected caches: {}\nClick to show it in Disk space",
+                caches.join(", ")
+            )
+        };
         let cleanup = Some(make_prompt_offer(
             agent,
             "The agent may delete build output, caches, scratch files and old worktrees.".into(),
-            folder_cleanup_prompt(&folder, bytes),
+            folder_cleanup_prompt(&folder, bytes, &caches),
         ));
         out.push(Suggestion {
             key: format!("folder:{folder}"),
@@ -550,7 +587,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
         });
     }
 
-    // 5. Filesystem health, IO PSI, ghost worktrees, and excessive loose Git objects
+    // 5. Filesystem health, NVMe thermals, Memory PSI/OOM, inotify, and worktree hygiene
     let fs_snap = &state.fs_stats.snapshot;
     for fs in &fs_snap.filesystems {
         if fs.health.level == HealthLevel::Ok {
@@ -581,6 +618,115 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
             cleanup: None,
         });
     }
+    for nvme in &fs_snap.kernel.nvme {
+        let Some(temp) = nvme.temp_c else { continue };
+        if !nvme.is_warn() && !nvme.is_crit() {
+            continue;
+        }
+        let crit = nvme.temp_crit_c.unwrap_or(80);
+        let warn = nvme.temp_warn_c.unwrap_or(70);
+        let severity = if nvme.is_crit() { Severity::High } else { Severity::Medium };
+        let title = if nvme.model.is_empty() {
+            format!("NVMe hot: {}", nvme.ctrl)
+        } else {
+            format!("NVMe hot: {} ({})", nvme.ctrl, nvme.model)
+        };
+        let detail = format!("Temperature {temp}°C (warn {warn}°C, crit {crit}°C)");
+        let tip = format!("{title}\n{detail}\nClick to inspect in Filesystem");
+        out.push(Suggestion {
+            key: format!("nvme-temp:{}", nvme.ctrl),
+            severity,
+            impact: if severity == Severity::High { 60 * GIB } else { 12 * GIB },
+            icon: Icon::TriangleAlert,
+            title,
+            detail,
+            figure: format!("{temp}°C"),
+            tooltip: tip,
+            click: ClickAction::SwitchTab {
+                view: ProcessView::Filesystem,
+                filter: String::new(),
+            },
+            trailing: None,
+            cleanup: None,
+        });
+    }
+    if fs_snap.kernel.swap.oom_kills_delta > 0 {
+        let kills = fs_snap.kernel.swap.oom_kills_delta;
+        let title = "Linux OOM killer triggered".to_owned();
+        let detail = format!("{} killed since last sample due to memory exhaustion", plural(kills as usize, "process"));
+        out.push(Suggestion {
+            key: "kernel-oom".into(),
+            severity: Severity::High,
+            impact: 80 * GIB,
+            icon: Icon::TriangleAlert,
+            title: title.clone(),
+            detail: detail.clone(),
+            figure: format!("+{kills} OOM"),
+            tooltip: format!("{title}\n{detail}\nClick to inspect Kernel I/O in Filesystem"),
+            click: ClickAction::SwitchTab {
+                view: ProcessView::Filesystem,
+                filter: String::new(),
+            },
+            trailing: None,
+            cleanup: None,
+        });
+    }
+    if let Some(mem_psi) = &fs_snap.kernel.psi_mem
+        && (mem_psi.full_avg10 >= 5.0 || mem_psi.some_avg10 >= 25.0)
+    {
+        let severity = if mem_psi.full_avg10 >= 5.0 { Severity::High } else { Severity::Medium };
+        let title = "Memory pressure (PSI)".to_owned();
+        let detail = format!(
+            "some {:.1}% · full {:.1}% (10s window)",
+            mem_psi.some_avg10, mem_psi.full_avg10
+        );
+        out.push(Suggestion {
+            key: "kernel-mem-psi".into(),
+            severity,
+            impact: if severity == Severity::High { 40 * GIB } else { 8 * GIB },
+            icon: Icon::TriangleAlert,
+            title: title.clone(),
+            detail: detail.clone(),
+            figure: format!("{:.0}%", mem_psi.some_avg10.max(mem_psi.full_avg10)),
+            tooltip: format!("{title}\n{detail}\nClick to inspect Kernel I/O in Filesystem"),
+            click: ClickAction::SwitchTab {
+                view: ProcessView::Filesystem,
+                filter: String::new(),
+            },
+            trailing: None,
+            cleanup: None,
+        });
+    }
+    let max_watches = fs_snap.kernel.vfs.inotify.max_user_watches;
+    if max_watches > 0 && snapshot.inotify_watches > 0 {
+        let pct = (snapshot.inotify_watches as f64 / max_watches as f64) * 100.0;
+        if pct >= 70.0 {
+            let severity = if pct >= 90.0 { Severity::High } else { Severity::Medium };
+            let title = "High inotify watch usage".to_owned();
+            let detail = format!(
+                "Tracked processes hold {} watches across {} instances (limit {})",
+                format_compact_count(snapshot.inotify_watches),
+                snapshot.inotify_instances,
+                format_compact_count(max_watches),
+            );
+            out.push(Suggestion {
+                key: "kernel-inotify".into(),
+                severity,
+                impact: if severity == Severity::High { 30 * GIB } else { 6 * GIB },
+                icon: Icon::TriangleAlert,
+                title: title.clone(),
+                detail: detail.clone(),
+                figure: format!("{pct:.0}%"),
+                tooltip: format!("{title}\n{detail}\nConsider raising fs.inotify.max_user_watches"),
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
+    }
     if let Some(wt) = &fs_snap.worktrees {
         if wt.prunable > 0 {
             let title = format!("{} ready to prune", plural(wt.prunable, "ghost worktree"));
@@ -603,9 +749,71 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
                 cleanup: None,
             });
         }
+        let mut archived_paths = Vec::new();
+        let mut archived_repo: Option<&str> = None;
+        for repo in &wt.repos {
+            for item in &repo.worktrees {
+                if item.exists && item.link.as_ref().is_some_and(|l| !l.is_active()) {
+                    archived_paths.push(item.path.clone());
+                    if archived_repo.is_none() {
+                        archived_repo = Some(repo.path.as_str());
+                    }
+                }
+            }
+        }
+        if !archived_paths.is_empty() {
+            let count = archived_paths.len();
+            let title = format!("{} of archived workspaces", plural(count, "worktree"));
+            let detail = "Live git worktree checkouts whose linked workspace or agent is archived".to_owned();
+            let cleanup = archived_repo
+                .and_then(|repo| latest_agent_for_folder(state, repo))
+                .map(|entry| {
+                    make_prompt_offer(
+                        entry,
+                        "The agent may run `git worktree remove` on unused worktrees.".into(),
+                        archived_worktrees_cleanup_prompt(&archived_paths),
+                    )
+                });
+            out.push(Suggestion {
+                key: "wt-archived".into(),
+                severity: if count >= 5 { Severity::Medium } else { Severity::Low },
+                impact: (count as u64) * 200 * MIB,
+                icon: Icon::Archive,
+                title: title.clone(),
+                detail: detail.clone(),
+                figure: format!("{count} live"),
+                tooltip: format!("{title}\n{detail}\nClick to inspect worktrees in Filesystem"),
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: "archived".to_owned(),
+                },
+                trailing: None,
+                cleanup,
+            });
+        }
+        if wt.stale_7d >= 5 {
+            let title = format!("{} inactive >7d", plural(wt.stale_7d, "stale worktree"));
+            let detail = format!("Across {}", plural(wt.repos_count, "repository"));
+            out.push(Suggestion {
+                key: "wt-stale-7d".into(),
+                severity: if wt.stale_7d >= 20 { Severity::Medium } else { Severity::Low },
+                impact: (wt.stale_7d as u64) * 100 * MIB,
+                icon: Icon::FolderGit2,
+                title: title.clone(),
+                detail: detail.clone(),
+                figure: format!("{} >7d", wt.stale_7d),
+                tooltip: format!("{title}\n{detail}\nClick to inspect worktrees in Filesystem"),
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
         if wt.loose_objects >= 50_000 {
             let title = format!("{} loose Git objects", format_compact_count(wt.loose_objects));
-            let detail = "Consider running `git gc --auto` on busy worktree repositories".to_owned();
+            let detail = "Run `git gc --auto` from the Filesystem tab on busy repositories".to_owned();
             let tip = format!("{title}\n{detail}\nClick to inspect repositories in Filesystem");
             out.push(Suggestion {
                 key: "wt-loose-objects".into(),
@@ -1085,6 +1293,11 @@ mod tests {
             cpu,
             memory,
             disk: DiskUse::default(),
+            gpu: 0.0,
+            vram: 0,
+            live_cwd: None,
+            listening_ports: Vec::new(),
+            open_scratch_paths: Vec::new(),
         }
     }
 

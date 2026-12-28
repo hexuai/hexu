@@ -1,9 +1,9 @@
 //! Reads the uncommitted changes of a folder from the daemon's diff stream, which sends the list
-//! of files first and their lines after it. The frames are those of
+//! of files first and their lines in incremental batches after it. The frames are those of
 //! `packages/protocol/src/binary-frames/diff.ts`.
 
 use crate::protocol::{DiffHunk, DiffLine, ParsedDiffFile, build_release_subscription};
-use std::collections::HashMap;
+use std::borrow::Cow;
 
 const BEGIN: u8 = 0x40;
 const BODIES: u8 = 0x41;
@@ -20,17 +20,26 @@ pub struct DiffRead {
     stream: Option<(u8, String)>,
     /// The daemon starts over with a higher one when a file changes while it reads.
     revision: u64,
-    pub files: Vec<ParsedDiffFile>,
-    /// Where a path is in `files`.
-    index: HashMap<String, usize>,
+    /// Last completed revision, used to recognize incremental `BEGIN` deltas.
+    committed: u64,
 }
 
 /// What a frame adds to what can be shown.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum DiffProgress {
-    /// The files are known, their lines are not.
-    Listed,
-    Finished { error: Option<String> },
+    /// File headers for a revision. When `incremental` is true, entries not marked `LOADING`
+    /// reuse hunks from the previous committed revision.
+    Listed {
+        files: Vec<ParsedDiffFile>,
+        incremental: bool,
+    },
+    /// Incremental file hunks ready to display immediately.
+    Bodies(Vec<(String, Vec<DiffHunk>)>),
+    /// Revision finished; `omitted` paths exceeded the daemon size budget.
+    Finished {
+        omitted: Vec<String>,
+        error: Option<String>,
+    },
 }
 
 impl DiffRead {
@@ -41,8 +50,7 @@ impl DiffRead {
             ignore_whitespace,
             stream: None,
             revision: 0,
-            files: Vec::new(),
-            index: HashMap::new(),
+            committed: 0,
         }
     }
 
@@ -67,7 +75,10 @@ impl DiffRead {
         let progress = if version == VERSION { self.read(opcode, Reader(rest)) } else { None };
         progress.unwrap_or_else(|| {
             let error = "The daemon sent changes that cannot be read".to_owned();
-            Some(DiffProgress::Finished { error: Some(error) })
+            Some(DiffProgress::Finished {
+                omitted: Vec::new(),
+                error: Some(error),
+            })
         })
     }
 
@@ -76,43 +87,36 @@ impl DiffRead {
         let revision = frame.uint()?;
         if opcode == BEGIN {
             self.revision = revision;
-            // The revision this one builds on, which is none for a new subscription, and the
-            // commits that are compared.
-            frame.uint()?;
+            let base_revision = frame.uint()?;
+            let incremental = base_revision != 0 && base_revision == self.committed;
             for _ in 0..3 {
                 frame.text()?;
             }
-            self.files = frame.list(Reader::entry)?;
-            let paths = self.files.iter().enumerate();
-            self.index = paths.map(|(i, file)| (file.path.clone(), i)).collect();
-            return Some(Some(DiffProgress::Listed));
+            let files = frame.list(|r| r.entry(incremental))?;
+            return Some(Some(DiffProgress::Listed { files, incremental }));
         }
         if revision != self.revision {
             return Some(None);
         }
         if opcode == BODIES {
-            for (path, hunks) in frame.list(|frame| Some((frame.text()?, frame.list(Reader::hunk)?)))? {
-                if let Some(&i) = self.index.get(&path) {
-                    self.files[i].hunks = hunks;
-                }
+            let bodies =
+                frame.list(|frame| Some((frame.text()?, frame.list(Reader::hunk)?)))?;
+            if bodies.is_empty() {
+                return Some(None);
             }
-            return Some(None);
+            return Some(Some(DiffProgress::Bodies(bodies)));
         }
         frame.byte()?;
         let omitted = frame.list(Reader::text)?;
         let failed = frame.byte()? != 0;
         let message = frame.text()?;
-        for file in &mut self.files {
-            if file.is_loading() {
-                file.status = None;
-            }
+        if !failed {
+            self.committed = self.revision;
         }
-        for path in omitted {
-            if let Some(&i) = self.index.get(&path) {
-                self.files[i].status = Some("too_large".to_owned());
-            }
-        }
-        Some(Some(DiffProgress::Finished { error: failed.then_some(message) }))
+        Some(Some(DiffProgress::Finished {
+            omitted,
+            error: failed.then_some(message),
+        }))
     }
 }
 
@@ -156,19 +160,32 @@ impl Reader<'_> {
         if count > self.0.len() {
             return None;
         }
-        (0..count).map(|_| item(self)).collect()
+        let mut out = Vec::with_capacity(count.min(4096));
+        for _ in 0..count {
+            out.push(item(self)?);
+        }
+        Some(out)
     }
 
-    fn entry(&mut self) -> Option<ParsedDiffFile> {
+    fn entry(&mut self, incremental: bool) -> Option<ParsedDiffFile> {
         let path = self.text()?;
-        self.text()?; // The path before a rename.
+        let old = self.text()?;
+        let old_path = (!old.is_empty()).then_some(old);
         let change = self.byte()?;
         let is_binary = self.byte()? == 1;
         let (additions, deletions) = (self.number()?, self.number()?);
-        self.byte()?; // Whether lines follow.
+        let has_body = self.byte()? != 0;
+        let status = if is_binary {
+            Some("binary".to_owned())
+        } else if has_body || !incremental {
+            Some(ParsedDiffFile::LOADING.to_owned())
+        } else {
+            None
+        };
         Some(ParsedDiffFile {
             path,
-            status: Some(if is_binary { "binary" } else { ParsedDiffFile::LOADING }.to_owned()),
+            old_path,
+            status,
             is_new: change == 0,
             is_deleted: change == 2,
             additions,
@@ -200,10 +217,17 @@ impl Reader<'_> {
             _ => return None,
         };
         let content = self.text()?;
-        // The colours of the line, which were not asked for.
-        self.list(|frame| Some((frame.byte()?, frame.uint()?)))?;
+        // Skip highlight runs without allocating.
+        let runs = usize::try_from(self.uint()?).ok()?;
+        if runs > self.0.len() / 2 {
+            return None;
+        }
+        for _ in 0..runs {
+            self.byte()?;
+            self.uint()?;
+        }
         Some(DiffLine {
-            kind: kind.to_owned(),
+            kind: Cow::Borrowed(kind),
             content,
             old_line_number: None,
             new_line_number: None,
@@ -224,6 +248,13 @@ pub mod samples {
         bytes(
             "400701ac0200026162026364000404612e7273000100010101066e65772e7273000000ac020001\
              05622e706e6700020100000003626967036f6c640300090901",
+        )
+    }
+
+    /// Incremental revision 301 based on 300: `a.rs` unchanged (`body=0`), `new.rs` changed (`body=1`).
+    pub fn incremental_begin() -> Vec<u8> {
+        bytes(
+            "400701ad02ac02026162026364000204612e7273000100010100066e65772e7273000000ad020001",
         )
     }
 
@@ -253,54 +284,73 @@ mod tests {
     }
 
     #[test]
-    fn the_files_are_known_before_their_lines() {
+    fn the_files_are_known_before_their_lines_and_bodies_stream_incrementally() {
         let mut read = read();
-        assert_eq!(read.receive(&samples::begin()), Some(DiffProgress::Listed));
-        let listed: Vec<_> = read
-            .files
+        let Some(DiffProgress::Listed { files, incremental }) = read.receive(&samples::begin()) else {
+            panic!("expected Listed");
+        };
+        assert!(!incremental);
+        let listed: Vec<_> = files
             .iter()
-            .map(|f| (f.path.as_str(), f.is_new, f.is_deleted, f.additions, f.deletions))
+            .map(|f| (f.path.as_str(), f.old_path.as_deref(), f.is_new, f.is_deleted, f.additions, f.deletions))
             .collect();
         assert_eq!(
             listed,
             [
-                ("a.rs", false, false, 1, 1),
-                ("new.rs", true, false, 300, 0),
-                ("b.png", false, true, 0, 0),
-                ("big", false, false, 9, 9),
+                ("a.rs", None, false, false, 1, 1),
+                ("new.rs", None, true, false, 300, 0),
+                ("b.png", None, false, true, 0, 0),
+                ("big", Some("old"), false, false, 9, 9),
             ]
         );
-        let loading: Vec<_> = read.files.iter().map(ParsedDiffFile::is_loading).collect();
+        let loading: Vec<_> = files.iter().map(ParsedDiffFile::is_loading).collect();
         assert_eq!(loading, [true, true, false, true]);
 
-        assert_eq!(read.receive(&samples::bodies()), None);
-        assert_eq!(read.receive(&samples::end()), Some(DiffProgress::Finished { error: None }));
-        let hunk = &read.files[0].hunks[0];
+        let Some(DiffProgress::Bodies(bodies)) = read.receive(&samples::bodies()) else {
+            panic!("expected incremental Bodies");
+        };
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].0, "a.rs");
+        let hunk = &bodies[0].1[0];
         assert_eq!((hunk.old_start, hunk.new_start), (Some(200), Some(201)));
-        let lines: Vec<_> = hunk.lines.iter().map(|l| (l.kind.as_str(), l.content.as_str())).collect();
+        let lines: Vec<_> = hunk.lines.iter().map(|l| (l.kind.as_ref(), l.content.as_str())).collect();
         assert_eq!(lines, [("header", "@@"), ("context", "é"), ("remove", "x"), ("add", "")]);
-        let status: Vec<_> = read.files.iter().map(|f| f.status.as_deref()).collect();
-        assert_eq!(status, [None, None, Some("binary"), Some("too_large")]);
+
+        let Some(DiffProgress::Finished { omitted, error }) = read.receive(&samples::end()) else {
+            panic!("expected Finished");
+        };
+        assert_eq!(omitted, vec!["big"]);
+        assert_eq!(error, None);
+
+        // Next revision builds on committed 300: unchanged a.rs is not loading, changed new.rs is.
+        let Some(DiffProgress::Listed { files, incremental }) =
+            read.receive(&samples::incremental_begin())
+        else {
+            panic!("expected incremental Listed");
+        };
+        assert!(incremental);
+        assert_eq!(files.len(), 2);
+        assert!(!files[0].is_loading(), "unchanged file reuses committed hunks");
+        assert!(files[1].is_loading(), "changed file streams new body");
     }
 
     #[test]
     fn frames_of_something_else_are_ignored() {
         let mut early = DiffRead::new("diff-1".into(), "/w".into(), false);
-        assert_eq!(early.receive(&samples::begin()), None);
+        assert!(early.receive(&samples::begin()).is_none());
 
         let mut read = read();
         let mut other_slot = samples::begin();
         other_slot[1] = 8;
-        assert_eq!(read.receive(&other_slot), None);
-        assert_eq!(read.receive(&[0x20, 7, 1, 0]), None);
-        assert_eq!(read.receive(&[]), None);
+        assert!(read.receive(&other_slot).is_none());
+        assert!(read.receive(&[0x20, 7, 1, 0]).is_none());
+        assert!(read.receive(&[]).is_none());
 
-        // The daemon started over before it finished the revision it had begun.
+        // The daemon started over mid-revision.
         read.receive(&samples::begin());
         read.revision += 1;
-        assert_eq!(read.receive(&samples::bodies()), None);
-        assert_eq!(read.receive(&samples::end()), None);
-        assert!(read.files[0].hunks.is_empty() && read.files[0].is_loading());
+        assert!(read.receive(&samples::bodies()).is_none());
+        assert!(read.receive(&samples::end()).is_none());
     }
 
     #[test]
@@ -313,7 +363,7 @@ mod tests {
                 }
                 let progress = read.receive(&frame[..length]);
                 assert!(
-                    matches!(progress, Some(DiffProgress::Finished { error: Some(_) })),
+                    matches!(progress, Some(DiffProgress::Finished { error: Some(_), .. })),
                     "{length} bytes of {:#x}: {progress:?}",
                     frame[0]
                 );
@@ -321,9 +371,15 @@ mod tests {
         }
         let mut newer = samples::begin();
         newer[2] = VERSION + 1;
-        assert!(matches!(read().receive(&newer), Some(DiffProgress::Finished { error: Some(_) })));
+        assert!(matches!(
+            read().receive(&newer),
+            Some(DiffProgress::Finished { error: Some(_), .. })
+        ));
         // A count that no frame of this size can hold.
         let huge = [END, 7, VERSION, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f];
-        assert!(matches!(read().receive(&huge), Some(DiffProgress::Finished { error: Some(_) })));
+        assert!(matches!(
+            read().receive(&huge),
+            Some(DiffProgress::Finished { error: Some(_), .. })
+        ));
     }
 }

@@ -3,8 +3,7 @@
 ## TPUI Find and streamed Markdown
 
 Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from
-`9a4d83f` with and without the changes. The original audit build and the
-previous optimization build are included in the [scale report](tpui-perf.html).
+`9a4d83f` with and without the changes. The [scale report](tpui-perf.html) includes the original audit and previous optimization builds.
 
 | Workload | Instructions per operation, before → after | Allocations per operation, before → after |
 | --- | ---: | ---: |
@@ -13,15 +12,12 @@ previous optimization build are included in the [scale report](tpui-perf.html).
 | Streamed table, 10,000 bytes | 6.86 M → 5.14 M | 5,210 → 2,798 |
 | Idle Find, 10,000 rows | 4.15 M → 4.15 M | 790 → 790 |
 
-Find selects the active result in a single pass over ordered rows and
-matches. Selection goes from O(rows × matches) to O(rows + matches). Plain
-ASCII match counting avoids the folded text allocation. Non-ASCII text
-keeps the existing case-folding path.
+Find selects the active result in one pass over ordered rows and matches, reducing O(rows × matches) to O(rows + matches). ASCII match counting skips the folded text allocation. Non-ASCII text keeps the existing case-folding path.
 
 Markdown keeps completed top-level blocks and re-parses the active suffix.
 For prose split into short blocks, parsing each append depends on the suffix
 length instead of the entire document. Link definitions trigger a full parse.
-An open table still gets re-parsed, while unchanged cells keep their layouts.
+Open tables are re-parsed, reusing layouts for unchanged cells.
 
 The history benchmark's forecast now separates setup time from measured
 work. The synthetic 100,000-row history load exceeded the time forecast.
@@ -64,9 +60,7 @@ The native thread waits for PTY readiness and wakes JavaScript through a
 pipe. The first read after idle runs immediately, then reads batch output in
 64 KiB buffers while the terminal is active. The Linux smoke test covers
 ordered UTF-8 output, queued input, resize, and exit. The native worker check
-covers authentication, shell output, and shutdown. A descriptor exhaustion
-check confirmed that failed startup reaps the child. macOS and Windows are
-pending verification.
+covers authentication, shell output, and shutdown. The descriptor exhaustion check confirmed child reaping on startup failure. macOS and Windows verification is pending.
 
 Run `make -s porffor-pty-bench` to repeat the benchmark.
 [Saved samples](porffor-pty-bench.json) include the 10 MB candidate run. The
@@ -97,13 +91,11 @@ work. Million worker instructions per request, two paired runs before and after,
 
 Private memory after the load is 171–188 MB (216–218 before, 212 on Node). Three seconds after
 start the worker holds 150 MB instead of 131 MB, because faster allocation gives the collector
-fewer early cycles; the idle collection two seconds later brings both to about 120 MB. The five
-binaries grow by 1.4 MB (1.0%).
+fewer early cycles; the idle collection two seconds later brings both to about 120 MB. The five binaries grow by 1.4 MB (1.0%).
 
 [Flamegraphs](porffor-flamegraph.html) show the worker before, after and as a difference.
 [Primitive sweeps](porffor-primitive-sweep.html) show CPU time per item from 1 to 10¹¹ items,
-measured, projected or impossible, and instructions for every primitive. Both pages are
-self-contained; the commands are at the end of this section.
+measured, projected or impossible, and instructions for every primitive. Both pages are self-contained. Commands follow at the end of this section.
 
 ### What changed
 
@@ -376,8 +368,7 @@ compiler process needs more than 1.6 GB. The first `-O2` worker build took 32 mi
 six jobs; rebuilding 1,387 of its 2,176 units with the patch took 11. A change that
 touches one unit rebuilds the terminal or speech worker in about 20 seconds.
 
-The JavaScript step builds the protocol and relay packages once instead of twice, and
-the three independent packages in parallel.
+The JavaScript step now builds protocol and relay once each and builds the three independent packages in parallel.
 
 Older figures below are `-O0` builds. The v0.20.1 CI comparison is in the
 [research notes](porffor-research.md#paseo-v0201-in-ci).
@@ -400,9 +391,7 @@ time varies with host load.
 | `workspace ls` | 299 ms | 52 ms | 0.18× |
 | `terminal ls` | 275 ms | 50 ms | 0.18× |
 
-Daemon start and stop are medians of three runs. CPU totals cover live
-supervisor and worker descendants. RSS sums their resident pages, so shared
-pages can count more than once. HTTP batches used serial loopback
+Start and stop figures are medians of three runs. CPU and RSS totals cover live supervisor and worker descendants, so summed RSS can count shared pages more than once. HTTP batches used serial loopback
 requests and a 2,833,594-byte Brotli asset.
 
 | Daemon workload | Node | Porffor |

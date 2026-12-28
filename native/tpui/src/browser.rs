@@ -228,6 +228,13 @@ impl BrowserHandle {
 
 /// Spawns the background browser engine thread (Chromium launches lazily on first tab/use).
 pub fn spawn_browser_engine(egui_ctx: egui::Context) -> (BrowserHandle, Receiver<BrowserEvent>) {
+    spawn_browser_engine_with_profile(egui_ctx, None)
+}
+
+fn spawn_browser_engine_with_profile(
+    egui_ctx: egui::Context,
+    profile_override: Option<PathBuf>,
+) -> (BrowserHandle, Receiver<BrowserEvent>) {
     let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel();
     let (event_tx, event_rx) = unbounded();
     let identity = BrowserHostIdentity::generate();
@@ -239,7 +246,12 @@ pub fn spawn_browser_engine(egui_ctx: egui::Context) -> (BrowserHandle, Receiver
                 .enable_all()
                 .build()
                 .expect("tpui browser tokio runtime");
-            rt.block_on(browser_engine_loop(cmd_rx, event_tx, egui_ctx));
+            rt.block_on(browser_engine_loop(
+                cmd_rx,
+                event_tx,
+                egui_ctx,
+                profile_override,
+            ));
         })
         .expect("spawn tpui-browser-engine");
 
@@ -677,18 +689,68 @@ struct CdpClient {
     out_tx: tokio_mpsc::UnboundedSender<CdpOutbound>,
 }
 
+fn prepare_profile_dir(override_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(dir) = override_dir {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("Cannot create browser profile {}: {err}", dir.display()))?;
+        return Ok(dir.to_path_buf());
+    }
+    let primary = browser_profile_dir();
+    std::fs::create_dir_all(&primary)
+        .map_err(|err| format!("Cannot create browser profile {}: {err}", primary.display()))?;
+    #[cfg(unix)]
+    {
+        let lock_path = primary.join("SingletonLock");
+        if lock_path.symlink_metadata().is_ok() {
+            if is_singleton_lock_live(&lock_path) {
+                let fallback = primary
+                    .parent()
+                    .unwrap_or(&primary)
+                    .join("tpui-browser-profiles")
+                    .join(new_uuid_v4());
+                std::fs::create_dir_all(&fallback).map_err(|err| {
+                    format!("Cannot create fallback browser profile {}: {err}", fallback.display())
+                })?;
+                return Ok(fallback);
+            }
+            for stale in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+                let _ = std::fs::remove_file(primary.join(stale));
+            }
+        }
+    }
+    Ok(primary)
+}
+
+#[cfg(unix)]
+fn is_singleton_lock_live(lock_path: &Path) -> bool {
+    let Ok(target) = std::fs::read_link(lock_path) else {
+        return false;
+    };
+    let text = target.to_string_lossy();
+    let Some((_, pid_str)) = text.rsplit_once('-') else {
+        return false;
+    };
+    let Ok(pid) = pid_str.parse::<libc::pid_t>() else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: kill(pid, 0) checks process existence without delivering a signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 impl CdpClient {
     async fn launch(
         cdp_event_tx: tokio_mpsc::UnboundedSender<CdpIncomingEvent>,
+        profile_override: Option<&Path>,
     ) -> Result<Self, String> {
         let binary = find_browser_binary().ok_or_else(|| {
             "No Chromium/Chrome binary found. Install chromium or google-chrome, or set PASEO_BROWSER_BIN."
                 .to_owned()
         })?;
-        let profile = browser_profile_dir();
-        if let Err(err) = std::fs::create_dir_all(&profile) {
-            return Err(format!("Cannot create browser profile {}: {err}", profile.display()));
-        }
+        let profile = prepare_profile_dir(profile_override)?;
 
         let mut cmd = TokioCommand::new(&binary);
         cmd.args([
@@ -923,6 +985,7 @@ impl BrowserTab {
 
 struct Engine {
     cdp: Option<CdpClient>,
+    profile_override: Option<PathBuf>,
     cdp_event_tx: tokio_mpsc::UnboundedSender<CdpIncomingEvent>,
     tabs: HashMap<String, BrowserTab>,
     tab_order: Vec<String>,
@@ -965,7 +1028,7 @@ impl Engine {
         if self.cdp.is_some() {
             return Ok(());
         }
-        match CdpClient::launch(self.cdp_event_tx.clone()).await {
+        match CdpClient::launch(self.cdp_event_tx.clone(), self.profile_override.as_deref()).await {
             Ok(client) => {
                 self.cdp = Some(client);
                 self.last_error = None;
@@ -1026,9 +1089,7 @@ impl Engine {
                 None,
                 "Target.createTarget",
                 json!({
-                    "url": target_url,
-                    "width": DEFAULT_VIEWPORT_WIDTH,
-                    "height": DEFAULT_VIEWPORT_HEIGHT,
+                    "url": "about:blank",
                 }),
             )
             .await?;
@@ -1098,8 +1159,7 @@ impl Engine {
         }
 
         if target_url != "about:blank" {
-            self.wait_for_navigation_settle(&browser_id, Duration::from_secs(6))
-                .await;
+            let _ = self.navigate_tab(&browser_id, &target_url).await;
         }
         self.refresh_tab_metadata(&browser_id).await;
         if activate {
@@ -1230,7 +1290,12 @@ impl Engine {
         }
     }
 
-    async fn wait_for_navigation_settle(&mut self, browser_id: &str, max_wait: Duration) {
+    async fn wait_for_navigation_settle(
+        &mut self,
+        browser_id: &str,
+        expect_non_blank: bool,
+        max_wait: Duration,
+    ) {
         let Some(sid) = self.tabs.get(browser_id).map(|t| t.session_id.clone()) else {
             return;
         };
@@ -1240,23 +1305,31 @@ impl Engine {
                 .cdp_call(
                     Some(&sid),
                     "Runtime.evaluate",
-                    json!({ "expression": "document.readyState", "returnByValue": true }),
+                    json!({
+                        "expression": "JSON.stringify({ href: location.href, state: document.readyState })",
+                        "returnByValue": true,
+                    }),
                 )
                 .await
-                && let Some(state) = eval.pointer("/result/value").and_then(Value::as_str)
-                && (state == "complete" || state == "interactive")
+                && let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str)
+                && let Ok(meta) = serde_json::from_str::<Value>(raw)
             {
-                if let Some(tab) = self.tabs.get_mut(browser_id) {
-                    tab.is_loading = state != "complete";
-                }
-                if state == "complete" {
-                    break;
+                let href = meta.get("href").and_then(Value::as_str).unwrap_or("");
+                let state = meta.get("state").and_then(Value::as_str).unwrap_or("");
+                let committed = !expect_non_blank || (!href.is_empty() && href != "about:blank");
+                if committed && (state == "complete" || state == "interactive") {
+                    if let Some(tab) = self.tabs.get_mut(browser_id) {
+                        tab.is_loading = state != "complete";
+                    }
+                    if state == "complete" {
+                        break;
+                    }
                 }
             }
             if tokio::time::Instant::now() >= deadline {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
         }
     }
 
@@ -1284,7 +1357,7 @@ impl Engine {
             self.emit_tabs();
             return Err(format!("Navigation failed: {err}"));
         }
-        self.wait_for_navigation_settle(browser_id, Duration::from_secs(8))
+        self.wait_for_navigation_settle(browser_id, url != "about:blank", Duration::from_secs(8))
             .await;
         self.refresh_tab_metadata(browser_id).await;
         self.emit_tabs();
@@ -1325,7 +1398,7 @@ impl Engine {
                     json!({ "entryId": entry_id }),
                 )
                 .await?;
-            self.wait_for_navigation_settle(browser_id, Duration::from_secs(5))
+            self.wait_for_navigation_settle(browser_id, false, Duration::from_secs(5))
                 .await;
             self.refresh_tab_metadata(browser_id).await;
             self.emit_tabs();
@@ -1345,7 +1418,7 @@ impl Engine {
         }
         self.emit_tabs();
         self.cdp_call(Some(&sid), "Page.reload", json!({})).await?;
-        self.wait_for_navigation_settle(browser_id, Duration::from_secs(6))
+        self.wait_for_navigation_settle(browser_id, false, Duration::from_secs(6))
             .await;
         self.refresh_tab_metadata(browser_id).await;
         self.emit_tabs();
@@ -2511,10 +2584,12 @@ async fn browser_engine_loop(
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<BrowserCommand>,
     event_tx: Sender<BrowserEvent>,
     egui_ctx: egui::Context,
+    profile_override: Option<PathBuf>,
 ) {
     let (cdp_event_tx, mut cdp_event_rx) = tokio_mpsc::unbounded_channel();
     let mut engine = Engine {
         cdp: None,
+        profile_override,
         cdp_event_tx,
         tabs: HashMap::new(),
         tab_order: Vec::new(),
@@ -3335,7 +3410,9 @@ mod tests {
             }
         });
 
-        let (handle, _rx) = spawn_browser_engine(egui::Context::default());
+        let test_profile = std::env::temp_dir().join(format!("tpui-cdp-test-{}", new_uuid_v4()));
+        let (handle, _rx) =
+            spawn_browser_engine_with_profile(egui::Context::default(), Some(test_profile.clone()));
         let url = format!("http://{addr}/");
 
         let new_tab = handle
@@ -3478,5 +3555,7 @@ mod tests {
         assert_eq!(closed["ok"], true);
 
         handle.send(BrowserCommand::Shutdown);
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = std::fs::remove_dir_all(&test_profile);
     }
 }

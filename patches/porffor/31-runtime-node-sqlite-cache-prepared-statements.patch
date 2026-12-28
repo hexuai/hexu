@@ -56,8 +56,8 @@ diff --git a/runtime/node/sqlite.js b/runtime/node/sqlite.js
 -    // Native statements are owned by a single execution. Unused JS wrappers
 -    // do not retain native resources or require a garbage-collector finalizer.
 -    this.#finalize(this.#compile(sql));
-+    // Compile once and retain in the database's bounded statement cache; evicted and closed
-+    // deterministically without needing a GC finalizer.
++    // Compile once and cache per database. Eviction and close finalize
++    // statements deterministically without a GC finalizer.
 +    this.#cacheEntry(sql);
      let asBigInt = false;
      const database = this;

@@ -896,7 +896,7 @@ mod tests {
     fn bench_folders_and_worktrees() {
         let none = HashMap::new();
         let go = AtomicBool::new(false);
-        // TPUI_BENCH_DIRS holds the folders, separated by colons.
+        // TPUI_BENCH_DIRS lists colon-separated directories.
         let dirs = std::env::var("TPUI_BENCH_DIRS").unwrap_or_default();
         for dir in dirs.split(':').filter(|dir| Path::new(dir).is_dir()) {
             let wts = linked_git_worktrees(Path::new(dir));

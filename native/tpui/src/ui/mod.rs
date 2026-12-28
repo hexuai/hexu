@@ -17,6 +17,7 @@ pub mod new_workspace;
 pub mod overview;
 pub mod paseo_mark;
 pub mod plugins;
+mod skills;
 pub mod processes;
 pub mod question;
 pub mod pull_request;
@@ -31,6 +32,7 @@ pub mod subagents;
 pub mod suggestions;
 pub mod tab_drag;
 pub mod tabs;
+mod terminal;
 pub mod timeline;
 pub mod units;
 pub mod vibe;
@@ -104,6 +106,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         mermaid::show_fullscreen_if_open(&ctx, &p);
         let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, 68.0);
         show_toast(&ctx, state, toast_anchor);
+        if let Some(color) = state.vibe.exit_cover(input_snap.now_time, motion::is_on()) {
+            paint_vibe_cover(&ctx, color);
+        }
         let first_pass = ctx.current_pass_index() == 0;
         state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
         return;
@@ -113,6 +118,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if state.dictation.is_active() {
         state.poll_dictation(&ctx);
     }
+
+    let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
 
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     if !phone
@@ -171,6 +178,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     // 3. Clipboard shortcuts (image + text paste), active tab drag, and global keyboard shortcuts
     tab_drag::begin_frame(&ctx, state);
+    state.sync_terminal_tabs();
     handle_clipboard_events(&ctx, state);
     handle_shortcuts(&ctx, state);
 
@@ -183,12 +191,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     let ground = ui.painter().add(egui::Shape::Noop);
     let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode;
+    let tabs_on_left = !phone && !sidebar_open && !state.focus_mode && state.config.tabs_on_left;
     let explorer_open = !phone && state.show_right_explorer && !state.focus_mode;
     let sidebar_from = motion::mark(ui);
     if sidebar_open {
         let mut tree = std::mem::take(&mut state.sidebar_tree);
         sidebar::show_left_sidebar(ui, state, &mut tree);
         state.sidebar_tree = tree;
+    } else if tabs_on_left {
+        tabs::show_left_tabs(ui, state);
     }
     if trace_frame0 {
         crate::startup_perf::mark("ui_after_sidebar");
@@ -196,8 +207,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let explorer_from = motion::mark(ui);
     if explorer_open {
         explorer::show_right_explorer(ui, state);
-    } else {
-        state.sync_browser_screencast(false);
     }
     let explorer_to = motion::mark(ui);
 
@@ -237,7 +246,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 }
                 rail_from
             } else {
-                show_tab_rail(ui, state, &p)
+                show_tab_rail(ui, state, &p, tabs_on_left)
             };
             let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
@@ -246,11 +255,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             }
             let mut card = ui.available_rect_before_wrap();
             card.max -= Vec2::splat(CARD_MARGIN);
-            if !sidebar_open {
+            if !sidebar_open && !tabs_on_left {
                 card.min.x += CARD_MARGIN;
             }
             // Where the card is on its way after a panel at its side opened or closed.
-            let panels = u64::from(sidebar_open) | u64::from(explorer_open) << 1;
+            let panels = u64::from(sidebar_open || tabs_on_left) | u64::from(explorer_open) << 1;
             let shown = motion::settle(egui::Id::unique("paseo_card"), panels, card);
             let window = ui.ctx().viewport_rect();
             let mut painter = ui.painter().clone();
@@ -343,6 +352,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         curtain::show(&ctx, &state.palette);
     }
+    if let Some(color) = vibe_cover {
+        paint_vibe_cover(&ctx, color);
+    }
     if motion::is_moving() {
         ctx.request_repaint();
     }
@@ -357,6 +369,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         // Only how long it has been at it changes.
         ctx.request_repaint_after(until_next_second());
     }
+}
+
+fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("vibe_exit")))
+        .rect_filled(ctx.viewport_rect(), 0.0, color);
+    ctx.request_repaint();
 }
 
 /// The time between two frames while only the spinners move: 60 frames a second, and half of that
@@ -473,7 +491,11 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
     );
     let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
     let page_from = motion::mark(ui);
+    if state.active_view != ActiveView::Browser {
+        state.sync_browser_screencast(false);
+    }
     match state.active_view {
+        ActiveView::Browser => browser::show_browser_tab(ui, state),
         ActiveView::NewWorkspace => {
             toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
         }
@@ -486,7 +508,9 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         }
         ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
+        ActiveView::Terminal => terminal::show(ui, state),
         ActiveView::Processes => processes::show_processes_screen(ui, state),
+        ActiveView::Skills => skills::show(ui, state),
         ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
         ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
         ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
@@ -692,7 +716,12 @@ fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
 }
 
 /// Returns where the tabs begin in the paint order, after the buttons.
-fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers::ShapeIdx {
+fn show_tab_rail(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    tabs_on_left: bool,
+) -> egui::layers::ShapeIdx {
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
@@ -710,6 +739,23 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
             state.show_left_sidebar = true;
         }
         left += 36.0;
+    }
+    if !state.show_left_sidebar && !state.focus_mode {
+        let (icon, label) = if tabs_on_left {
+            (Icon::Rows2, "Move tabs to top")
+        } else {
+            (Icon::Columns2, "Move tabs to left sidebar")
+        };
+        if IconButton::new(icon, label)
+            .active(tabs_on_left)
+            .show_at(ui, p, Pos2::new(left + 14.0, cy), id.with("tab_placement"))
+            .clicked()
+        {
+            state.config.tabs_on_left = !tabs_on_left;
+            state.config.save();
+            ui.ctx().request_discard("tab placement changed");
+        }
+        left += 30.0;
     }
 
     let mut right = bar.right() - 8.0 - 14.0;
@@ -729,7 +775,7 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
         state.focus_mode = false;
         state.show_right_explorer = !explorer_open;
         if state.show_right_explorer {
-            state.refresh_explorer_for_selected();
+            state.sync_explorer_for_selected();
         }
     }
     right -= 30.0;
@@ -861,7 +907,17 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
 
     // The new-tab button follows the last tab and stays put once the tabs overflow.
     let tabs_from = motion::mark(ui);
-    let tabs_right = tabs::show_tabs(ui, state, p, bar, left..=right - 32.0, cy);
+    let room = (right - left - 32.0).max(0.0);
+    let browser_width = browser::rail_width(state, room);
+    let terminal_width = terminal::rail_width(state, room - browser_width);
+    let reserve = terminal_width + browser_width;
+    let agent_right = if tabs_on_left {
+        left
+    } else {
+        tabs::show_tabs(ui, state, p, bar, left..=right - 32.0 - reserve, cy)
+    };
+    let terminal_right = terminal::show_rail(ui, state, p, agent_right, terminal_width, cy);
+    let tabs_right = browser::show_rail(ui, state, p, terminal_right, browser_width, cy);
     let (new_tip, new_shortcut) = if state.selected_workspace_id.is_some() {
         ("New agent in workspace", "Ctrl+T")
     } else {
@@ -1044,7 +1100,7 @@ fn handle_clipboard_events_with(
         return;
     }
 
-    let chat_image_target = can_paste_image_to_chat(ctx, state);
+    let chat_image_target = !state.terminal_has_focus(ctx) && can_paste_image_to_chat(ctx, state);
     let mut paste_count = 0usize;
     let mut pasted_color_images = Vec::new();
 
@@ -1130,6 +1186,9 @@ fn palette_keys(state: &AppState) -> &'static str {
 }
 
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
+    if state.terminal_has_focus(ctx) {
+        return;
+    }
     let editing = ctx.text_edit_focused();
     // egui has taken the focus by the time that Escape gets here.
     let was_editing = std::mem::replace(&mut state.was_editing, editing);
@@ -1170,6 +1229,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut toggle_dictation = false;
     let mut finish_dictation = false;
     let mut cancel_dictation = false;
+    let mut next_attention = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
     // An open menu closes itself on Escape.
@@ -1194,6 +1254,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         // The rest acts on what the dialog or the picture covers.
         if covered {
             return;
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::I) {
+            next_attention = true;
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
             palette_toggle = Some(CommandScope::Commands);
@@ -1306,7 +1369,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             state.focus_mode = false;
             state.show_right_explorer = !state.show_right_explorer;
             if state.show_right_explorer {
-                state.refresh_explorer_for_selected();
+                state.sync_explorer_for_selected();
             }
         }
         if i.consume_key(Modifiers::COMMAND, Key::L) {
@@ -1388,6 +1451,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     });
 
+    if next_attention { sidebar::next_attention(state); }
     if let Some(scope) = palette_toggle {
         if state.command_center.open && state.command_center.scope == scope {
             state.close_command_center(ctx);
@@ -1566,6 +1630,45 @@ mod tests {
         state.rebuild_sorted_agents();
         state.select_agent("agent-0".into());
         (ctx, state)
+    }
+
+    #[test]
+    fn attention_shortcut_keeps_the_previous_draft() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.composer_text = "unsent".into();
+        for (id, status) in [("done", "idle"), ("failure", "error")] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                cwd: "/tmp/repo".into(),
+                status: status.into(),
+                requires_attention: Some(true),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.inbox_open = true;
+        state.working_open = true;
+        run_pass(&ctx, &mut state, press_with(Key::I, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("failure"));
+        state.select_agent("agent-0".into());
+        assert_eq!(state.composer_text, "unsent");
+    }
+
+    #[test]
+    fn workspace_restores_the_panel_and_preview() {
+        let (_, mut state) = test_ctx_and_state();
+        state.sync_explorer_for_selected();
+        state.explorer.active_tab = crate::state::ExplorerTab::Files;
+        state.explorer.preview_path = Some("notes.txt".into());
+        state.agents.get_mut("agent-0").unwrap().snapshot.cwd = "/tmp/other".into();
+        state.sync_explorer_for_selected();
+        assert!(state.explorer.preview_path.is_none());
+        state.explorer.active_tab = crate::state::ExplorerTab::Files;
+        state.agents.get_mut("agent-0").unwrap().snapshot.cwd = "/tmp/repo".into();
+        state.sync_explorer_for_selected();
+        assert_eq!(state.explorer.active_tab, crate::state::ExplorerTab::Files);
+        assert_eq!(state.explorer.preview_path.as_deref(), Some("notes.txt"));
     }
 
     fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
@@ -2300,6 +2403,40 @@ mod tests {
     }
 
     #[test]
+    fn left_tab_layout_replaces_the_top_strip_only_when_the_workspace_sidebar_is_hidden() {
+        let (ctx, mut state) = state_with_tabs(2);
+        state.config.animate_interface = false;
+        state.config.tabs_on_left = true;
+        let tabs = state.workspace_tabs();
+        for (i, id) in tabs.iter().enumerate() {
+            state.agents.get_mut(id).unwrap().snapshot.title = Some(format!("Test tab {i}"));
+        }
+
+        let mut tab_positions = |sidebar_open| {
+            state.show_left_sidebar = sidebar_open;
+            let (shapes, page) = shapes_and_page(&mut state, &ctx);
+            let positions = ["Test tab 0", "Test tab 1"].map(|label| {
+                shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                        _ => None,
+                    })
+                    .expect("tab title is visible")
+            });
+            (positions, page)
+        };
+
+        let ([first, second], page) = tab_positions(false);
+        assert!(first.x < page.left() && second.x < page.left());
+        assert!(first.y >= BAR_HEIGHT && second.y > first.y);
+
+        let ([first, second], _) = tab_positions(true);
+        assert!(first.y < BAR_HEIGHT && second.y < BAR_HEIGHT);
+        assert!(second.x > first.x);
+    }
+
+    #[test]
     fn opening_the_only_tab_paints_no_fade_over_it() {
         let (ctx, mut state) = test_ctx_and_state();
         for _ in 0..12 {
@@ -2665,9 +2802,18 @@ mod tests {
         }
     }
 
+    fn tasks_position(ctx: &egui::Context, state: &mut AppState) -> Pos2 {
+        let (shapes, _) = shapes_and_page(state, ctx);
+        shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Tasks" => Some(t.pos + Vec2::new(8.0, 6.0)),
+            _ => None,
+        }).expect("Tasks in expanded Tools")
+    }
+
     #[test]
     fn click_without_prior_move_lands_after_idle_passes() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
         // Run several idle passes while an agent is running.
         for _ in 0..4 {
             run_pass(&ctx, &mut state, Vec::new());
@@ -2675,7 +2821,7 @@ mod tests {
         assert_eq!(state.active_view, ActiveView::Conversation);
 
         // Press and release directly on the sidebar "Tasks" nav row (no PointerMoved first).
-        let tasks_pos = Pos2::new(80.0, 62.0);
+        let tasks_pos = tasks_position(&ctx, &mut state);
         run_pass(
             &ctx,
             &mut state,
@@ -2706,10 +2852,12 @@ mod tests {
     #[test]
     fn a_slow_frame_between_press_and_release_keeps_the_click() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
         run_pass(&ctx, &mut state, Vec::new());
+        let tasks_pos = tasks_position(&ctx, &mut state);
         for (time, pressed) in [(1.0, true), (4.0, false)] {
             let mut input = raw_input(vec![egui::Event::PointerButton {
-                pos: Pos2::new(80.0, 62.0),
+                pos: tasks_pos,
                 button: egui::PointerButton::Primary,
                 pressed,
                 modifiers: Modifiers::NONE,
@@ -2784,6 +2932,7 @@ mod tests {
     #[test]
     fn sidebar_schedules_entrance_opens_standing_schedules_view() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
         state.schedules.loaded = true;
         state.schedules.items = vec![
             crate::protocol::ScheduleSummary {
@@ -3142,6 +3291,7 @@ mod tests {
     #[test]
     fn compact_sidebar_density_tightens_nav_rows_and_project_gaps() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
         let snap2 = AgentSnapshot {
             id: "agent-1".into(),
             provider: "claude".into(),

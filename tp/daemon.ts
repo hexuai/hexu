@@ -1,4 +1,4 @@
-// Starts the Paseo daemon with limits on what it and everything it starts may use.
+// Starts Paseo with resource limits for the daemon and its descendants.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -128,7 +128,7 @@ type InForce = {
   process_memory_bytes: number | null;
 };
 
-/** The limits in force on a process, whatever started it. */
+/** Effective process limits regardless of launcher. */
 function limitsInForce(pid: number): InForce {
   const path = /^0::(.*)$/m.exec(read(`/proc/${pid}/cgroup`) ?? "")?.[1];
   const value = (file: string) => (path === undefined ? undefined : read(join(CGROUPS, path, file))?.trim());
@@ -156,7 +156,7 @@ function limitsText(limits: InForce): string {
   return total.join("; ") || "none";
 }
 
-type Reply = { pid: number | null; listen?: string | null };
+export type Reply = { pid: number | null; listen?: string | null; workerPid?: number; desktopManaged?: boolean; connectedDaemon?: string };
 
 function paseo(prefix: string[], binary: string, args: string[]): Reply {
   const [command, ...rest] = [...prefix, binary, "daemon", ...args, "--json"];
@@ -177,8 +177,13 @@ function daemonFromReply({ pid, listen }: Reply): Daemon {
   return { running: true, pid, listen: listen ?? null, limits: process.platform === "linux" ? limitsInForce(pid) : null };
 }
 
+export function observeDaemon(binary: string, home: string[]) {
+  const reply = paseo([], binary, ["status", ...home]);
+  return { daemon: daemonFromReply(reply), worker: reply.workerPid ?? null, desktop: reply.desktopManaged === true, connection: reply.connectedDaemon };
+}
+
 export function daemonStatus(binary: string, home: string[]): Daemon {
-  return daemonFromReply(paseo([], binary, ["status", ...home]));
+  return observeDaemon(binary, home).daemon;
 }
 
 export function daemonText({ pid, listen, limits }: Daemon): string {
@@ -208,17 +213,21 @@ function launch(binary: string, home: string[], sandbox: Sandbox): Reply {
 }
 
 /** Stops the daemon if it runs. Returns whether it did and its status. */
-export function stop(binary: string, home: string[]): { changed: boolean; daemon: Daemon } {
+export function stop(binary: string, home: string[], check: (target: Reply) => void): { changed: boolean; daemon: Daemon } {
   const stopped: Daemon = { running: false, pid: null, listen: null, limits: null };
-  if (paseo([], binary, ["status", ...home]).pid === null) return { changed: false, daemon: stopped };
+  const target = paseo([], binary, ["status", ...home]);
+  check(target);
+  if (target.pid === null) return { changed: false, daemon: stopped };
   note("stopping the daemon");
   paseo([], binary, ["stop", ...home]);
   if (process.platform === "linux") removeEmptyGroups();
   return { changed: true, daemon: stopped };
 }
 
-export function restart(binary: string, home: string[]): Daemon {
-  const { pid } = daemonStatus(binary, home);
+export function restart(binary: string, home: string[], check: (target: Reply) => void): Daemon {
+  const target = paseo([], binary, ["status", ...home]);
+  check(target);
+  const { pid } = target;
   for (let parent = process.pid; pid !== null && parent > 1; ) {
     if (parent === pid) {
       fail("conflict", "restarting the daemon would stop this command too", "run it outside the agent");

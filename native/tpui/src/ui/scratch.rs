@@ -13,8 +13,9 @@ use crate::ui::processes::{
 };
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    IconButton, copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text, paint_hover,
-    paint_icon, paint_project_icon, paint_spinner, paint_truncated_text, paint_vertical_rule,
+    IconButton, Tone, copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text,
+    paint_hover, paint_icon, paint_project_icon, paint_spinner, paint_truncated_text,
+    paint_vertical_rule, truncated_galley,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -432,6 +433,30 @@ fn show_entry(
     if rect.width() >= ui_row(480.0) {
         figure(right, relative_time(entry.born, now), p.foreground_extra_muted);
         right -= ui_row(AGE_W);
+    }
+    // Inline subagent badge when a subagent scope produced this entry's link.
+    if let Some(sub) = entry.link.as_ref().and_then(|l| l.subagent.as_deref()).filter(|s| !s.is_empty())
+        && rect.width() >= ui_row(520.0)
+    {
+        let pill_text = format!("sub · {sub}");
+        let tone = Tone::Info;
+        let galley = truncated_galley(
+            ui.painter(),
+            &pill_text,
+            ui_font(Weight::Medium, 10.5),
+            tone.color(p),
+            120.0,
+        );
+        let pw = (galley.size().x + 10.0).ceil();
+        let prect = Rect::from_min_size(
+            Pos2::new(right - pw, (cy - 8.5).round()),
+            Vec2::new(pw, 17.0),
+        );
+        ui.painter()
+            .rect_filled(prect, CornerRadius::same(4), tone.fill(p).gamma_multiply(0.14));
+        ui.painter()
+            .galley(prect.center() - galley.size() * 0.5, galley, tone.color(p));
+        right -= pw + 8.0;
     }
     let action_text = entry.link.as_ref().map_or("", |link| link.action.as_str());
     let guide = (rect.left() + FIRST_CHEVRON_X).floor();

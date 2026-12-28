@@ -95,6 +95,7 @@ pub enum ActiveView {
     BetterPaseoTasks,
     Schedules,
     Processes,
+    Skills,
     Subscriptions,
     Aliases,
     Cleanup,
@@ -102,6 +103,8 @@ pub enum ActiveView {
     AotPlugin,
     Settings,
     AgentGraph,
+    Terminal,
+    Browser,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,13 +151,21 @@ pub struct SchedulesState {
     pub pending_actions: HashSet<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RemoteResourcesState {
+    pub hostname: Option<String>,
+    pub in_flight: bool,
+    pub last_requested: Option<Instant>,
+    pub unsupported: Option<String>,
+    pub received_any: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExplorerTab {
     #[default]
+    #[serde(alias = "Terminals", alias = "Browser")]
     Files,
     Changes,
-    Terminals,
-    Browser,
 }
 
 #[derive(Clone, Debug)]
@@ -1116,13 +1127,21 @@ pub struct ExplorerState {
     pub preview_content: String,
     pub preview_error: Option<String>,
     pub diff_files: Vec<ParsedDiffFile>,
+    /// O(1) lookup from file path to index in `diff_files`.
+    pub diff_index: HashMap<String, usize>,
     pub diff_error: Option<String>,
     /// The two above answer the last request. Until then no files does not mean no changes.
     pub diff_loaded: bool,
-    pub terminals: Vec<TerminalInfo>,
-    pub selected_terminal_id: Option<String>,
-    pub terminal_lines: Vec<String>,
-    pub terminal_input: String,
+    /// Monotonic counter bumped whenever `diff_files` changes for O(1) cache validation.
+    pub diff_version: u64,
+    /// Active `(cwd, ignore_whitespace)` subscription known to be live on the daemon.
+    pub diff_subscribed: Option<(String, bool)>,
+    /// Whether the daemon has answered for the current diff epoch.
+    pub daemon_diff_answered: bool,
+    /// Monotonic epoch incremented on cwd / whitespace / forced refresh to reject stale local reads.
+    pub diff_epoch: u64,
+    /// Small LRU cache of recent `(cwd, ignore_whitespace)` diffs for instant workspace switching.
+    pub diff_lru: Vec<(String, bool, Vec<ParsedDiffFile>)>,
 }
 
 /// UI state for the embedded Paseo Browser tab and MCP browser host.
@@ -1148,6 +1167,34 @@ impl ExplorerState {
     /// Whether an answer about `cwd` belongs here. One for the workspace shown before may come late.
     fn takes_answer_for(&self, cwd: &str) -> bool {
         self.current_cwd.is_empty() || self.current_cwd == cwd
+    }
+
+    pub fn rebuild_diff_index(&mut self) {
+        self.diff_index.clear();
+        self.diff_index.reserve(self.diff_files.len());
+        for (idx, file) in self.diff_files.iter().enumerate() {
+            self.diff_index.insert(file.path.clone(), idx);
+        }
+        self.diff_version = self.diff_version.wrapping_add(1);
+    }
+
+    fn save_diff_lru(&mut self, ignore_whitespace: bool) {
+        if self.current_cwd.is_empty() || !self.diff_loaded || self.diff_error.is_some() {
+            return;
+        }
+        self.diff_lru
+            .retain(|(c, ws, _)| !(c == &self.current_cwd && *ws == ignore_whitespace));
+        self.diff_lru
+            .insert(0, (self.current_cwd.clone(), ignore_whitespace, self.diff_files.clone()));
+        self.diff_lru.truncate(4);
+    }
+
+    fn take_diff_lru(&mut self, cwd: &str, ignore_whitespace: bool) -> Option<Vec<ParsedDiffFile>> {
+        let pos = self
+            .diff_lru
+            .iter()
+            .position(|(c, ws, _)| c == cwd && *ws == ignore_whitespace)?;
+        Some(self.diff_lru.remove(pos).2)
     }
 }
 
@@ -1297,6 +1344,48 @@ fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
     crate::motion::status_changed(&agent.id, workspace, before, agent.agent_status());
 }
 
+fn observed_skill_path(item: &TimelineItem) -> Option<&std::path::Path> {
+    let TimelineItem::ToolCall {
+        status,
+        error: None,
+        detail: Some(detail),
+        ..
+    } = item
+    else {
+        return None;
+    };
+    if status != "completed" {
+        return None;
+    }
+    let path = match detail.kind.as_str() {
+        "read" => detail.file_path.as_deref().or(detail.path.as_deref())?,
+        "shell" if detail.exit_code == Some(0) => {
+            let mut words = detail.command.as_deref()?.split_whitespace();
+            let path = match (words.next()?, words.next()?) {
+                ("cat" | "head", path) if path != "--" => path,
+                ("cat" | "head", "--") => words.next()?,
+                ("sed", "-n") => {
+                    let range = words.next()?.trim_matches(['\'', '"']).strip_suffix('p')?;
+                    if range.is_empty()
+                        || !range.bytes().all(|ch| ch.is_ascii_digit() || ch == b',')
+                    {
+                        return None;
+                    }
+                    words.next()?
+                }
+                _ => return None,
+            };
+            if words.next().is_some() {
+                return None;
+            }
+            path.trim_matches(['\'', '"'])
+        }
+        _ => return None,
+    };
+    Some(std::path::Path::new(path))
+}
+
+
 fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &str) -> bool {
     let notice_at = match item {
         TimelineItem::Plugin { plugin_id, kind, data, .. }
@@ -1331,6 +1420,37 @@ fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &s
         note_status(agent, before);
     }
     changed
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspacePanel {
+    tab: ExplorerTab,
+    path: String,
+    preview: Option<String>,
+}
+
+#[derive(Default)]
+pub struct TerminalTabs {
+    pub cwd: Option<String>,
+    pub listed: bool,
+    pub entries: Vec<TerminalInfo>,
+    pub selected: Option<String>,
+    pub creating: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct TerminalDock {
+    pub generation: u64,
+    pub observing: Option<String>,
+    pub ready: bool,
+    pub error: Option<String>,
+    pub size: Option<(u16, u16)>,
+    pub anchor: Option<(u16, u16)>,
+    pub wheel_remainder: f32,
+    pub focus: Option<egui::Id>,
+    #[cfg(tpui_ghostty)]
+    pub grid: Option<crate::terminal::Terminal>,
 }
 
 pub struct AppState {
@@ -1387,6 +1507,10 @@ pub struct AppState {
     pub sidebar_grouping: SidebarGrouping,
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
+    pub filter_open_tabs: bool,
+    pub inbox_open: bool,
+    pub working_open: bool,
+    pub tools_open: bool,
 
     pub timelines: HashMap<String, AgentTimeline>,
     /// Agents whose history is loaded before anyone opens it.
@@ -1427,6 +1551,13 @@ pub struct AppState {
     pub focus_mode: bool,
 
     pub explorer: ExplorerState,
+    pub terminal_dock: TerminalDock,
+    pub terminal_tabs: TerminalTabs,
+    pub workspace_panels: BTreeMap<String, WorkspacePanel>,
+    /// Lazily spawned background worker for local-daemon speculative git diff fast-paths.
+    local_diff: Option<crate::local_diff::LocalDiffWorker>,
+    /// Last `(epoch, cwd, path)` requested via `local_diff` so loading frames deduplicate.
+    local_diff_pending_file: Option<(u64, String, String)>,
     pub command_center: CommandCenterState,
     pub add_project: AddProjectState,
     /// The daemon is making what the New workspace page asked for.
@@ -1506,7 +1637,9 @@ pub struct AppState {
     pub units: Units,
     pub scratch: Scratch,
     pub fs_stats: FsMonitor,
+    pub remote_resources: RemoteResourcesState,
     pub process_page: ProcessPage,
+    pub skills: crate::skills::Library,
     /// CPU use, in percent of one core, of the agents that keep the processor busy.
     pub busy_agents: HashMap<String, f32>,
     /// CPU use, in percent of one core, rolled up per workspace.
@@ -1611,6 +1744,10 @@ impl AppState {
             sidebar_grouping: SidebarGrouping::ByProject,
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
+            filter_open_tabs: false,
+            inbox_open: false,
+            working_open: false,
+            tools_open: false,
             timelines: HashMap::new(),
             timelines_to_load: VecDeque::new(),
             hovered_agent: None,
@@ -1643,6 +1780,11 @@ impl AppState {
             right_explorer_width: 340.0,
             focus_mode: false,
             explorer: ExplorerState::default(),
+            terminal_dock: TerminalDock::default(),
+            terminal_tabs: TerminalTabs::default(),
+            workspace_panels: BTreeMap::new(),
+            local_diff: None,
+            local_diff_pending_file: None,
             command_center: CommandCenterState::default(),
             add_project: AddProjectState::default(),
             creating: false,
@@ -1698,7 +1840,9 @@ impl AppState {
             units: Units::default(),
             scratch: Scratch::default(),
             fs_stats: FsMonitor::default(),
+            remote_resources: RemoteResourcesState::default(),
             process_page: ProcessPage::default(),
+            skills: crate::skills::Library::default(),
             busy_agents: HashMap::new(),
             busy_workspaces: HashMap::new(),
             busy_total: 0.0,
@@ -1735,7 +1879,15 @@ impl AppState {
         }
     }
 
-    /// Opens `url` in tpui's embedded Paseo Browser tab, switching the right explorer to Browser.
+    pub fn open_browser_view(&mut self) {
+        self.focus_mode = false;
+        self.active_view = ActiveView::Browser;
+        if let Some(handle) = &self.browser.handle {
+            handle.send(crate::browser::BrowserCommand::EnsureStarted);
+        }
+    }
+
+    /// Opens a URL in an embedded browser workspace tab.
     pub fn open_in_paseo_browser(&mut self, raw_url: String) {
         let Some(url) = crate::browser::normalize_browser_url(&raw_url) else {
             self.show_toast(format!("Invalid browser URL: {raw_url}"));
@@ -1745,9 +1897,9 @@ impl AppState {
             .selected_workspace_id
             .clone()
             .unwrap_or_else(|| "default".to_owned());
-        self.focus_mode = false;
-        self.show_right_explorer = true;
-        self.explorer.active_tab = ExplorerTab::Browser;
+        if self.browser.handle.is_some() {
+            self.open_browser_view();
+        }
         if let Some(ref handle) = self.browser.handle {
             handle.send(crate::browser::BrowserCommand::OpenTab {
                 workspace_id: ws_id,
@@ -2547,32 +2699,101 @@ impl AppState {
     }
 
     pub fn trigger_cleanup_scan(&mut self) {
+        self.cleanup.provider_checked.clear();
+        self.cleanup.provider_failed = 0;
+        self.cleanup.provider_pending = self
+            .agents
+            .values()
+            .map(|entry| &entry.snapshot)
+            .filter(|agent| agent.provider != "claude" && agent.archived_at.is_none())
+            .map(|agent| agent.id.clone())
+            .collect();
+        for parent_agent_id in &self.cleanup.provider_pending {
+            self.send_cmd(UiCommand::ListProviderSubagents {
+                parent_agent_id: parent_agent_id.clone(),
+            });
+        }
+
+        self.trigger_claude_cleanup_scan();
+    }
+
+    fn trigger_claude_cleanup_scan(&mut self) {
         let scan_agents: Vec<ScanAgent> = self
             .agents
             .values()
             .filter_map(|e| {
-                let session_id = e
-                    .snapshot
-                    .persistence
+                let snapshot = &e.snapshot;
+                if snapshot.provider != "claude" || snapshot.archived_at.is_some() {
+                    return None;
+                }
+                let session_id = snapshot
+                    .runtime_info
                     .as_ref()
-                    .and_then(|p| p.get("sessionId"))
-                    .and_then(|v| v.as_str())
-                    .map(ToOwned::to_owned)?;
+                    .and_then(|info| info.session_id.as_deref())
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| snapshot.persistence.as_ref()?.get("sessionId")?.as_str())
+                    .filter(|id| !id.is_empty())?
+                    .to_owned();
                 Some(ScanAgent {
-                    agent_id: e.snapshot.id.clone(),
+                    agent_id: snapshot.id.clone(),
                     session_id,
-                    title: e.snapshot.title.clone(),
-                    cwd: Some(e.snapshot.cwd.clone()),
-                    running: e.snapshot.is_running(),
+                    title: snapshot.title.clone(),
+                    cwd: Some(snapshot.cwd.clone()),
+                    running: snapshot.is_running(),
                 })
             })
             .collect();
-        self.cleanup.scanning = true;
-        self.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-cleanup".into(),
-            method: "stuck.list".into(),
-            input: json!({ "agents": scan_agents }),
-        });
+        self.cleanup.stuck_agents.clear();
+        self.cleanup.unresolved = 0;
+        self.cleanup.claude_scan_failed = false;
+        self.cleanup.scanning = !scan_agents.is_empty();
+        self.cleanup.scan_deadline = Some(Instant::now() + Duration::from_secs(30));
+        if self.cleanup.scanning {
+            self.send_cmd(UiCommand::PluginRpc {
+                plugin_id: "paseo-cleanup".into(),
+                method: "stuck.list".into(),
+                input: json!({ "agents": scan_agents }),
+            });
+        }
+    }
+
+    pub fn cleanup_provider_candidates(&self) -> Vec<StuckAgent> {
+        const STALE_SECONDS: i64 = 60 * 60;
+        let now = jiff::Timestamp::now().as_second();
+        let mut candidates = Vec::new();
+        for id in &self.cleanup.provider_checked {
+            let Some(entry) = self.agents.get(id) else { continue };
+            let agent = &entry.snapshot;
+            if agent.archived_at.is_some() || agent.provider == "claude" {
+                continue;
+            }
+            let subagents: Vec<_> = self
+                .provider_subagents_of(id)
+                .iter()
+                .filter(|child| child.status == "running" && !child.is_archived())
+                .filter_map(|child| {
+                    let updated = child.updated_at.parse::<jiff::Timestamp>().ok()?;
+                    let idle = now - updated.as_second();
+                    (idle >= STALE_SECONDS).then(|| crate::plugins::StuckSubagent {
+                        task_id: child.id.clone(),
+                        title: child.display_title().to_owned(),
+                        description: child.description.clone(),
+                        idle_ms: idle as f64 * 1_000.0,
+                    })
+                })
+                .collect();
+            if !subagents.is_empty() {
+                candidates.push(StuckAgent {
+                    agent_id: id.clone(),
+                    title: Some(format!("{} · {}", agent.display_title(), agent.provider)),
+                    cwd: Some(agent.cwd.clone()),
+                    subagents,
+                    ..StuckAgent::default()
+                });
+            }
+        }
+        candidates.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.agent_id.cmp(&b.agent_id)));
+        candidates
     }
 
     pub fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
@@ -2840,6 +3061,18 @@ impl AppState {
         host.is_some_and(|h| self.processes.runs_here(h))
     }
 
+    /// Whether Resources telemetry is served via on-demand RPC from a connected remote host.
+    pub fn is_remote_resources(&self) -> bool {
+        !self.sees_processes()
+            && matches!(self.connection, ConnectionState::Connected(_))
+            && self.remote_resources.unsupported.is_none()
+    }
+
+    /// Whether the Resources view can display data (either local `/proc` or remote RPC).
+    pub fn has_resources_view(&self) -> bool {
+        self.sees_processes() || self.is_remote_resources()
+    }
+
     /// The listed agent that a process is shown under. Terminals and scripts belong to a workspace,
     /// and go to its first agent.
     pub fn agent_of(&self, owner: &Owner) -> Option<&str> {
@@ -2863,6 +3096,39 @@ impl AppState {
         let shown = self.active_view == ActiveView::Processes || self.config.show_cpu_use || self.vibe.tracks_resources();
         let active = shown && self.sees_processes();
         self.processes.set_active(active, ctx);
+
+        // Remote host Resources: strictly on-demand polling ONLY while Resources screen is open.
+        if !self.sees_processes() {
+            let mut fs_stats = std::mem::take(&mut self.fs_stats);
+            fs_stats.set_mode(SampleMode::Idle, self, ctx);
+            self.fs_stats = fs_stats;
+            self.folder_sizes.stop();
+            self.agent_data.stop();
+            self.scratch.stop();
+            if self.active_view == ActiveView::Processes && self.is_remote_resources() {
+                const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+                let now = Instant::now();
+                if !self.remote_resources.in_flight {
+                    let due = self
+                        .remote_resources
+                        .last_requested
+                        .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_POLL_INTERVAL);
+                    if due {
+                        let include_fs = matches!(
+                            self.process_page.view(),
+                            ProcessView::Filesystem | ProcessView::Suggestions
+                        );
+                        self.remote_resources.in_flight = true;
+                        self.remote_resources.last_requested = Some(now);
+                        self.send_cmd(UiCommand::FetchHostResources { include_fs });
+                    } else if let Some(last) = self.remote_resources.last_requested {
+                        let wait = REMOTE_POLL_INTERVAL.saturating_sub(now.saturating_duration_since(last));
+                        ctx.request_repaint_after(wait);
+                    }
+                }
+            }
+            return false;
+        }
         let view = (active && self.active_view == ActiveView::Processes)
             .then(|| self.process_page.view());
         let fs_mode = match view {
@@ -2874,6 +3140,7 @@ impl AppState {
         fs_stats.set_mode(fs_mode, self, ctx);
         let fs_changed = fs_stats.poll();
         let prune_done = fs_stats.poll_prune();
+        let gc_done = fs_stats.poll_gc();
         self.fs_stats = fs_stats;
         if let Some(res) = prune_done {
             let msg = if !res.errors.is_empty() {
@@ -2882,6 +3149,15 @@ impl AppState {
                 format!("Pruned {} ghost worktrees", res.pruned)
             } else {
                 "No ghost worktrees pruned".to_owned()
+            };
+            self.show_toast(msg);
+            let wt_ctx = crate::fs_stats::WorktreeContext::from_state(self);
+            self.fs_stats.request_refresh(wt_ctx);
+        }
+        if let Some(res) = gc_done {
+            let msg = match res.error {
+                Some(err) => format!("git gc failed in {}: {err}", res.repo_name),
+                None => format!("Ran git gc --auto in {}", res.repo_name),
             };
             self.show_toast(msg);
             let wt_ctx = crate::fs_stats::WorktreeContext::from_state(self);
@@ -2990,12 +3266,15 @@ impl AppState {
         max_budget: Duration,
         max_events: usize,
     ) -> bool {
+        let mut had_local = self.poll_local_diff_events(ctx);
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
-            return false;
+            return had_local;
         };
         let Ok(first) = rx.try_recv() else {
-            return false;
+            return had_local;
         };
+        had_local = true;
+        let _ = had_local;
         let budget_start = Instant::now();
         let (mut agents_dirty, mut workspaces_dirty, mut listed, mut warm) =
             (false, false, false, false);
@@ -3012,6 +3291,19 @@ impl AppState {
                     }
                 }
                 DaemonEvent::Connected(info) => {
+                    let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
+                    if host_changed {
+                        self.remote_resources = RemoteResourcesState {
+                            hostname: Some(info.hostname.clone()),
+                            ..Default::default()
+                        };
+                        if !self.processes.runs_here(&info.hostname) {
+                            self.processes.clear();
+                            self.fs_stats.clear();
+                        }
+                    } else {
+                        self.remote_resources.in_flight = false;
+                    }
                     self.last_connected_hostname = Some(info.hostname.clone());
                     self.connection = ConnectionState::Connected(info);
                     self.add_project.folders.reconnected();
@@ -3051,6 +3343,16 @@ impl AppState {
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     self.connection = ConnectionState::Disconnected(reason);
+                    self.terminal_dock.observing = None;
+                    self.terminal_dock.ready = false;
+                    self.terminal_tabs.creating = false;
+                    self.terminal_tabs.listed = false;
+
+                    self.cleanup.provider_failed += self.cleanup.provider_pending.len();
+                    self.cleanup.provider_pending.clear();
+                    self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                    self.remote_resources.in_flight = false;
+                    self.explorer.diff_subscribed = None;
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -3087,6 +3389,20 @@ impl AppState {
                 DaemonEvent::DaemonStatus(st) => {
                     self.daemon_status = Some(st);
                 }
+                DaemonEvent::HostResourcesUnsupported(reason) => {
+                    self.remote_resources.in_flight = false;
+                    self.remote_resources.unsupported = Some(reason);
+                }
+                DaemonEvent::HostResourcesSnapshot(payload) => {
+                    self.remote_resources.in_flight = false;
+                    self.remote_resources.unsupported = None;
+                    self.remote_resources.received_any = true;
+                    if let Some((proc_snap, fs_snap)) = parse_remote_resources_payload(&payload) {
+                        self.processes.apply_remote(proc_snap);
+                        self.fs_stats.apply_remote(fs_snap);
+                        self.refresh_busy_agents();
+                    }
+                }
                 DaemonEvent::DaemonConfigLoaded(config) => {
                     self.daemon_config = Some(config);
                 }
@@ -3119,6 +3435,24 @@ impl AppState {
                     if ws.archiving_at.is_some() {
                         self.workspaces.remove(&ws.id);
                     } else {
+                        if let Some(ref pid) = ws.project_id {
+                            self.empty_projects.retain(|p| &p.project_id != pid);
+                        }
+                        restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::WorkspaceDelta(delta) => {
+                    if delta.archiving_at.is_some() {
+                        self.workspaces.remove(&delta.id);
+                    } else if let Some(ws) = self.workspaces.get_mut(&delta.id) {
+                        if let Some(ref pid) = delta.project_id {
+                            self.empty_projects.retain(|p| &p.project_id != pid);
+                        }
+                        delta.apply_to(ws);
+                    } else {
+                        let ws = delta.into_descriptor();
                         if let Some(ref pid) = ws.project_id {
                             self.empty_projects.retain(|p| &p.project_id != pid);
                         }
@@ -3189,6 +3523,35 @@ impl AppState {
                     };
                     let list: Vec<_> = list.into_iter().map(entry).collect();
                     self.graph.add_archived(list);
+                }
+                DaemonEvent::AgentDelta(mut delta) => {
+                    if delta.archived_at.is_some() {
+                        if self.agents.contains_key(&delta.id)
+                            && self.pending_archives.contains(&ArchiveTarget::Agent(delta.id.clone()))
+                        {
+                            self.remove_archived_agent(&delta.id);
+                        } else {
+                            self.agents.remove(&delta.id);
+                            self.staged_switches.remove(&delta.id);
+                            self.yolo_approved.retain(|(aid, _)| aid != &delta.id);
+                        }
+                    } else if let Some(entry) = self.agents.get_mut(&delta.id) {
+                        if let Some(proj) = delta.project.take() {
+                            entry.project = Some(proj);
+                        }
+                        if let Some(ref prov) = delta.provider
+                            && self.staged_switches.get(&delta.id).is_some_and(|sw| &sw.provider == prov)
+                        {
+                            self.staged_switches.remove(&delta.id);
+                        }
+                        delta.apply_to(&mut entry.snapshot);
+                    } else {
+                        let proj = delta.project.take();
+                        let snap = delta.into_snapshot();
+                        let id = snap.id.clone();
+                        self.agents.insert(id, AgentEntry::from_snapshot(snap, proj));
+                    }
+                    agents_dirty = true;
                 }
                 DaemonEvent::AgentUpsert(mut snap, proj) => {
                     if snap.archived_at.is_some() {
@@ -3321,6 +3684,17 @@ impl AppState {
                     }
                 }
                 DaemonEvent::TimelineLoaded { agent_id, page } => {
+                    if self.sees_processes() {
+                        let mut changed = false;
+                        for row in &page.entries {
+                            if let Some(path) = observed_skill_path(&row.item) {
+                                changed |= self.skills.observe_read(path, &row.timestamp);
+                            }
+                        }
+                        if changed {
+                            crate::session::remember("skills/observed-usage", &self.skills.usage);
+                        }
+                    }
                     let is_open = self.open_tabs.contains(&agent_id);
                     if !page.is_older
                         && let Some(entry) = self.agents.get_mut(&agent_id)
@@ -3342,6 +3716,12 @@ impl AppState {
                     self.load_next_timeline();
                 }
                 DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    if let Some(path) = observed_skill_path(&live.item)
+                        && self.sees_processes()
+                        && self.skills.observe_read(path, &live.timestamp)
+                    {
+                        crate::session::remember("skills/observed-usage", &self.skills.usage);
+                    }
                     if let Some(entry) = self.agents.get_mut(&agent_id) {
                         agents_dirty |= note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp);
                     }
@@ -3359,7 +3739,21 @@ impl AppState {
                 DaemonEvent::ProviderSubagentsListed {
                     parent_agent_id,
                     subagents,
+                    error,
                 } => {
+                    if self.cleanup.provider_pending.remove(&parent_agent_id) {
+                        if error.is_some() {
+                            self.cleanup.provider_failed += 1;
+                        } else {
+                            self.cleanup.provider_checked.insert(parent_agent_id.clone());
+                        }
+                    }
+                    if let Some(error) = error {
+                        self.provider_subagent_listed.remove(&parent_agent_id);
+                        eprintln!("provider subagents list failed: {error}");
+                        continue;
+                    }
+                    self.provider_subagent_listed.insert(parent_agent_id.clone());
                     let mut active: Vec<_> =
                         subagents.into_iter().filter(|s| !s.is_archived()).collect();
                     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
@@ -3492,6 +3886,10 @@ impl AppState {
                     if !complete && !self.explorer.diff_files.is_empty() {
                         continue;
                     }
+                    self.explorer.daemon_diff_answered = true;
+                    if error.is_some() {
+                        self.explorer.diff_subscribed = None;
+                    }
                     self.explorer.diff_loaded = complete;
                     self.explorer.current_cwd = cwd;
                     with_explorer_state(explorer::view_id(), |view| {
@@ -3499,22 +3897,143 @@ impl AppState {
                     });
                     self.explorer.diff_files = files;
                     self.explorer.diff_error = error;
+                    self.explorer.rebuild_diff_index();
                 }
-                DaemonEvent::TerminalsListed { terminals } => {
-                    self.explorer.terminals = terminals;
-                    let listed = |id: &String| self.explorer.terminals.iter().any(|t| &t.id == id);
-                    let first = self.explorer.terminals.first().map(|t| t.id.clone());
-                    let selected = self.explorer.selected_terminal_id.take().filter(listed).or(first);
-                    self.explorer.selected_terminal_id.clone_from(&selected);
-                    if let Some(terminal_id) = selected {
-                        self.send_cmd(UiCommand::CaptureTerminal { terminal_id });
+                DaemonEvent::DiffListed { cwd, mut files, incremental } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    self.explorer.current_cwd = cwd;
+                    self.explorer.diff_error = None;
+                    with_explorer_state(explorer::view_id(), |view| {
+                        view.replace_files(&self.explorer.diff_files, &files);
+                    });
+                    let mut prev_by_path: HashMap<String, ParsedDiffFile> =
+                        std::mem::take(&mut self.explorer.diff_files)
+                            .into_iter()
+                            .map(|f| (f.path.clone(), f))
+                            .collect();
+                    let carry_hydrated = !self.explorer.diff_loaded;
+                    for file in &mut files {
+                        if file.is_binary {
+                            continue;
+                        }
+                        if incremental && !file.is_loading() {
+                            if let Some(prev) = prev_by_path.remove(&file.path) {
+                                file.hunks = prev.hunks;
+                                if prev.status.as_deref() == Some("too_large") {
+                                    file.status = prev.status;
+                                }
+                            }
+                        } else if carry_hydrated
+                            && file.is_loading()
+                            && let Some(prev) = prev_by_path.remove(&file.path)
+                            && !prev.is_loading()
+                            && (!prev.hunks.is_empty() || prev.status.as_deref() == Some("too_large"))
+                        {
+                            // Preserve speculative local file hunks until daemon bodies overwrite them.
+                            file.hunks = prev.hunks;
+                            file.status = prev.status;
+                        }
+                    }
+                    self.explorer.diff_files = files;
+                    self.explorer.diff_loaded = false;
+                    self.explorer.rebuild_diff_index();
+                }
+                DaemonEvent::DiffBodies { cwd, updates } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    for (path, hunks) in updates {
+                        if let Some(&idx) = self.explorer.diff_index.get(&path)
+                            && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                        {
+                            file.hunks = hunks;
+                            if file.is_loading() {
+                                file.status = None;
+                            }
+                        }
+                    }
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
+                }
+                DaemonEvent::DiffFinished { cwd, omitted, error } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    self.explorer.current_cwd = cwd;
+                    if error.is_some() {
+                        self.explorer.diff_subscribed = None;
+                        self.explorer.diff_files.clear();
+                        self.explorer.diff_index.clear();
+                    } else {
+                        for file in &mut self.explorer.diff_files {
+                            if file.is_loading() {
+                                file.status = None;
+                            }
+                        }
+                        for path in omitted {
+                            if let Some(&idx) = self.explorer.diff_index.get(&path)
+                                && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                            {
+                                file.status = Some("too_large".to_owned());
+                                file.hunks.clear();
+                            }
+                        }
+                    }
+                    self.explorer.diff_loaded = true;
+                    self.explorer.diff_error = error;
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
+                }
+                DaemonEvent::TerminalsListed { cwd, terminals } => {
+                    if cwd.is_some() && cwd == self.terminal_tabs.cwd {
+                        self.terminal_tabs.entries = terminals;
+                        if self.terminal_tabs.selected.as_ref().is_none_or(|id| {
+                            !self.terminal_tabs.entries.iter().any(|terminal| &terminal.id == id)
+                        }) {
+                            self.terminal_tabs.selected = self.terminal_tabs.entries.first().map(|t| t.id.clone());
+                        }
                     }
                 }
-                DaemonEvent::TerminalCaptured { terminal_id, lines } => {
-                    if self.explorer.selected_terminal_id.as_deref() == Some(&terminal_id) {
-                        self.explorer.terminal_lines = lines;
+                DaemonEvent::TerminalCreated { cwd, result } => {
+                    if self.terminal_tabs.cwd.as_deref() == Some(cwd.as_str()) {
+                        self.terminal_tabs.creating = false;
+                        match result {
+                            Ok(terminal) => {
+                                self.terminal_tabs.selected = Some(terminal.id.clone());
+                                if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
+                                    self.terminal_tabs.entries.push(terminal);
+                                }
+                            }
+                            Err(error) => self.terminal_tabs.error = Some(error),
+                        }
                     }
                 }
+                DaemonEvent::TerminalClosed { terminal_id, success } => {
+                    if success {
+                        self.remove_terminal_tab(&terminal_id);
+                    } else if self.terminal_tabs.entries.iter().any(|t| t.id == terminal_id) {
+                        self.show_toast("Could not close terminal");
+                    }
+                }
+                DaemonEvent::TerminalFrame { generation, frame } => {
+                    if generation == self.terminal_dock.generation {
+                        self.apply_terminal_frame(frame);
+                    }
+                }
+                DaemonEvent::TerminalEnded { generation, error } => {
+                    if generation == self.terminal_dock.generation {
+                        self.terminal_dock.ready = false;
+                        if let Some(error) = error {
+                            self.terminal_dock.error = Some(error);
+                        } else if let Some(id) = self.terminal_dock.observing.clone() {
+                            self.remove_terminal_tab(&id);
+                        }
+                    }
+                }
+
                 DaemonEvent::PluginsListed(list) => {
                     self.plugins = list;
                 }
@@ -3730,7 +4249,11 @@ impl AppState {
                 && !self.agents.is_empty()
             {
                 self.cleanup_initial_scanned = true;
-                self.trigger_cleanup_scan();
+                if self.active_view == ActiveView::Cleanup {
+                    self.trigger_cleanup_scan();
+                } else {
+                    self.trigger_claude_cleanup_scan();
+                }
             }
         }
         if workspaces_dirty {
@@ -3803,7 +4326,7 @@ impl AppState {
             }
         }
         if self.show_right_explorer {
-            self.refresh_explorer_for_selected();
+            self.sync_explorer_for_selected();
         }
         self.open_view(view);
         self.subscribe_timelines();
@@ -3871,6 +4394,7 @@ impl AppState {
             }
             ("paseo-cleanup", "stuck.list") => {
                 self.cleanup.scanning = false;
+                self.cleanup.claude_scan_failed = !output.is_object();
                 if let Some(arr) = output.get("agents").cloned()
                     && let Ok(agents) = serde_json::from_value::<Vec<StuckAgent>>(arr)
                 {
@@ -4160,11 +4684,15 @@ impl AppState {
         self.workspace_index.get(workspace_id).map_or(&[], |index| &index.top_level_agents)
     }
 
-    /// The agent of a workspace that did something last.
+    /// The most recently active open agent in a workspace.
     pub fn latest_agent_in(&self, workspace_id: &str) -> Option<String> {
         let latest = |id: &String| self.agents.get(id).and_then(|agent| agent.updated_secs);
         // The first of several is the last one in reverse, which `max_by_key` returns.
-        self.workspace_agents(workspace_id).into_iter().rev().max_by_key(latest)
+        self.workspace_agents(workspace_id)
+            .into_iter()
+            .rev()
+            .filter(|id| !self.closed_tabs.contains(id))
+            .max_by_key(latest)
     }
 
     /// The agents of a workspace whose title contains `query`, which is in lower case.
@@ -4282,17 +4810,20 @@ impl AppState {
                 .is_some_and(WorkspaceDescriptor::is_pinned)
     }
 
-    /// Selects a workspace and opens its active (or first) agent in the center view.
+    /// The open agent to select when entering a workspace.
     pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
         self.active_agent_by_workspace
             .get(workspace_id)
-            .filter(|id| self.agents.contains_key(*id))
+            .filter(|id| self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))
             .or_else(|| {
                 self.agents
                     .iter()
-                    .find(|(_, a)| a.snapshot.workspace_id.as_deref() == Some(workspace_id))
+                    .find(|(id, a)| {
+                        !self.closed_tabs.contains(*id)
+                            && a.snapshot.workspace_id.as_deref() == Some(workspace_id)
+                    })
                     .map(|(id, _)| id.clone())
             })
     }
@@ -4309,7 +4840,7 @@ impl AppState {
             self.selected_agent_id = None;
             self.history_cursor = None;
             if self.show_right_explorer {
-                self.refresh_explorer_for_selected();
+                self.sync_explorer_for_selected();
             }
         }
     }
@@ -4737,6 +5268,7 @@ impl AppState {
         self.cleanup_initial_scanned = false;
         self.schedules = SchedulesState::default();
         self.on_agents = OnAgents::OpenFirst;
+        self.workspace_panels.clear();
         self.explorer = ExplorerState {
             active_tab: self.explorer.active_tab,
             ..ExplorerState::default()
@@ -4866,7 +5398,7 @@ impl AppState {
     /// Closes every visible tab in the current strip except `keep_id`.
     pub fn close_other_tabs(&mut self, keep_id: &str) {
         let to_close: Vec<String> = self
-            .workspace_tabs()
+            .displayed_workspace_tabs()
             .into_iter()
             .filter(|id| id != keep_id)
             .collect();
@@ -4881,7 +5413,7 @@ impl AppState {
 
     /// Closes every visible tab to the right of `anchor_id`.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
-        let tabs = self.visual_workspace_tabs();
+        let tabs = self.tab_groups.visual_tabs(&self.displayed_workspace_tabs());
         let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
             return;
         };
@@ -4900,6 +5432,22 @@ impl AppState {
             self.select_agent(anchor_id.to_owned());
         }
         self.subscribe_timelines();
+    }
+
+    pub fn tab_filter_query(&self) -> Option<&str> {
+        let query = self.sidebar_filter.trim();
+        (self.filter_open_tabs && !query.is_empty()).then_some(query)
+    }
+
+    pub fn displayed_workspace_tabs(&self) -> Vec<String> {
+        let query = self.tab_filter_query().map(str::to_ascii_lowercase);
+        let mut tabs = self.workspace_tabs();
+        tabs.retain(|id| {
+            self.agents.get(id).is_some_and(|entry| {
+                query.as_deref().is_none_or(|query| entry.title_lower.contains(query))
+            })
+        });
+        tabs
     }
 
     /// Visual tab order for the active workspace after grouping tabs beside their group chips.
@@ -5305,7 +5853,7 @@ impl AppState {
             });
         }
         if self.show_right_explorer {
-            self.refresh_explorer_for_selected();
+            self.sync_explorer_for_selected();
         }
     }
 
@@ -5604,7 +6152,7 @@ impl AppState {
             });
         }
         if self.show_right_explorer {
-            self.refresh_explorer_for_selected();
+            self.sync_explorer_for_selected();
         }
     }
 
@@ -5623,16 +6171,166 @@ impl AppState {
             })
     }
 
+    /// Ensures the active explorer tab has data for the selected workspace without tearing down
+    /// an already-live diff subscription for the same `(cwd, ignore_whitespace)`.
+    pub fn sync_explorer_for_selected(&mut self) {
+        self.refresh_explorer_inner(false);
+    }
+
+    /// Forces a fresh read of the active explorer tab (Refresh button, whitespace toggle, reconnect).
     pub fn refresh_explorer_for_selected(&mut self) {
+        self.refresh_explorer_inner(true);
+    }
+
+    pub fn sync_terminal_tabs(&mut self) {
+        if !cfg!(tpui_ghostty) || !matches!(self.connection, ConnectionState::Connected(_)) {
+            return;
+        }
+        let cwd = self.selected_directory().map(str::to_owned);
+        if self.terminal_tabs.cwd != cwd {
+            self.observe_terminal(None, 24, 80);
+            self.terminal_tabs = TerminalTabs { cwd: cwd.clone(), ..TerminalTabs::default() };
+        }
+        if !self.terminal_tabs.listed && let Some(cwd) = cwd {
+            self.terminal_tabs.listed = true;
+            self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+        }
+        if self.active_view != ActiveView::Terminal && self.terminal_dock.observing.is_some() {
+            self.observe_terminal(None, 24, 80);
+        }
+    }
+
+    pub fn open_terminal_tabs(&mut self) {
+        self.active_view = ActiveView::Terminal;
+        self.sync_terminal_tabs();
+        if let Some(cwd) = self.terminal_tabs.cwd.clone() {
+            self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+        }
+    }
+
+    fn remove_terminal_tab(&mut self, id: &str) {
+        let Some(index) = self.terminal_tabs.entries.iter().position(|terminal| terminal.id == id) else {
+            return;
+        };
+        self.terminal_tabs.entries.remove(index);
+        if self.terminal_tabs.selected.as_deref() == Some(id) {
+            self.terminal_tabs.selected = self.terminal_tabs.entries.get(index)
+                .or_else(|| self.terminal_tabs.entries.last()).map(|tab| tab.id.clone());
+        }
+        if self.terminal_dock.observing.as_deref() == Some(id) {
+            self.observe_terminal(None, 24, 80);
+        }
+    }
+
+    pub fn create_terminal_tab(&mut self) {
+        self.sync_terminal_tabs();
+        if !self.terminal_tabs.creating
+            && let Some(cwd) = self.terminal_tabs.cwd.clone()
+        {
+            self.active_view = ActiveView::Terminal;
+            self.terminal_tabs.creating = true;
+            self.terminal_tabs.error = None;
+            self.send_cmd(UiCommand::CreateTerminal { cwd, rows: 24, cols: 80 });
+        }
+    }
+
+    pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
+        self.active_view == ActiveView::Terminal
+            && self.terminal_dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+            && !egui::Popup::is_any_open(ctx)
+    }
+
+    pub fn observe_terminal(&mut self, terminal_id: Option<String>, rows: u16, cols: u16) {
+        let generation = self.terminal_dock.generation.wrapping_add(1);
+        self.terminal_dock = TerminalDock {
+            generation,
+            observing: terminal_id.clone(),
+            size: terminal_id.as_ref().map(|_| (rows, cols)),
+            ..TerminalDock::default()
+        };
+        self.send_cmd(UiCommand::ObserveTerminal { terminal_id, generation, rows, cols });
+    }
+
+    fn apply_terminal_frame(&mut self, frame: crate::protocol::TerminalFrame) {
+        #[cfg(not(tpui_ghostty))]
+        let _ = frame;
+
+        #[cfg(tpui_ghostty)]
+        {
+            use crate::protocol::TerminalFrame::*;
+            let dock = &mut self.terminal_dock;
+            match frame {
+                ReplayBegin { rows, cols } => {
+                    dock.ready = false;
+                    dock.anchor = None;
+                    dock.error = None;
+                    dock.grid = crate::terminal::Terminal::new(rows, cols);
+                    if dock.grid.is_none() {
+                        dock.error = Some("Could not initialize Ghostty".into());
+                    }
+                }
+                Restore(data) => {
+                    let (rows, cols) = dock.size.unwrap_or((24, 80));
+                    dock.anchor = None;
+                    dock.grid = crate::terminal::Terminal::new(rows, cols);
+                    if let Some(grid) = &mut dock.grid {
+                        grid.write(&data);
+                        dock.ready = true;
+                    } else {
+                        dock.error = Some("Could not initialize Ghostty".into());
+                    }
+                }
+                ReplayData(data) | Output(data) => {
+                    if let Some(grid) = &mut dock.grid {
+                        grid.write(&data);
+                    }
+                }
+                ReplayEnd => dock.ready = dock.grid.is_some(),
+            }
+        }
+    }
+
+    fn refresh_explorer_inner(&mut self, force: bool) {
         let Some(cwd) = self.selected_directory().map(ToOwned::to_owned) else {
             return;
         };
+        let ignore_whitespace = self.config.hide_whitespace;
         if self.explorer.current_cwd != cwd {
+
+            let previous = &mut self.explorer;
+            if !previous.current_cwd.is_empty() {
+                self.workspace_panels.insert(previous.current_cwd.clone(), WorkspacePanel {
+                    tab: previous.active_tab,
+                    path: std::mem::take(&mut previous.current_path),
+                    preview: previous.preview_path.take(),
+                });
+            }
+            self.explorer.save_diff_lru(ignore_whitespace);
+            let mut lru = std::mem::take(&mut self.explorer.diff_lru);
+            let diff_version = self.explorer.diff_version.wrapping_add(1);
+            let diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+            let cached = lru
+                .iter()
+                .position(|(c, ws, _)| c == &cwd && *ws == ignore_whitespace)
+                .map(|pos| lru.remove(pos).2);
             self.explorer = ExplorerState {
                 active_tab: self.explorer.active_tab,
                 current_cwd: cwd.clone(),
+                diff_version,
+                diff_epoch,
+                diff_lru: lru,
                 ..ExplorerState::default()
             };
+            if let Some(saved) = self.workspace_panels.remove(&cwd) {
+                self.explorer.active_tab = saved.tab;
+                self.explorer.current_path = saved.path;
+                self.explorer.preview_path = saved.preview;
+            }
+            if let Some(files) = cached {
+                self.explorer.diff_files = files;
+                self.explorer.rebuild_diff_index();
+            }
+            self.local_diff_pending_file = None;
         }
         match self.explorer.active_tab {
             ExplorerTab::Files => {
@@ -5647,19 +6345,152 @@ impl AppState {
                 self.send_cmd(UiCommand::ListFiles { cwd, path });
             }
             ExplorerTab::Changes => {
-                let ignore_whitespace = self.config.hide_whitespace;
-                self.explorer.diff_loaded = false;
-                self.send_cmd(UiCommand::FetchDiff { cwd, ignore_whitespace });
-            }
-            ExplorerTab::Terminals => {
-                self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
-            }
-            ExplorerTab::Browser => {
-                if let Some(ref handle) = self.browser.handle {
-                    handle.send(crate::browser::BrowserCommand::EnsureStarted);
+                let already_live = !force
+                    && self.explorer.diff_error.is_none()
+                    && self
+                        .explorer
+                        .diff_subscribed
+                        .as_ref()
+                        .is_some_and(|(sub_cwd, ws)| sub_cwd == &cwd && *ws == ignore_whitespace);
+                if already_live {
+                    return;
+                }
+                if !force && self.explorer.diff_files.is_empty()
+                    && let Some(files) = self.explorer.take_diff_lru(&cwd, ignore_whitespace)
+                {
+                    self.explorer.diff_files = files;
+                    self.explorer.rebuild_diff_index();
+                }
+                self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+                let epoch = self.explorer.diff_epoch;
+                self.explorer.daemon_diff_answered = false;
+                self.explorer.diff_subscribed = Some((cwd.clone(), ignore_whitespace));
+                if force || self.explorer.diff_files.is_empty() {
+                    self.explorer.diff_loaded = false;
+                }
+                self.local_diff_pending_file = None;
+                self.send_cmd(UiCommand::FetchDiff {
+                    cwd: cwd.clone(),
+                    ignore_whitespace,
+                    force,
+                });
+                if self.explorer.diff_files.is_empty()
+                    && crate::local_diff::is_local_daemon(&self.daemon_url)
+                    && std::path::Path::new(&cwd).is_dir()
+                {
+                    self.local_diff
+                        .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
+                        .request_list(epoch, cwd, ignore_whitespace, None);
                 }
             }
         }
+    }
+
+    /// Triggers an on-demand local `git diff` for a single `LOADING` file when connected to a local
+    /// daemon, so clicking an individual file displays in a few milliseconds without waiting for
+    /// the daemon to stream every other file in the repository.
+    pub fn request_local_file_diff(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        old_path: Option<&str>,
+        is_new: bool,
+    ) {
+        if !crate::local_diff::is_local_daemon(&self.daemon_url) {
+            return;
+        }
+        let cwd = self.explorer.current_cwd.as_str();
+        if cwd.is_empty() || !std::path::Path::new(cwd).is_dir() {
+            return;
+        }
+        let epoch = self.explorer.diff_epoch;
+        if self
+            .local_diff_pending_file
+            .as_ref()
+            .is_some_and(|(e, c, p)| *e == epoch && c == cwd && p == path)
+        {
+            return;
+        }
+        self.local_diff_pending_file = Some((epoch, cwd.to_owned(), path.to_owned()));
+        let ignore_whitespace = self.config.hide_whitespace;
+        self.local_diff
+            .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
+            .request_file(
+                epoch,
+                cwd.to_owned(),
+                path.to_owned(),
+                old_path.map(ToOwned::to_owned),
+                is_new,
+                ignore_whitespace,
+                Some(ctx),
+            );
+    }
+
+    /// Applies completed background local-diff results when still relevant and not superseded by
+    /// the daemon.
+    fn poll_local_diff_events(&mut self, ctx: &egui::Context) -> bool {
+        let Some(worker) = self.local_diff.as_ref() else {
+            return false;
+        };
+        worker.bind_ctx(ctx);
+        let mut changed = false;
+        while let Some(res) = worker.try_recv() {
+            match res {
+                crate::local_diff::LocalDiffResult::Listed {
+                    epoch,
+                    cwd,
+                    ignore_whitespace,
+                    files,
+                } => {
+                    if epoch != self.explorer.diff_epoch
+                        || self.explorer.current_cwd != cwd
+                        || ignore_whitespace != self.config.hide_whitespace
+                        || self.explorer.daemon_diff_answered
+                        || !self.explorer.diff_files.is_empty()
+                    {
+                        continue;
+                    }
+                    with_explorer_state(explorer::view_id(), |view| {
+                        view.replace_files(&self.explorer.diff_files, &files);
+                    });
+                    if files.is_empty() {
+                        self.explorer.diff_loaded = true;
+                    }
+                    self.explorer.diff_files = files;
+                    self.explorer.rebuild_diff_index();
+                    changed = true;
+                }
+                crate::local_diff::LocalDiffResult::SingleFile {
+                    epoch,
+                    cwd,
+                    path,
+                    hunks,
+                    is_binary,
+                    too_large,
+                } => {
+                    if epoch != self.explorer.diff_epoch || self.explorer.current_cwd != cwd {
+                        continue;
+                    }
+                    if let Some(&idx) = self.explorer.diff_index.get(&path)
+                        && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                        && file.is_loading()
+                    {
+                        if is_binary {
+                            file.is_binary = true;
+                            file.status = Some("binary".to_owned());
+                        } else if too_large {
+                            file.status = Some("too_large".to_owned());
+                        } else {
+                            file.hunks = hunks;
+                            file.status = None;
+                        }
+                        self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Sends `prompt` to `agent_id`, opening that conversation while preserving any unsent draft.
@@ -6282,7 +7113,7 @@ impl AppState {
             self.show_toast(parts.join(". "));
         }
         let was_following = !self.vibe.following.is_empty();
-        self.vibe.exit(ctx);
+        self.vibe.exit(ctx, &self.palette, self.config.animate_interface);
         if was_following {
             self.subscribe_timelines();
         }
@@ -6441,6 +7272,313 @@ pub fn clock_time(iso: &str) -> String {
     at.strftime(format).to_string()
 }
 
+/// Parses a `resources.snapshot.response` daemon payload into `ProcessSnapshot` + `FsSnapshot`.
+fn parse_remote_resources_payload(
+    v: &serde_json::Value,
+) -> Option<(crate::processes::ProcessSnapshot, crate::fs_stats::FsSnapshot)> {
+    use crate::fs_stats::{
+        FsDetail, FsHealth, FsSnapshot, FsSpace, InotifyStats, KernelMem, KernelStorage, MountedFs,
+        NetIfaceRate, NetStats, NvmeHealth, PsiIo, SwapZramStats, VfsStats,
+    };
+    use crate::processes::{DiskSpace, DiskUse, Owner, ProcessInfo, ProcessSnapshot};
+
+    let cores = v.get("cores").and_then(serde_json::Value::as_u64)? as usize;
+    if cores == 0 {
+        return None;
+    }
+    let total_memory = v.get("totalMemory").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let space = match (
+        v.get("diskTotal").and_then(serde_json::Value::as_u64),
+        v.get("diskFree").and_then(serde_json::Value::as_u64),
+    ) {
+        (Some(total), Some(free)) if total > 0 => Some(DiskSpace { total, free }),
+        _ => None,
+    };
+    let inotify_instances = v.get("inotifyInstances").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let inotify_watches = v.get("inotifyWatches").and_then(serde_json::Value::as_u64).unwrap_or(0);
+
+    let mut processes = Vec::new();
+    if let Some(arr) = v.get("processes").and_then(serde_json::Value::as_array) {
+        for item in arr {
+            let pid = item.get("pid").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+            if pid == 0 {
+                continue;
+            }
+            let parent = item.get("parent").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+            let started = item.get("started").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let name = item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let args = item
+                .get("args")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let owner_kind = item
+                .get("ownerKind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("paseo");
+            let owner = match owner_kind {
+                "agent" => Owner::Agent {
+                    id: item
+                        .get("ownerId")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    cwd: item
+                        .get("ownerCwd")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                },
+                "terminal" => Owner::Terminal {
+                    workspace: item
+                        .get("ownerWorkspace")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                },
+                "script" => Owner::Script {
+                    workspace: item
+                        .get("ownerWorkspace")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                    name: item
+                        .get("ownerName")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("script")
+                        .to_owned(),
+                },
+                _ => Owner::Paseo,
+            };
+            let cpu = item.get("cpu").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            let memory = item.get("memory").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let disk_read = item.get("diskRead").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let disk_write = item.get("diskWrite").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let listening_ports = item
+                .get("listeningPorts")
+                .and_then(serde_json::Value::as_array)
+                .map(|ports| {
+                    ports
+                        .iter()
+                        .filter_map(serde_json::Value::as_u64)
+                        .filter_map(|p| u16::try_from(p).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            processes.push(ProcessInfo {
+                live_cwd: None,
+                pid,
+                parent,
+                started,
+                name,
+                args,
+                owner,
+                cpu,
+                memory,
+                disk: DiskUse { read: disk_read, written: disk_write },
+                gpu: 0.0,
+                vram: 0,
+                listening_ports,
+                open_scratch_paths: Vec::new(),
+            });
+        }
+    }
+
+    let parse_psi = |key: &str| -> Option<PsiIo> {
+        let obj = v.get(key)?.as_object()?;
+        Some(PsiIo {
+            some_avg10: obj.get("someAvg10").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+            some_avg60: obj.get("someAvg60").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+            some_avg300: obj.get("someAvg300").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+            full_avg10: obj.get("fullAvg10").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+            full_avg60: obj.get("fullAvg60").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+            full_avg300: obj.get("fullAvg300").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+        })
+    };
+
+    let swap_total = v.get("swapTotal").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let swap_used = v.get("swapUsed").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let zram_orig = v.get("zramOrigBytes").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let zram_compr = v.get("zramComprBytes").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let oom_delta = v.get("oomKillsDelta").and_then(serde_json::Value::as_u64).unwrap_or(0);
+
+    let nvme: Vec<NvmeHealth> = v
+        .get("nvme")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|n| NvmeHealth {
+                    ctrl: n.get("device").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                    model: n.get("model").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                    temp_c: n.get("tempC").and_then(serde_json::Value::as_f64).map(|x| x.round() as i32),
+                    temp_warn_c: n.get("warnC").and_then(serde_json::Value::as_f64).map(|x| x.round() as i32),
+                    temp_crit_c: n.get("critC").and_then(serde_json::Value::as_f64).map(|x| x.round() as i32),
+                    temp_alarm: false,
+                    link_speed: n.get("linkSpeed").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                    link_width: n.get("linkWidth").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let net_ifaces: Vec<NetIfaceRate> = v
+        .get("netIfaces")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|i| NetIfaceRate {
+                    name: i.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                    rx_bps: i.get("rxBps").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    tx_bps: i.get("txBps").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    rx_errs: 0,
+                    tx_errs: 0,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut filesystems = Vec::new();
+    if let Some(arr) = v.get("mounts").and_then(serde_json::Value::as_array) {
+        for m in arr {
+            let mount_point = m
+                .get("mountPoint")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if mount_point.is_empty() {
+                continue;
+            }
+            let fstype = m.get("fstype").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            let source = m.get("source").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            let read_only = m.get("readOnly").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let total_bytes = m.get("totalBytes").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let avail_bytes = m.get("availBytes").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let used_bytes = m.get("usedBytes").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let total_inodes = m.get("filesTotal").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let free_inodes = m.get("filesFree").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let sp = FsSpace {
+                total_bytes,
+                used_bytes,
+                avail_bytes,
+                total_inodes,
+                used_inodes: total_inodes.saturating_sub(free_inodes),
+            };
+            let pct = sp.used_pct();
+            let health = if pct >= 95.0 {
+                FsHealth::crit("FULL", format!("{mount_point} is {pct:.0}% full"))
+            } else if pct >= 85.0 {
+                FsHealth::warn("TIGHT", format!("{mount_point} is {pct:.0}% full"))
+            } else {
+                FsHealth::ok("HEALTHY", format!("{pct:.0}% used"))
+            };
+            filesystems.push(MountedFs {
+                id: format!("remote:{mount_point}"),
+                mount_point,
+                extra_mounts: Vec::new(),
+                fstype,
+                source,
+                options: Vec::new(),
+                read_only,
+                space: (total_bytes > 0).then_some(sp),
+                device_rate: None,
+                health,
+                detail: FsDetail::Generic,
+            });
+        }
+    }
+
+    let sampled_secs = v
+        .get("sampledAtMs")
+        .and_then(serde_json::Value::as_i64)
+        .map(|ms| ms / 1000)
+        .unwrap_or_else(|| jiff::Timestamp::now().as_second());
+
+    let mut overall_health = FsHealth::ok("HEALTHY", "Remote host storage nominal");
+    if oom_delta > 0 {
+        overall_health = FsHealth::crit("OOM KILL", format!("+{oom_delta} OOM kill(s)"));
+    } else if let Some(hot) = nvme.iter().find(|n| n.is_crit()) {
+        overall_health = FsHealth::crit(
+            "NVME HOT",
+            format!("{} at {}°C", hot.ctrl, hot.temp_c.unwrap_or(0)),
+        );
+    } else if let Some(bad) = filesystems.iter().find(|f| f.health.level == crate::fs_stats::HealthLevel::Crit) {
+        overall_health = bad.health.clone();
+    } else if let Some(warm) = nvme.iter().find(|n| n.is_warn()) {
+        overall_health = FsHealth::warn(
+            "NVME WARM",
+            format!("{} at {}°C", warm.ctrl, warm.temp_c.unwrap_or(0)),
+        );
+    } else if let Some(warn) = filesystems.iter().find(|f| f.health.level == crate::fs_stats::HealthLevel::Warn) {
+        overall_health = warn.health.clone();
+    }
+
+    let kernel = KernelStorage {
+        psi_io: parse_psi("psiIo"),
+        psi_cpu: parse_psi("psiCpu"),
+        psi_mem: parse_psi("psiMem"),
+        mem: KernelMem {
+            dirty_bytes: v.get("dirtyBytes").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            writeback_bytes: v.get("writebackBytes").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            slab_reclaimable_bytes: 0,
+            slab_unreclaimable_bytes: 0,
+            swap_total_bytes: swap_total,
+            swap_used_bytes: swap_used,
+        },
+        swap: SwapZramStats {
+            swap_total_bytes: swap_total,
+            swap_used_bytes: swap_used,
+            swap_in_bps: 0,
+            swap_out_bps: 0,
+            oom_kills: 0,
+            oom_kills_delta: oom_delta,
+            zram_orig_bytes: zram_orig,
+            zram_compr_bytes: zram_compr,
+            zram_mem_used_bytes: zram_compr,
+        },
+        vfs: VfsStats {
+            dentries: 0,
+            dentries_unused: 0,
+            inodes: 0,
+            inodes_unused: 0,
+            open_files: 0,
+            max_files: 0,
+            inotify: InotifyStats {
+                max_user_watches: v.get("inotifyMaxWatches").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                max_user_instances: v.get("inotifyMaxInstances").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                tracked_instances: inotify_instances,
+                tracked_watches: inotify_watches,
+            },
+        },
+        net: NetStats {
+            rx_bps: v.get("netTotalRxBps").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            tx_bps: v.get("netTotalTxBps").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            ifaces: net_ifaces,
+        },
+        nvme,
+        devices: Vec::new(),
+    };
+
+    Some((
+        ProcessSnapshot {
+            processes,
+            cores,
+            total_memory,
+            space,
+            gpus: Vec::new(),
+            inotify_instances,
+            inotify_watches,
+        },
+        FsSnapshot {
+            filesystems,
+            kernel,
+            overall_health,
+            worktrees: None,
+            sampled_secs,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6448,6 +7586,69 @@ mod tests {
 
     fn item(value: serde_json::Value) -> TimelineItem {
         serde_json::from_value(value).expect("timeline item")
+    }
+
+    #[test]
+    fn parses_remote_resources_snapshot_and_handles_unsupported() {
+        let payload: serde_json::Value = serde_json::from_str(
+            r#"{
+                "requestId": "res-1",
+                "hostname": "remote-box",
+                "platform": "linux",
+                "sampledAtMs": 1700000000000,
+                "cores": 16,
+                "totalMemory": 32000000000,
+                "availableMemory": 16000000000,
+                "swapTotal": 8000000000,
+                "swapUsed": 1000000000,
+                "zramOrigBytes": 2000000000,
+                "zramComprBytes": 500000000,
+                "zramCount": 1,
+                "oomKillsDelta": 0,
+                "dirtyBytes": 4096000,
+                "writebackBytes": 0,
+                "pageCacheBytes": 4000000000,
+                "diskTotal": 500000000000,
+                "diskFree": 200000000000,
+                "inotifyInstances": 4,
+                "inotifyWatches": 1200,
+                "inotifyMaxWatches": 524288,
+                "inotifyMaxInstances": 1024,
+                "psiCpu": { "someAvg10": 1.2, "someAvg60": 0.5, "someAvg300": 0.1, "fullAvg10": 0.0, "fullAvg60": 0.0, "fullAvg300": 0.0 },
+                "psiMem": { "someAvg10": 0.4, "someAvg60": 0.2, "someAvg300": 0.0, "fullAvg10": 0.0, "fullAvg60": 0.0, "fullAvg300": 0.0 },
+                "psiIo": { "someAvg10": 2.5, "someAvg60": 1.0, "someAvg300": 0.5, "fullAvg10": 0.3, "fullAvg60": 0.1, "fullAvg300": 0.0 },
+                "netTotalRxBps": 125000,
+                "netTotalTxBps": 45000,
+                "netIfaces": [{ "name": "eth0", "rxBps": 125000, "txBps": 45000 }],
+                "nvme": [{ "device": "nvme0", "model": "WD Black", "tempC": 42, "warnC": 75, "critC": 82, "linkSpeed": "16.0 GT/s PCIe", "linkWidth": "4" }],
+                "mounts": [{ "mountPoint": "/", "fstype": "btrfs", "source": "/dev/nvme0n1p2", "readOnly": false, "totalBytes": 500000000000, "availBytes": 200000000000, "usedBytes": 300000000000 }],
+                "processes": [{
+                    "pid": 4242,
+                    "parent": 1,
+                    "started": 99,
+                    "name": "vite",
+                    "args": "--port 5173",
+                    "ownerKind": "agent",
+                    "ownerId": "agent-1",
+                    "ownerCwd": "/srv/app",
+                    "cpu": 12.5,
+                    "memory": 256000000,
+                    "diskRead": 4096,
+                    "diskWrite": 1024,
+                    "listeningPorts": [5173]
+                }]
+            }"#,
+        )
+        .expect("valid json");
+        let (proc_snap, fs_snap) = parse_remote_resources_payload(&payload).expect("valid payload");
+        assert_eq!(proc_snap.cores, 16);
+        assert_eq!(proc_snap.inotify_watches, 1200);
+        assert_eq!(proc_snap.processes.len(), 1);
+        assert_eq!(proc_snap.processes[0].listening_ports, vec![5173]);
+        assert_eq!(fs_snap.filesystems.len(), 1);
+        assert_eq!(fs_snap.kernel.net.rx_bps, 125_000);
+        assert_eq!(fs_snap.kernel.nvme[0].temp_c, Some(42));
+        assert_eq!(fs_snap.kernel.vfs.inotify.max_user_watches, 524288);
     }
 
     #[test]
@@ -6682,6 +7883,112 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_routes_sessions_to_their_scanner() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        for (id, provider, archived_at, runtime_session, persisted_session) in [
+            ("live", "claude", None, Some("current"), Some("old")),
+            ("stored", "claude", None, None, Some("persisted")),
+            ("archived", "claude", Some("2026-12-28"), None, Some("archived")),
+            ("codex", "codex", None, None, Some("other")),
+            ("opencode", "opencode", None, None, None),
+            ("closed", "codex", Some("2026-12-28"), None, Some("closed")),
+            ("new", "claude", None, None, None),
+        ] {
+            let snapshot = serde_json::from_value(json!({
+                "id": id,
+                "provider": provider,
+                "archivedAt": archived_at,
+                "runtimeInfo": { "sessionId": runtime_session },
+                "persistence": { "sessionId": persisted_session },
+            }))
+            .unwrap();
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+
+        state.trigger_cleanup_scan();
+
+        let commands: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        let mut requested: Vec<_> = commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                UiCommand::ListProviderSubagents { parent_agent_id } => Some(parent_agent_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        requested.sort_unstable();
+        assert_eq!(requested, ["codex", "opencode"]);
+
+        let input = commands
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                UiCommand::PluginRpc { plugin_id, method, input }
+                    if plugin_id == "paseo-cleanup" && method == "stuck.list" =>
+                {
+                    Some(input)
+                }
+                _ => None,
+            })
+            .expect("cleanup scan request");
+        let mut agents: Vec<ScanAgent> = serde_json::from_value(input["agents"].clone()).unwrap();
+        agents.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        let sessions: Vec<_> = agents
+            .iter()
+            .map(|agent| (agent.agent_id.as_str(), agent.session_id.as_str()))
+            .collect();
+        assert_eq!(sessions, [("live", "current"), ("stored", "persisted")]);
+
+        let stale = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 3601)
+            .unwrap()
+            .to_string();
+        let recent = jiff::Timestamp::now().to_string();
+        let subagents = [
+            ("stale", "running", &stale),
+            ("finished", "completed", &stale),
+            ("recent", "running", &recent),
+        ]
+        .into_iter()
+        .map(|(id, status, updated_at)| ProviderSubagentDescriptor {
+            id: id.into(),
+            status: status.into(),
+            updated_at: updated_at.clone(),
+            ..ProviderSubagentDescriptor::default()
+        })
+        .collect();
+        events
+            .send(DaemonEvent::ProviderSubagentsListed {
+                parent_agent_id: "codex".into(),
+                subagents,
+                error: None,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::ProviderSubagentsListed {
+                parent_agent_id: "opencode".into(),
+                subagents: vec![],
+                error: Some("status unavailable".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+
+        assert!(state.cleanup.provider_pending.is_empty());
+        assert_eq!(state.cleanup.provider_failed, 1);
+        let candidates = state.cleanup_provider_candidates();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].agent_id, "codex");
+        assert_eq!(candidates[0].subagents.len(), 1);
+        assert_eq!(candidates[0].subagents[0].task_id, "stale");
+    }
+
+    #[test]
     fn disabling_plugin_ui_components_uses_builtin_when_available_and_keeps_daemon_plugin() {
         use crate::config::PluginUiMode;
 
@@ -6882,6 +8189,11 @@ mod tests {
                 cpu,
                 memory: 0,
                 disk: Default::default(),
+                gpu: 0.0,
+                vram: 0,
+                live_cwd: None,
+                listening_ports: Vec::new(),
+                open_scratch_paths: Vec::new(),
             }];
             state.refresh_busy_agents();
             assert!(state.busy_agents.is_empty() && state.busy_workspaces.is_empty());
@@ -6923,7 +8235,7 @@ mod tests {
             None,
             AppConfig::default(),
         );
-        // Few different values, so that most comparisons end at a later key.
+        // Few distinct values, so most comparisons reach a later key.
         let stamp = |n: usize| (n % 4 > 0).then(|| format!("2026-12-01T0{}:00:00Z", n % 4));
         for i in 0..96_usize {
             let mix = i * 37 % 101;
@@ -7495,6 +8807,130 @@ mod tests {
     }
 
     #[test]
+    fn incremental_diff_bodies_hydrate_individual_files_before_end_and_keep_subscription_warm() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws_a: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        let ws_b: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wb", "workspaceDirectory": "/w/b" })).unwrap();
+        state.workspaces.insert("wa".into(), ws_a);
+        state.workspaces.insert("wb".into(), ws_b);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+
+        // First sync subscribes once.
+        state.sync_explorer_for_selected();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::FetchDiff { cwd, force: false, .. }) if cwd == "/w/a"
+        ));
+        // Redundant sync while live subscription is active sends nothing.
+        state.sync_explorer_for_selected();
+        assert!(sent.try_recv().is_err());
+
+        // BEGIN arrives with 2 loading files.
+        let loading_file = |path: &str| ParsedDiffFile {
+            path: path.into(),
+            status: Some(ParsedDiffFile::LOADING.into()),
+            ..Default::default()
+        };
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                files: vec![loading_file("a.rs"), loading_file("b.rs")],
+                incremental: false,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_files[0].is_loading());
+        assert!(state.explorer.diff_files[1].is_loading());
+
+        // BODIES arrives for a.rs BEFORE END: a.rs stops loading immediately while b.rs is still loading.
+        let hunk = crate::protocol::DiffHunk {
+            header: Some("@@ -1 +1 @@".into()),
+            old_start: Some(1),
+            new_start: Some(1),
+            lines: vec![crate::protocol::DiffLine {
+                kind: std::borrow::Cow::Borrowed("add"),
+                content: "let x = 1;".into(),
+                old_line_number: None,
+                new_line_number: None,
+            }],
+        };
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/w/a".into(),
+                updates: vec![("a.rs".into(), vec![hunk])],
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.explorer.diff_files[0].is_loading());
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+        assert!(state.explorer.diff_files[1].is_loading());
+
+        // END marks b.rs omitted (`too_large`) and completes the revision.
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                omitted: vec!["b.rs".into()],
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_loaded);
+        assert_eq!(state.explorer.diff_files[1].status.as_deref(), Some("too_large"));
+
+        // Incremental BEGIN reuses committed a.rs hunks without marking it loading again.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                files: vec![
+                    ParsedDiffFile {
+                        path: "a.rs".into(),
+                        status: None,
+                        ..Default::default()
+                    },
+                    loading_file("c.rs"),
+                ],
+                incremental: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.explorer.diff_files[0].is_loading());
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+        assert!(state.explorer.diff_files[1].is_loading());
+
+        // Complete revision so /w/a enters LRU cache, then switch to /w/b and back to /w/a.
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        state.selected_workspace_id = Some("wb".into());
+        state.sync_explorer_for_selected();
+        assert!(state.explorer.diff_files.is_empty());
+
+        state.selected_workspace_id = Some("wa".into());
+        state.sync_explorer_for_selected();
+        // Restored immediately from LRU cache without flashing an empty loading state!
+        assert_eq!(state.explorer.diff_files.len(), 2);
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+    }
+
+    #[test]
     fn what_the_agent_writes_is_shown_once() {
         let mut tl = AgentTimeline::new("agent");
         tl.fetching = true;
@@ -7571,6 +9007,7 @@ mod tests {
                     AgentSnapshot {
                         id: id.into(),
                         workspace_id: Some("ws1".into()),
+                        title: Some(format!("Agent {id}")),
                         created_at: Some(format!("2026-01-01T00:00:0{i}Z")),
                         ..Default::default()
                     },
@@ -7582,6 +9019,17 @@ mod tests {
         state.rebuild_sorted_workspaces();
         state.select_agent("a2".into());
         assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+
+        state.sidebar_filter = " A1 ".into();
+        assert_eq!(state.displayed_workspace_tabs(), ["a1", "a2", "a3"]);
+        state.filter_open_tabs = true;
+        assert_eq!(state.displayed_workspace_tabs(), ["a1"]);
+        state.close_tabs_to_right("a1");
+        assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a2"));
+
+        state.sidebar_filter.clear();
+        assert_eq!(state.displayed_workspace_tabs(), ["a1", "a2", "a3"]);
 
         state.close_tab("a2");
         assert_eq!(state.workspace_tabs(), ["a1", "a3"]);
@@ -8016,7 +9464,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // Toggling on opens the warning dialog instead of enabling right away.
+        // Toggling on opens a warning without enabling immediately.
         state.request_toggle_yolo_mode();
         assert!(state.yolo_confirm_open);
         assert!(!state.yolo_mode);

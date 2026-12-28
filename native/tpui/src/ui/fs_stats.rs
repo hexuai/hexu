@@ -51,16 +51,46 @@ impl WorktreeSort {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphWindow {
+    #[default]
+    TwoMin,
+    FifteenMin,
+}
+
+impl GraphWindow {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::TwoMin => Self::FifteenMin,
+            Self::FifteenMin => Self::TwoMin,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TwoMin => "2m",
+            Self::FifteenMin => "15m",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct CachedKernelGraphs {
     revision: u64,
+    window: GraphWindow,
     read_vals: Vec<f32>,
     write_vals: Vec<f32>,
     psi_some: Vec<f32>,
     psi_full: Vec<f32>,
+    rx_vals: Vec<f32>,
+    tx_vals: Vec<f32>,
+    stalls: Vec<bool>,
     peak_r: u64,
     peak_w: u64,
     peak_psi: f32,
+    peak_rx: u64,
+    peak_tx: u64,
+    stall_count: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -70,6 +100,7 @@ pub struct FsPage {
     repos_open: bool,
     expanded_repos: HashSet<String>,
     sort_by: WorktreeSort,
+    window: GraphWindow,
     prune_armed: bool,
     /// Monotonic counter incremented on any local UI interaction (toggles, sort, prune arm)
     /// so retained frame replay invalidates deterministically in O(1).
@@ -82,31 +113,59 @@ impl FsPage {
         self.ui_rev
     }
 
+    pub const fn graph_window(&self) -> GraphWindow {
+        self.window
+    }
+
+    pub fn toggle_graph_window(&mut self) {
+        self.window = self.window.toggle();
+        self.bump();
+    }
+
     fn bump(&mut self) {
         self.ui_rev = self.ui_rev.wrapping_add(1);
     }
 
     fn ensure_kernel_graphs(&mut self, revision: u64, history: &std::collections::VecDeque<FsPerfSample>) {
-        if self.cached_graphs.revision == revision && self.cached_graphs.read_vals.len() == history.len() {
+        if self.cached_graphs.revision == revision
+            && self.cached_graphs.window == self.window
+            && self.cached_graphs.read_vals.len() == history.len()
+        {
             return;
         }
         let g = &mut self.cached_graphs;
         g.revision = revision;
+        g.window = self.window;
         g.read_vals.clear();
         g.write_vals.clear();
         g.psi_some.clear();
         g.psi_full.clear();
+        g.rx_vals.clear();
+        g.tx_vals.clear();
+        g.stalls.clear();
         g.peak_r = 0;
         g.peak_w = 0;
         g.peak_psi = 0.0;
+        g.peak_rx = 0;
+        g.peak_tx = 0;
+        g.stall_count = 0;
         for s in history {
             g.read_vals.push(s.read_bps as f32);
             g.write_vals.push(s.write_bps as f32);
             g.psi_some.push(s.psi_some10);
             g.psi_full.push(s.psi_full10);
+            g.rx_vals.push(s.rx_bps as f32);
+            g.tx_vals.push(s.tx_bps as f32);
+            let stall = s.is_stall();
+            g.stalls.push(stall);
+            if stall {
+                g.stall_count += 1;
+            }
             g.peak_r = g.peak_r.max(s.read_bps);
             g.peak_w = g.peak_w.max(s.write_bps);
             g.peak_psi = g.peak_psi.max(s.psi_some10).max(s.psi_full10);
+            g.peak_rx = g.peak_rx.max(s.rx_bps);
+            g.peak_tx = g.peak_tx.max(s.tx_bps);
         }
     }
 }
@@ -169,23 +228,36 @@ pub fn show_filesystem(
     let mut action = None;
     let mut want_refresh = false;
     let mut want_prune = false;
+    let mut want_gc: Option<(String, String)> = None;
 
     {
         let fs_rev = state.fs_stats.revision;
         let snap = &state.fs_stats.snapshot;
-        let history = &state.fs_stats.history;
+        let history = match page.window {
+            GraphWindow::TwoMin => &state.fs_stats.history,
+            GraphWindow::FifteenMin if !state.fs_stats.history_15m.is_empty() => {
+                &state.fs_stats.history_15m
+            }
+            GraphWindow::FifteenMin => &state.fs_stats.history,
+        };
         let pruning = state.fs_stats.is_pruning();
+        let gc_repo = state.fs_stats.gc_running_repo();
         let now_secs = state.frame_now_secs;
+        let tracked_inotify = (
+            state.processes.snapshot.inotify_instances,
+            state.processes.snapshot.inotify_watches,
+        );
 
         page.ensure_kernel_graphs(fs_rev, history);
 
-        // 1. Shared Kernel I/O, VFS & Block Devices card (applies to every FS on Linux).
+        // 1. Shared Kernel I/O, PSI, Swap/ZRAM, Inotify, Network & Block Devices card.
         show_kernel_card(
             ui,
             p,
             &snap.kernel,
             &snap.overall_health,
             history.back().copied().unwrap_or_default(),
+            tracked_inotify,
             page,
             &mut want_refresh,
         );
@@ -239,8 +311,10 @@ pub fn show_filesystem(
                 page,
                 &query,
                 pruning,
+                gc_repo,
                 now_secs,
                 &mut want_prune,
+                &mut want_gc,
             );
         }
     }
@@ -254,6 +328,10 @@ pub fn show_filesystem(
         page.bump();
         state.fs_stats.start_prune(ui.ctx());
     }
+    if let Some((repo_name, repo_path)) = want_gc {
+        page.bump();
+        state.fs_stats.start_git_gc(repo_name, repo_path, ui.ctx());
+    }
 
     action
 }
@@ -262,12 +340,14 @@ pub fn show_filesystem(
 // Kernel I/O, VFS & Block devices card
 // ---------------------------------------------------------------------------
 
+#[expect(clippy::too_many_arguments)]
 fn show_kernel_card(
     ui: &mut Ui,
     p: &Palette,
     kernel: &crate::fs_stats::KernelStorage,
     overall: &FsHealth,
     latest: FsPerfSample,
+    (tracked_ino_inst, tracked_ino_watches): (u64, u64),
     page: &mut FsPage,
     want_refresh: &mut bool,
 ) {
@@ -281,7 +361,7 @@ fn show_kernel_card(
             ui.painter(),
             x,
             cy,
-            rect.width() - 160.0,
+            rect.width() - 220.0,
             "Kernel I/O & VFS",
             ui_font(Weight::SemiBold, 13.0),
             p.foreground,
@@ -291,7 +371,7 @@ fn show_kernel_card(
                 ui.painter(),
                 x + title_w + 8.0,
                 cy,
-                (rect.width() - title_w - 170.0).max(0.0),
+                (rect.width() - title_w - 230.0).max(0.0),
                 &overall.reason,
                 ui_font(Weight::Regular, 12.0),
                 p.foreground_extra_muted,
@@ -305,7 +385,33 @@ fn show_kernel_card(
         {
             *want_refresh = true;
         }
-        let badge_right = rect.right() - 40.0;
+        // 2m / 15m graph window toggle pill
+        let win_rect = Rect::from_min_max(
+            Pos2::new(rect.right() - 78.0, rect.top() + 9.0),
+            Pos2::new(rect.right() - 38.0, rect.bottom() - 9.0),
+        );
+        let win_resp = ui
+            .interact(win_rect, slot.id.with("fs_win"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            win_rect,
+            CornerRadius::same(4),
+            if win_resp.hovered() { hover_fill(p) } else { neutral_fill(p) },
+        );
+        paint_cached_text(
+            ui.painter(),
+            win_rect.center(),
+            Align2::CENTER_CENTER,
+            page.window.label(),
+            ui_mono(10.5),
+            p.foreground_muted,
+        );
+        if win_resp.clicked() {
+            page.toggle_graph_window();
+        }
+        tooltip(win_resp, p, "Toggle graph history window (2m / 15m)", None);
+
+        let badge_right = rect.right() - 86.0;
         let badge_rect = Rect::from_min_max(
             Pos2::new((badge_right - 130.0).max(x + title_w + 8.0), rect.top() + 6.0),
             Pos2::new(badge_right, rect.bottom() - 6.0),
@@ -407,10 +513,155 @@ fn show_kernel_card(
             ],
         );
 
-        // Live 2-column performance graphs: Block I/O throughput + IO PSI pressure.
+        // Second KPI row: CPU/Mem PSI | Swap/ZRAM | Inotify | Network I/O
+        hairline(ui, p);
+        let cpu_mem_psi = match (kernel.psi_cpu, kernel.psi_mem) {
+            (Some(c), Some(m)) => format!("{:.1}% · {:.1}%", c.some_avg10, m.some_avg10),
+            (Some(c), None) => format!("{:.1}% · n/a", c.some_avg10),
+            (None, Some(m)) => format!("n/a · {:.1}%", m.some_avg10),
+            (None, None) => "n/a".to_owned(),
+        };
+        let cpu_mem_col = if kernel.psi_mem.is_some_and(|m| m.full_avg10 >= 10.0 || m.some_avg10 >= 30.0) {
+            Tone::Danger.color(p)
+        } else if kernel.psi_mem.is_some_and(|m| m.full_avg10 >= 2.0 || m.some_avg10 >= 10.0) {
+            Tone::Warning.color(p)
+        } else {
+            p.foreground
+        };
+        let cpu_mem_tip = format!(
+            "CPU PSI 10/60/300s: {}\nMem PSI some 10/60/300s: {}",
+            kernel.psi_cpu.map_or_else(
+                || "n/a".into(),
+                |c| format!("{:.1}% / {:.1}% / {:.1}%", c.some_avg10, c.some_avg60, c.some_avg300)
+            ),
+            kernel.psi_mem.map_or_else(
+                || "n/a".into(),
+                |m| format!(
+                    "{:.1}% / {:.1}% / {:.1}% (full {:.1}%)",
+                    m.some_avg10, m.some_avg60, m.some_avg300, m.full_avg10
+                )
+            ),
+        );
+
+        let swap = kernel.swap;
+        let swap_val = if let Some(ratio) = swap.zram_ratio() {
+            format!("{} ({ratio:.1}x)", format_memory(swap.swap_used_bytes))
+        } else if swap.swap_total_bytes > 0 {
+            format!(
+                "{} / {}",
+                format_memory(swap.swap_used_bytes),
+                format_memory(swap.swap_total_bytes),
+            )
+        } else {
+            "off".to_owned()
+        };
+        let swap_col = if swap.oom_kills_delta > 0 || swap.swap_used_pct() >= 90.0 {
+            Tone::Danger.color(p)
+        } else if swap.swap_used_pct() >= 75.0 || swap.swap_in_bps + swap.swap_out_bps >= 16 * 1024 * 1024 {
+            Tone::Warning.color(p)
+        } else {
+            p.foreground
+        };
+        let swap_tip = format!(
+            "Swap: {} / {} ({:.0}%)\nRate: in {} · out {}\nZRAM: {} orig -> {} compr ({} RAM)\nOOM kills since boot: {}",
+            format_memory(swap.swap_used_bytes),
+            format_memory(swap.swap_total_bytes),
+            swap.swap_used_pct(),
+            format_rate_compact(swap.swap_in_bps),
+            format_rate_compact(swap.swap_out_bps),
+            format_memory(swap.zram_orig_bytes),
+            format_memory(swap.zram_compr_bytes),
+            format_memory(swap.zram_mem_used_bytes),
+            swap.oom_kills,
+        );
+
+        let ino = kernel.vfs.inotify;
+        let watches = tracked_ino_watches.max(ino.tracked_watches);
+        let instances = tracked_ino_inst.max(ino.tracked_instances);
+        let ino_val = if ino.max_user_watches > 0 {
+            format!(
+                "{} / {}",
+                format_compact_count(watches),
+                format_compact_count(ino.max_user_watches),
+            )
+        } else {
+            "n/a".to_owned()
+        };
+        let ino_col = if ino.max_user_watches > 0 && watches * 10 >= ino.max_user_watches * 8 {
+            Tone::Warning.color(p)
+        } else {
+            p.foreground
+        };
+        let ino_tip = format!(
+            "Tracked agent/Paseo inotify watches: {} / {} max\nTracked inotify instances: {} / {} max",
+            format_compact_count(watches),
+            format_compact_count(ino.max_user_watches),
+            instances,
+            ino.max_user_instances,
+        );
+
+        let net_val = format!(
+            "↓{} · ↑{}",
+            format_rate_compact(kernel.net.rx_bps),
+            format_rate_compact(kernel.net.tx_bps),
+        );
+        let net_tip = if kernel.net.ifaces.is_empty() {
+            "No active network interfaces".to_owned()
+        } else {
+            kernel
+                .net
+                .ifaces
+                .iter()
+                .take(6)
+                .map(|i| {
+                    format!(
+                        "{}: RX {} · TX {} (err {}/{})",
+                        i.name,
+                        format_rate_compact(i.rx_bps),
+                        format_rate_compact(i.tx_bps),
+                        i.rx_errs,
+                        i.tx_errs,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        paint_kpi_strip(
+            ui,
+            p,
+            &[
+                KpiCell {
+                    label: "CPU · Mem PSI",
+                    value: &cpu_mem_psi,
+                    color: cpu_mem_col,
+                    tip: Some(&cpu_mem_tip),
+                },
+                KpiCell {
+                    label: "Swap / ZRAM",
+                    value: &swap_val,
+                    color: swap_col,
+                    tip: Some(&swap_tip),
+                },
+                KpiCell {
+                    label: "Inotify watches",
+                    value: &ino_val,
+                    color: ino_col,
+                    tip: Some(&ino_tip),
+                },
+                KpiCell {
+                    label: "Network I/O",
+                    value: &net_val,
+                    color: p.foreground,
+                    tip: Some(&net_tip),
+                },
+            ],
+        );
+
+        // Live performance graphs: Block I/O + IO PSI + Network I/O (with stall markers).
         if !page.cached_graphs.read_vals.is_empty() {
             hairline(ui, p);
-            show_kernel_perf_graphs(ui, p, &page.cached_graphs, latest);
+            show_kernel_perf_graphs(ui, p, &page.cached_graphs, latest, &kernel.net);
         }
 
         // Collapsible block device activity row
@@ -522,15 +773,7 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
             format_rate_compact(dev.read_bps),
             format_rate_compact(dev.write_bps),
         );
-        paint_truncated_text(
-            ui.painter(),
-            bar_x + bar_w + 52.0,
-            cy,
-            (right - (bar_x + bar_w + 52.0) - 48.0).max(0.0),
-            &rw,
-            ui_mono(11.0),
-            p.foreground_muted,
-        );
+        let mut right_edge = right;
         let q_color = if dev.queue_depth >= 8 {
             Tone::Danger.color(p)
         } else if dev.queue_depth >= 4 {
@@ -538,13 +781,55 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
         } else {
             p.foreground_extra_muted
         };
-        paint_cached_text(
+        let q_w = paint_cached_text(
             ui.painter(),
-            Pos2::new(right, cy),
+            Pos2::new(right_edge, cy),
             Align2::RIGHT_CENTER,
             format!("q{}", dev.queue_depth),
             ui_mono(11.0),
             q_color,
+        )
+        .width();
+        right_edge -= q_w + 10.0;
+        if let Some(temp) = dev.temp_c {
+            let t_col = if temp >= 80 {
+                Tone::Danger.color(p)
+            } else if temp >= 70 {
+                Tone::Warning.color(p)
+            } else {
+                p.foreground_muted
+            };
+            let t_w = paint_cached_text(
+                ui.painter(),
+                Pos2::new(right_edge, cy),
+                Align2::RIGHT_CENTER,
+                format!("{temp}°C"),
+                ui_mono(11.0),
+                t_col,
+            )
+            .width();
+            right_edge -= t_w + 10.0;
+        }
+        if !dev.link_label.is_empty() && rect.width() >= ui_row(560.0) {
+            let l_w = paint_cached_text(
+                ui.painter(),
+                Pos2::new(right_edge, cy),
+                Align2::RIGHT_CENTER,
+                &dev.link_label,
+                ui_mono(10.5),
+                p.foreground_extra_muted,
+            )
+            .width();
+            right_edge -= l_w + 10.0;
+        }
+        paint_truncated_text(
+            ui.painter(),
+            bar_x + bar_w + 52.0,
+            cy,
+            (right_edge - (bar_x + bar_w + 52.0) - 6.0).max(0.0),
+            &rw,
+            ui_mono(11.0),
+            p.foreground_muted,
         );
     }
 }
@@ -1248,8 +1533,10 @@ fn show_worktrees_card(
     page: &mut FsPage,
     query: &str,
     pruning: bool,
+    gc_repo: Option<&str>,
     now_secs: i64,
     want_prune: &mut bool,
+    want_gc: &mut Option<(String, String)>,
 ) -> Option<Action> {
     let mut action = None;
     list_card(ui, p, |ui| {
@@ -1552,6 +1839,37 @@ fn show_worktrees_card(
                         p.foreground,
                     );
                     let mut rx = rrect.right() - 16.0;
+                    // One-click `git gc --auto` pill for repos with heavy loose objects (>= 5k).
+                    if repo.loose_objects >= 5_000 {
+                        let running_here = gc_repo == Some(repo.path.as_str());
+                        let gc_label = if running_here { "gc…" } else { "gc" };
+                        let gc_w = if running_here { 38.0 } else { 28.0 };
+                        let gc_rect = Rect::from_min_max(
+                            Pos2::new(rx - gc_w, rrect.top() + 6.0),
+                            Pos2::new(rx, rrect.bottom() - 6.0),
+                        );
+                        let gc_resp = ui
+                            .interact(gc_rect, rslot.id.with(("gc", &repo.path)), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            gc_rect,
+                            CornerRadius::same(4),
+                            if gc_resp.hovered() { hover_fill(p) } else { neutral_fill(p) },
+                        );
+                        paint_cached_text(
+                            ui.painter(),
+                            gc_rect.center(),
+                            Align2::CENTER_CENTER,
+                            gc_label,
+                            ui_mono(10.5),
+                            Tone::Warning.color(p),
+                        );
+                        if gc_resp.clicked() && gc_repo.is_none() {
+                            *want_gc = Some((repo.name.clone(), repo.path.clone()));
+                        }
+                        tooltip(gc_resp, p, "Run `git gc --auto` in this repository", None);
+                        rx -= gc_w + 8.0;
+                    }
                     if repo.tracked_files > 0 {
                         let txt = format!("{}f", format_compact_count(repo.tracked_files));
                         let w = paint_cached_text(
@@ -1687,12 +2005,19 @@ fn show_worktree_row(
         right -= 24.0;
     }
 
+    const STALE_SECS: i64 = 7 * 86_400;
+    let is_stale = wt.exists && wt.mtime_secs > 0 && now_secs.saturating_sub(wt.mtime_secs) >= STALE_SECS;
+    let is_archived = wt.link.as_ref().is_some_and(|l| !l.is_active());
     let age_text = if wt.exists {
         if wt.mtime_secs > 0 { relative_time(wt.mtime_secs, now_secs) } else { String::new() }
     } else {
         "ghost".to_owned()
     };
-    let age_color = if wt.exists { p.foreground_extra_muted } else { Tone::Warning.color(p) };
+    let age_color = if !wt.exists || is_stale {
+        Tone::Warning.color(p)
+    } else {
+        p.foreground_extra_muted
+    };
     let age_w = paint_cached_text(
         ui.painter(),
         Pos2::new(right, cy),
@@ -1703,6 +2028,19 @@ fn show_worktree_row(
     )
     .width();
     right -= age_w + 10.0;
+
+    if is_stale {
+        let sw = paint_cached_text(
+            ui.painter(),
+            Pos2::new(right, cy),
+            Align2::RIGHT_CENTER,
+            "stale",
+            ui_mono(10.5),
+            Tone::Warning.color(p),
+        )
+        .width();
+        right -= sw + 10.0;
+    }
 
     if wt.exists && wt.files > 0 {
         let ftxt = format_compact_count(wt.files);
@@ -1785,6 +2123,12 @@ fn show_worktree_row(
     tip_lines.push(format!("Origin: {} · Branch: {}", wt.origin, label));
     if let Some(link) = &wt.link {
         tip_lines.push(format!("Linked to {} `{}` ({})", link.kind_label(), link.badge_label(), link.reason()));
+    }
+    if is_stale {
+        tip_lines.push("Stale (>7d since last activity). Consider cleaning up if unused.".to_owned());
+    }
+    if is_archived {
+        tip_lines.push("Linked workspace/agent is archived.".to_owned());
     }
     text_tooltip(resp.union(slot), p, &tip_lines.join("\n"), ui_font(Weight::Regular, 11.5));
 
@@ -2142,6 +2486,20 @@ pub(crate) fn paint_area_graph(
     y_max: f32,
     series: &[GraphSeries<'_>],
 ) {
+    paint_area_graph_with_markers(painter, p, rect, capacity, y_max, series, &[]);
+}
+
+/// Same as [`paint_area_graph`], with optional per-sample stall/spike markers drawn as subtle
+/// vertical danger ticks + top pips so commit stalls, PSI spikes, and OOMs stand out immediately.
+pub(crate) fn paint_area_graph_with_markers(
+    painter: &egui::Painter,
+    p: &Palette,
+    rect: Rect,
+    capacity: usize,
+    y_max: f32,
+    series: &[GraphSeries<'_>],
+    markers: &[bool],
+) {
     if rect.width() < 4.0 || rect.height() < 4.0 {
         return;
     }
@@ -2158,6 +2516,23 @@ pub(crate) fn paint_area_graph(
     let pad_y = 2.0f32;
     let plot_h = (rect.height() - pad_y * 2.0).max(1.0);
     let bottom = rect.bottom() - pad_y;
+    let step = rect.width() / (cap - 1) as f32;
+
+    if !markers.is_empty() {
+        let mlen = markers.len().min(cap);
+        let mtail = &markers[markers.len() - mlen..];
+        let mx0 = rect.right() - (mlen.saturating_sub(1)) as f32 * step;
+        let tick_col = Tone::Danger.fill(p).gamma_multiply(0.32);
+        let pip_col = Tone::Danger.fill(p);
+        for (i, &marked) in mtail.iter().enumerate() {
+            if !marked {
+                continue;
+            }
+            let x = mx0 + i as f32 * step;
+            painter.vline(x, (rect.top() + pad_y)..=bottom, Stroke::new(1.0, tick_col));
+            painter.circle_filled(Pos2::new(x, rect.top() + pad_y + 1.5), 1.8, pip_col);
+        }
+    }
 
     for s in series {
         if s.values.is_empty() {
@@ -2165,7 +2540,6 @@ pub(crate) fn paint_area_graph(
         }
         let n = s.values.len().min(cap);
         let tail = &s.values[s.values.len() - n..];
-        let step = rect.width() / (cap - 1) as f32;
         let x0 = rect.right() - (n.saturating_sub(1)) as f32 * step;
 
         let mut pts = Vec::with_capacity(n);
@@ -2219,56 +2593,61 @@ fn show_kernel_perf_graphs(
     p: &Palette,
     g: &CachedKernelGraphs,
     last: FsPerfSample,
+    net: &crate::fs_stats::NetStats,
 ) {
     let cap = crate::fs_stats::FS_GRAPH_HISTORY_LEN;
     let n = g.read_vals.len();
     let (peak_r, peak_w, peak_psi) = (g.peak_r, g.peak_w, g.peak_psi);
+    let cols = if ui.available_width() >= ui_row(620.0) { 3 } else { 2 };
 
     let (rect, slot) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(78.0)), Sense::hover());
-    let mid_x = rect.center().x;
-    ui.painter().vline(
-        mid_x,
-        (rect.top() + 8.0)..=(rect.bottom() - 8.0),
-        Stroke::new(1.0, p.border),
-    );
+    let col_w = rect.width() / cols as f32;
+    for i in 1..cols {
+        let vx = rect.left() + i as f32 * col_w;
+        ui.painter().vline(
+            vx,
+            (rect.top() + 8.0)..=(rect.bottom() - 8.0),
+            Stroke::new(1.0, p.border),
+        );
+    }
 
-    let left_box = Rect::from_min_max(rect.min, Pos2::new(mid_x, rect.bottom()));
-    let right_box = Rect::from_min_max(Pos2::new(mid_x, rect.top()), rect.max);
+    let box_at = |idx: usize| {
+        let l = rect.left() + idx as f32 * col_w;
+        let r = if idx + 1 == cols { rect.right() } else { l + col_w };
+        Rect::from_min_max(Pos2::new(l, rect.top()), Pos2::new(r, rect.bottom()))
+    };
 
-    // Left: Block I/O Read / Write
+    // 1. Block I/O Read / Write (with commit/OOM stall markers)
     {
-        let x = left_box.left() + 16.0;
-        let r = left_box.right() - 14.0;
-        let hy = left_box.top() + ui_row(14.0);
+        let b = box_at(0);
+        let x = b.left() + 16.0;
+        let r = b.right() - 12.0;
+        let hy = b.top() + ui_row(14.0);
         paint_truncated_text(
             ui.painter(),
             x,
             hy,
-            130.0,
+            100.0,
             "Block I/O",
             ui_font(Weight::Medium, 11.0),
             p.foreground_muted,
         );
-        let peak_lbl = format!(
-            "peak R {} · W {}",
-            format_rate_compact(peak_r),
-            format_rate_compact(peak_w),
-        );
+        let peak_lbl = format!("R {} · W {}", format_rate_compact(peak_r), format_rate_compact(peak_w));
         paint_cached_text(
             ui.painter(),
             Pos2::new(r, hy),
             Align2::RIGHT_CENTER,
             &peak_lbl,
-            ui_mono(10.5),
+            ui_mono(10.0),
             p.foreground_extra_muted,
         );
         let plot = Rect::from_min_max(
-            Pos2::new(x, left_box.top() + ui_row(24.0)),
-            Pos2::new(r, left_box.bottom() - 8.0),
+            Pos2::new(x, b.top() + ui_row(24.0)),
+            Pos2::new(r, b.bottom() - 8.0),
         );
         let y_max = (peak_r.max(peak_w) as f32 * 1.15).max(1024.0 * 1024.0);
-        paint_area_graph(
+        paint_area_graph_with_markers(
             ui.painter(),
             p,
             plot,
@@ -2278,11 +2657,14 @@ fn show_kernel_perf_graphs(
                 GraphSeries { values: &g.read_vals, color: Tone::Info.fill(p), fill_alpha: 0.16 },
                 GraphSeries { values: &g.write_vals, color: Tone::Warning.fill(p), fill_alpha: 0.16 },
             ],
+            &g.stalls,
         );
-        let resp = ui.interact(left_box, slot.id.with("io_graph"), Sense::hover());
+        let resp = ui.interact(b, slot.id.with("io_graph"), Sense::hover());
         if resp.hovered() {
             let tip = format!(
-                "Block I/O ({n} samples)\nCurrent: R {} · W {}\nPeak: R {} · W {}\nMax device busy: {:.0}%",
+                "Block I/O ({}, {n} samples, {} stall markers)\nCurrent: R {} · W {}\nPeak: R {} · W {}\nMax device busy: {:.0}%",
+                g.window.label(),
+                g.stall_count,
                 format_rate_compact(last.read_bps),
                 format_rate_compact(last.write_bps),
                 format_rate_compact(peak_r),
@@ -2293,35 +2675,40 @@ fn show_kernel_perf_graphs(
         }
     }
 
-    // Right: IO PSI (some / full %)
+    // 2. IO PSI (some / full %) with stall markers
     {
-        let x = right_box.left() + 14.0;
-        let r = right_box.right() - 16.0;
-        let hy = right_box.top() + ui_row(14.0);
+        let b = box_at(1);
+        let x = b.left() + 12.0;
+        let r = b.right() - if cols == 2 { 16.0 } else { 12.0 };
+        let hy = b.top() + ui_row(14.0);
         paint_truncated_text(
             ui.painter(),
             x,
             hy,
-            130.0,
-            "IO Pressure (PSI)",
+            110.0,
+            "IO PSI",
             ui_font(Weight::Medium, 11.0),
             p.foreground_muted,
         );
-        let peak_lbl = format!("peak {peak_psi:.1}%");
+        let peak_lbl = if g.stall_count > 0 {
+            format!("peak {peak_psi:.1}% · {}!", g.stall_count)
+        } else {
+            format!("peak {peak_psi:.1}%")
+        };
         paint_cached_text(
             ui.painter(),
             Pos2::new(r, hy),
             Align2::RIGHT_CENTER,
             &peak_lbl,
-            ui_mono(10.5),
-            p.foreground_extra_muted,
+            ui_mono(10.0),
+            if g.stall_count > 0 { Tone::Danger.color(p) } else { p.foreground_extra_muted },
         );
         let plot = Rect::from_min_max(
-            Pos2::new(x, right_box.top() + ui_row(24.0)),
-            Pos2::new(r, right_box.bottom() - 8.0),
+            Pos2::new(x, b.top() + ui_row(24.0)),
+            Pos2::new(r, b.bottom() - 8.0),
         );
         let y_max = (peak_psi * 1.2).max(20.0).min(100.0);
-        paint_area_graph(
+        paint_area_graph_with_markers(
             ui.painter(),
             p,
             plot,
@@ -2331,15 +2718,85 @@ fn show_kernel_perf_graphs(
                 GraphSeries { values: &g.psi_some, color: Tone::Warning.fill(p), fill_alpha: 0.18 },
                 GraphSeries { values: &g.psi_full, color: Tone::Danger.fill(p), fill_alpha: 0.22 },
             ],
+            &g.stalls,
         );
-        let resp = ui.interact(right_box, slot.id.with("psi_graph"), Sense::hover());
+        let resp = ui.interact(b, slot.id.with("psi_graph"), Sense::hover());
         if resp.hovered() {
             let tip = format!(
-                "Kernel IO PSI 10s ({n} samples)\nCurrent: some {:.1}% · full {:.1}%\nPeak: {peak_psi:.1}%\nDirty / WB: {} · {}",
+                "Kernel IO PSI ({}, {n} samples)\nCurrent: IO {:.1}%/{:.1}% · CPU {:.1}% · Mem {:.1}%\nPeak IO: {peak_psi:.1}% · Stalls: {}\nDirty / WB: {} · {}",
+                g.window.label(),
                 last.psi_some10,
                 last.psi_full10,
+                last.psi_cpu10,
+                last.psi_mem10,
+                g.stall_count,
                 format_memory(last.dirty_bytes),
                 format_memory(last.writeback_bytes),
+            );
+            text_tooltip(resp, p, &tip, ui_mono(11.0));
+        }
+    }
+
+    // 3. Network I/O RX / TX (when 3 columns fit)
+    if cols >= 3 {
+        let b = box_at(2);
+        let x = b.left() + 12.0;
+        let r = b.right() - 16.0;
+        let hy = b.top() + ui_row(14.0);
+        paint_truncated_text(
+            ui.painter(),
+            x,
+            hy,
+            100.0,
+            "Network I/O",
+            ui_font(Weight::Medium, 11.0),
+            p.foreground_muted,
+        );
+        let peak_lbl = format!(
+            "↓{} · ↑{}",
+            format_rate_compact(g.peak_rx),
+            format_rate_compact(g.peak_tx),
+        );
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(r, hy),
+            Align2::RIGHT_CENTER,
+            &peak_lbl,
+            ui_mono(10.0),
+            p.foreground_extra_muted,
+        );
+        let plot = Rect::from_min_max(
+            Pos2::new(x, b.top() + ui_row(24.0)),
+            Pos2::new(r, b.bottom() - 8.0),
+        );
+        let y_max = (g.peak_rx.max(g.peak_tx) as f32 * 1.15).max(128.0 * 1024.0);
+        paint_area_graph(
+            ui.painter(),
+            p,
+            plot,
+            cap,
+            y_max,
+            &[
+                GraphSeries { values: &g.rx_vals, color: Tone::Success.fill(p), fill_alpha: 0.16 },
+                GraphSeries { values: &g.tx_vals, color: p.accent_bright, fill_alpha: 0.14 },
+            ],
+        );
+        let resp = ui.interact(b, slot.id.with("net_graph"), Sense::hover());
+        if resp.hovered() {
+            let iface_list = net
+                .ifaces
+                .iter()
+                .take(4)
+                .map(|i| format!("{}: ↓{} ↑{}", i.name, format_rate_compact(i.rx_bps), format_rate_compact(i.tx_bps)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let tip = format!(
+                "Network I/O ({}, {n} samples)\nCurrent: ↓{} · ↑{}\nPeak: ↓{} · ↑{}\n{iface_list}",
+                g.window.label(),
+                format_rate_compact(last.rx_bps),
+                format_rate_compact(last.tx_bps),
+                format_rate_compact(g.peak_rx),
+                format_rate_compact(g.peak_tx),
             );
             text_tooltip(resp, p, &tip, ui_mono(11.0));
         }

@@ -434,19 +434,14 @@ pub struct Body {
 impl Body {
     /// The entries its history had at `time`.
     pub fn entries_at(&self, time: i64) -> f32 {
-        let all = self.entries.unwrap_or(0) as f32;
-        if time >= self.updated {
-            return all;
+        if time < self.created {
+            return 0.0;
         }
-        let mut before = (self.created, 0);
-        for &point in &self.growth {
-            if point.0 > time {
-                let share = (time - before.0) as f32 / (point.0 - before.0).max(1) as f32;
-                return before.1 as f32 + (point.1 as f32 - before.1 as f32) * share.clamp(0.0, 1.0);
-            }
-            before = point;
+        let end = self.growth.partition_point(|&(at, _)| at <= time);
+        if end == self.growth.len() && time >= self.updated {
+            return self.entries.unwrap_or(0) as f32;
         }
-        all
+        self.growth[..end].last().map_or(0.0, |&(_, count)| count as f32)
     }
 
     /// Whether something was written to its history in the `window` seconds before `time`.
@@ -515,6 +510,7 @@ pub struct Totals {
 pub struct Flight {
     pub from: Option<usize>,
     pub to: usize,
+    launched: i64,
     /// From 0 to 1.
     pub way: f32,
 }
@@ -554,6 +550,8 @@ pub struct Galaxy {
     pub hide_archived: bool,
     /// How much the layout still moves.
     energy: f32,
+    pending_steps: f32,
+    last_time: Option<i64>,
 }
 
 impl Galaxy {
@@ -609,7 +607,7 @@ impl Galaxy {
         let mut systems: HashMap<String, usize> =
             self.systems.iter().enumerate().map(|(at, s)| (s.name.clone(), at)).collect();
         let mut listed: Vec<&AgentEntry> = agents.values().chain(archived.values()).collect();
-        // New ones take their places in the same order every time.
+        // Place new agents in deterministic order.
         listed.sort_by(|a, b| {
             let key = |e: &AgentEntry| (e.snapshot.created_at.clone(), e.snapshot.id.clone());
             key(a).cmp(&key(b))
@@ -619,7 +617,7 @@ impl Galaxy {
             let snap = &entry.snapshot;
             let system = *systems.entry(entry.project_label.clone()).or_insert_with(|| {
                 let at = self.systems.len();
-                // A golden spiral, so that no two start in the same direction.
+                // A golden spiral gives each a distinct starting direction.
                 let turn = at as f32 * 2.399_963;
                 let out = 90.0 + 70.0 * (at as f32).sqrt();
                 let lift = (chance(seed_of(&entry.project_label)) - 0.5) * 70.0;
@@ -684,12 +682,6 @@ impl Galaxy {
             body.context = window.zip(used).map(|(most, used)| (used as f32 / most as f32).min(1.0));
             body.tasks = snap.background_tasks();
         }
-        for system in &mut self.systems {
-            system.members = 0;
-        }
-        for body in &self.bodies {
-            self.systems[body.system].members += 1;
-        }
         self.connect(agents, archived, histories);
         self.measure_activity();
         if self.bodies.len() != count {
@@ -734,9 +726,9 @@ impl Galaxy {
                 above = parents[next];
             }
             self.bodies[at].depth = depth;
-            if parent.is_some() {
-                let mut link = Link::new(*parent, at, LinkKind::Started);
-                link.times.push(self.bodies[at].created);
+            if let Some(parent) = *parent {
+                let mut link = Link::new(Some(parent), at, LinkKind::Started);
+                link.times.push(self.bodies[at].created.max(self.bodies[parent].created));
                 self.links.push(link);
             }
         }
@@ -787,12 +779,10 @@ impl Galaxy {
         let mut sums = vec![0.0_f32; BUCKETS];
         let bucket = |at: i64| self.bucket(at);
         for body in &self.bodies {
-            let mut before = (body.created, 0);
+            let mut before = 0;
             for &(at, entries) in &body.growth {
-                let (from, to) = (bucket(before.0), bucket(at));
-                let each = entries.saturating_sub(before.1) as f32 / (to - from + 1) as f32;
-                sums[from..=to].iter_mut().for_each(|sum| *sum += each);
-                before = (at, entries);
+                sums[bucket(at)] += entries.saturating_sub(before) as f32;
+                before = entries;
             }
         }
         let most = sums.iter().copied().fold(1.0, f32::max);
@@ -816,7 +806,7 @@ impl Galaxy {
 
     fn launch(&mut self, from: Option<usize>, to: usize) {
         if self.flights.len() < MOST_FLIGHTS {
-            self.flights.push(Flight { from, to, way: 0.0 });
+            self.flights.push(Flight { from, to, launched: i64::MAX, way: 0.0 });
         }
     }
 
@@ -829,15 +819,31 @@ impl Galaxy {
         let due = self.links.iter()
             .filter(|link| link.kind == LinkKind::Wrote && link.count_at(to) > link.count_at(from))
             .take(slots);
-        self.flights.extend(due.map(|link| Flight { from: link.from, to: link.to, way: 0.0 }));
+        self.flights.extend(due.map(|link| Flight { from: link.from, to: link.to, launched: to, way: 0.0 }));
     }
 
     /// Moves everything on by `dt` seconds. `time` is the past moment to show, if any.
     pub fn advance(&mut self, dt: f32, time: Option<i64>) {
-        for _ in 0..2 {
-            self.settle();
+        // Preserve the original two steps per 60 Hz frame across refresh rates.
+        if self.is_settling() {
+            self.pending_steps += dt * 120.0;
+            while self.pending_steps >= 1.0 && self.is_settling() {
+                self.pending_steps -= 1.0;
+                self.settle();
+            }
+            if !self.is_settling() {
+                self.pending_steps = 0.0;
+            }
         }
         let ease = |speed: f32| 1.0 - (-dt * speed).exp();
+        let rewind = time.is_some_and(|at| self.last_time.is_none_or(|last| at < last));
+        self.last_time = time;
+        if let Some(at) = time {
+            self.flights.retain(|flight| flight.launched <= at);
+        }
+        for system in &mut self.systems {
+            system.members = 0;
+        }
         let window = ((self.span.1 - self.span.0) / 150).max(60);
         for body in &mut self.bodies {
             let home = self.systems[body.system].at;
@@ -851,6 +857,16 @@ impl Galaxy {
                 Some(time) => (body.entries_at(time), body.created <= time, body.worked(time, window)),
             };
             let here = here && !(self.hide_archived && body.archived);
+            if here {
+                self.systems[body.system].members += 1;
+            } else if time.is_some() {
+                body.presence = 0.0;
+            }
+            if rewind {
+                body.shock = 0.0;
+                body.radius = radius_of(entries);
+                body.heat = f32::from(u8::from(works));
+            }
             if here && body.presence < 0.02 && time.is_some() {
                 body.shock = 1.0;
             }
@@ -947,8 +963,10 @@ impl Galaxy {
     }
 
     /// The bodies that `at` started, was started by, wrote to or heard from, and itself.
-    pub fn around(&self, at: usize) -> HashSet<usize> {
-        let ends = self.links.iter().filter(|link| link.to == at || link.from == Some(at));
+    pub fn around(&self, at: usize, time: i64) -> HashSet<usize> {
+        let ends = self.links.iter().filter(|link| {
+            (link.to == at || link.from == Some(at)) && link.count_at(time) > 0
+        });
         ends.flat_map(|link| [Some(link.to), link.from]).flatten().chain([at]).collect()
     }
 }
@@ -1076,7 +1094,7 @@ mod tests {
         }
         let rest = graph.next_reads(&agents, now);
         assert_eq!(rest.len(), 1);
-        // One that cannot be read is not asked for again.
+        // Skip retries for unreadable entries.
         graph.learn(rest[0].0.clone(), None);
         assert_eq!(graph.progress(&agents), (4, 4));
         let later = Instant::now() + REREAD;
@@ -1098,7 +1116,7 @@ mod tests {
         graph.sync(&agents);
         assert_eq!(graph.galaxy.flights.len(), 1, "a new message flies");
 
-        // What was asked for before the connection dropped is asked for again.
+        // Retry requests from before the disconnect.
         agents.get_mut(&id).unwrap().updated_secs = Some(2_000_000_001);
         let later = Instant::now() + REREAD;
         assert_eq!(graph.next_reads(&agents, later).len(), 1);
@@ -1140,7 +1158,7 @@ mod tests {
         assert_eq!(ends(LinkKind::Wrote), wrote);
         assert_eq!((galaxy.totals(i64::MAX).messages, galaxy.totals(start + 20).messages), (3, 2));
         assert_eq!(galaxy.bodies[at("c")].depth, 2);
-        assert_eq!(galaxy.around(at("a")), HashSet::from([at("a"), at("b"), at("c")]));
+        assert_eq!(galaxy.around(at("a"), i64::MAX), HashSet::from([at("a"), at("b"), at("c")]));
     }
 
     /// Agents with the seconds after the first at which they were created.
@@ -1234,6 +1252,21 @@ mod tests {
         let (a, b, c) = (galaxy.find("a").unwrap(), galaxy.find("b").unwrap(), galaxy.find("c").unwrap());
         let seen = comets(galaxy, first, &[30, 50, 65, 80, 90]);
         assert_eq!(seen, HashMap::from([((Some(b), a), 3), ((Some(a), c), 1)]));
+    }
+
+    #[test]
+    fn layout_progress_depends_on_elapsed_time() {
+        let layout = |frames| {
+            let mut graph = AgentGraph::default();
+            graph.sync(&agents(&[("a", "p", None), ("b", "p", None)]));
+            graph.galaxy.advance(0.0, None);
+            assert_eq!(graph.galaxy.energy, 1.0);
+            for _ in 0..frames {
+                graph.galaxy.advance(1.0 / frames as f32, None);
+            }
+            graph.galaxy.energy
+        };
+        assert_eq!(layout(30), layout(240));
     }
 
     #[test]
@@ -1338,7 +1371,7 @@ mod tests {
         let radius = |id: &str| galaxy.bodies[galaxy.find(id).unwrap()].radius;
         assert!(radius("agent-80") > 2.0 * radius("agent-10"));
 
-        // A second look at the same agents leaves everything where it is.
+        // Refreshing the same agents preserves positions.
         let before: Vec<Vec3> = galaxy.bodies.iter().map(|b| b.place).collect();
         graph.sync(&agents);
         graph.galaxy.advance(0.05, None);
@@ -1361,7 +1394,7 @@ mod tests {
         let galaxy = &mut graph.galaxy;
         let (a, b) = (galaxy.find("a").unwrap(), galaxy.find("b").unwrap());
         let grown = [0, 50, 100, 150, 200, 999_999].map(|at| galaxy.bodies[a].entries_at(start + at));
-        assert_eq!(grown, [0.0, 25.0, 50.0, 75.0, 100.0, 100.0]);
+        assert_eq!(grown, [0.0, 0.0, 50.0, 50.0, 100.0, 100.0]);
 
         for _ in 0..60 {
             galaxy.advance(0.05, Some(start + 30));
@@ -1375,6 +1408,14 @@ mod tests {
             galaxy.advance(0.05, Some(start + 160));
         }
         assert!(galaxy.flights.is_empty(), "it arrived");
+        galaxy.replay(start + 140, start + 160);
+        galaxy.advance(0.016, Some(start + 30));
+        assert!(galaxy.flights.is_empty());
+        assert_eq!(galaxy.bodies[b].presence, 0.0);
+        assert_eq!(galaxy.systems[0].members, 1);
+        assert_eq!(galaxy.around(a, start + 30), HashSet::from([a]));
+        galaxy.advance(0.016, Some(start - 1));
+        assert_eq!(galaxy.systems[0].members, 0);
     }
 
     #[test]

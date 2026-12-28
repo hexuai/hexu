@@ -1,0 +1,4238 @@
+//! Rust client codec for Turbopaseo Binary Wire Protocol v1 (TP1).
+//!
+//! Bit-exact counterpart to `paseo/packages/protocol/src/turbopaseo.ts`.
+//! Decodes typed S2C binary frames directly into protocol structs or compact
+//! in-place deltas without intermediate `serde_json::Value` DOM trees, and
+//! encodes C2S requests into compact interned/compressed TP1 binary frames.
+
+#![allow(dead_code)]
+
+use crate::protocol::{
+    AgentMode, AgentPermissionRequest, AgentRuntimeInfo, AgentSnapshot, AgentUsage,
+    BackgroundWorkItem, BackgroundWorkSummary, Checkout, FileEntry, ForgeRuntime, McpTool,
+    ProjectDescriptor, ProjectPlacement, PullRequest, PullRequestCheck, TimelineCursor,
+    TimelineEntryPayload, TimelineItem, TodoItem, ToolCallDetail, ToolInput, WorkspaceDescriptor,
+    WorkspaceDiffStat, format_readable_value,
+};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use serde::Deserialize;
+use serde_json::{Map, Number, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock};
+
+pub const TURBOPASEO_PROTOCOL_VERSION: u8 = 1;
+pub const TP_MAGIC: u8 = 0x54;
+const TP_COMP_NONE: u8 = 0x00;
+const TP_COMP_DEFLATE_RAW: u8 = 0x01;
+const TP_COMP_LZ4: u8 = 0x02;
+const TP_COMP_MASK: u8 = 0x03;
+const TP_FLAG_BATCH: u8 = 0x04;
+const TP_MIN_COMPRESS_BYTES: usize = 128;
+const TP_LZ4_MAX_BYTES: usize = 65536;
+const TP_MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
+const INTERN_DYNAMIC_START: usize = 128;
+const INTERN_TABLE_SIZE: usize = 4096;
+const INTERN_MIN_BYTES: usize = 2;
+const INTERN_MAX_BYTES: usize = 256;
+
+pub mod s2c {
+    pub const PONG: u8 = 0x02;
+    pub const AGENT_STREAM_TEXT: u8 = 0x03;
+    pub const AGENT_STREAM_ITEM: u8 = 0x04;
+    pub const AGENT_UPSERT: u8 = 0x05;
+    pub const AGENT_REMOVE: u8 = 0x06;
+    pub const WORKSPACE_UPSERT: u8 = 0x07;
+    pub const WORKSPACE_REMOVE: u8 = 0x08;
+    pub const FETCH_AGENTS_RESP: u8 = 0x09;
+    pub const FETCH_WORKSPACES_RESP: u8 = 0x0a;
+    pub const FETCH_TIMELINE_RESP: u8 = 0x0b;
+    pub const FILE_EXPLORER_RESP: u8 = 0x0c;
+    pub const PROJECTS_LIST: u8 = 0x0d;
+    pub const SEND_MSG_RESP: u8 = 0x0e;
+    pub const SUBSCRIPTION_RESP: u8 = 0x0f;
+    pub const TIMELINE_INVALIDATE: u8 = 0x10;
+    pub const RPC_ERROR: u8 = 0x11;
+    pub const BACKGROUND_WORK: u8 = 0x12;
+    pub const GENERIC_SESSION: u8 = 0x1e;
+    pub const GENERIC_TOP: u8 = 0x1f;
+}
+
+pub mod c2s {
+    pub const PING: u8 = 0x02;
+    pub const HEARTBEAT: u8 = 0x03;
+    pub const SEND_MESSAGE: u8 = 0x04;
+    pub const FETCH_TIMELINE: u8 = 0x05;
+    pub const SUBSCRIBE_TIMELINE: u8 = 0x06;
+    pub const FETCH_AGENTS: u8 = 0x07;
+    pub const FETCH_WORKSPACES: u8 = 0x08;
+    pub const SIMPLE_REQ: u8 = 0x09;
+    pub const RELEASE_SUB: u8 = 0x0a;
+    pub const SET_EVENT_SUBS: u8 = 0x0b;
+    pub const FILE_EXPLORER: u8 = 0x0c;
+    pub const AGENT_ACTION: u8 = 0x0d;
+    pub const TERMINAL_INPUT: u8 = 0x0e;
+    pub const GENERIC: u8 = 0x1e;
+}
+
+pub mod simple_req {
+    pub const PROJECT_LIST: u8 = 0;
+    pub const GET_PROVIDERS_SNAPSHOT: u8 = 1;
+    pub const DAEMON_GET_STATUS: u8 = 2;
+    pub const GET_DAEMON_CONFIG: u8 = 3;
+    pub const PLUGIN_LIST: u8 = 4;
+    pub const PLUGIN_CATALOG_GET: u8 = 5;
+    pub const SCHEDULE_LIST: u8 = 6;
+}
+
+pub mod agent_action {
+    pub const CLEAR_ATTENTION: u8 = 0;
+    pub const CANCEL: u8 = 1;
+    pub const ARCHIVE: u8 = 2;
+    pub const DELETE: u8 = 3;
+    pub const RELOAD: u8 = 4;
+}
+
+const STATIC_INTERN: [&str; 96] = [
+    // 0..7 providers
+    "claude",
+    "codex",
+    "opencode",
+    "cursor",
+    "pi",
+    "gemini",
+    "copilot",
+    "unknown",
+    // 8..19 statuses
+    "idle",
+    "running",
+    "waiting",
+    "done",
+    "error",
+    "completed",
+    "pending",
+    "failed",
+    "in_progress",
+    "active",
+    "initializing",
+    "closed",
+    // 20..29 kinds & directions
+    "worktree",
+    "local",
+    "git",
+    "file",
+    "directory",
+    "upsert",
+    "remove",
+    "tail",
+    "before",
+    "after",
+    // 30..45 tool names
+    "Bash",
+    "Read",
+    "Edit",
+    "Write",
+    "Glob",
+    "Grep",
+    "WebFetch",
+    "WebSearch",
+    "Task",
+    "TodoWrite",
+    "Agent",
+    "MultiEdit",
+    "NotebookEdit",
+    "LS",
+    "KillShell",
+    "BashOutput",
+    // 46..57 detail & timeline kinds
+    "shell",
+    "read",
+    "edit",
+    "write",
+    "search",
+    "work",
+    "user_message",
+    "assistant_message",
+    "reasoning",
+    "tool_call",
+    "notification",
+    "compaction",
+    // 58..71 protocol & forge terms
+    "provider_switch",
+    "plugin",
+    "todo",
+    "timeline",
+    "queue",
+    "steer",
+    "canonical",
+    "open",
+    "merged",
+    "github",
+    "gitlab",
+    "gitea",
+    "SUCCESS",
+    "FAILURE",
+    // 72..87 checks, permissions, logs, common keys
+    "PENDING",
+    "APPROVED",
+    "CHANGES_REQUESTED",
+    "MERGEABLE",
+    "CONFLICTING",
+    "permission_requested",
+    "permission_resolved",
+    "allow",
+    "deny",
+    "allow_once",
+    "allow_always",
+    "info",
+    "warn",
+    "type",
+    "id",
+    "status",
+    // 88..95 common keys
+    "name",
+    "path",
+    "cwd",
+    "text",
+    "error",
+    "message",
+    "requestId",
+    "subscriptionId",
+];
+
+fn static_intern_map() -> &'static HashMap<&'static str, u16> {
+    static MAP: OnceLock<HashMap<&'static str, u16>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = HashMap::with_capacity(STATIC_INTERN.len());
+        for (i, &s) in STATIC_INTERN.iter().enumerate() {
+            map.entry(s).or_insert(i as u16);
+        }
+        map
+    })
+}
+
+/// Compact timestamp representation that avoids eager calendar formatting and
+/// heap allocation on hot streaming and delta paths, while formatting to exact
+/// ISO-8601 strings on demand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TpTimestamp {
+    Empty,
+    EpochMs(i64),
+    EpochSec(i64),
+    Text(Arc<str>),
+}
+
+impl TpTimestamp {
+    #[inline]
+    pub fn to_iso_string(&self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::EpochMs(ms) => format_iso_ms(*ms),
+            Self::EpochSec(sec) => format_iso_sec(*sec),
+            Self::Text(s) => s.as_ref().to_owned(),
+        }
+    }
+}
+
+/// Fast inline delta for the common `agent_update` fields (`status`, `updated_at`,
+/// `last_usage`, `waiting_on`, `requires_attention`), avoiding heap `Box<AgentDelta>`.
+#[derive(Clone, Debug, Default)]
+pub struct AgentFastDelta {
+    pub id: Arc<str>,
+    pub is_status: bool,
+    pub updated_at: Option<TpTimestamp>,
+    pub status: Option<Arc<str>>,
+    pub last_usage: Option<Box<AgentUsage>>,
+    pub waiting_on: Option<usize>,
+    pub requires_attention: Option<bool>,
+}
+
+impl AgentFastDelta {
+    #[inline]
+    pub fn apply_to(self, agent: &mut AgentSnapshot) {
+        if let Some(ts) = self.updated_at {
+            agent.updated_at = Some(ts.to_iso_string());
+        }
+        if let Some(st) = self.status {
+            agent.status.clear();
+            agent.status.push_str(&st);
+        }
+        if let Some(u) = self.last_usage {
+            agent.last_usage = Some(*u);
+        }
+        if let Some(w) = self.waiting_on {
+            agent.waiting_on = Some(w);
+        }
+        if let Some(att) = self.requires_attention {
+            agent.requires_attention = Some(att);
+        }
+    }
+
+    pub fn into_snapshot(self) -> AgentSnapshot {
+        let mut snap = AgentSnapshot { id: self.id.as_ref().to_owned(), ..Default::default() };
+        self.apply_to(&mut snap);
+        snap
+    }
+}
+
+/// Fast inline delta for the common `workspace_update` fields (`status`, `updated_at`,
+/// `activity_at`, `diff_stat`), avoiding heap `Box<WorkspaceDelta>`.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceFastDelta {
+    pub id: Arc<str>,
+    pub status: Option<Arc<str>>,
+    pub activity_at: Option<TpTimestamp>,
+    pub updated_at: Option<TpTimestamp>,
+    pub diff_stat: Option<WorkspaceDiffStat>,
+}
+
+impl WorkspaceFastDelta {
+    #[inline]
+    pub fn apply_to(self, ws: &mut WorkspaceDescriptor) {
+        if let Some(st) = self.status {
+            ws.status.clear();
+            ws.status.push_str(&st);
+        }
+        if let Some(ts) = self.activity_at {
+            ws.activity_at = Some(ts.to_iso_string());
+        }
+        if let Some(ts) = self.updated_at {
+            ws.updated_at = Some(ts.to_iso_string());
+        }
+        if let Some(ds) = self.diff_stat {
+            ws.diff_stat = Some(ds);
+        }
+    }
+
+    pub fn into_descriptor(self) -> WorkspaceDescriptor {
+        let mut ws = WorkspaceDescriptor { id: self.id.as_ref().to_owned(), ..Default::default() };
+        self.apply_to(&mut ws);
+        ws
+    }
+}
+
+/// Bitmasks eligible for the zero-Box inline fast delta paths.
+const AGENT_FAST_DELTA_MASK: u64 = (1 << 7) | (1 << 9) | (1 << 11) | (1 << 17) | (1 << 21);
+const WORKSPACE_FAST_DELTA_MASK: u64 = (1 << 14) | (1 << 15) | (1 << 17) | (1 << 19);
+
+/// Sparse in-place delta for an existing `AgentSnapshot`.
+/// Only fields present in `changed` are populated; fields in `cleared` are reset.
+#[derive(Clone, Debug, Default)]
+pub struct AgentDelta {
+    pub id: String,
+    pub changed: u64,
+    pub cleared: u64,
+    pub is_status: bool,
+    pub project: Option<ProjectPlacement>,
+    pub provider: Option<String>,
+    pub cwd: Option<String>,
+    pub workspace_id: Option<String>,
+    pub model: Option<String>,
+    pub thinking_option_id: Option<String>,
+    pub effective_thinking_option_id: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub last_user_message_at: Option<String>,
+    pub status: Option<String>,
+    pub background_work: Option<BackgroundWorkSummary>,
+    pub waiting_on: Option<usize>,
+    pub current_mode_id: Option<String>,
+    pub available_modes: Option<Vec<AgentMode>>,
+    pub pending_permissions: Option<Vec<AgentPermissionRequest>>,
+    pub persistence: Option<Value>,
+    pub runtime_info: Option<AgentRuntimeInfo>,
+    pub last_usage: Option<AgentUsage>,
+    pub last_error: Option<String>,
+    pub title: Option<String>,
+    pub labels: Option<BTreeMap<String, String>>,
+    pub requires_attention: Option<bool>,
+    pub attention_reason: Option<String>,
+    pub archived_at: Option<String>,
+    pub background: Option<bool>,
+    pub metadata: Option<BTreeMap<String, Value>>,
+}
+
+impl AgentDelta {
+    pub fn apply_to(self, agent: &mut AgentSnapshot) {
+        let cleared = self.cleared;
+        if cleared != 0 {
+            if cleared & (1 << 0) != 0 { agent.provider.clear(); }
+            if cleared & (1 << 1) != 0 { agent.cwd.clear(); }
+            if cleared & (1 << 2) != 0 { agent.workspace_id = None; }
+            if cleared & (1 << 3) != 0 { agent.model = None; }
+            if cleared & (1 << 4) != 0 { agent.thinking_option_id = None; }
+            if cleared & (1 << 5) != 0 { agent.effective_thinking_option_id = None; }
+            if cleared & (1 << 6) != 0 { agent.created_at = None; }
+            if cleared & (1 << 7) != 0 { agent.updated_at = None; }
+            if cleared & (1 << 8) != 0 { agent.last_user_message_at = None; }
+            if cleared & (1 << 9) != 0 { agent.status.clear(); }
+            if cleared & (1 << 10) != 0 { agent.background_work = None; }
+            if cleared & (1 << 11) != 0 { agent.waiting_on = None; }
+            if cleared & (1 << 12) != 0 { agent.current_mode_id = None; }
+            if cleared & (1 << 13) != 0 { agent.available_modes = None; }
+            if cleared & (1 << 14) != 0 { agent.pending_permissions = None; }
+            if cleared & (1 << 15) != 0 { agent.persistence = None; }
+            if cleared & (1 << 16) != 0 { agent.runtime_info = None; }
+            if cleared & (1 << 17) != 0 { agent.last_usage = None; }
+            if cleared & (1 << 18) != 0 { agent.last_error = None; }
+            if cleared & (1 << 19) != 0 { agent.title = None; }
+            if cleared & (1 << 20) != 0 { agent.labels = None; }
+            if cleared & (1 << 21) != 0 { agent.requires_attention = None; }
+            if cleared & (1 << 22) != 0 { agent.attention_reason = None; }
+            if cleared & (1 << 23) != 0 { agent.archived_at = None; }
+            if cleared & (1 << 24) != 0 { agent.background = None; }
+            if cleared & (1 << 25) != 0 { agent.metadata.clear(); }
+        }
+        if let Some(v) = self.provider { agent.provider = v; }
+        if let Some(v) = self.cwd { agent.cwd = v; }
+        if let Some(v) = self.workspace_id { agent.workspace_id = Some(v); }
+        if let Some(v) = self.model { agent.model = Some(v); }
+        if let Some(v) = self.thinking_option_id { agent.thinking_option_id = Some(v); }
+        if let Some(v) = self.effective_thinking_option_id { agent.effective_thinking_option_id = Some(v); }
+        if let Some(v) = self.created_at { agent.created_at = Some(v); }
+        if let Some(v) = self.updated_at { agent.updated_at = Some(v); }
+        if let Some(v) = self.last_user_message_at { agent.last_user_message_at = Some(v); }
+        if let Some(v) = self.status { agent.status = v; }
+        if let Some(v) = self.background_work { agent.background_work = Some(v); }
+        if let Some(v) = self.waiting_on { agent.waiting_on = Some(v); }
+        if let Some(v) = self.current_mode_id { agent.current_mode_id = Some(v); }
+        if let Some(v) = self.available_modes { agent.available_modes = Some(v); }
+        if let Some(v) = self.pending_permissions { agent.pending_permissions = Some(v); }
+        if let Some(v) = self.persistence { agent.persistence = Some(v); }
+        if let Some(v) = self.runtime_info { agent.runtime_info = Some(v); }
+        if let Some(v) = self.last_usage { agent.last_usage = Some(v); }
+        if let Some(v) = self.last_error { agent.last_error = Some(v); }
+        if let Some(v) = self.title { agent.title = Some(v); }
+        if let Some(v) = self.labels { agent.labels = Some(v); }
+        if let Some(v) = self.requires_attention { agent.requires_attention = Some(v); }
+        if let Some(v) = self.attention_reason { agent.attention_reason = Some(v); }
+        if let Some(v) = self.archived_at { agent.archived_at = Some(v); }
+        if let Some(v) = self.background { agent.background = Some(v); }
+        if let Some(v) = self.metadata { agent.metadata = v; }
+    }
+
+    pub fn into_snapshot(self) -> AgentSnapshot {
+        let mut snap = AgentSnapshot { id: self.id.clone(), ..Default::default() };
+        self.apply_to(&mut snap);
+        snap
+    }
+}
+
+/// Sparse in-place delta for an existing `WorkspaceDescriptor`.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceDelta {
+    pub id: String,
+    pub changed: u64,
+    pub cleared: u64,
+    pub project_id: Option<String>,
+    pub project_display_name: Option<String>,
+    pub project_custom_name: Option<String>,
+    pub project_root_path: Option<String>,
+    pub workspace_directory: Option<String>,
+    pub worktree_slug: Option<String>,
+    pub project_kind: Option<String>,
+    pub workspace_kind: Option<String>,
+    pub name: Option<String>,
+    pub title: Option<String>,
+    pub branch: Option<String>,
+    pub pinned_at: Option<String>,
+    pub background: Option<bool>,
+    pub archiving_at: Option<String>,
+    pub status: Option<String>,
+    pub activity_at: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub last_user_message_at: Option<String>,
+    pub diff_stat: Option<WorkspaceDiffStat>,
+    pub project: Option<ProjectPlacement>,
+    pub git_runtime: Option<Value>,
+    pub forge: Option<String>,
+    pub github_runtime: Option<ForgeRuntime>,
+}
+
+impl WorkspaceDelta {
+    pub fn apply_to(self, ws: &mut WorkspaceDescriptor) {
+        let cleared = self.cleared;
+        if cleared != 0 {
+            if cleared & (1 << 0) != 0 { ws.project_id = None; }
+            if cleared & (1 << 1) != 0 { ws.project_display_name = None; }
+            if cleared & (1 << 2) != 0 { ws.project_custom_name = None; }
+            if cleared & (1 << 3) != 0 { ws.project_root_path = None; }
+            if cleared & (1 << 4) != 0 { ws.workspace_directory = None; }
+            if cleared & (1 << 5) != 0 { ws.worktree_slug = None; }
+            if cleared & (1 << 6) != 0 { ws.project_kind = None; }
+            if cleared & (1 << 7) != 0 { ws.workspace_kind.clear(); }
+            if cleared & (1 << 8) != 0 { ws.name.clear(); }
+            if cleared & (1 << 9) != 0 { ws.title = None; }
+            if cleared & (1 << 10) != 0 { ws.branch = None; }
+            if cleared & (1 << 11) != 0 { ws.pinned_at = None; }
+            if cleared & (1 << 12) != 0 { ws.background = None; }
+            if cleared & (1 << 13) != 0 { ws.archiving_at = None; }
+            if cleared & (1 << 14) != 0 { ws.status.clear(); }
+            if cleared & (1 << 15) != 0 { ws.activity_at = None; }
+            if cleared & (1 << 16) != 0 { ws.created_at = None; }
+            if cleared & (1 << 17) != 0 { ws.updated_at = None; }
+            if cleared & (1 << 18) != 0 { ws.last_user_message_at = None; }
+            if cleared & (1 << 19) != 0 { ws.diff_stat = None; }
+            if cleared & (1 << 20) != 0 { ws.project = None; }
+            if cleared & (1 << 21) != 0 { ws.git_runtime = None; }
+            if cleared & (1 << 22) != 0 { ws.forge = None; }
+            if cleared & (1 << 23) != 0 { ws.github_runtime = None; }
+        }
+        if let Some(v) = self.project_id { ws.project_id = Some(v); }
+        if let Some(v) = self.project_display_name { ws.project_display_name = Some(v); }
+        if let Some(v) = self.project_custom_name { ws.project_custom_name = Some(v); }
+        if let Some(v) = self.project_root_path { ws.project_root_path = Some(v); }
+        if let Some(v) = self.workspace_directory { ws.workspace_directory = Some(v); }
+        if let Some(v) = self.worktree_slug { ws.worktree_slug = Some(v); }
+        if let Some(v) = self.project_kind { ws.project_kind = Some(v); }
+        if let Some(v) = self.workspace_kind { ws.workspace_kind = v; }
+        if let Some(v) = self.name { ws.name = v; }
+        if let Some(v) = self.title { ws.title = Some(v); }
+        if let Some(v) = self.branch { ws.branch = Some(v); }
+        if let Some(v) = self.pinned_at { ws.pinned_at = Some(v); }
+        if let Some(v) = self.background { ws.background = Some(v); }
+        if let Some(v) = self.archiving_at { ws.archiving_at = Some(v); }
+        if let Some(v) = self.status { ws.status = v; }
+        if let Some(v) = self.activity_at { ws.activity_at = Some(v); }
+        if let Some(v) = self.created_at { ws.created_at = Some(v); }
+        if let Some(v) = self.updated_at { ws.updated_at = Some(v); }
+        if let Some(v) = self.last_user_message_at { ws.last_user_message_at = Some(v); }
+        if let Some(v) = self.diff_stat { ws.diff_stat = Some(v); }
+        if let Some(v) = self.project { ws.project = Some(v); }
+        if let Some(v) = self.git_runtime { ws.git_runtime = Some(v); }
+        if let Some(v) = self.forge { ws.forge = Some(v); }
+        if let Some(v) = self.github_runtime { ws.github_runtime = Some(v); }
+    }
+
+    pub fn into_descriptor(self) -> WorkspaceDescriptor {
+        let mut ws = WorkspaceDescriptor { id: self.id.clone(), ..Default::default() };
+        self.apply_to(&mut ws);
+        ws
+    }
+}
+
+#[derive(Debug)]
+pub enum AgentSnapshotOrDelta {
+    Full(Box<AgentSnapshot>, Option<Box<ProjectPlacement>>),
+    FastDelta(AgentFastDelta),
+    Delta(Box<AgentDelta>),
+}
+
+#[derive(Debug)]
+pub enum WorkspaceOrDelta {
+    Full(Box<WorkspaceDescriptor>),
+    FastDelta(WorkspaceFastDelta),
+    Delta(Box<WorkspaceDelta>),
+}
+
+#[derive(Debug)]
+pub enum TpStreamEvent {
+    Timeline(TimelineItem),
+    PermissionRequested(AgentPermissionRequest),
+    PermissionResolved(String),
+    Other(Value),
+}
+
+#[derive(Debug)]
+pub enum TpInboundMessage {
+    Pong {
+        request_id: Arc<str>,
+        client_sent_at: u64,
+        server_timestamp: u64,
+    },
+    /// Ultra-low-allocation live text delta (unchanged metadata shared via `Arc<str>`).
+    AgentStreamText {
+        agent_id: Arc<str>,
+        timestamp: TpTimestamp,
+        epoch: Arc<str>,
+        seq: Option<u64>,
+        kind: u8,
+        message_id: Option<Arc<str>>,
+        client_message_id: Option<String>,
+        text: String,
+    },
+    AgentStream {
+        agent_id: String,
+        timestamp: String,
+        cursor: Option<TimelineCursor>,
+        event: Box<TpStreamEvent>,
+    },
+    AgentUpsert {
+        agent: Box<AgentSnapshot>,
+        project: Option<Box<ProjectPlacement>>,
+        is_status: bool,
+    },
+    AgentFastDelta(AgentFastDelta),
+    AgentDelta(Box<AgentDelta>),
+    AgentRemove(String),
+    WorkspaceUpsert(Box<WorkspaceDescriptor>),
+    WorkspaceFastDelta(WorkspaceFastDelta),
+    WorkspaceDelta(Box<WorkspaceDelta>),
+    WorkspaceRemove {
+        id: String,
+        empty_project: Option<Box<ProjectDescriptor>>,
+        removed_project_id: Option<String>,
+    },
+    FetchAgentsResponse {
+        request_id: Option<String>,
+        subscription_id: Option<String>,
+        error: Option<String>,
+        entries: Vec<AgentSnapshotOrDelta>,
+    },
+    FetchWorkspacesResponse {
+        request_id: Option<String>,
+        subscription_id: Option<String>,
+        error: Option<String>,
+        workspaces: Vec<WorkspaceOrDelta>,
+        empty_projects: Vec<ProjectDescriptor>,
+    },
+    FetchTimelineResponse {
+        request_id: Option<String>,
+        agent_id: String,
+        is_before: bool,
+        is_after: bool,
+        reset: bool,
+        has_older: bool,
+        has_newer: bool,
+        window_max_seq: Option<u64>,
+        error: Option<String>,
+        start: Option<TimelineCursor>,
+        end: Option<TimelineCursor>,
+        entries: Vec<TimelineEntryPayload>,
+    },
+    FileExplorerResponse {
+        request_id: Option<String>,
+        cwd: String,
+        path: String,
+        is_file: bool,
+        error: Option<String>,
+        content: String,
+        entries: Vec<FileEntry>,
+    },
+    ProjectsList {
+        request_id: String,
+        projects: Vec<ProjectDescriptor>,
+    },
+    SendMessageResponse {
+        request_id: String,
+        accepted: bool,
+        refused: bool,
+        delivery_status: Option<String>,
+        error: Option<String>,
+    },
+    SubscriptionResponse {
+        /// 0 = timeline, 1 = events, 2 = browser_host
+        kind: u8,
+        request_id: Option<String>,
+        subscription_id: Option<String>,
+        error: Option<String>,
+    },
+    TimelineInvalidate {
+        agent_id: String,
+        is_rewind: bool,
+    },
+    RpcError {
+        request_id: Option<String>,
+        error: String,
+        code: Option<String>,
+    },
+    BackgroundWork {
+        agent_id: String,
+        items: Vec<BackgroundWorkItem>,
+    },
+    GenericSession {
+        msg_type: String,
+        payload: Value,
+    },
+    GenericTop(Value),
+}
+
+/// Zero-allocation borrowed view for hot streaming/delta messages passed to
+/// `TurbopaseoClientSession::decode_frame_ref`. Cold/bulk messages fall back to `Owned`.
+#[derive(Debug)]
+pub enum TpInboundRef<'a> {
+    Pong {
+        request_id: &'a str,
+        client_sent_at: u64,
+        server_timestamp: u64,
+    },
+    AgentStreamText {
+        agent_id: &'a str,
+        timestamp: TpTimestampRef<'a>,
+        epoch: &'a str,
+        seq: Option<u64>,
+        kind: u8,
+        message_id: Option<&'a str>,
+        client_message_id: Option<&'a str>,
+        text: &'a str,
+    },
+    AgentFastDelta {
+        id: &'a str,
+        is_status: bool,
+        updated_at: Option<TpTimestampRef<'a>>,
+        status: Option<&'a str>,
+        last_usage: Option<AgentUsage>,
+        waiting_on: Option<usize>,
+        requires_attention: Option<bool>,
+    },
+    WorkspaceFastDelta {
+        id: &'a str,
+        status: Option<&'a str>,
+        activity_at: Option<TpTimestampRef<'a>>,
+        updated_at: Option<TpTimestampRef<'a>>,
+        diff_stat: Option<WorkspaceDiffStat>,
+    },
+    Owned(TpInboundMessage),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TpTimestampRef<'a> {
+    Empty,
+    EpochMs(i64),
+    EpochSec(i64),
+    Text(&'a str),
+}
+
+impl<'a> TpTimestampRef<'a> {
+    #[inline]
+    pub fn to_iso_string(self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::EpochMs(ms) => format_iso_ms(ms),
+            Self::EpochSec(sec) => format_iso_sec(sec),
+            Self::Text(s) => s.to_owned(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fast Pure-Rust LZ4 Block Codec (Zero C/zlib Overhead, ~3-4 GB/s Decompress)
+// ---------------------------------------------------------------------------
+
+fn lz4_decompress_block(
+    src: &[u8],
+    dst: &mut Vec<u8>,
+    expected_len: usize,
+) -> Result<(), &'static str> {
+    dst.clear();
+    dst.reserve(expected_len);
+    let src_len = src.len();
+    let mut ip = 0usize;
+    while ip < src_len {
+        let token = src[ip];
+        ip += 1;
+        let mut lit_len = (token >> 4) as usize;
+        if lit_len == 15 {
+            loop {
+                let b = *src.get(ip).ok_or("truncated lz4 literal len")?;
+                ip += 1;
+                lit_len = lit_len.checked_add(b as usize).ok_or("lz4 literal overflow")?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        let lit_end = ip.checked_add(lit_len).ok_or("lz4 literal bounds")?;
+        if lit_end > src_len || dst.len() + lit_len > expected_len {
+            return Err("invalid lz4 literal bounds");
+        }
+        if lit_len > 0 {
+            dst.extend_from_slice(&src[ip..lit_end]);
+            ip = lit_end;
+        }
+        if ip >= src_len {
+            break;
+        }
+        if ip + 2 > src_len {
+            return Err("truncated lz4 offset");
+        }
+        let offset = u16::from_le_bytes([src[ip], src[ip + 1]]) as usize;
+        ip += 2;
+        if offset == 0 || offset > dst.len() {
+            return Err("invalid lz4 offset");
+        }
+        let mut match_len = (token & 0x0f) as usize + 4;
+        if (token & 0x0f) == 15 {
+            loop {
+                let b = *src.get(ip).ok_or("truncated lz4 match len")?;
+                ip += 1;
+                match_len = match_len.checked_add(b as usize).ok_or("lz4 match overflow")?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        if dst.len() + match_len > expected_len {
+            return Err("lz4 output overflow");
+        }
+        let match_start = dst.len() - offset;
+        if offset >= match_len {
+            dst.extend_from_within(match_start..match_start + match_len);
+        } else {
+            // Overlapping RLE copy
+            let mut m = match_start;
+            for _ in 0..match_len {
+                let byte = dst[m];
+                dst.push(byte);
+                m += 1;
+            }
+        }
+    }
+    if dst.len() != expected_len {
+        return Err("lz4 decompressed length mismatch");
+    }
+    Ok(())
+}
+
+fn lz4_compress_block(src: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let src_len = src.len();
+    out.reserve(src_len + (src_len >> 8) + 16);
+    let mut hash_table = [-1i32; 4096];
+    let mut ip = 0usize;
+    let mut anchor = 0usize;
+    let mflimit = src_len.saturating_sub(12);
+    let matchlimit = src_len.saturating_sub(5);
+
+    while ip < mflimit {
+        let v = u32::from_le_bytes([src[ip], src[ip + 1], src[ip + 2], src[ip + 3]]);
+        let h = ((v.wrapping_mul(2654435761)) >> 20) as usize & 4095;
+        let ref_pos = hash_table[h];
+        hash_table[h] = ip as i32;
+        if ref_pos >= 0 {
+            let r = ref_pos as usize;
+            let offset = ip - r;
+            if offset < 65535 && src[r..r + 4] == src[ip..ip + 4] {
+                let mut mlen = 4usize;
+                while ip + mlen < matchlimit && src[r + mlen] == src[ip + mlen] {
+                    mlen += 1;
+                }
+                let lit_len = ip - anchor;
+                let token_pos = out.len();
+                let mut tok = (lit_len.min(15) as u8) << 4;
+                out.push(0);
+                if lit_len >= 15 {
+                    let mut rem = lit_len - 15;
+                    while rem >= 255 {
+                        out.push(255);
+                        rem -= 255;
+                    }
+                    out.push(rem as u8);
+                }
+                if lit_len > 0 {
+                    out.extend_from_slice(&src[anchor..ip]);
+                }
+                out.extend_from_slice(&(offset as u16).to_le_bytes());
+                let ml = mlen - 4;
+                tok |= ml.min(15) as u8;
+                out[token_pos] = tok;
+                if ml >= 15 {
+                    let mut rem = ml - 15;
+                    while rem >= 255 {
+                        out.push(255);
+                        rem -= 255;
+                    }
+                    out.push(rem as u8);
+                }
+                ip += mlen;
+                anchor = ip;
+                continue;
+            }
+        }
+        ip += 1;
+    }
+
+    let lit_len = src_len - anchor;
+    out.push((lit_len.min(15) as u8) << 4);
+    if lit_len >= 15 {
+        let mut rem = lit_len - 15;
+        while rem >= 255 {
+            out.push(255);
+            rem -= 255;
+        }
+        out.push(rem as u8);
+    }
+    if lit_len > 0 {
+        out.extend_from_slice(&src[anchor..src_len]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Low-level ByteReader & ByteWriter
+// ---------------------------------------------------------------------------
+
+struct ByteReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    #[inline(always)]
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    #[inline(always)]
+    fn remaining(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    #[inline(always)]
+    fn u8(&mut self) -> Result<u8, &'static str> {
+        let b = *self.buf.get(self.pos).ok_or("truncated u8")?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    #[inline(always)]
+    fn varuint(&mut self) -> Result<u64, &'static str> {
+        let b0 = self.u8()?;
+        if b0 < 0x80 {
+            return Ok(b0 as u64);
+        }
+        let mut result = (b0 & 0x7f) as u64;
+        let mut shift = 7u32;
+        while shift < 64 {
+            let b = self.u8()?;
+            result |= ((b & 0x7f) as u64) << shift;
+            if b < 0x80 {
+                return Ok(result);
+            }
+            shift += 7;
+        }
+        Err("varuint overflow")
+    }
+
+    #[inline(always)]
+    fn varsint(&mut self) -> Result<i64, &'static str> {
+        let zz = self.varuint()?;
+        Ok(((zz >> 1) as i64) ^ (-((zz & 1) as i64)))
+    }
+
+    #[inline]
+    fn f64(&mut self) -> Result<f64, &'static str> {
+        let end = self.pos.checked_add(8).ok_or("truncated f64")?;
+        let bytes: [u8; 8] = self
+            .buf
+            .get(self.pos..end)
+            .ok_or("truncated f64")?
+            .try_into()
+            .unwrap();
+        self.pos = end;
+        Ok(f64::from_le_bytes(bytes))
+    }
+
+    #[inline(always)]
+    fn slice(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
+        let end = self.pos.checked_add(len).ok_or("truncated slice")?;
+        let s = self.buf.get(self.pos..end).ok_or("truncated slice")?;
+        self.pos = end;
+        Ok(s)
+    }
+
+    #[inline(always)]
+    fn utf8_str(&mut self, len: usize) -> Result<&'a str, &'static str> {
+        let bytes = self.slice(len)?;
+        std::str::from_utf8(bytes).map_err(|_| "invalid utf-8")
+    }
+
+    #[inline(always)]
+    fn raw_str(&mut self) -> Result<String, &'static str> {
+        let len = self.varuint()? as usize;
+        if len == 0 {
+            return Ok(String::new());
+        }
+        Ok(self.utf8_str(len)?.to_owned())
+    }
+}
+
+#[inline(always)]
+fn write_varuint(out: &mut Vec<u8>, mut v: u64) {
+    if v < 0x80 {
+        out.push(v as u8);
+        return;
+    }
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+#[inline(always)]
+fn write_varsint(out: &mut Vec<u8>, v: i64) {
+    let zz = ((v << 1) ^ (v >> 63)) as u64;
+    write_varuint(out, zz);
+}
+
+#[inline]
+fn write_raw_str(out: &mut Vec<u8>, s: &str) {
+    write_varuint(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Zero-Setup Connection-Scoped String Interning Tables
+// ---------------------------------------------------------------------------
+
+struct InternDecoder {
+    /// Contiguous arena storing dynamic interned string bytes (zero per-slot malloc!).
+    arena: Vec<u8>,
+    dyn_ranges: Vec<(u32, u32)>,
+    /// Lazily populated `Arc<str>` cache only for slots requested as `Arc<str>` (e.g. hot IDs).
+    dyn_arcs: Vec<Option<Arc<str>>>,
+    static_arcs: Vec<Option<Arc<str>>>,
+    next_slot: usize,
+}
+
+fn empty_arc() -> Arc<str> {
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+}
+
+impl InternDecoder {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            arena: Vec::new(),
+            dyn_ranges: Vec::new(),
+            dyn_arcs: Vec::new(),
+            static_arcs: Vec::new(),
+            next_slot: INTERN_DYNAMIC_START,
+        }
+    }
+
+    #[inline(always)]
+    fn push_dynamic(&mut self, raw: &str) -> usize {
+        let idx = self.next_slot - INTERN_DYNAMIC_START;
+        // Reset arena when wrapping full 3,968-slot ring and arena grows large
+        if self.arena.len() > 2 * 1024 * 1024 && idx == 0 {
+            self.arena.clear();
+        }
+        let start = self.arena.len() as u32;
+        self.arena.extend_from_slice(raw.as_bytes());
+        let end = self.arena.len() as u32;
+        if idx < self.dyn_ranges.len() {
+            self.dyn_ranges[idx] = (start, end);
+            if idx < self.dyn_arcs.len() {
+                self.dyn_arcs[idx] = None;
+            }
+        } else {
+            self.dyn_ranges.push((start, end));
+        }
+        self.next_slot = if self.next_slot == INTERN_TABLE_SIZE - 1 {
+            INTERN_DYNAMIC_START
+        } else {
+            self.next_slot + 1
+        };
+        idx
+    }
+
+    #[inline(always)]
+    fn read_arc(&mut self, r: &mut ByteReader<'_>) -> Result<Arc<str>, &'static str> {
+        let tag = r.varuint()? as usize;
+        if tag == 0 {
+            return Ok(empty_arc());
+        }
+        if (tag & 1) == 1 {
+            let id = tag >> 1;
+            if id < STATIC_INTERN.len() {
+                if self.static_arcs.len() <= id {
+                    self.static_arcs.resize(STATIC_INTERN.len(), None);
+                }
+                return Ok(Arc::clone(
+                    self.static_arcs[id].get_or_insert_with(|| Arc::from(STATIC_INTERN[id])),
+                ));
+            }
+            if id >= INTERN_DYNAMIC_START {
+                let idx = id - INTERN_DYNAMIC_START;
+                if let Some(&(start, end)) = self.dyn_ranges.get(idx) {
+                    if self.dyn_arcs.len() <= idx {
+                        self.dyn_arcs.resize(self.dyn_ranges.len(), None);
+                    }
+                    let arena = &self.arena;
+                    return Ok(Arc::clone(self.dyn_arcs[idx].get_or_insert_with(|| {
+                        // SAFETY: only valid UTF-8 slices are ever pushed into `arena`.
+                        let s = unsafe {
+                            std::str::from_utf8_unchecked(&arena[start as usize..end as usize])
+                        };
+                        Arc::from(s)
+                    })));
+                }
+            }
+            return Err("unassigned intern id");
+        }
+        let byte_len = tag >> 1;
+        let raw = r.utf8_str(byte_len)?;
+        let arc: Arc<str> = Arc::from(raw);
+        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+            let idx = self.push_dynamic(raw);
+            if self.dyn_arcs.len() <= idx {
+                self.dyn_arcs.resize(self.dyn_ranges.len(), None);
+            }
+            self.dyn_arcs[idx] = Some(Arc::clone(&arc));
+        }
+        Ok(arc)
+    }
+
+    #[inline(always)]
+    fn read_str(&mut self, r: &mut ByteReader<'_>) -> Result<String, &'static str> {
+        let tag = r.varuint()? as usize;
+        if tag == 0 {
+            return Ok(String::new());
+        }
+        if (tag & 1) == 1 {
+            let id = tag >> 1;
+            if id < STATIC_INTERN.len() {
+                return Ok(STATIC_INTERN[id].to_owned());
+            }
+            if id >= INTERN_DYNAMIC_START {
+                let idx = id - INTERN_DYNAMIC_START;
+                if let Some(&(start, end)) = self.dyn_ranges.get(idx) {
+                    // SAFETY: only valid UTF-8 slices are ever pushed into `arena`.
+                    let s = unsafe {
+                        std::str::from_utf8_unchecked(&self.arena[start as usize..end as usize])
+                    };
+                    return Ok(s.to_owned());
+                }
+            }
+            return Err("unassigned intern id");
+        }
+        let byte_len = tag >> 1;
+        let raw = r.utf8_str(byte_len)?;
+        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+            self.push_dynamic(raw);
+        }
+        Ok(raw.to_owned())
+    }
+
+    /// Zero-allocation intern lookup returning a slot reference (static, dynamic index, or literal slice).
+    #[inline(always)]
+    fn read_ref<'a>(&mut self, r: &mut ByteReader<'a>) -> Result<InternSlotRef<'a>, &'static str> {
+        let tag = r.varuint()? as usize;
+        if tag == 0 {
+            return Ok(InternSlotRef::Static(""));
+        }
+        if (tag & 1) == 1 {
+            let id = tag >> 1;
+            if id < STATIC_INTERN.len() {
+                return Ok(InternSlotRef::Static(STATIC_INTERN[id]));
+            }
+            if id >= INTERN_DYNAMIC_START {
+                let idx = id - INTERN_DYNAMIC_START;
+                if let Some(&(start, end)) = self.dyn_ranges.get(idx) {
+                    return Ok(InternSlotRef::Arena(start, end));
+                }
+            }
+            return Err("unassigned intern id");
+        }
+        let byte_len = tag >> 1;
+        let raw = r.utf8_str(byte_len)?;
+        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+            let idx = self.push_dynamic(raw);
+            let (start, end) = self.dyn_ranges[idx];
+            return Ok(InternSlotRef::Arena(start, end));
+        }
+        Ok(InternSlotRef::Slice(raw))
+    }
+
+    #[inline(always)]
+    fn resolve<'a>(&'a self, slot: InternSlotRef<'a>) -> &'a str {
+        match slot {
+            InternSlotRef::Static(s) => s,
+            InternSlotRef::Slice(s) => s,
+            InternSlotRef::Arena(start, end) => unsafe {
+                std::str::from_utf8_unchecked(&self.arena[start as usize..end as usize])
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InternSlotRef<'a> {
+    Static(&'static str),
+    Slice(&'a str),
+    Arena(u32, u32),
+}
+
+// ---------------------------------------------------------------------------
+// Sequential Request-ID Delta Codec (Zero Intern Table Pollution)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct ReqIdState {
+    last_prefix: String,
+    last_num: u64,
+    scratch: String,
+}
+
+impl ReqIdState {
+    #[inline]
+    fn write(&mut self, out: &mut Vec<u8>, s: &str) {
+        let b = s.as_bytes();
+        let len = b.len();
+        if len == 0 {
+            out.push(0x00);
+            return;
+        }
+        let mut split = len;
+        while split > 0 && b[split - 1].is_ascii_digit() {
+            split -= 1;
+        }
+        let digits = len - split;
+        if (1..=15).contains(&digits) && (digits == 1 || b[split] != b'0') {
+            let mut num = 0u64;
+            for &ch in &b[split..] {
+                num = num * 10 + (ch - b'0') as u64;
+            }
+            let prefix = &s[..split];
+            if prefix == self.last_prefix {
+                if num == self.last_num.wrapping_add(1) {
+                    self.last_num = num;
+                    out.push(0x01);
+                    return;
+                }
+                self.last_num = num;
+                out.push(0x02);
+                write_varuint(out, num);
+                return;
+            }
+            self.last_prefix.clear();
+            self.last_prefix.push_str(prefix);
+            self.last_num = num;
+            out.push(0x03);
+            write_raw_str(out, prefix);
+            write_varuint(out, num);
+            return;
+        }
+        out.push(0x04);
+        write_raw_str(out, s);
+    }
+
+    #[inline(always)]
+    fn format_into_scratch(&mut self) -> &str {
+        use std::fmt::Write;
+        self.scratch.clear();
+        self.scratch.push_str(&self.last_prefix);
+        let _ = write!(&mut self.scratch, "{}", self.last_num);
+        &self.scratch
+    }
+
+    #[inline(always)]
+    fn read_str(&mut self, r: &mut ByteReader<'_>) -> Result<String, &'static str> {
+        match r.u8()? {
+            0x00 => Ok(String::new()),
+            0x01 => {
+                self.last_num = self.last_num.wrapping_add(1);
+                Ok(self.format_into_scratch().to_owned())
+            }
+            0x02 => {
+                self.last_num = r.varuint()?;
+                Ok(self.format_into_scratch().to_owned())
+            }
+            0x03 => {
+                let len = r.varuint()? as usize;
+                let pref = r.utf8_str(len)?;
+                self.last_prefix.clear();
+                self.last_prefix.push_str(pref);
+                self.last_num = r.varuint()?;
+                Ok(self.format_into_scratch().to_owned())
+            }
+            0x04 => r.raw_str(),
+            _ => Err("invalid reqId tag"),
+        }
+    }
+
+    #[inline(always)]
+    fn read_arc(&mut self, r: &mut ByteReader<'_>) -> Result<Arc<str>, &'static str> {
+        match r.u8()? {
+            0x00 => Ok(empty_arc()),
+            0x01 => {
+                self.last_num = self.last_num.wrapping_add(1);
+                Ok(Arc::from(self.format_into_scratch()))
+            }
+            0x02 => {
+                self.last_num = r.varuint()?;
+                Ok(Arc::from(self.format_into_scratch()))
+            }
+            0x03 => {
+                let len = r.varuint()? as usize;
+                let pref = r.utf8_str(len)?;
+                self.last_prefix.clear();
+                self.last_prefix.push_str(pref);
+                self.last_num = r.varuint()?;
+                Ok(Arc::from(self.format_into_scratch()))
+            }
+            0x04 => {
+                let len = r.varuint()? as usize;
+                Ok(Arc::from(r.utf8_str(len)?))
+            }
+            _ => Err("invalid reqId tag"),
+        }
+    }
+
+    #[inline(always)]
+    fn read_ref<'a>(&'a mut self, r: &mut ByteReader<'a>) -> Result<&'a str, &'static str> {
+        match r.u8()? {
+            0x00 => Ok(""),
+            0x01 => {
+                self.last_num = self.last_num.wrapping_add(1);
+                Ok(self.format_into_scratch())
+            }
+            0x02 => {
+                self.last_num = r.varuint()?;
+                Ok(self.format_into_scratch())
+            }
+            0x03 => {
+                let len = r.varuint()? as usize;
+                let pref = r.utf8_str(len)?;
+                self.last_prefix.clear();
+                self.last_prefix.push_str(pref);
+                self.last_num = r.varuint()?;
+                Ok(self.format_into_scratch())
+            }
+            0x04 => {
+                let len = r.varuint()? as usize;
+                r.utf8_str(len)
+            }
+            _ => Err("invalid reqId tag"),
+        }
+    }
+}
+
+struct InternEncoder {
+    dyn_map: HashMap<String, u16>,
+    dyn_slots: Vec<String>,
+    next_slot: usize,
+}
+
+impl InternEncoder {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            dyn_map: HashMap::new(),
+            dyn_slots: Vec::new(),
+            next_slot: INTERN_DYNAMIC_START,
+        }
+    }
+
+    #[inline]
+    fn write(&mut self, out: &mut Vec<u8>, s: &str) {
+        if s.is_empty() {
+            out.push(0);
+            return;
+        }
+        if let Some(&id) = static_intern_map().get(s) {
+            write_varuint(out, ((id as u64) << 1) | 1);
+            return;
+        }
+        if let Some(&id) = self.dyn_map.get(s) {
+            write_varuint(out, ((id as u64) << 1) | 1);
+            return;
+        }
+        let byte_len = s.len();
+        write_varuint(out, (byte_len as u64) << 1);
+        out.extend_from_slice(s.as_bytes());
+        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+            let slot = self.next_slot;
+            let idx = slot - INTERN_DYNAMIC_START;
+            let owned = s.to_owned();
+            if idx < self.dyn_slots.len() {
+                let evicted = std::mem::replace(&mut self.dyn_slots[idx], owned.clone());
+                self.dyn_map.remove(&evicted);
+            } else {
+                self.dyn_slots.push(owned.clone());
+            }
+            self.dyn_map.insert(owned, slot as u16);
+            self.next_slot = if slot == INTERN_TABLE_SIZE - 1 {
+                INTERN_DYNAMIC_START
+            } else {
+                slot + 1
+            };
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fast Integer UTC Calendar (Howard Hinnant algorithm)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yr = if m <= 2 { y - 1 } else { y };
+    let era = yr.div_euclid(400);
+    let yoe = yr - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[inline]
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+#[inline]
+fn format_iso_ms_buf(ms: i64) -> [u8; 24] {
+    let secs = ms.div_euclid(1000);
+    let sub_ms = ms.rem_euclid(1000) as u32;
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400) as u32;
+    let (y, mo, d) = civil_from_days(days);
+    let h = sod / 3600;
+    let mi = (sod % 3600) / 60;
+    let s = sod % 60;
+    let y = y.clamp(0, 9999) as u32;
+    [
+        b'0' + (y / 1000) as u8,
+        b'0' + ((y / 100) % 10) as u8,
+        b'0' + ((y / 10) % 10) as u8,
+        b'0' + (y % 10) as u8,
+        b'-',
+        b'0' + (mo / 10) as u8,
+        b'0' + (mo % 10) as u8,
+        b'-',
+        b'0' + (d / 10) as u8,
+        b'0' + (d % 10) as u8,
+        b'T',
+        b'0' + (h / 10) as u8,
+        b'0' + (h % 10) as u8,
+        b':',
+        b'0' + (mi / 10) as u8,
+        b'0' + (mi % 10) as u8,
+        b':',
+        b'0' + (s / 10) as u8,
+        b'0' + (s % 10) as u8,
+        b'.',
+        b'0' + (sub_ms / 100) as u8,
+        b'0' + ((sub_ms / 10) % 10) as u8,
+        b'0' + (sub_ms % 10) as u8,
+        b'Z',
+    ]
+}
+
+#[inline]
+fn format_iso_sec_buf(secs: i64) -> [u8; 20] {
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400) as u32;
+    let (y, mo, d) = civil_from_days(days);
+    let h = sod / 3600;
+    let mi = (sod % 3600) / 60;
+    let s = sod % 60;
+    let y = y.clamp(0, 9999) as u32;
+    [
+        b'0' + (y / 1000) as u8,
+        b'0' + ((y / 100) % 10) as u8,
+        b'0' + ((y / 10) % 10) as u8,
+        b'0' + (y % 10) as u8,
+        b'-',
+        b'0' + (mo / 10) as u8,
+        b'0' + (mo % 10) as u8,
+        b'-',
+        b'0' + (d / 10) as u8,
+        b'0' + (d % 10) as u8,
+        b'T',
+        b'0' + (h / 10) as u8,
+        b'0' + (h % 10) as u8,
+        b':',
+        b'0' + (mi / 10) as u8,
+        b'0' + (mi % 10) as u8,
+        b':',
+        b'0' + (s / 10) as u8,
+        b'0' + (s % 10) as u8,
+        b'Z',
+    ]
+}
+
+#[inline]
+fn format_iso_ms(ms: i64) -> String {
+    let buf = format_iso_ms_buf(ms);
+    // SAFETY: all 24 bytes are ASCII digits and punctuation.
+    unsafe { std::str::from_utf8_unchecked(&buf) }.to_owned()
+}
+
+#[inline]
+fn format_iso_sec(secs: i64) -> String {
+    let buf = format_iso_sec_buf(secs);
+    // SAFETY: all 20 bytes are ASCII digits and punctuation.
+    unsafe { std::str::from_utf8_unchecked(&buf) }.to_owned()
+}
+
+fn parse_iso_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 24
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'.'
+        || b[23] != b'Z'
+    {
+        return None;
+    }
+    let d2 = |i: usize| -> Option<i64> {
+        let a = b[i].checked_sub(b'0')?;
+        let c = b[i + 1].checked_sub(b'0')?;
+        (a <= 9 && c <= 9).then_some((a * 10 + c) as i64)
+    };
+    let y = d2(0)? * 100 + d2(2)?;
+    let mo = d2(5)?;
+    let d = d2(8)?;
+    let h = d2(11)?;
+    let mi = d2(14)?;
+    let se = d2(17)?;
+    let ms = d2(20)? * 10 + (b[22].checked_sub(b'0').filter(|&x| x <= 9)? as i64);
+    if !(1970..=9999).contains(&y)
+        || !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || mi > 59
+        || se > 59
+    {
+        return None;
+    }
+    Some((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se) * 1000 + ms)
+}
+
+fn parse_iso_sec(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let d2 = |i: usize| -> Option<i64> {
+        let a = b[i].checked_sub(b'0')?;
+        let c = b[i + 1].checked_sub(b'0')?;
+        (a <= 9 && c <= 9).then_some((a * 10 + c) as i64)
+    };
+    let y = d2(0)? * 100 + d2(2)?;
+    let mo = d2(5)?;
+    let d = d2(8)?;
+    let h = d2(11)?;
+    let mi = d2(14)?;
+    let se = d2(17)?;
+    if !(1970..=9999).contains(&y)
+        || !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || mi > 59
+        || se > 59
+    {
+        return None;
+    }
+    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se)
+}
+
+#[derive(Default)]
+struct TimestampState {
+    last_ms: i64,
+    last_ms_buf: [u8; 24],
+    last_ms_valid: bool,
+    last_sec: i64,
+    last_sec_buf: [u8; 20],
+    last_sec_valid: bool,
+}
+
+impl TimestampState {
+    #[inline]
+    fn write(&mut self, out: &mut Vec<u8>, intern: &mut InternEncoder, s: &str) {
+        if s.is_empty() {
+            out.push(0x00);
+            return;
+        }
+        if s.len() == 24 {
+            if self.last_ms_valid && s.as_bytes() == &self.last_ms_buf {
+                out.push(0x02);
+                return;
+            }
+            if let Some(ms) = parse_iso_ms(s) {
+                let delta = ms - self.last_ms;
+                self.last_ms = ms;
+                self.last_ms_buf.copy_from_slice(s.as_bytes());
+                self.last_ms_valid = true;
+                out.push(0x01);
+                write_varsint(out, delta);
+                return;
+            }
+        } else if s.len() == 20 {
+            if self.last_sec_valid && s.as_bytes() == &self.last_sec_buf {
+                out.push(0x05);
+                return;
+            }
+            if let Some(sec) = parse_iso_sec(s) {
+                let delta = sec - self.last_sec;
+                self.last_sec = sec;
+                self.last_sec_buf.copy_from_slice(s.as_bytes());
+                self.last_sec_valid = true;
+                out.push(0x04);
+                write_varsint(out, delta);
+                return;
+            }
+        }
+        out.push(0x03);
+        intern.write(out, s);
+    }
+
+    #[inline(always)]
+    fn read_tp(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        intern: &mut InternDecoder,
+    ) -> Result<TpTimestamp, &'static str> {
+        match r.u8()? {
+            0x00 => Ok(TpTimestamp::Empty),
+            0x01 => {
+                let delta = r.varsint()?;
+                self.last_ms = self.last_ms.wrapping_add(delta);
+                self.last_ms_valid = false;
+                Ok(TpTimestamp::EpochMs(self.last_ms))
+            }
+            0x02 => Ok(TpTimestamp::EpochMs(self.last_ms)),
+            0x03 => Ok(TpTimestamp::Text(intern.read_arc(r)?)),
+            0x04 => {
+                let delta = r.varsint()?;
+                self.last_sec = self.last_sec.wrapping_add(delta);
+                self.last_sec_valid = false;
+                Ok(TpTimestamp::EpochSec(self.last_sec))
+            }
+            0x05 => Ok(TpTimestamp::EpochSec(self.last_sec)),
+            _ => Err("invalid timestamp tag"),
+        }
+    }
+
+    #[inline(always)]
+    fn read_tp_slot<'a>(
+        &mut self,
+        r: &mut ByteReader<'a>,
+        intern: &mut InternDecoder,
+    ) -> Result<TpTimestampSlot<'a>, &'static str> {
+        match r.u8()? {
+            0x00 => Ok(TpTimestampSlot::Empty),
+            0x01 => {
+                let delta = r.varsint()?;
+                self.last_ms = self.last_ms.wrapping_add(delta);
+                self.last_ms_valid = false;
+                Ok(TpTimestampSlot::EpochMs(self.last_ms))
+            }
+            0x02 => Ok(TpTimestampSlot::EpochMs(self.last_ms)),
+            0x03 => Ok(TpTimestampSlot::Text(intern.read_ref(r)?)),
+            0x04 => {
+                let delta = r.varsint()?;
+                self.last_sec = self.last_sec.wrapping_add(delta);
+                self.last_sec_valid = false;
+                Ok(TpTimestampSlot::EpochSec(self.last_sec))
+            }
+            0x05 => Ok(TpTimestampSlot::EpochSec(self.last_sec)),
+            _ => Err("invalid timestamp tag"),
+        }
+    }
+
+    #[inline(always)]
+    fn read(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        intern: &mut InternDecoder,
+    ) -> Result<String, &'static str> {
+        match r.u8()? {
+            0x00 => Ok(String::new()),
+            0x01 => {
+                let delta = r.varsint()?;
+                self.last_ms = self.last_ms.wrapping_add(delta);
+                self.last_ms_buf = format_iso_ms_buf(self.last_ms);
+                self.last_ms_valid = true;
+                // SAFETY: all 24 bytes are ASCII digits and punctuation.
+                Ok(unsafe { std::str::from_utf8_unchecked(&self.last_ms_buf) }.to_owned())
+            }
+            0x02 => {
+                if !self.last_ms_valid {
+                    self.last_ms_buf = format_iso_ms_buf(self.last_ms);
+                    self.last_ms_valid = true;
+                }
+                Ok(unsafe { std::str::from_utf8_unchecked(&self.last_ms_buf) }.to_owned())
+            }
+            0x03 => intern.read_str(r),
+            0x04 => {
+                let delta = r.varsint()?;
+                self.last_sec = self.last_sec.wrapping_add(delta);
+                self.last_sec_buf = format_iso_sec_buf(self.last_sec);
+                self.last_sec_valid = true;
+                Ok(unsafe { std::str::from_utf8_unchecked(&self.last_sec_buf) }.to_owned())
+            }
+            0x05 => {
+                if !self.last_sec_valid {
+                    self.last_sec_buf = format_iso_sec_buf(self.last_sec);
+                    self.last_sec_valid = true;
+                }
+                Ok(unsafe { std::str::from_utf8_unchecked(&self.last_sec_buf) }.to_owned())
+            }
+            _ => Err("invalid timestamp tag"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TpTimestampSlot<'a> {
+    Empty,
+    EpochMs(i64),
+    EpochSec(i64),
+    Text(InternSlotRef<'a>),
+}
+
+impl<'a> TpTimestampSlot<'a> {
+    #[inline(always)]
+    fn resolve(self, intern: &'a InternDecoder) -> TpTimestampRef<'a> {
+        match self {
+            Self::Empty => TpTimestampRef::Empty,
+            Self::EpochMs(ms) => TpTimestampRef::EpochMs(ms),
+            Self::EpochSec(sec) => TpTimestampRef::EpochSec(sec),
+            Self::Text(slot) => TpTimestampRef::Text(intern.resolve(slot)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TPV: Turbopaseo Packed Value
+// ---------------------------------------------------------------------------
+
+const TPV_NULL: u8 = 0x00;
+const TPV_FALSE: u8 = 0x01;
+const TPV_TRUE: u8 = 0x02;
+const TPV_POS_INT: u8 = 0x03;
+const TPV_NEG_INT: u8 = 0x04;
+const TPV_F64: u8 = 0x05;
+const TPV_RAW_STR: u8 = 0x06;
+const TPV_INTERN_STR: u8 = 0x07;
+const TPV_ARRAY: u8 = 0x08;
+const TPV_OBJECT: u8 = 0x09;
+const TPV_BYTES: u8 = 0x0a;
+const TPV_SMALL_INT_BASE: u8 = 0x10;
+const TPV_SHORT_ARR_BASE: u8 = 0x30;
+const TPV_SHORT_OBJ_BASE: u8 = 0x40;
+
+fn write_tpv(out: &mut Vec<u8>, intern: &mut InternEncoder, value: &Value) {
+    match value {
+        Value::Null => out.push(TPV_NULL),
+        Value::Bool(false) => out.push(TPV_FALSE),
+        Value::Bool(true) => out.push(TPV_TRUE),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                if u <= 31 {
+                    out.push(TPV_SMALL_INT_BASE + u as u8);
+                } else {
+                    out.push(TPV_POS_INT);
+                    write_varuint(out, u);
+                }
+            } else if let Some(i) = n.as_i64() {
+                if (0..=31).contains(&i) {
+                    out.push(TPV_SMALL_INT_BASE + i as u8);
+                } else if i >= 0 {
+                    out.push(TPV_POS_INT);
+                    write_varuint(out, i as u64);
+                } else {
+                    out.push(TPV_NEG_INT);
+                    write_varuint(out, (-1i128 - i as i128) as u64);
+                }
+            } else if let Some(f) = n.as_f64() {
+                out.push(TPV_F64);
+                out.extend_from_slice(&f.to_le_bytes());
+            } else {
+                out.push(TPV_NULL);
+            }
+        }
+        Value::String(s) => {
+            if s.len() <= 128 {
+                out.push(TPV_INTERN_STR);
+                intern.write(out, s);
+            } else {
+                out.push(TPV_RAW_STR);
+                write_raw_str(out, s);
+            }
+        }
+        Value::Array(arr) => {
+            if arr.len() < 16 {
+                out.push(TPV_SHORT_ARR_BASE + arr.len() as u8);
+            } else {
+                out.push(TPV_ARRAY);
+                write_varuint(out, arr.len() as u64);
+            }
+            for v in arr {
+                write_tpv(out, intern, v);
+            }
+        }
+        Value::Object(map) => {
+            if map.len() < 16 {
+                out.push(TPV_SHORT_OBJ_BASE + map.len() as u8);
+            } else {
+                out.push(TPV_OBJECT);
+                write_varuint(out, map.len() as u64);
+            }
+            for (k, v) in map {
+                intern.write(out, k);
+                write_tpv(out, intern, v);
+            }
+        }
+    }
+}
+
+fn read_tpv(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+    depth: u8,
+) -> Result<Value, &'static str> {
+    if depth > 64 {
+        return Err("tpv nesting too deep");
+    }
+    let tag = r.u8()?;
+    if (TPV_SMALL_INT_BASE..=TPV_SMALL_INT_BASE + 31).contains(&tag) {
+        return Ok(Value::Number(Number::from((tag - TPV_SMALL_INT_BASE) as u64)));
+    }
+    if (TPV_SHORT_ARR_BASE..=TPV_SHORT_ARR_BASE + 15).contains(&tag) {
+        let len = (tag - TPV_SHORT_ARR_BASE) as usize;
+        let mut arr = Vec::with_capacity(len);
+        for _ in 0..len {
+            arr.push(read_tpv(r, intern, depth + 1)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    if (TPV_SHORT_OBJ_BASE..=TPV_SHORT_OBJ_BASE + 15).contains(&tag) {
+        let len = (tag - TPV_SHORT_OBJ_BASE) as usize;
+        let mut map = Map::with_capacity(len);
+        for _ in 0..len {
+            let k = intern.read_str(r)?;
+            let v = read_tpv(r, intern, depth + 1)?;
+            map.insert(k, v);
+        }
+        return Ok(Value::Object(map));
+    }
+    match tag {
+        TPV_NULL => Ok(Value::Null),
+        TPV_FALSE => Ok(Value::Bool(false)),
+        TPV_TRUE => Ok(Value::Bool(true)),
+        TPV_POS_INT => Ok(Value::Number(Number::from(r.varuint()?))),
+        TPV_NEG_INT => {
+            let v = r.varuint()?;
+            let signed = -1i64.checked_sub(v as i64).ok_or("neg int overflow")?;
+            Ok(Value::Number(Number::from(signed)))
+        }
+        TPV_F64 => {
+            let f = r.f64()?;
+            Ok(Number::from_f64(f).map_or(Value::Null, Value::Number))
+        }
+        TPV_RAW_STR => Ok(Value::String(r.raw_str()?)),
+        TPV_INTERN_STR => Ok(Value::String(intern.read_str(r)?)),
+        TPV_ARRAY => {
+            let len = r.varuint()? as usize;
+            if len > 1_000_000 {
+                return Err("tpv array too large");
+            }
+            let mut arr = Vec::with_capacity(len.min(4096));
+            for _ in 0..len {
+                arr.push(read_tpv(r, intern, depth + 1)?);
+            }
+            Ok(Value::Array(arr))
+        }
+        TPV_OBJECT => {
+            let len = r.varuint()? as usize;
+            if len > 1_000_000 {
+                return Err("tpv object too large");
+            }
+            let mut map = Map::with_capacity(len.min(4096));
+            for _ in 0..len {
+                let k = intern.read_str(r)?;
+                let v = read_tpv(r, intern, depth + 1)?;
+                map.insert(k, v);
+            }
+            Ok(Value::Object(map))
+        }
+        TPV_BYTES => {
+            let len = r.varuint()? as usize;
+            let bytes = r.slice(len)?;
+            Ok(Value::Array(bytes.iter().map(|&b| Value::from(b)).collect()))
+        }
+        _ => Err("invalid tpv tag"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Direct Typed Struct Decoders (Zero JSON DOM, Zero Redundant Caching!)
+// ---------------------------------------------------------------------------
+
+fn read_project_descriptor(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<ProjectDescriptor, &'static str> {
+    let mask = r.u8()?;
+    let project_id = intern.read_str(r)?;
+    let project_display_name = intern.read_str(r)?;
+    let project_root_path = intern.read_str(r)?;
+    let project_custom_name = if mask & (1 << 0) != 0 { Some(intern.read_str(r)?) } else { None };
+    let project_icon_revision = if mask & (1 << 1) != 0 { Some(intern.read_str(r)?) } else { None };
+    let project_custom_icon_revision =
+        if mask & (1 << 2) != 0 { Some(intern.read_str(r)?) } else { None };
+    let project_kind = if mask & (1 << 3) != 0 { Some(intern.read_str(r)?) } else { None };
+    Ok(ProjectDescriptor {
+        project_id,
+        project_display_name,
+        project_custom_name,
+        project_icon_revision,
+        project_custom_icon_revision,
+        project_root_path,
+        project_kind,
+    })
+}
+
+fn read_project_placement(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<ProjectPlacement, &'static str> {
+    let mask = r.u8()?;
+    let project_key = if mask & (1 << 0) != 0 { Some(intern.read_str(r)?) } else { None };
+    let project_name = if mask & (1 << 1) != 0 { Some(intern.read_str(r)?) } else { None };
+    let workspace_name = if mask & (1 << 2) != 0 { Some(intern.read_str(r)?) } else { None };
+    let id = if mask & (1 << 3) != 0 { Some(intern.read_str(r)?) } else { None };
+    let name = if mask & (1 << 4) != 0 { Some(intern.read_str(r)?) } else { None };
+    let path = if mask & (1 << 5) != 0 { Some(intern.read_str(r)?) } else { None };
+    let cwd = if mask & (1 << 6) != 0 { Some(intern.read_str(r)?) } else { None };
+    let checkout = if mask & (1 << 7) != 0 {
+        Some(Checkout { main_repo_root: Some(intern.read_str(r)?) })
+    } else {
+        None
+    };
+    Ok(ProjectPlacement {
+        project_key,
+        project_name,
+        workspace_name,
+        id,
+        name,
+        path,
+        cwd,
+        checkout,
+    })
+}
+
+fn read_forge_runtime(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<ForgeRuntime, &'static str> {
+    if r.u8()? == 0 {
+        return Ok(ForgeRuntime { pull_request: None });
+    }
+    let f = r.u8()?;
+    let number = if f & (1 << 0) != 0 { Some(r.varuint()?) } else { None };
+    let is_merged = f & (1 << 1) != 0;
+    let is_draft = if f & (1 << 2) != 0 { Some(f & (1 << 3) != 0) } else { None };
+    let url = intern.read_str(r)?;
+    let title = r.raw_str()?;
+    let state = intern.read_str(r)?;
+    let base_ref_name = intern.read_str(r)?;
+    let head_ref_name = intern.read_str(r)?;
+    let mergeable = if f & (1 << 4) != 0 { Some(intern.read_str(r)?) } else { None };
+    let checks = if f & (1 << 5) != 0 {
+        let count = r.varuint()? as usize;
+        let mut out = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            let cf = r.u8()?;
+            let name = intern.read_str(r)?;
+            let status = intern.read_str(r)?;
+            let curl = if cf & 1 != 0 { Some(intern.read_str(r)?) } else { None };
+            let duration = if cf & 2 != 0 { Some(intern.read_str(r)?) } else { None };
+            out.push(PullRequestCheck { name, status, url: curl, duration });
+        }
+        Some(out)
+    } else {
+        None
+    };
+    let checks_status = if f & (1 << 6) != 0 { Some(intern.read_str(r)?) } else { None };
+    let review_decision = if f & (1 << 7) != 0 { Some(intern.read_str(r)?) } else { None };
+    Ok(ForgeRuntime {
+        pull_request: Some(Box::new(PullRequest {
+            number,
+            url,
+            title,
+            state,
+            base_ref_name,
+            head_ref_name,
+            is_merged,
+            is_draft,
+            mergeable,
+            checks,
+            checks_status,
+            review_decision,
+        })),
+    })
+}
+
+#[inline]
+fn read_usage(r: &mut ByteReader<'_>) -> Result<AgentUsage, &'static str> {
+    let mask = r.u8()?;
+    Ok(AgentUsage {
+        input_tokens: if mask & (1 << 0) != 0 { Some(r.varuint()?) } else { None },
+        output_tokens: if mask & (1 << 1) != 0 { Some(r.varuint()?) } else { None },
+        cache_read_input_tokens: if mask & (1 << 2) != 0 { Some(r.varuint()?) } else { None },
+        total_cost_usd: if mask & (1 << 3) != 0 { Some(r.f64()?) } else { None },
+        context_window_used_tokens: if mask & (1 << 4) != 0 { Some(r.varuint()?) } else { None },
+        context_window_max_tokens: if mask & (1 << 5) != 0 { Some(r.varuint()?) } else { None },
+    })
+}
+
+fn read_tool_call_detail(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<ToolCallDetail, &'static str> {
+    let kind = intern.read_str(r)?;
+    let mask = r.varuint()?;
+    let mut d = ToolCallDetail { kind, ..Default::default() };
+    if mask & (1 << 0) != 0 { d.command = Some(r.raw_str()?); }
+    if mask & (1 << 1) != 0 {
+        let mode = r.u8()?;
+        d.output = if mode == 0 {
+            Some(r.raw_str()?)
+        } else {
+            let v = read_tpv(r, intern, 0)?;
+            if v.is_null() { None } else { Some(format_readable_value(&v)) }
+        };
+    }
+    if mask & (1 << 2) != 0 { d.exit_code = Some(r.varsint()?); }
+    if mask & (1 << 3) != 0 { d.file_path = Some(intern.read_str(r)?); }
+    if mask & (1 << 4) != 0 { d.path = Some(intern.read_str(r)?); }
+    if mask & (1 << 5) != 0 { d.old_string = Some(r.raw_str()?); }
+    if mask & (1 << 6) != 0 { d.new_string = Some(r.raw_str()?); }
+    if mask & (1 << 7) != 0 { d.unified_diff = Some(r.raw_str()?); }
+    if mask & (1 << 8) != 0 { d.content = Some(r.raw_str()?); }
+    if mask & (1 << 9) != 0 { d.result = Some(r.raw_str()?); }
+    if mask & (1 << 10) != 0 { d.query = Some(r.raw_str()?); }
+    if mask & (1 << 11) != 0 { d.pattern = Some(r.raw_str()?); }
+    if mask & (1 << 12) != 0 { d.url = Some(intern.read_str(r)?); }
+    if mask & (1 << 13) != 0 { d.text = Some(r.raw_str()?); }
+    if mask & (1 << 14) != 0 { d.summary = Some(r.raw_str()?); }
+    if mask & (1 << 15) != 0 { d.label = Some(intern.read_str(r)?); }
+    if mask & (1 << 16) != 0 { d.description = Some(r.raw_str()?); }
+    if mask & (1 << 17) != 0 { d.sub_agent_type = Some(intern.read_str(r)?); }
+    if mask & (1 << 18) != 0 { d.child_session_id = Some(intern.read_str(r)?); }
+    if mask & (1 << 19) != 0 { d.branch_name = Some(intern.read_str(r)?); }
+    if mask & (1 << 20) != 0 { d.icon = Some(intern.read_str(r)?); }
+    if mask & (1 << 21) != 0 {
+        let v = read_tpv(r, intern, 0)?;
+        if !v.is_null() {
+            d.input = Some(ToolInput::from(v));
+        }
+    }
+    Ok(d)
+}
+
+fn read_timeline_item(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<TimelineItem, &'static str> {
+    match r.u8()? {
+        0 => {
+            let flags = r.u8()?;
+            let text = r.raw_str()?;
+            let message_id = if flags & 1 != 0 { Some(intern.read_str(r)?) } else { None };
+            let client_message_id = if flags & 2 != 0 { Some(intern.read_str(r)?) } else { None };
+            Ok(TimelineItem::UserMessage {
+                text,
+                message_id,
+                client_message_id,
+                images: Vec::new(),
+            })
+        }
+        1 => {
+            let flags = r.u8()?;
+            let text = r.raw_str()?;
+            let message_id = if flags & 1 != 0 { Some(intern.read_str(r)?) } else { None };
+            Ok(TimelineItem::AssistantMessage { text, message_id })
+        }
+        2 => Ok(TimelineItem::Reasoning { text: r.raw_str()? }),
+        3 => {
+            let flags = r.u8()?;
+            let call_id = intern.read_str(r)?;
+            let name = intern.read_str(r)?;
+            let status = intern.read_str(r)?;
+            let mcp = if flags & 1 != 0 {
+                Some(McpTool { server: intern.read_str(r)?, tool: intern.read_str(r)? })
+            } else {
+                None
+            };
+            let error = if flags & 2 != 0 { Some(read_tpv(r, intern, 0)?) } else { None };
+            let detail = if flags & 4 != 0 { Some(read_tool_call_detail(r, intern)?) } else { None };
+            let metadata = if flags & 8 != 0 { Some(read_tpv(r, intern, 0)?) } else { None };
+            Ok(TimelineItem::ToolCall {
+                call_id,
+                name,
+                mcp,
+                status,
+                error,
+                detail,
+                metadata,
+            })
+        }
+        4 => {
+            let count = r.varuint()? as usize;
+            let mut items = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                let f = r.u8()?;
+                let text = r.raw_str()?;
+                let status = if f & 2 != 0 { Some(intern.read_str(r)?) } else { None };
+                items.push(TodoItem { text, completed: f & 1 != 0, status });
+            }
+            Ok(TimelineItem::Todo { items })
+        }
+        5 => Ok(TimelineItem::Error { message: r.raw_str()? }),
+        6 => Ok(TimelineItem::Notification {
+            level: intern.read_str(r)?,
+            message: r.raw_str()?,
+        }),
+        7 => Ok(TimelineItem::Compaction { status: intern.read_str(r)? }),
+        8 => Ok(TimelineItem::ProviderSwitch {
+            from_provider: intern.read_str(r)?,
+            to_provider: intern.read_str(r)?,
+        }),
+        9 => Ok(TimelineItem::Plugin {
+            id: intern.read_str(r)?,
+            plugin_id: intern.read_str(r)?,
+            kind: intern.read_str(r)?,
+            data: read_tpv(r, intern, 0)?,
+        }),
+        10 => {
+            let _ = read_tpv(r, intern, 0)?;
+            Ok(TimelineItem::Other)
+        }
+        _ => Err("invalid timeline item kind"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Client-Side TP1 Session Codec
+// ---------------------------------------------------------------------------
+
+pub struct TurbopaseoClientSession {
+    rx_intern: InternDecoder,
+    tx_intern: InternEncoder,
+    rx_ts: TimestampState,
+    tx_ts: TimestampState,
+    rx_req_id: ReqIdState,
+    tx_req_id: ReqIdState,
+
+    // Stream delta state (matches server lastStream*, shared via Arc<str> / TpTimestamp!)
+    last_stream_agent_id: Arc<str>,
+    last_stream_epoch: Arc<str>,
+    last_stream_seq: u64,
+    last_stream_has_seq: bool,
+    last_stream_ts: TpTimestamp,
+    last_stream_msg_id: Arc<str>,
+
+    // Lazy zlib engines (only initialized if a deflate frame is ever sent/received)
+    inflater: Option<Decompress>,
+    deflater: Option<Compress>,
+    decomp_buf: Vec<u8>,
+    tx_buf: Vec<u8>,
+    comp_buf: Vec<u8>,
+}
+
+impl Default for TurbopaseoClientSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TurbopaseoClientSession {
+    pub fn new() -> Self {
+        let empty = empty_arc();
+        Self {
+            rx_intern: InternDecoder::new(),
+            tx_intern: InternEncoder::new(),
+            rx_ts: TimestampState::default(),
+            tx_ts: TimestampState::default(),
+            rx_req_id: ReqIdState::default(),
+            tx_req_id: ReqIdState::default(),
+            last_stream_agent_id: Arc::clone(&empty),
+            last_stream_epoch: Arc::clone(&empty),
+            last_stream_seq: 0,
+            last_stream_has_seq: false,
+            last_stream_ts: TpTimestamp::Empty,
+            last_stream_msg_id: empty,
+            inflater: None,
+            deflater: None,
+            decomp_buf: Vec::new(),
+            tx_buf: Vec::new(),
+            comp_buf: Vec::new(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn is_tp_frame(frame: &[u8]) -> bool {
+        frame.len() >= 2 && frame[0] == TP_MAGIC
+    }
+
+    /// Decode a TP1 binary frame into `out`, reusing caller's Vec capacity.
+    #[inline]
+    pub fn decode_frame(
+        &mut self,
+        frame: &[u8],
+        out: &mut Vec<TpInboundMessage>,
+    ) -> Result<(), &'static str> {
+        if frame.len() < 3 || frame[0] != TP_MAGIC {
+            return Err("invalid TP1 frame header");
+        }
+        let flags = frame[1];
+        if (flags & !0x07) != 0 {
+            return Err("unknown TP1 frame flags");
+        }
+        let comp = flags & TP_COMP_MASK;
+        let is_batch = (flags & TP_FLAG_BATCH) != 0;
+
+        match comp {
+            TP_COMP_NONE => {
+                let mut r = ByteReader::new(&frame[2..]);
+                self.decode_payload(&mut r, is_batch, out)
+            }
+            TP_COMP_LZ4 => {
+                let mut hdr = ByteReader::new(&frame[2..]);
+                let raw_len = hdr.varuint()? as usize;
+                if raw_len > TP_MAX_FRAME_BYTES {
+                    return Err("TP1 decompressed frame exceeds limit");
+                }
+                let compressed = &frame[2 + hdr.pos..];
+                let mut buf = std::mem::take(&mut self.decomp_buf);
+                let result = lz4_decompress_block(compressed, &mut buf, raw_len).and_then(|()| {
+                    let mut r = ByteReader::new(&buf[..raw_len]);
+                    self.decode_payload(&mut r, is_batch, out)
+                });
+                self.decomp_buf = buf;
+                result
+            }
+            TP_COMP_DEFLATE_RAW => {
+                let mut hdr = ByteReader::new(&frame[2..]);
+                let raw_len = hdr.varuint()? as usize;
+                if raw_len > TP_MAX_FRAME_BYTES {
+                    return Err("TP1 decompressed frame exceeds limit");
+                }
+                let compressed = &frame[2 + hdr.pos..];
+                self.inflate_raw(compressed, raw_len)?;
+                let buf = std::mem::take(&mut self.decomp_buf);
+                let result = {
+                    let mut r = ByteReader::new(&buf[..raw_len]);
+                    self.decode_payload(&mut r, is_batch, out)
+                };
+                self.decomp_buf = buf;
+                result
+            }
+            _ => Err("unsupported TP1 compression"),
+        }
+    }
+
+    fn inflate_raw(&mut self, input: &[u8], expected_len: usize) -> Result<(), &'static str> {
+        let inflater = self.inflater.get_or_insert_with(|| Decompress::new(false));
+        inflater.reset(false);
+        self.decomp_buf.clear();
+        self.decomp_buf.reserve(expected_len);
+        // SAFETY: `decompress_vec` writes into spare capacity and updates `len`.
+        let status = inflater
+            .decompress_vec(input, &mut self.decomp_buf, FlushDecompress::Finish)
+            .map_err(|_| "TP1 raw inflate failed")?;
+        if status != Status::StreamEnd || self.decomp_buf.len() != expected_len {
+            return Err("TP1 raw inflate size mismatch");
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn decode_payload(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        is_batch: bool,
+        out: &mut Vec<TpInboundMessage>,
+    ) -> Result<(), &'static str> {
+        if is_batch {
+            let count = r.varuint()? as usize;
+            if count > 4096 {
+                return Err("TP1 batch too large");
+            }
+            out.reserve(count);
+            for _ in 0..count {
+                out.push(self.read_s2c_message(r)?);
+            }
+        } else {
+            out.push(self.read_s2c_message(r)?);
+        }
+        if r.remaining() != 0 {
+            return Err("trailing bytes in TP1 frame");
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation streaming visitor decode for TP1 frames.
+    /// Hot messages (`Pong`, `AgentStreamText`, `AgentFastDelta`, `WorkspaceFastDelta`)
+    /// are passed with borrowed `&str` slices directly from the frame buffer / intern arena.
+    #[inline]
+    pub fn decode_frame_ref(
+        &mut self,
+        frame: &[u8],
+        mut on_msg: impl FnMut(TpInboundRef<'_>),
+    ) -> Result<(), &'static str> {
+        if frame.len() < 3 || frame[0] != TP_MAGIC {
+            return Err("invalid TP1 frame header");
+        }
+        let flags = frame[1];
+        if (flags & !0x07) != 0 {
+            return Err("unknown TP1 frame flags");
+        }
+        let comp = flags & TP_COMP_MASK;
+        let is_batch = (flags & TP_FLAG_BATCH) != 0;
+
+        match comp {
+            TP_COMP_NONE => {
+                let mut r = ByteReader::new(&frame[2..]);
+                self.decode_payload_ref(&mut r, is_batch, &mut on_msg)
+            }
+            TP_COMP_LZ4 => {
+                let mut hdr = ByteReader::new(&frame[2..]);
+                let raw_len = hdr.varuint()? as usize;
+                if raw_len > TP_MAX_FRAME_BYTES {
+                    return Err("TP1 decompressed frame exceeds limit");
+                }
+                let compressed = &frame[2 + hdr.pos..];
+                let mut buf = std::mem::take(&mut self.decomp_buf);
+                let result = lz4_decompress_block(compressed, &mut buf, raw_len).and_then(|()| {
+                    let mut r = ByteReader::new(&buf[..raw_len]);
+                    self.decode_payload_ref(&mut r, is_batch, &mut on_msg)
+                });
+                self.decomp_buf = buf;
+                result
+            }
+            TP_COMP_DEFLATE_RAW => {
+                let mut hdr = ByteReader::new(&frame[2..]);
+                let raw_len = hdr.varuint()? as usize;
+                if raw_len > TP_MAX_FRAME_BYTES {
+                    return Err("TP1 decompressed frame exceeds limit");
+                }
+                let compressed = &frame[2 + hdr.pos..];
+                self.inflate_raw(compressed, raw_len)?;
+                let buf = std::mem::take(&mut self.decomp_buf);
+                let result = {
+                    let mut r = ByteReader::new(&buf[..raw_len]);
+                    self.decode_payload_ref(&mut r, is_batch, &mut on_msg)
+                };
+                self.decomp_buf = buf;
+                result
+            }
+            _ => Err("unsupported TP1 compression"),
+        }
+    }
+
+    #[inline]
+    fn decode_payload_ref(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        is_batch: bool,
+        on_msg: &mut impl FnMut(TpInboundRef<'_>),
+    ) -> Result<(), &'static str> {
+        if is_batch {
+            let count = r.varuint()? as usize;
+            if count > 4096 {
+                return Err("TP1 batch too large");
+            }
+            for _ in 0..count {
+                self.read_s2c_message_ref(r, on_msg)?;
+            }
+        } else {
+            self.read_s2c_message_ref(r, on_msg)?;
+        }
+        if r.remaining() != 0 {
+            return Err("trailing bytes in TP1 frame");
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn read_s2c_message_ref(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        on_msg: &mut impl FnMut(TpInboundRef<'_>),
+    ) -> Result<(), &'static str> {
+        let op = r.u8()?;
+        match op {
+            s2c::PONG => {
+                let client_sent_at;
+                let server_timestamp;
+                let req_id = self.rx_req_id.read_ref(r)?;
+                client_sent_at = r.varuint()?;
+                let delta = r.varsint()?;
+                server_timestamp = (client_sent_at as i64).saturating_add(delta).max(0) as u64;
+                on_msg(TpInboundRef::Pong {
+                    request_id: req_id,
+                    client_sent_at,
+                    server_timestamp,
+                });
+                Ok(())
+            }
+            s2c::AGENT_STREAM_TEXT => {
+                let sf = r.u8()?;
+                let kind = sf & 3;
+                if sf & (1 << 2) != 0 {
+                    self.last_stream_agent_id = self.rx_intern.read_arc(r)?;
+                }
+                if sf & (1 << 3) != 0 {
+                    self.last_stream_epoch = self.rx_intern.read_arc(r)?;
+                }
+                if sf & (1 << 4) != 0 {
+                    let seq_plus_one = r.varuint()?;
+                    if seq_plus_one == 0 {
+                        self.last_stream_has_seq = false;
+                        self.last_stream_seq = 0;
+                    } else {
+                        self.last_stream_has_seq = true;
+                        self.last_stream_seq = seq_plus_one - 1;
+                    }
+                } else if self.last_stream_has_seq {
+                    self.last_stream_seq = self.last_stream_seq.saturating_add(1);
+                }
+                if sf & (1 << 5) != 0 {
+                    self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
+                }
+                if sf & (1 << 6) != 0 {
+                    self.last_stream_msg_id = self.rx_intern.read_arc(r)?;
+                }
+                let cmid_slot = if sf & (1 << 7) != 0 {
+                    Some(self.rx_intern.read_ref(r)?)
+                } else {
+                    None
+                };
+                let text_len = r.varuint()? as usize;
+                let text = if text_len == 0 { "" } else { r.utf8_str(text_len)? };
+                let ts_ref = match &self.last_stream_ts {
+                    TpTimestamp::Empty => TpTimestampRef::Empty,
+                    TpTimestamp::EpochMs(ms) => TpTimestampRef::EpochMs(*ms),
+                    TpTimestamp::EpochSec(sec) => TpTimestampRef::EpochSec(*sec),
+                    TpTimestamp::Text(s) => TpTimestampRef::Text(s.as_ref()),
+                };
+                on_msg(TpInboundRef::AgentStreamText {
+                    agent_id: self.last_stream_agent_id.as_ref(),
+                    timestamp: ts_ref,
+                    epoch: self.last_stream_epoch.as_ref(),
+                    seq: self.last_stream_has_seq.then_some(self.last_stream_seq),
+                    kind,
+                    message_id: (!self.last_stream_msg_id.is_empty())
+                        .then_some(self.last_stream_msg_id.as_ref()),
+                    client_message_id: cmid_slot.map(|s| self.rx_intern.resolve(s)),
+                    text,
+                });
+                Ok(())
+            }
+            s2c::AGENT_UPSERT => {
+                let flags = r.u8()?;
+                let is_delta = flags & 1 != 0;
+                let has_project = flags & 2 != 0;
+                let is_status = flags & 4 != 0;
+                let has_cleared = flags & 8 != 0;
+                if is_delta && !has_project && !has_cleared {
+                    let id_slot = self.rx_intern.read_ref(r)?;
+                    let changed = r.varuint()?;
+                    if (changed & !AGENT_FAST_DELTA_MASK) == 0 {
+                        let updated_at = if changed & (1 << 7) != 0 {
+                            Some(self.rx_ts.read_tp_slot(r, &mut self.rx_intern)?)
+                        } else {
+                            None
+                        };
+                        let status_slot = if changed & (1 << 9) != 0 {
+                            Some(self.rx_intern.read_ref(r)?)
+                        } else {
+                            None
+                        };
+                        let waiting_on = if changed & (1 << 11) != 0 {
+                            Some(r.varuint()? as usize)
+                        } else {
+                            None
+                        };
+                        let last_usage = if changed & (1 << 17) != 0 {
+                            Some(read_usage(r)?)
+                        } else {
+                            None
+                        };
+                        let requires_attention = if changed & (1 << 21) != 0 {
+                            Some(r.u8()? != 0)
+                        } else {
+                            None
+                        };
+                        let id = self.rx_intern.resolve(id_slot);
+                        let status = status_slot.map(|s| self.rx_intern.resolve(s));
+                        let updated_at = updated_at.map(|t| t.resolve(&self.rx_intern));
+                        on_msg(TpInboundRef::AgentFastDelta {
+                            id,
+                            is_status,
+                            updated_at,
+                            status,
+                            last_usage,
+                            waiting_on,
+                            requires_attention,
+                        });
+                        return Ok(());
+                    }
+                    let id = self.rx_intern.resolve(id_slot).to_owned();
+                    let (entry, is_status) =
+                        self.read_agent_full_delta(r, id, changed, 0, is_status, false)?;
+                    let msg = match entry {
+                        AgentSnapshotOrDelta::Full(agent, project) => {
+                            TpInboundMessage::AgentUpsert { agent, project, is_status }
+                        }
+                        AgentSnapshotOrDelta::FastDelta(d) => TpInboundMessage::AgentFastDelta(d),
+                        AgentSnapshotOrDelta::Delta(d) => TpInboundMessage::AgentDelta(d),
+                    };
+                    on_msg(TpInboundRef::Owned(msg));
+                    return Ok(());
+                }
+                // Rewind 1 byte (flags) and use general agent entry decoder
+                r.pos -= 1;
+                let (entry, is_status) = self.read_agent_entry(r)?;
+                let msg = match entry {
+                    AgentSnapshotOrDelta::Full(agent, project) => {
+                        TpInboundMessage::AgentUpsert { agent, project, is_status }
+                    }
+                    AgentSnapshotOrDelta::FastDelta(d) => TpInboundMessage::AgentFastDelta(d),
+                    AgentSnapshotOrDelta::Delta(d) => TpInboundMessage::AgentDelta(d),
+                };
+                on_msg(TpInboundRef::Owned(msg));
+                Ok(())
+            }
+            s2c::WORKSPACE_UPSERT => {
+                let flags = r.u8()?;
+                let is_delta = flags & 1 != 0;
+                let has_cleared = flags & 2 != 0;
+                if is_delta && !has_cleared {
+                    let id_slot = self.rx_intern.read_ref(r)?;
+                    let changed = r.varuint()?;
+                    if (changed & !WORKSPACE_FAST_DELTA_MASK) == 0 {
+                        let status_slot = if changed & (1 << 14) != 0 {
+                            Some(self.rx_intern.read_ref(r)?)
+                        } else {
+                            None
+                        };
+                        let activity_at = if changed & (1 << 15) != 0 {
+                            Some(self.rx_ts.read_tp_slot(r, &mut self.rx_intern)?)
+                        } else {
+                            None
+                        };
+                        let updated_at = if changed & (1 << 17) != 0 {
+                            Some(self.rx_ts.read_tp_slot(r, &mut self.rx_intern)?)
+                        } else {
+                            None
+                        };
+                        let diff_stat = if changed & (1 << 19) != 0 {
+                            let additions = r.varuint()? as usize;
+                            let deletions = r.varuint()? as usize;
+                            Some(WorkspaceDiffStat { additions, deletions })
+                        } else {
+                            None
+                        };
+                        let id = self.rx_intern.resolve(id_slot);
+                        let status = status_slot.map(|s| self.rx_intern.resolve(s));
+                        let activity_at = activity_at.map(|t| t.resolve(&self.rx_intern));
+                        let updated_at = updated_at.map(|t| t.resolve(&self.rx_intern));
+                        on_msg(TpInboundRef::WorkspaceFastDelta {
+                            id,
+                            status,
+                            activity_at,
+                            updated_at,
+                            diff_stat,
+                        });
+                        return Ok(());
+                    }
+                    let id = self.rx_intern.resolve(id_slot).to_owned();
+                    let entry = self.read_workspace_full_delta(r, id, changed, 0)?;
+                    let msg = match entry {
+                        WorkspaceOrDelta::Full(ws) => TpInboundMessage::WorkspaceUpsert(ws),
+                        WorkspaceOrDelta::FastDelta(d) => TpInboundMessage::WorkspaceFastDelta(d),
+                        WorkspaceOrDelta::Delta(d) => TpInboundMessage::WorkspaceDelta(d),
+                    };
+                    on_msg(TpInboundRef::Owned(msg));
+                    return Ok(());
+                }
+                r.pos -= 1;
+                let msg = match self.read_workspace_entry(r)? {
+                    WorkspaceOrDelta::Full(ws) => TpInboundMessage::WorkspaceUpsert(ws),
+                    WorkspaceOrDelta::FastDelta(d) => TpInboundMessage::WorkspaceFastDelta(d),
+                    WorkspaceOrDelta::Delta(d) => TpInboundMessage::WorkspaceDelta(d),
+                };
+                on_msg(TpInboundRef::Owned(msg));
+                Ok(())
+            }
+            _ => {
+                r.pos -= 1;
+                let msg = self.read_s2c_message(r)?;
+                on_msg(TpInboundRef::Owned(msg));
+                Ok(())
+            }
+        }
+    }
+
+    #[inline]
+    fn read_s2c_message(&mut self, r: &mut ByteReader<'_>) -> Result<TpInboundMessage, &'static str> {
+        match r.u8()? {
+            s2c::PONG => {
+                let request_id = self.rx_req_id.read_arc(r)?;
+                let client_sent_at = r.varuint()?;
+                let delta = r.varsint()?;
+                let server_timestamp = (client_sent_at as i64).saturating_add(delta).max(0) as u64;
+                Ok(TpInboundMessage::Pong {
+                    request_id,
+                    client_sent_at,
+                    server_timestamp,
+                })
+            }
+            s2c::AGENT_STREAM_TEXT => self.read_agent_stream_text(r),
+            s2c::AGENT_STREAM_ITEM => self.read_agent_stream_item(r),
+            s2c::AGENT_UPSERT => {
+                let (entry, is_status) = self.read_agent_entry(r)?;
+                Ok(match entry {
+                    AgentSnapshotOrDelta::Full(agent, project) => {
+                        TpInboundMessage::AgentUpsert { agent, project, is_status }
+                    }
+                    AgentSnapshotOrDelta::FastDelta(delta) => TpInboundMessage::AgentFastDelta(delta),
+                    AgentSnapshotOrDelta::Delta(delta) => TpInboundMessage::AgentDelta(delta),
+                })
+            }
+            s2c::AGENT_REMOVE => Ok(TpInboundMessage::AgentRemove(self.rx_intern.read_str(r)?)),
+            s2c::WORKSPACE_UPSERT => Ok(match self.read_workspace_entry(r)? {
+                WorkspaceOrDelta::Full(ws) => TpInboundMessage::WorkspaceUpsert(ws),
+                WorkspaceOrDelta::FastDelta(delta) => TpInboundMessage::WorkspaceFastDelta(delta),
+                WorkspaceOrDelta::Delta(delta) => TpInboundMessage::WorkspaceDelta(delta),
+            }),
+            s2c::WORKSPACE_REMOVE => {
+                let id = self.rx_intern.read_str(r)?;
+                let flags = r.u8()?;
+                let empty_project = if flags & 1 != 0 {
+                    Some(Box::new(read_project_descriptor(r, &mut self.rx_intern)?))
+                } else {
+                    None
+                };
+                let removed_project_id = if flags & 2 != 0 {
+                    Some(self.rx_intern.read_str(r)?)
+                } else {
+                    None
+                };
+                Ok(TpInboundMessage::WorkspaceRemove {
+                    id,
+                    empty_project,
+                    removed_project_id,
+                })
+            }
+            s2c::FETCH_AGENTS_RESP => {
+                let flags = r.u8()?;
+                let request_id = if flags & 2 != 0 { Some(self.rx_req_id.read_str(r)?) } else { None };
+                let subscription_id = if flags & 1 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                let error = if flags & 4 != 0 { Some(r.raw_str()?) } else { None };
+                let count = r.varuint()? as usize;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    let (entry, _) = self.read_agent_entry(r)?;
+                    entries.push(entry);
+                }
+                Ok(TpInboundMessage::FetchAgentsResponse {
+                    request_id,
+                    subscription_id,
+                    error,
+                    entries,
+                })
+            }
+            s2c::FETCH_WORKSPACES_RESP => {
+                let flags = r.u8()?;
+                let request_id = if flags & 2 != 0 { Some(self.rx_req_id.read_str(r)?) } else { None };
+                let subscription_id = if flags & 1 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                let error = if flags & 4 != 0 { Some(r.raw_str()?) } else { None };
+                let ws_count = r.varuint()? as usize;
+                let mut workspaces = Vec::with_capacity(ws_count.min(4096));
+                for _ in 0..ws_count {
+                    workspaces.push(self.read_workspace_entry(r)?);
+                }
+                let ep_count = r.varuint()? as usize;
+                let mut empty_projects = Vec::with_capacity(ep_count.min(1024));
+                for _ in 0..ep_count {
+                    empty_projects.push(read_project_descriptor(r, &mut self.rx_intern)?);
+                }
+                Ok(TpInboundMessage::FetchWorkspacesResponse {
+                    request_id,
+                    subscription_id,
+                    error,
+                    workspaces,
+                    empty_projects,
+                })
+            }
+            s2c::FETCH_TIMELINE_RESP => self.read_fetch_timeline_resp(r),
+            s2c::FILE_EXPLORER_RESP => {
+                let flags = r.u8()?;
+                let is_file = flags & 1 != 0;
+                let request_id = if flags & 4 != 0 { Some(self.rx_req_id.read_str(r)?) } else { None };
+                let cwd = self.rx_intern.read_str(r)?;
+                let path = self.rx_intern.read_str(r)?;
+                let error = if flags & 2 != 0 { Some(r.raw_str()?) } else { None };
+                if is_file {
+                    let content = r.raw_str()?;
+                    Ok(TpInboundMessage::FileExplorerResponse {
+                        request_id,
+                        cwd,
+                        path,
+                        is_file: true,
+                        error,
+                        content,
+                        entries: Vec::new(),
+                    })
+                } else {
+                    let count = r.varuint()? as usize;
+                    let mut entries = Vec::with_capacity(count.min(4096));
+                    for _ in 0..count {
+                        let name = self.rx_intern.read_str(r)?;
+                        let ep = self.rx_intern.read_str(r)?;
+                        let kf = r.u8()?;
+                        let kind = match kf & 3 {
+                            0 => "file".to_owned(),
+                            1 => "directory".to_owned(),
+                            _ => self.rx_intern.read_str(r)?,
+                        };
+                        let size = if kf & 4 != 0 { Some(r.varuint()?) } else { None };
+                        entries.push(FileEntry { name, path: ep, kind, size });
+                    }
+                    Ok(TpInboundMessage::FileExplorerResponse {
+                        request_id,
+                        cwd,
+                        path,
+                        is_file: false,
+                        error,
+                        content: String::new(),
+                        entries,
+                    })
+                }
+            }
+            s2c::PROJECTS_LIST => {
+                let request_id = self.rx_req_id.read_str(r)?;
+                let count = r.varuint()? as usize;
+                let mut projects = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    projects.push(read_project_descriptor(r, &mut self.rx_intern)?);
+                }
+                Ok(TpInboundMessage::ProjectsList { request_id, projects })
+            }
+            s2c::SEND_MSG_RESP => {
+                let flags = r.u8()?;
+                let request_id = self.rx_req_id.read_str(r)?;
+                let delivery_status = if flags & 4 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                let error = if flags & 2 != 0 { Some(r.raw_str()?) } else { None };
+                Ok(TpInboundMessage::SendMessageResponse {
+                    request_id,
+                    accepted: flags & 1 != 0,
+                    refused: flags & 8 != 0,
+                    delivery_status,
+                    error,
+                })
+            }
+            s2c::SUBSCRIPTION_RESP => {
+                let flags = r.u8()?;
+                let kind = flags & 3;
+                let request_id = if flags & 16 != 0 { Some(self.rx_req_id.read_str(r)?) } else { None };
+                let subscription_id = if flags & 4 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                let error = if flags & 8 != 0 { Some(r.raw_str()?) } else { None };
+                Ok(TpInboundMessage::SubscriptionResponse {
+                    kind,
+                    request_id,
+                    subscription_id,
+                    error,
+                })
+            }
+            s2c::TIMELINE_INVALIDATE => {
+                let is_rewind = r.u8()? != 0;
+                let agent_id = self.rx_intern.read_str(r)?;
+                Ok(TpInboundMessage::TimelineInvalidate { agent_id, is_rewind })
+            }
+            s2c::RPC_ERROR => {
+                let flags = r.u8()?;
+                let request_id = if flags & 1 != 0 { Some(self.rx_req_id.read_str(r)?) } else { None };
+                let error = r.raw_str()?;
+                let code = if flags & 2 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                Ok(TpInboundMessage::RpcError { request_id, error, code })
+            }
+            s2c::BACKGROUND_WORK => {
+                let agent_id = self.rx_intern.read_str(r)?;
+                let count = r.varuint()? as usize;
+                let mut items = Vec::with_capacity(count.min(1024));
+                for _ in 0..count {
+                    let id = self.rx_intern.read_str(r)?;
+                    let kind = self.rx_intern.read_str(r)?;
+                    let f = r.u8()?;
+                    let started_at = self.rx_ts.read(r, &mut self.rx_intern)?;
+                    let description = if f & 1 != 0 { Some(r.raw_str()?) } else { None };
+                    let command = if f & 2 != 0 { Some(r.raw_str()?) } else { None };
+                    let stop_token = if f & 8 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                    items.push(BackgroundWorkItem {
+                        id,
+                        kind,
+                        description,
+                        command,
+                        started_at,
+                        can_stop: f & 4 != 0,
+                        stop_token,
+                    });
+                }
+                Ok(TpInboundMessage::BackgroundWork { agent_id, items })
+            }
+            s2c::GENERIC_SESSION => {
+                let msg_type = self.rx_intern.read_str(r)?;
+                let payload = read_tpv(r, &mut self.rx_intern, 0)?;
+                Ok(TpInboundMessage::GenericSession { msg_type, payload })
+            }
+            s2c::GENERIC_TOP => Ok(TpInboundMessage::GenericTop(read_tpv(
+                r,
+                &mut self.rx_intern,
+                0,
+            )?)),
+            _ => Err("unknown TP1 S2C opcode"),
+        }
+    }
+
+    #[inline(always)]
+    fn read_agent_stream_text(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<TpInboundMessage, &'static str> {
+        let sf = r.u8()?;
+        let kind = sf & 3;
+        if sf & (1 << 2) != 0 {
+            self.last_stream_agent_id = self.rx_intern.read_arc(r)?;
+        }
+        if sf & (1 << 3) != 0 {
+            self.last_stream_epoch = self.rx_intern.read_arc(r)?;
+        }
+        if sf & (1 << 4) != 0 {
+            let seq_plus_one = r.varuint()?;
+            if seq_plus_one == 0 {
+                self.last_stream_has_seq = false;
+                self.last_stream_seq = 0;
+            } else {
+                self.last_stream_has_seq = true;
+                self.last_stream_seq = seq_plus_one - 1;
+            }
+        } else if self.last_stream_has_seq {
+            self.last_stream_seq = self.last_stream_seq.saturating_add(1);
+        }
+        if sf & (1 << 5) != 0 {
+            self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
+        }
+        if sf & (1 << 6) != 0 {
+            self.last_stream_msg_id = self.rx_intern.read_arc(r)?;
+        }
+        let client_message_id = if sf & (1 << 7) != 0 {
+            Some(self.rx_intern.read_str(r)?)
+        } else {
+            None
+        };
+        let text = r.raw_str()?;
+        let message_id = if self.last_stream_msg_id.is_empty() {
+            None
+        } else {
+            Some(Arc::clone(&self.last_stream_msg_id))
+        };
+        Ok(TpInboundMessage::AgentStreamText {
+            agent_id: Arc::clone(&self.last_stream_agent_id),
+            timestamp: self.last_stream_ts.clone(),
+            epoch: Arc::clone(&self.last_stream_epoch),
+            seq: self.last_stream_has_seq.then_some(self.last_stream_seq),
+            kind,
+            message_id,
+            client_message_id,
+            text,
+        })
+    }
+
+    fn read_agent_stream_item(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<TpInboundMessage, &'static str> {
+        let flags = r.u8()?;
+        let ev_kind = (flags >> 4) & 3;
+        if flags & 1 != 0 {
+            self.last_stream_agent_id = self.rx_intern.read_arc(r)?;
+        }
+        if flags & 2 != 0 {
+            self.last_stream_epoch = self.rx_intern.read_arc(r)?;
+        }
+        let cursor = if flags & 4 != 0 {
+            let seq = r.varuint()?;
+            self.last_stream_seq = seq;
+            self.last_stream_has_seq = true;
+            Some(TimelineCursor { epoch: self.last_stream_epoch.as_ref().to_owned(), seq })
+        } else {
+            None
+        };
+        if flags & 8 != 0 {
+            self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
+        }
+        let event = match ev_kind {
+            0 => TpStreamEvent::Timeline(read_timeline_item(r, &mut self.rx_intern)?),
+            1 => {
+                let v = read_tpv(r, &mut self.rx_intern, 0)?;
+                match AgentPermissionRequest::deserialize(v) {
+                    Ok(req) => TpStreamEvent::PermissionRequested(req),
+                    Err(_) => TpStreamEvent::Other(Value::Null),
+                }
+            }
+            2 => TpStreamEvent::PermissionResolved(self.rx_intern.read_str(r)?),
+            _ => TpStreamEvent::Other(read_tpv(r, &mut self.rx_intern, 0)?),
+        };
+        Ok(TpInboundMessage::AgentStream {
+            agent_id: self.last_stream_agent_id.as_ref().to_owned(),
+            timestamp: self.last_stream_ts.to_iso_string(),
+            cursor,
+            event: Box::new(event),
+        })
+    }
+
+    fn read_fetch_timeline_resp(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<TpInboundMessage, &'static str> {
+        let flags = r.u8()?;
+        let flags2 = r.u8()?;
+        let agent_id = self.rx_intern.read_str(r)?;
+        let request_id = if flags & (1 << 0) != 0 { Some(self.rx_req_id.read_str(r)?) } else { None };
+        let error = if flags & (1 << 4) != 0 { Some(r.raw_str()?) } else { None };
+        let start = if flags & (1 << 5) != 0 {
+            Some(TimelineCursor { epoch: self.rx_intern.read_str(r)?, seq: r.varuint()? })
+        } else {
+            None
+        };
+        let end = if flags & (1 << 6) != 0 {
+            Some(TimelineCursor { epoch: self.rx_intern.read_str(r)?, seq: r.varuint()? })
+        } else {
+            None
+        };
+        let default_provider = if flags & (1 << 7) != 0 {
+            self.rx_intern.read_str(r)?
+        } else {
+            String::new()
+        };
+        let window_max_seq = if flags2 & 8 != 0 { Some(r.varuint()?) } else { None };
+        let count = r.varuint()? as usize;
+        let mut entries = Vec::with_capacity(count.min(4096));
+        let mut prev_seq_end: u64 = 0;
+        for _ in 0..count {
+            let ef = r.u8()?;
+            let provider = if ef & (1 << 0) != 0 {
+                self.rx_intern.read_str(r)?
+            } else {
+                default_provider.clone()
+            };
+            let turn_id = if ef & (1 << 1) != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+            let seq_start = if ef & (1 << 2) != 0 {
+                prev_seq_end.saturating_add(1)
+            } else {
+                r.varuint()?
+            };
+            let seq_end = if ef & (1 << 3) != 0 { seq_start } else { r.varuint()? };
+            let timestamp = if ef & (1 << 4) != 0 {
+                entries.last().map(|e: &TimelineEntryPayload| e.timestamp.clone()).unwrap_or_default()
+            } else {
+                self.rx_ts.read(r, &mut self.rx_intern)?
+            };
+            prev_seq_end = seq_end;
+            let item = read_timeline_item(r, &mut self.rx_intern)?;
+            entries.push(TimelineEntryPayload {
+                provider,
+                item,
+                turn_id,
+                timestamp,
+                seq_start,
+                seq_end,
+            });
+        }
+        Ok(TpInboundMessage::FetchTimelineResponse {
+            request_id,
+            agent_id,
+            is_before: (flags2 & 3) == 1 || (flags & (1 << 1) != 0),
+            is_after: (flags2 & 3) == 2,
+            reset: flags & (1 << 2) != 0,
+            has_older: flags & (1 << 3) != 0,
+            has_newer: flags2 & 4 != 0,
+            window_max_seq,
+            error,
+            start,
+            end,
+            entries,
+        })
+    }
+
+    #[inline]
+    fn read_agent_entry(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<(AgentSnapshotOrDelta, bool), &'static str> {
+        let flags = r.u8()?;
+        let is_delta = flags & 1 != 0;
+        let has_project = flags & 2 != 0;
+        let is_status = flags & 4 != 0;
+        let has_cleared = flags & 8 != 0;
+
+        if is_delta && !has_project && !has_cleared {
+            let id = self.rx_intern.read_arc(r)?;
+            let changed = r.varuint()?;
+            if (changed & !AGENT_FAST_DELTA_MASK) == 0 {
+                let mut d = AgentFastDelta { id, is_status, ..Default::default() };
+                if changed & (1 << 7) != 0 {
+                    d.updated_at = Some(self.rx_ts.read_tp(r, &mut self.rx_intern)?);
+                }
+                if changed & (1 << 9) != 0 {
+                    d.status = Some(self.rx_intern.read_arc(r)?);
+                }
+                if changed & (1 << 11) != 0 {
+                    d.waiting_on = Some(r.varuint()? as usize);
+                }
+                if changed & (1 << 17) != 0 {
+                    d.last_usage = Some(Box::new(read_usage(r)?));
+                }
+                if changed & (1 << 21) != 0 {
+                    d.requires_attention = Some(r.u8()? != 0);
+                }
+                return Ok((AgentSnapshotOrDelta::FastDelta(d), is_status));
+            }
+            let id = id.as_ref().to_owned();
+            return self.read_agent_full_delta(r, id, changed, 0, is_status, false);
+        }
+
+        let id = self.rx_intern.read_str(r)?;
+        let changed = r.varuint()?;
+        let cleared = if has_cleared { r.varuint()? } else { 0 };
+
+        if is_delta {
+            return self.read_agent_full_delta(r, id, changed, cleared, is_status, has_project);
+        }
+
+        let mut agent = AgentSnapshot { id, ..Default::default() };
+        if changed != 0 {
+            if changed & (1 << 0) != 0 { agent.provider = self.rx_intern.read_str(r)?; }
+            if changed & (1 << 1) != 0 { agent.cwd = self.rx_intern.read_str(r)?; }
+            if changed & (1 << 2) != 0 { agent.workspace_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 3) != 0 { agent.model = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 4) != 0 { agent.thinking_option_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 5) != 0 { agent.effective_thinking_option_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 6) != 0 { agent.created_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 7) != 0 { agent.updated_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 8) != 0 { agent.last_user_message_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 9) != 0 { agent.status = self.rx_intern.read_str(r)?; }
+            if changed & (1 << 10) != 0 {
+                let count = r.varuint()? as usize;
+                let has_running = r.u8()? != 0;
+                let running_count = if has_running { Some(r.varuint()? as usize) } else { None };
+                agent.background_work = Some(BackgroundWorkSummary { count, running_count });
+            }
+            if changed & (1 << 11) != 0 { agent.waiting_on = Some(r.varuint()? as usize); }
+            if changed & (1 << 12) != 0 { agent.current_mode_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 13) != 0 {
+                let count = r.varuint()? as usize;
+                let mut modes = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    let mf = r.u8()?;
+                    let mid = self.rx_intern.read_str(r)?;
+                    let label = if mf & 1 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                    let desc = if mf & 2 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                    modes.push(AgentMode::from_raw(mid, label, desc));
+                }
+                agent.available_modes = Some(modes);
+            }
+            if changed & (1 << 14) != 0 {
+                let v = read_tpv(r, &mut self.rx_intern, 0)?;
+                agent.pending_permissions = Vec::<AgentPermissionRequest>::deserialize(v).ok();
+            }
+            if changed & (1 << 15) != 0 {
+                agent.persistence = Some(read_tpv(r, &mut self.rx_intern, 0)?);
+            }
+            if changed & (1 << 16) != 0 {
+                let has_sid = r.u8()? != 0;
+                let session_id = if has_sid { Some(self.rx_intern.read_str(r)?) } else { None };
+                agent.runtime_info = Some(AgentRuntimeInfo { session_id });
+            }
+            if changed & (1 << 17) != 0 { agent.last_usage = Some(read_usage(r)?); }
+            if changed & (1 << 18) != 0 { agent.last_error = Some(r.raw_str()?); }
+            if changed & (1 << 19) != 0 { agent.title = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 20) != 0 {
+                let count = r.varuint()? as usize;
+                let mut map = BTreeMap::new();
+                for _ in 0..count {
+                    let k = self.rx_intern.read_str(r)?;
+                    let v = self.rx_intern.read_str(r)?;
+                    map.insert(k, v);
+                }
+                agent.labels = Some(map);
+            }
+            if changed & (1 << 21) != 0 { agent.requires_attention = Some(r.u8()? != 0); }
+            if changed & (1 << 22) != 0 { agent.attention_reason = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 23) != 0 { agent.archived_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 24) != 0 { agent.background = Some(r.u8()? != 0); }
+            if changed & (1 << 25) != 0 {
+                let v = read_tpv(r, &mut self.rx_intern, 0)?;
+                agent.metadata = match v {
+                    Value::Object(m) => m.into_iter().collect(),
+                    _ => BTreeMap::new(),
+                };
+            }
+        }
+        let project = if has_project {
+            Some(Box::new(read_project_placement(r, &mut self.rx_intern)?))
+        } else {
+            None
+        };
+        Ok((AgentSnapshotOrDelta::Full(Box::new(agent), project), is_status))
+    }
+
+    #[cold]
+    fn read_agent_full_delta(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        id: String,
+        changed: u64,
+        cleared: u64,
+        is_status: bool,
+        has_project: bool,
+    ) -> Result<(AgentSnapshotOrDelta, bool), &'static str> {
+        let mut d = Box::new(AgentDelta {
+            id,
+            changed,
+            cleared,
+            is_status,
+            ..Default::default()
+        });
+        if changed != 0 {
+            if changed & (1 << 0) != 0 { d.provider = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 1) != 0 { d.cwd = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 2) != 0 { d.workspace_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 3) != 0 { d.model = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 4) != 0 { d.thinking_option_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 5) != 0 { d.effective_thinking_option_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 6) != 0 { d.created_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 7) != 0 { d.updated_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 8) != 0 { d.last_user_message_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 9) != 0 { d.status = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 10) != 0 {
+                let count = r.varuint()? as usize;
+                let has_running = r.u8()? != 0;
+                let running_count = if has_running { Some(r.varuint()? as usize) } else { None };
+                d.background_work = Some(BackgroundWorkSummary { count, running_count });
+            }
+            if changed & (1 << 11) != 0 { d.waiting_on = Some(r.varuint()? as usize); }
+            if changed & (1 << 12) != 0 { d.current_mode_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 13) != 0 {
+                let count = r.varuint()? as usize;
+                let mut modes = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    let mf = r.u8()?;
+                    let mid = self.rx_intern.read_str(r)?;
+                    let label = if mf & 1 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                    let desc = if mf & 2 != 0 { Some(self.rx_intern.read_str(r)?) } else { None };
+                    modes.push(AgentMode::from_raw(mid, label, desc));
+                }
+                d.available_modes = Some(modes);
+            }
+            if changed & (1 << 14) != 0 {
+                let v = read_tpv(r, &mut self.rx_intern, 0)?;
+                d.pending_permissions = Vec::<AgentPermissionRequest>::deserialize(v).ok();
+            }
+            if changed & (1 << 15) != 0 {
+                d.persistence = Some(read_tpv(r, &mut self.rx_intern, 0)?);
+            }
+            if changed & (1 << 16) != 0 {
+                let has_sid = r.u8()? != 0;
+                let session_id = if has_sid { Some(self.rx_intern.read_str(r)?) } else { None };
+                d.runtime_info = Some(AgentRuntimeInfo { session_id });
+            }
+            if changed & (1 << 17) != 0 { d.last_usage = Some(read_usage(r)?); }
+            if changed & (1 << 18) != 0 { d.last_error = Some(r.raw_str()?); }
+            if changed & (1 << 19) != 0 { d.title = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 20) != 0 {
+                let count = r.varuint()? as usize;
+                let mut map = BTreeMap::new();
+                for _ in 0..count {
+                    let k = self.rx_intern.read_str(r)?;
+                    let v = self.rx_intern.read_str(r)?;
+                    map.insert(k, v);
+                }
+                d.labels = Some(map);
+            }
+            if changed & (1 << 21) != 0 { d.requires_attention = Some(r.u8()? != 0); }
+            if changed & (1 << 22) != 0 { d.attention_reason = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 23) != 0 { d.archived_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 24) != 0 { d.background = Some(r.u8()? != 0); }
+            if changed & (1 << 25) != 0 {
+                let v = read_tpv(r, &mut self.rx_intern, 0)?;
+                d.metadata = Some(match v {
+                    Value::Object(m) => m.into_iter().collect(),
+                    _ => BTreeMap::new(),
+                });
+            }
+        }
+        if has_project {
+            d.project = Some(read_project_placement(r, &mut self.rx_intern)?);
+        }
+        Ok((AgentSnapshotOrDelta::Delta(d), is_status))
+    }
+
+    #[inline]
+    fn read_workspace_entry(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<WorkspaceOrDelta, &'static str> {
+        let flags = r.u8()?;
+        let is_delta = flags & 1 != 0;
+        let has_cleared = flags & 2 != 0;
+
+        if is_delta && !has_cleared {
+            let id = self.rx_intern.read_arc(r)?;
+            let changed = r.varuint()?;
+            if (changed & !WORKSPACE_FAST_DELTA_MASK) == 0 {
+                let mut d = WorkspaceFastDelta { id, ..Default::default() };
+                if changed & (1 << 14) != 0 {
+                    d.status = Some(self.rx_intern.read_arc(r)?);
+                }
+                if changed & (1 << 15) != 0 {
+                    d.activity_at = Some(self.rx_ts.read_tp(r, &mut self.rx_intern)?);
+                }
+                if changed & (1 << 17) != 0 {
+                    d.updated_at = Some(self.rx_ts.read_tp(r, &mut self.rx_intern)?);
+                }
+                if changed & (1 << 19) != 0 {
+                    let additions = r.varuint()? as usize;
+                    let deletions = r.varuint()? as usize;
+                    d.diff_stat = Some(WorkspaceDiffStat { additions, deletions });
+                }
+                return Ok(WorkspaceOrDelta::FastDelta(d));
+            }
+            return self.read_workspace_full_delta(r, id.as_ref().to_owned(), changed, 0);
+        }
+
+        let id = self.rx_intern.read_str(r)?;
+        let changed = r.varuint()?;
+        let cleared = if has_cleared { r.varuint()? } else { 0 };
+
+        if is_delta {
+            return self.read_workspace_full_delta(r, id, changed, cleared);
+        }
+
+        let mut ws = WorkspaceDescriptor { id, ..Default::default() };
+        if changed != 0 {
+            if changed & (1 << 0) != 0 { ws.project_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 1) != 0 { ws.project_display_name = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 2) != 0 { ws.project_custom_name = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 3) != 0 { ws.project_root_path = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 4) != 0 { ws.workspace_directory = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 5) != 0 { ws.worktree_slug = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 6) != 0 { ws.project_kind = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 7) != 0 { ws.workspace_kind = self.rx_intern.read_str(r)?; }
+            if changed & (1 << 8) != 0 { ws.name = self.rx_intern.read_str(r)?; }
+            if changed & (1 << 9) != 0 { ws.title = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 10) != 0 { ws.branch = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 11) != 0 { ws.pinned_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 12) != 0 { ws.background = Some(r.u8()? != 0); }
+            if changed & (1 << 13) != 0 { ws.archiving_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 14) != 0 { ws.status = self.rx_intern.read_str(r)?; }
+            if changed & (1 << 15) != 0 { ws.activity_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 16) != 0 { ws.created_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 17) != 0 { ws.updated_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 18) != 0 { ws.last_user_message_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 19) != 0 {
+                let additions = r.varuint()? as usize;
+                let deletions = r.varuint()? as usize;
+                ws.diff_stat = Some(WorkspaceDiffStat { additions, deletions });
+            }
+            if changed & (1 << 20) != 0 {
+                ws.project = Some(read_project_placement(r, &mut self.rx_intern)?);
+            }
+            if changed & (1 << 21) != 0 {
+                ws.git_runtime = Some(read_tpv(r, &mut self.rx_intern, 0)?);
+            }
+            if changed & (1 << 22) != 0 { ws.forge = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 23) != 0 {
+                ws.github_runtime = Some(read_forge_runtime(r, &mut self.rx_intern)?);
+            }
+        }
+        Ok(WorkspaceOrDelta::Full(Box::new(ws)))
+    }
+
+    #[cold]
+    fn read_workspace_full_delta(
+        &mut self,
+        r: &mut ByteReader<'_>,
+        id: String,
+        changed: u64,
+        cleared: u64,
+    ) -> Result<WorkspaceOrDelta, &'static str> {
+        let mut d = Box::new(WorkspaceDelta {
+            id,
+            changed,
+            cleared,
+            ..Default::default()
+        });
+        if changed != 0 {
+            if changed & (1 << 0) != 0 { d.project_id = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 1) != 0 { d.project_display_name = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 2) != 0 { d.project_custom_name = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 3) != 0 { d.project_root_path = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 4) != 0 { d.workspace_directory = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 5) != 0 { d.worktree_slug = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 6) != 0 { d.project_kind = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 7) != 0 { d.workspace_kind = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 8) != 0 { d.name = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 9) != 0 { d.title = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 10) != 0 { d.branch = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 11) != 0 { d.pinned_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 12) != 0 { d.background = Some(r.u8()? != 0); }
+            if changed & (1 << 13) != 0 { d.archiving_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 14) != 0 { d.status = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 15) != 0 { d.activity_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 16) != 0 { d.created_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 17) != 0 { d.updated_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 18) != 0 { d.last_user_message_at = Some(self.rx_ts.read(r, &mut self.rx_intern)?); }
+            if changed & (1 << 19) != 0 {
+                let additions = r.varuint()? as usize;
+                let deletions = r.varuint()? as usize;
+                d.diff_stat = Some(WorkspaceDiffStat { additions, deletions });
+            }
+            if changed & (1 << 20) != 0 {
+                d.project = Some(read_project_placement(r, &mut self.rx_intern)?);
+            }
+            if changed & (1 << 21) != 0 {
+                d.git_runtime = Some(read_tpv(r, &mut self.rx_intern, 0)?);
+            }
+            if changed & (1 << 22) != 0 { d.forge = Some(self.rx_intern.read_str(r)?); }
+            if changed & (1 << 23) != 0 {
+                d.github_runtime = Some(read_forge_runtime(r, &mut self.rx_intern)?);
+            }
+        }
+        Ok(WorkspaceOrDelta::Delta(d))
+    }
+
+    // -----------------------------------------------------------------------
+    // Outbound C2S Frame Encoders
+    // -----------------------------------------------------------------------
+
+    fn finalize_tx(&mut self, is_batch: bool) -> Vec<u8> {
+        let raw_len = self.tx_buf.len() - 2;
+        if raw_len >= TP_MIN_COMPRESS_BYTES {
+            let batch_bit = if is_batch { TP_FLAG_BATCH } else { 0 };
+            if raw_len <= TP_LZ4_MAX_BYTES {
+                lz4_compress_block(&self.tx_buf[2..], &mut self.comp_buf);
+                let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
+                hdr.push(TP_MAGIC);
+                hdr.push(TP_COMP_LZ4 | batch_bit);
+                write_varuint(&mut hdr, raw_len as u64);
+                if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
+                    hdr.extend_from_slice(&self.comp_buf);
+                    return hdr;
+                }
+            } else {
+                let deflater = self
+                    .deflater
+                    .get_or_insert_with(|| Compress::new(Compression::fast(), false));
+                deflater.reset();
+                self.comp_buf.clear();
+                self.comp_buf.reserve(raw_len + 64);
+                if let Ok(Status::StreamEnd) = deflater.compress_vec(
+                    &self.tx_buf[2..],
+                    &mut self.comp_buf,
+                    FlushCompress::Finish,
+                ) {
+                    let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
+                    hdr.push(TP_MAGIC);
+                    hdr.push(TP_COMP_DEFLATE_RAW | batch_bit);
+                    write_varuint(&mut hdr, raw_len as u64);
+                    if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
+                        hdr.extend_from_slice(&self.comp_buf);
+                        return hdr;
+                    }
+                }
+            }
+        }
+        self.tx_buf.clone()
+    }
+
+    fn begin_single(&mut self) {
+        self.tx_buf.clear();
+        self.tx_buf.push(TP_MAGIC);
+        self.tx_buf.push(TP_COMP_NONE);
+    }
+
+    pub fn encode_ping(&mut self, request_id: &str, client_sent_at: u64) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::PING);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        write_varuint(&mut self.tx_buf, client_sent_at);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_heartbeat(&mut self, agent_id: Option<&str>, focused: bool, active_at: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::HEARTBEAT);
+        let mut flags = u8::from(focused);
+        if agent_id.is_some() { flags |= 2; }
+        self.tx_buf.push(flags);
+        if let Some(id) = agent_id {
+            self.tx_intern.write(&mut self.tx_buf, id);
+        }
+        self.tx_ts.write(&mut self.tx_buf, &mut self.tx_intern, active_at);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_send_message(
+        &mut self,
+        request_id: &str,
+        agent_id: &str,
+        text: &str,
+        client_message_id: &str,
+        active_turn_behavior: &str,
+        images: &[(String, String)],
+    ) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::SEND_MESSAGE);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, agent_id);
+        self.tx_intern.write(&mut self.tx_buf, client_message_id);
+        self.tx_intern.write(&mut self.tx_buf, active_turn_behavior);
+        write_raw_str(&mut self.tx_buf, text);
+        write_varuint(&mut self.tx_buf, images.len() as u64);
+        for (data, mime) in images {
+            self.tx_intern.write(&mut self.tx_buf, mime);
+            write_raw_str(&mut self.tx_buf, data);
+        }
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_fetch_timeline(
+        &mut self,
+        request_id: &str,
+        agent_id: &str,
+        direction: u8,
+        cursor: Option<&TimelineCursor>,
+        limit: u32,
+        whole_turns: bool,
+    ) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::FETCH_TIMELINE);
+        let mut flags = direction & 3;
+        if whole_turns { flags |= 8; }
+        if cursor.is_some() { flags |= 16; }
+        self.tx_buf.push(flags);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, agent_id);
+        write_varuint(&mut self.tx_buf, limit as u64);
+        if let Some(c) = cursor {
+            self.tx_intern.write(&mut self.tx_buf, &c.epoch);
+            write_varuint(&mut self.tx_buf, c.seq);
+        }
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_subscribe_timeline(&mut self, request_id: &str, agent_ids: &[String]) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::SUBSCRIBE_TIMELINE);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        write_varuint(&mut self.tx_buf, agent_ids.len() as u64);
+        for id in agent_ids {
+            self.tx_intern.write(&mut self.tx_buf, id);
+        }
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_fetch_agents(&mut self, request_id: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::FETCH_AGENTS);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_buf.push(0);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_fetch_archived_agents(&mut self, request_id: &str, cursor: Option<&str>) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::FETCH_AGENTS);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        let flags = 1 | if cursor.is_some() { 2 } else { 0 };
+        self.tx_buf.push(flags);
+        if let Some(c) = cursor {
+            self.tx_intern.write(&mut self.tx_buf, c);
+        }
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_fetch_workspaces(&mut self, request_id: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::FETCH_WORKSPACES);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_simple_req(&mut self, kind: u8, request_id: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::SIMPLE_REQ);
+        self.tx_buf.push(kind);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_release_sub(&mut self, request_id: &str, sub_id: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::RELEASE_SUB);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, sub_id);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_file_explorer(
+        &mut self,
+        request_id: &str,
+        cwd: &str,
+        path: Option<&str>,
+        is_file: bool,
+    ) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::FILE_EXPLORER);
+        let mut flags = u8::from(is_file);
+        if path.is_some_and(|p| !p.is_empty()) { flags |= 2; }
+        self.tx_buf.push(flags);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, cwd);
+        if let Some(p) = path.filter(|p| !p.is_empty()) {
+            self.tx_intern.write(&mut self.tx_buf, p);
+        }
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_agent_action(&mut self, action: u8, request_id: &str, agent_id: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::AGENT_ACTION);
+        self.tx_buf.push(action);
+        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, agent_id);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_terminal_input(&mut self, terminal_id: &str, data: &str) -> Vec<u8> {
+        self.begin_single();
+        self.tx_buf.push(c2s::TERMINAL_INPUT);
+        self.tx_intern.write(&mut self.tx_buf, terminal_id);
+        write_raw_str(&mut self.tx_buf, data);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_json_request(&mut self, json_str: &str) -> Option<Vec<u8>> {
+        let val: Value = serde_json::from_str(json_str).ok()?;
+        self.begin_single();
+        self.write_c2s_value(&val);
+        Some(self.finalize_tx(false))
+    }
+
+    pub fn encode_json_batch(&mut self, json_msgs: &[String]) -> Option<Vec<u8>> {
+        if json_msgs.is_empty() {
+            return None;
+        }
+        if json_msgs.len() == 1 {
+            return self.encode_json_request(&json_msgs[0]);
+        }
+        self.tx_buf.clear();
+        self.tx_buf.push(TP_MAGIC);
+        self.tx_buf.push(TP_COMP_NONE | TP_FLAG_BATCH);
+        write_varuint(&mut self.tx_buf, json_msgs.len() as u64);
+        for s in json_msgs {
+            let val: Value = serde_json::from_str(s).ok()?;
+            self.write_c2s_value(&val);
+        }
+        Some(self.finalize_tx(true))
+    }
+
+    fn write_c2s_value(&mut self, val: &Value) {
+        if val.get("type").and_then(Value::as_str) == Some("session")
+            && let Some(msg) = val.get("message")
+            && let Some(msg_type) = msg.get("type").and_then(Value::as_str)
+        {
+            match msg_type {
+                "ping" => {
+                    if let (Some(req), Some(ts)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("clientSentAt").and_then(Value::as_u64),
+                    ) {
+                        self.tx_buf.push(c2s::PING);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        write_varuint(&mut self.tx_buf, ts);
+                        return;
+                    }
+                }
+                "client_heartbeat" => {
+                    let focused = msg.get("appVisible").and_then(Value::as_bool).unwrap_or(false);
+                    let agent_id = msg.get("focusedAgentId").and_then(Value::as_str);
+                    let active_at = msg.get("lastActivityAt").and_then(Value::as_str).unwrap_or("");
+                    self.tx_buf.push(c2s::HEARTBEAT);
+                    self.tx_buf.push(u8::from(focused) | if agent_id.is_some() { 2 } else { 0 });
+                    if let Some(id) = agent_id {
+                        self.tx_intern.write(&mut self.tx_buf, id);
+                    }
+                    self.tx_ts.write(&mut self.tx_buf, &mut self.tx_intern, active_at);
+                    return;
+                }
+                "project.list.request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::PROJECT_LIST);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "get_providers_snapshot_request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::GET_PROVIDERS_SNAPSHOT);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "daemon.get_status.request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::DAEMON_GET_STATUS);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "get_daemon_config_request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::GET_DAEMON_CONFIG);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "plugin.list.request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::PLUGIN_LIST);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "plugin.catalog.get.request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::PLUGIN_CATALOG_GET);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "schedule/list" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::SIMPLE_REQ);
+                        self.tx_buf.push(simple_req::SCHEDULE_LIST);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "fetch_agents_request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::FETCH_AGENTS);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_buf.push(0);
+                        return;
+                    }
+                }
+                "fetch_workspaces_request" => {
+                    if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
+                        self.tx_buf.push(c2s::FETCH_WORKSPACES);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        return;
+                    }
+                }
+                "subscription.release.request" => {
+                    if let (Some(req), Some(sub)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("subscriptionId").and_then(Value::as_str),
+                    ) {
+                        self.tx_buf.push(c2s::RELEASE_SUB);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, sub);
+                        return;
+                    }
+                }
+                "session.events.set_subscription.request" => {
+                    if let (Some(req), Some(events)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("events").and_then(Value::as_array),
+                    ) {
+                        let notifs = msg.get("notifications").and_then(Value::as_bool).unwrap_or(false);
+                        self.tx_buf.push(c2s::SET_EVENT_SUBS);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_buf.push(u8::from(notifs));
+                        write_varuint(&mut self.tx_buf, events.len() as u64);
+                        for ev in events {
+                            self.tx_intern.write(&mut self.tx_buf, ev.as_str().unwrap_or(""));
+                        }
+                        return;
+                    }
+                }
+                "agent.timeline.set_subscription.request" => {
+                    if let (Some(req), Some(ids)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("agentIds").and_then(Value::as_array),
+                    ) {
+                        self.tx_buf.push(c2s::SUBSCRIBE_TIMELINE);
+                        self.tx_intern.write(&mut self.tx_buf, req);
+                        write_varuint(&mut self.tx_buf, ids.len() as u64);
+                        for id in ids {
+                            self.tx_intern.write(&mut self.tx_buf, id.as_str().unwrap_or(""));
+                        }
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.tx_buf.push(c2s::GENERIC);
+        write_tpv(&mut self.tx_buf, &mut self.tx_intern, val);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        AgentSnapshot, ProjectDescriptor, ProjectPlacement, TimelineCursor, TimelineEntryPayload,
+        TimelineItem, WorkspaceDescriptor, build_fetch_agents, build_fetch_timeline,
+        build_fetch_workspaces, build_heartbeat, build_send_message, build_session_ping,
+        build_subscribe_timeline,
+    };
+    use serde::Deserialize;
+    use std::time::Instant;
+
+    #[test]
+    fn iso_calendar_roundtrips_exact_timestamps() {
+        for ts in [
+            "2026-12-28T21:57:19.123Z",
+            "2026-01-01T00:00:00.000Z",
+            "2024-02-29T23:59:59.999Z",
+            "1970-01-01T00:00:00.000Z",
+            "2026-12-28T21:57:19Z",
+            "2024-02-29T12:34:56Z",
+        ] {
+            if ts.len() == 24 {
+                let ms = parse_iso_ms(ts).expect("valid ms iso");
+                assert_eq!(format_iso_ms(ms), ts);
+            } else {
+                let sec = parse_iso_sec(ts).expect("valid sec iso");
+                assert_eq!(format_iso_sec(sec), ts);
+            }
+        }
+    }
+
+    #[test]
+    fn lz4_block_roundtrips_various_inputs() {
+        let mut comp = Vec::new();
+        let mut decomp = Vec::new();
+        for data in [
+            b"hello world".as_slice(),
+            &b"aaaaaaaaaaaaabbbbbbbbbbbbbcccccccccccccddddddddddddd".repeat(50),
+            &b"fn foo(x: usize) -> usize { x * 2 + 1 }\n".repeat(200),
+        ] {
+            lz4_compress_block(data, &mut comp);
+            lz4_decompress_block(&comp, &mut decomp, data.len()).expect("lz4 decompress");
+            assert_eq!(decomp.as_slice(), data);
+        }
+    }
+
+    #[test]
+    fn intern_table_wraps_cleanly_past_capacity() {
+        let mut enc = InternEncoder::new();
+        let mut dec = InternDecoder::new();
+        let mut buf = Vec::new();
+        for i in 0..5000usize {
+            let s = format!("dynamic-string-{i}");
+            enc.write(&mut buf, &s);
+            enc.write(&mut buf, &s);
+        }
+        let mut r = ByteReader::new(&buf);
+        for i in 0..5000usize {
+            let expected = format!("dynamic-string-{i}");
+            assert_eq!(dec.read_str(&mut r).unwrap(), expected);
+            assert_eq!(dec.read_str(&mut r).unwrap(), expected);
+        }
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn cross_language_fixture_roundtrip_and_benchmark() {
+        let Ok(fixture_path) = std::env::var("TP1_FIXTURE_IN") else {
+            let mut client = TurbopaseoClientSession::new();
+            let batch = vec![
+                build_fetch_workspaces("ws-1"),
+                build_fetch_agents("ag-1"),
+                build_subscribe_timeline("sub-1", &["ag-0".into()]),
+                build_fetch_timeline("tl-1", "ag-0", Some(&TimelineCursor { epoch: "ep-1".into(), seq: 10 }), 100),
+                build_send_message("msg-1", "ag-0", "hello world", "cm-1", "queue", &[]),
+                build_heartbeat(Some("ag-0"), true, "2026-12-28T21:57:19.000Z"),
+                build_session_ping("p-1", 1_798_466_239_000),
+            ];
+            let json_bytes: usize = batch.iter().map(String::len).sum();
+            let tp_bytes = client.encode_json_batch(&batch).expect("batch encode");
+            assert!(TurbopaseoClientSession::is_tp_frame(&tp_bytes));
+            assert!(tp_bytes.len() * 4 < json_bytes);
+            return;
+        };
+
+        let raw = std::fs::read(&fixture_path).expect("read TP1_FIXTURE_IN");
+        let mut pos = 0usize;
+        let mut records: Vec<(String, Vec<u8>)> = Vec::new();
+        while pos < raw.len() {
+            let jlen = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            let json = std::str::from_utf8(&raw[pos..pos + jlen]).unwrap().to_owned();
+            pos += jlen;
+            let tlen = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            let tp = raw[pos..pos + tlen].to_vec();
+            pos += tlen;
+            records.push((json, tp));
+        }
+
+        // 1. Semantic equivalence check on every single TS-encoded TP1 frame vs legacy JSON!
+        let mut decoder = TurbopaseoClientSession::new();
+        let mut decoded = Vec::new();
+        let mut state_agents: HashMap<String, AgentSnapshot> = HashMap::new();
+        let mut state_ws: HashMap<String, WorkspaceDescriptor> = HashMap::new();
+        let mut total_json_bytes = 0usize;
+        let mut total_tp_bytes = 0usize;
+
+        for (idx, (json_str, tp_frame)) in records.iter().enumerate() {
+            total_json_bytes += json_str.len();
+            total_tp_bytes += tp_frame.len();
+            decoded.clear();
+            decoder
+                .decode_frame(tp_frame, &mut decoded)
+                .unwrap_or_else(|e| panic!("decode failed at record {idx}: {e}"));
+            assert_eq!(decoded.len(), 1);
+
+            let val: Value = serde_json::from_str(json_str).unwrap();
+            let msg = &val["message"];
+            let mtype = msg["type"].as_str().unwrap();
+            let p = &msg["payload"];
+            match (decoded.pop().unwrap(), mtype) {
+                (TpInboundMessage::FetchWorkspacesResponse { workspaces, .. }, "fetch_workspaces_response") => {
+                    let expected: Vec<WorkspaceDescriptor> = serde_json::from_value(p["entries"].clone()).unwrap();
+                    assert_eq!(workspaces.len(), expected.len());
+                    for (entry, b) in workspaces.into_iter().zip(expected.iter()) {
+                        let a = match entry {
+                            WorkspaceOrDelta::Full(w) => { state_ws.insert(w.id.clone(), (*w).clone()); *w }
+                            WorkspaceOrDelta::FastDelta(d) => {
+                                let w = state_ws.get_mut(d.id.as_ref()).unwrap();
+                                d.apply_to(w);
+                                w.clone()
+                            }
+                            WorkspaceOrDelta::Delta(d) => {
+                                let w = state_ws.get_mut(&d.id).unwrap();
+                                d.apply_to(w);
+                                w.clone()
+                            }
+                        };
+                        assert_eq!(a.id, b.id);
+                        assert_eq!(a.name, b.name);
+                        assert_eq!(a.status, b.status);
+                        assert_eq!(a.updated_at, b.updated_at);
+                        assert_eq!(a.diff_stat, b.diff_stat);
+                    }
+                }
+                (TpInboundMessage::FetchAgentsResponse { entries, .. }, "fetch_agents_response") => {
+                    let arr = p["entries"].as_array().unwrap();
+                    assert_eq!(entries.len(), arr.len());
+                    for (entry, item) in entries.into_iter().zip(arr.iter()) {
+                        let ag = match entry {
+                            AgentSnapshotOrDelta::Full(a, _) => { state_agents.insert(a.id.clone(), (*a).clone()); *a }
+                            AgentSnapshotOrDelta::FastDelta(d) => {
+                                let a = state_agents.get_mut(d.id.as_ref()).unwrap();
+                                d.apply_to(a);
+                                a.clone()
+                            }
+                            AgentSnapshotOrDelta::Delta(d) => {
+                                let a = state_agents.get_mut(&d.id).unwrap();
+                                d.apply_to(a);
+                                a.clone()
+                            }
+                        };
+                        let exp: AgentSnapshot = serde_json::from_value(item["agent"].clone()).unwrap();
+                        assert_eq!(ag.id, exp.id);
+                        assert_eq!(ag.status, exp.status);
+                        assert_eq!(ag.cwd, exp.cwd);
+                        assert_eq!(ag.updated_at, exp.updated_at);
+                        assert_eq!(ag.last_usage.as_ref().and_then(|u| u.output_tokens), exp.last_usage.as_ref().and_then(|u| u.output_tokens));
+                    }
+                }
+                (TpInboundMessage::FetchTimelineResponse { agent_id, entries, has_older, .. }, "fetch_agent_timeline_response") => {
+                    assert_eq!(agent_id, p["agentId"].as_str().unwrap());
+                    assert_eq!(has_older, p["hasOlder"].as_bool().unwrap_or(false));
+                    let exp: Vec<TimelineEntryPayload> = serde_json::from_value(p["entries"].clone()).unwrap();
+                    assert_eq!(entries.len(), exp.len());
+                    for (a, b) in entries.iter().zip(exp.iter()) {
+                        assert_eq!(a.seq_start, b.seq_start);
+                        assert_eq!(a.seq_end, b.seq_end);
+                        assert_eq!(a.timestamp, b.timestamp);
+                        assert_eq!(a.provider, b.provider);
+                    }
+                }
+                (TpInboundMessage::AgentStreamText { agent_id, timestamp, seq, text, message_id, .. }, "agent_stream") => {
+                    assert_eq!(agent_id.as_ref(), p["agentId"].as_str().unwrap());
+                    assert_eq!(timestamp.to_iso_string(), p["timestamp"].as_str().unwrap());
+                    assert_eq!(seq, p["seq"].as_u64());
+                    assert_eq!(text, p["event"]["item"]["text"].as_str().unwrap());
+                    assert_eq!(message_id.as_deref(), p["event"]["item"]["messageId"].as_str());
+                }
+                (TpInboundMessage::AgentFastDelta(d), "agent_update") => {
+                    let ag = state_agents.get_mut(d.id.as_ref()).expect("cached agent");
+                    d.apply_to(ag);
+                    let exp: AgentSnapshot = serde_json::from_value(p["agent"].clone()).unwrap();
+                    assert_eq!(ag.id, exp.id);
+                    assert_eq!(ag.status, exp.status);
+                    assert_eq!(ag.updated_at, exp.updated_at);
+                    assert_eq!(ag.cwd, exp.cwd);
+                    assert_eq!(ag.last_usage.as_ref().and_then(|u| u.output_tokens), exp.last_usage.as_ref().and_then(|u| u.output_tokens));
+                }
+                (TpInboundMessage::AgentDelta(d), "agent_update") => {
+                    let ag = state_agents.get_mut(&d.id).expect("cached agent");
+                    d.apply_to(ag);
+                    let exp: AgentSnapshot = serde_json::from_value(p["agent"].clone()).unwrap();
+                    assert_eq!(ag.id, exp.id);
+                    assert_eq!(ag.status, exp.status);
+                    assert_eq!(ag.updated_at, exp.updated_at);
+                    assert_eq!(ag.cwd, exp.cwd);
+                    assert_eq!(ag.last_usage.as_ref().and_then(|u| u.output_tokens), exp.last_usage.as_ref().and_then(|u| u.output_tokens));
+                }
+                (TpInboundMessage::AgentUpsert { agent, .. }, "agent_update") => {
+                    let exp: AgentSnapshot = serde_json::from_value(p["agent"].clone()).unwrap();
+                    assert_eq!(agent.id, exp.id);
+                    state_agents.insert(agent.id.clone(), *agent);
+                }
+                (TpInboundMessage::WorkspaceFastDelta(d), "workspace_update") => {
+                    let ws = state_ws.get_mut(d.id.as_ref()).expect("cached ws");
+                    d.apply_to(ws);
+                    let exp: WorkspaceDescriptor = serde_json::from_value(p["workspace"].clone()).unwrap();
+                    assert_eq!(ws.id, exp.id);
+                    assert_eq!(ws.status, exp.status);
+                    assert_eq!(ws.updated_at, exp.updated_at);
+                    assert_eq!(ws.diff_stat, exp.diff_stat);
+                }
+                (TpInboundMessage::WorkspaceDelta(d), "workspace_update") => {
+                    let ws = state_ws.get_mut(&d.id).expect("cached ws");
+                    d.apply_to(ws);
+                    let exp: WorkspaceDescriptor = serde_json::from_value(p["workspace"].clone()).unwrap();
+                    assert_eq!(ws.id, exp.id);
+                    assert_eq!(ws.status, exp.status);
+                    assert_eq!(ws.updated_at, exp.updated_at);
+                    assert_eq!(ws.diff_stat, exp.diff_stat);
+                }
+                (TpInboundMessage::WorkspaceUpsert(ws), "workspace_update") => {
+                    let exp: WorkspaceDescriptor = serde_json::from_value(p["workspace"].clone()).unwrap();
+                    assert_eq!(ws.id, exp.id);
+                    state_ws.insert(ws.id.clone(), *ws);
+                }
+                (TpInboundMessage::Pong { request_id, client_sent_at, .. }, "pong") => {
+                    assert_eq!(request_id.as_ref(), p["requestId"].as_str().unwrap());
+                    assert_eq!(client_sent_at, p["clientSentAt"].as_u64().unwrap());
+                }
+                (TpInboundMessage::FileExplorerResponse { cwd, path, content, entries, is_file, .. }, "file_explorer_response") => {
+                    assert_eq!(cwd, p["cwd"].as_str().unwrap());
+                    assert_eq!(path, p["path"].as_str().unwrap());
+                    if is_file {
+                        assert_eq!(content, p["file"]["content"].as_str().unwrap());
+                    } else {
+                        assert_eq!(entries.len(), p["directory"]["entries"].as_array().unwrap().len());
+                    }
+                }
+                (TpInboundMessage::ProjectsList { projects, .. }, "project.list.response") => {
+                    let exp: Vec<ProjectDescriptor> = serde_json::from_value(p["projects"].clone()).unwrap();
+                    assert_eq!(projects.len(), exp.len());
+                }
+                (other, mt) => panic!("unexpected mapping at {idx}: {mt} -> {other:?}"),
+            }
+        }
+
+        // 2. Benchmark (clean outer timing without per-packet Instant::now() distortion)
+        let iters = 100usize;
+        let t_ctor = Instant::now();
+        let mut decoders: Vec<TurbopaseoClientSession> =
+            (0..iters).map(|_| TurbopaseoClientSession::new()).collect();
+        let ctor_us = t_ctor.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // Full session (startup + timeline + live)
+        let mut json_sink = 0usize;
+        let t_json = Instant::now();
+        for _ in 0..iters {
+            for (json_str, _) in &records {
+                let val: Value = serde_json::from_str(json_str).unwrap();
+                let message = &val["message"];
+                let payload = &message["payload"];
+                match message["type"].as_str().unwrap() {
+                    "fetch_workspaces_response" => {
+                        let v: Vec<WorkspaceDescriptor> = payload["entries"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|x| WorkspaceDescriptor::deserialize(x).ok()).collect();
+                        json_sink = json_sink.wrapping_add(v.len());
+                    }
+                    "fetch_agents_response" => {
+                        let v: Vec<(AgentSnapshot, Option<ProjectPlacement>)> = payload["entries"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|e| Some((
+                                AgentSnapshot::deserialize(e.get("agent")?).ok()?,
+                                e.get("project").and_then(|p| ProjectPlacement::deserialize(p).ok()),
+                            ))).collect();
+                        json_sink = json_sink.wrapping_add(v.len());
+                    }
+                    "fetch_agent_timeline_response" => {
+                        let v: Vec<TimelineEntryPayload> = payload["entries"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|x| TimelineEntryPayload::deserialize(x).ok()).collect();
+                        json_sink = json_sink.wrapping_add(v.len());
+                    }
+                    "agent_stream" => {
+                        let _cur = TimelineCursor::deserialize(payload).ok();
+                        let item = TimelineItem::deserialize(&payload["event"]["item"]).unwrap();
+                        if let TimelineItem::AssistantMessage { text, .. } = item {
+                            json_sink = json_sink.wrapping_add(text.len());
+                        }
+                    }
+                    "agent_update" => {
+                        let a: AgentSnapshot = serde_json::from_value(payload["agent"].clone()).unwrap();
+                        json_sink = json_sink.wrapping_add(a.id.len());
+                    }
+                    "workspace_update" => {
+                        let w: WorkspaceDescriptor = serde_json::from_value(payload["workspace"].clone()).unwrap();
+                        json_sink = json_sink.wrapping_add(w.id.len());
+                    }
+                    "pong" => {
+                        json_sink = json_sink.wrapping_add(payload["clientSentAt"].as_u64().unwrap() as usize);
+                    }
+                    "file_explorer_response" => {
+                        if payload["mode"] == "file" {
+                            json_sink = json_sink.wrapping_add(payload["file"]["content"].as_str().unwrap().len());
+                        } else {
+                            let v: Vec<FileEntry> = payload["directory"]["entries"]
+                                .as_array().unwrap().iter()
+                                .filter_map(|x| FileEntry::deserialize(x).ok()).collect();
+                            json_sink = json_sink.wrapping_add(v.len());
+                        }
+                    }
+                    "project.list.response" => {
+                        let v: Vec<ProjectDescriptor> = payload["projects"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|x| ProjectDescriptor::deserialize(x).ok()).collect();
+                        json_sink = json_sink.wrapping_add(v.len());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let json_us = t_json.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(json_sink);
+
+        let mut tp_sink = 0usize;
+        let mut out = Vec::with_capacity(4);
+        let t_tp = Instant::now();
+        for dec in &mut decoders {
+            for (_, tp_frame) in &records {
+                out.clear();
+                dec.decode_frame(tp_frame, &mut out).unwrap();
+                for m in out.drain(..) {
+                    match m {
+                        TpInboundMessage::FetchWorkspacesResponse { workspaces, .. } => tp_sink = tp_sink.wrapping_add(workspaces.len()),
+                        TpInboundMessage::FetchAgentsResponse { entries, .. } => tp_sink = tp_sink.wrapping_add(entries.len()),
+                        TpInboundMessage::FetchTimelineResponse { entries, .. } => tp_sink = tp_sink.wrapping_add(entries.len()),
+                        TpInboundMessage::AgentStreamText { text, .. } => tp_sink = tp_sink.wrapping_add(text.len()),
+                        TpInboundMessage::AgentFastDelta(d) => tp_sink = tp_sink.wrapping_add(d.id.len()),
+                        TpInboundMessage::AgentDelta(d) => tp_sink = tp_sink.wrapping_add(d.id.len()),
+                        TpInboundMessage::AgentUpsert { agent, .. } => tp_sink = tp_sink.wrapping_add(agent.id.len()),
+                        TpInboundMessage::WorkspaceFastDelta(d) => tp_sink = tp_sink.wrapping_add(d.id.len()),
+                        TpInboundMessage::WorkspaceDelta(d) => tp_sink = tp_sink.wrapping_add(d.id.len()),
+                        TpInboundMessage::WorkspaceUpsert(ws) => tp_sink = tp_sink.wrapping_add(ws.id.len()),
+                        TpInboundMessage::Pong { client_sent_at, .. } => tp_sink = tp_sink.wrapping_add(client_sent_at as usize),
+                        TpInboundMessage::FileExplorerResponse { content, entries, is_file, .. } => tp_sink = tp_sink.wrapping_add(if is_file { content.len() } else { entries.len() }),
+                        TpInboundMessage::ProjectsList { projects, .. } => tp_sink = tp_sink.wrapping_add(projects.len()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let tp_us = t_tp.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(tp_sink);
+
+        // Also measure steady-state live traffic (records 5..: 200 stream + 100 agent_update + 50 ws_update + 50 pong)
+        let live_records = &records[5..];
+        let mut live_json_bytes = 0usize;
+        let mut live_tp_bytes = 0usize;
+        for (j, t) in live_records {
+            live_json_bytes += j.len();
+            live_tp_bytes += t.len();
+        }
+        let t_live_json = Instant::now();
+        let mut ljs = 0usize;
+        for _ in 0..iters {
+            for (json_str, _) in live_records {
+                let val: Value = serde_json::from_str(json_str).unwrap();
+                let message = &val["message"];
+                let payload = &message["payload"];
+                match message["type"].as_str().unwrap() {
+                    "agent_stream" => {
+                        let _cur = TimelineCursor::deserialize(payload).ok();
+                        let item = TimelineItem::deserialize(&payload["event"]["item"]).unwrap();
+                        if let TimelineItem::AssistantMessage { text, .. } = item { ljs = ljs.wrapping_add(text.len()); }
+                    }
+                    "agent_update" => {
+                        let a: AgentSnapshot = serde_json::from_value(payload["agent"].clone()).unwrap();
+                        ljs = ljs.wrapping_add(a.id.len());
+                    }
+                    "workspace_update" => {
+                        let w: WorkspaceDescriptor = serde_json::from_value(payload["workspace"].clone()).unwrap();
+                        ljs = ljs.wrapping_add(w.id.len());
+                    }
+                    "pong" => ljs = ljs.wrapping_add(payload["clientSentAt"].as_u64().unwrap() as usize),
+                    _ => {}
+                }
+            }
+        }
+        let live_json_us = t_live_json.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(ljs);
+
+        // Warm up decoder state with records 0..5, then time live records 5..
+        let mut live_decoders: Vec<TurbopaseoClientSession> = (0..iters).map(|_| {
+            let mut d = TurbopaseoClientSession::new();
+            let mut tmp = Vec::new();
+            for (_, f) in &records[..5] {
+                tmp.clear();
+                d.decode_frame(f, &mut tmp).unwrap();
+            }
+            d
+        }).collect();
+        let mut lts = 0usize;
+        let t_live_tp = Instant::now();
+        for dec in &mut live_decoders {
+            for (_, tp_frame) in live_records {
+                out.clear();
+                dec.decode_frame(tp_frame, &mut out).unwrap();
+                for m in out.drain(..) {
+                    match m {
+                        TpInboundMessage::AgentStreamText { text, .. } => lts = lts.wrapping_add(text.len()),
+                        TpInboundMessage::AgentFastDelta(d) => lts = lts.wrapping_add(d.id.len()),
+                        TpInboundMessage::AgentDelta(d) => lts = lts.wrapping_add(d.id.len()),
+                        TpInboundMessage::WorkspaceFastDelta(d) => lts = lts.wrapping_add(d.id.len()),
+                        TpInboundMessage::WorkspaceDelta(d) => lts = lts.wrapping_add(d.id.len()),
+                        TpInboundMessage::Pong { client_sent_at, .. } => lts = lts.wrapping_add(client_sent_at as usize),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let live_tp_us = t_live_tp.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(lts);
+
+        println!(
+            "RUST_SIZES TpInboundMessage={} AgentFastDelta={} WorkspaceFastDelta={}",
+            std::mem::size_of::<TpInboundMessage>(),
+            std::mem::size_of::<AgentFastDelta>(),
+            std::mem::size_of::<WorkspaceFastDelta>(),
+        );
+        // Per-record-group breakdown (0..5 individually, then live 200 stream, 100 agent, 50 ws, 50 pong)
+        let mut group_dec: Vec<TurbopaseoClientSession> = (0..iters).map(|_| TurbopaseoClientSession::new()).collect();
+        let groups: [(&str, std::ops::Range<usize>); 9] = [
+            ("ws_init", 0..1),
+            ("ag_init", 1..2),
+            ("proj_init", 2..3),
+            ("timeline", 3..4),
+            ("file_exp", 4..5),
+            ("stream200", 5..205),
+            ("ag_upd100", 205..305),
+            ("ws_upd50", 305..355),
+            ("pong50", 355..405),
+        ];
+        for (name, range) in groups {
+            let slice = &records[range.clone()];
+            let jb: usize = slice.iter().map(|(j, _)| j.len()).sum();
+            let tb: usize = slice.iter().map(|(_, t)| t.len()).sum();
+            let t0 = Instant::now();
+            let mut s = 0usize;
+            for _ in 0..iters {
+                for (json_str, _) in slice {
+                    let val: Value = serde_json::from_str(json_str).unwrap();
+                    let message = &val["message"];
+                    let payload = &message["payload"];
+                    match message["type"].as_str().unwrap() {
+                        "fetch_workspaces_response" => s += payload["entries"].as_array().unwrap().iter().filter_map(|x| WorkspaceDescriptor::deserialize(x).ok()).count(),
+                        "fetch_agents_response" => s += payload["entries"].as_array().unwrap().iter().filter_map(|e| Some((AgentSnapshot::deserialize(e.get("agent")?).ok()?, e.get("project").and_then(|p| ProjectPlacement::deserialize(p).ok())))).count(),
+                        "fetch_agent_timeline_response" => s += payload["entries"].as_array().unwrap().iter().filter_map(|x| TimelineEntryPayload::deserialize(x).ok()).count(),
+                        "agent_stream" => { let _ = TimelineCursor::deserialize(payload).ok(); if let TimelineItem::AssistantMessage { text, .. } = TimelineItem::deserialize(&payload["event"]["item"]).unwrap() { s += text.len(); } }
+                        "agent_update" => s += serde_json::from_value::<AgentSnapshot>(payload["agent"].clone()).unwrap().id.len(),
+                        "workspace_update" => s += serde_json::from_value::<WorkspaceDescriptor>(payload["workspace"].clone()).unwrap().id.len(),
+                        "pong" => s += payload["clientSentAt"].as_u64().unwrap() as usize,
+                        "file_explorer_response" => s += if payload["mode"] == "file" { payload["file"]["content"].as_str().unwrap().len() } else { payload["directory"]["entries"].as_array().unwrap().iter().filter_map(|x| FileEntry::deserialize(x).ok()).count() },
+                        "project.list.response" => s += payload["projects"].as_array().unwrap().iter().filter_map(|x| ProjectDescriptor::deserialize(x).ok()).count(),
+                        _ => {}
+                    }
+                }
+            }
+            let ju = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+            std::hint::black_box(s);
+            let t1 = Instant::now();
+            let mut s2 = 0usize;
+            for dec in &mut group_dec {
+                for (_, f) in slice {
+                    out.clear();
+                    dec.decode_frame(f, &mut out).unwrap();
+                    for m in out.drain(..) {
+                        match m {
+                            TpInboundMessage::FetchWorkspacesResponse { workspaces, .. } => s2 += workspaces.len(),
+                            TpInboundMessage::FetchAgentsResponse { entries, .. } => s2 += entries.len(),
+                            TpInboundMessage::FetchTimelineResponse { entries, .. } => s2 += entries.len(),
+                            TpInboundMessage::AgentStreamText { text, .. } => s2 += text.len(),
+                            TpInboundMessage::AgentFastDelta(d) => s2 += d.id.len(),
+                            TpInboundMessage::AgentDelta(d) => s2 += d.id.len(),
+                            TpInboundMessage::WorkspaceFastDelta(d) => s2 += d.id.len(),
+                            TpInboundMessage::WorkspaceDelta(d) => s2 += d.id.len(),
+                            TpInboundMessage::Pong { client_sent_at, .. } => s2 += client_sent_at as usize,
+                            TpInboundMessage::FileExplorerResponse { content, entries, is_file, .. } => s2 += if is_file { content.len() } else { entries.len() },
+                            TpInboundMessage::ProjectsList { projects, .. } => s2 += projects.len(),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let tu = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+            std::hint::black_box(s2);
+            println!("  {name:10} wire={jb:6}->{tb:5} ({:5.1}%) cpu={ju:6.1}us->{tu:5.1}us ({:5.2}x, {:5.1}%)",
+                (1.0 - tb as f64 / jb as f64) * 100.0, ju / tu, (1.0 - tu / ju) * 100.0);
+        }
+        println!("RUST_CTOR_US={ctor_us:.2}");
+        println!(
+            "RUST_FULL  records={} json_bytes={} tp_bytes={} wire_red={:.2}% json_us={:.1} tp_us={:.1} speedup={:.2}x cpu_red={:.2}%",
+            records.len(), total_json_bytes, total_tp_bytes,
+            (1.0 - total_tp_bytes as f64 / total_json_bytes as f64) * 100.0,
+            json_us, tp_us, json_us / tp_us, (1.0 - tp_us / json_us) * 100.0,
+        );
+        println!(
+            "RUST_LIVE  records={} json_bytes={} tp_bytes={} wire_red={:.2}% json_us={:.1} tp_us={:.1} speedup={:.2}x cpu_red={:.2}%",
+            live_records.len(), live_json_bytes, live_tp_bytes,
+            (1.0 - live_tp_bytes as f64 / live_json_bytes as f64) * 100.0,
+            live_json_us, live_tp_us, live_json_us / live_tp_us, (1.0 - live_tp_us / live_json_us) * 100.0,
+        );
+    }
+}

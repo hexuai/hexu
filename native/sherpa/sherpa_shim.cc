@@ -75,7 +75,7 @@ struct Field {
   size_t offset;
 };
 
-// Keys are the addon's JavaScript paths. The tables hold the fields Paseo sets;
+// Keys are addon JavaScript paths. The tables list fields Paseo sets;
 // any other key is an error.
 #define SX_FIELD(Struct, key, type, member) {key, FieldType::type, offsetof(Struct, member)}
 
@@ -157,7 +157,7 @@ struct Config {
   SherpaOnnxVadModelConfig vad;
   SherpaOnnxOfflineRecognizerConfig asr;
   SherpaOnnxOfflineTtsConfig tts;
-  // Owns the strings the structs point into; deque growth keeps them in place.
+  // Owns strings referenced by the structs. Deque growth preserves their addresses.
   std::deque<std::string> strings;
 
   explicit Config(ConfigKind k) : kind(k) {
@@ -648,7 +648,7 @@ void *sx_tts_create(void *cfg) {
   }
 }
 
-// Waits for a running generation on this handle to finish.
+// Waits for this handle's active generation to finish.
 void sx_tts_destroy(void *tts) {
   try {
     Tts *handle = static_cast<Tts *>(tts);

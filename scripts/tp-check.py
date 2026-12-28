@@ -19,6 +19,7 @@ def main() -> None:
             "USERPROFILE": root,
             "XDG_CONFIG_HOME": root,
             "TP_PREFIX": root,
+            "PASEO_HOME": str(Path(root) / "daemon home"),
             "TP_GITHUB": "http://127.0.0.1:9",
         }
 
@@ -81,6 +82,21 @@ def main() -> None:
         fails("unavailable", "install")
 
         assert data("status")["tag"] is None
+        assert data("doctor")["home"] == env["PASEO_HOME"]
+        assert data("releases")["items"] == []
+        assert data("prune", "--dry-run")["changed"] is False
+        fails("not_found", "rollback")
+        fails("usage", "status", "--follow")
+        fails("usage", "logs", "--lines=abc")
+        fails("not_found", "logs")
+        home = Path(env["PASEO_HOME"])
+        home.mkdir()
+        (home / "config.json").write_text(
+            json.dumps({"log": {"file": {"path": "custom.log"}}}), encoding="utf-8"
+        )
+        (home / "custom.log").write_bytes(b"first\nsecond\nthird")
+        assert data("logs", "--lines", "2")["text"] == "second\nthird"
+        assert data("logs", "--lines=0")["text"] == ""
         assert data("remove")["changed"] is False
         assert data("config", "set", "memory", "3g")["changed"] is True
         assert data("config", "--json", "set", "memory", "3G")["changed"] is False

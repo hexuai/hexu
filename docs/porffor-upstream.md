@@ -8,9 +8,7 @@ yourself, because LLM-written ones are closed without review. The notes below ar
 facts to write from, not text to paste. The code and reproductions were written with
 Claude Code, which has to be disclosed.
 
-Each fix is one commit on its own branch, checked out under `.scratch/porf-up/`;
-`fs-watch` is stacked on `process-signals`. Each reproduction in
-`.scratch/porf-up/repro/` was compiled and run on untouched `728a70c` and on the branch.
+Each fix is a single commit on its own branch under `.scratch/porf-up/`. `fs-watch` stacks on `process-signals`. Each reproduction in `.scratch/porf-up/repro/` was compiled and run on untouched `728a70c` and its branch.
 Reproductions and patches here target alpha 28. On alpha 30 only patches `01`, `04`, `05`,
 `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28` and `29` remain in `patches/porffor/`
 ([verdicts](porffor-port.md#porffor-alpha-30)); the others are in git history.
@@ -33,8 +31,7 @@ Reproductions and patches here target alpha 28. On alpha 30 only patches `01`, `
 | `compiler-cold-unit-size-and-lazy-init` | `porf_data_init` (11.06 MB); lazy `#mod_*` stubs | — | 43.4 ms (+5,460 minflt) | 23.3 ms (+2,733 minflt, -50%); -631 CLI / -825 worker |
 | `runtime-node-lazy-globals-and-uv` | `paseo --version` / `--help` (n=20 vs `v0.22.4-7`) | — | 12.84 / 15.83 ms (198 syscalls) | 9.29 (min 8.15) / 12.32 ms (169 syscalls, 0 `io_uring_setup` / `epoll_create1`) |
 
-Send `stream-web-adapters` first: it is a regression in the latest release and easy to
-check. A search of open and closed issues found no report of the first four.
+Send `stream-web-adapters` first because the latest release's regression is easy to check. A search of open and closed issues found no report of the first four.
 
 ## `stream-web-adapters`
 
@@ -57,7 +54,7 @@ setTimeout(() => process.kill(process.pid, 'SIGTERM'), 20);
 setTimeout(() => {}, 1000);
 ```
 
-- Cause: nothing connects `process.on('SIGTERM')` to a signal handler.
+- Cause: `process.on('SIGTERM')` has no signal handler integration.
 - Fix: a `uv_signal_t` per signal name while it has listeners, unreferenced so that it
   does not keep the process alive. The loop waits in libuv instead of sleeping when
   only a JavaScript timer is pending, so a signal can interrupt it.
@@ -69,8 +66,7 @@ setTimeout(() => {}, 1000);
 console.log(new RegExp('\u4e2d/').source === '\u4e2d\\/');
 ```
 
-- Cause: the `source` getter reads and escapes every pattern as one byte per character.
-  It only goes wrong when a two-byte pattern needs escaping.
+- Cause: the `source` getter assumes one byte per character when reading and escaping patterns, failing only when a two-byte pattern needs escaping.
 - Fix: read and append with the pattern's own width.
 
 ## `stdio-write-errors`
@@ -270,8 +266,7 @@ For Paseo's daemon (55,893 thunks), clang 23 at `-O2`:
 | switch, thunks not inlined | 4 min 46 s | 12.5 MB | 0.09 MB |
 | table of function pointers | under 2 min | 9.1 MB | 0.73 MB |
 
-The time goes to `LiveRange::isLiveAtIndexes` in the register allocator. The start-up cost
-of the relocations was not measured separately.
+The register allocator spends that time in `LiveRange::isLiveAtIndexes`. Relocation startup cost was not measured separately.
 
 ## Ask before sending
 

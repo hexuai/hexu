@@ -38,6 +38,10 @@ type Command = {
 };
 
 const HOME: Arg = { name: "--home", type: "path", description: "Paseo directory of the daemon, instead of ~/.paseo" };
+const FORCE: Arg = { name: "--force", type: "boolean", description: "allow stopping a daemon from another installation" };
+const FOLLOW: Arg = { name: "--follow", short: "-f", type: "boolean", description: "keep reading new log output" };
+const LINES: Arg = { name: "--lines", short: "-n", type: "integer", default: "100", description: "number of recent lines" };
+const DRY_RUN: Arg = { name: "--dry-run", type: "boolean", description: "preview eligible releases" };
 const GLOBAL: Arg[] = [
   {
     name: "--output",
@@ -75,6 +79,14 @@ const DAEMON: Field[] = [
     ],
   },
 ];
+const TARGET: Field[] = [{ name: "home", type: "string" }, { name: "endpoint", type: "string" }];
+const RELEASE: Field[] = [
+  { name: "directory", type: "string" },
+  { name: "tag", type: "string", nullable: true },
+  { name: "active", type: "boolean" },
+  { name: "rollback", type: "boolean" },
+];
+const RELEASES: Field = { name: "items", type: "array", items: { type: "object", fields: RELEASE } };
 const SETTING: Field[] = [
   { name: "name", type: "string", enum: Object.keys(SETTINGS) },
   { name: "value", type: "string" },
@@ -101,7 +113,7 @@ export const COMMANDS: Command[] = [
     name: "update",
     aliases: ["upgrade"],
     description: "Update tp and Paseo to the latest release",
-    notes: "A running daemon keeps the old binary until it restarts.",
+    notes: "Run tp restart to switch a running daemon to the installed release.",
     examples: ["tp update"],
     effects: "idempotent",
     args: [],
@@ -147,33 +159,90 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    name: "doctor",
+    description: "Check the installation, launchers and selected daemon",
+    examples: ["tp doctor --home ~/.paseo-test"],
+    effects: "read_only",
+    args: [HOME],
+    errors: ["io"],
+    output: { cardinality: "single", fields: [
+      ...TARGET,
+      { name: "prefix", type: "string" },
+      { name: "tag", type: "string", nullable: true },
+      { name: "configured_endpoint", type: "string" },
+      { name: "daemon", type: "object", nullable: true, fields: DAEMON },
+      { name: "executable", type: "string", nullable: true },
+      { name: "listener", type: "string" },
+      { name: "issues", type: "array", items: { type: "string" } },
+    ] },
+  },
+  {
+    name: "logs",
+    description: "Read the selected daemon’s log file",
+    notes: "With --follow, JSON output is one record per chunk.",
+    examples: ["tp logs --lines 50", "tp logs --follow --home ~/.paseo-test"],
+    effects: "read_only",
+    args: [HOME, LINES, FOLLOW],
+    errors: ["not_found", "io"],
+    output: { cardinality: "single", fields: [{ name: "path", type: "string" }, { name: "text", type: "string" }] },
+  },
+  {
+    name: "releases",
+    description: "List retained Paseo releases and the rollback target",
+    examples: ["tp releases"],
+    effects: "read_only",
+    args: [],
+    errors: ["io"],
+    output: { cardinality: "single", fields: [RELEASES] },
+  },
+  {
+    name: "rollback",
+    description: "Switch to a retained Paseo release",
+    notes: "Defaults to the previous release. Run tp restart to switch the daemon.",
+    examples: ["tp rollback", "tp rollback v0.22.4-14"],
+    effects: "non_idempotent",
+    args: [{ name: "tag", type: "string", description: "release tag or directory from tp releases" }],
+    errors: ["not_found", "conflict", "io", "locked"],
+    output: { cardinality: "single", fields: [...RELEASE, CHANGED] },
+  },
+  {
+    name: "prune",
+    description: "Clean up eligible retained releases",
+    notes: "Keeps the active and rollback releases and releases in use. Requires Linux process inspection when there are cleanup candidates.",
+    examples: ["tp prune --dry-run", "tp prune"],
+    effects: "idempotent",
+    args: [DRY_RUN],
+    errors: ["unsupported", "io", "locked"],
+    output: { cardinality: "single", fields: [RELEASES, { name: "dry_run", type: "boolean" }, CHANGED] },
+  },
+  {
     name: "start",
     description: "Start the daemon within the limits of tp config",
     notes: "A daemon that runs already keeps its limits. The limits cover its agents, terminals and scripts too. They need Linux.",
     examples: ["tp start", "tp start --home ~/.paseo-test"],
     effects: "idempotent",
     args: [HOME],
-    errors: START,
-    output: { cardinality: "single", fields: [...DAEMON, CHANGED] },
+    errors: [...START, "locked"],
+    output: { cardinality: "single", fields: [...DAEMON, ...TARGET, CHANGED] },
   },
   {
     name: "stop",
     description: "Stop the daemon with its agents and terminals",
     examples: ["tp stop"],
     effects: "idempotent",
-    args: [HOME],
-    errors: ["not_found", "daemon", "io"],
-    output: { cardinality: "single", fields: [...DAEMON, CHANGED] },
+    args: [HOME, FORCE],
+    errors: ["not_found", "daemon", "io", "conflict", "locked"],
+    output: { cardinality: "single", fields: [...DAEMON, ...TARGET, CHANGED] },
   },
   {
     name: "restart",
-    description: "Stop the daemon with its agents and terminals, and start it again",
-    notes: "Applies changed limits. Each run stops the agents again, so check tp status before repeating it. To keep terminals and the old limits, use: paseo daemon restart",
+    description: "Restart the daemon on the installed release and keep its terminals",
+    notes: "Applies saved limits to the replacement daemon. Clients reconnect and eligible agents resume if configured.",
     examples: ["tp restart"],
     effects: "non_idempotent",
-    args: [HOME],
-    errors: [...START, "conflict"],
-    output: { cardinality: "single", fields: [...DAEMON, CHANGED] },
+    args: [HOME, FORCE],
+    errors: [...START, "conflict", "locked"],
+    output: { cardinality: "single", fields: [...DAEMON, ...TARGET, CHANGED] },
   },
   {
     name: "config list",
@@ -370,7 +439,7 @@ export type Invocation = {
 let format: "text" | "json" = process.stdout.isTTY ? "text" : "json";
 let quiet = false;
 
-/** Reads the arguments, in any order, and sets the output format before anything can fail. */
+/** Parses arguments in any order and sets output format before any failure. */
 export function parse(argv: string[]): Invocation {
   for (const [index, arg] of argv.entries()) {
     const chosen = arg === "--json" ? "json" : (/^(?:-o=?|--output=)(text|json)$/.exec(arg)?.[1] ?? (["-o", "--output"].includes(argv[index - 1]) ? arg : ""));
@@ -378,7 +447,8 @@ export function parse(argv: string[]): Invocation {
   }
   const words: string[] = [];
   const options: Record<string, string> = {};
-  const known = [...GLOBAL, HOME];
+  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN];
+  const known = [...GLOBAL, ...local];
   let onlyWords = false;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -409,6 +479,9 @@ export function parse(argv: string[]): Invocation {
     if (option.enum !== undefined && !option.enum.includes(value)) {
       fail("usage", `${name} is ${option.enum.join(", ")}, not "${value}"`);
     }
+    if (option.type === "integer" && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+      fail("usage", `${name} needs a nonnegative integer`);
+    }
     options[option.name] = value;
   }
   quiet = options["--quiet"] === "true";
@@ -436,14 +509,17 @@ export function parse(argv: string[]): Invocation {
   if (rest.length > positionals.length) {
     fail("usage", `unexpected argument "${rest[positionals.length]}"`, `usage: ${usageOf(command)}`);
   }
-  if (options["--home"] !== undefined && !command.args.includes(HOME)) {
-    fail("usage", `tp ${command.name} takes no --home`, `usage: ${usageOf(command)}`);
+  for (const option of local) {
+    const value = options[option.name];
+    if (value !== undefined && !command.args.includes(option)) {
+      fail("usage", `tp ${command.name} takes no ${option.name}`, `usage: ${usageOf(command)}`);
+    }
+    args[option.name.slice(2)] = value;
   }
-  args.home = options["--home"];
   return { command: command.name, args, words: [] };
 }
 
-/** The command in `tp start --help`, whatever arguments follow it. */
+/** The command in `tp start --help`, ignoring trailing arguments. */
 function helpTopic(words: string[]): string[] {
   const found = find(words);
   if (found === undefined || found.command.aliases?.includes(words.join(" "))) return words;
@@ -457,9 +533,11 @@ export function checkSetting(name: string): void {
   fail("usage", `unknown setting "${name}"`, guess === undefined ? `settings: ${names}` : `did you mean: ${guess}`);
 }
 
-/** The result of a command, on stdout. */
-export function result(data: unknown, text: string): void {
-  console.log(format === "json" ? JSON.stringify(data) : text);
+/** Command result on stdout. */
+export function result(data: unknown, text: string, newline = true): void {
+  if (format === "json") console.log(JSON.stringify(data));
+  else if (newline) console.log(text);
+  else process.stdout.write(text);
 }
 
 /** Progress and hints, on stderr. */
@@ -484,7 +562,7 @@ export function progress(label: string, total: number): ((done: number) => void)
   };
 }
 
-/** Reports an error in the selected format and exits with the code of its kind. */
+/** Reports errors in the selected format and exits with the matching code. */
 export function report(error: unknown): never {
   const known = toTpError(error);
   const { kind, message, hint } = known;

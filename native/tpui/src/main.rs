@@ -20,10 +20,12 @@ mod flow;
 mod folder_sizes;
 mod frame_stats;
 mod fs_stats;
+mod gpu;
 mod highlight;
 mod icon_atlas;
 mod icon_data;
 mod icons;
+mod local_diff;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 mod markdown;
@@ -48,10 +50,14 @@ mod sidebar_tree;
 mod smooth_scroll;
 mod sound;
 mod startup_perf;
+mod skills;
 mod state;
+#[cfg(tpui_ghostty)]
+mod terminal;
 mod subagents;
 mod tabs_layout;
 mod theme;
+mod turbopaseo;
 mod ui;
 mod units;
 mod update;

@@ -4,10 +4,7 @@
 
 A native [Paseo](https://github.com/getpaseo/paseo) v0.22.4 port using Porffor.
 
-The `paseo` submodule tracks `maci0/paseo` (`0.22.4-bun`), carrying the guarded Porffor
-runtime paths directly. Builds apply compiler patches in `patches/porffor/` and dependency
-patches in `patches/porffor-node-modules/`. Native binaries go to `builds/` (Paseo's to
-`builds/porffor/`), candidate archives to `dist/`.
+The `paseo` submodule tracks `maci0/paseo` (`0.22.4-bun`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
 
 ## Install
 
@@ -32,21 +29,26 @@ tp start         # start the daemon within limits; also tp stop, tp restart
 tp config        # show the limits; change one with tp config set
 tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
 tp remove        # delete the release and its links; ~/.paseo and tp stay
+tp doctor        # check the install, launchers and daemon target
+tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
+tp releases      # list the active release and rollback target
+tp rollback      # switch to the previous release, or pass a tag from tp releases
+tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases on Linux
 ```
 
-`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+`tp doctor`, `tp logs` and the lifecycle commands accept `--home`. They default to `PASEO_HOME` or `~/.paseo`. `tp stop` and `tp restart` require `--force` when they detect a daemon from another installation.
+
+`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
 ### Memory limit
 
-On Linux, `tp start` limits the daemon together with its agents, terminals and scripts, by
-default to 80% of the installed memory. At the limit the kernel kills a process inside it, usually
-the largest, and the rest keep running.
+On Linux, `tp start` caps memory for the daemon, its agents, terminals and scripts at 80% of installed memory by default. At the cap the kernel kills one process in the group, usually the largest, and the rest keep running.
 
 ```
 tp config set memory 16G  # or 50%, or none
 tp config set swap 0      # also cpu 8 (cores) and tasks 4096; no limit by default
 tp config unset memory    # back to 80%
-tp restart                # apply; stops running agents and terminals
+tp restart                # apply and keep terminals
 ```
 
 `tp config set sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
@@ -56,6 +58,8 @@ tp restart                # apply; stops running agents and terminals
 | `systemd` | systemd and cgroup v2 | all, in a transient scope |
 | `cgroup` | a writable `/sys/fs/cgroup` (v2), such as root without systemd | all |
 | `ulimit` | nothing | memory of each process, not the total |
+
+`tp restart` saves daemon state in the same Paseo home, leaves terminal processes running, and waits for the replacement daemon to be ready. Clients briefly disconnect. Agent history and queued messages survive. Terminals that stay running keep their existing resource limits. In-flight agent turns are interrupted and eligible sessions receive a resume prompt when `agents.resumeOnStartup` is enabled.
 
 `none` sets no limits. macOS and Windows have no limits. `paseo daemon start` sets none itself,
 while `paseo daemon restart` keeps those of `tp start`. Without
@@ -73,13 +77,25 @@ text errors, not JSON ones. `make tp-check` tests a build.
 
 `tpui` is a native desktop client for Paseo, in development. It is in the Linux x64 release and
 needs OpenGL and Wayland or X11. It connects to the daemon on port 6767, which `tp start` starts.
-`make tpui` builds it from [native/tpui](native/tpui) with Rust 1.98 or newer. The screenshots show
-demo data.
+`make tpui` builds it from [native/tpui](native/tpui) with Rust 1.98 and Zig 0.17 or newer.
+The **New terminal** button in the workspace tab bar opens a libghostty-vt terminal tab.
+The screenshots show demo data.
 
 [TPUI mobile](native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
 The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit shell.
 
 ![A conversation with its tool calls, tasks and background work](docs/tpui-chat.png)
+
+**Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
+excludes finished work. When only unread results remain, **Finished** shows their count.
+**Working** lists running agents. Expand **Tools** for tasks, schedules and resources.
+
+- Ctrl+Shift+I opens the next agent needing attention without answering a request.
+- Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.
+- Right-click an agent and choose **Open beside conversation** to compare two chats.
+- In **Changes**, click a workspace diff line to append its location and text to the draft.
+  Add feedback and repeat for other lines before sending. **Turn edits** shows patches
+  recorded by tools for a single turn. The arrows switch turns.
 
 **Resources** shows the CPU, memory and disk use of every process that agents, terminals and
 scripts started, grouped by project and agent. Other tabs list disk space per project, leftover
@@ -106,9 +122,22 @@ Open **YOLO mode** in the sidebar to control built-in auto-approval. In **Settin
 choose **Built-in** for standalone use. To use an installed `paseo-yolo`, choose **Plugin**, enable
 **Run compiled plugins**, and compile the plugin if prompted.
 
-Choose a sound in the top bar or press **S** to cycle through **Orbit**, **Focus**, **Drive**,
-**Reggae** and **Classic**. In Classic, reads ring bells, edits pluck louder as more lines change,
-and commands play drums. Reggae moves to a faster beat with steelpan on reads and edits.
+Choose a sound in the top bar or press **S** to cycle through nine styles. They crossfade
+over two seconds. Vibe plays [recorded notes](native/tpui/assets/instruments) and synthesizes
+other instruments locally.
+
+| Style | Sound |
+| --- | --- |
+| Orbit | Organ swells under cellos and violins |
+| Focus | Soft upright piano over a quiet drone |
+| Drive | A steady kick alternates with synth bass, with claps on the backbeat |
+| Reggae | Reads and edits play steelpan over offbeat guitar and organ |
+| Jazz | Muted trumpet, walking upright bass and brushed drums |
+| Chiptune | Rapid C64 SID-style arpeggios and filtered sawtooth bass |
+| Marimba | High and low wooden bars trade notes over hand drums |
+| Erhu | Bowed erhu and plucked guzheng with synthesized dizi flute and pipa tremolo |
+| Classic | Reads ring bells, edits pluck louder as more lines change, and commands play drums |
+
 All styles except Classic sync to local **Resources** by default. CPU use adds
 accents, memory use widens the stereo field and disk activity adds echo. Turn off **Sync to Resources**
 in the sound menu to disable this. Press **V** to change the mood, key and tempo.
@@ -132,9 +161,7 @@ wrote to, or press Space to replay how it all grew.
 
 ![Agents as planets and stars, joined by the messages between them](docs/tpui-graph.png)
 
-Panels slide, folds open and close, rows and tabs glide to their places, a conversation glides along
-with text that streams in, and a new theme opens like a curtain from the pointer. Each change is in
-place and clickable in its first frame. **Settings > Motion** turns the movement off.
+Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. Changes are in place and clickable from the first frame. Disable animation in **Settings > Motion**.
 
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
@@ -179,7 +206,6 @@ compilers (default 4).
 The Linux x64 build of v0.22.4 matches Node on the recorded CLI cases, runs the daemon
 with its built-in plugins, and keeps terminals across a daemon restart. On one machine it
 started the daemon in 0.8 s (Node: 3.2 s) with about half the memory.
-[Benchmarks](docs/performance.md)
 
 Claude and OpenCode agents, relay, speech and the browser app work natively. Plugins
 run natively without Node.js. An external plugin with server code is compiled on first load,

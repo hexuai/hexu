@@ -5,8 +5,8 @@ pkgver=0.22.4
 pkgrel=1
 arch=('x86_64' 'aarch64')
 url='https://github.com/maci0/turbopaseo'
-license=('Apache-2.0')
-makedepends=('git' 'nodejs>=24' 'npm' 'rust' 'cargo' 'pkgconf' 'clang' 'python')
+license=('Apache-2.0' 'MIT')
+makedepends=('git' 'nodejs>=24' 'npm' 'rust' 'cargo' 'pkgconf' 'clang' 'python' 'zig>=0.17')
 options=('!strip' '!debug' '!lto')
 
 _root="${startdir}"
@@ -16,14 +16,12 @@ build() {
   make dist
 
   export CARGO_TARGET_DIR="${srcdir}/tpui-target"
-  cd "${_root}/native/tpui"
-  cargo build --release --locked
+  make -C "${_root}" tpui TPUI_TARGET="${CARGO_TARGET_DIR}"
 }
 
 check() {
   export CARGO_TARGET_DIR="${srcdir}/tpui-target"
-  cd "${_root}/native/tpui"
-  cargo test --locked
+  make -C "${_root}" tpui-check TPUI_TARGET="${CARGO_TARGET_DIR}"
 }
 
 package_turbopaseo() {
@@ -70,9 +68,10 @@ package_tpui() {
 
   local _bin="${srcdir}/tpui-target/release/tpui"
   install -Dm755 "${_bin}" "${pkgdir}/usr/bin/tpui"
+  install -Dm644 "${_root}/native/ghostty/LICENSE" "${pkgdir}/usr/share/licenses/tpui/libghostty-vt"
   install -Dm644 "${_root}/native/tpui/assets/tpui.desktop" \
     "${pkgdir}/usr/share/applications/tpui.desktop"
-  for _sz in 32x32 48x48 64x64 128x128 256x256 512x512; do
+  for _sz in 16x16 32x32 48x48 64x64 128x128 256x256 512x512; do
     install -Dm644 "${_root}/native/tpui/assets/icons/${_sz}/tpui.png" \
       "${pkgdir}/usr/share/icons/hicolor/${_sz}/apps/tpui.png"
   done

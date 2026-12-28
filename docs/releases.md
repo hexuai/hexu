@@ -12,10 +12,6 @@ runner with the same web assets, and saves JSON results and a job summary.
 Push a tag matching the pinned Paseo version, such as `v0.22.4`, to publish. Add `-N` to
 release the same Paseo version again, such as `v0.22.4-1`. The archive name and
 `paseo --version` keep the Paseo version.
-GitHub creates the release only after verification succeeds on every platform and attaches each
-archive and installer with its SHA-256 file. Only the publishing job has write
-access. An existing release with the same tag must be managed explicitly.
+After every platform passes verification, GitHub creates the release and attaches each archive and installer with its SHA-256 file. Only the publishing job has write access. Manage an existing release with the same tag explicitly.
 
-The earlier v0.20.0 build failed database startup. The SQLite binding
-passes a standalone migration and persistent reopen through Paseo's database
-layer. The installed-daemon gate must also pass before publication.
+The v0.20.0 build failed database startup. The SQLite binding passes standalone migration and persistent reopen through Paseo's database layer. Publication also requires the installed-daemon gate to pass.

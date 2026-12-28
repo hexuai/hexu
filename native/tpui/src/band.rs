@@ -46,7 +46,7 @@ impl Load {
     }
 }
 
-/// Instrumentation is independent of the mood's key and tempo.
+/// Each style sets the instruments and scales the mood's tempo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SoundStyle {
     #[default]
@@ -54,11 +54,26 @@ pub enum SoundStyle {
     Focus,
     Drive,
     Reggae,
+    Jazz,
+    Chiptune,
+    Marimba,
+    #[serde(alias = "Guqin")]
+    Erhu,
     Classic,
 }
 
 impl SoundStyle {
-    pub const ALL: [Self; 5] = [Self::Orbit, Self::Focus, Self::Drive, Self::Reggae, Self::Classic];
+    pub const ALL: [Self; 9] = [
+        Self::Orbit,
+        Self::Focus,
+        Self::Drive,
+        Self::Reggae,
+        Self::Jazz,
+        Self::Chiptune,
+        Self::Marimba,
+        Self::Erhu,
+        Self::Classic,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -66,6 +81,10 @@ impl SoundStyle {
             Self::Focus => "Focus",
             Self::Drive => "Drive",
             Self::Reggae => "Reggae",
+            Self::Jazz => "Jazz",
+            Self::Chiptune => "Chiptune",
+            Self::Marimba => "Marimba",
+            Self::Erhu => "Erhu",
             Self::Classic => "Classic",
         }
     }
@@ -73,9 +92,13 @@ impl SoundStyle {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Orbit => "Organ, strings and deep swells",
-            Self::Focus => "Soft keys and a quiet drone",
-            Self::Drive => "Pulsing bass and sequenced synth",
-            Self::Reggae => "Steelpan, offbeat chords and one-drop drums",
+            Self::Focus => "Soft upright piano and a quiet drone",
+            Self::Drive => "Club kick, claps and synth bass",
+            Self::Reggae => "Steelpan and one-drop drums",
+            Self::Jazz => "Muted trumpet and walking bass",
+            Self::Chiptune => "C64 SID-style pulses and arpeggios",
+            Self::Marimba => "Wooden mallets and hand drums",
+            Self::Erhu => "Chinese dizi flute, guzheng and pipa",
             Self::Classic => "Original bells, plucks and drums",
         }
     }
@@ -142,9 +165,37 @@ impl Mood {
 
     pub fn key_for(self, style: SoundStyle) -> Key {
         let mut key = *self.key();
-        if style == SoundStyle::Reggae {
-            key.bpm = (key.bpm * 4.0 / 3.0).round();
-        }
+        let pace = match style {
+            SoundStyle::Drive => 5.0 / 3.0,
+            SoundStyle::Reggae => 4.0 / 3.0,
+            SoundStyle::Jazz => 1.5,
+            SoundStyle::Chiptune => 2.0,
+            SoundStyle::Marimba => 1.25,
+            _ => 1.0,
+        };
+        key.bpm = (key.bpm * pace).round();
+        // Keep the mood's tonal centre while changing chord voicings and agent notes together.
+        let (chords, scale) = match style {
+            SoundStyle::Drive => {
+                ([[38, 45, 50, 53], [34, 41, 46, 50], [36, 43, 48, 52], [41, 48, 53, 57]], [50, 53, 55, 57, 60])
+            }
+            SoundStyle::Reggae => {
+                ([[50, 54, 57, 62], [43, 55, 59, 62], [45, 55, 61, 64], [47, 54, 59, 62]], [62, 64, 66, 69, 71])
+            }
+            SoundStyle::Jazz => {
+                ([[40, 55, 62, 66], [45, 55, 61, 71], [38, 54, 61, 64], [47, 57, 63, 68]], [62, 64, 65, 69, 71])
+            }
+            SoundStyle::Marimba => {
+                ([[47, 54, 59, 62], [43, 50, 55, 59], [38, 45, 50, 54], [45, 52, 57, 62]], [59, 62, 64, 66, 69])
+            }
+            SoundStyle::Erhu => {
+                ([[38, 45, 57, 62], [45, 52, 57, 64], [43, 50, 57, 62], [38, 45, 54, 62]], [62, 64, 66, 69, 71])
+            }
+            _ => return key,
+        };
+        let transpose = |pitch: u8| pitch + key.scale[0] - AURORA.scale[0];
+        key.chords = chords.map(|chord| chord.map(transpose));
+        key.scale = scale.map(transpose);
         key
     }
 }
@@ -168,7 +219,7 @@ impl Key {
         self.chords[(self.chord_index(secs) % 4) as usize]
     }
 
-    fn degree(&self, degree: i32) -> f32 {
+    pub(super) fn degree(&self, degree: i32) -> f32 {
         let octave = degree.div_euclid(5);
         hz(f32::from(self.scale[degree.rem_euclid(5) as usize]) + 12.0 * octave as f32)
     }
@@ -607,7 +658,8 @@ mod tests {
     #[test]
     fn resources_scale_to_the_machine_and_reach_the_score() {
         use crate::processes::PerfSample;
-        let sample = PerfSample { cpu: 200.0, memory: 256, disk_read: 1 << 20, disk_write: 3 << 20 };
+        let sample =
+            PerfSample { cpu: 200.0, memory: 256, disk_read: 1 << 20, disk_write: 3 << 20, ..Default::default() };
         let band = Band::default();
         band.set_load(Load::from_sample(sample, 8, 1024));
         assert_eq!(band.score().load, Load { cpu: 0.5, memory: 0.5, disk: 0.5 });

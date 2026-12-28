@@ -57,6 +57,9 @@ enum Command {
     ArchiveWorkspace,
     Open(Page),
     ExplorerTab(ExplorerTab),
+    TerminalTabs,
+    BrowserTabs,
+    NextAttention,
     NextTab,
     PrevTab,
     FocusComposer,
@@ -90,6 +93,7 @@ enum Page {
     Schedules,
     AgentGraph,
     Processes,
+    Skills,
     Subscriptions,
     Aliases,
     Cleanup,
@@ -103,6 +107,7 @@ impl Page {
             Self::Schedules => ActiveView::Schedules,
             Self::AgentGraph => ActiveView::AgentGraph,
             Self::Processes => ActiveView::Processes,
+            Self::Skills => ActiveView::Skills,
             Self::Subscriptions => ActiveView::Subscriptions,
             Self::Aliases => ActiveView::Aliases,
             Self::Cleanup => ActiveView::Cleanup,
@@ -114,7 +119,7 @@ impl Page {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
-            Self::Schedules | Self::AgentGraph => true,
+            Self::Schedules | Self::AgentGraph | Self::Skills => true,
             Self::Processes => state.sees_processes(),
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
@@ -127,7 +132,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 60] = [
+    const ALL: [Self; 62] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -154,14 +159,16 @@ impl Command {
         Self::Open(Page::Schedules),
         Self::Open(Page::AgentGraph),
         Self::Open(Page::Processes),
+        Self::Open(Page::Skills),
         Self::Open(Page::Subscriptions),
         Self::Open(Page::Aliases),
         Self::Open(Page::Cleanup),
         Self::Open(Page::Yolo),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
-        Self::ExplorerTab(ExplorerTab::Terminals),
-        Self::ExplorerTab(ExplorerTab::Browser),
+        Self::TerminalTabs,
+        Self::BrowserTabs,
+        Self::NextAttention,
         Self::NextTab,
         Self::PrevTab,
         Self::FocusComposer,
@@ -296,14 +303,16 @@ impl Command {
             Self::Open(Page::Schedules) => "Schedules",
             Self::Open(Page::AgentGraph) => "Agent graph",
             Self::Open(Page::Processes) => "Resources",
+            Self::Open(Page::Skills) => "Skills",
             Self::Open(Page::Subscriptions) => "Subscriptions",
             Self::Open(Page::Aliases) => "Aliases",
             Self::Open(Page::Cleanup) => "Cleanup",
             Self::Open(Page::Yolo) => "YOLO mode",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
-            Self::ExplorerTab(ExplorerTab::Terminals) => "Explorer: terminals",
-            Self::ExplorerTab(ExplorerTab::Browser) => "Explorer: browser",
+            Self::TerminalTabs => "Workspace terminals",
+            Self::BrowserTabs => "Workspace browsers",
+            Self::NextAttention => "Next agent needing attention",
             Self::NextTab => "Next tab",
             Self::PrevTab => "Previous tab",
             Self::FocusComposer => "Focus message box",
@@ -369,14 +378,16 @@ impl Command {
             Self::Open(Page::Schedules) => "cron timer automation",
             Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Processes) => "cpu memory monitor system",
+            Self::Open(Page::Skills) => "installed agent skills library sources updates",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
             Self::Open(Page::Aliases) => "slash shortcuts prompts macros",
             Self::Open(Page::Cleanup) => "stuck prune sweep",
             Self::Open(Page::Yolo) => "auto approve permissions",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
-            Self::ExplorerTab(ExplorerTab::Terminals) => "shell console bash",
-            Self::ExplorerTab(ExplorerTab::Browser) => "web browser tab preview url page",
+            Self::TerminalTabs => "shell console bash",
+            Self::BrowserTabs => "web browser tab preview url page",
+            Self::NextAttention => "inbox unread failed waiting question approval",
             Self::NextTab => "switch forward",
             Self::PrevTab => "switch back",
             Self::FocusComposer => "input prompt chat type",
@@ -430,14 +441,16 @@ impl Command {
             Self::Open(Page::Schedules) => Icon::Clock,
             Self::Open(Page::AgentGraph) => Icon::Waypoints,
             Self::Open(Page::Processes) => Icon::Cpu,
+            Self::Open(Page::Skills) => Icon::Blocks,
             Self::Open(Page::Subscriptions) => Icon::Gauge,
             Self::Open(Page::Aliases) => Icon::SquareSlash,
             Self::Open(Page::Cleanup) => Icon::BrushCleaning,
             Self::Open(Page::Yolo) => Icon::Zap,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
-            Self::ExplorerTab(ExplorerTab::Terminals) => Icon::SquareTerminal,
-            Self::ExplorerTab(ExplorerTab::Browser) => Icon::Globe,
+            Self::TerminalTabs => Icon::SquareTerminal,
+            Self::BrowserTabs => Icon::Globe,
+            Self::NextAttention => Icon::Bell,
             Self::NextTab => Icon::ArrowRight,
             Self::PrevTab => Icon::ArrowLeft,
             Self::FocusComposer => Icon::MessageSquare,
@@ -477,6 +490,7 @@ impl Command {
             Self::PrevSplitPane => "Ctrl+[",
             Self::NewTabGroup => "Ctrl+Shift+G",
             Self::ToggleBroadcastAll => "Ctrl+Shift+M",
+            Self::NextAttention => "Ctrl+Shift+I",
             Self::NextTab => "Ctrl+Tab",
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::FocusComposer => "Ctrl+L",
@@ -532,7 +546,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
             }
-            Self::ExplorerTab(ExplorerTab::Browser) if !state.browser.tabs.is_empty() => {
+            Self::BrowserTabs if !state.browser.tabs.is_empty() => {
                 Some((format!("{} open", state.browser.tabs.len()), false))
             }
             Self::ToggleSidebar if state.show_left_sidebar && !state.focus_mode => {
@@ -1164,7 +1178,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     if active_scope == CommandScope::Files
         && (state.command_center.just_opened || !state.command_center.lists_files)
     {
-        state.refresh_explorer_for_selected();
+        state.sync_explorer_for_selected();
     }
     state.command_center.lists_files = active_scope == CommandScope::Files;
 
@@ -2224,8 +2238,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.explorer.active_tab = ExplorerTab::Changes;
             with_explorer_state(explorer::view_id(), |view| {
                 view.folded_later.remove(&path);
+                view.selected_diff_file = Some(path);
             });
-            state.refresh_explorer_for_selected();
+            state.sync_explorer_for_selected();
             return;
         }
         Item::ExplorerFile { path, is_dir, .. } => {
@@ -2380,12 +2395,15 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
         }
         Command::Open(page) => state.open_view(page.view()),
+        Command::TerminalTabs => state.open_terminal_tabs(),
+        Command::BrowserTabs => state.open_browser_view(),
         Command::ExplorerTab(tab) => {
             state.focus_mode = false;
             state.show_right_explorer = true;
             state.explorer.active_tab = tab;
-            state.refresh_explorer_for_selected();
+            state.sync_explorer_for_selected();
         }
+        Command::NextAttention => super::sidebar::next_attention(state),
         Command::NextTab => tabs::step_tab(state, 1),
         Command::PrevTab => tabs::step_tab(state, -1),
         Command::FocusComposer => state.focus_composer = true,
@@ -2398,7 +2416,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.show_right_explorer = !state.show_right_explorer || state.focus_mode;
             state.focus_mode = false;
             if state.show_right_explorer {
-                state.refresh_explorer_for_selected();
+                state.sync_explorer_for_selected();
             }
         }
         Command::Find => {

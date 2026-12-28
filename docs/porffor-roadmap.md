@@ -1,19 +1,16 @@
 # Porffor experiment roadmap
 
-Written 2026-12-24 for Paseo v0.22.4. Porffor always tracks its latest release
-(`make porffor-latest`), so no experiment may depend on staying on an old one.
+Written 2026-12-24 for Paseo v0.22.4. Porffor tracks its latest release (`make porffor-latest`). Experiments may not require an older release.
 
 Rules for every experiment:
 
 - Change one variable at a time, with the same Paseo commit, compiler, host, web
   assets and `scripts/porffor-bench.py` arguments on both sides.
-- Compare CPU time and medians. Take release numbers from the CI runner, because
-  the development host is shared.
-- A result counts only if the binaries under test pass `make porffor-parity-check`.
+- Compare CPU time and medians. Use CI release figures because the development host is shared.
+- Results require test binaries to pass `make porffor-parity-check`.
 - Record the outcome in [performance](performance.md) or the
   [port log](porffor-port.md), including negative results.
-- Build with separate `HOME`s or one at a time: concurrent builds of one entry share a
-  cache directory.
+- Build serially or use separate `HOME`s because concurrent builds of one entry share a cache directory.
 
 ## Done on 2026-12-24
 

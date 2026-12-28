@@ -417,10 +417,10 @@ extern char **environ;
 
 #define PTY_MAX_SLOTS 256
 #define FALLBACK_MAX_FD 65536
-/* How often to look again at a terminal that no process has open. */
+/* Retry interval for a terminal no process has open. */
 #define HANGUP_RECHECK_MS 100
 
-/* Exit code reported when the child was reaped by someone else (ECHILD). */
+/* Exit code when another caller reaped the child (ECHILD). */
 #define PTY_EXIT_UNKNOWN (-1)
 
 struct pty_slot {
@@ -428,7 +428,7 @@ struct pty_slot {
   pid_t pid;
   int master;  /* -1 once closed */
   int wake[2]; /* io thread wake pipe, both ends non-blocking */
-  int ready;   /* end of the pipe that the event loop waits on */
+  int ready;   /* pipe end the event loop waits on */
   int armed;   /* pty_poll found nothing, and the event loop waits */
   int started;
   int child_gone; /* waiter is done with pid; kill() must not use it */

@@ -990,7 +990,7 @@ pub fn growing_field(
         .inner_margin(egui::Margin::symmetric(PAD_X as i8, 0))
         .show(ui, |ui| {
             ui.set_width(width - 2.0 * PAD_X);
-            // The smallest height of a control, which is above that of a line.
+            // Minimum control height, taller than a line.
             ui.spacing_mut().interact_size.y = 0.0;
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(pad_top);

@@ -112,6 +112,103 @@ pub struct KernelMem {
     pub writeback_bytes: u64,
     pub slab_reclaimable_bytes: u64,
     pub slab_unreclaimable_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SwapZramStats {
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+    pub swap_in_bps: u64,
+    pub swap_out_bps: u64,
+    pub oom_kills: u64,
+    pub oom_kills_delta: u64,
+    pub zram_orig_bytes: u64,
+    pub zram_compr_bytes: u64,
+    pub zram_mem_used_bytes: u64,
+}
+
+impl SwapZramStats {
+    pub fn zram_ratio(&self) -> Option<f32> {
+        (self.zram_orig_bytes > 0 && self.zram_compr_bytes > 0)
+            .then(|| (self.zram_orig_bytes as f64 / self.zram_compr_bytes as f64) as f32)
+    }
+
+    pub fn swap_used_pct(&self) -> f32 {
+        if self.swap_total_bytes == 0 {
+            0.0
+        } else {
+            (self.swap_used_bytes as f64 / self.swap_total_bytes as f64 * 100.0) as f32
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NvmeHealth {
+    pub ctrl: String,
+    pub model: String,
+    pub temp_c: Option<i32>,
+    pub temp_warn_c: Option<i32>,
+    pub temp_crit_c: Option<i32>,
+    pub temp_alarm: bool,
+    pub link_speed: String,
+    pub link_width: String,
+}
+
+impl NvmeHealth {
+    pub fn link_label(&self) -> String {
+        if !self.link_speed.is_empty() && !self.link_width.is_empty() {
+            let short = self
+                .link_speed
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("{short} x{}", self.link_width)
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn is_crit(&self) -> bool {
+        if self.temp_alarm {
+            return true;
+        }
+        let crit = self.temp_crit_c.unwrap_or(80);
+        self.temp_c.is_some_and(|t| t >= crit)
+    }
+
+    pub fn is_warn(&self) -> bool {
+        let warn = self.temp_warn_c.unwrap_or(70);
+        self.temp_c.is_some_and(|t| t >= warn)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InotifyStats {
+    pub max_user_watches: u64,
+    pub max_user_instances: u64,
+    /// Number of inotify fd instances held by tracked agent/Paseo processes.
+    pub tracked_instances: u64,
+    /// Total inotify watches held by tracked agent/Paseo processes.
+    pub tracked_watches: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetIfaceRate {
+    pub name: String,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub rx_errs: u64,
+    pub tx_errs: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetStats {
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub ifaces: Vec<NetIfaceRate>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,6 +219,7 @@ pub struct VfsStats {
     pub inodes_unused: u64,
     pub open_files: u64,
     pub max_files: u64,
+    pub inotify: InotifyStats,
 }
 
 /// Raw cumulative block device counters from `/sys/class/block/<dev>/{size,stat,inflight}`.
@@ -149,13 +247,20 @@ pub struct DeviceRate {
     pub read_inflight: u64,
     pub write_inflight: u64,
     pub queue_depth: u64,
+    pub temp_c: Option<i32>,
+    pub link_label: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KernelStorage {
     pub psi_io: Option<PsiIo>,
+    pub psi_cpu: Option<PsiIo>,
+    pub psi_mem: Option<PsiIo>,
     pub mem: KernelMem,
+    pub swap: SwapZramStats,
     pub vfs: VfsStats,
+    pub net: NetStats,
+    pub nvme: Vec<NvmeHealth>,
     pub devices: Vec<DeviceRate>,
 }
 
@@ -515,6 +620,14 @@ impl WorktreeLink {
             | Self::Subagent { reason, .. } => reason.as_str(),
         }
     }
+
+    pub const fn is_active(&self) -> bool {
+        match self {
+            Self::Workspace { active, .. }
+            | Self::Agent { active, .. }
+            | Self::Subagent { active, .. } => *active,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -585,6 +698,14 @@ pub struct PruneResult {
     pub errors: Vec<String>,
 }
 
+/// Result of a user-triggered `git gc --auto` on a repository.
+#[derive(Clone, Debug)]
+pub struct GitGcResult {
+    pub repo_name: String,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
 /// Active Paseo metadata passed cheaply to the background worktree linker.
 #[derive(Clone, Debug, Default)]
 pub struct WorktreeContext {
@@ -592,6 +713,8 @@ pub struct WorktreeContext {
     pub server_id: Option<String>,
     pub workspaces: Vec<ActiveWorkspaceMeta>,
     pub agents: Vec<ActiveAgentMeta>,
+    /// Live working directories of tracked processes (`(cwd, agent_or_ws_title, agent_id, ws_id)`).
+    pub active_process_cwds: Vec<(String, String, Option<String>, Option<String>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -640,7 +763,40 @@ impl WorktreeContext {
                 workspace_id: a.snapshot.workspace_id.clone(),
             })
             .collect();
-        Self { places: places::places(state), server_id, workspaces, agents }
+        let active_process_cwds = state
+            .processes
+            .snapshot
+            .processes
+            .iter()
+            .filter_map(|p| {
+                let cwd = p.live_cwd.as_deref()?;
+                let norm = normalize_folder_path(cwd);
+                if norm.is_empty() {
+                    return None;
+                }
+                match &p.owner {
+                    crate::processes::Owner::Agent { id, .. } => {
+                        let entry = state.agents.get(id);
+                        let title = entry
+                            .map(|a| a.snapshot.display_title().to_owned())
+                            .unwrap_or_else(|| p.name.clone());
+                        let ws_id = entry.and_then(|a| a.snapshot.workspace_id.clone());
+                        Some((norm, title, Some(id.clone()), ws_id))
+                    }
+                    crate::processes::Owner::Terminal { workspace: Some(ws) }
+                    | crate::processes::Owner::Script { workspace: Some(ws), .. } => {
+                        let title = state
+                            .workspaces
+                            .get(ws)
+                            .map(|w| w.title_across_projects().to_owned())
+                            .unwrap_or_else(|| p.name.clone());
+                        Some((norm, title, None, Some(ws.clone())))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        Self { places: places::places(state), server_id, workspaces, agents, active_process_cwds }
     }
 }
 
@@ -675,19 +831,61 @@ pub struct FsPerfSample {
     pub max_busy_pct: f32,
     pub psi_some10: f32,
     pub psi_full10: f32,
+    pub psi_cpu10: f32,
+    pub psi_mem10: f32,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
     pub dirty_bytes: u64,
     pub writeback_bytes: u64,
+    /// Peak FS commit/TXG stall duration in ms observed on this sample (>= 500ms marks a stall).
+    pub commit_stall_ms: u64,
+    /// Number of OOM kills observed since the prior sample.
+    pub oom_delta: u64,
+}
+
+impl FsPerfSample {
+    pub const fn is_stall(&self) -> bool {
+        self.commit_stall_ms >= 500
+            || self.psi_full10 >= 15.0
+            || self.psi_some10 >= 40.0
+            || self.oom_delta > 0
+    }
+
+    fn merge_max(self, other: Self) -> Self {
+        Self {
+            read_bps: self.read_bps.max(other.read_bps),
+            write_bps: self.write_bps.max(other.write_bps),
+            max_busy_pct: self.max_busy_pct.max(other.max_busy_pct),
+            psi_some10: self.psi_some10.max(other.psi_some10),
+            psi_full10: self.psi_full10.max(other.psi_full10),
+            psi_cpu10: self.psi_cpu10.max(other.psi_cpu10),
+            psi_mem10: self.psi_mem10.max(other.psi_mem10),
+            rx_bps: self.rx_bps.max(other.rx_bps),
+            tx_bps: self.tx_bps.max(other.tx_bps),
+            dirty_bytes: self.dirty_bytes.max(other.dirty_bytes),
+            writeback_bytes: self.writeback_bytes.max(other.writeback_bytes),
+            commit_stall_ms: self.commit_stall_ms.max(other.commit_stall_ms),
+            oom_delta: self.oom_delta.saturating_add(other.oom_delta),
+        }
+    }
 }
 
 /// Zero-cost background sampler for filesystem, kernel I/O, and Git worktree telemetry.
 #[derive(Default)]
 pub struct FsMonitor {
     pub snapshot: FsSnapshot,
+    /// Fine 2-minute ring buffer (60 samples × ~2s).
     pub history: VecDeque<FsPerfSample>,
+    /// Coarse 15-minute ring buffer (60 downsampled buckets × ~15s).
+    pub history_15m: VecDeque<FsPerfSample>,
+    coarse_acc: Option<FsPerfSample>,
+    coarse_count: u8,
     pub revision: u64,
     signal: Arc<Signal>,
     samples: Option<Receiver<FsSnapshot>>,
     prune_rx: Option<Receiver<PruneResult>>,
+    gc_rx: Option<Receiver<GitGcResult>>,
+    gc_repo: Option<String>,
     mode: SampleMode,
     last_ctx_push: Option<Instant>,
 }
@@ -794,10 +992,150 @@ impl FsMonitor {
         }
     }
 
+    /// Runs `git gc --auto` for `repo_path` on a background thread.
+    pub fn start_git_gc(&mut self, repo_name: String, repo_path: String, ctx: &egui::Context) {
+        if self.gc_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let name_copy = repo_name.clone();
+        let path_copy = repo_path.clone();
+        let spawned = std::thread::Builder::new().name("paseo-git-gc".into()).spawn(move || {
+            let res = match std::process::Command::new("git")
+                .args(["-C", &path_copy, "gc", "--auto"])
+                .output()
+            {
+                Ok(out) if out.status.success() => GitGcResult {
+                    repo_name: name_copy,
+                    ok: true,
+                    error: None,
+                },
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let line = stderr.lines().next().unwrap_or("git gc failed").trim();
+                    GitGcResult {
+                        repo_name: name_copy,
+                        ok: false,
+                        error: Some(line.to_owned()),
+                    }
+                }
+                Err(err) => GitGcResult {
+                    repo_name: name_copy,
+                    ok: false,
+                    error: Some(err.to_string()),
+                },
+            };
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+        if spawned.is_ok() {
+            self.gc_rx = Some(rx);
+            self.gc_repo = Some(repo_path);
+        }
+    }
+
+    pub fn gc_running_repo(&self) -> Option<&str> {
+        self.gc_repo.as_deref()
+    }
+
+    pub fn poll_gc(&mut self) -> Option<GitGcResult> {
+        let rx = self.gc_rx.as_ref()?;
+        match rx.try_recv() {
+            Ok(result) => {
+                self.gc_rx = None;
+                self.gc_repo = None;
+                Some(result)
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => None,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.gc_rx = None;
+                self.gc_repo = None;
+                None
+            }
+        }
+    }
+
     #[inline]
     pub fn has_pending(&self) -> bool {
         self.samples.as_ref().is_some_and(|rx| !rx.is_empty())
             || self.prune_rx.as_ref().is_some_and(|rx| !rx.is_empty())
+            || self.gc_rx.as_ref().is_some_and(|rx| !rx.is_empty())
+    }
+
+    /// Applies a snapshot received from a remote daemon RPC and updates both 2m & 15m graph rings.
+    pub fn apply_remote(&mut self, latest: FsSnapshot) {
+        self.record_sample(latest);
+    }
+
+    /// Clears cached snapshots and history (e.g. when switching hosts).
+    pub fn clear(&mut self) {
+        self.snapshot = FsSnapshot::default();
+        self.history.clear();
+        self.history_15m.clear();
+        self.coarse_acc = None;
+        self.coarse_count = 0;
+        self.revision += 1;
+    }
+
+    fn record_sample(&mut self, latest: FsSnapshot) {
+        let read_bps: u64 = latest.kernel.devices.iter().map(|d| d.read_bps).sum();
+        let write_bps: u64 = latest.kernel.devices.iter().map(|d| d.write_bps).sum();
+        let max_busy_pct: f32 = latest
+            .kernel
+            .devices
+            .iter()
+            .filter_map(|d| d.busy_pct)
+            .fold(0.0, f32::max);
+        let commit_stall_ms = latest
+            .filesystems
+            .iter()
+            .map(|fs| match &fs.detail {
+                FsDetail::Btrfs(b) => b.commits.cur_ms.max(b.commits.last_ms),
+                FsDetail::Ext4(e) => e.jbd2.as_ref().map_or(0, |j| j.avg_commit_ms),
+                FsDetail::Zfs(z) => z.last_txg_ms.unwrap_or(0),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        let sample = FsPerfSample {
+            read_bps,
+            write_bps,
+            max_busy_pct,
+            psi_some10: latest.kernel.psi_io.map_or(0.0, |p| p.some_avg10),
+            psi_full10: latest.kernel.psi_io.map_or(0.0, |p| p.full_avg10),
+            psi_cpu10: latest.kernel.psi_cpu.map_or(0.0, |p| p.some_avg10),
+            psi_mem10: latest.kernel.psi_mem.map_or(0.0, |p| p.some_avg10),
+            rx_bps: latest.kernel.net.rx_bps,
+            tx_bps: latest.kernel.net.tx_bps,
+            dirty_bytes: latest.kernel.mem.dirty_bytes,
+            writeback_bytes: latest.kernel.mem.writeback_bytes,
+            commit_stall_ms,
+            oom_delta: latest.kernel.swap.oom_kills_delta,
+        };
+        if self.history.len() == FS_GRAPH_HISTORY_LEN {
+            self.history.pop_front();
+        }
+        self.history.push_back(sample);
+
+        // Downsample every 8 fine samples (~15s) into the 15-minute coarse ring (preserving peaks/stalls).
+        self.coarse_acc = Some(match self.coarse_acc {
+            Some(acc) => acc.merge_max(sample),
+            None => sample,
+        });
+        self.coarse_count = self.coarse_count.saturating_add(1);
+        if self.coarse_count >= 8 {
+            if let Some(bucket) = self.coarse_acc.take() {
+                if self.history_15m.len() == FS_GRAPH_HISTORY_LEN {
+                    self.history_15m.pop_front();
+                }
+                self.history_15m.push_back(bucket);
+            }
+            self.coarse_count = 0;
+        }
+
+        self.snapshot = latest;
+        self.revision += 1;
     }
 
     pub fn poll(&mut self) -> bool {
@@ -807,29 +1145,7 @@ impl FsMonitor {
         if self.mode == SampleMode::Idle {
             return false;
         }
-        let read_bps: u64 = latest.kernel.devices.iter().map(|d| d.read_bps).sum();
-        let write_bps: u64 = latest.kernel.devices.iter().map(|d| d.write_bps).sum();
-        let max_busy_pct: f32 = latest
-            .kernel
-            .devices
-            .iter()
-            .filter_map(|d| d.busy_pct)
-            .fold(0.0, f32::max);
-        let sample = FsPerfSample {
-            read_bps,
-            write_bps,
-            max_busy_pct,
-            psi_some10: latest.kernel.psi_io.map_or(0.0, |p| p.some_avg10),
-            psi_full10: latest.kernel.psi_io.map_or(0.0, |p| p.full_avg10),
-            dirty_bytes: latest.kernel.mem.dirty_bytes,
-            writeback_bytes: latest.kernel.mem.writeback_bytes,
-        };
-        if self.history.len() == FS_GRAPH_HISTORY_LEN {
-            self.history.pop_front();
-        }
-        self.history.push_back(sample);
-        self.snapshot = latest;
-        self.revision += 1;
+        self.record_sample(latest);
         true
     }
 }
@@ -918,7 +1234,7 @@ fn run_fs_sampler(
         let mut snapshot = collector.sample();
         snapshot.worktrees = cached_worktrees.clone();
 
-        // Check mode again before pushing so a pause mid-sample never triggers a stale repaint.
+        // Recheck mode before pushing to prevent stale repaints after a mid-sample pause.
         let still_active = signal
             .state
             .lock()
@@ -994,6 +1310,8 @@ struct FsCollector {
     nfs_prev: HashMap<String, NfsPrev>,
     zfs_prev: HashMap<String, ZfsIoPrev>,
     zfs_txg_history: HashMap<String, Vec<u64>>,
+    prev_vmstat: Option<(u64, u64, u64, u64)>,
+    prev_net: HashMap<String, (u64, u64, u64)>,
     /// Mount points whose `statvfs` exceeded `SLOW_MOUNT_THRESHOLD`, skipped until backoff expires.
     slow_mounts: HashMap<String, Instant>,
     started: Instant,
@@ -1013,6 +1331,8 @@ impl FsCollector {
             nfs_prev: HashMap::new(),
             zfs_prev: HashMap::new(),
             zfs_txg_history: HashMap::new(),
+            prev_vmstat: None,
+            prev_net: HashMap::new(),
             slow_mounts: HashMap::new(),
             started: Instant::now(),
         }
@@ -1029,8 +1349,15 @@ impl FsCollector {
             .map_or(0, |d| d.as_secs() as i64);
 
         let psi_io = parse_psi_io(&read_text(&self.proc_root.join("pressure/io")));
+        let psi_cpu = parse_psi_io(&read_text(&self.proc_root.join("pressure/cpu")));
+        let psi_mem = parse_psi_io(&read_text(&self.proc_root.join("pressure/memory")));
         let mem = parse_kernel_mem(&read_text(&self.proc_root.join("meminfo")));
+        let swap = self.collect_swap_zram(&mem, now_ms);
         let vfs = collect_vfs(&self.proc_root);
+        let net = self.collect_net_io(now_ms);
+        let nvme = collect_nvme_health(&self.sys_root);
+        let nvme_by_ctrl: HashMap<&str, &NvmeHealth> =
+            nvme.iter().map(|n| (n.ctrl.as_str(), n)).collect();
 
         let mountinfo_text = read_text(&self.proc_root.join("self/mountinfo"));
         let mounts = parse_mountinfo(&mountinfo_text);
@@ -1171,7 +1498,7 @@ impl FsCollector {
             });
         }
 
-        // Also include any unmounted/swap/zram whole block devices in /sys/block for completeness.
+        // Include unmounted, swap, and zram whole block devices in /sys/block.
         if let Ok(entries) = std::fs::read_dir(self.sys_root.join("block")) {
             for entry in entries.flatten() {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -1201,15 +1528,104 @@ impl FsCollector {
                 .then_with(|| a.mount_point.cmp(&b.mount_point))
         });
 
-        let overall_health = compute_overall_health(&filesystems, psi_io.as_ref());
+        // Attach NVMe thermals & PCIe link speed to matching block device rates.
+        for dev in seen_devices.values_mut() {
+            if let Some(nh) = nvme_by_ctrl.get(dev.short_name.as_str()) {
+                dev.temp_c = nh.temp_c;
+                dev.link_label = nh.link_label();
+            }
+        }
+        for fs in &mut filesystems {
+            if let FsDetail::Btrfs(b) = &mut fs.detail {
+                for dev in &mut b.device_rates {
+                    if let Some(nh) = nvme_by_ctrl.get(dev.short_name.as_str()) {
+                        dev.temp_c = nh.temp_c;
+                        dev.link_label = nh.link_label();
+                    }
+                }
+            } else if let Some(dev) = &mut fs.device_rate
+                && let Some(nh) = nvme_by_ctrl.get(dev.short_name.as_str())
+            {
+                dev.temp_c = nh.temp_c;
+                dev.link_label = nh.link_label();
+            }
+        }
+
+        let overall_health = compute_overall_health(
+            &filesystems,
+            psi_io.as_ref(),
+            psi_mem.as_ref(),
+            &nvme,
+            &swap,
+        );
         let kernel = KernelStorage {
             psi_io,
+            psi_cpu,
+            psi_mem,
             mem,
+            swap,
             vfs,
+            net,
+            nvme,
             devices: seen_devices.into_values().collect(),
         };
 
         FsSnapshot { filesystems, kernel, overall_health, worktrees: None, sampled_secs }
+    }
+
+    fn collect_swap_zram(&mut self, mem: &KernelMem, now_ms: u64) -> SwapZramStats {
+        let (pswpin, pswpout, oom_kill) = parse_vmstat(&read_text(&self.proc_root.join("vmstat")));
+        let (mut swap_in_bps, mut swap_out_bps, mut oom_delta) = (0u64, 0u64, 0u64);
+        if let Some((old_in, old_out, old_oom, old_ms)) = self.prev_vmstat.replace((pswpin, pswpout, oom_kill, now_ms)) {
+            let dt_ms = now_ms.saturating_sub(old_ms);
+            if dt_ms > 0 {
+                if pswpin >= old_in {
+                    swap_in_bps = ((pswpin - old_in) as f64 * 4096.0 * 1000.0 / dt_ms as f64) as u64;
+                }
+                if pswpout >= old_out {
+                    swap_out_bps = ((pswpout - old_out) as f64 * 4096.0 * 1000.0 / dt_ms as f64) as u64;
+                }
+            }
+            oom_delta = oom_kill.saturating_sub(old_oom);
+        }
+        let (zram_orig_bytes, zram_compr_bytes, zram_mem_used_bytes) =
+            collect_zram_totals(&self.sys_root.join("block"));
+        SwapZramStats {
+            swap_total_bytes: mem.swap_total_bytes,
+            swap_used_bytes: mem.swap_used_bytes,
+            swap_in_bps,
+            swap_out_bps,
+            oom_kills: oom_kill,
+            oom_kills_delta: oom_delta,
+            zram_orig_bytes,
+            zram_compr_bytes,
+            zram_mem_used_bytes,
+        }
+    }
+
+    fn collect_net_io(&mut self, now_ms: u64) -> NetStats {
+        let raw = parse_net_dev(&read_text(&self.proc_root.join("net/dev")));
+        let mut ifaces = Vec::with_capacity(raw.len());
+        let (mut total_rx, mut total_tx) = (0u64, 0u64);
+        for (name, rx_bytes, tx_bytes, rx_errs, tx_errs) in raw {
+            let (mut rx_bps, mut tx_bps) = (0u64, 0u64);
+            if let Some((old_rx, old_tx, old_ms)) = self.prev_net.insert(name.clone(), (rx_bytes, tx_bytes, now_ms)) {
+                let dt_ms = now_ms.saturating_sub(old_ms);
+                if dt_ms > 0 {
+                    if rx_bytes >= old_rx {
+                        rx_bps = ((rx_bytes - old_rx) as f64 * 1000.0 / dt_ms as f64) as u64;
+                    }
+                    if tx_bytes >= old_tx {
+                        tx_bps = ((tx_bytes - old_tx) as f64 * 1000.0 / dt_ms as f64) as u64;
+                    }
+                }
+            }
+            total_rx = total_rx.saturating_add(rx_bps);
+            total_tx = total_tx.saturating_add(tx_bps);
+            ifaces.push(NetIfaceRate { name, rx_bps, tx_bps, rx_errs, tx_errs });
+        }
+        ifaces.sort_by(|a, b| (b.rx_bps + b.tx_bps).cmp(&(a.rx_bps + a.tx_bps)).then_with(|| a.name.cmp(&b.name)));
+        NetStats { rx_bps: total_rx, tx_bps: total_tx, ifaces }
     }
 
     fn stat_fs_guarded(&mut self, mount_point: &str) -> Option<FsSpace> {
@@ -1261,6 +1677,8 @@ impl FsCollector {
             read_inflight: raw.read_inflight,
             write_inflight: raw.write_inflight,
             queue_depth: raw.read_inflight.saturating_add(raw.write_inflight),
+            temp_c: None,
+            link_label: String::new(),
         }
     }
 
@@ -1656,14 +2074,44 @@ fn fs_sort_rank(fs: &MountedFs) -> (u8, u8) {
     (primary, kind)
 }
 
-fn compute_overall_health(filesystems: &[MountedFs], psi: Option<&PsiIo>) -> FsHealth {
+fn compute_overall_health(
+    filesystems: &[MountedFs],
+    psi_io: Option<&PsiIo>,
+    psi_mem: Option<&PsiIo>,
+    nvme: &[NvmeHealth],
+    swap: &SwapZramStats,
+) -> FsHealth {
     let mut worst = FsHealth::ok("Calm", "Filesystems and I/O nominal");
     for fs in filesystems {
         if fs.health.level > worst.level {
             worst = fs.health.clone();
         }
     }
-    if let Some(psi) = psi {
+    for dev in nvme {
+        let h = if dev.is_crit() {
+            Some(FsHealth::crit(
+                "NVMe hot",
+                format!("{} at {}°C", dev.ctrl, dev.temp_c.unwrap_or(0)),
+            ))
+        } else if dev.is_warn() {
+            Some(FsHealth::warn(
+                "NVMe warm",
+                format!("{} at {}°C", dev.ctrl, dev.temp_c.unwrap_or(0)),
+            ))
+        } else {
+            None
+        };
+        if let Some(h) = h && h.level > worst.level {
+            worst = h;
+        }
+    }
+    if swap.oom_kills_delta > 0 {
+        let h = FsHealth::crit("OOM kill", format!("{} kernel OOM kill(s)", swap.oom_kills_delta));
+        if h.level > worst.level {
+            worst = h;
+        }
+    }
+    if let Some(psi) = psi_io {
         let psi_health = if psi.full_avg10 >= 15.0 || psi.some_avg10 >= 40.0 {
             Some(FsHealth::crit(
                 "IO stall",
@@ -1678,6 +2126,24 @@ fn compute_overall_health(filesystems: &[MountedFs], psi: Option<&PsiIo>) -> FsH
             None
         };
         if let Some(h) = psi_health && h.level > worst.level {
+            worst = h;
+        }
+    }
+    if let Some(psi) = psi_mem {
+        let mem_h = if psi.full_avg10 >= 10.0 || psi.some_avg10 >= 30.0 {
+            Some(FsHealth::crit(
+                "Mem stall",
+                format!("Memory PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+            ))
+        } else if psi.full_avg10 >= 2.0 || psi.some_avg10 >= 10.0 {
+            Some(FsHealth::warn(
+                "Mem tight",
+                format!("Memory PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+            ))
+        } else {
+            None
+        };
+        if let Some(h) = mem_h && h.level > worst.level {
             worst = h;
         }
     }
@@ -2246,6 +2712,7 @@ fn parse_psi_io(text: &str) -> Option<PsiIo> {
 
 fn parse_kernel_mem(text: &str) -> KernelMem {
     let mut mem = KernelMem::default();
+    let mut swap_free = 0u64;
     for line in text.lines() {
         let mut parts = line.split_whitespace();
         let (Some(k), Some(v)) = (parts.next(), parts.next()) else { continue };
@@ -2256,10 +2723,121 @@ fn parse_kernel_mem(text: &str) -> KernelMem {
             "Writeback:" => mem.writeback_bytes = bytes,
             "SReclaimable:" => mem.slab_reclaimable_bytes = bytes,
             "SUnreclaim:" => mem.slab_unreclaimable_bytes = bytes,
+            "SwapTotal:" => mem.swap_total_bytes = bytes,
+            "SwapFree:" => swap_free = bytes,
             _ => {}
         }
     }
+    mem.swap_used_bytes = mem.swap_total_bytes.saturating_sub(swap_free);
     mem
+}
+
+fn parse_vmstat(text: &str) -> (u64, u64, u64) {
+    let (mut pswpin, mut pswpout, mut oom_kill) = (0u64, 0u64, 0u64);
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(k), Some(v)) = (parts.next(), parts.next()) else { continue };
+        let Ok(val) = v.parse::<u64>() else { continue };
+        match k {
+            "pswpin" => pswpin = val,
+            "pswpout" => pswpout = val,
+            "oom_kill" => oom_kill = val,
+            _ => {}
+        }
+    }
+    (pswpin, pswpout, oom_kill)
+}
+
+fn parse_zram_mm_stat(text: &str) -> Option<(u64, u64, u64)> {
+    let vals: Vec<u64> = text.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+    if vals.len() < 3 {
+        return None;
+    }
+    Some((vals[0], vals[1], vals[2]))
+}
+
+fn collect_zram_totals(block_dir: &Path) -> (u64, u64, u64) {
+    let (mut orig, mut compr, mut used) = (0u64, 0u64, 0u64);
+    if let Ok(entries) = std::fs::read_dir(block_dir) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+            if !name.starts_with("zram") {
+                continue;
+            }
+            if let Some((o, c, u)) = parse_zram_mm_stat(&read_text(&entry.path().join("mm_stat"))) {
+                orig = orig.saturating_add(o);
+                compr = compr.saturating_add(c);
+                used = used.saturating_add(u);
+            }
+        }
+    }
+    (orig, compr, used)
+}
+
+fn parse_net_dev(text: &str) -> Vec<(String, u64, u64, u64, u64)> {
+    let mut out = Vec::new();
+    for line in text.lines().skip(2) {
+        let Some((iface, rest)) = line.split_once(':') else { continue };
+        let name = iface.trim();
+        if name.is_empty() || name == "lo" {
+            continue;
+        }
+        let nums: Vec<u64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+        if nums.len() < 11 {
+            continue;
+        }
+        // rx_bytes (0), rx_errs (2), tx_bytes (8), tx_errs (10)
+        out.push((name.to_owned(), nums[0], nums[8], nums[2], nums[10]));
+    }
+    out
+}
+
+fn collect_nvme_health(sys_root: &Path) -> Vec<NvmeHealth> {
+    let nvme_root = sys_root.join("class/nvme");
+    let Ok(entries) = std::fs::read_dir(&nvme_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut sorted: Vec<_> = entries.flatten().collect();
+    sorted.sort_by_key(|e| e.file_name());
+    for entry in sorted {
+        let Some(ctrl) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let dir = entry.path();
+        let model = read_text(&dir.join("model"));
+        let dev_dir = dir.join("device");
+        let link_speed = read_text(&dev_dir.join("current_link_speed"));
+        let link_width = read_text(&dev_dir.join("current_link_width"));
+        let (mut temp_c, mut temp_warn_c, mut temp_crit_c, mut temp_alarm) = (None, None, None, false);
+        if let Ok(sub) = std::fs::read_dir(&dir) {
+            for s in sub.flatten() {
+                if s.file_name().to_str().is_some_and(|n| n.starts_with("hwmon")) {
+                    let hp = s.path();
+                    if let Ok(mc) = read_text(&hp.join("temp1_input")).parse::<i64>() {
+                        temp_c = Some((mc / 1000) as i32);
+                    }
+                    if let Ok(mc) = read_text(&hp.join("temp1_max")).parse::<i64>() {
+                        temp_warn_c = Some((mc / 1000) as i32);
+                    }
+                    if let Ok(mc) = read_text(&hp.join("temp1_crit")).parse::<i64>() {
+                        temp_crit_c = Some((mc / 1000) as i32);
+                    }
+                    temp_alarm = read_u64(&hp.join("temp1_alarm")) > 0;
+                    break;
+                }
+            }
+        }
+        out.push(NvmeHealth {
+            ctrl,
+            model,
+            temp_c,
+            temp_warn_c,
+            temp_crit_c,
+            temp_alarm,
+            link_speed,
+            link_width,
+        });
+    }
+    out
 }
 
 fn collect_vfs(proc_root: &Path) -> VfsStats {
@@ -2272,6 +2850,12 @@ fn collect_vfs(proc_root: &Path) -> VfsStats {
     let dentry = parse_nums("sys/fs/dentry-state");
     let inode = parse_nums("sys/fs/inode-nr");
     let files = parse_nums("sys/fs/file-nr");
+    let inotify = InotifyStats {
+        max_user_watches: read_u64(&proc_root.join("sys/fs/inotify/max_user_watches")),
+        max_user_instances: read_u64(&proc_root.join("sys/fs/inotify/max_user_instances")),
+        tracked_instances: 0,
+        tracked_watches: 0,
+    };
     VfsStats {
         dentries: dentry.first().copied().unwrap_or(0),
         dentries_unused: dentry.get(1).copied().unwrap_or(0),
@@ -2279,6 +2863,7 @@ fn collect_vfs(proc_root: &Path) -> VfsStats {
         inodes_unused: inode.get(1).copied().unwrap_or(0),
         open_files: files.first().copied().unwrap_or(0),
         max_files: files.get(2).copied().unwrap_or(0),
+        inotify,
     }
 }
 
@@ -2623,6 +3208,28 @@ impl WorktreeCatalog {
                 active: true,
                 reason: "Agent ID in path".to_owned(),
             });
+        }
+        // 2b. Live process working directories (catches child tools working in a worktree).
+        for (cwd, title, agent_id, ws_id) in &ctx.active_process_cwds {
+            let link = if let Some(aid) = agent_id {
+                WorktreeLink::Agent {
+                    id: aid.clone(),
+                    title: title.clone(),
+                    workspace_id: ws_id.clone(),
+                    active: true,
+                    reason: "Active process cwd".to_owned(),
+                }
+            } else if let Some(wid) = ws_id {
+                WorktreeLink::Workspace {
+                    id: wid.clone(),
+                    title: title.clone(),
+                    active: true,
+                    reason: "Active process cwd".to_owned(),
+                }
+            } else {
+                continue;
+            };
+            cat.insert_path(cwd, link);
         }
         // 3. Historical workspaces, agents, subagents, and provider handles from paseo.db.
         cat.load_from_db(ctx.server_id.as_deref());
@@ -3464,6 +4071,7 @@ mod tests {
                 worktree_slug: Some("fix-slug".into()),
             }],
             agents: Vec::new(),
+            active_process_cwds: Vec::new(),
         };
         let summary = collect_worktrees_in(&root, &ctx, None);
         assert_eq!(summary.live, 1);
@@ -3536,7 +4144,7 @@ mod tests {
         assert!(!monitor.has_pending());
         assert!(!monitor.poll());
 
-        // Activate briefly, wait for first sample, then transition back to Idle.
+        // Activate, wait for the first sample, then return to Idle.
         monitor.set_mode(SampleMode::Live, &state, &ctx);
         assert!(monitor.is_active());
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -3557,5 +4165,36 @@ mod tests {
         assert!(!monitor.has_pending(), "idle FsMonitor queued a sample while hidden");
         assert!(!monitor.poll());
         assert_eq!(monitor.revision, rev_before_hide);
+    }
+
+    #[test]
+    fn parses_zram_vmstat_net_dev_and_15m_downsampling() {
+        let (orig, compr, used) = parse_zram_mm_stat("21432496128 8581272034 8754356224 34359738368").unwrap();
+        assert_eq!((orig, compr, used), (21_432_496_128, 8_581_272_034, 8_754_356_224));
+        let swap = SwapZramStats { zram_orig_bytes: orig, zram_compr_bytes: compr, ..Default::default() };
+        assert!(swap.zram_ratio().is_some_and(|r| (r - 2.497).abs() < 0.02));
+
+        let (pin, pout, oom) = parse_vmstat("pswpin 100\npswpout 250\noom_kill 2\n");
+        assert_eq!((pin, pout, oom), (100, 250, 2));
+
+        let net = parse_net_dev(
+            "Inter-| Receive\n face |bytes packets errs\n    lo: 999 1 0 0 0 0 0 0 999 1 0\n  eth0: 5000 10 1 0 0 0 0 0 8000 12 2\n",
+        );
+        assert_eq!(net, vec![("eth0".to_owned(), 5000, 8000, 1, 2)]);
+
+        // Verify 15m downsampling preserves stall peaks across 8-sample buckets.
+        let mut monitor = FsMonitor::default();
+        for i in 0..8 {
+            let mut snap = FsSnapshot::default();
+            snap.kernel.net.rx_bps = if i == 3 { 50_000_000 } else { 1_000 };
+            if i == 5 {
+                snap.kernel.swap.oom_kills_delta = 1;
+            }
+            monitor.apply_remote(snap);
+        }
+        assert_eq!(monitor.history.len(), 8);
+        assert_eq!(monitor.history_15m.len(), 1);
+        assert_eq!(monitor.history_15m[0].rx_bps, 50_000_000);
+        assert!(monitor.history_15m[0].is_stall());
     }
 }

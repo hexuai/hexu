@@ -1,13 +1,10 @@
 # TPUI for macOS
 
 Run `./macos/build.sh` from `native/tpui` with Xcode and Rust 1.98 or newer.
-The script builds the desktop entry point as a Rust static library, links the
-Swift AppKit shell and signs `target/bench-fast/TPUI.app` ad hoc for local use.
+The script builds the Rust desktop entry point as a static library, links the Swift AppKit shell and signs `target/bench-fast/TPUI.app` ad hoc for local use.
 The app uses the existing TPUI config, session and daemon settings.
 
-Run `cargo test --locked --profile bench-fast --bin tpui ui::` for the desktop UI
-suite. To exercise the menus with an isolated profile, start the mobile fixture
-and run the following from `native/tpui`.
+Run the desktop UI suite with `cargo test --locked --profile bench-fast --bin tpui ui::`. To test menus with an isolated profile, start the mobile fixture and run from `native/tpui`.
 
 ```sh
 profile=$(mktemp -d)

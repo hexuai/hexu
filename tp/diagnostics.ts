@@ -1,0 +1,159 @@
+import { spawnSync } from "node:child_process";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { result } from "./cli.ts";
+import { fail } from "./errors.ts";
+
+export function daemonHome(value = process.env.PASEO_HOME ?? "~/.paseo"): string {
+  if (value === "~") return homedir();
+  return resolve(value.startsWith("~/") ? join(homedir(), value.slice(2)) : value);
+}
+
+export function daemonConfig(home: string) {
+  const path = join(home, "config.json");
+  let config: { daemon?: { listen?: string }; log?: { file?: { path?: string } } } = {};
+  let configError: string | null = null;
+  try {
+    config = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) ?? {};
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code !== "ENOENT") configError = `cannot read daemon settings from ${path}`;
+  }
+  const listen = config.daemon?.listen;
+  const log = config.log?.file?.path;
+  return {
+    endpoint: typeof listen === "string" ? listen.split(",")[0].trim() : "127.0.0.1:6767",
+    logPath: resolve(home, typeof log === "string" && log.length ? log : "daemon.log"),
+    configError,
+  };
+}
+
+export function processExecutable(pid: number): string | null {
+  if (process.platform === "darwin") {
+    const path = spawnSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" }).stdout?.trim();
+    return path?.startsWith("/") ? path : null;
+  }
+  if (process.platform !== "linux") return null;
+  try {
+    return readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function daemonChildren(pid: number): number[] {
+  try {
+    const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim();
+    return children ? children.split(/\s+/).map(Number) : [];
+  } catch {
+    return [];
+  }
+}
+
+function ownsSocket(pid: number, inode: string): boolean {
+  try {
+    return readdirSync(`/proc/${pid}/fd`).some((fd) => {
+      try {
+        return readlinkSync(`/proc/${pid}/fd/${fd}`) === `socket:[${inode}]`;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function listenOwnership(endpoint: string, pid: number | null, worker: number | null): string {
+  const match = /:(\d+)$/.exec(endpoint);
+  if (process.platform !== "linux" || !match || endpoint.startsWith("/") || endpoint.startsWith("unix:")) return "unknown";
+  const port = Number(match[1]);
+  if (!port || port > 65535) return "unknown";
+  const inodes: string[] = [];
+  try {
+    for (const table of ["tcp", "tcp6"]) {
+      for (const line of readFileSync(`/proc/net/${table}`, "utf8").split("\n").slice(1)) {
+        const fields = line.trim().split(/\s+/);
+        if (fields[3] === "0A" && parseInt(fields[1].split(":")[1], 16) === port) inodes.push(fields[9]);
+      }
+    }
+  } catch {
+    return "unknown";
+  }
+  if (!inodes.length) return "no_listener";
+  if (pid === null) return "occupied";
+  const owners = worker === null ? [pid, ...daemonChildren(pid)] : [pid, worker];
+  if (inodes.every((inode) => owners.some((owner) => ownsSocket(owner, inode)))) return "daemon";
+  return "unverified";
+}
+
+function emitLog(path: string, text: string): void {
+  result({ path, text }, text, false);
+}
+
+export async function logs(path: string, lines: number, follow: boolean): Promise<void> {
+  if (!existsLog(path)) fail("not_found", `no daemon log at ${path}`);
+  let fd = openSync(path, "r");
+  try {
+    let stat = fstatSync(fd);
+    let offset = stat.size;
+    const blocks: Buffer[] = [];
+    let breaks = 0;
+    for (let end = offset; lines > 0 && end > 0 && breaks <= lines; ) {
+      const start = Math.max(0, end - 65536);
+      const block = Buffer.alloc(end - start);
+      const count = readSync(fd, block, 0, block.length, start);
+      blocks.unshift(block.subarray(0, count));
+      for (let index = 0; index < count; index++) if (block[index] === 10) breaks++;
+      end = start;
+    }
+    const text = Buffer.concat(blocks);
+    let start = text.length;
+    let remaining = lines;
+    if (text[start - 1] === 10) start--;
+    while (start > 0 && remaining > 0) if (text[--start] === 10) remaining--;
+    const decoder = new StringDecoder("utf8");
+    const snapshot = text.subarray(remaining === 0 && text[start] === 10 ? start + 1 : start);
+    emitLog(path, follow ? decoder.write(snapshot) : decoder.end(snapshot));
+    while (follow) {
+      await new Promise((done) => setTimeout(done, 250));
+      if (existsLog(path)) {
+        const current = statSync(path);
+        if (current.ino !== stat.ino || current.dev !== stat.dev || current.birthtimeMs !== stat.birthtimeMs) {
+          const next = openSync(path, "r");
+          closeSync(fd);
+          fd = next;
+          const pending = decoder.end();
+          if (pending) emitLog(path, pending);
+          offset = 0;
+        }
+      }
+      stat = fstatSync(fd);
+      if (stat.size < offset) {
+        const pending = decoder.end();
+        if (pending) emitLog(path, pending);
+        offset = 0;
+      }
+      const size = Math.min(65536, stat.size - offset);
+      if (size === 0) continue;
+      const block = Buffer.alloc(size);
+      const count = readSync(fd, block, 0, size, offset);
+      offset += count;
+      const chunk = decoder.write(block.subarray(0, count));
+      if (chunk) emitLog(path, chunk);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function existsLog(path: string): boolean {
+  try {
+    return lstatSync(path).isFile() || statSync(path).isFile();
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return false;
+    throw error;
+  }
+}

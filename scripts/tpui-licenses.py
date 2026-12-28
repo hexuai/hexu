@@ -38,7 +38,7 @@ def main() -> None:
             f"{'=' * 80}\n{owner} ({package['license'] or 'see below'}) {package['repository'] or ''}\n"
         )
         folder = Path(package["manifest_path"]).parent
-        # Crates of a workspace often keep the license at its top.
+        # Workspace crates often keep licenses at the workspace root.
         files = texts(folder) or [path for parent in folder.parents[:2] for path in texts(parent)]
         files += [path for fonts in [folder / "fonts"] if fonts.is_dir() for path in texts(fonts)]
         for path in files:

@@ -7,6 +7,9 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -14,10 +17,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
-import { daemonStatus, daemonText, restart, start, stop } from "./daemon.ts";
+import { daemonStatus, daemonText, observeDaemon, restart, start, stop } from "./daemon.ts";
+import type { Reply } from "./daemon.ts";
+import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
 import { CONFIG, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import { VERSION } from "./version.ts";
@@ -25,8 +30,8 @@ import { VERSION } from "./version.ts";
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
 // mirror or a test server can stand in.
 const RELEASES = `${process.env.TP_GITHUB ?? "https://github.com"}/${REPO}/releases`;
-const PREFIX = process.env.TP_PREFIX ?? join(homedir(), ".local");
-/** Without data for this long a download fails. */
+const PREFIX = resolve(process.env.TP_PREFIX ?? join(homedir(), ".local"));
+/** Download idle timeout. */
 const STALL_MS = 30_000;
 /** Read at the start: Linux reports another path once an update has replaced the file. */
 const SELF = process.execPath;
@@ -52,7 +57,7 @@ async function get(url: string, redirect: "follow" | "manual" = "follow", signal
   return response;
 }
 
-/** The tag that the latest release page redirects to. */
+/** Tag from the latest release redirect. */
 async function latestTag(): Promise<string> {
   const url = `${RELEASES}/latest`;
   const response = await get(url, "manual");
@@ -70,7 +75,7 @@ function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Downloads a file of a release and checks it against the `<name>.sha256` beside it. */
+/** Downloads a release file and verifies its adjacent `<name>.sha256`. */
 async function fetchSha256(tag: string, name: string): Promise<string> {
   const url = `${RELEASES}/download/${tag}/${name}.sha256`;
   return (await (await get(url)).text()).split(/\s/)[0];
@@ -118,23 +123,28 @@ function readLink(path: string): string | undefined {
   }
 }
 
+function readTag(path: string): string | undefined {
+  return existsSync(path) ? readFileSync(path, "utf8").trim() : undefined;
+}
+
 function installedTag(): string | undefined {
-  const file = join(OPT, "release");
-  return existsSync(file) ? readFileSync(file, "utf8").trim() : undefined;
+  const current = currentRelease();
+  if (!current) return undefined;
+  return readTag(join(OPT, current, ".tp-tag")) ?? readTag(join(OPT, "release"));
 }
 
 const PASEO_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
-/** The desktop client, which only the Linux release has. */
+/** Desktop client, bundled only on Linux. */
 const UI_LINK = join(BIN, "tpui");
 const UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
 const UI_MARKER = "X-Turbopaseo-Managed=true";
 
 function currentRelease(): string | undefined {
   const cur = join(OPT, "current");
-  if (IS_WIN) return existsSync(cur) ? readFileSync(cur, "utf8").trim() : undefined;
-  return readLink(cur);
+  const name = IS_WIN ? readTag(cur) : readLink(cur);
+  return name && name !== "." && name !== ".." && basename(name) === name ? name : undefined;
 }
 
 /** Fails unless bin/paseo is missing or managed by tp. */
@@ -207,14 +217,29 @@ function unpack(tarball: string, tag: string): void {
   // Running daemons can still load files from their original release directory.
   let release = name;
   for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
+  writeFileSync(join(stage, name, ".tp-tag"), `${tag}\n`);
   renameSync(join(stage, name), join(OPT, release));
-  const current = join(OPT, "current");
-  const next = join(stage, "current");
+  rmSync(stage, { recursive: true, force: true });
+  activateRelease(release);
+}
+
+function activateRelease(release: string): void {
+  checkPaseoLink();
+  const previous = currentRelease();
+  const previousTag = installedTag();
+  if (previous && previousTag && !existsSync(join(OPT, previous, ".tp-tag"))) {
+    writeFileSync(join(OPT, previous, ".tp-tag"), `${previousTag}\n`);
+  }
+  const next = join(OPT, ".current-next");
+  rmSync(next, { force: true });
   if (IS_WIN) writeFileSync(next, `${release}\n`);
   else symlinkSync(release, next);
-  renameSync(next, current);
-  rmSync(stage, { recursive: true, force: true });
-  writeFileSync(join(OPT, "release"), `${tag}\n`);
+  renameSync(next, join(OPT, "current"));
+  if (previous) writeFileSync(join(OPT, "previous"), `${previous}\n`);
+  const tag = readTag(join(OPT, release, ".tp-tag"));
+  const record = join(OPT, "release");
+  if (tag === undefined) rmSync(record, { force: true });
+  else writeFileSync(record, `${tag}\n`);
   mkdirSync(BIN, { recursive: true });
   rmSync(PASEO_LINK, { force: true });
   if (IS_WIN) {
@@ -226,7 +251,7 @@ function unpack(tarball: string, tag: string): void {
   }
 }
 
-/** Runs a change of the installation while no other tp makes one. */
+/** Serializes installation changes across tp processes. */
 async function locked<T>(change: () => Promise<T>): Promise<T> {
   const lock = join(PREFIX, "opt", ".turbopaseo.lock");
   mkdirSync(dirname(lock), { recursive: true });
@@ -237,7 +262,7 @@ async function locked<T>(change: () => Promise<T>): Promise<T> {
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;
       const owner = Number(readFileSync(lock, "utf8"));
-      if (attempt > 0 || isRunning(owner)) fail("locked", `another tp (PID ${owner}) is changing ${OPT}`, "try again when it is done");
+      if (attempt > 0 || !Number.isSafeInteger(owner) || owner <= 0 || isRunning(owner)) fail("locked", `another tp (PID ${owner}) is changing ${OPT}`, "try again when it is done");
       rmSync(lock, { force: true }); // left by a tp that was killed
     }
   }
@@ -258,7 +283,7 @@ function isRunning(pid: number): boolean {
   }
 }
 
-/** Installs a release. Returns false if it is there already. */
+/** Installs a release. Returns false if already installed. */
 async function install(tag: string): Promise<boolean> {
   checkPaseoLink();
   if (installedTag() === tag && installedPaseo() !== undefined && readLink(PASEO_LINK) !== undefined) {
@@ -304,7 +329,7 @@ async function updateTp(tag: string): Promise<boolean> {
   return true;
 }
 
-/** Deletes the installation. Returns false if there was none. */
+/** Deletes the installation. Returns false if absent. */
 function remove(): boolean {
   const installed = existsSync(OPT);
   if (IS_WIN) {
@@ -339,6 +364,111 @@ function linkTarget(): string | null {
   return current !== undefined && existsSync(PASEO_LINK) ? join(OPT, current, "paseo.exe") : null;
 }
 
+function releases() {
+  const current = currentRelease();
+  const previous = readTag(join(OPT, "previous"));
+  const dirs = existsSync(OPT) ? readdirSync(OPT) : [];
+  const items = dirs.flatMap((directory) => {
+    if (directory.startsWith(".") || directory === "current") return [];
+    const path = join(OPT, directory);
+    const info = lstatSync(path);
+    if (!info.isDirectory() || !existsSync(join(path, `paseo${EXE}`))) return [];
+    const active = directory === current;
+    const tag = (active ? installedTag() : readTag(join(path, ".tp-tag"))) ?? null;
+    if (!active && tag === null && !/^paseo-.+-porffor-[\w-]+$/.test(directory)) return [];
+    return [{ directory, tag, active, rollback: false, time: info.mtimeMs }];
+  }).sort((a, b) => b.time - a.time || b.directory.localeCompare(a.directory));
+  const retained = items.filter((item) => !item.active);
+  const fallback = retained.find((item) => item.directory === previous) ?? retained[0];
+  if (fallback) fallback.rollback = true;
+  return items.map(({ time, ...item }) => item);
+}
+
+function executableRelease(executable: string, root: string): string | undefined {
+  const prefix = root + sep;
+  if (!executable.startsWith(prefix)) return undefined;
+  const [directory, child] = executable.slice(prefix.length).split(sep);
+  return child ? directory : undefined;
+}
+
+function prune(dryRun: boolean): void {
+  const candidates = releases().filter((item) => !item.active && !item.rollback);
+  if (candidates.length && process.platform !== "linux") {
+    fail("unsupported", "release cleanup requires Linux process inspection");
+  }
+  const inUse = new Set<string>();
+  if (candidates.length) {
+    const root = realpathSync(OPT);
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      const executable = processExecutable(Number(entry));
+      if (executable) {
+        const release = executableRelease(executable, root);
+        if (release) inUse.add(release);
+        continue;
+      }
+      const path = `/proc/${entry}/stat`;
+      try {
+        const state = /^\d+ \(.*\) (\S)/.exec(readFileSync(path, "utf8"))?.[1];
+        if (state && !["Z", "X", "I"].includes(state) && statSync(path).uid === process.getuid?.()) {
+          fail("unsupported", `cannot inspect process ${entry}; release usage is unknown`);
+        }
+      } catch (error) {
+        if ((error as { code?: string }).code !== "ENOENT") throw error;
+      }
+    }
+  }
+  const items = candidates.filter((item) => !inUse.has(item.directory));
+  if (!dryRun) for (const item of items) rmSync(join(OPT, item.directory), { recursive: true });
+  const action = dryRun ? "would remove" : "removed";
+  const text = items.map(({ directory }) => `${action} ${directory}`).join("\n");
+  result({ dry_run: dryRun, items, changed: !dryRun && items.length > 0 }, text || "no releases eligible for cleanup");
+}
+
+function doctor(home: string, flags: string[]): void {
+  const config = daemonConfig(home);
+  const issues: string[] = config.configError ? [config.configError] : [];
+  const binary = installedPaseo();
+  let observed: ReturnType<typeof observeDaemon> | undefined;
+  if (binary === undefined) issues.push("Paseo is not installed");
+  else {
+    try {
+      observed = observeDaemon(binary, flags);
+    } catch {
+      issues.push("could not read the daemon status");
+    }
+    if (!existsSync(PASEO_LINK) || (IS_WIN && !readFileSync(PASEO_LINK, "utf8").includes(WIN_SHIM_MARKER)) ||
+        (!IS_WIN && realpathSync(PASEO_LINK) !== realpathSync(binary))) {
+      issues.push(`Paseo launcher missing, broken or points outside this release: ${PASEO_LINK}`);
+    }
+    if (!IS_WIN && existsSync(join(OPT, "current", "tpui")) && !existsSync(UI_LINK)) {
+      issues.push(`desktop launcher missing or broken: ${UI_LINK}`);
+    }
+    if (!IS_WIN && existsSync(join(OPT, "current", "tpui.desktop")) && !existsSync(UI_ENTRY)) {
+      issues.push(`desktop menu entry missing: ${UI_ENTRY}`);
+    }
+  }
+  const daemon = observed?.daemon ?? null;
+  const pid = daemon?.pid ?? null;
+  const endpoint = daemon?.listen ?? config.endpoint;
+  const executable = pid === null ? null : processExecutable(pid);
+  const runningRelease = executable && existsSync(OPT) ? executableRelease(executable, realpathSync(OPT)) : undefined;
+  if (observed?.desktop || (executable && runningRelease === undefined)) issues.push("daemon belongs to another installation");
+  else if (runningRelease && runningRelease !== currentRelease()) issues.push(`daemon is running ${runningRelease}; run tp restart to switch releases`);
+  const listener = listenOwnership(endpoint, pid, observed?.worker ?? null);
+  if (listener === "occupied") issues.push(observed ? "the configured port is already in use" : "the configured port has a listener");
+  if (listener === "unverified") issues.push("could not confirm all listeners on the port belong to this daemon");
+  if (observed?.connection === "unreachable") issues.push("the daemon endpoint is unreachable");
+  if (pid !== null && daemon?.listen === null) issues.push("the daemon has not published a ready endpoint");
+  const tag = binary === undefined ? null : installedTag() ?? null;
+  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, listener, issues }, [
+    `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,
+    `configured endpoint: ${config.endpoint}`, `target endpoint: ${endpoint}`,
+    `listener ownership: ${listener}`, `daemon executable: ${executable ?? "unknown"}`,
+    ...(daemon ? [daemonText(daemon)] : []), ...issues,
+  ].join("\n"));
+}
+
 function status(home: string[]): void {
   const binary = installedPaseo();
   const tag = binary === undefined ? null : (installedTag() ?? null);
@@ -360,10 +490,8 @@ function status(home: string[]): void {
 }
 
 async function run({ command, args, words }: Invocation): Promise<void> {
-  const home = args.home === undefined ? [] : ["--home", args.home];
-  const showDaemon = (daemon: ReturnType<typeof daemonStatus>, changed: boolean, text = "") => {
-    result({ ...daemon, changed }, `${text}${daemonText(daemon)}`);
-  };
+  const directory = daemonHome(args.home);
+  const home = ["--home", directory];
   switch (command) {
     case "install": {
       const { tarball } = args;
@@ -402,18 +530,59 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     }
     case "status":
       return status(home);
-    case "start": {
-      const { changed, daemon } = start(neededPaseo(), home);
-      return showDaemon(daemon, changed, changed ? "" : "already running, with the limits it started with\n");
+    case "doctor":
+      return doctor(directory, home);
+    case "logs": {
+      const config = daemonConfig(directory);
+      if (config.configError) warn(config.configError);
+      return logs(config.logPath, Number(args.lines ?? 100), args.follow === "true");
     }
-    case "stop": {
-      const { changed, daemon } = stop(neededPaseo(), home);
-      return showDaemon(daemon, changed, changed ? "stopped\n" : "");
+    case "releases": {
+      const items = releases();
+      const text = items.map((item) => [
+        item.directory, item.tag, item.active ? "(active)" : item.rollback ? "(rollback)" : null,
+      ].filter(Boolean).join(" ")).join("\n");
+      return result({ items }, text || "no retained releases");
     }
+    case "rollback":
+      return locked(async () => {
+        const items = releases();
+        const item = args.tag === undefined
+          ? items.find((release) => release.rollback)
+          : items.find((release) => release.directory === args.tag) ??
+            items.find((release) => release.tag === args.tag && release.active) ??
+            items.find((release) => release.tag === args.tag);
+        if (!item) fail("not_found", args.tag ? `no retained release matches ${args.tag}` : "no previous release", "see: tp releases");
+        if (!item.active) {
+          activateRelease(item.directory);
+          note("switch a running daemon with tp restart");
+        }
+        return result({ ...item, active: true, rollback: false, changed: !item.active }, `active release: ${item.tag ?? item.directory}`);
+      });
+    case "prune":
+      if (args["dry-run"]) return prune(true);
+      return locked(async () => prune(false));
+    case "start":
+    case "stop":
     case "restart":
       return locked(async () => {
-        const daemon = restart(neededPaseo(), home);
-        showDaemon(daemon, true);
+        const binary = neededPaseo();
+        let endpoint = daemonConfig(directory).endpoint;
+        const reportTarget = () => note(`target: ${directory} (${endpoint})`);
+        const check = ({ pid, listen, desktopManaged }: Reply) => {
+          endpoint = listen ?? endpoint;
+          reportTarget();
+          const executable = pid === null ? null : processExecutable(pid);
+          if (!args.force && (desktopManaged || (executable && !executableRelease(executable, realpathSync(OPT))))) {
+            fail("conflict", `daemon PID ${pid} for ${directory} belongs to another installation`, `review tp doctor first; use tp ${command} --force to proceed`);
+          }
+        };
+        if (command === "start") reportTarget();
+        const { daemon, changed } = command === "start" ? start(binary, home)
+          : command === "stop" ? stop(binary, home, check)
+          : { daemon: restart(binary, home, check), changed: true };
+        endpoint = daemon.listen ?? endpoint;
+        return result({ ...daemon, home: directory, endpoint, changed }, `home: ${directory}\nendpoint: ${endpoint}\n${daemonText(daemon)}`);
       });
     case "config list": {
       const saved = savedConfig();

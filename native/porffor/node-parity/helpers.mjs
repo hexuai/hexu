@@ -1,4 +1,4 @@
-// Shared by the parity programs: a seeded generator and a digest, so long outputs compare as one line.
+// Parity helpers: a seeded generator and a digest for single-line comparison of long outputs.
 export const generator = (seed) => {
   const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
   return { rnd, pick: (list) => list[rnd(list.length)] };

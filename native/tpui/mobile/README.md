@@ -1,17 +1,13 @@
 # TPUI mobile
 
-On iPhone, the UIKit host runs TPUI's Rust/egui interface and daemon client.
-The workspace list and conversation occupy separate panes. SwiftUI supplies the
-connection form and QR scanner.
+On iPhone, UIKit hosts TPUI's Rust/egui UI and daemon client. Workspaces and conversation have separate panes. SwiftUI provides the connection form and QR scanner.
 
 The Android Views app links the Rust client in this directory through JNI. It
 shares [TPUI's protocol module](../src/protocol.rs) for agent models, timeline
 decoding and request builders.
 
 Run `paseo daemon pair` on a daemon with relay enabled. In TPUI, select **Scan QR code**
-or paste the pairing link into the daemon field, then select **Connect**. Pairing requires
-a daemon that supports protected relay sessions. If the camera is unavailable, paste the
-link instead. The apps keep pairing links in memory for the current launch.
+or paste the pairing link into the daemon field, then select **Connect**. Pairing requires protected relay support. Paste the link if the camera is unavailable. Apps keep pairing links in memory for the current launch.
 
 For a direct connection, enter `wss://host/ws` and supply any daemon password separately.
 The apps remember direct endpoints without query parameters. Use unencrypted `ws://` only

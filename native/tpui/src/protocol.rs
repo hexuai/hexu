@@ -32,6 +32,8 @@ pub struct ServerFeatures {
     pub agent_background_work_stop: bool,
     #[serde(default)]
     pub workspace_archive_undo: bool,
+    #[serde(default)]
+    pub turbopaseo: u8,
 }
 
 /// The settings of the daemon that this window shows. One that is missing is not offered.
@@ -595,17 +597,19 @@ pub struct AgentMode {
     pub description: Option<String>,
 }
 
+impl AgentMode {
+    pub fn from_raw(id: String, label: Option<String>, description: Option<String>) -> Self {
+        let label = match label.as_deref() {
+            Some(label) => sentence_label(label, false),
+            None => sentence_label(&id, true),
+        };
+        Self { id, label, description }
+    }
+}
+
 impl From<RawChoice> for AgentMode {
     fn from(raw: RawChoice) -> Self {
-        let label = match raw.label.as_deref() {
-            Some(label) => sentence_label(label, false),
-            None => sentence_label(&raw.id, true),
-        };
-        Self {
-            id: raw.id,
-            label,
-            description: raw.description,
-        }
+        Self::from_raw(raw.id, raw.label, raw.description)
     }
 }
 
@@ -953,6 +957,8 @@ pub struct AgentSnapshot {
     #[serde(default)]
     pub persistence: Option<Value>,
     #[serde(default)]
+    pub runtime_info: Option<AgentRuntimeInfo>,
+    #[serde(default)]
     pub last_usage: Option<AgentUsage>,
     #[serde(default)]
     pub last_error: Option<String>,
@@ -972,6 +978,12 @@ pub struct AgentSnapshot {
     pub background: Option<bool>,
     #[serde(default)]
     pub metadata: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRuntimeInfo {
+    pub session_id: Option<String>,
 }
 
 /// The shells, watches and heartbeats an agent started that go on without it.
@@ -1264,6 +1276,10 @@ fn brief_input(input: &Value) -> String {
 
 /// Tool input or output as text: a line for each field, strings without quotes and escapes, and
 /// JSON inside a string laid out.
+pub fn format_readable_value(value: &Value) -> String {
+    readable(value)
+}
+
 fn readable(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -1585,7 +1601,7 @@ pub struct FileEntry {
 #[serde(rename_all = "camelCase")]
 pub struct DiffLine {
     #[serde(rename = "type", default)]
-    pub kind: String, // "add" | "remove" | "context" | "normal"
+    pub kind: std::borrow::Cow<'static, str>, // "add" | "remove" | "context" | "normal"
     #[serde(default)]
     pub content: String,
     #[serde(default)]
@@ -1612,6 +1628,8 @@ pub struct DiffHunk {
 pub struct ParsedDiffFile {
     #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
     /// `binary` and `too_large` files have no lines, and those of a `LOADING` one are on their way.
     #[serde(default)]
     pub status: Option<String>,
@@ -1862,7 +1880,9 @@ pub fn build_hello(
         "timeline_replacement_invalidation": true,
         "timeline_rewind_operations": true,
         "timeline_provider_switches": true,
-        "custom_mode_icons": true
+        "custom_mode_icons": true,
+        "terminal_chunked_replay": true,
+        "turbopaseo": 1
     });
     if let Some((label, instance_id)) = browser_host {
         capabilities["browser_host"] = json!({
@@ -2313,6 +2333,14 @@ pub fn build_get_daemon_config(request_id: &str) -> String {
     wrap_session(json!({
         "type": "get_daemon_config_request",
         "requestId": request_id
+    }))
+}
+
+pub fn build_resources_snapshot_request(request_id: &str, include_fs: bool) -> String {
+    wrap_session(json!({
+        "type": "resources.snapshot.request",
+        "requestId": request_id,
+        "includeFs": include_fs
     }))
 }
 
@@ -2781,13 +2809,68 @@ pub fn build_list_terminals(request_id: &str, cwd: Option<&str>) -> String {
     wrap_session(msg)
 }
 
-pub fn build_capture_terminal(request_id: &str, terminal_id: &str) -> String {
+pub fn build_create_terminal(request_id: &str, cwd: &str, rows: u16, cols: u16) -> String {
     wrap_session(json!({
-        "type": "capture_terminal_request",
+        "type": "create_terminal_request",
+        "requestId": request_id,
+        "cwd": cwd,
+        "size": { "rows": rows, "cols": cols }
+    }))
+}
+
+pub fn build_subscribe_terminal(request_id: &str, terminal_id: &str, rows: u16, cols: u16) -> String {
+    wrap_session(json!({
+        "type": "subscribe_terminal_request",
         "requestId": request_id,
         "terminalId": terminal_id,
-        "stripAnsi": true
+        "restore": { "mode": "full-snapshot", "size": { "rows": rows, "cols": cols } }
     }))
+}
+
+pub fn build_unsubscribe_terminal(terminal_id: &str) -> String {
+    wrap_session(json!({ "type": "unsubscribe_terminal_request", "terminalId": terminal_id }))
+}
+
+pub fn build_terminal_resize(terminal_id: &str, rows: u16, cols: u16, claim: bool) -> String {
+    wrap_session(json!({
+        "type": "terminal_input",
+        "terminalId": terminal_id,
+        "message": {
+            "type": "resize", "rows": rows, "cols": cols,
+            "intent": if claim { "claim" } else { "update" }
+        }
+    }))
+}
+
+#[derive(Clone, Debug)]
+pub enum TerminalFrame {
+    Output(Vec<u8>),
+    Restore(Vec<u8>),
+    ReplayBegin { rows: u16, cols: u16 },
+    ReplayData(Vec<u8>),
+    ReplayEnd,
+}
+
+pub fn decode_terminal_frame(frame: &[u8]) -> Option<(u8, TerminalFrame)> {
+    let (&opcode, frame) = frame.split_first()?;
+    let (&slot, payload) = frame.split_first()?;
+    let frame = match opcode {
+        0x01 => TerminalFrame::Output(payload.to_vec()),
+        0x05 => TerminalFrame::Restore(payload.to_vec()),
+        0x06 => {
+            #[derive(Deserialize)]
+            struct Geometry { rows: u16, cols: u16 }
+            let Geometry { rows, cols } = serde_json::from_slice(payload).ok()?;
+            if rows == 0 || cols == 0 || usize::from(rows) * usize::from(cols) > 512 * 256 {
+                return None;
+            }
+            TerminalFrame::ReplayBegin { rows, cols }
+        }
+        0x07 => TerminalFrame::ReplayData(payload.to_vec()),
+        0x08 if payload.is_empty() => TerminalFrame::ReplayEnd,
+        _ => return None,
+    };
+    Some((slot, frame))
 }
 
 pub fn build_terminal_input(terminal_id: &str, data: &str) -> String {

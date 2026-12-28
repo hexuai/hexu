@@ -3,7 +3,8 @@
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
 
 /// Plugin entry returned by `plugin.list.response`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -333,6 +334,11 @@ pub struct CleanupState {
     pub stuck_agents: Vec<StuckAgent>,
     pub unresolved: u32,
     pub missing_paths: Vec<String>,
+    pub provider_pending: HashSet<String>,
+    pub provider_checked: HashSet<String>,
+    pub provider_failed: usize,
+    pub scan_deadline: Option<Instant>,
+    pub claude_scan_failed: bool,
     pub scanning: bool,
     pub last_message: Option<String>,
 }

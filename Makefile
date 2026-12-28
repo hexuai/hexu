@@ -10,7 +10,7 @@ PATCH_DIR := $(ROOT)/patches
 BUILD_DIR := $(ROOT)/builds
 DIST_DIR := $(ROOT)/dist
 # porffor-revision pins upstream's latest release; `make porffor-latest` moves it.
-# Each revision and patch set gets its own checkout, so a change never reuses a stale one.
+# Separate checkouts per revision and patch set prevent stale reuse.
 PORFFOR_REPO ?= https://github.com/CanadaHonk/porffor.git
 PORFFOR_REVISION := $(shell cat "$(ROOT)/porffor-revision")
 PORFFOR_KEY := $(shell cat "$(ROOT)/porffor-revision" "$(PATCH_DIR)"/porffor/*.patch | git hash-object --stdin | cut -c1-12)
@@ -62,7 +62,7 @@ ifndef HOST_TARGET
   $(error unsupported host $(UNAME_S)/$(UNAME_M); set HOST_TARGET and HOST_NAME)
 endif
 
-.PHONY: help host daemon tp tp-check dist FORCE patches paseo-build paseo-deps paseo-check clean distclean
+.PHONY: help host daemon tp tp-check dist FORCE patches paseo-patches paseo-build paseo-deps paseo-check clean distclean
 
 .PHONY: porffor-compiler porffor-latest porffor-smoke
 porffor-compiler: $(PORFFOR_DIR)/.ready
@@ -116,6 +116,7 @@ help:
 	@echo "make dist             Porffor archive and checksum in $(DIST_DIR)"
 	@echo "make patches          apply the Porffor dependency patches"
 	@echo "make paseo-deps       npm install $(PASEO) and build its packages"
+	@echo "make paseo-patches    apply the Turbopaseo daemon and relay patches"
 	@echo "make paseo-build      rebuild the workspace packages and server dist/ (native builds run it)"
 	@echo "make paseo-check      Paseo's own typecheck and build, then the JS CLI under node"
 	@echo "make clean            delete the executables in $(BUILD_DIR)"
@@ -126,13 +127,16 @@ $(PASEO)/package.json:
 	git -C $(ROOT) submodule update --init paseo
 
 patches:
-	$(call apply_porffor_patches,$(PATCH_DIR)/porffor-node-modules)
+	$(call apply_paseo_patches,$(PATCH_DIR)/porffor-node-modules)
+
+paseo-patches: $(PASEO)/package.json
+	$(call apply_paseo_patches,$(PATCH_DIR)/paseo)
 
 paseo-deps: porffor-deps
 	$(MAKE) porffor-build
 
 # Build the workspace packages and the daemon runtime assets from source.
-paseo-build:
+paseo-build: paseo-patches
 	cd $(PASEO) && { $(NPM) run build --workspace=@getpaseo/protocol & protocol=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/relay & relay=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/highlight & highlight=$$!; \
@@ -142,8 +146,8 @@ paseo-build:
 	cd $(PASEO) && $(NPM) run build --workspace=@getpaseo/server
 	cd "$(PASEO)" && $(NPM) run postinstall
 
-# The submodule tree must still build and run as normal Paseo under Node.
-paseo-check: $(PASEO)/package.json patches
+# The submodule must still build and run as normal Paseo under Node.
+paseo-check: paseo-patches patches
 	cd $(PASEO) && $(NPM) run build:server
 	cd $(PASEO) && $(NPM) run typecheck:server
 	cd $(PASEO) && $(NODE) packages/cli/bin/paseo --help | grep -q '^Usage: paseo '
@@ -173,7 +177,7 @@ porffor-deps: $(PASEO)/package.json
 	  --workspace=@getpaseo/protocol --workspace=@getpaseo/relay \
 	  --workspace=@getpaseo/server
 
-define apply_porffor_patches
+define apply_paseo_patches
 	@set -e; for patch in "$(1)"/*.patch; do \
 	  if ! git -C "$(PASEO)" apply --reverse --check "$$patch" 2>/dev/null; then \
 	    git -C "$(PASEO)" apply "$$patch"; \
@@ -223,6 +227,18 @@ endif
 $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB): $(ROOT)/native/pty/pty.c
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(CC) -std=c11 -O2 -Wall -Wextra $(PORFFOR_PTY_FLAGS) $(PORFFOR_PTY_LINK) "$<" $(PORFFOR_PTY_LIBS) -o "$@"
+
+.PHONY: libghostty-replay-check libghostty-xterm-replay-check
+libghostty-replay-check:
+	mkdir -p "$(BUILD_DIR)"
+	$(CC) -std=c11 -Wall -Wextra "$(ROOT)/scripts/libghostty-replay-check.c" \
+	  "$(ROOT)/native/ghostty/replay.c" \
+	  $$(pkg-config --cflags --libs libghostty-vt) -o "$(BUILD_DIR)/libghostty-replay-check$(EXE)"
+	"$(BUILD_DIR)/libghostty-replay-check$(EXE)"
+
+libghostty-xterm-replay-check: libghostty-replay-check
+	"$(BUILD_DIR)/libghostty-replay-check$(EXE)" --emit-replay > "$(BUILD_DIR)/libghostty-replay.vt"
+	cd "$(PASEO)" && $(NODE) "$(ROOT)/scripts/libghostty-xterm-replay-check.mjs" "$(BUILD_DIR)/libghostty-replay.vt"
 
 .PHONY: porffor-terminal-worker porffor-terminal-check porffor-pty-check porffor-xterm
 porffor-xterm:
@@ -353,7 +369,7 @@ porffor-worker-c: porffor-build porffor-xterm
 	mkdir -p "$(BUILD_DIR)/porffor"
 	cd "$(PASEO)" && $(PORF) c $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/server/daemon-worker.ts -o "$(BUILD_DIR)/porffor/paseo-worker.c"
 
-# The Node test harness can drive the candidate without standing in for its daemon.
+# The Node harness drives the candidate with its real daemon.
 PORFFOR_TEST_CLI ?= $(BUILD_DIR)/porffor/paseo$(EXE)
 PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
@@ -427,20 +443,39 @@ porffor-cli-suite:
 # extensions resolve siblings from their executable directory.
 .PHONY: porffor-dist porffor-package
 .NOTPARALLEL: porffor-dist
-# The desktop client. UI= leaves it out of the archive.
+# UI= omits the desktop client from the archive.
 UI ?= $(if $(filter linux-x64,$(HOST_NAME)),tpui)
 CARGO ?= cargo
 TPUI_TARGET ?= $(BUILD_DIR)/tpui-target
-.PHONY: tpui tpui-check
-tpui:
-	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) build --release --locked
+TPUI_GHOSTTY_REVISION := 83fb95624b0439ee660c2679b43b38c8b63769cd
+TPUI_GHOSTTY_SOURCE ?= $(BUILD_DIR)/ghostty-$(TPUI_GHOSTTY_REVISION)
+TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/ghostty-vt
+ZIG ?= zig
+
+.PHONY: tpui-ghostty tpui tpui-check
+tpui-ghostty: $(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a
+
+$(TPUI_GHOSTTY_SOURCE)/.ready:
+	mkdir -p "$(TPUI_GHOSTTY_SOURCE)"
+	git -C "$(TPUI_GHOSTTY_SOURCE)" init -q
+	git -C "$(TPUI_GHOSTTY_SOURCE)" fetch --depth 1 https://github.com/ghostty-org/ghostty.git "$(TPUI_GHOSTTY_REVISION)"
+	git -C "$(TPUI_GHOSTTY_SOURCE)" checkout --detach FETCH_HEAD
+	touch "$@"
+
+ifeq ($(origin TPUI_GHOSTTY_PREFIX),file)
+$(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a: $(TPUI_GHOSTTY_SOURCE)/.ready
+	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast --prefix "$(TPUI_GHOSTTY_PREFIX)"
+endif
+
+tpui: tpui-ghostty
+	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) build --release --locked
 	mkdir -p "$(BUILD_DIR)/tpui"
 	cp "$(TPUI_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 	$(PYTHON) scripts/tpui-licenses.py > "$(BUILD_DIR)/tpui/tpui-licenses.txt"
 
-tpui-check:
-	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+tpui-check: tpui-ghostty
+	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
 
 dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)

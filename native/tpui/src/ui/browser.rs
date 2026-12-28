@@ -1,11 +1,11 @@
-//! Interactive embedded Paseo Browser pane for tpui's right explorer dock.
+//! Interactive embedded Paseo Browser workspace tab.
 
 use crate::browser::{
     BrowserCommand, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind, BrowserTabSummary,
     normalize_browser_url, open_external_url,
 };
 use crate::icons::Icon;
-use crate::state::AppState;
+use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, empty_state, hairline,
@@ -21,46 +21,31 @@ use std::time::Duration;
 const MARGIN: f32 = 8.0;
 const TAB_BAR_HEIGHT: f32 = 32.0;
 
+fn visible_tabs(state: &AppState) -> impl Iterator<Item = &BrowserTabSummary> {
+    let workspace = state.selected_workspace_id.as_deref();
+    let matches_workspace = move |tab: &BrowserTabSummary| {
+        workspace.is_none_or(|id| tab.workspace_id == id || tab.workspace_id.is_empty())
+    };
+    let has_workspace_tabs = state.browser.tabs.iter().any(matches_workspace);
+    state
+        .browser
+        .tabs
+        .iter()
+        .filter(move |tab| !has_workspace_tabs || matches_workspace(tab))
+}
+
 pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let active_ws = state.selected_workspace_id.clone();
-
-    // Filter tabs to current workspace if any match; otherwise show all open tabs so agent-created
-    // tabs remain reachable.
-    let visible_tabs: Vec<BrowserTabSummary> = {
-        let ws_tabs: Vec<BrowserTabSummary> = match active_ws.as_deref() {
-            Some(ws) => state
-                .browser
-                .tabs
-                .iter()
-                .filter(|t| t.workspace_id == ws || t.workspace_id.is_empty())
-                .cloned()
-                .collect(),
-            None => state.browser.tabs.clone(),
-        };
-        if ws_tabs.is_empty() {
-            state.browser.tabs.clone()
-        } else {
-            ws_tabs
-        }
-    };
-
     // Ensure selected_tab_id points to a visible tab if one exists.
-    let active_tab = state
-        .browser
-        .selected_tab_id
-        .as_deref()
-        .and_then(|id| visible_tabs.iter().find(|t| t.browser_id == id))
-        .or_else(|| visible_tabs.last())
+    let active_tab = visible_tabs(state)
+        .find(|t| state.browser.selected_tab_id.as_ref() == Some(&t.browser_id))
+        .or_else(|| visible_tabs(state).last())
         .cloned();
     if let Some(ref tab) = active_tab
         && state.browser.selected_tab_id.as_deref() != Some(tab.browser_id.as_str())
     {
         state.browser.selected_tab_id = Some(tab.browser_id.clone());
     }
-
-    // 1. Tab strip
-    show_browser_tab_strip(ui, state, &p, &visible_tabs, active_tab.as_ref());
 
     // 2. Navigation bar (Back / Forward / Reload / URL bar / Open externally)
     show_navigation_bar(ui, state, &p, active_tab.as_ref());
@@ -85,19 +70,30 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
     show_viewport(ui, state, &p, &tab);
 }
 
-fn show_browser_tab_strip(
+pub fn rail_width(state: &AppState, available: f32) -> f32 {
+    if state.browser.handle.is_none() && state.browser.tabs.is_empty() {
+        return 0.0;
+    }
+    (visible_tabs(state).count() as f32 * 140.0).min((available * 0.5 - 36.0).max(0.0)) + 36.0
+}
+
+pub fn show_rail(
     ui: &mut Ui,
     state: &mut AppState,
     p: &Palette,
-    tabs: &[BrowserTabSummary],
-    active: Option<&BrowserTabSummary>,
-) {
-    let size = Vec2::new(ui.available_width(), ui_row(TAB_BAR_HEIGHT));
-    let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-    let inner = bar.shrink2(Vec2::new(MARGIN, 2.0));
+    left: f32,
+    width: f32,
+    cy: f32,
+) -> f32 {
+    if width < 30.0 {
+        return left;
+    }
+    let inner = Rect::from_min_size(
+        Pos2::new(left + 4.0, cy - TAB_BAR_HEIGHT / 2.0),
+        Vec2::new(width - 4.0, TAB_BAR_HEIGHT),
+    );
     let mut select_id: Option<String> = None;
     let mut close_id: Option<String> = None;
-    let mut open_new = false;
 
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -106,148 +102,134 @@ fn show_browser_tab_strip(
     );
     child.spacing_mut().item_spacing.x = 4.0;
 
-    let plus_w = 28.0;
-    let strip_w = (inner.width() - plus_w - 4.0).max(40.0);
-    child.allocate_ui_with_layout(
-        Vec2::new(strip_w, inner.height()),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("paseo_browser_tabs_scroll")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for tab in tabs {
-                        let is_active = active
-                            .is_some_and(|a| a.browser_id == tab.browser_id);
-                        let label = tab_label(tab);
-                        let pill_w = 136.0_f32.min(strip_w.max(96.0));
-                        let pill_h = ui_row(24.0);
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::click());
-                        let hovered = resp.hovered();
-                        let fill = if is_active {
-                            p.surface_sidebar_selected
-                        } else if hovered {
-                            p.surface2
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(6), fill);
-                        if is_active {
-                            ui.painter().rect_stroke(
-                                rect,
-                                CornerRadius::same(6),
-                                Stroke::new(1.0, p.border),
-                                StrokeKind::Inside,
+    child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
+    let open_new = IconButton::new(Icon::Globe, "New browser tab")
+        .show(&mut child, p)
+        .clicked();
+    let strip_w = child.available_width();
+    if strip_w > 0.0 {
+        child.allocate_ui_with_layout(
+            Vec2::new(strip_w, inner.height()),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("paseo_browser_tabs_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for tab in visible_tabs(state) {
+                            let is_active = state.active_view == ActiveView::Browser
+                                && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id);
+                            let label = tab_label(tab);
+                            let pill_w = 136.0_f32.min(strip_w.max(96.0));
+                            let pill_h = ui_row(24.0);
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::click());
+                            let hovered = resp.hovered();
+                            let fill = if is_active {
+                                p.surface_sidebar_selected
+                            } else if hovered {
+                                p.surface2
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                            if is_active {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(6),
+                                    Stroke::new(1.0, p.border),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            let cy = rect.center().y;
+                            let icon_pos = Pos2::new(rect.left() + 12.0, cy);
+                            if tab.is_loading {
+                                let t = ui.input(|i| i.time);
+                                paint_spinner(ui.painter(), icon_pos, 5.5, p.accent, t);
+                                ui.ctx().request_repaint_after(Duration::from_millis(33));
+                            } else {
+                                paint_icon(
+                                    ui,
+                                    Icon::Globe,
+                                    icon_pos,
+                                    12.0,
+                                    if is_active {
+                                        p.foreground
+                                    } else {
+                                        p.foreground_muted
+                                    },
+                                );
+                            }
+                            let close_rect = Rect::from_center_size(
+                                Pos2::new(rect.right() - 12.0, cy),
+                                Vec2::splat(16.0),
                             );
-                        }
-                        let cy = rect.center().y;
-                        let icon_pos = Pos2::new(rect.left() + 12.0, cy);
-                        if tab.is_loading {
-                            let t = ui.input(|i| i.time);
-                            paint_spinner(ui.painter(), icon_pos, 5.5, p.accent, t);
-                            ui.ctx().request_repaint_after(Duration::from_millis(33));
-                        } else {
+                            let close_resp = ui.interact(
+                                close_rect,
+                                ui.scope_id().with(("bclose", &tab.browser_id)),
+                                Sense::click(),
+                            );
+                            paint_hover(
+                                ui,
+                                p,
+                                close_resp.id,
+                                close_rect,
+                                CornerRadius::same(4),
+                                close_resp.hovered(),
+                            );
                             paint_icon(
                                 ui,
-                                Icon::Globe,
-                                icon_pos,
-                                12.0,
+                                Icon::X,
+                                close_rect.center(),
+                                10.0,
+                                if close_resp.hovered() {
+                                    p.foreground
+                                } else {
+                                    p.foreground_extra_muted
+                                },
+                            );
+                            let text_left = rect.left() + 24.0;
+                            let text_w = (close_rect.left() - text_left - 4.0).max(12.0);
+                            paint_truncated_text(
+                                ui.painter(),
+                                text_left,
+                                cy,
+                                text_w,
+                                &label,
+                                ui_font(Weight::Medium, 12.0),
                                 if is_active {
                                     p.foreground
                                 } else {
                                     p.foreground_muted
                                 },
                             );
+                            if close_resp.clicked() {
+                                close_id = Some(tab.browser_id.clone());
+                            } else if resp.clicked() {
+                                select_id = Some(tab.browser_id.clone());
+                            }
                         }
-                        let close_rect = Rect::from_center_size(
-                            Pos2::new(rect.right() - 12.0, cy),
-                            Vec2::splat(16.0),
-                        );
-                        let close_resp = ui.interact(
-                            close_rect,
-                            ui.scope_id().with(("bclose", &tab.browser_id)),
-                            Sense::click(),
-                        );
-                        paint_hover(
-                            ui,
-                            p,
-                            close_resp.id,
-                            close_rect,
-                            CornerRadius::same(4),
-                            close_resp.hovered(),
-                        );
-                        paint_icon(
-                            ui,
-                            Icon::X,
-                            close_rect.center(),
-                            10.0,
-                            if close_resp.hovered() {
-                                p.foreground
-                            } else {
-                                p.foreground_extra_muted
-                            },
-                        );
-                        let text_left = rect.left() + 24.0;
-                        let text_w = (close_rect.left() - text_left - 4.0).max(12.0);
-                        paint_truncated_text(
-                            ui.painter(),
-                            text_left,
-                            cy,
-                            text_w,
-                            &label,
-                            ui_font(Weight::Medium, 12.0),
-                            if is_active {
-                                p.foreground
-                            } else {
-                                p.foreground_muted
-                            },
-                        );
-                        if close_resp.clicked() {
-                            close_id = Some(tab.browser_id.clone());
-                        } else if resp.clicked() {
-                            select_id = Some(tab.browser_id.clone());
-                        }
-                    }
-                });
-        },
-    );
-
-    if IconButton::new(Icon::Plus, "New browser tab")
-        .small()
-        .show(&mut child, p)
-        .clicked()
-    {
-        open_new = true;
+                    });
+            },
+        );
     }
-
-    hairline(ui, p);
 
     if let Some(id) = close_id {
         if let Some(ref handle) = state.browser.handle {
             handle.send(BrowserCommand::CloseTab { browser_id: id });
         }
     } else if let Some(id) = select_id {
+        state.open_browser_view();
         state.browser.selected_tab_id = Some(id.clone());
         if let Some(ref handle) = state.browser.handle {
             handle.send(BrowserCommand::SelectTab { browser_id: id });
         }
     } else if open_new {
-        let ws = state
-            .selected_workspace_id
-            .clone()
-            .unwrap_or_else(|| "default".to_owned());
-        if let Some(ref handle) = state.browser.handle {
-            handle.send(BrowserCommand::OpenTab {
-                workspace_id: ws,
-                url: "about:blank".into(),
-                activate: true,
-            });
-            state.browser.focus_url_bar = true;
-        }
+        state.open_in_paseo_browser("about:blank".into());
+        state.browser.focus_url_bar = true;
     }
+    left + width
 }
 
 fn show_navigation_bar(
@@ -277,7 +259,10 @@ fn show_navigation_bar(
     let top = (bar.center().y - control_h * 0.5).round();
     let mut child = ui.new_child(
         UiBuilder::new()
-            .max_rect(Rect::from_min_size(Pos2::new(bar.left() + MARGIN, top), row))
+            .max_rect(Rect::from_min_size(
+                Pos2::new(bar.left() + MARGIN, top),
+                row,
+            ))
             .layout(Layout::left_to_right(Align::Center)),
     );
     child.spacing_mut().item_spacing.x = 4.0;
@@ -401,15 +386,19 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &hint,
         Some(TextButton::new(ButtonKind::Primary, "New Browser Tab")),
     );
-    let open_local = ui.vertical_centered(|ui| {
-        ui.add_space(8.0);
-        let clicked = TextButton::new(ButtonKind::Secondary, "Open Localhost").show(ui, p).clicked();
-        if let Some(ref bin) = state.browser.binary_path {
-            ui.add_space(10.0);
-            ui.label(muted(p, &format!("Engine: {bin}")));
-        }
-        clicked
-    }).inner;
+    let open_local = ui
+        .vertical_centered(|ui| {
+            ui.add_space(8.0);
+            let clicked = TextButton::new(ButtonKind::Secondary, "Open Localhost")
+                .show(ui, p)
+                .clicked();
+            if let Some(ref bin) = state.browser.binary_path {
+                ui.add_space(10.0);
+                ui.label(muted(p, &format!("Engine: {bin}")));
+            }
+            clicked
+        })
+        .inner;
     if open_web {
         state.open_in_paseo_browser("https://example.com".into());
     } else if open_local {
@@ -442,7 +431,8 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
     }
 
     // Paint background + latest screencast texture
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, p.surface0);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, p.surface0);
     if let Some(tex) = state.browser.textures.get(&tab.browser_id) {
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter().image(tex.id(), rect, uv, Color32::WHITE);

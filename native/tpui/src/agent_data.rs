@@ -366,7 +366,7 @@ impl Known {
     }
 
     fn read(&mut self, history: &History) -> rusqlite::Result<()> {
-        // Worktrees that were removed are still in the registry.
+        // Removed worktrees remain in the registry.
         let mut query = history.db.prepare(
             "SELECT cwd, json_extract(record, '$.worktreeRoot'), json_extract(record, '$.mainRepoRoot')
              FROM workspace_registry_records WHERE json_extract(record, '$.mainRepoRoot') <> ''",
@@ -897,7 +897,7 @@ impl<'a> Collector<'a> {
     /// `sessions/<escaped folder>/<session>/`, and memories for all projects and for each.
     fn grok(&mut self, home: &Path) {
         let id = home.canonicalize().unwrap_or_default().to_string_lossy().into_owned();
-        // The folder of a memory is named after the last part of the project's path.
+        // The memory folder uses the last component of the project path.
         let mut named: HashMap<String, Option<String>> = HashMap::new();
         if let Some(sessions) = self.enter(&home.join("sessions")) {
             for (name, dir, meta, _) in entries_of(&sessions) {
@@ -1106,7 +1106,7 @@ fn arrange(items: &[Item], index: &Index, known: &Known, folders: &mut Folders) 
     let mut missing: HashMap<String, HashSet<String>> = HashMap::new();
     for item in &mut listed {
         if let Some(encoded) = &item.encoded {
-            // A session can go on in another folder, but its files stay where it started.
+            // A session can continue elsewhere, but its files stay in the original folder.
             let folder = decoded.get(encoded).cloned().or(item.folder.take());
             item.folder = Some(folder.unwrap_or_else(|| encoded.clone()));
         }
@@ -1474,7 +1474,7 @@ mod tests {
         assert_eq!(find(&listing, "MEMORY.md").title, "MEMORY.md");
         assert_eq!(listing.groups.len(), 1);
 
-        // Only what was changed is read again.
+        // Reread only what changed.
         let path = &find(&listing, TWO).path;
         index.abouts.get_mut(path).unwrap().title = "Kept".into();
         assert_eq!(find(&temp.list(&homes, Places::new(), &mut index), TWO).title, "Kept");

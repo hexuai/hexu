@@ -38,6 +38,7 @@ const INDENT_STEP: f32 = 16.0;
 struct ListActions {
     open_workspace: Option<String>,
     open_agent: Option<String>,
+    beside: Option<String>,
     close_tab: Option<String>,
     new_agent_in_workspace: Option<String>,
     new_workspace_in_dir: Option<String>,
@@ -72,7 +73,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let pill = Pill::new(ui, egui::Id::unique("sidebar_pill"));
         show_header(ui, state, &p);
         ui.add_space(section_gap);
-        show_nav(ui, state, &p, &pill);
+        let nav_height = (ui.available_height() * 0.52).min(480.0);
+        let mut actions = ListActions::default();
+        egui::ScrollArea::vertical().id_salt("agent_navigation").max_height(nav_height).show(ui, |ui| {
+            show_attention(ui, state, &p, &pill, &mut actions);
+        });
         ui.add_space(section_gap);
         hairline(ui, &p);
         ui.add_space(section_gap);
@@ -82,6 +87,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             let filter = &mut state.sidebar_filter;
             if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
                 tree.mark_dirty();
+            }
+            if !state.sidebar_filter.trim().is_empty() {
+                ui.add_space(4.0);
+                let response = ui.checkbox(&mut state.filter_open_tabs, "Hide non-matching tabs");
+                crate::render_cache::record_widget(&response);
             }
         });
         ui.add_space(if compact { 2.0 } else { 6.0 });
@@ -98,7 +108,6 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 ui.max_rect().bottom() - FOOTER_HEIGHT,
             ),
         );
-        let mut actions = ListActions::default();
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list.intersect(ui.clip_rect()));
             if tree.rows().is_empty() {
@@ -109,7 +118,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         });
         pill.paint(ui, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
         state.load_hovered(ui.ctx(), actions.hovered.take());
-        let open = actions.open_agent.is_some() || actions.open_workspace.is_some();
+        let open = actions.open_agent.is_some() || actions.open_workspace.is_some() || actions.beside.is_some();
         apply_actions(ui.ctx(), state, tree, actions);
 
         let footer = Rect::from_min_max(
@@ -192,6 +201,120 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .clicked()
     {
         state.command_center.open_with_scope(CommandScope::All);
+    }
+}
+
+fn priority(status: AgentStatus) -> u8 {
+    match status {
+        AgentStatus::NeedsInput => 0,
+        AgentStatus::Failed => 1,
+        AgentStatus::RateLimited => 2,
+        AgentStatus::Unread => 3,
+        AgentStatus::Running => 4,
+        AgentStatus::Idle => 5,
+    }
+}
+
+pub(super) fn next_attention(state: &mut AppState) {
+    let mut queue = attention(state);
+    queue.retain(|(_, status)| priority(*status) < 4);
+    let index = queue.iter().position(|(id, _)| Some(*id) == state.selected_agent_id.as_deref());
+    if queue.is_empty() || (index.is_some() && queue.len() == 1) {
+        state.show_toast("No other agents need attention.");
+        return;
+    }
+    let next = index.map_or(0, |i| (i + 1) % queue.len());
+    state.select_agent(queue[next].0.to_owned());
+}
+
+fn attention(state: &AppState) -> Vec<(&str, AgentStatus)> {
+    let mut rows: Vec<_> = state
+        .listed_agent_ids
+        .iter()
+        .filter_map(|id| {
+            let status = state.agent_status(id);
+            (status != AgentStatus::Idle).then_some((id.as_str(), status))
+        })
+        .collect();
+    rows.sort_by_key(|(_, status)| priority(*status));
+    rows
+}
+
+fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions: &mut ListActions) {
+    let density = state.config.density;
+    let rows = attention(state);
+    let split = rows.partition_point(|(_, status)| priority(*status) < 4);
+    let mut inbox = state.inbox_open;
+    let mut working = state.working_open;
+    for (label, items, expanded) in
+        [("Inbox", &rows[..split], &mut inbox), ("Working", &rows[split..], &mut working)]
+    {
+        if items.is_empty() {
+            continue;
+        }
+        let count = items.iter().filter(|(_, status)| *status != AgentStatus::Unread).count();
+        let arrow = if *expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+        let title = if count == 0 { "Finished" } else { label };
+        if nav_row(
+            ui,
+            p,
+            pill,
+            density,
+            arrow,
+            title,
+            NavFigure::Count(if count == 0 { items.len() } else { count }),
+            false,
+        ) {
+            *expanded = !*expanded;
+        }
+        if *expanded {
+            ui.push_id(label, |ui| {
+                for &(id, status) in items {
+                    let Some(entry) = state.agents.get(id) else { continue };
+                    let hint = match status {
+                        AgentStatus::NeedsInput => "Reply",
+                        AgentStatus::Failed => "Failed",
+                        AgentStatus::RateLimited => "Limited",
+                        AgentStatus::Unread => "Done",
+                        _ => "Running",
+                    };
+                    let name = format!("{hint} · {}", entry.snapshot.display_title());
+                    if nav_row(
+                        ui,
+                        p,
+                        pill,
+                        density,
+                        Icon::MessageSquare,
+                        &name,
+                        NavFigure::Count(0),
+                        state.selected_agent_id.as_deref() == Some(id),
+                    ) {
+                        actions.open_agent = Some(id.to_owned());
+                    }
+                }
+            });
+        }
+    }
+    state.inbox_open = inbox;
+    state.working_open = working;
+    if nav_row(
+        ui,
+        p,
+        pill,
+        density,
+        Icon::Blocks,
+        "Skills",
+        NavFigure::Count(state.skills.inventory.update_count()),
+        state.active_view == ActiveView::Skills,
+    ) {
+        state.open_view(ActiveView::Skills);
+    }
+    let arrow = if state.tools_open { Icon::ChevronDown } else { Icon::ChevronRight };
+    if nav_row(ui, p, pill, density, arrow, "Tools", NavFigure::Count(0), false) {
+        state.tools_open = !state.tools_open;
+    }
+    if state.tools_open {
+        show_nav(ui, state, p, pill);
     }
 }
 
@@ -729,7 +852,9 @@ fn apply_actions(
     if let Some(id) = actions.open_workspace {
         state.select_workspace(id);
     }
-    if let Some(id) = actions.open_agent {
+    if let Some(id) = actions.beside {
+        state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some(id));
+    } else if let Some(id) = actions.open_agent {
         state.select_agent(id);
     }
     if let Some(id) = actions.close_tab {
@@ -939,7 +1064,7 @@ fn draw_workspace_row(
     let shows_agent = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str())
         && state.active_view == ActiveView::Conversation;
     let is_active_ws = starts_agent || shows_agent;
-    // When agents are listed underneath, highlight the workspace only if no agent row is shown.
+    // With agents below, highlight the workspace only if no agent row is visible.
     let agents_listed = *expandable && !*collapsed;
     let agent_selected = agents_listed
         && state.selected_agent_id.as_deref().is_some_and(|id| {
@@ -1374,6 +1499,16 @@ fn draw_agent_row(
         };
         if !selected && menu_row(ui, p, open_row).clicked() {
             actions.open_agent = Some(agent_id.clone());
+        }
+        if !selected && state.selected_agent_id.is_some()
+            && !state.split_visible_agents().contains(agent_id)
+            && menu_row(ui, p, MenuRow {
+                icon: Some(Icon::Columns2),
+                label: "Open beside conversation",
+                ..Default::default()
+            }).clicked()
+        {
+            actions.beside = Some(agent_id.clone());
         }
         if state.workspace_tabs().contains(agent_id) {
             let close_row = MenuRow {

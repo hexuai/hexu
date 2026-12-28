@@ -89,7 +89,7 @@ export function saveSetting(name: string, value: string | undefined): boolean {
   return true;
 }
 
-/** A size in bytes. A percentage is of the installed memory. */
+/** Size in bytes. Percentages use installed memory. */
 export function bytes(size: string): number {
   if (size.endsWith("%")) {
     return Math.floor((totalmem() * parseInt(size, 10)) / 100);

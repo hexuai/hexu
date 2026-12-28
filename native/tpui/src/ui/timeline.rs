@@ -406,7 +406,7 @@ pub fn show_timeline_for(
     let mut wants_older = false;
     let restoring = can_restore && tl.restore_reading(ui, wanted_top, offset, end, wheeled);
     if !restoring {
-        // Asked for early, so that scrolling up seldom has to wait.
+        // Prefetch so scrolling up seldom waits.
         wants_older = offset < 2.0 * view.height();
         // Following the end would move a row that opens there away from the pointer.
         pane_stick = below <= 40.0 && !toggled.get();

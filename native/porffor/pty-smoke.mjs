@@ -3,7 +3,7 @@ import { spawn } from "./pty.mjs";
 
 const isWin = process.platform === "win32";
 
-/** Resolves with the output and the exit of a command. `react` is called with the output so far. */
+/** Resolves with command output and exit status. `react` receives output so far. */
 function run(file, args, react) {
   const pty = spawn(file, args);
   let output = "";
@@ -59,7 +59,7 @@ if (!isWin) {
   const left = await shell("sleep 5 & echo left; exit 4");
   assert.deepEqual([left.exitCode, left.output], [4, "left\r\n"]);
 
-  // The terminal is closed long before the end.
+  // The terminal closes long before the end.
   const closed = await shell("echo closing; exec </dev/null >/dev/null 2>&1; sleep 0.3; exit 5");
   assert.deepEqual([closed.exitCode, closed.output], [5, "closing\r\n"]);
 

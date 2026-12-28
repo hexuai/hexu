@@ -1,14 +1,11 @@
 # Porting Paseo to Porffor
 
 Follow Rust Anything's whole-application [workflow](https://github.com/erkamyaman/rust-anything/tree/9dde0cbec5d146f7d902fc3a61b66f96f15b92a1#how-it-works):
-record observable Paseo behavior, replay it against the Porffor AOT build of the same
-pinned TypeScript tree, and fix the differences (its `app record`, `app replay`
-and `app lift` steps).
+record observable Paseo behavior, replay it against the Porffor AOT build of the same pinned TypeScript tree, then fix differences (`app record`, `app replay`, `app lift`).
 
 ## Porffor alpha 30
 
-2026-12-28. The pin moved from alpha 28 to alpha 30 (`ec1cba0`). Each of the 23 patches was
-checked against an unpatched alpha 30; 8 remain and 3 are new (4,101 lines before, about 760 now).
+2026-12-28. The pin moved from alpha 28 to alpha 30 (`ec1cba0`). Checks of all 23 patches against unpatched alpha 30 left 8 retained and 3 new patches (4,101 lines before, about 760 now).
 
 | Patch | Verdict on alpha 30 |
 | --- | --- |
@@ -51,8 +48,7 @@ requests at a fixed pace):
 | Alpha 30 | 151 min | 54,115 | 333 MB | 301 MB | 322 MB |
 | Node.js | 151 min | 63,866 | 420 MB | 413 MB | 453 MB |
 
-Means leave out the first five minutes. About 10% of the operations return errors on all
-three builds.
+Means exclude the first five minutes. About 10% of operations return errors on all three builds.
 
 Browser suite: all eight shards ran without a crash, and 70 of about 1,480 tests failed.
 Rerun with OpenCode 1 and longer time limits, all but these passed:
@@ -91,8 +87,7 @@ A compiled plugin cannot start a worker from a string (`new Worker(code, { eval:
 import a module by a path found at run time. `better-paseo` does both: it loads, but shows code
 without highlighting and cannot mark agents read.
 
-Local-folder installs had a 60 s client timeout, now 5 minutes like other sources. Older
-clients still time out, but the daemon finishes the install. `plugin enable` keeps 60 s: it
+Local-folder installs now share the 5-minute client timeout of other sources, up from 60 s. The daemon finishes even when older clients time out. `plugin enable` keeps 60 s: it
 compiles only if Paseo or the plugin changed while the plugin was disabled.
 
 ## v0.22.4-5–v0.22.4-8 performance updates
@@ -674,7 +669,7 @@ daemon readiness still needs verification with the rebuilt runtime.
 A diagnostic relink with the metrics initialization bypassed loaded all
 13 bundled plugins and served CLI status, agent listing, and provider
 listing. A later metrics callback surfaced a missing `process.uptime()`.
-The port now exposes elapsed time using the monotonic clock. The timed
+The port now computes elapsed time from the monotonic clock. The timed
 native smoke check verifies both uptime and the stall histogram.
 
 The installed lifecycle check also showed POSIX `SIGTERM` killing the

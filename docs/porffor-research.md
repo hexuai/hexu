@@ -1,9 +1,6 @@
 # Porffor research
 
-Checked on 2026-12-24. "Source" means read in the compiler's code at the named
-commit; "measured" means run on this machine; the rest links to the page it came
-from. The experiments that follow from this are in the
-[roadmap](porffor-roadmap.md).
+Checked on 2026-12-24. "Source" refers to compiler code at the named commit, "measured" to runs on this machine. Other evidence links to its source. See the [experiment roadmap](porffor-roadmap.md).
 
 ## Project status
 
@@ -22,8 +19,7 @@ predate the July 2026 rewrite.
 
 ## How it compiles
 
-JavaScript or TypeScript goes to Porffor's own IR, then to C, then through clang
-(or `cc`). Nothing is interpreted or compiled at run time
+Porffor lowers JavaScript or TypeScript to its IR, emits C, then invokes clang (or `cc`). It does no runtime interpretation or compilation
 ([README](https://github.com/CanadaHonk/porffor),
 [alpha post, 2026-07-16](https://honk.foo/porffor-alpha/)).
 
@@ -48,8 +44,7 @@ source): `-O0` to `-O3`, `-s` (strip), `-d` (debug), `--march=native`,
 trains by sending HTTP requests to the program, then rebuilds; `--pgo-gen` and
 `--pgo-use` run those two builds separately.
 
-Cross-compiling means emitting C with `porf c` and building it with `zig cc`.
-Windows is supported only through WSL.
+Cross-compile with `porf c` to emit C and `zig cc` to build it. Windows requires WSL.
 
 ## Runtime
 
@@ -76,9 +71,7 @@ Node API coverage claimed by the [docs](https://porffor.dev/docs) (undated):
 | Partial | `events` 76%, `buffer` 86%, `process` 74%, `crypto` 61%, `zlib` 51%, `vm` 50%, `worker_threads` 38% |
 | Missing | `sqlite`, `cluster`, `http2`, `inspector` (stub), the global `WebSocket` |
 
-The project publishes per-feature Test262 figures (classes 99.1%, async functions
-91.5%, Proxy 85.2%) but we found no current overall figure. It also claims that
-76.8% of 1,295 popular npm packages match Node's output, without listing them.
+Published Test262 figures cover individual features (classes 99.1%, async functions 91.5%, Proxy 85.2%). We found no current overall figure. Porffor claims 76.8% of 1,295 popular npm packages match Node's output without naming the packages.
 
 ## Published benchmarks
 

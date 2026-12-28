@@ -8,13 +8,13 @@ use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
     AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem, BranchItem, CreateAgentParams, CreateWorkspaceParams,
-    DaemonConfig, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
+    DaemonConfig, DaemonStatus, DiffHunk, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
     ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
     TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
     build_archive_provider_subagents, build_archive_workspace, build_branch_suggestions,
     build_browser_automation_response, build_browser_host_register,
-    build_cancel_agent, build_capture_terminal, build_clear_attention,
+    build_cancel_agent, build_clear_attention,
     build_create_agent, build_daemon_get_status, build_delete_agent,
     build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
     build_dictation_stream_start, build_directory_suggestions,
@@ -27,7 +27,8 @@ use crate::protocol::{
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_read_history, build_release_subscription, build_reload_agent, build_schedule_delete, build_schedule_list,
+    build_read_history, build_release_subscription, build_reload_agent,
+    build_resources_snapshot_request, build_schedule_delete, build_schedule_list,
     build_schedule_logs,
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
@@ -124,6 +125,9 @@ pub enum UiCommand {
         after: Option<TimelineCursor>,
     },
     ListArchivedAgents,
+    FetchHostResources {
+        include_fs: bool,
+    },
     SubscribeTimelines {
         agent_ids: Vec<String>,
     },
@@ -189,13 +193,15 @@ pub enum UiCommand {
     FetchDiff {
         cwd: String,
         ignore_whitespace: bool,
+        force: bool,
     },
     ListTerminals {
         cwd: Option<String>,
     },
-    CaptureTerminal {
-        terminal_id: String,
-    },
+    CreateTerminal { cwd: String, rows: u16, cols: u16 },
+    CloseTerminal { terminal_id: String },
+    ObserveTerminal { terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
+    ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
     SendTerminalInput {
         terminal_id: String,
         data: String,
@@ -363,6 +369,9 @@ struct Requests {
     queue_subscription: Option<String>,
     browser_host_subscription: Option<String>,
     diff: Option<DiffRead>,
+    terminal: Option<TerminalObservation>,
+    terminal_create: HashMap<String, String>,
+
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
     band: Option<Arc<Band>>,
@@ -382,6 +391,23 @@ struct UnansweredMessage {
     client_message_id: String,
     payload: String,
     is_switch: bool,
+}
+
+struct TerminalObservation {
+    terminal_id: String,
+    request_id: String,
+    generation: u64,
+    subscription: Option<(u8, Option<String>)>,
+}
+
+impl TerminalObservation {
+    fn release(&self) -> Option<String> {
+        let (_, id) = self.subscription.as_ref()?;
+        Some(match id {
+            Some(id) => build_release_subscription(&next_req_id("unsub"), id),
+            None => crate::protocol::build_unsubscribe_terminal(&self.terminal_id),
+        })
+    }
 }
 
 impl Requests {
@@ -448,10 +474,10 @@ impl Requests {
     }
 
     /// The messages that start reading the changes in `cwd` instead of those read now. None when
-    /// those are the same: the daemon starts over by itself when a file changes meanwhile.
-    fn read_diff(&mut self, cwd: String, ignore_whitespace: bool) -> Vec<String> {
+    /// the live subscription already tracks `(cwd, ignore_whitespace)` and `force` is false.
+    fn read_diff(&mut self, cwd: String, ignore_whitespace: bool, force: bool) -> Vec<String> {
         let same = |read: &DiffRead| read.cwd == cwd && read.ignore_whitespace == ignore_whitespace;
-        if self.diff.as_ref().is_some_and(same) {
+        if !force && self.diff.as_ref().is_some_and(same) {
             return Vec::new();
         }
         let request_id = next_req_id("diff");
@@ -497,26 +523,47 @@ fn diff_opened(
     None
 }
 
-/// Takes a binary message, which is part of a diff. Returns the message that ends a finished one.
+/// Takes a binary message, which is part of a diff. Keeps the subscription alive after a
+/// successful revision so edits stream incrementally and reopening Changes is instant; releases
+/// only when a revision fails or a frame is malformed.
 fn handle_inbound_frame(
     frame: &[u8],
     tx: &Sender<DaemonEvent>,
     ctx: &egui::Context,
     requests: &mut Requests,
 ) -> Option<String> {
+    if matches!(frame.first(), Some(0x01 | 0x05..=0x08)) {
+        if let Some(terminal) = &requests.terminal
+            && terminal.subscription.as_ref().is_some_and(|(slot, _)| frame.get(1) == Some(slot))
+            && let Some((_, frame)) = crate::protocol::decode_terminal_frame(frame)
+        {
+            emit(tx, ctx, DaemonEvent::TerminalFrame { generation: terminal.generation, frame });
+        }
+        return None;
+    }
     let read = requests.diff.as_mut()?;
     match read.receive(frame)? {
-        DiffProgress::Listed => {
-            let (cwd, files) = (read.cwd.clone(), read.files.clone());
-            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error: None, complete: false });
+        DiffProgress::Listed { files, incremental } => {
+            let cwd = read.cwd.clone();
+            emit(tx, ctx, DaemonEvent::DiffListed { cwd, files, incremental });
             None
         }
-        DiffProgress::Finished { error } => {
-            let read = requests.diff.take()?;
-            let release = read.release(&next_req_id("unsub"));
-            let DiffRead { cwd, files, .. } = read;
-            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error, complete: true });
-            release
+        DiffProgress::Bodies(updates) => {
+            let cwd = read.cwd.clone();
+            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, updates });
+            None
+        }
+        DiffProgress::Finished { omitted, error } => {
+            if error.is_some() {
+                let read = requests.diff.take()?;
+                let release = read.release(&next_req_id("unsub"));
+                emit(tx, ctx, DaemonEvent::DiffFinished { cwd: read.cwd, omitted, error });
+                release
+            } else {
+                let cwd = read.cwd.clone();
+                emit(tx, ctx, DaemonEvent::DiffFinished { cwd, omitted, error: None });
+                None
+            }
         }
     }
 }
@@ -597,6 +644,8 @@ pub enum DaemonEvent {
         token: Option<String>,
     },
     DaemonStatus(DaemonStatus),
+    HostResourcesSnapshot(Value),
+    HostResourcesUnsupported(String),
     ProvidersSnapshot(Vec<ProviderSnapshotEntry>),
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     AgentUpsert(AgentSnapshot, Option<ProjectPlacement>),
@@ -639,6 +688,7 @@ pub enum DaemonEvent {
     ProviderSubagentsListed {
         parent_agent_id: String,
         subagents: Vec<ProviderSubagentDescriptor>,
+        error: Option<String>,
     },
     ProviderSubagentTimelineLoaded {
         parent_agent_id: String,
@@ -687,13 +737,28 @@ pub enum DaemonEvent {
         /// The lines of the files are there too, not only their names.
         complete: bool,
     },
+    DiffListed {
+        cwd: String,
+        files: Vec<ParsedDiffFile>,
+        incremental: bool,
+    },
+    DiffBodies {
+        cwd: String,
+        updates: Vec<(String, Vec<DiffHunk>)>,
+    },
+    DiffFinished {
+        cwd: String,
+        omitted: Vec<String>,
+        error: Option<String>,
+    },
     TerminalsListed {
+        cwd: Option<String>,
         terminals: Vec<TerminalInfo>,
     },
-    TerminalCaptured {
-        terminal_id: String,
-        lines: Vec<String>,
-    },
+    TerminalCreated { cwd: String, result: Result<TerminalInfo, String> },
+    TerminalClosed { terminal_id: String, success: bool },
+    TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
+    TerminalEnded { generation: u64, error: Option<String> },
     PluginsListed(Vec<PluginListItem>),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
     PluginLogsLoaded {
@@ -1079,8 +1144,8 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
-                                UiCommand::FetchDiff { cwd, ignore_whitespace } => {
-                                    for payload in requests.read_diff(cwd, ignore_whitespace) {
+                                UiCommand::FetchDiff { cwd, ignore_whitespace, force } => {
+                                    for payload in requests.read_diff(cwd, ignore_whitespace, force) {
                                         // A failure shows up as the end of the stream.
                                         let _ = socket.send(Message::Text(payload.into())).await;
                                     }
@@ -1129,6 +1194,33 @@ async fn run_client_loop(
                                     let payload = build_branch_suggestions(&req_id, &cwd, &query);
                                     requests.branch_queries.insert(req_id, (cwd, query));
                                     if socket.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                UiCommand::ObserveTerminal { terminal_id, generation, rows, cols } => {
+                                    if let Some(release) = requests.terminal.take().and_then(|old| old.release())
+                                        && socket.send(Message::Text(release.into())).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                    if let Some(terminal_id) = terminal_id {
+                                        let request_id = next_req_id("terminal");
+                                        let message = crate::protocol::build_subscribe_terminal(
+                                            &request_id, &terminal_id, rows, cols,
+                                        );
+                                        requests.terminal = Some(TerminalObservation {
+                                            terminal_id, request_id, generation, subscription: None,
+                                        });
+                                        if socket.send(Message::Text(message.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                UiCommand::CreateTerminal { cwd, rows, cols } => {
+                                    let request_id = next_req_id("terminal_new");
+                                    let message = crate::protocol::build_create_terminal(&request_id, &cwd, rows, cols);
+                                    requests.terminal_create.insert(request_id, cwd);
+                                    if socket.send(Message::Text(message.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1250,7 +1342,7 @@ async fn run_client_loop(
             }
         }
 
-        // Wait with backoff, but wake immediately if user requests reconnect.
+        // Back off, waking immediately on user-requested reconnect.
         tokio::select! {
             _ = tokio::time::sleep(backoff) => {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
@@ -1378,8 +1470,13 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::ListTerminals { cwd } => {
             Some(build_list_terminals(&next_req_id("terms"), cwd.as_deref()))
         }
-        UiCommand::CaptureTerminal { terminal_id } => {
-            Some(build_capture_terminal(&next_req_id("cap"), &terminal_id))
+        UiCommand::CloseTerminal { terminal_id } => Some(crate::protocol::wrap_session(json!({
+            "type": "kill_terminal_request",
+            "requestId": next_req_id("terminal_close"),
+            "terminalId": terminal_id,
+        }))),
+        UiCommand::ResizeTerminal { terminal_id, rows, cols, claim } => {
+            Some(crate::protocol::build_terminal_resize(&terminal_id, rows, cols, claim))
         }
         UiCommand::SendTerminalInput { terminal_id, data } => {
             Some(build_terminal_input(&terminal_id, &data))
@@ -1449,8 +1546,13 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::DictationStreamCancel { dictation_id } => {
             Some(build_dictation_stream_cancel(&dictation_id))
         }
+        UiCommand::FetchHostResources { include_fs } => {
+            Some(build_resources_snapshot_request(&next_req_id("res"), include_fs))
+        }
         UiCommand::Reconnect { .. }
         | UiCommand::SetActiveWorkspace(_)
+        | UiCommand::ObserveTerminal { .. }
+        | UiCommand::CreateTerminal { .. }
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::PluginRpc { .. }
@@ -1765,6 +1867,9 @@ fn handle_inbound_text(
                 emit(tx, ctx, DaemonEvent::DaemonStatus(status));
             }
         }
+        "resources.snapshot.response" => {
+            emit(tx, ctx, DaemonEvent::HostResourcesSnapshot(payload.clone()));
+        }
         "get_providers_snapshot_response" | "providers_snapshot_update" => {
             if let Some(entries_val) = payload.get("entries")
                 && let Some(entries) = readable::<ProviderSnapshotEntry>(entries_val)
@@ -2049,10 +2154,7 @@ fn handle_inbound_text(
             }
         }
         "agent.provider_subagents.list.response" => {
-            if let Some(err) = payload.get("error").and_then(Value::as_str) {
-                eprintln!("provider subagents list failed: {err}");
-                return None;
-            }
+            let error = payload.get("error").and_then(Value::as_str).map(str::to_owned);
             let parent_agent_id = payload
                 .get("parentAgentId")
                 .and_then(Value::as_str)
@@ -2071,6 +2173,7 @@ fn handle_inbound_text(
                 DaemonEvent::ProviderSubagentsListed {
                     parent_agent_id,
                     subagents,
+                    error,
                 },
             );
         }
@@ -2373,24 +2476,59 @@ fn handle_inbound_text(
                 .get("terminals")
                 .and_then(readable::<TerminalInfo>)
             {
-                emit(tx, ctx, DaemonEvent::TerminalsListed { terminals: terms });
+                let cwd = payload.get("cwd").and_then(Value::as_str).map(str::to_owned);
+                emit(tx, ctx, DaemonEvent::TerminalsListed { cwd, terminals: terms });
             }
         }
-        "capture_terminal_response" => {
-            let terminal_id = payload
-                .get("terminalId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let lines = payload
-                .get("lines")
-                .and_then(readable::<String>)
-                .unwrap_or_default();
-            emit(
-                tx,
-                ctx,
-                DaemonEvent::TerminalCaptured { terminal_id, lines },
-            );
+        "subscribe_terminal_response" => {
+            let id = payload.get("subscriptionId").and_then(Value::as_str);
+            let request = payload.get("requestId").and_then(Value::as_str);
+            let slot = payload.get("slot").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
+            if let Some(active) = &mut requests.terminal
+                && request == Some(active.request_id.as_str())
+            {
+                if let Some(slot) = slot {
+                    active.subscription = Some((slot, id.map(str::to_owned)));
+                } else {
+                    let generation = active.generation;
+                    requests.terminal = None;
+                    let error = payload.get("error").and_then(Value::as_str)
+                        .unwrap_or("Could not open terminal stream");
+                    emit(tx, ctx, DaemonEvent::TerminalEnded { generation, error: Some(error.into()) });
+                }
+            } else if let Some(id) = id {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), id)]);
+            }
+        }
+        "terminal_stream_exit" => {
+            if requests.terminal.as_ref().is_some_and(|active| {
+                let id = active.subscription.as_ref().and_then(|(_, id)| id.as_deref());
+                payload.get("terminalId").and_then(Value::as_str) == Some(active.terminal_id.as_str())
+                    && active.subscription.is_some()
+                    && payload.get("subscriptionId").and_then(Value::as_str) == id
+            }) && let Some(active) = requests.terminal.take() {
+                let error = payload.get("error").and_then(Value::as_str).map(str::to_owned);
+                emit(tx, ctx, DaemonEvent::TerminalEnded { generation: active.generation, error });
+                return active.release().map(|message| vec![message]);
+            }
+        }
+        "kill_terminal_response" => {
+            if let (Some(id), Some(success)) = (payload.get("terminalId").and_then(Value::as_str),
+                payload.get("success").and_then(Value::as_bool))
+            {
+                emit(tx, ctx, DaemonEvent::TerminalClosed { terminal_id: id.into(), success });
+            }
+        }
+        "create_terminal_response" => {
+            if let Some(request) = payload.get("requestId").and_then(Value::as_str)
+                && let Some(cwd) = requests.terminal_create.remove(request)
+            {
+                let result = payload.get("terminal")
+                    .and_then(|terminal| serde_json::from_value(terminal.clone()).ok())
+                    .ok_or_else(|| payload.get("error").and_then(Value::as_str)
+                        .unwrap_or("Could not create terminal").to_owned());
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, result });
+            }
         }
         "schedule/list/response" => {
             if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
@@ -2605,14 +2743,18 @@ fn handle_inbound_text(
                     },
                 );
             } else {
-                // The first part of a request ID says what was asked.
+                // The request ID prefix identifies the request type.
                 let asked = req_id.and_then(|id| id.split_once('-')).map(|(prefix, _)| prefix);
-                let event = match asked {
-                    Some("create" | "wscreate") => DaemonEvent::CreateFailed(reason),
-                    Some("prjadd" | "prjmkdir" | "prjclone") => {
+                let req_type = payload.get("requestType").and_then(Value::as_str);
+                let event = match (asked, req_type) {
+                    (Some("res"), _) | (_, Some("resources.snapshot.request")) => {
+                        DaemonEvent::HostResourcesUnsupported(reason)
+                    }
+                    (Some("create" | "wscreate"), _) => DaemonEvent::CreateFailed(reason),
+                    (Some("prjadd" | "prjmkdir" | "prjclone"), _) => {
                         DaemonEvent::ProjectAddFailed(reason)
                     }
-                    Some("diff") => return None,
+                    (Some("diff"), _) => return None,
                     _ => DaemonEvent::ErrorBanner(reason),
                 };
                 emit(tx, ctx, event);
@@ -2872,7 +3014,7 @@ mod tests {
 
     /// Asks for the changes in `cwd` and returns the ID of the request.
     fn start_diff(requests: &mut Requests, cwd: &str) -> String {
-        assert!(!requests.read_diff(cwd.to_owned(), false).is_empty());
+        assert!(!requests.read_diff(cwd.to_owned(), false, false).is_empty());
         requests.diff.as_ref().unwrap().request_id.clone()
     }
 
@@ -2882,26 +3024,56 @@ mod tests {
     }
 
     #[test]
-    fn changes_arrive_in_two_steps_and_end_their_subscription() {
+    fn changes_stream_incrementally_and_keep_subscription_warm() {
         use crate::diff_stream::samples;
         let mut requests = Requests::default();
         let request_id = start_diff(&mut requests, "/w");
-        assert!(requests.read_diff("/w".to_owned(), false).is_empty(), "the folder is being read already");
+        assert!(
+            requests.read_diff("/w".to_owned(), false, false).is_empty(),
+            "the folder is being read already"
+        );
         let (events, replies) = receive(&mut requests, &diff_response(&request_id, "sub-1"));
         assert!(events.is_empty() && replies.is_empty());
 
         let (events, reply) = receive_frame(&mut requests, &samples::begin());
-        assert!(matches!(events.as_slice(),
-            [DaemonEvent::DiffLoaded { cwd, files, error: None, complete: false }] if cwd == "/w" && files.len() == 4));
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::DiffListed { cwd, files, incremental: false }]
+                if cwd == "/w" && files.len() == 4
+        ));
         assert!(reply.is_none());
-        let (events, _) = receive_frame(&mut requests, &samples::bodies());
-        assert!(events.is_empty());
+
+        let (events, reply) = receive_frame(&mut requests, &samples::bodies());
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::DiffBodies { cwd, updates }]
+                if cwd == "/w" && updates.len() == 1 && updates[0].0 == "a.rs" && updates[0].1.len() == 1
+        ));
+        assert!(reply.is_none());
+
         let (events, reply) = receive_frame(&mut requests, &samples::end());
-        assert!(matches!(events.as_slice(),
-            [DaemonEvent::DiffLoaded { files, error: None, complete: true, .. }] if files[0].hunks.len() == 1));
-        assert!(reply.is_some_and(|reply| reply.contains("sub-1")));
-        assert!(requests.diff.is_none());
-        assert!(receive_frame(&mut requests, &samples::begin()).0.is_empty());
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::DiffFinished { cwd, omitted, error: None }]
+                if cwd == "/w" && omitted == &["big"]
+        ));
+        // Live subscription stays open so re-opening Changes is instant and edits stream incrementally.
+        assert!(reply.is_none());
+        assert!(requests.diff.is_some());
+        assert!(requests.read_diff("/w".to_owned(), false, false).is_empty());
+
+        // Incremental revision reuses committed base without tearing down subscription.
+        let (events, reply) = receive_frame(&mut requests, &samples::incremental_begin());
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::DiffListed { cwd, files, incremental: true }]
+                if cwd == "/w" && files.len() == 2 && !files[0].is_loading() && files[1].is_loading()
+        ));
+        assert!(reply.is_none());
+
+        // Force refresh releases the subscription and starts a new one.
+        let messages = requests.read_diff("/w".to_owned(), false, true);
+        assert!(messages.len() == 2 && messages[0].contains("sub-1"), "{messages:?}");
     }
 
     #[test]
@@ -2909,12 +3081,12 @@ mod tests {
         let mut requests = Requests::default();
         let first = start_diff(&mut requests, "/a");
         receive(&mut requests, &diff_response(&first, "sub-a"));
-        let messages = requests.read_diff("/b".to_owned(), false);
+        let messages = requests.read_diff("/b".to_owned(), false, false);
         assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
 
         // The daemon had not answered for this one yet.
         let second = requests.diff.as_ref().unwrap().request_id.clone();
-        let messages = requests.read_diff("/b".to_owned(), true);
+        let messages = requests.read_diff("/b".to_owned(), true, false);
         assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
         let (events, replies) = receive(&mut requests, &diff_response(&second, "sub-b"));
         assert!(events.is_empty());
@@ -2950,18 +3122,21 @@ mod tests {
 
         let (events, _) = receive_frame(&mut requests, &samples::begin());
         assert!(matches!(events.as_slice(),
-            [DaemonEvent::DiffLoaded { cwd, error: None, complete: false, .. }] if cwd == "/a"));
-        receive_frame(&mut requests, &samples::bodies());
+            [DaemonEvent::DiffListed { cwd, incremental: false, .. }] if cwd == "/a"));
+        let (events, _) = receive_frame(&mut requests, &samples::bodies());
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::DiffBodies { cwd, updates }] if cwd == "/a" && updates.len() == 1));
         let (events, reply) = receive_frame(&mut requests, &samples::end());
         assert!(matches!(events.as_slice(),
-            [DaemonEvent::DiffLoaded { cwd, files, error: None, complete: true }]
-                if cwd == "/a" && files[0].hunks.len() == 1));
-        assert!(reply.is_some_and(|reply| reply.contains("current-a")));
+            [DaemonEvent::DiffFinished { cwd, error: None, .. }] if cwd == "/a"));
+        assert!(reply.is_none());
 
-        let forgotten = start_diff(&mut requests, "/a");
+        let forgotten = requests.read_diff("/a".to_owned(), false, true);
+        assert_eq!(forgotten.len(), 2);
+        let forgotten_id = requests.diff.as_ref().unwrap().request_id.clone();
         requests.forget_requests();
         let reopened = start_diff(&mut requests, "/a");
-        let (events, replies) = receive(&mut requests, &failure(&forgotten));
+        let (events, replies) = receive(&mut requests, &failure(&forgotten_id));
         assert!(events.is_empty() && replies.is_empty());
         assert!(requests.is_diff(Some(&reopened)));
     }
@@ -2972,6 +3147,7 @@ mod tests {
         let mut requests = Requests::default();
         let reason = |events: &[DaemonEvent]| match events {
             [DaemonEvent::DiffLoaded { error, complete: true, .. }] => error.clone(),
+            [DaemonEvent::DiffFinished { error, .. }] => error.clone(),
             _ => panic!("{} events", events.len()),
         };
         let id = start_diff(&mut requests, "/w");

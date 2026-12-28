@@ -2006,7 +2006,7 @@ mod tests {
         }
 
         fn click(&mut self, name: &str) {
-            // The topmost one, which is in the row of the plugin.
+            // The topmost one is in the plugin row.
             let named = self.controls.iter().filter(|(control, _)| control == name);
             let pos = named.map(|(_, at)| *at).min_by(|a, b| a.y.total_cmp(&b.y));
             let pos = pos.unwrap_or_else(|| panic!("no {name} in {:?}", self.controls));

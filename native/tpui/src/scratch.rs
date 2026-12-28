@@ -293,6 +293,7 @@ impl Scratch {
         }
         let (tx, listings) = crossbeam_channel::bounded(1);
         let stop = Arc::new(AtomicBool::new(false));
+        let live_refs = collect_live_process_scratch_refs(state);
         let worker = Worker {
             tx,
             untaken: listings.clone(),
@@ -300,6 +301,7 @@ impl Scratch {
             ctx: ctx.clone(),
             home: std::env::home_dir().unwrap_or_default(),
             worktrees: Mutex::new(own_worktrees(state)),
+            live_refs,
             shown,
         };
         let places = places::places(state);
@@ -473,6 +475,8 @@ struct Worker {
     ctx: egui::Context,
     home: PathBuf,
     worktrees: Mutex<HashMap<String, String>>,
+    /// Live `(path_prefix, agent_id, process_name)` from active tracked processes' open FDs and cwds.
+    live_refs: Vec<(String, String, String)>,
     /// Whether the entries were shown when the run started.
     shown: bool,
 }
@@ -542,6 +546,7 @@ impl Worker {
             history.merge_historical_worktrees(&mut wt, listing)?;
         }
         history.link_direct(&mut listing.entries, places)?;
+        link_live_process_refs(&mut listing.entries, &self.live_refs);
         link_tmp_git_dirs(&mut listing.entries, places);
         history.read_names(listing)?;
         self.send(listing);
@@ -1497,6 +1502,59 @@ pub fn linked(path: &str, bytes: u64, agent: &str, action: &str) -> Entry {
     Entry { link: Some(link), ..unlinked(path, bytes, None) }
 }
 
+/// Extracts live `/tmp` and `.scratch` file references + cwds held by currently running tracked
+/// agent processes, catching temp files created by child tools (e.g. rustc, vitest, ffmpeg).
+fn collect_live_process_scratch_refs(state: &AppState) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for proc in &state.processes.snapshot.processes {
+        let Some(agent_id) = state.agent_of(&proc.owner) else {
+            continue;
+        };
+        if let Some(cwd) = proc.live_cwd.as_deref()
+            && (cwd.starts_with("/tmp/") || cwd.contains("/.scratch/"))
+        {
+            out.push((cwd.to_owned(), agent_id.to_owned(), format!("Live cwd of {}", proc.name)));
+        }
+        for path in &proc.open_scratch_paths {
+            out.push((path.clone(), agent_id.to_owned(), format!("Open in {}", proc.name)));
+        }
+    }
+    out
+}
+
+/// Links entries directly matched (or containing) a live tracked process's open FD or cwd.
+fn link_live_process_refs(entries: &mut [Entry], live_refs: &[(String, String, String)]) {
+    if live_refs.is_empty() {
+        return;
+    }
+    for entry in entries.iter_mut() {
+        let ep = entry.path.as_str();
+        for (path, agent_id, action) in live_refs {
+            let matches = path == ep
+                || path
+                    .strip_prefix(ep)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if !matches {
+                continue;
+            }
+            let mut link = Link {
+                agent: agent_id.clone(),
+                subagent: None,
+                at: entry.born,
+                action: action.clone(),
+                distance: 15,
+                born: entry.born,
+                others: BTreeSet::new(),
+            };
+            if let Some(old) = entry.link.take() {
+                link.unite(old);
+            }
+            entry.link = Some(link);
+            break;
+        }
+    }
+}
+
 /// Encodes a path the way Claude Code names per-project directories under `/tmp/claude-<uid>/` and
 /// `~/.claude/projects/`.
 pub(crate) fn encode_claude_cwd(path: &str) -> String {
@@ -1785,6 +1843,7 @@ mod tests {
             ctx: egui::Context::default(),
             home: "/h".into(),
             worktrees: Mutex::new(HashMap::new()),
+            live_refs: Vec::new(),
             shown: true,
         }
     }

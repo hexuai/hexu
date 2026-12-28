@@ -1,31 +1,34 @@
 //! The process list: what every agent runs on this computer, and what that costs.
 
+use crate::clipboard::write_clipboard_text;
 use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
+use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
 use crate::icons::Icon;
-use crate::processes::{DiskUse, Owner, PERF_HISTORY_LEN, ProcessInfo};
+use crate::processes::{DiskUse, Owner, PERF_HISTORY_LEN, ProcessInfo, ROW_SPARKLINE_LEN};
 use crate::sidebar_tree::{identity_initial, project_location};
 use crate::state::{
     AgentEntry, AppState, ConnectionState, error_text, home_relative, plural, provider_name,
 };
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
-use crate::ui::fs_stats::{FsPage, GraphSeries, paint_area_graph, show_filesystem};
+use crate::ui::fs_stats::{FsPage, GraphSeries, GraphWindow, paint_area_graph, show_filesystem};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
-    IconButton, Tone, empty_state, first_baseline, hairline, muted, page, page_header, paint_cached_text,
-    paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_status_indicator,
-    paint_truncated_text, paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control,
-    text_tooltip, tooltip, truncated_galley,
+    IconButton, Tone, empty_state, first_baseline, hairline, hover_fill, muted, neutral_fill, page,
+    page_header, paint_cached_text, paint_hover, paint_icon, paint_meter, paint_project_icon,
+    paint_spinner, paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in,
+    row_galley_top, search_field, segmented_control, text_tooltip, tooltip, truncated_galley,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 pub const ROW_HEIGHT: f32 = 30.0;
 const INDENT: f32 = 20.0;
@@ -34,6 +37,8 @@ const ACTION_W: f32 = 36.0;
 const PID_W: f32 = 76.0;
 /// The memory and the disk column.
 const FIGURE_W: f32 = 84.0;
+const GPU_W: f32 = 58.0;
+const VRAM_W: f32 = 78.0;
 /// The bar in front of the CPU figure.
 const BAR_W: f32 = 56.0;
 /// The CPU column without its bar.
@@ -49,6 +54,8 @@ pub enum SortColumn {
     #[default]
     Cpu,
     Memory,
+    Gpu,
+    Vram,
     Disk,
     Pid,
 }
@@ -100,6 +107,9 @@ pub struct ProcessPage {
     /// The suggestions as they were last shown.
     #[serde(skip)]
     suggested: Vec<String>,
+    /// Cached zero-walk build/cache directory names detected inside each workspace folder.
+    #[serde(skip)]
+    cache_dir_hints: HashMap<String, Vec<String>>,
 }
 
 impl ProcessPage {
@@ -164,7 +174,10 @@ struct Row {
     depth: u8,
     cpu: f32,
     memory: u64,
+    gpu: f32,
+    vram: u64,
     disk: DiskUse,
+    listening_ports: Vec<u16>,
     /// `None` for a row with nothing below it.
     open: Option<bool>,
 }
@@ -177,20 +190,38 @@ struct Node {
     /// Totals with everything below it.
     cpu: f32,
     memory: u64,
+    gpu: f32,
+    vram: u64,
     disk: DiskUse,
+    listening_ports: Vec<u16>,
     children: Vec<Self>,
 }
 
 impl Node {
     fn new(kind: RowKind, key: String, name: String, children: Vec<Self>) -> Self {
-        let (own_cpu, own_memory, own_disk) = match &kind {
-            RowKind::Process { info, .. } => (info.cpu, info.memory, info.disk),
-            _ => (0.0, 0, DiskUse::default()),
+        let (own_cpu, own_memory, own_gpu, own_vram, own_disk, mut listening_ports) = match &kind {
+            RowKind::Process { info, .. } => (
+                info.cpu,
+                info.memory,
+                info.gpu,
+                info.vram,
+                info.disk,
+                info.listening_ports.clone(),
+            ),
+            _ => (0.0, 0, 0.0, 0, DiskUse::default(), Vec::new()),
         };
+        for child in &children {
+            listening_ports.extend_from_slice(&child.listening_ports);
+        }
+        listening_ports.sort_unstable();
+        listening_ports.dedup();
         Self {
             cpu: own_cpu + children.iter().map(|c| c.cpu).sum::<f32>(),
             memory: own_memory + children.iter().map(|c| c.memory).sum::<u64>(),
+            gpu: own_gpu + children.iter().map(|c| c.gpu).sum::<f32>(),
+            vram: own_vram + children.iter().map(|c| c.vram).sum::<u64>(),
             disk: own_disk + children.iter().map(|c| c.disk).sum(),
+            listening_ports,
             kind,
             key,
             name,
@@ -200,11 +231,16 @@ impl Node {
 
     /// Drops what `query` does not match. A match keeps everything below it.
     fn filter(mut self, query: &str) -> Option<Self> {
+        let port_query = query.strip_prefix(':').unwrap_or(query);
+        let port_match = port_query
+            .parse::<u16>()
+            .ok()
+            .is_some_and(|p| self.listening_ports.contains(&p));
         let own = match &self.kind {
             RowKind::Process { info, .. } => {
-                info.args.to_lowercase().contains(query) || info.pid.to_string() == query
+                info.args.to_lowercase().contains(query) || info.pid.to_string() == query || port_match
             }
-            _ => false,
+            _ => port_match,
         };
         if own || self.name.to_lowercase().contains(query) {
             return Some(self);
@@ -224,11 +260,23 @@ impl Node {
     fn push_rows(self, depth: u8, is_open: &impl Fn(&Self) -> bool, rows: &mut Vec<Row>) {
         let open = (!self.children.is_empty()).then(|| is_open(&self));
         // An open process shows its own use, since the rows below it show theirs.
-        let (cpu, memory, disk) = match &self.kind {
-            RowKind::Process { info, .. } if open == Some(true) => {
-                (info.cpu, info.memory, info.disk)
-            }
-            _ => (self.cpu, self.memory, self.disk),
+        let (cpu, memory, gpu, vram, disk, listening_ports) = match &self.kind {
+            RowKind::Process { info, .. } if open == Some(true) => (
+                info.cpu,
+                info.memory,
+                info.gpu,
+                info.vram,
+                info.disk,
+                info.listening_ports.clone(),
+            ),
+            _ => (
+                self.cpu,
+                self.memory,
+                self.gpu,
+                self.vram,
+                self.disk,
+                self.listening_ports,
+            ),
         };
         rows.push(Row {
             kind: self.kind,
@@ -236,7 +284,10 @@ impl Node {
             depth,
             cpu,
             memory,
+            gpu,
+            vram,
             disk,
+            listening_ports,
             open,
         });
         if open == Some(true) {
@@ -399,6 +450,8 @@ impl ProcessPage {
             // Whole percents, so idle rows do not trade places on every sample.
             SortColumn::Cpu => (b.cpu.round() as u32).cmp(&(a.cpu.round() as u32)),
             SortColumn::Memory => b.memory.cmp(&a.memory),
+            SortColumn::Gpu => (b.gpu.round() as u32).cmp(&(a.gpu.round() as u32)),
+            SortColumn::Vram => b.vram.cmp(&a.vram),
             SortColumn::Disk => b.disk.total().cmp(&a.disk.total()),
             SortColumn::Pid => pid(b).cmp(&pid(a)),
         };
@@ -530,17 +583,56 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
         let here = state.sees_processes();
+        let remote = !here && state.is_remote_resources();
+        let available = here || remote;
+        let remote_host = match &state.connection {
+            ConnectionState::Connected(info) => Some(info.hostname.as_str()),
+            _ => None,
+        };
         let snapshot = &state.processes.snapshot;
         let subtitle = if here && snapshot.cores > 0 {
-            count_text(&snapshot.processes)
+            count_text(&snapshot.processes, None)
+        } else if remote && snapshot.cores > 0 {
+            count_text(&snapshot.processes, remote_host)
+        } else if remote {
+            format!(
+                "Reading live resources from {}…",
+                remote_host.unwrap_or("remote host")
+            )
         } else {
             "What your agents run on this computer, and what it takes.".to_owned()
         };
         page_header(ui, &p, "Resources", &subtitle, |ui| {
-            if here {
+            if available {
+                if snapshot.cores > 0 {
+                    let win_label = view.fs.graph_window().label();
+                    let (wrect, wresp) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::click());
+                    let wresp = wresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    ui.painter().rect(
+                        wrect,
+                        CornerRadius::same(6),
+                        if wresp.hovered() { hover_fill(&p) } else { neutral_fill(&p) },
+                        Stroke::new(1.0, p.border),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_cached_text(
+                        ui.painter(),
+                        wrect.center(),
+                        Align2::CENTER_CENTER,
+                        win_label,
+                        ui_mono(11.0),
+                        p.foreground_muted,
+                    );
+                    if wresp.clicked() {
+                        view.fs.toggle_graph_window();
+                        view.ui_rev = view.ui_rev.wrapping_add(1);
+                    }
+                    tooltip(wresp, &p, "Toggle performance graph history (2m / 15m)", None);
+                    ui.add_space(6.0);
+                }
                 let width = ui.available_width().min(220.0);
                 let hint = match view.view {
-                    ProcessView::Running => "Filter processes",
+                    ProcessView::Running => "Filter processes or :port",
                     ProcessView::Folders => "Filter folders",
                     ProcessView::Filesystem => "Filter filesystems or worktrees",
                     ProcessView::Units => "Filter units",
@@ -556,17 +648,31 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
             }
         });
-        if !here {
+        if !available {
             let detail = match &state.connection {
+                ConnectionState::Connected(info) if state.remote_resources.unsupported.is_some() => {
+                    format!(
+                        "{} is running an older daemon that does not expose remote resource snapshots yet.",
+                        info.hostname
+                    )
+                }
                 ConnectionState::Connected(info) if cfg!(target_os = "linux") => format!(
                     "{} is another computer, and only processes on this one can be read.",
                     info.hostname
                 ),
                 ConnectionState::Connected(_) => "Processes can be read on Linux only.".to_owned(),
-                _ => "Connect to a daemon on this computer to see its processes.".to_owned(),
+                _ => "Connect to a daemon to see its resources.".to_owned(),
             };
-            empty_state(ui, &p, Icon::Cpu, "Processes not available", &detail, None);
+            empty_state(ui, &p, Icon::Cpu, "Resources not available", &detail, None);
             return;
+        }
+        if remote
+            && !matches!(
+                view.view,
+                ProcessView::Running | ProcessView::Filesystem | ProcessView::Suggestions
+            )
+        {
+            view.view = ProcessView::Running;
         }
         if state.processes.snapshot.cores == 0 {
             // The first figures take two samples.
@@ -579,24 +685,36 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         view.ensure_fresh(state);
-        show_summary(ui, state, &p);
+        show_summary(ui, state, &p, view.fs.graph_window());
         ui.add_space(10.0);
         let mut looking = false;
         let tabs = ui.horizontal(|ui| {
             let wide = ui.available_width() >= ui_row(640.0);
-            let views = [
-                (ProcessView::Running, "Running"),
-                (ProcessView::Folders, if wide { "Disk space" } else { "Disk" }),
-                (ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }),
-                (ProcessView::Units, if wide { "Systemd units" } else { "Units" }),
-                (ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }),
-                (ProcessView::AgentData, if wide { "Agent data" } else { "Data" }),
-                (ProcessView::Suggestions, "Suggestions"),
-            ];
-            let picked = ui.scope(|ui| {
-                ui.set_max_width(ui.available_width() - SPINNER_ROOM);
-                segmented_control(ui, &p, &views, view.view)
-            });
+            let picked = if remote {
+                let views = [
+                    (ProcessView::Running, "Running"),
+                    (ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }),
+                    (ProcessView::Suggestions, "Suggestions"),
+                ];
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width() - SPINNER_ROOM);
+                    segmented_control(ui, &p, &views, view.view)
+                })
+            } else {
+                let views = [
+                    (ProcessView::Running, "Running"),
+                    (ProcessView::Folders, if wide { "Disk space" } else { "Disk" }),
+                    (ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }),
+                    (ProcessView::Units, if wide { "Systemd units" } else { "Units" }),
+                    (ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }),
+                    (ProcessView::AgentData, if wide { "Agent data" } else { "Data" }),
+                    (ProcessView::Suggestions, "Suggestions"),
+                ];
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width() - SPINNER_ROOM);
+                    segmented_control(ui, &p, &views, view.view)
+                })
+            };
             if let Some(picked) = picked.inner {
                 view.view = picked;
                 if view.jump_filter.take().is_some_and(|filter| filter == view.filter) {
@@ -614,7 +732,9 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 ProcessView::Scratch => progress_text(state.scratch.listing()),
                 ProcessView::AgentData => agent_progress_text(state.agent_data.listing()),
                 ProcessView::Suggestions => {
-                    if state.units.list().is_none() {
+                    if remote {
+                        None
+                    } else if state.units.list().is_none() {
                         Some("Checking systemd units".to_owned())
                     } else if state.folder_sizes.left() > 0 {
                         Some(format!("Measuring {}", plural(state.folder_sizes.left(), "folder")))
@@ -638,14 +758,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
         });
         ui.add_space(10.0);
-        if view.view != ProcessView::Scratch && tabs.response.contains_pointer() {
+        if !remote && view.view != ProcessView::Scratch && tabs.response.contains_pointer() {
             let ProcessPage { scratch, filter, toggled, .. } = &mut view;
             prepare_scratch(ui, state, &p, scratch, filter, toggled);
         }
         match view.view {
             ProcessView::Running => {}
             ProcessView::Folders => {
-                action = show_folders(ui, state, &p, &view.filter);
+                action = show_folders(ui, state, &p, &view.filter, &mut view.cache_dir_hints);
                 return;
             }
             ProcessView::Filesystem => {
@@ -673,6 +793,9 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 return;
             }
         }
+        if let Some(port_action) = show_listening_ports_bar(ui, state, &p, &mut view) {
+            action = Some(port_action);
+        }
         if view.rows.is_empty() {
             let (title, detail) = if view.filter.trim().is_empty() {
                 ("Nothing is running", "Processes show up here once an agent starts one.")
@@ -683,15 +806,18 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         let largest = view.rows.iter().map(|row| row.cpu).fold(100.0, f32::max);
+        let show_gpu = has_gpu_telemetry(state);
         let list = ListContext {
             state,
             p: &p,
             confirming: view.confirming,
             full_bar: largest,
+            show_gpu,
+            can_end: here,
         };
         let mut still_asking = false;
         list_card(ui, &p, |ui| {
-            show_column_titles(ui, &p, &mut view);
+            show_column_titles(ui, &p, &mut view, show_gpu);
             for (i, row) in view.rows.iter().enumerate() {
                 if row.depth == 0 {
                     hairline(ui, &p);
@@ -753,8 +879,54 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     state.process_page = view;
 }
 
+/// Well-known build and cache directories checked in O(1) without walking a workspace tree.
+const KNOWN_WORKSPACE_CACHE_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    ".zig-cache",
+    "zig-out",
+    ".next",
+    "dist",
+    "build",
+    ".venv",
+    ".turbo",
+    ".parcel-cache",
+    ".pytest_cache",
+    ".gradle",
+];
+
+/// Returns existing build/cache directories for `folder` using only direct `stat` probes (no walk).
+pub fn detect_workspace_cache_dirs(folder: &str) -> Vec<String> {
+    let root = Path::new(folder);
+    let mut found = Vec::new();
+    for &name in KNOWN_WORKSPACE_CACHE_DIRS {
+        if root.join(name).is_dir() {
+            found.push(name.to_owned());
+        }
+    }
+    if let Some(base) = root.file_name().and_then(|s| s.to_str())
+        && !base.is_empty()
+        && let Ok(home) = std::env::var("HOME")
+    {
+        let user_cache = Path::new(&home).join(".cache").join(base);
+        if user_cache.is_dir() {
+            found.push(format!("~/.cache/{base}"));
+        }
+    }
+    if let Ok(cargo_target) = std::env::var("CARGO_TARGET_DIR")
+        && !cargo_target.is_empty()
+    {
+        let ct = Path::new(&cargo_target);
+        if ct.is_dir() && !ct.starts_with(root) && root.join("Cargo.toml").is_file() {
+            found.push(format!("CARGO_TARGET_DIR ({})", home_relative(ct)));
+        }
+    }
+    found
+}
+
 struct FolderRow<'a> {
     size: FolderSize,
+    folder: String,
     path: String,
     /// The agent that used the folder last stands for it.
     agent: &'a AgentEntry,
@@ -776,9 +948,10 @@ fn folder_rows<'a>(state: &'a AppState, query: &str) -> Vec<FolderRow<'a>> {
         .into_iter()
         .filter_map(|(folder, agents)| {
             let agent = agents.into_iter().max_by_key(|a| (a.updated_secs, &a.snapshot.id))?;
-            let path = home_relative(std::path::Path::new(&folder));
+            let path = home_relative(Path::new(&folder));
             (matches(&path) || matches(&agent.project_label)).then(|| FolderRow {
                 size: state.folder_sizes.get(&folder),
+                folder,
                 path,
                 agent,
             })
@@ -788,7 +961,13 @@ fn folder_rows<'a>(state: &'a AppState, query: &str) -> Vec<FolderRow<'a>> {
     rows
 }
 
-fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Option<Action> {
+fn show_folders(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    filter: &str,
+    cache_hints: &mut HashMap<String, Vec<String>>,
+) -> Option<Action> {
     let query = filter.trim().to_lowercase();
     let folders = folder_rows(state, &query);
     let Some(largest) = folders.first().map(FolderRow::bytes) else {
@@ -800,11 +979,14 @@ fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Opt
         empty_state(ui, p, Icon::Folder, title, detail, None);
         return None;
     };
+    if cache_hints.len() > 256 {
+        cache_hints.clear();
+    }
     let mut action = None;
     list_card(ui, p, |ui| {
         let count = folders.len();
         for (i, row) in folders.iter().enumerate() {
-            let FolderRow { size, path, agent } = row;
+            let FolderRow { size, folder, path, agent } = row;
             if i > 0 {
                 hairline(ui, p);
             }
@@ -853,8 +1035,22 @@ fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Opt
                 }
                 names_end = left - 16.0;
             }
+            let caches = cache_hints
+                .entry(folder.clone())
+                .or_insert_with(|| detect_workspace_cache_dirs(folder));
+            let detail = if caches.is_empty() {
+                path.clone()
+            } else {
+                let shown: Vec<&str> = caches.iter().take(2).map(String::as_str).collect();
+                let extra = caches.len().saturating_sub(2);
+                if extra > 0 {
+                    format!("{path} · {} +{extra}", shown.join(", "))
+                } else {
+                    format!("{path} · {}", shown.join(", "))
+                }
+            };
             let left = rect.left() + 40.0;
-            paint_name(ui, p, left, cy, names_end, (label, path), Weight::Medium);
+            paint_name(ui, p, left, cy, names_end, (label, &detail), Weight::Medium);
             let title = agent.snapshot.display_title();
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{label}, {path}"))
@@ -862,7 +1058,12 @@ fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Opt
             if resp.clicked() {
                 action = Some(Action::Open(agent.snapshot.id.clone()));
             }
-            tooltip(resp, p, &format!("Open {title}"), None);
+            let tip = if caches.is_empty() {
+                format!("Open {title}")
+            } else {
+                format!("Open {title}\nBuild/cache dirs: {}", caches.join(", "))
+            };
+            text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
         }
     });
     action
@@ -874,7 +1075,6 @@ struct TileGraph {
     primary_color: Color32,
     secondary: Option<(Vec<f32>, Color32)>,
     y_max: f32,
-    tooltip: String,
 }
 
 /// One figure of the summary.
@@ -884,6 +1084,7 @@ struct Tile {
     detail: String,
     foot: Foot,
     graph: Option<TileGraph>,
+    tooltip: Option<String>,
 }
 
 /// The last line of a tile.
@@ -893,8 +1094,35 @@ enum Foot {
     Text(String),
 }
 
+fn has_gpu_telemetry(state: &AppState) -> bool {
+    !state.processes.snapshot.gpus.is_empty()
+        || state
+            .processes
+            .snapshot
+            .processes
+            .iter()
+            .any(|p| p.gpu > 0.0 || p.vram > 0)
+}
+
+fn format_gpu_device_line(gpu: &GpuInfo) -> String {
+    let mut parts = Vec::new();
+    if let Some(util) = gpu.utilization {
+        parts.push(format_cpu(util));
+    }
+    if let (Some(used), Some(total)) = (gpu.vram_used, gpu.vram_total) {
+        parts.push(format!("{} / {}", format_memory(used), format_memory(total)));
+    } else if let Some(used) = gpu.vram_used {
+        parts.push(format_memory(used));
+    }
+    if parts.is_empty() {
+        format!("{} ({})", gpu.name, gpu.id)
+    } else {
+        format!("{} ({}): {}", gpu.name, gpu.id, parts.join(", "))
+    }
+}
+
 /// How many processes there are, over which agents.
-fn count_text(processes: &[ProcessInfo]) -> String {
+fn count_text(processes: &[ProcessInfo], remote_host: Option<&str>) -> String {
     let agents: HashSet<&str> = processes
         .iter()
         .filter_map(|p| match &p.owner {
@@ -904,16 +1132,25 @@ fn count_text(processes: &[ProcessInfo]) -> String {
         .collect();
     let noun = if processes.len() == 1 { "process" } else { "processes" };
     let agents = plural(agents.len(), "agent");
-    format!("{} {noun} in {agents} on this computer.", processes.len())
+    match remote_host {
+        Some(host) => format!("{} {noun} in {agents} on {host} (remote).", processes.len()),
+        None => format!("{} {noun} in {agents} on this computer.", processes.len()),
+    }
 }
 
 /// Totals over every process on the page, filtered out or not.
-fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
+fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow) {
     const GAP: f32 = 12.0;
     let snapshot = &state.processes.snapshot;
     let cpu: f32 = snapshot.processes.iter().map(|p| p.cpu).sum();
     let memory: u64 = snapshot.processes.iter().map(|p| p.memory).sum();
     let disk: DiskUse = snapshot.processes.iter().map(|p| p.disk).sum();
+    let proc_gpu: f32 = snapshot.processes.iter().map(|p| p.gpu).sum();
+    let proc_vram: u64 = snapshot.processes.iter().map(|p| p.vram).sum();
+    let gpu_util = summary_utilization(&snapshot.gpus)
+        .or_else(|| (proc_gpu > 0.0).then_some(proc_gpu));
+    let vram_pair = summary_vram(&snapshot.gpus)
+        .or_else(|| (proc_vram > 0).then_some((proc_vram, 0)));
     let cores = snapshot.cores;
     let share_color = |share: f32| match share {
         0.95.. => Tone::Danger.fill(p),
@@ -922,59 +1159,104 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
     };
     let cpu_share = cpu / (cores as f32 * 100.0);
     let memory_share = share(memory, snapshot.total_memory);
-    let history = &state.processes.history;
+    let (history, win_tag) = match window {
+        GraphWindow::FifteenMin if state.processes.history_15m.len() >= 2 => {
+            (&state.processes.history_15m, "15m")
+        }
+        _ => (&state.processes.history, "2m"),
+    };
     let has_graph = history.len() >= 2;
 
-    let (cpu_graph, mem_graph, disk_graph) = if has_graph {
-        let mut cpu_vals = Vec::with_capacity(history.len());
-        let mut mem_vals = Vec::with_capacity(history.len());
-        let mut read_vals = Vec::with_capacity(history.len());
-        let mut write_vals = Vec::with_capacity(history.len());
-        let (mut peak_cpu, mut peak_mem, mut peak_r, mut peak_w) = (0.0f32, 0u64, 0u64, 0u64);
+    let mut cpu_vals = Vec::new();
+    let mut mem_vals = Vec::new();
+    let mut read_vals = Vec::new();
+    let mut write_vals = Vec::new();
+    let mut gpu_vals = Vec::new();
+    let mut vram_vals = Vec::new();
+    let (mut peak_cpu, mut peak_mem, mut peak_r, mut peak_w) = (0.0f32, 0u64, 0u64, 0u64);
+    let (mut peak_gpu, mut peak_vram) = (0.0f32, 0u64);
+    if has_graph {
+        cpu_vals.reserve(history.len());
+        mem_vals.reserve(history.len());
+        read_vals.reserve(history.len());
+        write_vals.reserve(history.len());
+        gpu_vals.reserve(history.len());
+        vram_vals.reserve(history.len());
         for s in history {
             cpu_vals.push(s.cpu);
             mem_vals.push(s.memory as f32);
             read_vals.push(s.disk_read as f32);
             write_vals.push(s.disk_write as f32);
+            let g = s.gpu.unwrap_or(0.0);
+            let v = s.vram.unwrap_or(0);
+            gpu_vals.push(g);
+            vram_vals.push(v as f32);
             peak_cpu = peak_cpu.max(s.cpu);
             peak_mem = peak_mem.max(s.memory);
             peak_r = peak_r.max(s.disk_read);
             peak_w = peak_w.max(s.disk_write);
+            peak_gpu = peak_gpu.max(g);
+            peak_vram = peak_vram.max(v);
         }
+    }
+    let n = history.len();
+
+    let (cpu_graph, cpu_tip) = if has_graph {
         let cpu_y_max = (peak_cpu * 1.15).max(100.0);
-        let mem_y_max = (peak_mem as f32 * 1.15).max(64.0 * 1_048_576.0);
-        let disk_y_max = (peak_r.max(peak_w) as f32 * 1.15).max(64.0 * 1024.0);
-        let n = history.len();
         (
             Some(TileGraph {
                 primary: cpu_vals,
                 primary_color: share_color(cpu_share),
                 secondary: None,
                 y_max: cpu_y_max,
-                tooltip: format!("CPU history ({n} samples)\nCurrent: {}\nPeak: {}", format_cpu(cpu), format_cpu(peak_cpu)),
             }),
+            Some(format!(
+                "CPU history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {}",
+                format_cpu(cpu),
+                format_cpu(peak_cpu),
+            )),
+        )
+    } else {
+        (None, None)
+    };
+
+    let (mem_graph, mem_tip) = if has_graph {
+        let mem_y_max = (peak_mem as f32 * 1.15).max(64.0 * 1_048_576.0);
+        (
             Some(TileGraph {
                 primary: mem_vals,
                 primary_color: share_color(memory_share),
                 secondary: None,
                 y_max: mem_y_max,
-                tooltip: format!("Memory history ({n} samples)\nCurrent: {}\nPeak: {}", format_memory(memory), format_memory(peak_mem)),
             }),
+            Some(format!(
+                "Memory history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {}",
+                format_memory(memory),
+                format_memory(peak_mem),
+            )),
+        )
+    } else {
+        (None, None)
+    };
+
+    let (disk_graph, disk_tip) = if has_graph {
+        let disk_y_max = (peak_r.max(peak_w) as f32 * 1.15).max(64.0 * 1024.0);
+        (
             Some(TileGraph {
                 primary: read_vals,
                 primary_color: Tone::Info.fill(p),
                 secondary: Some((write_vals, Tone::Warning.fill(p))),
                 y_max: disk_y_max,
-                tooltip: format!(
-                    "Disk I/O history ({n} samples)\nCurrent: {}\nPeak: {} read, {} written",
-                    disk_text(disk),
-                    format_rate(peak_r),
-                    format_rate(peak_w),
-                ),
             }),
+            Some(format!(
+                "Disk I/O history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {} read, {} written",
+                disk_text(disk),
+                format_rate(peak_r),
+                format_rate(peak_w),
+            )),
         )
     } else {
-        (None, None, None)
+        (None, None)
     };
 
     let mut tiles = vec![
@@ -984,6 +1266,7 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
             detail: format!("{:.1} of {cores} cores", cpu / 100.0),
             foot: Foot::Meter(cpu_share, share_color(cpu_share)),
             graph: cpu_graph,
+            tooltip: cpu_tip,
         },
         Tile {
             label: "Memory",
@@ -994,6 +1277,7 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
             },
             foot: Foot::Meter(memory_share, share_color(memory_share)),
             graph: mem_graph,
+            tooltip: mem_tip,
         },
         Tile {
             label: "Disk activity",
@@ -1001,8 +1285,101 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
             detail: String::new(),
             foot: Foot::Text(disk_split(disk)),
             graph: disk_graph,
+            tooltip: disk_tip,
         },
     ];
+
+    if let Some(util) = gpu_util {
+        let gpu_share = (util / 100.0).clamp(0.0, 1.0);
+        let util_gpus: Vec<&GpuInfo> = snapshot
+            .gpus
+            .iter()
+            .filter(|g| g.utilization.is_some())
+            .collect();
+        let detail = match util_gpus.as_slice() {
+            [only] => only.name.clone(),
+            many if many.len() > 1 => format!("{} GPUs", many.len()),
+            _ => "tracked processes".to_owned(),
+        };
+        let mut tip_lines = if has_graph {
+            vec![
+                format!("GPU history ({n} samples)"),
+                format!("Current: {}\nPeak: {}", format_cpu(util), format_cpu(peak_gpu)),
+            ]
+        } else {
+            vec![format!("GPU: {}", format_cpu(util))]
+        };
+        for gpu in &snapshot.gpus {
+            tip_lines.push(format_gpu_device_line(gpu));
+        }
+        if proc_gpu >= 0.5 {
+            tip_lines.push(format!("Tracked processes: {}", format_cpu(proc_gpu)));
+        }
+        let gpu_graph = has_graph.then(|| TileGraph {
+            primary: gpu_vals,
+            primary_color: share_color(gpu_share),
+            secondary: None,
+            y_max: (peak_gpu * 1.15).max(100.0),
+        });
+        tiles.push(Tile {
+            label: "GPU",
+            value: format_cpu(util),
+            detail,
+            foot: Foot::Meter(gpu_share, share_color(gpu_share)),
+            graph: gpu_graph,
+            tooltip: Some(tip_lines.join("\n")),
+        });
+    }
+
+    if let Some((vram_used, vram_total)) = vram_pair {
+        let vram_share = share(vram_used, vram_total);
+        let detail = if vram_total > 0 {
+            format!("of {}", format_memory(vram_total))
+        } else {
+            "tracked".to_owned()
+        };
+        let mut tip_lines = if has_graph {
+            let cur = if vram_total > 0 {
+                format!("{} of {}", format_memory(vram_used), format_memory(vram_total))
+            } else {
+                format_memory(vram_used)
+            };
+            vec![
+                format!("VRAM history ({n} samples)"),
+                format!("Current: {cur}\nPeak: {}", format_memory(peak_vram)),
+            ]
+        } else {
+            vec![format!("VRAM: {} {detail}", format_memory(vram_used))]
+        };
+        for gpu in &snapshot.gpus {
+            if gpu.vram_used.is_some() || gpu.vram_total.is_some() {
+                tip_lines.push(format_gpu_device_line(gpu));
+            }
+        }
+        if proc_vram > 0 {
+            tip_lines.push(format!("Tracked processes: {}", format_memory(proc_vram)));
+        }
+        let vram_graph = has_graph.then(|| TileGraph {
+            primary: vram_vals,
+            primary_color: share_color(vram_share),
+            secondary: None,
+            y_max: (peak_vram as f32 * 1.15).max(64.0 * 1_048_576.0),
+        });
+        let foot = if vram_total > 0 {
+            Foot::Meter(vram_share, share_color(vram_share))
+        } else {
+            Foot::Text(String::new())
+        };
+        tiles.push(Tile {
+            label: "VRAM",
+            value: format_memory(vram_used),
+            detail,
+            foot,
+            graph: vram_graph,
+            tooltip: Some(tip_lines.join("\n")),
+        });
+    }
+
     if let Some(space) = snapshot.space {
         let used = space.total.saturating_sub(space.free);
         let used_share = share(used, space.total);
@@ -1012,9 +1389,14 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
             detail: format!("{} free", format_memory(space.free)),
             foot: Foot::Meter(used_share, share_color(used_share)),
             graph: None,
+            tooltip: None,
         });
     }
-    let in_row = if ui.available_width() >= ui_row(640.0) { tiles.len() } else { 2 };
+    let in_row = if ui.available_width() >= ui_row(640.0) {
+        if tiles.len() <= 4 { tiles.len() } else { 3 }
+    } else {
+        2
+    };
     let height = ui_row(if has_graph { 110.0 } else { 84.0 });
     for (i, tiles) in tiles.chunks(in_row).enumerate() {
         if i > 0 {
@@ -1022,7 +1404,7 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
         }
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        let width = ((row.width() + GAP) / in_row as f32 - GAP).floor();
+        let width = ((row.width() + GAP) / tiles.len() as f32 - GAP).floor();
         for (i, tile) in tiles.iter().enumerate() {
             let left = row.left() + i as f32 * (width + GAP);
             // The last tile takes the pixels that rounding left over.
@@ -1075,11 +1457,21 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
     let value_top = row_galley_top(painter, y, &value);
     // The detail is left out where only a stub of it would fit.
     let regular = ui_font(Weight::Regular, 12.0);
-    let detail = painter.layout_no_wrap(tile.detail.clone(), regular.clone(), muted);
     let detail_x = x + value.size().x + 8.0;
-    if detail_x + detail.size().x <= rect.right() - 16.0 {
-        let detail_top = value_top + first_baseline(&value) - first_baseline(&detail);
-        painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
+    let detail_max = rect.right() - 16.0 - detail_x;
+    if !tile.detail.is_empty() && detail_max > 0.0 {
+        let full = painter.layout_no_wrap(tile.detail.clone(), regular.clone(), muted);
+        let detail = if full.size().x <= detail_max {
+            Some(full)
+        } else if detail_max >= 72.0 {
+            Some(truncated_galley(painter, &tile.detail, regular.clone(), muted, detail_max))
+        } else {
+            None
+        };
+        if let Some(detail) = detail {
+            let detail_top = value_top + first_baseline(&value) - first_baseline(&detail);
+            painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
+        }
     }
     painter.galley(Pos2::new(x, value_top), value, p.foreground);
     if let Some(graph) = &tile.graph {
@@ -1106,10 +1498,12 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
                 });
             }
             paint_area_graph(painter, p, graph_rect, PERF_HISTORY_LEN, graph.y_max, &series);
-            let resp = ui.interact(rect, ui.scope_id().with(("tile_graph", tile.label)), Sense::hover());
-            if resp.hovered() {
-                text_tooltip(resp, p, &graph.tooltip, ui_mono(11.0));
-            }
+        }
+    }
+    if let Some(tip) = &tile.tooltip {
+        let resp = ui.interact(rect, ui.scope_id().with(("tile_graph", tile.label)), Sense::hover());
+        if resp.hovered() {
+            text_tooltip(resp, p, tip, ui_mono(11.0));
         }
     }
     match &tile.foot {
@@ -1131,6 +1525,8 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
 struct Columns {
     cpu: f32,
     memory: Option<f32>,
+    gpu: Option<f32>,
+    vram: Option<f32>,
     disk: Option<f32>,
     pid: Option<f32>,
     name: f32,
@@ -1138,27 +1534,64 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(row: Rect) -> Self {
+    fn new(row: Rect, show_gpu: bool) -> Self {
         let at_least = |width: f32| row.width() >= ui_row(width);
-        let bars = at_least(640.0);
         let mut right = row.right() - ACTION_W;
-        let pid = bars.then_some(right);
-        if bars {
+        if !show_gpu {
+            let bars = at_least(640.0);
+            let pid = bars.then_some(right);
+            if bars {
+                right -= ui_row(PID_W);
+            }
+            let less = if at_least(480.0) { 0.0 } else { TIGHTER_BY };
+            let figure_w = ui_row(FIGURE_W - less);
+            // In a narrow window names need the room more.
+            let disk = at_least(400.0).then_some(right);
+            if disk.is_some() {
+                right -= figure_w;
+            }
+            let memory = at_least(280.0).then_some(right);
+            let cpu = if memory.is_some() { right - figure_w } else { right };
+            let cpu_w = if bars { BAR_W + 12.0 } else { 0.0 } + ui_row(NARROW_CPU_W - less);
+            return Self {
+                cpu,
+                memory,
+                gpu: None,
+                vram: None,
+                disk,
+                pid,
+                name: cpu - cpu_w,
+                bars,
+            };
+        }
+
+        let bars = at_least(780.0);
+        let pid = at_least(720.0).then_some(right);
+        if pid.is_some() {
             right -= ui_row(PID_W);
         }
-        let less = if at_least(480.0) { 0.0 } else { TIGHTER_BY };
+        let less = if at_least(540.0) { 0.0 } else { TIGHTER_BY };
         let figure_w = ui_row(FIGURE_W - less);
-        // In a narrow window names need the room more.
-        let disk = at_least(400.0).then_some(right);
+        let disk = at_least(620.0).then_some(right);
         if disk.is_some() {
             right -= figure_w;
         }
-        let memory = at_least(280.0).then_some(right);
+        let vram = at_least(520.0).then_some(right);
+        if vram.is_some() {
+            right -= ui_row(VRAM_W);
+        }
+        let gpu = at_least(460.0).then_some(right);
+        if gpu.is_some() {
+            right -= ui_row(GPU_W);
+        }
+        let memory = at_least(340.0).then_some(right);
         let cpu = if memory.is_some() { right - figure_w } else { right };
         let cpu_w = if bars { BAR_W + 12.0 } else { 0.0 } + ui_row(NARROW_CPU_W - less);
         Self {
             cpu,
             memory,
+            gpu,
+            vram,
             disk,
             pid,
             name: cpu - cpu_w,
@@ -1167,16 +1600,150 @@ impl Columns {
     }
 }
 
-fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
+struct ListeningPortItem {
+    port: u16,
+    pid: u32,
+    process: String,
+    agent_id: Option<String>,
+    owner_label: String,
+}
+
+fn show_listening_ports_bar(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    view: &mut ProcessPage,
+) -> Option<Action> {
+    let mut seen: HashSet<u16> = HashSet::new();
+    let mut items: Vec<ListeningPortItem> = Vec::new();
+    for proc in &state.processes.snapshot.processes {
+        for &port in &proc.listening_ports {
+            if !seen.insert(port) {
+                continue;
+            }
+            let agent_id = state.agent_of(&proc.owner).map(|id| state.listed_agent(id).to_owned());
+            let owner_label = match agent_id.as_deref().and_then(|id| state.agents.get(id)) {
+                Some(entry) => entry.snapshot.display_title().to_owned(),
+                None => match &proc.owner {
+                    Owner::Paseo => "Paseo".to_owned(),
+                    Owner::Terminal { .. } => "Terminal".to_owned(),
+                    Owner::Script { name, .. } => name.clone(),
+                    Owner::Agent { id, .. } => id.clone(),
+                },
+            };
+            items.push(ListeningPortItem {
+                port,
+                pid: proc.pid,
+                process: proc.name.clone(),
+                agent_id,
+                owner_label,
+            });
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    items.sort_by_key(|i| i.port);
+
+    let mut action = None;
+    list_card(ui, p, |ui| {
+        let (rect, slot) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(34.0)), Sense::hover());
+        let cy = rect.center().y;
+        let mut x = rect.left() + 16.0;
+        let label_w = paint_cached_text(
+            ui.painter(),
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            "Listening",
+            ui_font(Weight::Medium, 11.5),
+            p.foreground_muted,
+        )
+        .width();
+        x += label_w + 12.0;
+
+        let right_limit = rect.right() - 16.0;
+        let chip_font = ui_mono(11.0);
+        let mut shown = 0usize;
+        for item in &items {
+            let chip_label = format!(":{} · {}", item.port, item.process);
+            let galley = truncated_galley(ui.painter(), &chip_label, chip_font.clone(), p.foreground, 150.0);
+            let cw = (galley.size().x + 12.0).ceil();
+            if x + cw > right_limit - 36.0 && shown > 0 {
+                let rem = items.len() - shown;
+                paint_cached_text(
+                    ui.painter(),
+                    Pos2::new(x, cy),
+                    Align2::LEFT_CENTER,
+                    format!("+{rem}"),
+                    ui_mono(10.5),
+                    p.foreground_extra_muted,
+                );
+                break;
+            }
+            let crect = Rect::from_min_size(Pos2::new(x, (cy - 10.0).round()), Vec2::new(cw, 20.0));
+            let resp = ui
+                .interact(crect, slot.id.with(("port", item.port)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let active_filter = view.filter.trim() == format!(":{}", item.port);
+            let fill = if active_filter {
+                Tone::Info.fill(p).gamma_multiply(0.24)
+            } else if resp.hovered() {
+                hover_fill(p)
+            } else {
+                neutral_fill(p)
+            };
+            ui.painter().rect(
+                crect,
+                CornerRadius::same(5),
+                fill,
+                Stroke::new(1.0, if active_filter { Tone::Info.fill(p) } else { p.border }),
+                egui::StrokeKind::Inside,
+            );
+            let text_col = if active_filter { Tone::Info.color(p) } else { p.foreground };
+            ui.painter()
+                .galley(crect.center() - galley.size() * 0.5, galley, text_col);
+            if resp.clicked() {
+                if let Some(aid) = &item.agent_id {
+                    action = Some(Action::Open(aid.clone()));
+                } else {
+                    let next = format!(":{}", item.port);
+                    if view.filter.trim() == next {
+                        view.filter.clear();
+                    } else {
+                        view.filter = next;
+                    }
+                    view.built_from = None;
+                    view.ui_rev = view.ui_rev.wrapping_add(1);
+                }
+            } else if resp.secondary_clicked() {
+                write_clipboard_text(ui.ctx(), &format!("http://localhost:{}", item.port));
+            }
+            let tip = format!(
+                "http://localhost:{}\n{} (PID {}) · {}\nClick to open · Right-click to copy URL",
+                item.port, item.process, item.pid, item.owner_label
+            );
+            text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
+            x += cw + 6.0;
+            shown += 1;
+        }
+    });
+    ui.add_space(10.0);
+    action
+}
+
+fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu: bool) {
     let size = Vec2::new(ui.available_width(), ui_row(32.0));
     let (row, slot) = ui.allocate_exact_size(size, Sense::hover());
     let cy = row.center().y;
-    let columns = Columns::new(row);
+    let columns = Columns::new(row, show_gpu);
     let font = ui_font(Weight::Medium, 12.0);
     let titles = [
         (SortColumn::Name, "Name", Some(row.left() + 16.0)),
         (SortColumn::Cpu, "CPU", Some(columns.cpu)),
         (SortColumn::Memory, "Memory", columns.memory),
+        (SortColumn::Gpu, "GPU", columns.gpu),
+        (SortColumn::Vram, "VRAM", columns.vram),
         (SortColumn::Disk, "Disk", columns.disk),
         (SortColumn::Pid, "PID", columns.pid),
     ];
@@ -1248,6 +1815,8 @@ struct ListContext<'a> {
     confirming: Option<(u32, u64)>,
     /// CPU use that fills a row's bar.
     full_bar: f32,
+    show_gpu: bool,
+    can_end: bool,
 }
 
 /// Sets `still_asking` when the pointer is on the row whose end button waits for a second click.
@@ -1275,7 +1844,7 @@ fn show_row(
     let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
     paint_hover(ui, p, resp.id, rect, radius, hovered);
     flow::opens(&resp);
-    let columns = Columns::new(rect);
+    let columns = Columns::new(rect, list.show_gpu);
     let cy = rect.center().y;
     for level in 0..row.depth {
         let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
@@ -1299,7 +1868,30 @@ fn show_row(
 
     let mut action = (resp.clicked() && row.open.is_some())
         .then(|| Action::Toggle(row.key.clone()));
-    let right = columns.name;
+    let mut right = columns.name;
+    if !row.listening_ports.is_empty() && right - left >= 150.0 {
+        let port_text = match row.listening_ports.as_slice() {
+            [a] => format!(":{a}"),
+            [a, b] => format!(":{a} :{b}"),
+            [a, rest @ ..] => format!(":{a} +{}", rest.len()),
+            [] => String::new(),
+        };
+        let font = ui_mono(10.5);
+        let tone = Tone::Info;
+        let galley = truncated_galley(ui.painter(), &port_text, font, tone.color(p), 96.0);
+        let pw = (galley.size().x + 10.0).ceil();
+        if right - pw - 8.0 > left + 80.0 {
+            let prect = Rect::from_min_size(
+                Pos2::new(right - pw, (cy - 8.0).round()),
+                Vec2::new(pw, 16.0),
+            );
+            ui.painter()
+                .rect_filled(prect, CornerRadius::same(4), tone.fill(p).gamma_multiply(0.14));
+            ui.painter()
+                .galley(prect.center() - galley.size() * 0.5, galley, tone.color(p));
+            right -= pw + 8.0;
+        }
+    }
     let icon_at = Pos2::new(left + 8.0, cy);
     let name_at = left + 24.0;
     let mut pid = None;
@@ -1307,7 +1899,7 @@ fn show_row(
     let name = match &row.kind {
         RowKind::Process { info, is_root } => {
             pid = Some(info.pid);
-            if hovered && info.owner != Owner::Paseo {
+            if hovered && list.can_end && info.owner != Owner::Paseo {
                 let id = (info.pid, info.started);
                 let asked = list.confirming == Some(id);
                 *still_asking |= asked;
@@ -1395,8 +1987,9 @@ fn show_row(
             egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), name)
         });
     }
-    let disk = columns.memory.zip(columns.disk).filter(|_| row.disk.total() >= 512);
-    let disk = disk.map(|(memory, disk)| Rect::from_x_y_ranges(memory + 12.0..=disk, rect.y_range()));
+    let disk_left = columns.vram.or(columns.gpu).or(columns.memory);
+    let disk = disk_left.zip(columns.disk).filter(|_| row.disk.total() >= 512);
+    let disk = disk.map(|(left, disk)| Rect::from_x_y_ranges(left + 12.0..=disk, rect.y_range()));
     if let Some(disk) = disk.filter(|disk| pointer_in(ui, *disk)) {
         let resp = ui.interact(disk, resp.id.with("disk"), Sense::hover());
         tooltip(resp, p, &disk_text(row.disk), None);
@@ -1518,15 +2111,44 @@ fn paint_figures(
     let p = list.p;
     let tone = cpu_tone(row.cpu, list.state.processes.snapshot.cores);
     let idle = row.cpu < 0.5;
-    if columns.bars && !idle {
+    if columns.bars {
         let left = columns.cpu - ui_row(NARROW_CPU_W) - BAR_W + 8.0;
-        let bar = Rect::from_min_size(
-            Pos2::new(left, (cy - 2.0).round()),
-            Vec2::new(BAR_W, 4.0),
-        );
-        let share = row.cpu / list.full_bar;
-        let color = tone.map_or(p.meter(), |tone| tone.fill(p));
-        paint_meter(ui, p, bar, share, color);
+        let owner_hist = list
+            .state
+            .processes
+            .owner_cpu_history
+            .get(&row.key)
+            .filter(|h| h.len() >= 2);
+        let spark_peak = owner_hist.map_or(0.0f32, |h| h.iter().copied().fold(0.0f32, f32::max));
+        if let Some(hist) = owner_hist.filter(|_| spark_peak >= 0.5) {
+            let spark_rect = Rect::from_min_size(
+                Pos2::new(left, (cy - 6.0).round()),
+                Vec2::new(BAR_W, 12.0),
+            );
+            let vals: Vec<f32> = hist.iter().copied().collect();
+            let color = tone.map_or(p.meter(), |t| t.fill(p));
+            let y_max = (spark_peak * 1.15).max(50.0);
+            paint_area_graph(
+                ui.painter(),
+                p,
+                spark_rect,
+                ROW_SPARKLINE_LEN,
+                y_max,
+                &[GraphSeries {
+                    values: &vals,
+                    color,
+                    fill_alpha: 0.20,
+                }],
+            );
+        } else if !idle {
+            let bar = Rect::from_min_size(
+                Pos2::new(left, (cy - 2.0).round()),
+                Vec2::new(BAR_W, 4.0),
+            );
+            let share = row.cpu / list.full_bar;
+            let color = tone.map_or(p.meter(), |tone| tone.fill(p));
+            paint_meter(ui, p, bar, share, color);
+        }
     }
     let color = if idle {
         p.foreground_extra_muted
@@ -1541,6 +2163,30 @@ fn paint_figures(
     paint(columns.cpu, format_cpu(row.cpu), color);
     if let Some(x) = columns.memory {
         paint(x, format_memory(row.memory), p.foreground_muted);
+    }
+    if let Some(x) = columns.gpu {
+        if row.gpu < 0.5 {
+            paint(x, "\u{2014}".to_owned(), p.foreground_extra_muted);
+        } else {
+            let gpu_color = match row.gpu {
+                95.0.. => Tone::Danger.color(p),
+                80.0.. => Tone::Warning.color(p),
+                _ => p.foreground,
+            };
+            paint(x, format_cpu(row.gpu), gpu_color);
+        }
+    }
+    if let Some(x) = columns.vram {
+        if row.vram == 0 {
+            paint(x, "\u{2014}".to_owned(), p.foreground_extra_muted);
+        } else {
+            let vram_color = if row.vram >= 1 << 30 {
+                p.foreground
+            } else {
+                p.foreground_muted
+            };
+            paint(x, format_memory(row.vram), vram_color);
+        }
     }
     let disk = row.disk.total();
     let color = match disk {
@@ -1581,6 +2227,11 @@ mod tests {
                 read: 1024,
                 written: u64::from(pid),
             },
+            gpu: 0.0,
+            vram: 0,
+            live_cwd: None,
+            listening_ports: Vec::new(),
+            open_scratch_paths: Vec::new(),
         }
     }
 
@@ -1593,6 +2244,7 @@ mod tests {
             detail: "0.9 of 32 cores".to_owned(),
             foot: Foot::Meter(0.1, p.meter()),
             graph: None,
+            tooltip: None,
         };
         for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
             for top in [40.0, 131.2] {
@@ -1770,5 +2422,51 @@ mod tests {
         };
         assert_eq!(disk_split(disk), "6.0 read, 88 written");
         assert_eq!(disk_split(DiskUse::default()), "0 read, 0 written");
+    }
+
+    #[test]
+    fn gpu_and_vram_roll_up_and_sort() {
+        let mut state = state();
+        state.processes.snapshot.processes[0].gpu = 5.0;
+        state.processes.snapshot.processes[0].vram = 128 << 20;
+        state.processes.snapshot.processes[2].gpu = 40.0;
+        state.processes.snapshot.processes[2].vram = 2 << 30;
+        state.processes.snapshot.processes[3].gpu = 12.0;
+        state.processes.snapshot.processes[3].vram = 512 << 20;
+
+        let mut by_gpu = ProcessPage {
+            column: SortColumn::Gpu,
+            ..Default::default()
+        };
+        by_gpu.rebuild(&state);
+        assert_eq!(by_gpu.rows[0].gpu, 45.0);
+        assert_eq!(by_gpu.rows[0].vram, (2 << 30) + (128 << 20));
+        assert_eq!(by_gpu.rows[2].gpu, 12.0);
+
+        let mut by_vram = ProcessPage {
+            column: SortColumn::Vram,
+            ..Default::default()
+        };
+        by_vram.rebuild(&state);
+        assert_eq!(by_vram.rows[0].vram, (2 << 30) + (128 << 20));
+        assert_eq!(by_vram.rows[2].vram, 512 << 20);
+
+        // Open process shows its own GPU and VRAM, not its children's.
+        by_vram.filter = "cargo".into();
+        by_vram.rebuild(&state);
+        let claude = by_vram.rows.iter().find(|r| r.key == "10:1").unwrap();
+        let cargo = by_vram.rows.iter().find(|r| r.key == "12:1").unwrap();
+        assert_eq!((claude.gpu, claude.vram), (5.0, 128 << 20));
+        assert_eq!((cargo.gpu, cargo.vram), (40.0, 2 << 30));
+    }
+
+    #[test]
+    fn gpu_columns_only_appear_when_gpu_telemetry_is_present() {
+        let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(860.0, 30.0));
+        let without = Columns::new(row, false);
+        assert!(without.gpu.is_none() && without.vram.is_none());
+        let with = Columns::new(row, true);
+        assert!(with.gpu.is_some() && with.vram.is_some() && with.disk.is_some() && with.pid.is_some());
+        assert!(with.name > 250.0);
     }
 }

@@ -668,6 +668,8 @@ pub struct AppConfig {
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
+    #[serde(default)]
+    pub tabs_on_left: bool,
     /// Lists subagents below the agents that started them.
     #[serde(default)]
     pub list_subagents: bool,
@@ -756,6 +758,7 @@ impl Default for AppConfig {
             workspace_names: WorkspaceNames::Title,
             hide_whitespace: false,
             sidebar_show_agents: false,
+            tabs_on_left: false,
             list_subagents: false,
             show_cpu_use: true,
             new_workspace_isolation: WorkspaceIsolation::default(),

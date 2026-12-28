@@ -217,7 +217,7 @@ pub(crate) fn svg_options() -> &'static usvg::Options<'static> {
     SVG_OPTIONS.get_or_init(|| {
         let mut opt = usvg::Options::default();
         let db = opt.fontdb_mut();
-        // The fonts of the interface come first, so that text matches it.
+        // Prefer interface fonts so text matches the UI.
         let fonts = fastframe_fonts::FontSetup::default()
             .system_fallbacks(false)
             .definitions()

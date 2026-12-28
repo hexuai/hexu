@@ -101,27 +101,33 @@ impl FileStatusBadge {
 }
 
 /// Byte range (`start..end`, guaranteed valid UTF-8 char boundaries) of the changed token span.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WordHighlight {
     pub start: usize,
     pub end: usize,
 }
 
+/// Zero-allocation index into `files[file_idx].hunks[hunk_idx].lines[line_idx]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffLineRef {
+    pub file_idx: u32,
+    pub hunk_idx: u32,
+    pub line_idx: u32,
+}
+
 /// One side of a side-by-side (`SplitLine`) diff row.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SplitCell {
     pub kind: DiffLineKind,
     pub line_num: Option<u32>,
-    pub content: String,
-    pub highlight: Option<WordHighlight>,
+    pub line_ref: DiffLineRef,
 }
 
-/// Pre-flattened row for `ScrollArea::show_rows` virtualization.
-#[derive(Clone, Debug)]
+/// Pre-flattened row for `ScrollArea::show_viewport` virtualization (zero per-line heap allocs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlatDiffRow {
     FileHeader {
         file_idx: usize,
-        path: String,
         status: FileStatusBadge,
         additions: u32,
         deletions: u32,
@@ -130,14 +136,18 @@ pub enum FlatDiffRow {
         hidden: Option<&'static str>,
     },
     HunkHeader {
-        header: String,
+        file_idx: u32,
+        hunk_idx: u32,
+        /// `Some(line_idx)` when the header came from the hunk's first `"header"` line.
+        header_line: Option<u32>,
     },
     UnifiedLine {
         kind: DiffLineKind,
         old_line: Option<u32>,
         new_line: Option<u32>,
-        content: String,
-        highlight: Option<WordHighlight>,
+        line_ref: DiffLineRef,
+        /// Paired opposite-side line index within the same hunk for lazy word-diff highlighting.
+        pair_line: Option<u32>,
     },
     SplitLine {
         left: Option<SplitCell>,
@@ -145,38 +155,16 @@ pub enum FlatDiffRow {
     },
 }
 
-impl FlatDiffRow {
-    fn columns(&self) -> usize {
-        match self {
-            Self::FileHeader { .. } | Self::HunkHeader { .. } => 0,
-            Self::UnifiedLine { content, .. } => display_columns(content),
-            Self::SplitLine { left, right } => [left, right]
-                .into_iter()
-                .flatten()
-                .map(|cell| display_columns(&cell.content))
-                .max()
-                .unwrap_or(0),
-        }
-    }
-
-    /// The highest line number the row shows.
-    fn line_number(&self) -> u32 {
-        let numbers = match self {
-            Self::FileHeader { .. } | Self::HunkHeader { .. } => [None, None],
-            Self::UnifiedLine {
-                old_line, new_line, ..
-            } => [*old_line, *new_line],
-            Self::SplitLine { left, right } => {
-                [left, right].map(|cell| cell.as_ref().and_then(|c| c.line_num))
-            }
-        };
-        numbers.into_iter().flatten().max().unwrap_or(0)
-    }
-}
-
 /// Monospace columns `text` takes. egui draws a tab as four spaces.
-fn display_columns(text: &str) -> usize {
-    text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+#[inline]
+pub fn display_columns(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    if bytes.is_ascii() {
+        let tabs = bytes.iter().filter(|&&b| b == b'\t').count();
+        bytes.len() + tabs * 3
+    } else {
+        text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+    }
 }
 
 /// Compact bitset tracking which diff files are collapsed (supports arbitrary file counts).
@@ -251,15 +239,23 @@ struct DiffFingerprint {
     collapsed_hash: u64,
 }
 
-/// Virtualized diff cache. Re-flattens only when fingerprint changes; steady-state frames
-/// perform zero allocations and zero diff computation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiffVersionKey {
+    version: u64,
+    mode: DiffViewMode,
+    collapsed_hash: u64,
+    single_path_hash: u64,
+    file_count: usize,
+}
+
+/// Virtualized diff cache. Re-flattens only when fingerprint or version changes; steady-state
+/// frames perform zero allocations and zero diff computation.
 #[derive(Clone, Debug, Default)]
 pub struct DiffCache {
     fingerprint: Option<DiffFingerprint>,
+    version_key: Option<DiffVersionKey>,
     rows: Vec<FlatDiffRow>,
-    /// Indices in `rows` of the file headers, which are taller than the other rows.
-    header_rows: Vec<usize>,
-    max_columns: usize,
+    wrapped_offsets: Option<([u32; 4], Vec<f32>)>,
     max_line_number: usize,
     total_additions: u32,
     total_deletions: u32,
@@ -272,13 +268,41 @@ impl DiffCache {
         mode: DiffViewMode,
         collapsed: &CollapsedBitset,
     ) {
-        self.ensure_fresh_inner(files, mode, collapsed, true);
+        self.ensure_fresh_inner(files, 0, mode, collapsed, true);
+    }
+
+    /// O(1) steady-state freshness check keyed on `ExplorerState::diff_version`.
+    pub fn ensure_fresh_versioned(
+        &mut self,
+        files: &[ParsedDiffFile],
+        version: u64,
+        mode: DiffViewMode,
+        collapsed: &CollapsedBitset,
+    ) {
+        self.ensure_fresh_inner(files, version, mode, collapsed, true);
     }
 
     /// Populates the cache for a single file without its repeating `FileHeader` row.
     pub fn ensure_fresh_single(&mut self, file: &ParsedDiffFile, mode: DiffViewMode) {
         self.ensure_fresh_inner(
             std::slice::from_ref(file),
+            0,
+            mode,
+            &CollapsedBitset::default(),
+            false,
+        );
+    }
+
+    /// O(1) steady-state single-file check keyed on `ExplorerState::diff_version`.
+    pub fn ensure_fresh_single_versioned(
+        &mut self,
+        file: &ParsedDiffFile,
+        version: u64,
+        mode: DiffViewMode,
+    ) {
+        self.ensure_fresh_inner(
+            std::slice::from_ref(file),
+            version,
             mode,
             &CollapsedBitset::default(),
             false,
@@ -288,44 +312,94 @@ impl DiffCache {
     fn ensure_fresh_inner(
         &mut self,
         files: &[ParsedDiffFile],
+        version: u64,
         mode: DiffViewMode,
         collapsed: &CollapsedBitset,
         include_headers: bool,
     ) {
+        let collapsed_hash = collapsed.fingerprint_hash();
+        if version != 0 {
+            let single_path_hash = if include_headers {
+                0
+            } else {
+                files
+                    .first()
+                    .map_or(0, |f| fnv_bytes(FNV_OFFSET, f.path.as_bytes()))
+            };
+            let vkey = DiffVersionKey {
+                version,
+                mode,
+                collapsed_hash,
+                single_path_hash,
+                file_count: files.len(),
+            };
+            if self.version_key == Some(vkey) {
+                return;
+            }
+            self.version_key = Some(vkey);
+            self.fingerprint = None;
+        } else {
+            self.version_key = None;
+            let mut total_add: u32 = 0;
+            let mut total_del: u32 = 0;
+            let mut path_hash = FNV_OFFSET;
+            if !include_headers {
+                path_hash = fnv_u64(path_hash, 0x51A6_1E00);
+            }
+            for f in files {
+                total_add = total_add.saturating_add(f.additions);
+                total_del = total_del.saturating_add(f.deletions);
+                path_hash = fnv_bytes(path_hash, f.path.as_bytes());
+                if let Some(st) = f.status.as_deref() {
+                    path_hash = fnv_bytes(path_hash, st.as_bytes());
+                } else {
+                    path_hash = fnv_u64(path_hash, 0);
+                }
+                path_hash = fnv_u64(path_hash, f.hunks.len() as u64);
+                let total_lines: usize = f.hunks.iter().map(|h| h.lines.len()).sum();
+                path_hash = fnv_u64(path_hash, total_lines as u64);
+            }
+            let fp = DiffFingerprint {
+                file_count: files.len(),
+                total_additions: total_add,
+                total_deletions: total_del,
+                path_hash,
+                mode,
+                collapsed_hash,
+            };
+            if self.fingerprint == Some(fp) {
+                return;
+            }
+            self.fingerprint = Some(fp);
+        }
+
         let mut total_add: u32 = 0;
         let mut total_del: u32 = 0;
-        let mut path_hash = FNV_OFFSET;
-        if !include_headers {
-            path_hash = fnv_u64(path_hash, 0x51A6_1E00);
-        }
-        for f in files {
-            total_add = total_add.saturating_add(f.additions);
-            total_del = total_del.saturating_add(f.deletions);
-            path_hash = fnv_bytes(path_hash, f.path.as_bytes());
-            path_hash = fnv_u64(path_hash, u64::from(f.is_loading()));
-            path_hash = fnv_u64(path_hash, f.hunks.len() as u64);
-            if let Some(first_hunk) = f.hunks.first() {
-                path_hash = fnv_u64(path_hash, first_hunk.lines.len() as u64);
+        let mut est_rows: usize = 0;
+        for (file_idx, file) in files.iter().enumerate() {
+            total_add = total_add.saturating_add(file.additions);
+            total_del = total_del.saturating_add(file.deletions);
+            if include_headers {
+                est_rows += 1;
+            }
+            let is_collapsed = include_headers && collapsed.is_collapsed(file_idx);
+            let is_hidden = matches!(file.status.as_deref(), Some("binary" | "too_large"))
+                || file.is_binary
+                || file.is_loading();
+            if !is_collapsed && !is_hidden {
+                for hunk in &file.hunks {
+                    est_rows += 1 + hunk.lines.len();
+                }
             }
         }
-        let fp = DiffFingerprint {
-            file_count: files.len(),
-            total_additions: total_add,
-            total_deletions: total_del,
-            path_hash,
-            mode,
-            collapsed_hash: collapsed.fingerprint_hash(),
-        };
 
-        if self.fingerprint == Some(fp) {
-            return;
-        }
-
-        self.fingerprint = Some(fp);
         self.total_additions = total_add;
         self.total_deletions = total_del;
         self.rows.clear();
-        self.header_rows.clear();
+        self.wrapped_offsets = None;
+        self.rows.reserve(est_rows.saturating_sub(self.rows.capacity()));
+
+        let mut max_line_number = 0u32;
 
         for (file_idx, file) in files.iter().enumerate() {
             let is_collapsed = include_headers && collapsed.is_collapsed(file_idx);
@@ -337,10 +411,8 @@ impl DiffCache {
                 _ => None,
             };
             if include_headers {
-                self.header_rows.push(self.rows.len());
                 self.rows.push(FlatDiffRow::FileHeader {
                     file_idx,
-                    path: file.path.clone(),
                     status: FileStatusBadge::from_file(file),
                     additions: file.additions,
                     deletions: file.deletions,
@@ -351,47 +423,122 @@ impl DiffCache {
             if is_collapsed || hidden.is_some() {
                 continue;
             }
-            for hunk in &file.hunks {
-                // The daemon sends the header as the first line. It has no line number.
-                let (header, lines) = match hunk.lines.split_first() {
-                    Some((first, rest)) if first.kind == "header" => (Some(&first.content), rest),
-                    _ => (hunk.header.as_ref(), hunk.lines.as_slice()),
+            let file_u32 = file_idx as u32;
+            for (hunk_idx, hunk) in file.hunks.iter().enumerate() {
+                let hunk_u32 = hunk_idx as u32;
+                // The daemon sends an unnumbered header first.
+                let (header_line, line_offset, lines) = match hunk.lines.split_first() {
+                    Some((first, rest)) if first.kind == "header" => {
+                        let header = (!first.content.is_empty()).then_some(Some(0u32));
+                        (header, 1u32, rest)
+                    }
+                    _ => {
+                        let header = hunk
+                            .header
+                            .as_deref()
+                            .filter(|h| !h.is_empty())
+                            .map(|_| None);
+                        (header, 0u32, hunk.lines.as_slice())
+                    }
                 };
-                if let Some(header) = header.filter(|header| !header.is_empty()) {
+                if let Some(header_line) = header_line {
                     self.rows.push(FlatDiffRow::HunkHeader {
-                        header: header.clone(),
+                        file_idx: file_u32,
+                        hunk_idx: hunk_u32,
+                        header_line,
                     });
                 }
                 flatten_hunk_lines(
+                    file_u32,
+                    hunk_u32,
+                    line_offset,
                     lines,
                     hunk.old_start,
                     hunk.new_start,
                     mode,
                     &mut self.rows,
+                    &mut max_line_number,
                 );
             }
         }
-        self.max_columns = self.rows.iter().map(FlatDiffRow::columns).max().unwrap_or(0);
-        self.max_line_number = self
-            .rows
-            .iter()
-            .map(FlatDiffRow::line_number)
-            .max()
-            .unwrap_or(0) as usize;
+        self.max_line_number = max_line_number as usize;
     }
 
-    /// The top of row `idx`, where lines are `line_height` tall and file headers `header_height`.
-    pub fn row_top(&self, idx: usize, line_height: f32, header_height: f32) -> f32 {
-        let headers = self.header_rows.partition_point(|&row| row < idx);
-        idx as f32 * line_height + headers as f32 * (header_height - line_height)
+    /// Resolves the line text for a `DiffLineRef` without cloning.
+    #[inline]
+    pub fn line_text<'a>(files: &'a [ParsedDiffFile], r: DiffLineRef) -> &'a str {
+        files
+            .get(r.file_idx as usize)
+            .and_then(|f| f.hunks.get(r.hunk_idx as usize))
+            .and_then(|h| h.lines.get(r.line_idx as usize))
+            .map_or("", |l| l.content.as_str())
     }
 
-    /// Characters in the longest line, for sizing sideways scrolling.
-    pub const fn max_columns(&self) -> usize {
-        self.max_columns
+    /// Resolves the hunk header text without cloning.
+    #[inline]
+    pub fn hunk_header<'a>(
+        files: &'a [ParsedDiffFile],
+        file_idx: u32,
+        hunk_idx: u32,
+        header_line: Option<u32>,
+    ) -> &'a str {
+        let Some(hunk) = files
+            .get(file_idx as usize)
+            .and_then(|f| f.hunks.get(hunk_idx as usize))
+        else {
+            return "";
+        };
+        if let Some(line_idx) = header_line {
+            hunk.lines
+                .get(line_idx as usize)
+                .map_or("", |l| l.content.as_str())
+        } else {
+            hunk.header.as_deref().unwrap_or("")
+        }
     }
 
-    /// The highest line number, for sizing the gutter.
+    /// Computes word-level diff highlight lazily for a visible unified row.
+    #[inline]
+    pub fn unified_highlight(
+        files: &[ParsedDiffFile],
+        kind: DiffLineKind,
+        line_ref: DiffLineRef,
+        pair_line: Option<u32>,
+    ) -> Option<WordHighlight> {
+        let pair_idx = pair_line?;
+        let hunk = files
+            .get(line_ref.file_idx as usize)?
+            .hunks
+            .get(line_ref.hunk_idx as usize)?;
+        let line = hunk.lines.get(line_ref.line_idx as usize)?;
+        let pair = hunk.lines.get(pair_idx as usize)?;
+        match kind {
+            DiffLineKind::Remove => compute_word_diff(&line.content, &pair.content).0,
+            DiffLineKind::Add => compute_word_diff(&pair.content, &line.content).1,
+            DiffLineKind::Context => None,
+        }
+    }
+
+    pub fn wrapped_offsets(
+        &mut self,
+        layout_key: [u32; 4],
+        mut row_height: impl FnMut(&FlatDiffRow) -> f32,
+    ) -> (&[FlatDiffRow], &[f32]) {
+        let (key, offsets) = self.wrapped_offsets.get_or_insert_with(Default::default);
+        if *key != layout_key || offsets.is_empty() {
+            *key = layout_key;
+            offsets.clear();
+            offsets.reserve(self.rows.len() + 1);
+            offsets.push(0.0);
+            let mut top = 0.0;
+            for row in &self.rows {
+                top += row_height(row);
+                offsets.push(top);
+            }
+        }
+        (&self.rows, offsets)
+    }
+
     pub const fn max_line_number(&self) -> usize {
         self.max_line_number
     }
@@ -412,15 +559,20 @@ impl DiffCache {
     }
 }
 
-/// Flattens a hunk's lines into `UnifiedLine` or `SplitLine` rows, pairing adjacent
-/// remove+add blocks in O(N) to pre-compute word-level diff highlights and computing
-/// exact old/new line numbers from `old_start`/`new_start` when omitted by the daemon.
+/// Flattens a hunk's lines into `UnifiedLine` or `SplitLine` rows in O(N) with zero per-line heap
+/// allocations, recording paired line indices for lazy word-diff highlighting and tracking
+/// the largest line number.
+#[allow(clippy::too_many_arguments)]
 fn flatten_hunk_lines(
+    file_idx: u32,
+    hunk_idx: u32,
+    line_offset: u32,
     lines: &[DiffLine],
     old_start: Option<u32>,
     new_start: Option<u32>,
     mode: DiffViewMode,
     out: &mut Vec<FlatDiffRow>,
+    max_line_number: &mut u32,
 ) {
     let mut old_cur = old_start.unwrap_or(1);
     let mut new_cur = new_start.unwrap_or(1);
@@ -432,28 +584,37 @@ fn flatten_hunk_lines(
             let l = &lines[i];
             let old_no = l.old_line_number.or(Some(old_cur));
             let new_no = l.new_line_number.or(Some(new_cur));
-            old_cur = old_no.unwrap_or(old_cur) + 1;
-            new_cur = new_no.unwrap_or(new_cur) + 1;
+            if let Some(no) = old_no {
+                old_cur = no + 1;
+                *max_line_number = (*max_line_number).max(no);
+            }
+            if let Some(no) = new_no {
+                new_cur = no + 1;
+                *max_line_number = (*max_line_number).max(no);
+            }
+            let line_ref = DiffLineRef {
+                file_idx,
+                hunk_idx,
+                line_idx: line_offset + i as u32,
+            };
             match mode {
                 DiffViewMode::Unified => out.push(FlatDiffRow::UnifiedLine {
                     kind: DiffLineKind::Context,
                     old_line: old_no,
                     new_line: new_no,
-                    content: l.content.clone(),
-                    highlight: None,
+                    line_ref,
+                    pair_line: None,
                 }),
                 DiffViewMode::Split => out.push(FlatDiffRow::SplitLine {
                     left: Some(SplitCell {
                         kind: DiffLineKind::Context,
                         line_num: old_no,
-                        content: l.content.clone(),
-                        highlight: None,
+                        line_ref,
                     }),
                     right: Some(SplitCell {
                         kind: DiffLineKind::Context,
                         line_num: new_no,
-                        content: l.content.clone(),
-                        highlight: None,
+                        line_ref,
                     }),
                 }),
             }
@@ -461,7 +622,7 @@ fn flatten_hunk_lines(
             continue;
         }
 
-        // Collect contiguous run of Remove lines followed immediately by Add lines.
+        // Collect contiguous Remove lines immediately followed by Add lines.
         let rem_start = i;
         while i < n && DiffLineKind::from_protocol(&lines[i].kind) == DiffLineKind::Remove {
             i += 1;
@@ -475,76 +636,83 @@ fn flatten_hunk_lines(
 
         let rems = &lines[rem_start..rem_end];
         let adds = &lines[add_start..add_end];
-        let rem_nums: Vec<Option<u32>> = rems
-            .iter()
-            .map(|l| {
-                let no = l.old_line_number.or(Some(old_cur));
-                old_cur = no.unwrap_or(old_cur) + 1;
-                no
-            })
-            .collect();
-        let add_nums: Vec<Option<u32>> = adds
-            .iter()
-            .map(|l| {
-                let no = l.new_line_number.or(Some(new_cur));
-                new_cur = no.unwrap_or(new_cur) + 1;
-                no
-            })
-            .collect();
         let paired = rems.len().min(adds.len());
 
         match mode {
             DiffViewMode::Unified => {
-                // Pre-compute paired word highlights so both removed and added lines glow.
-                let mut add_highlights: Vec<Option<WordHighlight>> = Vec::with_capacity(paired);
-                for idx in 0..rems.len() {
-                    let hl = if idx < paired {
-                        let (rem_hl, add_hl) =
-                            compute_word_diff(&rems[idx].content, &adds[idx].content);
-                        add_highlights.push(add_hl);
-                        rem_hl
-                    } else {
-                        None
-                    };
-                    let l = &rems[idx];
+                for (idx, l) in rems.iter().enumerate() {
+                    let no = l.old_line_number.or(Some(old_cur));
+                    if let Some(v) = no {
+                        old_cur = v + 1;
+                        *max_line_number = (*max_line_number).max(v);
+                    }
+                    let pair_line = (idx < paired).then_some(line_offset + (add_start + idx) as u32);
                     out.push(FlatDiffRow::UnifiedLine {
                         kind: DiffLineKind::Remove,
-                        old_line: rem_nums[idx],
+                        old_line: no,
                         new_line: None,
-                        content: l.content.clone(),
-                        highlight: hl,
+                        line_ref: DiffLineRef {
+                            file_idx,
+                            hunk_idx,
+                            line_idx: line_offset + (rem_start + idx) as u32,
+                        },
+                        pair_line,
                     });
                 }
                 for (idx, l) in adds.iter().enumerate() {
-                    let hl = add_highlights.get(idx).copied().flatten();
+                    let no = l.new_line_number.or(Some(new_cur));
+                    if let Some(v) = no {
+                        new_cur = v + 1;
+                        *max_line_number = (*max_line_number).max(v);
+                    }
+                    let pair_line = (idx < paired).then_some(line_offset + (rem_start + idx) as u32);
                     out.push(FlatDiffRow::UnifiedLine {
                         kind: DiffLineKind::Add,
                         old_line: None,
-                        new_line: add_nums[idx],
-                        content: l.content.clone(),
-                        highlight: hl,
+                        new_line: no,
+                        line_ref: DiffLineRef {
+                            file_idx,
+                            hunk_idx,
+                            line_idx: line_offset + (add_start + idx) as u32,
+                        },
+                        pair_line,
                     });
                 }
             }
             DiffViewMode::Split => {
                 let rows_count = rems.len().max(adds.len());
                 for idx in 0..rows_count {
-                    let (rem_hl, add_hl) = if idx < paired {
-                        compute_word_diff(&rems[idx].content, &adds[idx].content)
-                    } else {
-                        (None, None)
-                    };
-                    let left = rems.get(idx).map(|l| SplitCell {
-                        kind: DiffLineKind::Remove,
-                        line_num: rem_nums[idx],
-                        content: l.content.clone(),
-                        highlight: rem_hl,
+                    let left = rems.get(idx).map(|l| {
+                        let no = l.old_line_number.or(Some(old_cur));
+                        if let Some(v) = no {
+                            old_cur = v + 1;
+                            *max_line_number = (*max_line_number).max(v);
+                        }
+                        SplitCell {
+                            kind: DiffLineKind::Remove,
+                            line_num: no,
+                            line_ref: DiffLineRef {
+                                file_idx,
+                                hunk_idx,
+                                line_idx: line_offset + (rem_start + idx) as u32,
+                            },
+                        }
                     });
-                    let right = adds.get(idx).map(|l| SplitCell {
-                        kind: DiffLineKind::Add,
-                        line_num: add_nums[idx],
-                        content: l.content.clone(),
-                        highlight: add_hl,
+                    let right = adds.get(idx).map(|l| {
+                        let no = l.new_line_number.or(Some(new_cur));
+                        if let Some(v) = no {
+                            new_cur = v + 1;
+                            *max_line_number = (*max_line_number).max(v);
+                        }
+                        SplitCell {
+                            kind: DiffLineKind::Add,
+                            line_num: no,
+                            line_ref: DiffLineRef {
+                                file_idx,
+                                hunk_idx,
+                                line_idx: line_offset + (add_start + idx) as u32,
+                            },
+                        }
                     });
                     out.push(FlatDiffRow::SplitLine { left, right });
                 }
@@ -553,10 +721,18 @@ fn flatten_hunk_lines(
     }
 }
 
+/// Skip token-level highlights on minified/huge lines to keep visible rendering instant.
+const MAX_WORD_DIFF_BYTES: usize = 4_096;
+
 /// Fast O(N) linear common-prefix / common-suffix word-level diff highlighter.
 /// Returns byte ranges `(old_highlight, new_highlight)` snapped to UTF-8 and word boundaries.
 pub fn compute_word_diff(old: &str, new: &str) -> (Option<WordHighlight>, Option<WordHighlight>) {
-    if old.is_empty() || new.is_empty() || old == new {
+    if old.is_empty()
+        || new.is_empty()
+        || old == new
+        || old.len() > MAX_WORD_DIFF_BYTES
+        || new.len() > MAX_WORD_DIFF_BYTES
+    {
         return (None, None);
     }
 
@@ -921,6 +1097,7 @@ enum TreeNode {
         dir_path: String,
         name: String,
         children: Vec<TreeNode>,
+        dir_index: HashMap<String, usize>,
         additions: u32,
         deletions: u32,
     },
@@ -983,6 +1160,7 @@ impl TreeNode {
                 mut children,
                 mut additions,
                 mut deletions,
+                ..
             } => {
                 if !is_root {
                     while children.len() == 1 && children[0].is_dir() {
@@ -993,6 +1171,7 @@ impl TreeNode {
                             children: grand_children,
                             additions: ca,
                             deletions: cd,
+                            ..
                         } = only
                         {
                             if name.is_empty() {
@@ -1016,6 +1195,7 @@ impl TreeNode {
                     dir_path,
                     name,
                     children,
+                    dir_index: HashMap::new(),
                     additions,
                     deletions,
                 }
@@ -1026,41 +1206,45 @@ impl TreeNode {
 
 fn insert_tree_file(
     children: &mut Vec<TreeNode>,
+    dir_index: &mut HashMap<String, usize>,
     prefix: &str,
     rest: &str,
     file_idx: usize,
     file: &ParsedDiffFile,
 ) {
     if let Some((segment, tail)) = rest.split_once('/') {
-        let dir_path = if prefix.is_empty() {
-            segment.to_owned()
+        let idx = if let Some(&existing) = dir_index.get(segment) {
+            existing
         } else {
-            format!("{prefix}/{segment}")
-        };
-        let pos = children
-            .iter()
-            .position(|c| matches!(c, TreeNode::Dir { name, .. } if name == segment));
-        let idx = match pos {
-            Some(i) => i,
-            None => {
-                children.push(TreeNode::Dir {
-                    dir_path: dir_path.clone(),
-                    name: segment.to_owned(),
-                    children: Vec::new(),
-                    additions: 0,
-                    deletions: 0,
-                });
-                children.len() - 1
-            }
+            let dir_path = if prefix.is_empty() {
+                segment.to_owned()
+            } else {
+                let mut path = String::with_capacity(prefix.len() + 1 + segment.len());
+                path.push_str(prefix);
+                path.push('/');
+                path.push_str(segment);
+                path
+            };
+            let idx = children.len();
+            dir_index.insert(segment.to_owned(), idx);
+            children.push(TreeNode::Dir {
+                dir_path,
+                name: segment.to_owned(),
+                children: Vec::new(),
+                dir_index: HashMap::new(),
+                additions: 0,
+                deletions: 0,
+            });
+            idx
         };
         if let TreeNode::Dir {
             children: sub,
+            dir_index: sub_index,
             dir_path: full,
             ..
         } = &mut children[idx]
         {
-            let next_prefix = full.clone();
-            insert_tree_file(sub, &next_prefix, tail, file_idx, file);
+            insert_tree_file(sub, sub_index, full, tail, file_idx, file);
         }
     } else {
         children.push(TreeNode::File {
@@ -1147,6 +1331,7 @@ fn collect_folder_paths(node: &TreeNode, out: &mut Vec<String>) {
 #[derive(Clone, Debug, Default)]
 pub struct DiffTreeCache {
     fingerprint: Option<DiffTreeFingerprint>,
+    version_key: Option<(u64, u64, usize)>,
     rows: Vec<DiffTreeRow>,
     folder_paths: Vec<String>,
     total_additions: u32,
@@ -1159,47 +1344,87 @@ impl DiffTreeCache {
         files: &[ParsedDiffFile],
         collapsed_folders: &BTreeSet<String>,
     ) {
+        self.ensure_fresh_inner(files, 0, collapsed_folders, 0);
+    }
+
+    /// O(1) steady-state check keyed on `ExplorerState::diff_version` and `collapsed_version`.
+    pub fn ensure_fresh_versioned(
+        &mut self,
+        files: &[ParsedDiffFile],
+        version: u64,
+        collapsed_folders: &BTreeSet<String>,
+        collapsed_version: u64,
+    ) {
+        self.ensure_fresh_inner(files, version, collapsed_folders, collapsed_version);
+    }
+
+    fn ensure_fresh_inner(
+        &mut self,
+        files: &[ParsedDiffFile],
+        version: u64,
+        collapsed_folders: &BTreeSet<String>,
+        collapsed_version: u64,
+    ) {
+        if version != 0 {
+            let vkey = (version, collapsed_version, files.len());
+            if self.version_key == Some(vkey) {
+                return;
+            }
+            self.version_key = Some(vkey);
+            self.fingerprint = None;
+        } else {
+            self.version_key = None;
+            let mut total_add: u32 = 0;
+            let mut total_del: u32 = 0;
+            let mut files_hash = FNV_OFFSET;
+            for f in files {
+                total_add = total_add.saturating_add(f.additions);
+                total_del = total_del.saturating_add(f.deletions);
+                files_hash = fnv_bytes(files_hash, f.path.as_bytes());
+                files_hash = fnv_u64(files_hash, u64::from(f.additions));
+                files_hash = fnv_u64(files_hash, u64::from(f.deletions));
+                files_hash = fnv_u64(files_hash, FileStatusBadge::from_file(f) as u64);
+            }
+            let mut collapsed_hash = FNV_OFFSET;
+            for dir in collapsed_folders {
+                collapsed_hash = fnv_bytes(collapsed_hash, dir.as_bytes());
+                collapsed_hash = fnv_u64(collapsed_hash, 0xff);
+            }
+            let fp = DiffTreeFingerprint {
+                file_count: files.len(),
+                total_additions: total_add,
+                total_deletions: total_del,
+                files_hash,
+                collapsed_hash,
+            };
+            if self.fingerprint == Some(fp) {
+                return;
+            }
+            self.fingerprint = Some(fp);
+        }
+
         let mut total_add: u32 = 0;
         let mut total_del: u32 = 0;
-        let mut files_hash = FNV_OFFSET;
         for f in files {
             total_add = total_add.saturating_add(f.additions);
             total_del = total_del.saturating_add(f.deletions);
-            files_hash = fnv_bytes(files_hash, f.path.as_bytes());
-            files_hash = fnv_u64(files_hash, u64::from(f.additions));
-            files_hash = fnv_u64(files_hash, u64::from(f.deletions));
-            files_hash = fnv_u64(files_hash, FileStatusBadge::from_file(f) as u64);
         }
-        let mut collapsed_hash = FNV_OFFSET;
-        for dir in collapsed_folders {
-            collapsed_hash = fnv_bytes(collapsed_hash, dir.as_bytes());
-            collapsed_hash = fnv_u64(collapsed_hash, 0xff);
-        }
-        let fp = DiffTreeFingerprint {
-            file_count: files.len(),
-            total_additions: total_add,
-            total_deletions: total_del,
-            files_hash,
-            collapsed_hash,
-        };
-        if self.fingerprint == Some(fp) {
-            return;
-        }
-        self.fingerprint = Some(fp);
         self.total_additions = total_add;
         self.total_deletions = total_del;
         self.rows.clear();
         self.folder_paths.clear();
 
         let mut root_children = Vec::new();
+        let mut root_index = HashMap::new();
         for (idx, file) in files.iter().enumerate() {
             let trimmed = file.path.trim_start_matches('/');
-            insert_tree_file(&mut root_children, "", trimmed, idx, file);
+            insert_tree_file(&mut root_children, &mut root_index, "", trimmed, idx, file);
         }
         let mut root = TreeNode::Dir {
             dir_path: String::new(),
             name: String::new(),
             children: root_children,
+            dir_index: root_index,
             additions: 0,
             deletions: 0,
         };
@@ -1258,6 +1483,7 @@ pub struct ExplorerViewState {
     pub diff_mode: DiffViewMode,
     pub collapsed: CollapsedBitset,
     pub collapsed_folders: BTreeSet<String>,
+    pub collapsed_folders_version: u64,
     /// File path currently opened for diff inspection from the Changes tree.
     pub selected_diff_file: Option<String>,
     /// Files to fold once the changes have loaded.
@@ -1563,13 +1789,19 @@ mod tests {
         for (mode, rows) in [(DiffViewMode::Unified, 8), (DiffViewMode::Split, 8)] {
             cache.ensure_fresh(&files, mode, &CollapsedBitset::default());
             assert_eq!(cache.rows().len(), rows);
-            assert_eq!(cache.max_columns(), 10);
             assert_eq!(cache.max_line_number(), 100);
-            // Rows: file header, hunk header, three lines, file header, hunk header, line.
-            assert_eq!(cache.row_top(0, 20.0, 30.0), 0.0);
-            assert_eq!(cache.row_top(1, 20.0, 30.0), 30.0);
-            assert_eq!(cache.row_top(5, 20.0, 30.0), 110.0);
-            assert_eq!(cache.row_top(8, 20.0, 30.0), 180.0);
+            let (_, offsets) = cache.wrapped_offsets([1; 4], |row| match row {
+                FlatDiffRow::FileHeader { .. } => 30.0,
+                FlatDiffRow::HunkHeader { .. } => 20.0,
+                _ => 40.0,
+            });
+            assert_eq!(
+                offsets,
+                &[0.0, 30.0, 50.0, 90.0, 130.0, 170.0, 200.0, 220.0, 260.0]
+            );
+            cache.wrapped_offsets([1; 4], |_| panic!("unchanged layout was measured again"));
+            let (_, offsets) = cache.wrapped_offsets([2; 4], |_| 20.0);
+            assert_eq!(offsets.last(), Some(&160.0));
         }
     }
 
@@ -1854,5 +2086,54 @@ mod tests {
         ];
         cache.ensure_fresh("/repo", ".", &after, "zeta");
         assert_eq!(cache.indices(), &[1]);
+    }
+
+    #[test]
+    fn large_diff_tree_and_cache_build_fast_without_cloning_lines() {
+        let files: Vec<ParsedDiffFile> = (0..300)
+            .map(|i| {
+                let path = format!("src/dir_{}/sub_{}/file_{i}.rs", i % 20, i % 5);
+                file(
+                    &path,
+                    &[
+                        ("context", "let before = 1;"),
+                        ("remove", "let value = old_name(before);"),
+                        ("add", "let value = new_name(before);"),
+                        ("context", "return value;"),
+                    ],
+                )
+            })
+            .collect();
+
+        let mut tree = DiffTreeCache::default();
+        let collapsed_dirs = BTreeSet::new();
+        tree.ensure_fresh_versioned(&files, 1, &collapsed_dirs, 0);
+        assert!(tree.rows().len() > 300);
+
+        let mut diff = DiffCache::default();
+        let collapsed = CollapsedBitset::default();
+        diff.ensure_fresh_versioned(&files, 1, DiffViewMode::Unified, &collapsed);
+        // 300 files * (1 file header + 1 hunk header + 4 lines) = 1800 rows.
+        assert_eq!(diff.rows().len(), 1800);
+
+        // Verify lazy word highlight resolves on demand for paired remove/add rows.
+        let FlatDiffRow::UnifiedLine {
+            kind,
+            line_ref,
+            pair_line,
+            ..
+        } = diff.rows()[3]
+        else {
+            panic!("expected remove row");
+        };
+        assert_eq!(kind, DiffLineKind::Remove);
+        let hl = DiffCache::unified_highlight(&files, kind, line_ref, pair_line)
+            .expect("paired remove row should produce a word highlight");
+        assert_eq!(&DiffCache::line_text(&files, line_ref)[hl.start..hl.end], "old_name");
+
+        // Huge minified lines skip word-diff scanning cleanly.
+        let huge_a = format!("prefix_{}_suffix", "a".repeat(10_000));
+        let huge_b = format!("prefix_{}_suffix", "b".repeat(10_000));
+        assert_eq!(compute_word_diff(&huge_a, &huge_b), (None, None));
     }
 }

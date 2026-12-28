@@ -8,6 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod samples;
+mod sid;
+mod silk;
+use sid::Patch;
+
 const RATE: usize = 48_000;
 const DT: f32 = 1.0 / RATE as f32;
 /// Frames made at a time, 10 ms.
@@ -17,6 +22,7 @@ const AHEAD: f64 = 0.12;
 /// Behind by more seconds than this, the music leaves out what it missed.
 const MAX_LATE: f64 = 0.25;
 const MAX_VOICES: usize = 96;
+const CROSSFADE: usize = RATE * 2;
 /// A player that ends sooner cannot play this, and the next one is tried.
 const PLAYS: Duration = Duration::from_secs(5);
 
@@ -29,6 +35,12 @@ fn sine(turns: f32) -> f32 {
     ((turns - turns.floor()) * TAU).sin()
 }
 
+fn grain(sample: usize) -> f32 {
+    let n = (sample as u32).wrapping_mul(0x9e3779b9);
+    let bits = (n ^ (n >> 16)).wrapping_mul(0x85ebca6b);
+    bits as i32 as f32 / 2147483648.0
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tone {
     Note(Touch),
@@ -37,12 +49,32 @@ enum Tone {
     Pedal,
     Felt,
     Pulse,
+    Strings,
     Swell,
     Chank,
     Bass,
     Rim,
     Steelpan,
     Shaker,
+    Keys,
+    Brush,
+    Sid(Patch),
+    Marimba,
+    HandDrum,
+    Erhu {
+        from: f32,
+    },
+    Guzheng,
+    Dizi,
+    Pipa,
+    Chime,
+    Brass,
+    Upright,
+    Kick,
+    Clap,
+    Hat,
+    SynthBass,
+    Organ,
 }
 
 struct Voice {
@@ -58,6 +90,7 @@ struct Voice {
     release: Option<usize>,
     /// Frames it lasts.
     life: usize,
+    cursor: f64,
     phase: f32,
     second: f32,
     /// Two levels that fall with every frame, and by how much.
@@ -81,15 +114,33 @@ impl Voice {
             Tone::Note(Touch::Done) => (0.75, 0.10, 0.6),
             Tone::Note(Touch::Fail) => (0.28, 0.16, 0.3),
             Tone::Pad(_) => (1.0, 1.0, 0.4),
-            Tone::Felt => (0.85, 0.08, 0.52),
+            Tone::Felt => (1.25, 0.08, 0.43),
             Tone::Pedal => (0.32, 0.022, 0.10),
-            Tone::Pulse => (0.21, 0.06, 0.44),
+            Tone::Pulse => (0.14, 0.047, 0.18),
             Tone::Swell => (1.25, 0.13, 0.48),
+            Tone::Strings => (1.5, 0.12, 0.46),
             Tone::Chank => (0.050, 0.016, 0.25),
             Tone::Bass => (0.48, 0.10, 0.09),
             Tone::Rim => (0.038, 0.008, 0.26),
-            Tone::Steelpan => (0.38, 0.075, 0.32),
+            Tone::Steelpan => (0.38, 0.075, 0.25),
             Tone::Shaker => (0.025, 0.012, 0.06),
+            Tone::Keys => (0.52, 0.12, 0.32),
+            Tone::Brush => (0.072, 0.025, 0.09),
+            Tone::Sid(patch) => patch.envelope(),
+            Tone::Marimba => (0.26, 0.027, 0.07),
+            Tone::HandDrum => (0.093, 0.021, 0.15),
+            Tone::Erhu { .. } => (1.0, 0.14, 0.24),
+            Tone::Guzheng => (1.0, 0.05, 0.36),
+            Tone::Dizi => (1.4, 0.045, 0.35),
+            Tone::Pipa => (0.135, 0.023, 0.18),
+            Tone::Chime => (0.93, 0.20, 0.46),
+            Tone::Brass => (0.68, 0.055, 0.15),
+            Tone::Upright => (0.23, 0.017, 0.04),
+            Tone::Kick => (0.118, 0.018, 0.005),
+            Tone::Clap => (0.066, 0.007, 0.14),
+            Tone::Hat => (0.036, 0.009, 0.04),
+            Tone::SynthBass => (0.16, 0.047, 0.055),
+            Tone::Organ => (0.115, 0.013, 0.12),
         };
         let angle = (pan.clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
         Self {
@@ -102,6 +153,7 @@ impl Voice {
             age: 0,
             release: None,
             life: (seconds * RATE as f32) as usize,
+            cursor: 0.0,
             phase: 0.0,
             second: 0.0,
             slow: 1.0,
@@ -162,20 +214,49 @@ impl Voice {
             }
             Tone::Pad(SoundStyle::Focus) => {
                 let swell = rise(2.5) * (left / 2.6).min(1.0);
-                (1.0016, 1.0, (sine(self.phase) + sine(self.second)) * swell * 0.39)
+                let breath = 0.12 * sine(0.23 * t + self.hz * 0.02);
+                (1.0016, 1.0, (sine(self.phase) + sine(self.second)) * swell * (0.59 + breath))
             }
-            Tone::Pad(SoundStyle::Classic | SoundStyle::Drive | SoundStyle::Reggae) => {
+            Tone::Pad(_) => {
                 let swell = rise(2.2) * (left / 3.0).min(1.0);
                 let warm = |phase: f32| sine(phase) + 0.18 * sine(2.0 * phase) + 0.07 * sine(3.0 * phase);
                 (1.0035, 1.0, (warm(self.phase) + warm(self.second)) * 0.5 * swell)
             }
             Tone::Felt => {
-                let hammer = sine(self.second) * 0.18 * self.fast;
-                (2.008, 1.0, (sine(self.phase) + hammer) * self.slow * rise(0.065))
+                let body = self.piano() + 0.17 * sine(self.phase) * self.slow * rise(0.024);
+                (1.0, 1.0, body * rise(0.005) * (left / 0.24).min(1.0))
+            }
+            Tone::Strings => {
+                let bow = rise(0.30) * (left / 0.65).min(1.0);
+                (1.0, 1.0, self.strings() * bow)
             }
             Tone::Pulse => {
-                let body = sine(self.phase + 0.17 * sine(self.second) * self.fast);
-                (2.0, 1.0, body * self.slow * rise(0.009))
+                let sync = sine(self.phase + self.fast * 0.62 * sine(self.second));
+                let bite = (2.8 * sync).tanh() + 0.29 * sine(self.phase * 3.0);
+                (2.0, 1.0, bite * self.slow * rise(0.003))
+            }
+            Tone::Clap => {
+                let burst = if t < 0.033 { (1.0 - (t * 90.0).fract()).powi(3) } else { 0.0 };
+                let sand = grain(self.age / 4) - 0.45 * grain(self.age / 10);
+                (1.0, 1.0, sand * (burst + self.slow * 0.63) * rise(0.001))
+            }
+            Tone::Kick => {
+                let thump = sine(self.phase) + 0.16 * self.fast * grain(self.age);
+                (1.0, 1.0 + 3.4 * self.fast, (1.55 * thump).tanh() * self.slow * rise(0.001))
+            }
+            Tone::Hat => {
+                let hiss = grain(self.age) - grain(self.age - 1);
+                (1.0, 1.0, (hiss + 0.22 * sine(self.phase)) * self.slow * rise(0.001))
+            }
+            Tone::SynthBass => {
+                let sweep = 0.28 + 2.7 * self.fast;
+                let growl = sine(self.phase + sweep * sine(self.second));
+                let sub = sine(self.phase) + 0.4 * sine(2.0 * self.phase);
+                (2.0, 1.0, (1.4 * growl + sub).tanh() * self.slow * rise(0.006))
+            }
+            Tone::Organ => {
+                let pipes = sine(self.phase) + 0.52 * sine(self.second) + 0.35 * sine(3.0 * self.phase);
+                (2.004, 1.0, pipes * rise(0.005) * self.slow)
             }
             Tone::Pedal => {
                 let bass = sine(self.phase) + 0.24 * sine(self.second);
@@ -186,8 +267,10 @@ impl Voice {
                 (2.003, 1.0 + 0.08 * self.fast, bloom * self.slow * rise(0.16))
             }
             Tone::Chank => {
-                let string = sine(self.phase + 0.21 * self.fast * sine(self.second));
-                (3.006, 1.0, (string + 0.42 * sine(self.phase * 2.0)) * rise(0.002) * self.slow)
+                let pick = grain(self.age) * 0.29 * self.fast;
+                let string = sine(self.phase + 0.36 * self.fast * sine(self.second));
+                let body = string + 0.52 * sine(2.0 * self.phase) + 0.29 * sine(4.0 * self.phase);
+                (3.006, 1.0, (body * self.slow + pick) * rise(0.001))
             }
             Tone::Bass => {
                 let body = sine(self.phase) + 0.38 * sine(self.second) + 0.13 * sine(self.phase * 3.0) * self.fast;
@@ -198,15 +281,51 @@ impl Voice {
                 (3.73, 1.0, click * rise(0.001) * self.slow)
             }
             Tone::Steelpan => {
-                // A short, inharmonic mallet strike above the tuned octave and twelfth.
-                let body = 0.80 * sine(self.phase) + 0.47 * sine(self.second) * self.slow;
-                let ring = 0.32 * sine(3.01 * self.hz * t) + 0.19 * sine(4.47 * self.hz * t);
-                let strike = ring + 0.14 * sine(6.22 * self.hz * t);
-                (2.006, 1.0 + 0.012 * self.fast, rise(0.002) * (body * self.slow + strike * self.fast))
+                let ring = (sine(self.phase) + 0.41 * sine(self.second)) * self.slow;
+                (2.006, 1.0, self.pan_drum() * 1.61 + ring * 0.37 * rise(0.007))
             }
             Tone::Shaker => {
                 let grain = sine(self.phase + 2.2 * sine(self.second));
                 (1.413, 1.0, grain * rise(0.004) * self.slow)
+            }
+            Tone::Keys => {
+                let strings = sine(self.phase) + 0.30 * sine(self.second) + 0.2 * sine(3.0 * self.phase);
+                let hammer = 0.2 * sine(4.02 * self.hz * t) + 0.047 * grain(self.age);
+                (2.004, 1.0, (strings * self.slow + hammer * self.fast) * rise(0.006))
+            }
+            Tone::Brass => {
+                let bend = 1.0 - 0.048 * self.fast + 0.006 * sine(5.7 * t) * rise(0.3);
+                let breath = rise(0.027) * (left / 0.097).min(1.0);
+                (1.0, 1.0, self.trumpet(bend) * breath)
+            }
+            Tone::Upright => {
+                let body = self.upright() + 0.22 * sine(self.phase) * self.slow;
+                (1.0, 1.0, body * rise(0.002) * (left / 0.12).min(1.0))
+            }
+            Tone::Brush => {
+                let sand = grain(self.age) - 0.6 * grain(self.age - 1);
+                let ride = sine(self.phase) + 0.67 * sine(self.second);
+                (1.483, 1.0, (sand + 0.32 * ride) * rise(0.007) * self.slow)
+            }
+            Tone::Sid(ref mut patch) => {
+                let (bend, sample) = patch.next(self.age - 1, self.phase, self.hz, self.fast);
+                (1.0, bend, sample * self.slow * rise(0.002))
+            }
+            Tone::Marimba => {
+                let bar = self.marimba() + 0.22 * sine(self.phase) * self.slow;
+                (1.0, 1.0, bar * (left / 0.13).min(1.0))
+            }
+            Tone::HandDrum => {
+                let skin = sine(self.phase) + 0.47 * sine(self.second) * self.fast;
+                (1.59, 1.0 + 0.56 * self.fast, skin * self.slow * rise(0.002))
+            }
+            Tone::Erhu { from } => (1.0, 1.0, self.erhu(t, left, from)),
+            Tone::Guzheng => (1.0, 1.0, self.guzheng(t)),
+            Tone::Dizi => self.dizi(t, left),
+            Tone::Pipa => (2.005, 1.0 + 0.008 * self.fast, self.pipa(t)),
+            Tone::Chime => {
+                let bronze = sine(self.phase) + 0.39 * sine(self.second) + 0.18 * sine(4.12 * self.hz * t) * self.fast;
+                (2.73, 1.0, bronze * rise(0.008) * self.slow)
             }
         };
         let step = self.hz * bend * DT;
@@ -226,11 +345,7 @@ struct Hall {
 
 impl Hall {
     fn new() -> Self {
-        Self {
-            lines: [1933, 2467, 3181, 3697].map(|len| vec![0.0; len]),
-            at: [0; 4],
-            dull: [0.0; 4],
-        }
+        Self { lines: [1933, 2467, 3181, 3697].map(|len| vec![0.0; len]), at: [0; 4], dull: [0.0; 4] }
     }
 
     fn next(&mut self, left: f32, right: f32) -> (f32, f32) {
@@ -302,7 +417,13 @@ fn arrange(notes: &mut Vec<Note>, style: SoundStyle) {
     notes.truncate(used);
 }
 
+struct Fade {
+    previous: Box<Synth>,
+    elapsed: usize,
+}
+
 pub struct Synth {
+    fade: Option<Fade>,
     voices: Vec<Voice>,
     /// Notes that start after the current block.
     upcoming: Vec<Note>,
@@ -321,6 +442,7 @@ pub struct Synth {
 impl Synth {
     pub fn new() -> Self {
         Self {
+            fade: None,
             voices: Vec::new(),
             upcoming: Vec::new(),
             hall: Hall::new(),
@@ -355,11 +477,14 @@ impl Synth {
             }
         }
         self.chord = Some(now);
+        if !matches!(style, SoundStyle::Orbit | SoundStyle::Focus | SoundStyle::Classic) {
+            return;
+        }
         for (i, midi) in key.chord_at(clock).into_iter().enumerate() {
             let pan = [0.0, -0.5, 0.5, 0.15][i];
             let bed = match style {
-                SoundStyle::Drive => 0.55,
-                SoundStyle::Reggae => 0.20,
+                SoundStyle::Classic => 0.42,
+                SoundStyle::Focus => 0.38,
                 _ => 1.0,
             };
             let gain = [0.10, 0.075, 0.065, 0.05][i] * bed;
@@ -388,11 +513,97 @@ impl Synth {
             // Extra accents fall on the same grid as the agents' notes.
             if matches!(n, 3 | 11) {
                 let gain = if score.style == SoundStyle::Focus { 0.024 } else { 0.082 };
-                if self.load.cpu > 0.02 {
-                    self.add(Voice::new(Tone::Felt, pitch(3), gain * self.load.cpu, -pan, wait, 1.8));
+                if self.load.cpu > 0.02 && score.style != SoundStyle::Chiptune {
+                    let accent = match score.style {
+                        SoundStyle::Drive => Tone::Pulse,
+                        SoundStyle::Reggae => Tone::Organ,
+                        SoundStyle::Jazz => Tone::Brush,
+                        SoundStyle::Erhu => Tone::Pipa,
+                        SoundStyle::Marimba => Tone::HandDrum,
+                        SoundStyle::Orbit => Tone::Swell,
+                        _ => Tone::Felt,
+                    };
+                    self.add(Voice::new(accent, pitch(3), gain * self.load.cpu, -pan, wait, 1.8));
                 }
             }
             match score.style {
+                SoundStyle::Erhu => self.silk(&key, beat, wait),
+                SoundStyle::Jazz => {
+                    let swing = wait + if n % 2 == 1 { (step * RATE as f64 / 3.0) as usize } else { 0 };
+                    if n.is_multiple_of(2) {
+                        let walk = [0, 3, 7, 10, 12, 7, 5, 2][n / 2];
+                        let bass = hz(f32::from(chord[0] + walk - 12));
+                        self.add(Voice::new(Tone::Upright, bass, 0.323, -0.11, wait, 0.58));
+                    }
+                    if matches!(n, 0 | 5 | 11) {
+                        for i in 1..4 {
+                            self.add(Voice::new(Tone::Keys, pitch(i), 0.048, -0.40, swing, 0.84));
+                        }
+                    }
+                    if matches!(n, 1 | 3 | 6 | 9 | 12) {
+                        let i = match n {
+                            1 | 12 => 1,
+                            3 | 9 => 2,
+                            _ => 3,
+                        };
+                        let duration = if matches!(n, 3 | 12) { 0.72 } else { 0.33 };
+                        let hz = if pitch(i) < 240.0 { pitch(i) * 2.0 } else { pitch(i) };
+                        self.add(Voice::new(Tone::Brass, hz, 0.268, 0.23, swing, duration));
+                    }
+                    if matches!(n % 8, 0 | 2 | 3 | 4 | 6 | 7) {
+                        let gain = if n % 4 == 2 { 0.082 } else { 0.046 };
+                        self.add(Voice::new(Tone::Brush, 3410.0, gain, -0.22, swing, 0.3));
+                    }
+                }
+                SoundStyle::Chiptune => {
+                    let eighth = step as f32;
+                    if !matches!(n, 2 | 7 | 10 | 12) {
+                        let kick = matches!(n, 0 | 4 | 8 | 11 | 14);
+                        let ratio = match n {
+                            3 | 9 | 15 => 1.0,
+                            6 | 13 => 0.75,
+                            _ => 0.5,
+                        };
+                        let length = if matches!(n, 1 | 6 | 9 | 11) { 1.72 } else { 0.93 };
+                        let bass = Patch::Bass { kick, low: 0.0, band: 0.0 };
+                        self.add(Voice::new(Tone::Sid(bass), pitch(0) * ratio, 0.178, 0.0, wait, eighth * length));
+                    }
+                    if matches!(n, 0 | 3 | 5 | 8 | 10 | 13 | 15) {
+                        let degrees = if n < 8 { [0, 3, 1] } else { [2, 1, 3] };
+                        let table = degrees.map(|i| {
+                            let interval = chord[i] - chord[0];
+                            let interval = if interval > 12 { interval - 12 } else { interval };
+                            2.0f32.powf(f32::from(interval) / 12.0)
+                        });
+                        let length = if matches!(n, 0 | 5 | 8 | 13) { 1.83 } else { 0.87 };
+                        let arp = Tone::Sid(Patch::Arp(table));
+                        self.add(Voice::new(arp, pitch(0) * 2.0, 0.061, pan * 0.4, wait, eighth * length));
+                    }
+                    let snare = n % 4 == 2;
+                    if snare || n % 2 == 1 {
+                        let drum = Patch::Noise { snare, bits: 0x5a93b7 };
+                        let gain = if snare { 0.125 } else { 0.036 + self.load.cpu * 0.043 };
+                        self.add(Voice::new(Tone::Sid(drum), 183.0, gain, -pan * 0.3, wait, 0.18));
+                    }
+                }
+                SoundStyle::Marimba => {
+                    if matches!(n, 0 | 3 | 6 | 8 | 11 | 14) {
+                        let root = if n % 8 == 0 { 96.0 } else { 182.0 };
+                        self.add(Voice::new(Tone::HandDrum, root, 0.15, -pan * 0.6, wait, 0.4));
+                    }
+                    if matches!(n, 0 | 3 | 6 | 8 | 10 | 13) {
+                        let i = if matches!(n, 0 | 8 | 10) { 0 } else { 1 };
+                        self.add(Voice::new(Tone::Marimba, pitch(i), 0.30, -0.53, wait, 0.64));
+                    }
+                    if matches!(n, 1 | 2 | 4 | 7 | 9 | 11 | 12 | 15) {
+                        let i = if matches!(n, 2 | 9 | 12) { 2 } else { 3 };
+                        let off = wait + (step * RATE as f64 * 0.5) as usize;
+                        self.add(Voice::new(Tone::Marimba, pitch(i) * 2.0, 0.196, 0.56, off, 0.43));
+                        if matches!(n, 4 | 11) {
+                            self.add(Voice::new(Tone::Marimba, pitch(2), 0.16, -0.08, wait, 0.38));
+                        }
+                    }
+                }
                 SoundStyle::Reggae => {
                     let upbeat = n % 2 == 1;
                     let shake = if upbeat { 0.026 } else { 0.014 };
@@ -404,14 +615,14 @@ impl Synth {
                     // Leave gaps between the two steelpan phrases for the agents' replies.
                     let melody = match n {
                         0 | 9 => Some((1, 2.0)),
-                        2 | 12 => Some((3, 2.0)),
-                        3 | 10 | 15 => Some((2, 2.0)),
+                        12 => Some((3, 2.0)),
+                        3 | 10 => Some((2, 2.0)),
                         6 | 14 => Some((0, 4.0)),
                         _ => None,
                     };
                     if let Some((degree, octave)) = melody {
                         let hz = pitch(degree) * octave;
-                        self.add(Voice::new(Tone::Steelpan, hz, 0.136, pan * 0.48, wait, 1.1));
+                        self.add(Voice::new(Tone::Steelpan, hz, 0.105, pan * 0.48, wait, 0.76));
                         if n == 3 || n == 12 {
                             self.add(Voice::new(Tone::Steelpan, hz, 0.069, -pan, pickup, 0.65));
                         }
@@ -421,13 +632,15 @@ impl Synth {
                             let pitch = pitch(i);
                             let hz = if pitch < 240.0 { pitch * 2.0 } else { pitch };
                             let delay = wait + RATE * (9 + 5 * i) / 1000;
-                            self.add(Voice::new(Tone::Chank, hz, 0.094, pan, delay, 0.18));
+                            self.add(Voice::new(Tone::Chank, hz, 0.125, 0.34, delay, 0.15));
                         }
                     }
+                    let bubble = if upbeat { pitch(2) } else { pitch(1) };
+                    self.add(Voice::new(Tone::Organ, bubble, 0.074, -0.45, pickup, 0.115));
                     // Kick and cross-stick share beat three. Leave the downbeat open.
                     if n % 8 == 4 {
-                        self.add(Voice::new(Tone::Pedal, 55.0, 0.17, 0.0, wait, 0.54));
-                        self.add(Voice::new(Tone::Rim, 510.0, 0.14, 0.2, wait, 0.20));
+                        self.add(Voice::new(Tone::Pedal, 55.0, 0.20, 0.0, wait, 0.54));
+                        self.add(Voice::new(Tone::Rim, 510.0, 0.19, 0.2, wait, 0.20));
                     }
                     if matches!(n, 0 | 1 | 3 | 5 | 6 | 8 | 11 | 13 | 15) {
                         let ratio = match n {
@@ -436,22 +649,44 @@ impl Synth {
                             _ => 1.0,
                         };
                         let length = if matches!(n, 0 | 5 | 15) { 0.24 } else { 0.53 };
-                        self.add(Voice::new(Tone::Bass, pitch(0) * 0.5 * ratio, 0.19, 0.0, wait, length));
+                        self.add(Voice::new(Tone::Bass, pitch(0) * 0.5 * ratio, 0.235, 0.0, wait, length));
                     }
                 }
                 SoundStyle::Drive => {
-                    if matches!(n, 0 | 3 | 6 | 8 | 11 | 14) {
-                        self.add(Voice::new(Tone::Pedal, pitch(0) * 0.5, 0.17, 0.0, wait, 0.85));
+                    if n.is_multiple_of(2) {
+                        self.add(Voice::new(Tone::Kick, 54.0, 0.238, 0.0, wait, 0.39));
+                        if n % 4 == 2 {
+                            self.add(Voice::new(Tone::Clap, 1.0, 0.118, 0.15, wait, 0.28));
+                        }
+                    } else {
+                        self.add(Voice::new(Tone::Hat, 7820.0, 0.061, pan, wait, 0.13));
+                        let bass = if matches!(n, 7 | 13) { pitch(1) } else { pitch(0) };
+                        self.add(Voice::new(Tone::SynthBass, bass, 0.186, 0.0, wait, 0.25));
                     }
-                    let i = [1, 2, 3, 2, 0, 2, 1, 3][n % 8];
-                    let gain = if n % 4 == 0 { 0.10 } else { 0.064 };
-                    self.add(Voice::new(Tone::Pulse, pitch(i), gain, pan, wait, 0.9));
+                    if matches!(n, 2 | 5 | 10 | 14 | 15) {
+                        let off = wait + (key.step() * RATE as f64) as usize;
+                        self.add(Voice::new(Tone::Pulse, pitch(3) * 2.0, 0.089, -pan, off, 0.17));
+                    }
                 }
                 SoundStyle::Orbit if n.is_multiple_of(4) => {
-                    self.add(Voice::new(Tone::Swell, pitch([0, 1, 2, 1][n / 4]), 0.086, pan, wait, 3.4));
+                    let low = pitch([0, 1, 2, 1][n / 4]);
+                    self.add(Voice::new(Tone::Swell, low * 0.5, 0.098, pan, wait, 3.4));
+                    self.add(Voice::new(Tone::Strings, low, 0.224, -0.36, wait, 3.1));
+                    self.add(Voice::new(Tone::Strings, pitch(3), 0.146, 0.46, wait, 3.0));
                 }
-                SoundStyle::Focus if n.is_multiple_of(8) => {
-                    self.add(Voice::new(Tone::Felt, pitch(1 + n / 8), 0.042, pan, wait, 3.2));
+                SoundStyle::Focus if matches!(n, 0 | 6 | 8 | 13) => {
+                    let i = if n == 0 {
+                        0
+                    } else if n == 8 {
+                        1
+                    } else {
+                        3
+                    };
+                    self.add(Voice::new(Tone::Felt, pitch(i), 0.216, pan * 0.5, wait, 3.4));
+                    if n.is_multiple_of(8) {
+                        let after = wait + RATE / 7;
+                        self.add(Voice::new(Tone::Felt, pitch(2), 0.145, -pan, after, 3.1));
+                    }
                 }
                 _ => {}
             }
@@ -460,6 +695,44 @@ impl Synth {
 
     /// Makes the sound from `clock` on, for as long as `out` is.
     pub fn render(&mut self, clock: f64, score: Score, out: &mut [[f32; 2]]) {
+        if self.chord.is_some_and(|(_, style, _)| style != score.style) {
+            let mut next = Self::new();
+            next.gain = self.gain;
+            next.pads = self.pads;
+            next.load = self.load;
+            next.upcoming = std::mem::take(&mut self.upcoming);
+            // Keep at most two mixes alive, even when cycling quickly through the menu.
+            let fade = self.fade.take().filter(|fade| fade.elapsed < CROSSFADE / 2);
+            let previous = std::mem::replace(self, next);
+            self.fade = Some(fade.unwrap_or_else(|| Fade { previous: Box::new(previous), elapsed: 0 }));
+        }
+        let (load, working, waiting, gain) = (score.load, score.working, score.waiting, score.gain);
+        self.render_style(clock, score, out);
+        if let Some(fade) = &mut self.fade {
+            let (mood, style, _) = fade.previous.chord.unwrap();
+            let mut tail = [[0.0; 2]; BLOCK];
+            for (i, block) in out.chunks_mut(BLOCK).enumerate() {
+                // Stop the outgoing rhythm before its delay and reverb have finished ringing.
+                let working = if fade.elapsed < RATE * 3 / 4 { working } else { 0 };
+                let old = Score { mood, style, load, notes: vec![], working, waiting, gain };
+                fade.previous.render_style(clock + (i * BLOCK) as f64 / RATE as f64, old, &mut tail[..block.len()]);
+                for (frame, old) in block.iter_mut().zip(tail) {
+                    let progress = fade.elapsed as f32 / CROSSFADE as f32;
+                    let (new_gain, old_gain) = (progress * TAU * 0.25).sin_cos();
+                    for ch in 0..2 {
+                        frame[ch] = (frame[ch] * new_gain + old[ch] * old_gain).clamp(-1.0, 1.0);
+                    }
+                    fade.elapsed += 1;
+                    if fade.elapsed == CROSSFADE {
+                        self.fade = None;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_style(&mut self, clock: f64, score: Score, out: &mut [[f32; 2]]) {
         self.change_chord(score.mood, score.style, clock);
         let target = if score.style == SoundStyle::Classic { Load::default() } else { score.load };
         let follow = 1.0 - (-(out.len() as f32) * DT / 0.8).exp();
@@ -488,8 +761,8 @@ impl Synth {
                 Touch::Done => (0.18 * note.weight.max(0.4), 3.2),
                 Touch::Fail => (0.17 * note.weight.max(0.4), 1.4),
             };
-            let is_signal = matches!(note.touch, Touch::Ask | Touch::Done | Touch::Fail);
-            let gain = if is_signal { gain } else { gain * crowd };
+            let is_alert = matches!(note.touch, Touch::Ask | Touch::Fail);
+            let gain = if is_alert || note.touch == Touch::Done { gain } else { gain * crowd };
             if score.style == SoundStyle::Orbit
                 && note.touch == Touch::Done
                 && self.last_swell.is_none_or(|last| note.at - last > 1.75)
@@ -499,16 +772,30 @@ impl Synth {
                 self.add(Voice::new(Tone::Swell, hz(f32::from(root)) * 0.5, 0.18, 0.0, wait, 3.5));
             }
             let (tone, pitch, level) = match score.style {
-                SoundStyle::Focus if !matches!(note.touch, Touch::Ask | Touch::Fail) => {
-                    (Tone::Felt, if note.hz > 390.0 { note.hz * 0.5 } else { note.hz }, 0.37)
+                SoundStyle::Focus if !is_alert => {
+                    (Tone::Felt, if note.hz > 520.0 { note.hz * 0.5 } else { note.hz }, 0.86)
                 }
                 SoundStyle::Focus => (Tone::Note(note.touch), note.hz, 0.55),
-                SoundStyle::Drive if !is_signal => (Tone::Pulse, note.hz, 0.77),
-                SoundStyle::Reggae if matches!(note.touch, Touch::Edit | Touch::Look) => {
-                    (Tone::Steelpan, if note.hz < 350.0 { note.hz * 2.0 } else { note.hz }, 0.60)
+                SoundStyle::Drive if !is_alert => (Tone::Pulse, note.hz, 0.57),
+                SoundStyle::Jazz if !is_alert => (Tone::Keys, note.hz, 0.52),
+                SoundStyle::Chiptune if !is_alert => (Tone::Sid(Patch::Lead), note.hz, 0.46),
+                SoundStyle::Marimba if note.touch == Touch::Run => (Tone::HandDrum, 155.0, 0.72),
+                SoundStyle::Marimba if !is_alert => (Tone::Marimba, note.hz, 0.83),
+                SoundStyle::Erhu if note.touch == Touch::Run => (Tone::Chime, note.hz, 0.24),
+                SoundStyle::Erhu if note.touch == Touch::Edit => (Tone::Pipa, note.hz, 0.68),
+                SoundStyle::Erhu if !is_alert => {
+                    (Tone::Guzheng, if note.hz >= 235.0 { note.hz * 0.5 } else { note.hz }, 0.76)
                 }
-                SoundStyle::Reggae if !is_signal => (Tone::Chank, note.hz, 0.66),
-                SoundStyle::Orbit => (Tone::Note(note.touch), note.hz, 0.84),
+                SoundStyle::Reggae if matches!(note.touch, Touch::Edit | Touch::Look) => {
+                    (Tone::Steelpan, if note.hz < 350.0 { note.hz * 2.0 } else { note.hz }, 0.46)
+                }
+                SoundStyle::Reggae if !is_alert => (Tone::Organ, note.hz, 0.49),
+                SoundStyle::Orbit if note.touch == Touch::Run => (Tone::Swell, note.hz * 0.5, 0.76),
+                SoundStyle::Orbit if !is_alert => {
+                    let hz = if note.hz > 540.0 { note.hz * 0.5 } else { note.hz };
+                    (Tone::Strings, hz, 0.83)
+                }
+                SoundStyle::Classic if note.touch == Touch::Run => (Tone::HandDrum, 101.0, 1.32),
                 _ => (Tone::Note(note.touch), note.hz, 1.0),
             };
             self.add(Voice::new(tone, pitch, gain * level, note.pan, wait, seconds));
@@ -519,11 +806,23 @@ impl Synth {
             (0, _) => 0.3,
             (working, _) => 0.56 + 0.44 * (1.0 - (-(working as f32) / 7.0).exp()),
         };
+        let target_gain = score.gain
+            * match score.style {
+                SoundStyle::Orbit => 0.61,
+                SoundStyle::Focus => 1.17,
+                SoundStyle::Drive => 0.91,
+                SoundStyle::Reggae => 0.72,
+                SoundStyle::Jazz => 0.94,
+                SoundStyle::Chiptune => 0.89,
+                SoundStyle::Marimba => 1.0,
+                SoundStyle::Erhu => 0.68,
+                SoundStyle::Classic => 1.29,
+            };
         let mut loudest = 0.0f32;
         for frame in out {
             self.pads += (pads - self.pads) * DT / 1.6;
-            let hurry = if score.gain < self.gain { 0.05 } else { 0.7 };
-            self.gain += (score.gain - self.gain) * DT / hurry;
+            let hurry = if target_gain < self.gain { 0.05 } else { 0.7 };
+            self.gain += (target_gain - self.gain) * DT / hurry;
             let (mut left, mut right, mut wet_left, mut wet_right) = (0.0, 0.0, 0.0, 0.0);
             for voice in &mut self.voices {
                 if voice.wait > 0 {
@@ -581,15 +880,23 @@ const PLAYERS: &[PlayerSpec] = &[
         args: &["--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=60"],
     },
     #[cfg(target_os = "linux")]
-    PlayerSpec {
-        program: "aplay",
-        args: &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2"],
-    },
+    PlayerSpec { program: "aplay", args: &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2"] },
     PlayerSpec {
         program: "ffplay",
         args: &[
-            "-nodisp", "-loglevel", "quiet", "-fflags", "nobuffer", "-f", "s16le", "-ar", "48000", "-ch_layout",
-            "stereo", "-i", "pipe:0",
+            "-nodisp",
+            "-loglevel",
+            "quiet",
+            "-fflags",
+            "nobuffer",
+            "-f",
+            "s16le",
+            "-ar",
+            "48000",
+            "-ch_layout",
+            "stereo",
+            "-i",
+            "pipe:0",
         ],
     },
     #[cfg(unix)]
@@ -724,7 +1031,15 @@ mod tests {
     const SECOND: usize = RATE / BLOCK;
 
     fn score(working: usize, gain: f32, notes: Vec<Note>) -> Score {
-        Score { mood: Mood::Aurora, style: SoundStyle::default(), load: Load::default(), notes, working, waiting: 0, gain }
+        Score {
+            mood: Mood::Aurora,
+            style: SoundStyle::default(),
+            load: Load::default(),
+            notes,
+            working,
+            waiting: 0,
+            gain,
+        }
     }
 
     /// The loudest sample of each second.
@@ -803,6 +1118,144 @@ mod tests {
     }
 
     #[test]
+    fn each_rhythm_section_uses_its_own_instruments() {
+        for (style, instruments) in [
+            (SoundStyle::Drive, [Tone::SynthBass, Tone::Kick, Tone::Clap]),
+            (SoundStyle::Orbit, [Tone::Strings, Tone::Swell, Tone::Pad(SoundStyle::Orbit)]),
+            (SoundStyle::Reggae, [Tone::Chank, Tone::Organ, Tone::Steelpan]),
+            (SoundStyle::Jazz, [Tone::Brass, Tone::Upright, Tone::Brush]),
+        ] {
+            let mut synth = Synth::new();
+            let mut part = score(32, 1.0, vec![]);
+            part.style = style;
+            synth.change_chord(part.mood, style, 0.0);
+            synth.sequence(0.0, 3.0, &part);
+            for instrument in instruments {
+                assert!(synth.voices.iter().any(|v| v.tone == instrument), "{style:?} needs {instrument:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_edit_uses_a_different_instrument_in_every_style() {
+        let edit = Note { at: 0.0, touch: Touch::Edit, weight: 0.6, hz: 330.0, pan: 0.0 };
+        let mut played = Vec::new();
+        for style in SoundStyle::ALL {
+            let mut synth = Synth::new();
+            synth.render(0.0, Score { style, ..score(32, 1.0, vec![edit]) }, &mut [[0.0; 2]; BLOCK]);
+            let tone = synth.voices.last().unwrap().tone;
+            assert!(!played.contains(&tone), "{style:?} repeats {tone:?}");
+            played.push(tone);
+        }
+    }
+
+    #[test]
+    fn erhu_answers_bowed_phrases_with_flute_and_plucked_strings() {
+        let mut synth = Synth::new();
+        let part = Score { style: SoundStyle::Erhu, ..score(50, 1.0, vec![]) };
+        synth.sequence(0.0, 6.6, &part);
+        let bow = synth.voices.iter().find(|v| matches!(v.tone, Tone::Erhu { .. })).unwrap();
+        let flute = synth.voices.iter().find(|v| v.tone == Tone::Dizi).unwrap();
+        assert!(flute.wait > bow.wait + bow.life);
+        for tone in [Tone::Guzheng, Tone::Pipa] {
+            assert!(synth.voices.iter().any(|v| v.tone == tone));
+        }
+        let mut synth = Synth::new();
+        let loudest = peaks(&mut synth, 0.0, 9, |_| Score { style: SoundStyle::Erhu, ..score(50, 1.0, vec![]) });
+        assert!(loudest.iter().all(|p| (0.03..0.97).contains(p)), "{loudest:?}");
+    }
+
+    #[test]
+    fn old_guqin_settings_select_the_erhu_ensemble() {
+        assert_eq!(serde_json::from_str::<SoundStyle>(r#""Guqin""#).unwrap(), SoundStyle::Erhu);
+    }
+
+    #[test]
+    fn style_changes_start_on_the_previous_sample_path_and_finish_after_two_seconds() {
+        let mut control = Synth::new();
+        let mut switched = Synth::new();
+        let mut intro = vec![[0.0; 2]; RATE];
+        for synth in [&mut control, &mut switched] {
+            synth.render(0.0, Score { style: SoundStyle::Reggae, ..score(32, 1.0, vec![]) }, &mut intro);
+        }
+        let mut reference = [[0.0; 2]; BLOCK];
+        control.render(1.0, Score { style: SoundStyle::Reggae, ..score(32, 1.0, vec![]) }, &mut reference);
+        let erhu = || Score { style: SoundStyle::Erhu, ..score(32, 1.0, vec![]) };
+        let mut out = vec![[0.0; 2]; CROSSFADE + BLOCK];
+        switched.render(1.0, erhu(), &mut out[..BLOCK]);
+        assert_eq!(out[0], reference[0]);
+        assert!(switched.fade.is_some());
+        switched.render(1.0 + BLOCK as f64 / RATE as f64, erhu(), &mut out[BLOCK..]);
+        assert!(switched.fade.is_none());
+        assert!(out.chunks(RATE / 8).all(|part| part.iter().flatten().any(|s| s.abs() > 0.001)));
+    }
+
+    #[test]
+    fn cycling_styles_keeps_only_one_fading_mix() {
+        let mut synth = Synth::new();
+        for (i, style) in SoundStyle::ALL.into_iter().enumerate() {
+            let mut out = [[0.0; 2]; BLOCK];
+            synth.render(i as f64 * 0.01, Score { style, ..score(8, 1.0, vec![]) }, &mut out);
+            if i > 0 {
+                assert!(synth.fade.as_ref().unwrap().previous.fade.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn chiptune_steps_one_oscillator_through_the_chord_and_voices_edits_separately() {
+        let style = SoundStyle::Chiptune;
+        let edit = Note { at: 0.0, touch: Touch::Edit, weight: 0.8, hz: 330.0, pan: 0.0 };
+        let mut synth = Synth::new();
+        let mut block = [[0.0; 2]; BLOCK];
+        synth.render(0.0, Score { style, ..score(32, 1.0, vec![edit]) }, &mut block);
+        assert!(synth.voices.iter().any(|v| v.tone == Tone::Sid(Patch::Lead) && v.hz == edit.hz));
+        assert!(synth.voices.iter().any(|v| matches!(v.tone, Tone::Sid(Patch::Bass { kick: true, .. }))));
+        let mut arps = synth.voices.iter().filter_map(|v| match v.tone {
+            Tone::Sid(patch @ Patch::Arp(_)) => Some(patch),
+            _ => None,
+        });
+        let mut arp = arps.next().unwrap();
+        assert!(arps.next().is_none());
+        let mut pitch = |age| arp.next(age, 0.25, 330.0, 0.0).0;
+        let tick = RATE / 50;
+        assert_eq!(pitch(tick - 1), 1.0);
+        assert!(pitch(tick) > 1.0);
+        assert!(pitch(2 * tick) > pitch(tick));
+        assert_eq!(pitch(3 * tick), 1.0);
+    }
+
+    #[test]
+    fn chiptune_stays_bounded_under_load_and_releases_when_work_stops() {
+        for mood in [Mood::Aurora, Mood::Ember, Mood::Mono] {
+            let mut synth = Synth::new();
+            let style = SoundStyle::Chiptune;
+            let step = mood.key_for(style).step();
+            let mut at = 0.0;
+            let busy = peaks(&mut synth, 0.0, 4, |clock| {
+                let mut notes = Vec::new();
+                if clock >= at {
+                    for i in 0..50 {
+                        notes.push(Note {
+                            at,
+                            touch: Touch::Edit,
+                            weight: 1.0,
+                            hz: hz(60.0 + (i % 12) as f32),
+                            pan: 0.4,
+                        });
+                    }
+                    at += step;
+                }
+                let load = Load { cpu: 1.0, memory: 1.0, disk: 1.0 };
+                Score { mood, style, load, ..score(50, 1.0, notes) }
+            });
+            assert!(busy.iter().all(|peak| (0.05..0.97).contains(peak)), "{mood:?} {busy:?}");
+            let quiet = peaks(&mut synth, 4.0, 5, |_| Score { mood, style, ..score(0, 1.0, vec![]) });
+            assert!(quiet[4] < 0.001, "{mood:?} {quiet:?}");
+        }
+    }
+
+    #[test]
     fn fifty_simultaneous_edits_leave_room_for_a_question() {
         let edit = Note { at: 1.0, touch: Touch::Edit, weight: 0.25, hz: 220.0, pan: 0.0 };
         let mut burst = vec![edit; 50];
@@ -847,7 +1300,14 @@ mod tests {
     #[test]
     fn a_full_band_does_not_clip() {
         let touches = [
-            Touch::Look, Touch::Edit, Touch::Run, Touch::Write, Touch::Think, Touch::Start, Touch::Ask, Touch::Done,
+            Touch::Look,
+            Touch::Edit,
+            Touch::Run,
+            Touch::Write,
+            Touch::Think,
+            Touch::Start,
+            Touch::Ask,
+            Touch::Done,
             Touch::Fail,
         ];
         let mut synth = Synth::new();

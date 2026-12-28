@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs one isolated Paseo daemon under a steady light load and samples its memory and CPU.
+// Samples memory and CPU of one isolated Paseo daemon under steady light load.
 //   node scripts/porffor-soak.mjs <paseo> <web-ui-dir> <output.jsonl> [--minutes 180]
 //     [--agents 10000] [--idle-minutes 5] [--max-rss-mb 1500] [--round-ms 2000] [--no-turns]
 // Needs a built paseo submodule for its daemon client. Exits 1 if a request fails, the daemon

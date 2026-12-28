@@ -931,7 +931,22 @@ pub fn compute_frame_key(
         ActiveView::Settings => 10,
         ActiveView::AgentGraph => 11,
         ActiveView::Yolo => 12,
+        ActiveView::Skills => 13,
+        ActiveView::Terminal => 14,
+        ActiveView::Browser => 15,
     };
+    h = hash_u64(h, u64::from(state.terminal_tabs.creating));
+    for terminal in &state.terminal_tabs.entries {
+        h = hash_opt_str(h, Some(&terminal.id));
+        h = hash_opt_str(h, Some(terminal.title.as_deref().unwrap_or(&terminal.name)));
+    }
+    h = hash_u64(h, u64::from(state.browser.handle.is_some()));
+    for tab in &state.browser.tabs {
+        h = hash_opt_str(h, Some(&tab.browser_id));
+        h = hash_opt_str(h, Some(&tab.title));
+        h = hash_opt_str(h, Some(&tab.url));
+        h = hash_u64(h, u64::from(tab.is_loading));
+    }
     let flags: u64 = view_tag
         | (u64::from(state.show_left_sidebar) << 8)
         | (u64::from(state.show_right_explorer) << 9)
@@ -968,6 +983,12 @@ pub fn compute_frame_key(
         | (u64::from(state.config.desktop_alerts) << 62)
         | (u64::from(state.config.builtin_plugin_uis.yolo) << 63);
     h = hash_u64(h, flags);
+    let sections = u64::from(state.inbox_open)
+        | (u64::from(state.working_open) << 1)
+        | (u64::from(state.tools_open) << 2)
+        | (u64::from(state.config.tabs_on_left) << 3)
+        | (u64::from(state.filter_open_tabs) << 4);
+    h = hash_u64(h, sections);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
         h = fnv_bytes(h, id.as_bytes());
@@ -1157,7 +1178,10 @@ fn processes_view_cache_eligible(state: &AppState) -> bool {
     if state.active_view != ActiveView::Processes {
         return true;
     }
-    if state.process_page.has_prompt() || !state.sees_processes() || state.processes.snapshot.cores == 0 {
+    if state.process_page.has_prompt()
+        || !state.has_resources_view()
+        || state.processes.snapshot.cores == 0
+    {
         return false;
     }
     use crate::ui::processes::ProcessView;
@@ -1165,7 +1189,9 @@ fn processes_view_cache_eligible(state: &AppState) -> bool {
         ProcessView::Running => true,
         ProcessView::Folders => state.folder_sizes.left() == 0,
         ProcessView::Filesystem => {
-            state.fs_stats.snapshot.sampled_secs > 0 && !state.fs_stats.is_pruning()
+            state.fs_stats.snapshot.sampled_secs > 0
+                && !state.fs_stats.is_pruning()
+                && state.fs_stats.gc_running_repo().is_none()
         }
         ProcessView::Units => state.units.list().is_some(),
         ProcessView::Scratch => state
@@ -1207,6 +1233,7 @@ pub fn check_cache_eligibility(
         || state.yolo_mode
         || state.yolo_confirm_open
         || state.vibe.active
+        || state.vibe.is_exiting()
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
@@ -1214,6 +1241,9 @@ pub fn check_cache_eligibility(
         || state.restart_requested
         || state.wayland_dnd_hovering
         || state.scrolling.is_active()
+        || state.active_view == ActiveView::Skills
+        || state.active_view == ActiveView::Terminal
+        || state.active_view == ActiveView::Browser
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Settings
@@ -1758,12 +1788,14 @@ fn try_retained_frame_in_place(
         || state.yolo_mode
         || state.yolo_confirm_open
         || state.vibe.active
+        || state.vibe.is_exiting()
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
         || state.cursor_to_end
         || state.restart_requested
         || state.wayland_dnd_hovering
+        || state.active_view == ActiveView::Skills
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Settings
