@@ -688,7 +688,8 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
     let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    let sent = motion::has_sent(ctx.agent_id).then(|| rows.iter().rposition(is_user)).flatten();
+    let last_user = rows.iter().rposition(is_user);
+    let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
             turn_start_secs = rows[i].ts_secs;
@@ -733,16 +734,20 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
         let top = ui.cursor().top();
         let flying = (sent == Some(i)).then(|| motion::mark(ui));
         let nested = i < nested_until;
+        let turn = Turn {
+            start_secs: turn_start_secs,
+            is_latest: last_user.is_none_or(|user| i >= user),
+        };
         let shown = if nested {
             let area = ui.available_rect_before_wrap();
             let area = area.with_min_x(area.left() + LABEL_X);
             let nested = egui::UiBuilder::new().max_rect(area);
             ui.scope_builder(nested, |ui| {
-                show_next_row(ui, rows, i, ctx, running, true, turn_start_secs)
+                show_next_row(ui, rows, i, ctx, running, true, turn)
             })
             .inner
         } else {
-            show_next_row(ui, rows, i, ctx, running, false, turn_start_secs)
+            show_next_row(ui, rows, i, ctx, running, false, turn)
         };
         if let Some(from) = flying
             && let Some(transform) = motion::sent_transform(ctx.agent_id, Pos2::new(ui.max_rect().right(), top))
@@ -793,6 +798,14 @@ fn hidden_by_steps(kind: &TimelineRowKind, level: Option<AgentStepsLevel>) -> bo
     }
 }
 
+/// The turn a row is part of.
+#[derive(Clone, Copy)]
+struct Turn {
+    start_secs: Option<i64>,
+    /// No message from the user comes after it.
+    is_latest: bool,
+}
+
 /// Shows the row at `i`, or the run of tool calls that starts there. Returns how many rows that was.
 fn show_next_row(
     ui: &mut Ui,
@@ -801,7 +814,7 @@ fn show_next_row(
     ctx: &RowContext<'_>,
     running: bool,
     nested: bool,
-    turn_start_secs: Option<i64>,
+    turn: Turn,
 ) -> usize {
     match ctx.opts.agent_steps {
         // Its tool calls are hidden.
@@ -857,8 +870,6 @@ fn show_next_row(
         )
     });
     let last = i + 1 == rows.len();
-    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    let latest = !rows[i + 1..].iter().any(is_user);
     let row = &mut rows[i];
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
@@ -869,11 +880,11 @@ fn show_next_row(
         find::skip_row(row.id, area);
         ui.add_space(row.last_height);
     } else {
-        let worked_secs = match (turn_start_secs, row.ts_secs) {
+        let worked_secs = match (turn.start_secs, row.ts_secs) {
             (Some(start), Some(end)) if end > start => Some(end - start),
             _ => None,
         };
-        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, latest);
+        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, turn.is_latest);
         row.last_height = (ui.cursor().top() - top).max(0.0);
     }
     1
