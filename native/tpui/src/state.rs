@@ -3683,6 +3683,16 @@ impl AppState {
                         workspaces_dirty = true;
                     }
                 }
+                DaemonEvent::WorkspaceFastDelta(delta) => {
+                    if let Some(ws) = self.workspaces.get_mut(delta.id.as_ref()) {
+                        delta.apply_to(ws);
+                    } else {
+                        let ws = delta.into_descriptor();
+                        restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    workspaces_dirty = true;
+                }
                 DaemonEvent::WorkspaceDelta(delta) => {
                     if delta.archiving_at.is_some() {
                         self.workspaces.remove(&delta.id);
@@ -3763,6 +3773,16 @@ impl AppState {
                     };
                     let list: Vec<_> = list.into_iter().map(entry).collect();
                     self.graph.add_archived(list);
+                }
+                DaemonEvent::AgentFastDelta(delta) => {
+                    if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
+                        delta.apply_to(&mut entry.snapshot);
+                    } else {
+                        let snap = delta.into_snapshot();
+                        let id = snap.id.clone();
+                        self.agents.insert(id, AgentEntry::from_snapshot(snap, None));
+                    }
+                    agents_dirty = true;
                 }
                 DaemonEvent::AgentDelta(mut delta) => {
                     if delta.archived_at.is_some() {
