@@ -2,7 +2,9 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 
 // Node reads an explicit undefined maxBuffer as no limit.
-const command = ["/bin/sh", ["-c", "head -c 3000000 /dev/zero | tr '\\0' x"]];
+const command = process.platform === "win32"
+  ? ["node", ["-e", "process.stdout.write('x'.repeat(3000000))"]]
+  : ["/bin/sh", ["-c", "head -c 3000000 /dev/zero | tr '\\0' x"]];
 const options = { encoding: "utf8", timeout: undefined, killSignal: undefined, signal: undefined, cwd: undefined, maxBuffer: undefined };
 const lengths = [
   (await promisify(execFile)(...command, options)).stdout.length,
