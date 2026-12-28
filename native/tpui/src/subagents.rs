@@ -29,15 +29,18 @@ impl Subagents {
     pub fn new(agents: &HashMap<String, AgentEntry>) -> Self {
         let mut links = Self::default();
         for (id, entry) in agents {
-            match parent_id(&entry.snapshot) {
-                Some(parent) if agents.contains_key(parent) => {
-                    let children = links.children.entry(parent.to_owned()).or_default();
-                    children.push(id.clone());
-                }
-                Some(_) => {
-                    links.orphans.insert(id.clone());
-                }
-                None => {}
+            let Some(first_parent) = parent_id(&entry.snapshot) else {
+                continue;
+            };
+            if agents.contains_key(first_parent) {
+                links
+                    .children
+                    .entry(first_parent.to_owned())
+                    .or_default()
+                    .push(id.clone());
+            } else {
+                links.orphans.insert(id.clone());
+                continue;
             }
             let mut chain = Vec::new();
             let mut at = id.as_str();
@@ -74,23 +77,36 @@ impl Subagents {
         links
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.owners.is_empty() && self.orphans.is_empty() && self.below.is_empty()
+    }
+
     /// The agents that `id` started, oldest first.
     pub fn of(&self, id: &str) -> &[String] {
+        if self.children.is_empty() {
+            return &[];
+        }
         self.children.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// The agent a subagent is kept with. `None` for an agent that stands on its own.
     pub fn owner(&self, id: &str) -> Option<&str> {
+        if self.owners.is_empty() {
+            return None;
+        }
         self.owners.get(id).map(String::as_str)
     }
 
     /// Whether `id` is a subagent that no agent here leads to.
     pub fn is_orphan(&self, id: &str) -> bool {
-        self.orphans.contains(id)
+        !self.orphans.is_empty() && self.orphans.contains(id)
     }
 
     /// `own`, the status of agent `id`, with what its subagents do.
     pub fn status(&self, id: &str, own: AgentStatus) -> AgentStatus {
+        if self.below.is_empty() {
+            return own;
+        }
         match (own, self.below.get(id)) {
             (_, Some(AgentStatus::NeedsInput)) => AgentStatus::NeedsInput,
             (AgentStatus::Unread | AgentStatus::Idle, Some(below)) => *below,
