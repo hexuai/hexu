@@ -5,10 +5,10 @@ use crate::protocol::{AgentPermissionRequest, PermissionAnswer, ToolCallDetail};
 use crate::session::{recall, remember};
 use crate::state::{AppState, YoloAuditEntry, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::plugins::list_card;
+use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::question::{asked, title as request_title};
 use crate::ui::widgets::{
-    ButtonKind, TextButton, Tone, hairline, hover_fill, muted, page, page_header,
+    ButtonKind, TextButton, Tone, card, hairline, hover_fill, muted, page, page_header,
     paint_icon, paint_truncated_text, pulse_phase, segmented_control,
 };
 use egui::{
@@ -17,7 +17,9 @@ use egui::{
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
 
-const YOLO_PAGE_WIDTH: f32 = 680.0;
+/// Space between a card's edge and the icons and text of its rows.
+const ROW_PAD: f32 = 16.0;
+const ROW_ICON: f32 = 26.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,19 +79,19 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
     let mut filter: AuditFilter = recall("yolo/audit_filter").unwrap_or_default();
     let mut action: Option<YoloPageAction> = None;
 
-    page(ui, "paseo_yolo_screen", YOLO_PAGE_WIDTH, |ui| {
+    page(ui, "paseo_yolo_screen", PAGE_WIDTH, |ui| {
         page_header(ui, &p, "YOLO mode", "", |_| {});
         show_hero_card(ui, state, &p, enabled);
 
         // Waiting approvals and questions across all agents.
         let waiting = collect_waiting_requests(state);
         if !waiting.is_empty() {
-            ui.add_space(18.0);
+            ui.add_space(20.0);
             show_waiting_section(ui, &p, &waiting, &mut action);
         }
 
         // Live auto-approval audit feed (or policy summary while empty).
-        ui.add_space(18.0);
+        ui.add_space(20.0);
         show_audit_section(ui, state, &p, now_secs, &mut filter, &mut action);
     });
 
@@ -159,8 +161,8 @@ fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool)
     egui::Frame::new()
         .fill(p.surface1)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(20))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -324,16 +326,7 @@ fn show_waiting_section(
     waiting: &[WaitingRequest],
     action: &mut Option<YoloPageAction>,
 ) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(
-            RichText::new("Waiting right now")
-                .font(ui_font(Weight::SemiBold, 13.0))
-                .color(p.foreground),
-        );
-        ui.label(muted(p, waiting.len().to_string()));
-    });
-    ui.add_space(6.0);
+    section_title(ui, p, "Waiting right now", Some(waiting.len()));
 
     list_card(ui, p, |ui| {
         for (i, item) in waiting.iter().enumerate() {
@@ -376,12 +369,12 @@ fn show_waiting_row(
     };
 
     egui::Frame::new()
-        .inner_margin(Margin::symmetric(14, 10))
+        .inner_margin(Margin::symmetric(ROW_PAD as i8, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(ROW_ICON), Sense::hover());
                 let (icon, tint) = if is_question {
                     (Icon::MessageCircleQuestionMark, p.accent_bright)
                 } else {
@@ -542,8 +535,8 @@ fn show_audit_row(
     }
 
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 26.0, rect.center().y),
-        Vec2::splat(26.0),
+        Pos2::new(rect.left() + ROW_PAD + ROW_ICON * 0.5, rect.center().y),
+        Vec2::splat(ROW_ICON),
     );
     ui.painter().rect_filled(
         icon_rect,
@@ -571,7 +564,7 @@ fn show_audit_row(
     );
     let pill_w = (action_galley.size().x + 12.0).ceil();
     let pill_h = ui_row(18.0);
-    let right_x = rect.right() - 14.0;
+    let right_x = rect.right() - ROW_PAD;
     let top_y = if has_detail {
         rect.center().y - ui_row(9.5)
     } else {
@@ -601,7 +594,7 @@ fn show_audit_row(
     );
 
     // Left: title + kind pill on top line, monospace detail + agent title on second line.
-    let text_left = rect.left() + 48.0;
+    let text_left = icon_rect.right() + 10.0;
     let kind_label = match entry.kind.as_str() {
         "tool" => "Tool",
         "plan" => "Plan",
@@ -675,12 +668,7 @@ fn show_audit_row(
 }
 
 fn show_policy_card(ui: &mut Ui, p: &Palette) {
-    ui.label(
-        RichText::new("What YOLO covers")
-            .font(ui_font(Weight::SemiBold, 13.0))
-            .color(p.foreground),
-    );
-    ui.add_space(6.0);
+    section_title(ui, p, "What YOLO covers", None);
 
     let approved = [
         "Shell commands and file edits",
@@ -693,32 +681,26 @@ fn show_policy_card(ui: &mut Ui, p: &Palette) {
         "Everything after you switch hosts",
     ];
 
-    egui::Frame::new()
-        .fill(p.surface1)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let beside = ui.available_width() >= ui_row(520.0);
-            let width = if beside {
-                ((ui.available_width() - 24.0) * 0.5).floor()
-            } else {
-                ui.available_width()
-            };
-            let columns = |ui: &mut Ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(24.0, 16.0);
-                let tint = p.status_warning;
-                policy_column(ui, p, width, "Approved for you", Icon::Zap, tint, &approved);
-                let tint = p.foreground_muted;
-                policy_column(ui, p, width, "Still up to you", Icon::ShieldCheck, tint, &guarded);
-            };
-            if beside {
-                ui.horizontal_top(columns);
-            } else {
-                ui.vertical(columns);
-            }
-        });
+    card(ui, p, |ui| {
+        let beside = ui.available_width() >= ui_row(520.0);
+        let width = if beside {
+            ((ui.available_width() - 24.0) * 0.5).floor()
+        } else {
+            ui.available_width()
+        };
+        let columns = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(24.0, 16.0);
+            let tint = p.status_warning;
+            policy_column(ui, p, width, "Approved for you", Icon::Zap, tint, &approved);
+            let tint = p.foreground_muted;
+            policy_column(ui, p, width, "Still up to you", Icon::ShieldCheck, tint, &guarded);
+        };
+        if beside {
+            ui.horizontal_top(columns);
+        } else {
+            ui.vertical(columns);
+        }
+    });
 }
 
 fn policy_column(

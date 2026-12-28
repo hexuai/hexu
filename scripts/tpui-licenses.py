@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the licenses of the crates and icons that tpui contains."""
+"""Prints the licenses of the crates, icons and prices that tpui contains."""
 
 import json
 import re
@@ -45,9 +45,11 @@ def main() -> None:
             show(path, owner)
         if not files:
             print("The package has no license file.\n")
-    for path in sorted((ROOT / "assets" / "icons").glob("*/LICENSE*")):
-        print(f"{'=' * 80}\nicons/{path.parent.name}\n")
-        show(path, f"icons/{path.parent.name}")
+    assets = ROOT / "assets"
+    for path in sorted([*assets.glob("icons/*/LICENSE*"), *assets.glob("prices/LICENSE*")]):
+        owner = path.parent.relative_to(assets)
+        print(f"{'=' * 80}\n{owner}\n")
+        show(path, str(owner))
 
 
 main()

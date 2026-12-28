@@ -89,6 +89,17 @@ enum What {
     Failed,
 }
 
+impl What {
+    /// How long it shows, in seconds.
+    const fn time(self) -> f32 {
+        match self {
+            Self::Done => DONE_TIME,
+            Self::Asks => ASK_TIME,
+            Self::Failed => SHAKE_TIME,
+        }
+    }
+}
+
 /// Something that happened to an agent and shows at its status mark.
 struct Moment {
     agent: String,
@@ -275,14 +286,7 @@ pub fn begin_pass() {
         m.presses.retain_mut(keep);
         m.pops.retain_mut(|pop| std::mem::take(&mut pop.seen));
         let (now, on) = (m.now, m.on);
-        m.moments.retain(|moment| {
-            let time = match moment.what {
-                What::Done => DONE_TIME,
-                What::Asks => ASK_TIME,
-                What::Failed => SHAKE_TIME,
-            };
-            on && now - moment.since < f64::from(time)
-        });
+        m.moments.retain(|moment| on && now - moment.since < f64::from(moment.what.time()));
         // Its mark may be out of view, but a frame at the end has to paint over the last sparks.
         if !m.moments.is_empty() {
             MOVING.set(true);
@@ -587,6 +591,19 @@ pub fn status_changed(agent: &str, workspace: Option<&str>, before: AgentStatus,
             since: m.now,
         });
     });
+}
+
+/// The color of what just happened to an agent, and how much of its time has passed, from 0 to 1.
+pub fn outcome(p: &Palette, agent: &str) -> Option<(Color32, f32)> {
+    MOTION.with_borrow(|m| {
+        let moment = m.moments.iter().find(|moment| moment.agent == agent)?;
+        let color = match moment.what {
+            What::Done => p.dot_success,
+            What::Asks => p.dot_warning,
+            What::Failed => p.dot_danger,
+        };
+        Some((color, (m.since(moment.since) / moment.what.time()).min(1.0)))
+    })
 }
 
 /// Paints what just happened to the agent or workspace `owner` around its status mark at `center`:

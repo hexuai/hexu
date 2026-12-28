@@ -1,7 +1,7 @@
 # Native Paseo builds.
 .DEFAULT_GOAL := porffor-cli
 #
-# The paseo submodule tracks maci0/paseo (0.22.4-bun). Dependency patches live in
+# The paseo submodule tracks maci0/paseo (0.23.0-tp). Dependency patches live in
 # patches/porffor-node-modules/. Outputs land in builds/ and dist/.
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
@@ -62,7 +62,7 @@ ifndef HOST_TARGET
   $(error unsupported host $(UNAME_S)/$(UNAME_M); set HOST_TARGET and HOST_NAME)
 endif
 
-.PHONY: help host daemon tp tp-check dist FORCE patches paseo-patches paseo-build paseo-deps paseo-check clean distclean
+.PHONY: help host daemon tp tp-check dist FORCE patches paseo-build paseo-deps paseo-check clean distclean
 
 .PHONY: porffor-compiler porffor-latest porffor-smoke
 porffor-compiler: $(PORFFOR_DIR)/.ready
@@ -116,7 +116,6 @@ help:
 	@echo "make dist             Porffor archive and checksum in $(DIST_DIR)"
 	@echo "make patches          apply the Porffor dependency patches"
 	@echo "make paseo-deps       npm install $(PASEO) and build its packages"
-	@echo "make paseo-patches    apply the Turbopaseo daemon and relay patches"
 	@echo "make paseo-build      rebuild the workspace packages and server dist/ (native builds run it)"
 	@echo "make paseo-check      Paseo's own typecheck and build, then the JS CLI under node"
 	@echo "make clean            delete the executables in $(BUILD_DIR)"
@@ -129,14 +128,11 @@ $(PASEO)/package.json:
 patches:
 	$(call apply_paseo_patches,$(PATCH_DIR)/porffor-node-modules)
 
-paseo-patches: $(PASEO)/package.json
-	$(call apply_paseo_patches,$(PATCH_DIR)/paseo)
-
 paseo-deps: porffor-deps
 	$(MAKE) porffor-build
 
 # Build the workspace packages and the daemon runtime assets from source.
-paseo-build: paseo-patches
+paseo-build: $(PASEO)/package.json
 	cd $(PASEO) && { $(NPM) run build --workspace=@getpaseo/protocol & protocol=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/relay & relay=$$!; \
 	  $(NPM) run build --workspace=@getpaseo/highlight & highlight=$$!; \
@@ -147,7 +143,7 @@ paseo-build: paseo-patches
 	cd "$(PASEO)" && $(NPM) run postinstall
 
 # The submodule must still build and run as normal Paseo under Node.
-paseo-check: paseo-patches patches
+paseo-check: patches
 	cd $(PASEO) && $(NPM) run build:server
 	cd $(PASEO) && $(NPM) run typecheck:server
 	cd $(PASEO) && $(NODE) packages/cli/bin/paseo --help | grep -q '^Usage: paseo '

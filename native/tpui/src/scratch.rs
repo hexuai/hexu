@@ -705,7 +705,7 @@ impl Worker {
 
 /// Bytes on the disk and what identifies a file with several names. `None` when it belongs to
 /// another user.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
     use std::os::unix::fs::MetadataExt as _;
     // SAFETY: the call takes nothing and cannot fail.
@@ -714,7 +714,7 @@ pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64
     (meta.uid() == me).then(|| (meta.blocks() * 512, shared.then(|| (meta.dev(), meta.ino()))))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
     Some((meta.len(), None))
 }

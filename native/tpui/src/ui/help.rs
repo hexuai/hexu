@@ -1,0 +1,292 @@
+//! The help button of the sidebar: how the connection and this window are doing, and where to ask.
+
+use crate::icons::Icon;
+use crate::state::{AppState, ConnectionState, RTT_HISTORY};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::widgets::{
+    IconButton, MenuRow, lines_tooltip, menu_row, menu_separator, muted, neutral_fill,
+    wrapped_galley,
+};
+use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use fastframe_fonts::Weight;
+use std::fmt::Write as _;
+
+const PANEL_WIDTH: f32 = 248.0;
+/// Room for the value at the right of a trace, so that the bars stay put as it changes.
+const VALUE_WIDTH: f32 = 60.0;
+/// Bars in a trace, the newest at the right.
+const TRACE_BARS: usize = RTT_HISTORY;
+const BAR_STEP: f32 = 3.0;
+const TRACE_SIZE: Vec2 = Vec2::new(TRACE_BARS as f32 * BAR_STEP - 1.0, 12.0);
+/// The latency that fills a bar.
+const LATENCY_LIMIT_MS: f32 = 100.0;
+/// The layout time that fills a bar: all of a frame at 60 Hz.
+const LAYOUT_LIMIT_US: f32 = 1e6 / 60.0;
+
+/// Recent measurements as shares of their limit, oldest first.
+struct Trace {
+    shares: Vec<f32>,
+    explanation: &'static str,
+}
+
+struct Fact {
+    label: &'static str,
+    value: String,
+    trace: Option<Trace>,
+}
+
+/// What the popover lists and "Copy diagnostics" copies. It ends up in public issues, so it does
+/// not name the host.
+fn facts(state: &AppState) -> Vec<Fact> {
+    let fact = |label, value| Fact { label, value, trace: None };
+    let mut facts = Vec::new();
+    if matches!(state.connection, ConnectionState::Connected(_)) {
+        facts.push(Fact {
+            label: "Latency",
+            value: state.rtt_ms.map_or_else(|| "Measuring".to_owned(), |ms| format!("{ms} ms")),
+            trace: Some(Trace {
+                shares: newest(&state.rtt_history, |ms| *ms as f32 / LATENCY_LIMIT_MS),
+                explanation: "One bar per check, 15 seconds apart. A full bar is 100 ms or more.",
+            }),
+        });
+    }
+    facts.push(Fact {
+        label: "Layout time",
+        value: format!("{:.2} ms", state.frame_stats.hud.0 / 1_000.0),
+        trace: Some(Trace {
+            shares: newest(&state.frame_stats.frames, |frame| frame.layout_us / LAYOUT_LIMIT_US),
+            explanation: "One bar per frame. A full bar is 16.7 ms or more, a whole frame at 60 Hz.",
+        }),
+    });
+    if let ConnectionState::Connected(info) = &state.connection {
+        let protocol = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
+            0 => "Paseo".to_owned(),
+            version => format!("TP{version}"),
+        };
+        facts.push(fact("Network protocol", protocol));
+        if !info.version.is_empty() {
+            facts.push(fact("Paseo daemon", info.version.clone()));
+        }
+    }
+    facts.push(fact("tpui", env!("CARGO_PKG_VERSION").to_owned()));
+    facts.push(fact("Workspaces", state.workspaces.len().to_string()));
+    facts
+}
+
+fn newest<T>(items: &std::collections::VecDeque<T>, share: impl Fn(&T) -> f32) -> Vec<f32> {
+    items.iter().skip(items.len().saturating_sub(TRACE_BARS)).map(share).collect()
+}
+
+fn diagnostics(state: &AppState) -> String {
+    let mut text = format!("System: {} {}\n", std::env::consts::OS, std::env::consts::ARCH);
+    if !matches!(state.connection, ConnectionState::Connected(_)) {
+        text.push_str("Paseo daemon: not connected\n");
+    }
+    for Fact { label, value, .. } in facts(state) {
+        let _ = writeln!(text, "{label}: {value}");
+    }
+    text
+}
+
+pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
+    let id = ui.scope_id().with("help");
+    let popup_id = id.with("popup");
+    let button = IconButton::new(Icon::CircleQuestionMark, "")
+        .small()
+        .active(egui::Popup::is_id_open(ui.ctx(), popup_id))
+        .show_at(ui, p, center, id);
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Help and diagnostics")
+    });
+    crate::render_cache::record_tooltip_rect(button.interact_rect);
+
+    let popup = egui::Popup::menu(&button)
+        .id(popup_id)
+        .align(egui::RectAlign::TOP_START)
+        .gap(6.0)
+        .show(|ui| {
+            show_summary(ui, state, p);
+            menu_separator(ui, p);
+            let timing = MenuRow {
+                label: "Frame timing overlay",
+                selected: state.config.show_fps_hud,
+                ..Default::default()
+            };
+            if menu_row(ui, p, timing).clicked() {
+                state.config.show_fps_hud = !state.config.show_fps_hud;
+                state.frame_stats.show_hud = state.config.show_fps_hud;
+                state.config.save();
+            }
+            let copy = MenuRow { label: "Copy diagnostics", ..Default::default() };
+            if menu_row(ui, p, copy).clicked() {
+                crate::clipboard::write_clipboard_text(ui.ctx(), &diagnostics(state));
+                state.show_toast("Copied diagnostics");
+            }
+            for (label, url) in [
+                ("Report a tpui issue", "https://github.com/maci0/turbopaseo/issues"),
+                ("Paseo documentation", "https://paseo.sh/docs"),
+            ] {
+                let row = MenuRow { label, ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+        });
+    if popup.is_none() && button.contains_pointer() {
+        button.on_hover_ui(|ui| show_summary(ui, state, p));
+    }
+}
+
+fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
+    egui::Frame::new().inner_margin(8).show(ui, |ui| {
+        ui.set_width(PANEL_WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let (dot, title, detail) = match &state.connection {
+            ConnectionState::Connected(info) if info.hostname.is_empty() => {
+                (p.dot_success, "Connected".to_owned(), "")
+            }
+            ConnectionState::Connected(info) => {
+                (p.dot_success, format!("Connected to {}", info.hostname), "")
+            }
+            ConnectionState::Connecting(url) => (p.dot_warning, "Connecting".to_owned(), url.as_str()),
+            ConnectionState::Disconnected(reason) => {
+                (p.dot_danger, "Offline".to_owned(), reason.as_str())
+            }
+        };
+        ui.horizontal(|ui| {
+            let (mark, _) = ui.allocate_exact_size(Vec2::new(14.0, ui_row(20.0)), Sense::hover());
+            ui.painter().circle_filled(Pos2::new(mark.left() + 3.0, mark.center().y), 3.0, dot);
+            let title = RichText::new(title)
+                .font(ui_font(Weight::SemiBold, 13.0))
+                .color(p.foreground);
+            ui.add(egui::Label::new(title).truncate());
+        });
+        if !detail.is_empty() {
+            // A menu justifies its text, which pulls the words of a wrapped line apart.
+            let font = ui_font(Weight::Regular, 13.0);
+            let galley = wrapped_galley(ui, detail, font, p.foreground_muted, PANEL_WIDTH);
+            ui.label(galley);
+        }
+        ui.add_space(6.0);
+        for fact in facts(state) {
+            show_fact(ui, p, &fact);
+        }
+    });
+}
+
+fn show_fact(ui: &mut Ui, p: &Palette, fact: &Fact) {
+    let size = Vec2::new(ui.available_width(), ui_row(22.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let columns = Layout::left_to_right(Align::Center);
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(columns));
+    row.label(muted(p, fact.label));
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let value = RichText::new(&fact.value).font(ui_font(Weight::Regular, 13.0));
+        ui.add(egui::Label::new(value.color(p.foreground)).truncate());
+    });
+    let Some(trace) = &fact.trace else { return };
+    let left = rect.right() - VALUE_WIDTH - TRACE_SIZE.x;
+    let top = rect.center().y - TRACE_SIZE.y / 2.0;
+    let area = Rect::from_min_size(Pos2::new(left, top), TRACE_SIZE);
+    paint_trace(ui, p, area, &trace.shares);
+    let hover = ui.interact(area, ui.scope_id().with(fact.label), Sense::hover());
+    lines_tooltip(hover, p, &[(trace.explanation.to_owned(), false)]);
+}
+
+/// Paints `shares` of a limit as bars that end at the right edge, on marks for what is yet to come.
+fn paint_trace(ui: &Ui, p: &Palette, area: Rect, shares: &[f32]) {
+    let bar = |from_right: usize, height: f32, color: Color32| {
+        let left = area.right() - from_right as f32 * BAR_STEP - 2.0;
+        let rect = Rect::from_min_max(
+            Pos2::new(left, area.bottom() - height),
+            Pos2::new(left + 2.0, area.bottom()),
+        );
+        ui.painter().rect_filled(rect, 0.0, color);
+    };
+    for from_right in shares.len()..TRACE_BARS {
+        bar(from_right, 1.0, neutral_fill(p));
+    }
+    for (from_right, share) in shares.iter().rev().take(TRACE_BARS).enumerate() {
+        let color = match (*share >= 1.0, from_right) {
+            (true, _) => p.status_warning,
+            (false, 0) => p.foreground,
+            (false, _) => p.foreground_extra_muted,
+        };
+        bar(from_right, (share.min(1.0) * area.height()).max(2.0), color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::test_ctx_and_state;
+
+    fn connect(state: &mut AppState, info: &str) {
+        state.connection = ConnectionState::Connected(serde_json::from_str(info).unwrap());
+    }
+
+    fn painted(ctx: &egui::Context, state: &AppState) -> Vec<egui::Shape> {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_summary(ui, state, &state.palette);
+        });
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|clipped| clipped.shape).collect()
+    }
+
+    fn texts(ctx: &egui::Context, state: &AppState) -> Vec<String> {
+        let text = |shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        };
+        painted(ctx, state).into_iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn names_the_network_protocol() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (advertised, name) in [(0, "Paseo"), (1, "TP1"), (3, "TP3")] {
+            connect(&mut state, &format!(r#"{{"features":{{"turbopaseo":{advertised}}}}}"#));
+            let texts = texts(&ctx, &state);
+            let label = texts.iter().position(|text| text == "Network protocol");
+            assert_eq!(label.map(|at| texts[at + 1].as_str()), Some(name), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn says_why_it_is_offline() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        let texts = texts(&ctx, &state);
+        assert!(texts.iter().any(|text| text == "Offline"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Connection refused"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "Latency"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_slow_check_fills_its_bar() {
+        let (ctx, mut state) = test_ctx_and_state();
+        connect(&mut state, "{}");
+        state.rtt_history = [50, 400].into();
+        let bars = |state: &AppState, color: Color32| -> Vec<f32> {
+            let height = |shape: &egui::Shape| match shape {
+                egui::Shape::Rect(bar) if bar.fill == color => Some(bar.rect.height()),
+                _ => None,
+            };
+            painted(&ctx, state).iter().filter_map(height).collect()
+        };
+        assert_eq!(bars(&state, state.palette.status_warning), [TRACE_SIZE.y]);
+        assert_eq!(bars(&state, state.palette.foreground_extra_muted), [TRACE_SIZE.y / 2.0]);
+    }
+
+    #[test]
+    fn copied_diagnostics_leave_the_host_out() {
+        let (_, mut state) = test_ctx_and_state();
+        connect(&mut state, r#"{"hostname":"private.lan","version":"0.22.4"}"#);
+        let text = diagnostics(&state);
+        assert!(text.contains("Paseo daemon: 0.22.4\n"));
+        assert!(text.contains("Network protocol: Paseo\n"));
+        assert!(!text.contains("private.lan"), "{text}");
+        state.connection = ConnectionState::Disconnected("ws://private.lan refused".into());
+        assert!(!diagnostics(&state).contains("private.lan"));
+    }
+}

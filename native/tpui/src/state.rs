@@ -1,6 +1,7 @@
 use crate::agent_data::AgentData;
 use crate::client::{ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
+use crate::compaction;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
 use crate::dictation::ListenMode;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
@@ -105,8 +106,10 @@ pub enum ActiveView {
     Settings,
     AgentGraph,
     Arena,
+    Spydr,
     Terminal,
     Browser,
+    Statistics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +166,10 @@ pub struct ScheduleDraft {
     pub prompt: String,
     /// A cron expression or English for one. Empty keeps the cadence of an interval schedule.
     pub when: String,
+    /// The buttons' choice. While it is not custom, `when` is not used.
+    pub picked: crate::cron::Picked,
+    /// Shows the cron expression and the time zone.
+    pub details: bool,
     pub timezone: String,
     pub cwd: String,
     pub provider: String,
@@ -339,6 +346,8 @@ impl TimelineRow {
 
 /// How many entries of a history are loaded at once.
 const TIMELINE_PAGE: u32 = 100;
+/// How many round trips are kept.
+pub const RTT_HISTORY: usize = 24;
 
 /// Where someone stopped reading a conversation.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -504,6 +513,13 @@ impl AgentTimeline {
         self.rows[..limit.min(self.rows.len())]
             .iter()
             .rposition(|row| matches!(row.kind, TimelineRowKind::User { .. }))
+    }
+
+    /// Whether the user's last message is the command to compact the context.
+    fn asked_to_compact(&self) -> bool {
+        self.last_user_index(self.rows.len()).is_some_and(|index| {
+            matches!(&self.rows[index].kind, TimelineRowKind::User { text, .. } if text.trim_start().starts_with("/compact"))
+        })
     }
 
     fn resolve_timestamp(&mut self, timestamp: &str) -> (String, Option<i64>) {
@@ -1092,7 +1108,12 @@ impl AgentTimeline {
                 {
                     timing.observe(&status, at_ms);
                     *st = status;
-                    if plan.is_some() {
+                    if plan.is_some()
+                        || detail.as_ref().is_some_and(|d| {
+                            d.kind == "sub_agent"
+                                && d.sub_agent_type.as_deref().is_some_and(|s| !s.is_empty())
+                        })
+                    {
                         *shown = label;
                     }
                     if !summary.is_empty() {
@@ -1100,7 +1121,22 @@ impl AgentTimeline {
                     }
                     if let Some(new_stats) = diff_stats {
                         *stats = new_stats;
-                        *det = detail;
+                        let mut next = detail;
+                        if let (Some(prev), Some(curr)) = (det.as_ref(), next.as_mut())
+                            && prev.kind == "sub_agent"
+                            && curr.kind == "sub_agent"
+                        {
+                            if curr.description.as_deref().is_none_or(str::is_empty) {
+                                curr.description.clone_from(&prev.description);
+                            }
+                            if curr.sub_agent_type.as_deref().is_none_or(str::is_empty) {
+                                curr.sub_agent_type.clone_from(&prev.sub_agent_type);
+                            }
+                            if curr.child_session_id.as_deref().is_none_or(str::is_empty) {
+                                curr.child_session_id.clone_from(&prev.child_session_id);
+                            }
+                        }
+                        *det = next;
                     }
                     if error.is_some() {
                         *err = error;
@@ -1145,7 +1181,7 @@ impl AgentTimeline {
             TimelineItem::Notification { level, message } => {
                 TimelineRowKind::Notification { level, message }
             }
-            TimelineItem::Compaction { status } => {
+            TimelineItem::Compaction { status, .. } => {
                 let text = if status == "loading" {
                     "Compacting context"
                 } else {
@@ -1270,7 +1306,7 @@ fn page_fingerprint(page: &TimelinePage) -> u64 {
                 h = fnv_bytes(h, level.as_bytes());
                 h = fnv_bytes(h, message.as_bytes());
             }
-            TimelineItem::Compaction { status } => {
+            TimelineItem::Compaction { status, .. } => {
                 h = fnv_bytes(h, &[8]);
                 h = fnv_bytes(h, status.as_bytes());
             }
@@ -1674,7 +1710,7 @@ impl NewWorkspaceDraft {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AddProjectTab {
     #[default]
     Existing,
@@ -1852,7 +1888,7 @@ impl CommandScope {
     }
 }
 
-/// Uncommitted theme previewed in the command palette without altering `AppConfig`.
+/// A temporary theme from the command palette or sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewTheme {
     Builtin(ThemeKind),
@@ -1873,7 +1909,7 @@ pub struct CommandCenterState {
     pub scope: CommandScope,
     /// Most-recently-run palette item keys (front = newest).
     pub recent: Vec<String>,
-    /// Theme currently previewed while the palette is open (never persisted).
+    /// Theme preview from either picker. Never persisted.
     pub preview_theme: Option<PreviewTheme>,
 }
 
@@ -2027,6 +2063,7 @@ pub struct WorkspacePanel {
 
 #[derive(Default)]
 pub struct TerminalTabs {
+    pub workspace: Option<String>,
     pub cwd: Option<String>,
     pub listed: bool,
     pub entries: Vec<TerminalInfo>,
@@ -2051,6 +2088,7 @@ pub struct TerminalDock {
 
 pub struct AppState {
     pub arena: crate::arena::Arena,
+    pub spydr: crate::spydr::Spydr,
     pub client: Option<DaemonClientHandle>,
     pub daemon_url: String,
     pub daemon_password: Option<String>,
@@ -2059,6 +2097,8 @@ pub struct AppState {
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
     pub rtt_ms: Option<u32>,
+    /// The latest round trips to this host in milliseconds, oldest first.
+    pub rtt_history: VecDeque<u32>,
     pub daemon_status: Option<DaemonStatus>,
     /// `None` until the daemon has answered.
     pub daemon_config: Option<DaemonConfig>,
@@ -2164,6 +2204,7 @@ pub struct AppState {
     pub explorer: ExplorerState,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
+    pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
     pub workspace_panels: BTreeMap<String, WorkspacePanel>,
     /// Lazily spawned background worker for local-daemon speculative git diff fast-paths.
     local_diff: Option<crate::local_diff::LocalDiffWorker>,
@@ -2200,6 +2241,8 @@ pub struct AppState {
     plugin_events: Vec<(String, crate::plugin_aot::PluginUiEvent)>,
     /// The workspace whose archiving the toast on screen can undo.
     pub toast_undo: Option<String>,
+    pub detach_confirm_agent: Option<String>,
+    pending_detaches: HashSet<String>,
     /// What was archived last, when, and how many of them in a row.
     pending_archives: HashSet<ArchiveTarget>,
     archive_confirmed: usize,
@@ -2217,6 +2260,8 @@ pub struct AppState {
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
     pub subscriptions: SubscriptionsStateView,
+    pub subscriptions_refreshing: bool,
+    pub subscriptions_revision: u64,
     pub aliases: AliasesState,
     pub cleanup: CleanupState,
     cleanup_initial_scanned: bool,
@@ -2245,12 +2290,15 @@ pub struct AppState {
     pub processes: ProcessMonitor,
     pub folder_sizes: FolderSizes,
     pub agent_data: AgentData,
+    pub statistics: crate::statistics::Statistics,
+    pub statistics_page: crate::ui::statistics::StatisticsPage,
     pub units: Units,
     pub scratch: Scratch,
     pub fs_stats: FsMonitor,
     pub remote_resources: RemoteResourcesState,
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
+    compacting: compaction::Compacting,
     /// CPU use, in percent of one core, of the agents that keep the processor busy.
     pub busy_agents: HashMap<String, f32>,
     /// CPU use, in percent of one core, rolled up per workspace.
@@ -2340,6 +2388,7 @@ impl AppState {
             daemon_url,
             daemon_password,
             rtt_ms: None,
+            rtt_history: VecDeque::new(),
             daemon_status: None,
             daemon_config: None,
             daemon_drafts: Default::default(),
@@ -2423,6 +2472,7 @@ impl AppState {
             explorer: ExplorerState::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
+            quick_terminal: Default::default(),
             workspace_panels: BTreeMap::new(),
             local_diff: None,
             local_diff_pending_file: None,
@@ -2430,6 +2480,7 @@ impl AppState {
             add_project: AddProjectState::default(),
             creating: false,
             arena: crate::arena::Arena::default(),
+            spydr: crate::spydr::Spydr::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
@@ -2448,6 +2499,8 @@ impl AppState {
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
             toast_undo: None,
+            detach_confirm_agent: None,
+            pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
             archive_confirmed: 0,
             archive_failed: 0,
@@ -2460,6 +2513,8 @@ impl AppState {
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
             subscriptions: SubscriptionsStateView::default(),
+            subscriptions_refreshing: false,
+            subscriptions_revision: 0,
             aliases: AliasesState::default(),
             cleanup: CleanupState::default(),
             cleanup_initial_scanned: false,
@@ -2479,12 +2534,15 @@ impl AppState {
             processes: ProcessMonitor::default(),
             folder_sizes: FolderSizes::default(),
             agent_data: AgentData::default(),
+            statistics: crate::statistics::Statistics::default(),
+            statistics_page: crate::ui::statistics::StatisticsPage::default(),
             units: Units::default(),
             scratch: Scratch::default(),
             fs_stats: FsMonitor::default(),
             remote_resources: RemoteResourcesState::default(),
             process_page: ProcessPage::default(),
             skills: crate::skills::Library::default(),
+            compacting: compaction::Compacting::default(),
             busy_agents: HashMap::new(),
             busy_workspaces: HashMap::new(),
             busy_total: 0.0,
@@ -2687,7 +2745,9 @@ impl AppState {
             ActiveView::Aliases => !self.use_builtin_aliases(),
             ActiveView::Cleanup => !self.use_builtin_cleanup(),
             ActiveView::Yolo => !self.config.builtin_plugin_uis.use_yolo(),
+            ActiveView::Statistics => !self.config.builtin_plugin_uis.use_statistics(),
             ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
+            ActiveView::Spydr => !self.config.builtin_plugin_uis.use_spydr(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -3467,7 +3527,7 @@ impl AppState {
         }
     }
 
-    /// Restores the saved theme after a command-palette live preview.
+    /// Restores the saved theme after a preview.
     pub fn restore_theme_preview(&mut self, ctx: &egui::Context) {
         if self.command_center.preview_theme.take().is_some() {
             self.sync_theme(ctx);
@@ -3592,11 +3652,26 @@ impl AppState {
         self.start_instant.elapsed().as_secs_f64()
     }
 
+    /// Counts what agents have used since the last look, and stops when the page is switched off.
+    pub fn poll_statistics(&mut self, ctx: &egui::Context) {
+        if !self.config.builtin_plugin_uis.use_statistics() {
+            return self.statistics.stop();
+        }
+        let shown = self.active_view == ActiveView::Statistics;
+        let mut statistics = std::mem::take(&mut self.statistics);
+        statistics.update(self, ctx, shown);
+        self.statistics = statistics;
+    }
+
     /// Shows a screen and asks for the data it needs.
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
         self.enforce_active_view_enabled();
         let (plugin_id, method, input) = match self.active_view {
+            ActiveView::Arena => {
+                self.arena.open_in_workspace(self.selected_workspace_id.as_deref());
+                return;
+            }
             ActiveView::Schedules => return self.refresh_schedules(),
             ActiveView::Subscriptions => (
                 "paseo-subscriptions",
@@ -3712,7 +3787,7 @@ impl AppState {
             && self.remote_resources.unsupported.is_none()
     }
 
-    /// Whether the Resources view can display data (either local `/proc` or remote RPC).
+    /// Whether Resources telemetry is available locally or from the daemon.
     pub fn has_resources_view(&self) -> bool {
         self.sees_processes() || self.is_remote_resources()
     }
@@ -3831,7 +3906,7 @@ impl AppState {
         }
         // Both look through the folders of the workspaces, which have to be known by then.
         let view = view.filter(|_| self.on_agents == OnAgents::Nothing);
-        if matches!(view, Some(ProcessView::Units | ProcessView::Suggestions)) {
+        if cfg!(target_os = "linux") && matches!(view, Some(ProcessView::Units | ProcessView::Suggestions)) {
             let mut units = std::mem::take(&mut self.units);
             units.update(self, ctx);
             self.units = units;
@@ -3844,7 +3919,10 @@ impl AppState {
             self.agent_data.stop();
         }
         // Its first look reads the whole history, so it does not wait for the tab.
-        if self.on_agents == OnAgents::Nothing && self.sees_processes() {
+        if cfg!(any(target_os = "linux", target_os = "macos"))
+            && self.on_agents == OnAgents::Nothing
+            && self.sees_processes()
+        {
             let mut scratch = std::mem::take(&mut self.scratch);
             scratch.update(
                 self,
@@ -3950,10 +4028,20 @@ impl AppState {
         let mut budget_snapshot = false;
         let mut restored = false;
         let mut processed = 0usize;
+        let mut batch_iter: std::vec::IntoIter<DaemonEvent> = Vec::new().into_iter();
         let mut next = Some(first);
         while let Some(ev) = next.take() {
+            if let DaemonEvent::Batch(items) = ev {
+                batch_iter = items.into_iter();
+                next = batch_iter.next().or_else(|| rx.try_recv().ok());
+                continue;
+            }
             processed += 1;
             match ev {
+                DaemonEvent::Batch(_) => {}
+                DaemonEvent::DiffChunk { path, hunks, done } => {
+                    log::debug!("tp3 diff chunk: path={path} bytes={} done={done}", hunks.len());
+                }
                 DaemonEvent::Connecting { url } => {
                     // A retry keeps the reason of the last failure on screen.
                     if !matches!(self.connection, ConnectionState::Disconnected(_)) {
@@ -4016,11 +4104,13 @@ impl AppState {
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     self.arena.disconnected();
+                    self.spydr.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
                     self.terminal_tabs.creating = false;
                     self.terminal_tabs.listed = false;
+                    self.quick_terminal.disconnect();
 
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
@@ -4032,6 +4122,10 @@ impl AppState {
                     // The answer to these is lost.
                     if std::mem::take(&mut self.creating) {
                         self.show_toast("The connection dropped before the daemon answered");
+                    }
+                    if std::mem::take(&mut self.subscriptions_refreshing) {
+                        self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
+                        self.show_toast("The connection dropped before usage finished refreshing");
                     }
                     if self.add_project.busy.take().is_some() {
                         let error = "The connection dropped before the daemon answered";
@@ -4050,13 +4144,17 @@ impl AppState {
                 } => {
                     if self.aot_calls.remove(&call).is_some() {
                         if let Ok(output) = &output {
-                            self.handle_plugin_rpc_response(&plugin_id, &method, output.clone());
+                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
                         }
                         self.answer_plugin(plugin_id, call, output);
                     }
                 }
                 DaemonEvent::RttMs(ms) => {
                     self.rtt_ms = Some(ms);
+                    if self.rtt_history.len() >= RTT_HISTORY {
+                        self.rtt_history.pop_front();
+                    }
+                    self.rtt_history.push_back(ms);
                     // The plugin announces no account changes, so ask at each ping.
                     self.refresh_subscriptions();
                 }
@@ -4197,11 +4295,15 @@ impl AppState {
                 }
                 DaemonEvent::AgentsSnapshot(list) => {
                     budget_snapshot = budgets_enabled;
+                    self.spydr.on_listed();
                     self.agents.clear();
+                    // What the contexts did while disconnected is unknown.
+                    self.compacting = compaction::Compacting::default();
                     for (snap, proj) in list {
                         if snap.archived_at.is_some() {
                             continue;
                         }
+                        self.compacting.observe(&snap);
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(entry.snapshot.id.clone(), entry);
                     }
@@ -4235,6 +4337,7 @@ impl AppState {
                     }
                     if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
                         delta.apply_to(&mut entry.snapshot);
+                        self.compacting.observe(&entry.snapshot);
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
@@ -4266,6 +4369,7 @@ impl AppState {
                             self.staged_switches.remove(&delta.id);
                         }
                         delta.apply_to(&mut entry.snapshot);
+                        self.compacting.observe(&entry.snapshot);
                     } else {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
@@ -4278,6 +4382,7 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(snap.id.clone());
                     }
+                    self.compacting.observe(&snap);
                     let fallback = if !agents_dirty && !workspaces_dirty && !self.yolo_mode {
                         self.try_upsert_agent_fast(snap, proj)
                     } else {
@@ -4332,7 +4437,25 @@ impl AppState {
                         agents_dirty = true;
                     }
                 }
+                DaemonEvent::DetachAnswered { agent_id, result } => {
+                    if self.pending_detaches.remove(&agent_id) {
+                        match result {
+                            Ok(()) if self.agents.contains_key(&agent_id) => self.select_agent(agent_id),
+                            Ok(()) => {}
+                            Err(error) => self.show_toast(format!("Could not detach subagent: {error}")),
+                        }
+                    }
+                }
                 DaemonEvent::ArchiveAnswered { target, result } => {
+                    if let ArchiveTarget::Agent(id) = &target
+                        && self.spydr.on_archived(id)
+                        && result.is_ok()
+                    {
+                        if self.agents.contains_key(id) {
+                            self.remove_archived_agent(id);
+                        }
+                        self.closed_tabs.remove(id);
+                    }
                     self.finish_archive(target, result);
                 }
                 DaemonEvent::AgentRemove(id) => {
@@ -4353,6 +4476,8 @@ impl AppState {
                 }
                 DaemonEvent::ArenaCreated { request_id, agent, error } => {
                     let agent = agent.filter(|snapshot| !snapshot.id.is_empty());
+                    let agent_id = agent.as_ref().map(|snapshot| snapshot.id.as_str());
+                    self.spydr.on_created(&request_id, agent_id, error.clone());
                     if let Some(command) = self.arena.on_created(
                         &request_id, agent.as_ref().map(|snapshot| snapshot.id.as_str()), error,
                     ) {
@@ -4373,7 +4498,13 @@ impl AppState {
                         }
                     }
                 }
-                DaemonEvent::ArenaRead { request_id, result } => self.arena.on_history(&request_id, result),
+                DaemonEvent::ArenaRead { request_id, result } => {
+                    if request_id.starts_with(crate::spydr::READ) {
+                        self.spydr.on_history(&request_id, result);
+                    } else {
+                        self.arena.on_history(&request_id, result);
+                    }
+                }
                 DaemonEvent::AgentCreated { agent, error } => {
                     let id = self.accept_new_agent(agent, error);
                     if budgets_enabled {
@@ -4457,6 +4588,7 @@ impl AppState {
                     {
                         for row in &page.entries {
                             agents_dirty |= note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp);
+                            compaction::note_past(&entry.snapshot, &row.item, &row.timestamp);
                         }
                     }
                     if !page.is_older && !page.entries.is_empty() {
@@ -4483,6 +4615,8 @@ impl AppState {
                     }
                     if let Some(entry) = self.agents.get_mut(&agent_id) {
                         agents_dirty |= note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp);
+                        let asked = self.timelines.get(&agent_id).is_some_and(AgentTimeline::asked_to_compact);
+                        self.compacting.note(&entry.snapshot, &live.item, &live.timestamp, asked);
                     }
                     if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if plugin_id == "paseo-subscriptions")
                     {
@@ -4765,8 +4899,12 @@ impl AppState {
                     self.explorer.diff_error = error;
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
-                DaemonEvent::TerminalsListed { cwd, terminals } => {
+                DaemonEvent::TerminalsListed { cwd, mut terminals } => {
                     if cwd.is_some() && cwd == self.terminal_tabs.cwd {
+                        if let Some(workspace) = self.terminal_tabs.workspace.as_deref() {
+                            let quick = crate::protocol::QuickTerminalTarget::new(workspace);
+                            terminals.retain(|terminal| quick.allows_tab(&terminal.id));
+                        }
                         self.terminal_tabs.entries = terminals;
                         if self.terminal_tabs.selected.as_ref().is_none_or(|id| {
                             !self.terminal_tabs.entries.iter().any(|terminal| &terminal.id == id)
@@ -4775,17 +4913,32 @@ impl AppState {
                         }
                     }
                 }
-                DaemonEvent::TerminalCreated { cwd, result } => {
-                    if self.terminal_tabs.cwd.as_deref() == Some(cwd.as_str()) {
-                        self.terminal_tabs.creating = false;
+                DaemonEvent::TerminalCreated { cwd, quick, result } => {
+                    if let Some(quick) = &quick {
+                        self.quick_terminal.created(quick, &result);
+                    }
+                    if self.terminal_tabs.cwd.as_deref() == Some(cwd.as_str())
+                        && quick.as_ref().is_none_or(|target| {
+                            self.terminal_tabs.workspace.as_ref() == Some(&target.workspace)
+                        })
+                    {
+                        if quick.is_none() {
+                            self.terminal_tabs.creating = false;
+                        }
                         match result {
                             Ok(terminal) => {
-                                self.terminal_tabs.selected = Some(terminal.id.clone());
+                                if quick.is_none() || self.terminal_tabs.selected.is_none() {
+                                    self.terminal_tabs.selected = Some(terminal.id.clone());
+                                }
                                 if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
                                     self.terminal_tabs.entries.push(terminal);
                                 }
                             }
-                            Err(error) => self.terminal_tabs.error = Some(error),
+                            Err(error) if quick.is_none() => self.terminal_tabs.error = Some(error),
+                            Err(error) if error == "terminal_id_in_use" => {
+                                self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -4805,7 +4958,14 @@ impl AppState {
                     if generation == self.terminal_dock.generation {
                         self.terminal_dock.ready = false;
                         if let Some(error) = error {
-                            self.terminal_dock.error = Some(error);
+                            if error == "Terminal not found"
+                                && let Some(id) = self.terminal_dock.observing.clone()
+                                && self.quick_terminal.open_id() == Some(id.as_str())
+                            {
+                                self.remove_terminal_tab(&id);
+                            } else {
+                                self.terminal_dock.error = Some(error);
+                            }
                         } else if let Some(id) = self.terminal_dock.observing.clone() {
                             self.remove_terminal_tab(&id);
                         }
@@ -4863,9 +5023,29 @@ impl AppState {
                 DaemonEvent::PluginRpcResponse {
                     plugin_id,
                     method,
+                    refresh_usage,
                     output,
                 } => {
-                    self.handle_plugin_rpc_response(&plugin_id, &method, output);
+                    self.handle_plugin_rpc_response(&plugin_id, &method, refresh_usage, output);
+                }
+                DaemonEvent::PluginRpcFailed {
+                    plugin_id,
+                    method,
+                    refresh_usage,
+                    reason,
+                } => {
+                    if plugin_id == "paseo-subscriptions"
+                        && method == "subscriptions.state"
+                        && refresh_usage
+                    {
+                        if std::mem::take(&mut self.subscriptions_refreshing) {
+                            self.subscriptions_revision =
+                                self.subscriptions_revision.wrapping_add(1);
+                        }
+                        self.show_toast(format!("Could not refresh usage: {reason}"));
+                    } else {
+                        self.show_toast(reason);
+                    }
                 }
                 DaemonEvent::PluginSettingsChanged {
                     plugin_id,
@@ -5027,13 +5207,15 @@ impl AppState {
                     }
                 }
             }
-            if processed >= max_events || budget_start.elapsed() >= max_budget {
+            if batch_iter.len() == 0
+                && (processed >= max_events || budget_start.elapsed() >= max_budget)
+            {
                 if !rx.is_empty() {
                     ctx.request_repaint();
                 }
                 break;
             }
-            next = rx.try_recv().ok();
+            next = batch_iter.next().or_else(|| rx.try_recv().ok());
         }
 
         if budget_snapshot {
@@ -5143,10 +5325,26 @@ impl AppState {
         }
     }
 
+    pub fn refresh_subscriptions_usage(&mut self) {
+        if self.subscriptions_refreshing
+            || !matches!(self.connection, ConnectionState::Connected(_))
+        {
+            return;
+        }
+        self.subscriptions_refreshing = true;
+        self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-subscriptions".into(),
+            method: "subscriptions.state".into(),
+            input: json!({ "refreshUsage": true }),
+        });
+    }
+
     fn handle_plugin_rpc_response(
         &mut self,
         plugin_id: &str,
         method: &str,
+        refresh_usage: bool,
         output: serde_json::Value,
     ) {
         self.aot_feed.answered = true;
@@ -5170,6 +5368,11 @@ impl AppState {
             ("paseo-subscriptions", "subscriptions.state") => {
                 if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
                     self.subscriptions = view;
+                    self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
+                }
+                if refresh_usage && std::mem::take(&mut self.subscriptions_refreshing) {
+                    self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
+                    self.show_toast("Usage refreshed");
                 }
             }
             ("paseo-subscriptions", _) => {
@@ -5261,6 +5464,7 @@ impl AppState {
 
     pub fn stop_agent(&mut self, agent_id: String) {
         self.arena.on_agent_stopped(&agent_id, "The agent was stopped.");
+        self.spydr.on_agent_stopped(&agent_id, "The agent was stopped.");
         crate::motion::agent_stopped(&agent_id);
         self.send_cmd(UiCommand::CancelAgent { agent_id });
         self.show_toast("Stopping the agent");
@@ -5290,6 +5494,7 @@ impl AppState {
             }
             if action.cancel {
                 self.arena.on_agent_stopped(&id, "The agent reached its budget.");
+                self.spydr.on_agent_stopped(&id, "The agent reached its budget.");
                 crate::motion::agent_stopped(&id);
                 self.send_cmd(UiCommand::CancelAgent { agent_id: id });
             }
@@ -5298,6 +5503,25 @@ impl AppState {
             self.show_toast(format!("Usage budgets reached for {} agents", notices.len()));
         } else if let Some(notice) = notices.pop() {
             self.show_toast(notice);
+        }
+    }
+
+    pub fn can_detach_subagent(&self, agent_id: &str) -> bool {
+        matches!(&self.connection, ConnectionState::Connected(info) if info.features.agent_detach)
+            && self.subagents.owner(agent_id).is_some()
+            && !self.pending_detaches.contains(agent_id)
+    }
+
+    pub fn detach_subagent(&mut self, agent_id: String) {
+        if !self.can_detach_subagent(&agent_id) {
+            return;
+        }
+        if self.client.as_ref().is_some_and(|client| {
+            client.cmd_tx.send(UiCommand::DetachAgent(agent_id.clone())).is_ok()
+        }) {
+            self.pending_detaches.insert(agent_id);
+        } else {
+            self.show_toast("Could not detach subagent: daemon is disconnected");
         }
     }
 
@@ -5310,6 +5534,7 @@ impl AppState {
 
     fn remove_archived_agent(&mut self, agent_id: &str) {
         let page = self.active_view;
+        let had_selection = self.selected_agent_id.is_some();
         let parent_for_redirect = self
             .agents
             .get(agent_id)
@@ -5336,11 +5561,11 @@ impl AppState {
         }
         self.rebuild_sorted_agents();
         self.rebuild_sorted_workspaces();
-        if self.selected_agent_id.is_none() {
+        if had_selection && self.selected_agent_id.is_none() {
             if let Some(parent) = parent_for_redirect.filter(|p| self.agents.contains_key(p)) {
                 self.select_agent(parent);
             } else if let Some(ws_id) = ws_for_redirect
-                && let Some(next) = self.workspace_agents(&ws_id).into_iter().next()
+                && let Some(next) = self.agents_in(&ws_id).iter().find(|id| !self.closed_tabs.contains(*id)).cloned()
             {
                 self.select_agent(next);
             }
@@ -5872,6 +6097,9 @@ impl AppState {
         self.workspaces.remove(&workspace_id);
         self.pinned_ids.remove(&workspace_id);
         self.active_agent_by_workspace.remove(&workspace_id);
+        for command in self.arena.close_workspace(&workspace_id) {
+            self.send_cmd(command);
+        }
         let removed_agents: Vec<String> = self
             .agents
             .iter()
@@ -6714,6 +6942,9 @@ impl AppState {
 
     pub fn clear_host_state(&mut self) {
         self.arena.disconnected();
+        self.spydr.disconnected();
+        self.rtt_ms = None;
+        self.rtt_history.clear();
         self.agent_data.reset_host();
         self.budget_notices = Default::default();
         self.workspaces.clear();
@@ -6770,6 +7001,8 @@ impl AppState {
         self.yolo_audit_log.clear();
         self.yolo_total_approved = 0;
         self.subscriptions = SubscriptionsStateView::default();
+        self.subscriptions_refreshing = false;
+        self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
         self.aliases = AliasesState::default();
         self.cleanup = CleanupState::default();
         self.cleanup_initial_scanned = false;
@@ -7510,6 +7743,18 @@ impl AppState {
         self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
     }
 
+    pub(crate) fn timeline_cache_stats(
+        &self,
+    ) -> Option<(crate::timeline_cache::CacheStats, [usize; 4])> {
+        self.timeline_cache.as_ref().map(|worker| worker.stats())
+    }
+
+    pub(crate) fn timeline_query_stats(&self) -> crate::timeline_cache::QueryStats {
+        self.timeline_cache
+            .as_ref()
+            .map_or_else(Default::default, |worker| worker.query_stats())
+    }
+
     fn ensure_timeline_cache(&mut self) -> Option<&crate::timeline_cache::TimelineCacheWorker> {
         #[cfg(not(test))]
         if self.timeline_cache.is_none() && !self.daemon_url.is_empty() {
@@ -7924,15 +8169,24 @@ impl AppState {
             return;
         }
         let cwd = self.selected_directory().map(str::to_owned);
-        if self.terminal_tabs.cwd != cwd {
+        let workspace = self.selected_workspace_id.clone();
+        if self.terminal_tabs.cwd != cwd || self.terminal_tabs.workspace != workspace {
             self.observe_terminal(None, 24, 80);
-            self.terminal_tabs = TerminalTabs { cwd: cwd.clone(), ..TerminalTabs::default() };
+            self.quick_terminal.hide();
+            self.terminal_tabs = TerminalTabs {
+                workspace,
+                cwd: cwd.clone(),
+                ..TerminalTabs::default()
+            };
         }
         if !self.terminal_tabs.listed && let Some(cwd) = cwd {
             self.terminal_tabs.listed = true;
             self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
         }
-        if self.active_view != ActiveView::Terminal && self.terminal_dock.observing.is_some() {
+        if self.active_view != ActiveView::Terminal
+            && self.quick_terminal.open_id().is_none()
+            && self.terminal_dock.observing.is_some()
+        {
             self.observe_terminal(None, 24, 80);
         }
     }
@@ -7950,6 +8204,7 @@ impl AppState {
             return;
         };
         self.terminal_tabs.entries.remove(index);
+        self.quick_terminal.closed(id);
         if self.terminal_tabs.selected.as_deref() == Some(id) {
             self.terminal_tabs.selected = self.terminal_tabs.entries.get(index)
                 .or_else(|| self.terminal_tabs.entries.last()).map(|tab| tab.id.clone());
@@ -7964,15 +8219,16 @@ impl AppState {
         if !self.terminal_tabs.creating
             && let Some(cwd) = self.terminal_tabs.cwd.clone()
         {
+            self.quick_terminal.hide();
             self.active_view = ActiveView::Terminal;
             self.terminal_tabs.creating = true;
             self.terminal_tabs.error = None;
-            self.send_cmd(UiCommand::CreateTerminal { cwd, rows: 24, cols: 80 });
+            self.send_cmd(UiCommand::CreateTerminal { cwd, rows: 24, cols: 80, quick: None });
         }
     }
 
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
-        self.active_view == ActiveView::Terminal
+        (self.active_view == ActiveView::Terminal || self.quick_terminal.open_id().is_some())
             && self.terminal_dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
             && !egui::Popup::is_any_open(ctx)
     }
@@ -8613,6 +8869,8 @@ impl AppState {
             images: self.new_workspace_images.iter()
                 .map(|image| (image.base64_png.clone(), "image/png".to_owned()))
                 .collect(),
+            agent_id: None,
+            title: None,
         };
 
         self.creating = true;
@@ -9997,6 +10255,103 @@ mod tests {
     }
 
     #[test]
+    fn subscriptions_usage_refresh_tracks_in_flight_state_across_pings_errors_and_disconnects() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+
+        // Ignored while disconnected.
+        state.refresh_subscriptions_usage();
+        assert!(!state.subscriptions_refreshing);
+        assert!(sent.try_recv().is_err());
+
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+        let rev0 = state.subscriptions_revision;
+        state.refresh_subscriptions_usage();
+        assert!(state.subscriptions_refreshing);
+        assert_ne!(state.subscriptions_revision, rev0);
+
+        // Duplicate clicks while in flight do not queue another RPC.
+        state.refresh_subscriptions_usage();
+        let cmds: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(
+            &cmds[0],
+            UiCommand::PluginRpc { plugin_id, method, input }
+                if plugin_id == "paseo-subscriptions"
+                    && method == "subscriptions.state"
+                    && input.get("refreshUsage").and_then(|v| v.as_bool()) == Some(true)
+        ));
+
+        // Background poll responses do not clear the active usage refresh indicator.
+        events
+            .send(DaemonEvent::PluginRpcResponse {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: false,
+                output: json!({ "accounts": [], "autoSwitch": true }),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.subscriptions_refreshing);
+        assert!(state.subscriptions.auto_switch);
+
+        // Matching usage refresh response clears the indicator and shows a toast.
+        events
+            .send(DaemonEvent::PluginRpcResponse {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: true,
+                output: json!({ "accounts": [], "autoSwitch": false }),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.subscriptions_refreshing);
+        assert!(!state.subscriptions.auto_switch);
+        assert_eq!(
+            state.toast.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("Usage refreshed")
+        );
+
+        // Failures clear the indicator and report the reason.
+        state.refresh_subscriptions_usage();
+        assert!(state.subscriptions_refreshing);
+        events
+            .send(DaemonEvent::PluginRpcFailed {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: true,
+                reason: "rate limited".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.subscriptions_refreshing);
+        assert_eq!(
+            state.toast.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("Could not refresh usage: rate limited")
+        );
+
+        // Disconnect clears the indicator.
+        state.refresh_subscriptions_usage();
+        assert!(state.subscriptions_refreshing);
+        events
+            .send(DaemonEvent::Disconnected {
+                reason: "closed".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.subscriptions_refreshing);
+    }
+
+    #[test]
     fn home_relative_shortens_only_paths_under_home() {
         let Ok(home) = std::env::var("HOME") else {
             return;
@@ -10251,6 +10606,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sub_agent_update_refreshes_its_label_and_keeps_its_description() {
+        let tl = timeline(&[
+            json!({
+                "type": "tool_call", "callId": "sub-1", "name": "Sub-agent", "status": "running",
+                "detail": { "type": "sub_agent", "subAgentType": "Sub-agent", "description": "Audit tax binaries" }
+            }),
+            json!({
+                "type": "tool_call", "callId": "sub-1", "name": "Sub-agent", "status": "completed",
+                "detail": { "type": "sub_agent", "subAgentType": "Explorer" }
+            }),
+        ]);
+        let [TimelineRow { kind: TimelineRowKind::ToolCall { name, status, summary, detail, .. }, .. }] =
+            tl.rows.as_slice()
+        else {
+            panic!("expected one row");
+        };
+        assert_eq!(name, "Explorer");
+        assert_eq!(status, "completed");
+        assert_eq!(summary, "Audit tax binaries");
+        assert_eq!(
+            detail.as_ref().and_then(|d| d.description.as_deref()),
+            Some("Audit tax binaries")
+        );
+    }
+
+    #[test]
     fn rows_get_the_same_ids_when_the_history_loads_again() {
         let history = [
             json!({"type": "user_message", "text": "go on"}),
@@ -10366,6 +10747,60 @@ mod tests {
             }
         }
         (fetched, subscribed)
+    }
+
+    #[test]
+    fn detaching_focuses_a_standalone_workspace_tab() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let info = serde_json::from_value(json!({"features": {"agentDetach": true}})).unwrap();
+        state.connection = ConnectionState::Connected(info);
+        let snapshot = |id, labels| {
+            serde_json::from_value::<AgentSnapshot>(json!({
+                "id": id, "cwd": "/w", "status": "running", "workspaceId": "w1", "labels": labels
+            }))
+            .unwrap()
+        };
+        for (id, labels) in [
+            ("parent", json!({})),
+            ("child", json!({"paseo.parent-agent-id": "parent"})),
+        ] {
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot(id, labels), None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("parent".into());
+        while sent.try_recv().is_ok() {}
+
+        assert!(!state.workspace_tabs().contains(&"child".into()));
+        state.detach_subagent("child".into());
+        state.detach_subagent("child".into());
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::DetachAgent(id)) if id == "child"));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(state.selected_agent_id.as_deref(), Some("parent"));
+
+        events
+            .send(DaemonEvent::AgentUpsert(snapshot("child", json!({})), None))
+            .unwrap();
+        events
+            .send(DaemonEvent::DetachAnswered {
+                agent_id: "child".into(),
+                result: Ok(()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+
+        assert_eq!(state.selected_agent_id.as_deref(), Some("child"));
+        assert!(state.subagents.of("parent").is_empty());
+        state.select_agent("parent".into());
+        assert!(state.workspace_tabs().contains(&"child".into()));
     }
 
     #[test]
@@ -10867,6 +11302,69 @@ mod tests {
                 TimelineRowKind::Marker { text, .. },
             ] if items.len() == 2 && text == "Context compacted"
         ));
+    }
+
+    #[test]
+    fn compactions_mark_the_context_bar_from_live_entries_and_from_the_history() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let agent = |id: &str, provider: &str, used: u64| -> AgentSnapshot {
+            serde_json::from_value(json!({
+                "id": id, "provider": provider, "model": "m",
+                "lastUsage": {"contextWindowUsedTokens": used, "contextWindowMaxTokens": 272_000}
+            }))
+            .unwrap()
+        };
+        let codex = agent("a", "codex", 240_000);
+        let claude = agent("b", "claude", 1_000);
+        let grok = |used| AgentSnapshot {
+            status: "running".into(),
+            updated_at: Some("2026-12-28T10:00:00Z".into()),
+            ..agent("c", "grok", used)
+        };
+        let agents = vec![(codex.clone(), None), (claude.clone(), None), (grok(100_000), None)];
+        events.send(DaemonEvent::AgentsSnapshot(agents)).unwrap();
+        for (status, second) in [("loading", 1), ("completed", 2)] {
+            let live = LiveItem::new(
+                item(json!({"type": "compaction", "status": status})),
+                format!("2026-12-28T10:00:0{second}Z"),
+                None,
+            );
+            events.send(DaemonEvent::TimelineStreamItem { agent_id: "a".into(), live }).unwrap();
+        }
+        let entry = serde_json::from_value(json!({
+            "item": {"type": "compaction", "status": "completed", "trigger": "auto", "preTokens": 167_000},
+            "timestamp": "2026-12-28T10:00:00Z", "seqStart": 1, "seqEnd": 1
+        }))
+        .unwrap();
+        let page = TimelinePage {
+            entries: vec![entry],
+            is_older: false,
+            start: None,
+            end: None,
+            has_older: false,
+        };
+        events.send(DaemonEvent::TimelineLoaded { agent_id: "b".into(), page }).unwrap();
+        state.drain_daemon_events(&ctx);
+
+        // An agent that is not open, of a provider that does not say when it compacts.
+        for used in [200_000, 30_000] {
+            events.send(DaemonEvent::AgentUpsert(grok(used), None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(compaction::point(&codex), Some(compaction::Point::Seen(240_000)));
+        assert_eq!(compaction::point(&claude), Some(compaction::Point::Seen(167_000)));
+        assert_eq!(compaction::point(&agent("d", "grok", 1)), Some(compaction::Point::Seen(200_000)));
     }
 
     #[test]

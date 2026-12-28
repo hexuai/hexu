@@ -5,7 +5,8 @@ use crate::client::UiCommand;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::MdStyle;
 use crate::protocol::{
-    AgentSnapshot, AgentStatus, PermissionAnswer, ProviderSnapshotEntry, TodoItem, ToolCallDetail, thinking_label,
+    AgentSnapshot, AgentStatus, PermissionAnswer, ProviderSnapshotEntry, ProviderSubagentDescriptor, TodoItem,
+    ToolCallDetail, thinking_label,
 };
 use crate::session::{recall, remember, remember_flag};
 use crate::state::{
@@ -18,8 +19,9 @@ use crate::ui::processes::paint_cpu_use;
 use crate::ui::question::asked;
 use crate::ui::sidebar::menu_caption;
 use crate::ui::timeline::{
-    DetailStyle, paint_diff_stats, relative_path, shorten_path, paint_call_icon, show_diff, show_rule,
-    show_todo_items, show_tool_detail, tool_row_icon, tool_target,
+    DetailStyle, has_known_detail, linked_subagent_description, linked_subagents, paint_call_icon,
+    paint_diff_stats, relative_path, shorten_path, show_diff, show_known_detail, show_linked_subagents,
+    show_rule, show_todo_items, show_tool_detail, tool_row_icon, tool_target,
 };
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
@@ -322,6 +324,7 @@ impl BlockDetailsTarget {
 enum DetailsEvent {
     Close,
     Open(BlockDetailsTarget),
+    OpenProviderSubagent(String),
     Zoom(i16),
     ResetZoom,
     Quote(String),
@@ -414,6 +417,11 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
     match event {
         Some(DetailsEvent::Close) => state.block_details = None,
         Some(DetailsEvent::Open(target)) => state.block_details = Some(target),
+        Some(DetailsEvent::OpenProviderSubagent(subagent_id)) => {
+            let parent_id = target.agent_id().to_owned();
+            state.block_details = None;
+            state.open_provider_subagent(parent_id, subagent_id);
+        }
         Some(DetailsEvent::Quote(text)) => insert_quote_into_composer(state, &text),
         _ => {}
     }
@@ -440,11 +448,19 @@ fn show_row_details(
     let quotes = state.config.better_paseo.use_quote_actions();
     let cwd = state.agents.get(agent_id).map(|a| a.snapshot.cwd.clone());
     let anim_time = state.anim_time();
+    let provider_subagents = state
+        .provider_subagents
+        .get(agent_id)
+        .map_or(&[][..], Vec::as_slice);
     let rows = state.timelines.get_mut(agent_id).map(|tl| &mut tl.rows)?;
 
     let steps: Vec<u64> = match from {
         Some(BlockDetailsTarget::WorkCard { row_ids, .. }) => row_ids.clone(),
-        _ => rows.iter().filter(|row| has_details(row)).map(|row| row.id).collect(),
+        _ => rows
+            .iter()
+            .filter(|row| has_details(row, provider_subagents))
+            .map(|row| row.id)
+            .collect(),
     };
     let at = steps.iter().position(|id| *id == row_id);
     let neighbour = |at: Option<usize>| {
@@ -461,11 +477,18 @@ fn show_row_details(
     let row = rows.iter_mut().find(|row| row.id == row_id)?;
     let mut call = (false, false);
     let (icon, title, copied) = match &row.kind {
-        TimelineRowKind::ToolCall { name, status, detail, error, .. } => {
+        TimelineRowKind::ToolCall { call_id, name, status, detail, error, .. } => {
             call = call_state(status, error.as_deref());
             let detail = detail.as_ref();
             let icon = tool_row_icon(name, detail, by_program);
-            (icon, name.clone(), tool_copy_text(detail, error.as_deref()))
+            let mut copy = tool_copy_text(detail, error.as_deref());
+            if copy.is_empty() {
+                let linked = linked_subagents(provider_subagents, call_id, detail);
+                if let Some(desc) = linked_subagent_description(&linked, detail) {
+                    copy = desc.to_owned();
+                }
+            }
+            (icon, name.clone(), copy)
         }
         TimelineRowKind::Reasoning { md, .. } => (Icon::Brain, "Thinking".to_owned(), md.source.clone()),
         TimelineRowKind::Todo { items } => {
@@ -485,11 +508,27 @@ fn show_row_details(
             .then(|| DetailsEvent::Quote(copied.clone()))
     });
     event = event.or(tools);
+    let mut open_subagent = None;
     details_body(ui, ("bp_details_row", row_id), wrap, |ui| match &mut row.kind {
-        TimelineRowKind::ToolCall { detail, error, .. } => {
+        TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
             let cwd = cwd.as_deref();
             let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap };
-            show_tool_detail(ui, detail.as_ref(), error.as_deref(), style);
+            let linked = linked_subagents(provider_subagents, call_id, detail.as_ref());
+            let extra = linked_subagent_description(&linked, detail.as_ref());
+            let has_body = has_known_detail(detail.as_ref(), error.as_deref()) || extra.is_some();
+            if !linked.is_empty() {
+                if let Some(child_id) = show_linked_subagents(ui, p, anim_time, &linked, name) {
+                    open_subagent = Some(child_id);
+                }
+                if has_body {
+                    show_rule(ui, style);
+                }
+            }
+            if has_body {
+                show_known_detail(ui, detail.as_ref(), error.as_deref(), extra, style);
+            } else if linked.is_empty() {
+                show_tool_detail(ui, detail.as_ref(), error.as_deref(), style);
+            }
         }
         TimelineRowKind::Reasoning { md, .. } => {
             let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
@@ -504,6 +543,9 @@ fn show_row_details(
         }
         _ => {}
     });
+    if let Some(child_id) = open_subagent {
+        return Some(DetailsEvent::OpenProviderSubagent(child_id));
+    }
     event
 }
 
@@ -513,11 +555,15 @@ fn call_state(status: &str, error: Option<&str>) -> (bool, bool) {
 }
 
 /// Whether a row can be opened in the details panel.
-fn has_details(row: &TimelineRow) -> bool {
-    matches!(
-        row.kind,
-        TimelineRowKind::ToolCall { .. } | TimelineRowKind::Reasoning { .. } | TimelineRowKind::Todo { .. }
-    )
+fn has_details(row: &TimelineRow, provider_subagents: &[ProviderSubagentDescriptor]) -> bool {
+    match &row.kind {
+        TimelineRowKind::ToolCall { call_id, detail, error, .. } => {
+            let linked = linked_subagents(provider_subagents, call_id, detail.as_ref());
+            !linked.is_empty() || has_known_detail(detail.as_ref(), error.as_deref())
+        }
+        TimelineRowKind::Reasoning { .. } | TimelineRowKind::Todo { .. } => true,
+        _ => false,
+    }
 }
 
 fn show_card_details(
@@ -866,6 +912,7 @@ pub fn tool_copy_text(detail: Option<&ToolCallDetail>, error: Option<&str>) -> S
             &d.command,
             &d.file_path,
             &d.path,
+            &d.description,
         ]
     });
     let text = texts.into_iter().flatten().flatten().find(|text| !text.trim().is_empty());
@@ -2130,8 +2177,8 @@ fn show_board_telemetry(
         .sum();
     let filtered = !filter.trim().is_empty() || !provider_filter.is_empty();
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let font = ui_font(Weight::Medium, 11.5);
         for lane in KanbanLane::ALL {
             let count = lanes[lane as usize].len();
@@ -2191,16 +2238,16 @@ fn show_board_telemetry(
             }
         }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let small = ui_font(Weight::Regular, 11.5);
-            if total_cost > 0.0 && ui.available_width() >= 90.0 {
-                let text = format!("{} total", format_cost(total_cost));
-                let galley = cached_no_wrap_galley(ui.painter(), &text, small.clone(), p.foreground_extra_muted);
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x, ui_row(22.0)), Sense::hover());
-                let top = row_galley_top(ui.painter(), rect.center().y, &galley);
-                ui.painter().galley(Pos2::new(rect.left(), top), galley, p.foreground_extra_muted);
-            }
-        });
+        let room = ui.available_size_before_wrap().x;
+        if total_cost > 0.0 && room >= 90.0 {
+            let text = format!("{} total", format_cost(total_cost));
+            let font = ui_font(Weight::Regular, 11.5);
+            let galley = cached_no_wrap_galley(ui.painter(), &text, font, p.foreground_extra_muted);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(room, ui_row(22.0)), Sense::hover());
+            let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+            let left = rect.right() - galley.size().x;
+            ui.painter().galley(Pos2::new(left, top), galley, p.foreground_extra_muted);
+        }
     });
 
     ui.add_space(6.0);
@@ -2354,6 +2401,22 @@ pub fn thinking_name(providers: &[ProviderSnapshotEntry], agent: &AgentSnapshot)
 mod tests {
     use super::*;
     use crate::ui::tests::test_ctx_and_state;
+
+    #[test]
+    fn lane_pills_stay_inside_a_narrow_page() {
+        let (ctx, state) = test_ctx_and_state();
+        let lanes = std::array::from_fn(|_| vec!["agent".to_owned(); 12]);
+        let mut taken = Rect::NOTHING;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let column = Rect::from_min_size(ui.max_rect().min, Vec2::new(260.0, 400.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                show_board_telemetry(ui, &state, &state.palette, &lanes, &mut String::new(), &mut String::new());
+                taken = ui.min_rect();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(taken.width() <= 260.0, "{taken:?}");
+    }
 
     #[test]
     fn extracts_shell_programs_through_wrappers_and_runners() {

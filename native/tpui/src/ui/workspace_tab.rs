@@ -1,27 +1,18 @@
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::widgets::{IconButton, paint_icon, paint_spinner, paint_truncated_text, tooltip};
+use crate::ui::widgets::{paint_icon, paint_spinner, paint_truncated_text, tooltip};
 use egui::{
-    Align, CornerRadius, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    Align, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use std::time::Duration;
 
 pub const WIDTH: f32 = 140.0;
 pub const GAP: f32 = 4.0;
-pub const NEW_CONTROL_WIDTH: f32 = 36.0;
 
-pub fn new_control(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str) -> Response {
-    let response = IconButton::new(icon, label).show(ui, palette);
-    let at = response.rect.center() + Vec2::new(7.0, 6.0);
-    let tint = if response.hovered() {
-        palette.accent_bright
-    } else {
-        palette.foreground_muted
-    };
-    ui.painter().circle_filled(at, 5.0, palette.surface_sidebar);
-    paint_icon(ui, Icon::Plus, at, 8.0, tint);
-    response
+pub fn rail_width(tab_count: usize, available: f32) -> f32 {
+    let width = (tab_count as f32 * (WIDTH + GAP)).min(available * 0.5);
+    if width >= 30.0 { width } else { 0.0 }
 }
 
 pub enum Action {
@@ -35,6 +26,7 @@ pub struct Tab<'a> {
     pub icon: Icon,
     pub selected: bool,
     pub loading: bool,
+    pub pinned: bool,
     pub close_label: &'a str,
 }
 
@@ -106,11 +98,16 @@ impl Tab<'_> {
             paint_icon(ui, self.icon, at, 12.0, icon_color);
         }
         let text_left = rect.left() + 25.0;
+        let text_right = if self.pinned {
+            close_rect.left() - 16.0
+        } else {
+            close_rect.left() - 3.0
+        };
         paint_truncated_text(
             ui.painter(),
             text_left,
             cy,
-            (close_rect.left() - text_left - 3.0).max(0.0),
+            (text_right - text_left).max(0.0),
             self.title,
             ui_font(Weight::Medium, 12.0),
             if self.selected || hovered {
@@ -119,6 +116,10 @@ impl Tab<'_> {
                 palette.foreground_muted
             },
         );
+        if self.pinned && close_rect.left() - 14.0 >= text_left {
+            let pin_at = Pos2::new(close_rect.left() - 7.0, cy);
+            paint_icon(ui, Icon::Pin, pin_at, 11.0, palette.accent_bright);
+        }
 
         if self.selected || hovered || focused {
             if close.hovered() {

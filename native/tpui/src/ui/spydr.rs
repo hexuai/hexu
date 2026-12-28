@@ -1,0 +1,1803 @@
+//! The page of spydr: a run as a web of tasks with what happens in it, the details of one task, the
+//! form for a new run, and the settings.
+
+mod web;
+
+use crate::arena::{ModelChoice, available};
+use crate::flow;
+use crate::icons::Icon;
+use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
+use crate::session::{recall, remember};
+use crate::spydr::{
+    AGENTS, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
+};
+use crate::state::{AppState, ConnectionState, format_duration_secs, model_name, plural, provider_name};
+use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
+use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
+use crate::ui::widgets::{
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
+    ScrollKey, confirm_removal, copy_button, empty_state, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
+    segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
+};
+use egui::{
+    Align, Color32, CornerRadius, DragValue, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
+    UiBuilder, Vec2, WidgetInfo,
+};
+use fastframe_fonts::Weight;
+use std::collections::{BTreeMap, HashSet};
+use std::ops::RangeInclusive;
+use web::{ASKS, Card, DONE, FAILED, INK, Mode, SOFT_INK, Scene, Spider, Stage, WAITING, plate, tint_of};
+
+const PAGE_WIDTH: f32 = 740.0;
+const DRAFT_KEY: &str = "spydr/draft";
+const MODE_KEY: &str = "spydr/mode";
+const ACTIVITY_KEY: &str = "spydr/activity";
+const MARGIN: f32 = 14.0;
+/// A view narrower than this shows a panel in the place of the web.
+const SPLIT_WIDTH: f32 = 760.0;
+/// The activity is open in a view that is at least this wide, until the user closes it.
+const ROOMY_WIDTH: f32 = 1080.0;
+const MAP: Vec2 = Vec2::new(176.0, 116.0);
+const BANNER_HEIGHT: f32 = 52.0;
+const STEPPER: Vec2 = Vec2::new(96.0, 24.0);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Screen {
+    #[default]
+    Run,
+    New,
+    Settings,
+}
+
+/// The question that the details ask before something happens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asking {
+    Reject,
+    Delete,
+}
+
+/// What a chip above the web counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    NeedsYou,
+    AtWork,
+    Failed,
+    Waiting,
+    Done,
+}
+
+impl Group {
+    const ALL: [Self; 5] = [Self::NeedsYou, Self::AtWork, Self::Failed, Self::Waiting, Self::Done];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs you",
+            Self::AtWork => "at work",
+            Self::Failed => "failed",
+            Self::Waiting => "waiting",
+            Self::Done => "done",
+        }
+    }
+
+    const fn tint(self) -> Color32 {
+        match self {
+            Self::NeedsYou => ASKS,
+            Self::AtWork => tint_of(Role::Worker),
+            Self::Failed => FAILED,
+            Self::Waiting => WAITING,
+            Self::Done => DONE,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct View {
+    screen: Screen,
+    /// The run on screen. The newest without a choice.
+    run: Option<TaskId>,
+    selected: Option<TaskId>,
+    folded: HashSet<TaskId>,
+    stage: Stage,
+    asking: Option<Asking>,
+    notes: String,
+    draft: Option<Draft>,
+}
+
+impl View {
+    /// Closes what is open on top of the web. Returns whether there was something.
+    pub fn step_back(&mut self) -> bool {
+        self.asking.take().is_some()
+            || std::mem::take(&mut self.screen) != Screen::Run
+            || self.selected.take().is_some()
+    }
+
+    fn select(&mut self, id: Option<TaskId>) {
+        if self.selected != id {
+            self.selected = id;
+            self.asking = None;
+            self.notes.clear();
+        }
+    }
+
+    /// Selects a task and brings it into view.
+    fn go_to(&mut self, id: TaskId, tasks: &BTreeMap<TaskId, Task>) {
+        let mut above = tasks.get(&id).and_then(|task| task.parent);
+        while let Some(parent) = above {
+            self.folded.remove(&parent);
+            above = tasks[&parent].parent;
+        }
+        self.select(Some(id));
+        self.stage.go_to(id);
+    }
+
+    fn open_run(&mut self, run: Option<TaskId>) {
+        self.run = run;
+        self.select(None);
+        self.stage.reset();
+        self.screen = Screen::Run;
+    }
+}
+
+/// What the user asked for in a frame.
+enum Action {
+    Open(String),
+    Start(Draft, Place),
+    Set(Box<Settings>),
+    Pause(TaskId, bool),
+    Retry(TaskId),
+    Approve(TaskId),
+    Reject(TaskId, String),
+    Delete(TaskId),
+}
+
+pub fn show(ui: &mut Ui, state: &mut AppState) {
+    let texture = state.graph.view.texture(ui.ctx());
+    let mut view = std::mem::take(&mut state.spydr.view);
+    let menu = state.palette;
+    // The night behind the web stays dark, so what lies on it needs the dark palette on any theme.
+    let p = if menu.dark { menu } else { Palette::for_theme(ThemeKind::PaseoDark) };
+    let action = Page { state, p, menu, texture, view: &mut view }.show(ui);
+    let spydr = &mut state.spydr;
+    match action {
+        None => {}
+        Some(Action::Set(settings)) => spydr.set_settings(*settings),
+        Some(Action::Pause(id, paused)) => spydr.set_paused(id, paused),
+        Some(Action::Retry(id)) => spydr.retry(id),
+        Some(Action::Approve(id)) => spydr.approve(id),
+        Some(Action::Reject(id, notes)) => spydr.reject(id, &notes),
+        Some(Action::Delete(id)) => spydr.delete(id),
+        Some(Action::Start(draft, place)) => view.open_run(Some(spydr.submit(&draft, place))),
+        Some(Action::Open(id)) => {
+            spydr.view = view;
+            state.select_agent(id);
+            return;
+        }
+    }
+    state.spydr.view = view;
+}
+
+struct Page<'a> {
+    state: &'a AppState,
+    /// The colours on the night, and those of the theme for menus and the settings.
+    p: Palette,
+    menu: Palette,
+    texture: Option<TextureId>,
+    view: &'a mut View,
+}
+
+impl Page<'_> {
+    const fn spydr(&self) -> &Spydr {
+        &self.state.spydr
+    }
+
+    fn show(mut self, ui: &mut Ui) -> Option<Action> {
+        let spydr = &self.state.spydr;
+        if spydr.is_elsewhere() {
+            let detail = "It shows here once that window is closed.";
+            empty_state(ui, &self.menu, Icon::Lock, "Another window runs spydr for this daemon", detail, None);
+            return None;
+        }
+        let tasks = spydr.tasks();
+        self.view.selected = self.view.selected.filter(|id| tasks.contains_key(id));
+        self.view.run = self.view.run.filter(|id| tasks.contains_key(id)).or_else(|| spydr.roots().last());
+        if self.view.screen == Screen::Settings {
+            return self.show_settings(ui);
+        }
+        let run = self.view.run.filter(|_| self.view.screen == Screen::Run);
+        ui.scope(|ui| {
+            if !self.menu.dark {
+                let visuals = ui.visuals_mut();
+                visuals.override_text_color = Some(INK);
+                visuals.text_cursor.stroke.color = INK;
+            }
+            match run {
+                Some(run) => self.show_run(ui, run),
+                None => self.show_form(ui),
+            }
+        })
+        .inner
+    }
+
+    fn show_save_error(&self, ui: &mut Ui, p: &Palette) {
+        if let Some(error) = &self.spydr().save_error {
+            let text = format!("The runs could not be saved and will be lost when the window closes: {error}");
+            notice(ui, p, Icon::TriangleAlert, Tone::Danger, &text);
+            ui.add_space(12.0);
+        }
+    }
+
+    fn icon_button<'b>(&'b self, icon: Icon, tooltip: &'b str) -> IconButton<'b> {
+        IconButton::new(icon, tooltip).tooltip_palette(&self.menu)
+    }
+
+    // -- The run ---------------------------------------------------------------------------------
+
+    fn show_run(&mut self, ui: &mut Ui, run: TaskId) -> Option<Action> {
+        let view = ui.available_rect_before_wrap();
+        ui.set_clip_rect(ui.clip_rect().intersect(view));
+        let spydr = &self.state.spydr;
+        let is_narrow = view.width() < SPLIT_WIDTH;
+        let activity = recall::<bool>(ACTIVITY_KEY).unwrap_or(view.width() >= ROOMY_WIDTH);
+        let has_panel = self.view.selected.is_some() || activity;
+        let bar = Rect::from_min_size(view.min + Vec2::splat(MARGIN), Vec2::new(view.width() - 2.0 * MARGIN, ui_row(32.0)));
+        let panel = if is_narrow {
+            view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0)
+        } else {
+            let width = (view.width() * 0.34).clamp(330.0, 460.0).round();
+            view.shrink(MARGIN).with_min_x(view.right() - MARGIN - width).with_min_y(bar.bottom() + 10.0)
+        };
+        // The web makes room for the panel.
+        let right = if has_panel && !is_narrow { panel.left() } else { view.right() };
+        let right = flow::toward(ui.scope_id().with("free"), right, 0.5);
+        let cards = self.cards(run);
+        let banner = self.banner(run, &cards);
+        let low = if banner.is_some() { 74.0 + BANNER_HEIGHT } else { 74.0 };
+        let free = Rect::from_min_max(
+            Pos2::new(view.left() + 30.0, bar.bottom() + ui_row(58.0)),
+            Pos2::new(right - 30.0, view.bottom() - low),
+        );
+        let free = Rect::from_min_size(free.min, free.size().max(Vec2::splat(40.0)));
+        // In steps, so that the web is not woven anew for every point of a resize.
+        let stretch = ((free.aspect_ratio() * 1.15 * 5.0).round() / 5.0).clamp(1.0, 2.2);
+        let mode = recall::<Mode>(MODE_KEY).unwrap_or_default();
+        let mut stage = std::mem::take(&mut self.view.stage);
+        let menu = self.menu;
+        let scene = Scene {
+            tasks: spydr.tasks(),
+            root: run,
+            cards: &cards,
+            selected: self.view.selected,
+            mode,
+            stretch,
+            menu: &menu,
+            texture: self.texture,
+            view,
+            free,
+        };
+        if let Some(clicked) = stage.show(ui, &scene, &self.view.folded) {
+            match clicked.task {
+                Some(id) if clicked.is_double && !spydr.tasks()[&id].children.is_empty() => self.fold(id),
+                task => self.view.select(task),
+            }
+        }
+        if !is_narrow && free.height() > 2.0 * MAP.y {
+            let corner = Pos2::new(right - MARGIN, view.bottom() - MARGIN);
+            stage.show_map(ui, &scene, Rect::from_min_max(corner - MAP, corner));
+        }
+        self.view.stage = stage;
+
+        self.show_bar(ui, bar, run, &cards, activity);
+        self.show_chips(ui, bar, run, &cards, right);
+        let mut action = None;
+        if !(is_narrow && has_panel) {
+            action = self.show_controls(ui, view, free, mode);
+            if let Some(banner) = banner {
+                action = self.show_banner(ui, free, &banner).or(action);
+            }
+        }
+        self.steer(ui, run);
+        if !has_panel {
+            return action;
+        }
+        // Clicks on the panel do not reach the web.
+        ui.interact(panel, ui.scope_id().with("panel"), Sense::click_and_drag());
+        plate(ui.painter(), panel, INK.gamma_multiply(0.14));
+        let inner = UiBuilder::new().max_rect(panel.shrink(1.0));
+        ui.scope_builder(inner, |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(panel.shrink(1.0)));
+            match self.view.selected {
+                Some(id) => self.show_details(ui, id),
+                None => {
+                    self.show_activity(ui, run);
+                    None
+                }
+            }
+        })
+        .inner
+        .or(action)
+    }
+
+    /// What of the run waits for the user, the most urgent first.
+    fn banner(&self, run: TaskId, cards: &BTreeMap<TaskId, Card>) -> Option<Banner> {
+        let spydr = self.spydr();
+        let asks = spydr.subtree(run).into_iter().find_map(|id| {
+            let call = spydr.calls(id).find(|call| self.asks(call))?;
+            let text = format!("An agent asks you about \"{}\"", spydr.tasks()[&id].title);
+            Some(Banner { tint: ASKS, text, button: "Answer it", goal: Goal::Chat(call.agent_id().to_owned()) })
+        });
+        let selected = self.view.selected == Some(run);
+        asks.or_else(|| match cards[&run].status {
+            Status::AwaitingApproval if !selected => {
+                let text = "The result is ready for your approval".to_owned();
+                Some(Banner { tint: DONE, text, button: "Read it", goal: Goal::Task(run) })
+            }
+            Status::Failed => {
+                let text = "The run failed. What is done is kept.".to_owned();
+                Some(Banner { tint: FAILED, text, button: "Retry", goal: Goal::Retry(run) })
+            }
+            _ => None,
+        })
+    }
+
+    fn show_banner(&mut self, ui: &mut Ui, free: Rect, banner: &Banner) -> Option<Action> {
+        let p = self.p;
+        let id = ui.scope_id().with("banner");
+        let last = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(420.0);
+        let size = Vec2::new((last + 32.0).min(free.width() + 32.0), BANNER_HEIGHT - 8.0);
+        let rect = Rect::from_center_size(Pos2::new(free.center().x, free.bottom() + BANNER_HEIGHT * 0.5 + 6.0), size);
+        ui.interact(rect, id.with("plate"), Sense::click_and_drag());
+        plate(ui.painter(), rect, banner.tint.gamma_multiply(0.8));
+        ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(11), banner.tint.gamma_multiply(0.09));
+        let builder = UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(16.0, 6.0)))
+            .layout(Layout::left_to_right(Align::Center));
+        let shown = ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let font = ui_font(Weight::Medium, 13.0);
+            let room = (free.width() - 130.0).max(60.0);
+            let galley = truncated_galley(ui.painter(), &banner.text, font, INK, room);
+            let (at, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+            ui.painter().galley(at.min, galley, INK);
+            TextButton::new(ButtonKind::Primary, banner.button).show(ui, &p).clicked()
+        });
+        ui.data_mut(|d| d.insert_temp(id, shown.response.rect.width()));
+        if !shown.inner {
+            return None;
+        }
+        match &banner.goal {
+            Goal::Chat(id) => Some(Action::Open(id.clone())),
+            Goal::Retry(id) => Some(Action::Retry(*id)),
+            Goal::Task(id) => {
+                self.view.select(Some(*id));
+                None
+            }
+        }
+    }
+
+    /// What the web says about each task in view.
+    fn cards(&self, run: TaskId) -> BTreeMap<TaskId, Card> {
+        let spydr = self.spydr();
+        let mut order = vec![run];
+        let mut at = 0;
+        while let Some(id) = order.get(at) {
+            if !self.view.folded.contains(id) {
+                order.extend(&spydr.tasks()[id].children);
+            }
+            at += 1;
+        }
+        let card = |id: TaskId| {
+            let task = &spydr.tasks()[&id];
+            let progress = self.progress(id, task);
+            let spider = |call: &Call| {
+                let (role, seat) = call.seat();
+                let is_new = call.since().is_some_and(|since| self.state.frame_now_secs - since < 3);
+                Spider { role, seat, asks: self.asks(call), is_new }
+            };
+            let is_closed = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
+            let share = || task.children.iter().filter(is_closed).count() as f32 / task.children.len() as f32;
+            Card {
+                title: task.title.clone(),
+                icon: progress.icon,
+                tint: progress.tint,
+                text: progress.text,
+                time: self.time_of(id, task),
+                status: task.status,
+                done: (!task.children.is_empty()).then(share),
+                hidden: if self.view.folded.contains(&id) { spydr.subtree(id).len() - 1 } else { 0 },
+                is_paused: spydr.is_held(id),
+                spiders: spydr.calls(id).filter(|call| !call.is_queued()).map(spider).collect(),
+            }
+        };
+        order.into_iter().map(|id| (id, card(id))).collect()
+    }
+
+    /// How long the agents have been at a task, or how long it took.
+    fn time_of(&self, id: TaskId, task: &Task) -> String {
+        let since = self.spydr().calls(id).filter_map(Call::since).min();
+        let now = self.state.frame_now_secs;
+        let secs = since.map(|since| now - since).or_else(|| Some(task.ended? - task.began?));
+        secs.map(format_duration_secs).unwrap_or_default()
+    }
+
+    fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, activity: bool) {
+        let p = self.p;
+        let spydr = &self.state.spydr;
+        let is_tight = bar.width() < 520.0;
+        let layout = Layout::right_to_left(Align::Center);
+        ui.scope_builder(UiBuilder::new().max_rect(bar).layout(layout), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let new = if is_tight { "New" } else { "New task" };
+            if TextButton::new(ButtonKind::Primary, new).icon(Icon::Plus).show(ui, &p).clicked() {
+                self.view.screen = Screen::New;
+            }
+            if self.icon_button(Icon::Settings, "spydr settings").show(ui, &p).clicked() {
+                self.view.screen = Screen::Settings;
+            }
+            let is_open = activity && self.view.selected.is_none();
+            if self.icon_button(Icon::ListOrdered, "Activity").active(is_open).show(ui, &p).clicked() {
+                remember(ACTIVITY_KEY, !is_open);
+                self.view.select(None);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let title = &spydr.tasks()[&run].title;
+                let style = SelectStyle {
+                    dot: Some(cards[&run].tint),
+                    tooltip: "Runs",
+                    max_text_width: (ui.available_width() - 60.0).max(40.0),
+                    menu_width: 340.0,
+                    tint: Some(INK),
+                    ..Default::default()
+                };
+                let mut picked = None;
+                select(ui, &p, "spydr_run", title, style, |ui| {
+                    let roots: Vec<_> = spydr.roots().collect();
+                    for id in roots.into_iter().rev() {
+                        let task = &spydr.tasks()[&id];
+                        let row = MenuRow {
+                            label: &task.title,
+                            detail: task.status.label(),
+                            selected: id == run,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, &self.menu, row).clicked() {
+                            picked = Some(id);
+                        }
+                    }
+                });
+                if picked.is_some() {
+                    self.view.open_run(picked);
+                }
+            });
+        });
+    }
+
+    /// Counts of the tasks of the run. A click on one goes to the next task it counts.
+    fn show_chips(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, right: f32) {
+        let spydr = &self.state.spydr;
+        let all = spydr.subtree(run);
+        let group_of = |id: &TaskId| match cards.get(id) {
+            Some(card) => group_of(card.tint),
+            None => group_of(self.progress(*id, &spydr.tasks()[id]).tint),
+        };
+        let mut members = Group::ALL.map(|_| Vec::new());
+        for id in &all {
+            members[group_of(id) as usize].push(*id);
+        }
+        let mut at = Pos2::new(bar.left() + 2.0, bar.bottom() + 8.0);
+        let start = at.x;
+        let is_tight = bar.width() < 520.0;
+        let mut picked = None;
+        for (group, ids) in Group::ALL.into_iter().zip(&members).filter(|(_, ids)| !ids.is_empty()) {
+            let text = if is_tight { ids.len().to_string() } else { format!("{} {}", ids.len(), group.label()) };
+            let font = ui_font(Weight::Medium, 12.0);
+            let galley = cached_no_wrap_galley(ui.painter(), &text, font, INK);
+            let size = Vec2::new(galley.size().x + 31.0, ui_row(24.0));
+            let rect = Rect::from_min_size(at, size);
+            if rect.right() > right - MARGIN {
+                break;
+            }
+            let resp = ui.interact(rect, ui.scope_id().with(("chip", group as usize)), Sense::click());
+            let is_hot = resp.hovered() || resp.has_focus();
+            let round = CornerRadius::same((size.y * 0.5) as u8);
+            let fill = group.tint().gamma_multiply(if is_hot { 0.30 } else { 0.14 });
+            let edge = Stroke::new(1.0, group.tint().gamma_multiply(if is_hot { 0.9 } else { 0.4 }));
+            ui.painter().rect_filled(rect, round, web::PLATE);
+            ui.painter().rect(rect, round, fill, edge, StrokeKind::Inside);
+            ui.painter().circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, group.tint());
+            ui.painter().galley(Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5), galley, INK);
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &text));
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let next = ids.iter().find(|id| self.view.selected.is_some_and(|selected| **id > selected));
+                picked = next.or(ids.first()).copied();
+            }
+            at.x = rect.right() + 6.0;
+        }
+        let width = at.x - 6.0 - start;
+        let task = &spydr.tasks()[&run];
+        if let Some(began) = task.began {
+            let time = format_duration_secs(task.ended.unwrap_or(self.state.frame_now_secs) - began);
+            let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(12.0), SOFT_INK);
+            if at.x + 6.0 + galley.size().x < right - MARGIN {
+                let y = at.y + (ui_row(24.0) - galley.size().y) * 0.5;
+                ui.painter().galley(Pos2::new(at.x + 6.0, y), galley, SOFT_INK);
+            }
+        }
+        // All of the run in one line, in the colours of the chips.
+        let line = Rect::from_min_size(Pos2::new(start, at.y + ui_row(24.0) + 8.0), Vec2::new(width, 3.0));
+        ui.painter().rect_filled(line, 1.5, INK.gamma_multiply(0.1));
+        let mut from = line.left();
+        for (group, ids) in [Group::Done, Group::AtWork, Group::NeedsYou, Group::Failed]
+            .map(|group| (group, &members[group as usize]))
+        {
+            let share = ids.len() as f32 / all.len() as f32;
+            let share = flow::toward(ui.scope_id().with(("share", group as usize)), share, 0.002);
+            let to = from + width * share;
+            ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, line.y_range()), 1.5, group.tint());
+            from = to;
+        }
+        if let Some(id) = picked {
+            self.view.go_to(id, spydr.tasks());
+        }
+    }
+
+    /// The buttons that change how the web is shown.
+    fn show_controls(&mut self, ui: &mut Ui, view: Rect, free: Rect, mode: Mode) -> Option<Action> {
+        let p = self.p;
+        let mut settings = self.spydr().settings().clone();
+        let id = ui.scope_id().with("controls");
+        let last = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(290.0);
+        let size = Vec2::new(last + 12.0, ui_row(28.0) + 12.0);
+        let rect = Rect::from_min_size(Pos2::new(view.left() + MARGIN, view.bottom() - MARGIN - size.y), size);
+        ui.interact(rect, id.with("plate"), Sense::click_and_drag());
+        plate(ui.painter(), rect, INK.gamma_multiply(0.12));
+        let builder = UiBuilder::new().max_rect(rect.shrink(6.0)).layout(Layout::left_to_right(Align::Center));
+        let used = ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if let Some(mode) = segmented_control(ui, &p, &[(Mode::Web, "Web"), (Mode::Tree, "Tree")], mode) {
+                remember(MODE_KEY, mode);
+                self.view.stage.reset();
+            }
+            ui.add_space(4.0);
+            if self.icon_button(Icon::Minus, "Zoom out").shortcut("-").small_icon().show(ui, &p).clicked() {
+                self.view.stage.zoom_by(free, 0.8);
+            }
+            if self.icon_button(Icon::Plus, "Zoom in").shortcut("+").small_icon().show(ui, &p).clicked() {
+                self.view.stage.zoom_by(free, 1.25);
+            }
+            if self.icon_button(Icon::Maximize2, "Show all of it").shortcut("F").small_icon().show(ui, &p).clicked() {
+                (self.view.stage.camera, self.view.stage.follows) = (None, false);
+            }
+            let follows = self.view.stage.follows;
+            let follow = self.icon_button(Icon::Route, "Follow the agents").shortcut("A").active(follows);
+            if follow.small_icon().show(ui, &p).clicked() {
+                self.view.stage.follows = !follows;
+            }
+            if view.width() >= 440.0 {
+                ui.add_space(6.0);
+                let (icon, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                paint_icon(ui, Icon::Bot, icon.center(), 15.0, SOFT_INK);
+                lines_tooltip(resp, &self.menu, &[("Agents at once, in all runs together".to_owned(), true)]);
+                stepper(ui, &p, &self.menu, "Agents at once", &mut settings.concurrency, AGENTS, 1);
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, used.response.rect.width()));
+        (settings != *self.spydr().settings()).then(|| Action::Set(settings.into()))
+    }
+
+    /// Keys for the web: arrows go from task to task.
+    fn steer(&mut self, ui: &Ui, run: TaskId) {
+        if !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
+            return;
+        }
+        let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if pressed(Key::F) {
+            (self.view.stage.camera, self.view.stage.follows) = (None, false);
+        }
+        if pressed(Key::A) {
+            self.view.stage.follows = !self.view.stage.follows;
+        }
+        let middle = ui.clip_rect();
+        for (key, by) in [(Key::Minus, 0.8), (Key::Plus, 1.25), (Key::Equals, 1.25)] {
+            if pressed(key) {
+                self.view.stage.zoom_by(middle, by);
+            }
+        }
+        let tasks = self.state.spydr.tasks();
+        let selected = self.view.selected;
+        let beside = |by: isize| {
+            let id = selected?;
+            let row = &tasks[&tasks[&id].parent?].children;
+            let at = row.iter().position(|other| *other == id)?;
+            row.get(at.checked_add_signed(by)?).copied()
+        };
+        // The two that scroll a page were taken before the page is shown.
+        let line = ScrollKey::take_line(ui.ctx());
+        for (key, is_line) in [
+            (Key::ArrowUp, line == Some(-1.0)),
+            (Key::ArrowDown, line == Some(1.0)),
+            (Key::ArrowLeft, false),
+            (Key::ArrowRight, false),
+        ] {
+            if !(is_line || pressed(key)) {
+                continue;
+            }
+            let next = match (selected, key) {
+                (None, _) => Some(run),
+                (Some(id), Key::ArrowUp) => tasks[&id].parent,
+                (Some(id), Key::ArrowDown) => tasks[&id].children.first().copied(),
+                (_, Key::ArrowLeft) => beside(-1),
+                _ => beside(1),
+            };
+            if let Some(next) = next {
+                self.view.go_to(next, tasks);
+            }
+        }
+    }
+
+    fn fold(&mut self, id: TaskId) {
+        if !self.view.folded.remove(&id) {
+            self.view.folded.insert(id);
+        }
+    }
+
+    /// The agent of a call that waits for an answer from the user.
+    fn asks(&self, call: &Call) -> bool {
+        let agent = self.state.agents.get(call.agent_id());
+        agent.is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput)
+    }
+
+    fn progress(&self, id: TaskId, task: &Task) -> Progress {
+        let spydr = self.spydr();
+        let say = |icon, tint, text: &str| Progress { icon, tint, text: text.to_owned() };
+        if spydr.calls(id).any(|call| self.asks(call)) {
+            return say(Icon::MessageCircleQuestionMark, ASKS, "An agent asks you");
+        }
+        let at_work = spydr.calls(id).find(|call| !call.is_queued());
+        match (task.status, at_work) {
+            (Status::AwaitingApproval, _) => say(Icon::Star, ASKS, "Needs your approval"),
+            (Status::Closed, _) => say(Icon::CircleCheck, DONE, "Done"),
+            (Status::Failed, _) => say(Icon::TriangleAlert, FAILED, "Failed"),
+            (_, Some(call)) => {
+                let (icon, text) = match call.role {
+                    Role::Decomposer => (Icon::GitFork, "Deciding on a split"),
+                    Role::Worker => (Icon::Zap, "Working"),
+                    Role::Synthesizer => (Icon::GitMerge, "Merging the results"),
+                    Role::Reviewer => (Icon::Eye, "In review"),
+                    Role::Aggregator => (Icon::ListFilter, "Choosing a result"),
+                };
+                say(icon, tint_of(call.role), text)
+            }
+            _ if spydr.is_held(id) => say(Icon::Pause, WAITING, "Paused"),
+            (Status::Blocked, _) => {
+                let is_done = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
+                let done = task.children.iter().filter(is_done).count();
+                say(Icon::Hourglass, WAITING, &format!("{done} of {} done", plural(task.children.len(), "subtask")))
+            }
+            _ => say(Icon::Clock, WAITING, "Waiting for its turn"),
+        }
+    }
+
+    // -- Activity --------------------------------------------------------------------------------
+
+    fn show_activity(&mut self, ui: &mut Ui, run: TaskId) {
+        let p = self.p;
+        let spydr = &self.state.spydr;
+        let all = spydr.subtree(run);
+        let events: Vec<_> = spydr.log().iter().rev().filter(|event| all.contains(&event.task)).collect();
+        let mut picked = None;
+        egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 14, bottom: 6 }).show(ui, |ui| {
+            ui.label(heading_text(&p, "Activity"));
+            ui.add_space(8.0);
+            let row = ui_row(44.0);
+            let area = egui::ScrollArea::vertical().id_salt("spydr_activity").auto_shrink([false, false]);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            area.show_rows(ui, row, events.len(), |ui, shown| {
+                for event in &events[shown] {
+                    if self.show_event(ui, event, row) {
+                        picked = Some(event.task);
+                    }
+                }
+            });
+        });
+        if let Some(id) = picked {
+            self.view.go_to(id, spydr.tasks());
+        }
+    }
+
+    fn show_event(&self, ui: &mut Ui, event: &Event, height: f32) -> bool {
+        let title = &self.spydr().tasks()[&event.task].title;
+        let (icon, tint, text) = tell(event);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::click());
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 6.0, INK.gamma_multiply(0.07));
+        }
+        let mark = Pos2::new(rect.left() + 8.0, rect.center().y - ui_row(8.5));
+        paint_icon(ui, icon, mark, 14.0, tint);
+        let time = clock(event.at);
+        let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(10.5), SOFT_INK);
+        let right = rect.right() - galley.size().x;
+        ui.painter().galley(Pos2::new(right, mark.y - galley.size().y * 0.5), galley, SOFT_INK);
+        let left = rect.left() + 24.0;
+        let font = ui_font(Weight::Regular, 13.0);
+        paint_truncated_text(ui.painter(), left, mark.y, right - left - 8.0, &text, font, INK);
+        let font = ui_font(Weight::Regular, 12.0);
+        let y = rect.center().y + ui_row(9.0);
+        paint_truncated_text(ui.painter(), left, y, rect.right() - left, title, font, SOFT_INK);
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {text}, {time}")));
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    // -- One task --------------------------------------------------------------------------------
+
+    fn show_details(&mut self, ui: &mut Ui, id: TaskId) -> Option<Action> {
+        let mut action = None;
+        egui::ScrollArea::vertical().id_salt(("spydr_details", id)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 16)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                action = self.show_task(ui, id);
+            });
+        });
+        action
+    }
+
+    fn show_task(&mut self, ui: &mut Ui, id: TaskId) -> Option<Action> {
+        let p = self.p;
+        let state = self.state;
+        let spydr = &state.spydr;
+        let task = &spydr.tasks()[&id];
+        let progress = self.progress(id, task);
+        let mut action = None;
+
+        let width = ui.available_width();
+        let title = wrapped_galley(ui, &task.title, ui_font(Weight::SemiBold, 15.0), p.foreground, width - 36.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, title.size().y.max(24.0)), Sense::hover());
+        label_at(ui, rect.min, title);
+        let corner = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
+        let close = self.icon_button(Icon::X, "Close").small();
+        if close.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked() {
+            self.view.select(None);
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            pill(ui, progress.tint, &progress.text);
+            let time = self.time_of(id, task);
+            if !time.is_empty() {
+                ui.label(egui::RichText::new(time).font(ui_mono(11.0)).color(SOFT_INK));
+            }
+            if let Some(parent) = task.parent {
+                let label = format!("Part of {}", spydr.tasks()[&parent].title);
+                let link = egui::Label::new(muted(&p, label)).truncate().sense(Sense::click());
+                if ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.view.go_to(parent, spydr.tasks());
+                }
+            }
+        });
+        ui.add_space(12.0);
+        action = self.show_task_buttons(ui, id, task).or(action);
+
+        if !task.error.is_empty() {
+            ui.add_space(12.0);
+            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, &task.error);
+        }
+        if let Some(chat) = task.failed_chat.as_ref().filter(|chat| state.agents.contains_key(*chat)) {
+            ui.add_space(8.0);
+            let button = TextButton::new(ButtonKind::Secondary, "Open the chat that failed").icon(Icon::MessageSquare);
+            if button.show(ui, &p).clicked() {
+                action = Some(Action::Open(chat.clone()));
+            }
+        }
+        if spydr.calls(id).next().is_some() {
+            self.heading(ui, "Agents");
+            for call in spydr.calls(id) {
+                action = self.show_call(ui, call).or(action);
+            }
+        }
+        if let Some(result) = &task.result {
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                ui.label(heading_text(&p, "Result"));
+                copy_button(ui, &p, "Copy the result", result);
+            });
+            ui.add_space(4.0);
+            self.markdown(ui, "result", result);
+        }
+        if !task.description.is_empty() {
+            self.heading(ui, "Task");
+            self.markdown(ui, "description", &task.description);
+        }
+        if !task.reason.is_empty() {
+            self.heading(ui, if task.children.is_empty() { "Why it is not split" } else { "Why it is split" });
+            self.text(ui, &task.reason);
+        }
+        if let Some(verdict) = task.verdict.as_ref().filter(|verdict| !verdict.notes.trim().is_empty()) {
+            self.heading(ui, if verdict.accepted { "Review" } else { "Last rejection" });
+            self.text(ui, &verdict.notes);
+        }
+        if task.candidates.len() > 1 {
+            self.heading(ui, "Results of the workers");
+            for (at, text) in task.candidates.iter().enumerate().filter(|(_, text)| !text.is_empty()) {
+                let title = egui::RichText::new(format!("Worker {}", at + 1)).font(ui_font(Weight::Regular, 13.0));
+                egui::CollapsingHeader::new(title)
+                    .id_salt(("spydr_candidate", id, at))
+                    .show(ui, |ui| self.markdown(ui, "candidate", text));
+            }
+        }
+        if !task.memory.is_empty() {
+            self.heading(ui, "What it remembers");
+            for entry in &task.memory {
+                self.text(ui, entry);
+                ui.add_space(6.0);
+            }
+        }
+        action
+    }
+
+    fn show_task_buttons(&mut self, ui: &mut Ui, id: TaskId, task: &Task) -> Option<Action> {
+        let p = self.p;
+        match self.view.asking {
+            Some(Asking::Reject) if task.status == Status::AwaitingApproval => {
+                ui.label(muted(&p, "What should be different?"));
+                ui.add_space(6.0);
+                let width = ui.available_width();
+                let hint = "The next attempt has to address this.";
+                growing_field(ui, &p, "spydr_reject", &mut self.view.notes, hint, width);
+                ui.add_space(8.0);
+                return ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let send = TextButton::new(ButtonKind::Primary, "Send back").show(ui, &p).clicked();
+                        if TextButton::new(ButtonKind::Ghost, "Cancel").show(ui, &p).clicked() {
+                            self.view.asking = None;
+                        }
+                        send.then(|| {
+                            self.view.asking = None;
+                            Action::Reject(id, std::mem::take(&mut self.view.notes))
+                        })
+                    })
+                    .inner;
+            }
+            Some(Asking::Delete) => {
+                let below = self.spydr().subtree(id).len() - 1;
+                let text = match below {
+                    0 => "This stops its agents and removes the task.".to_owned(),
+                    _ => format!("This stops its agents and removes the task with {} below it.", plural(below, "task")),
+                };
+                ui.label(muted(&p, text));
+                ui.add_space(8.0);
+                let answer = ui.horizontal(|ui| confirm_removal(ui, &p, "Delete")).inner?;
+                self.view.asking = None;
+                return answer.then_some(Action::Delete(id));
+            }
+            _ => {}
+        }
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+            let button = |ui: &mut Ui, kind, icon, label| TextButton::new(kind, label).icon(icon).show(ui, &p).clicked();
+            if task.status == Status::AwaitingApproval {
+                if button(ui, ButtonKind::Primary, Icon::Check, "Approve") {
+                    action = Some(Action::Approve(id));
+                }
+                if button(ui, ButtonKind::Secondary, Icon::RotateCcw, "Reject") {
+                    self.view.asking = Some(Asking::Reject);
+                }
+            }
+            if task.status == Status::Failed && button(ui, ButtonKind::Primary, Icon::RotateCcw, "Retry") {
+                action = Some(Action::Retry(id));
+            }
+            if task.paused {
+                if button(ui, ButtonKind::Secondary, Icon::Play, "Resume") {
+                    action = Some(Action::Pause(id, false));
+                }
+            } else if !task.status.is_terminal()
+                && task.status != Status::AwaitingApproval
+                && button(ui, ButtonKind::Secondary, Icon::Pause, "Pause")
+            {
+                action = Some(Action::Pause(id, true));
+            }
+            if !task.children.is_empty() {
+                let is_folded = self.view.folded.contains(&id);
+                let (icon, label) = if is_folded { (Icon::ChevronDown, "Unfold") } else { (Icon::ChevronUp, "Fold") };
+                if button(ui, ButtonKind::Secondary, icon, label) {
+                    self.fold(id);
+                }
+            }
+            if button(ui, ButtonKind::Danger, Icon::Trash, "Delete") {
+                self.view.asking = Some(Asking::Delete);
+            }
+        });
+        action
+    }
+
+    fn show_call(&self, ui: &mut Ui, call: &Call) -> Option<Action> {
+        let p = &self.p;
+        let is_known = self.state.agents.contains_key(call.agent_id());
+        let mut open = false;
+        let text = if self.asks(call) { "Asks you" } else { call.progress() };
+        setting_row(ui, p, call.role.label(), text, |ui| {
+            if is_known {
+                open = TextButton::new(ButtonKind::Secondary, "Open chat").show(ui, p).clicked();
+            }
+        });
+        ui.add_space(8.0);
+        open.then(|| Action::Open(call.agent_id().to_owned()))
+    }
+
+    fn heading(&self, ui: &mut Ui, text: &str) {
+        ui.add_space(20.0);
+        ui.label(heading_text(&self.p, text));
+        ui.add_space(4.0);
+    }
+
+    fn text(&self, ui: &mut Ui, text: &str) {
+        let label = egui::RichText::new(text).font(ui_font(Weight::Regular, 13.0)).color(self.p.foreground);
+        ui.add(egui::Label::new(label).wrap().selectable(true));
+    }
+
+    fn markdown(&self, ui: &mut Ui, salt: &str, text: &str) {
+        let config = &self.state.config;
+        let style = crate::markdown::MdStyle {
+            font_size: config.content_font_size,
+            code_font_size: config.code_font_size,
+            muted: false,
+        };
+        ui.push_id(salt, |ui| super::timeline::show_markdown(ui, &self.p, text, style, None));
+    }
+
+    // -- A new run -------------------------------------------------------------------------------
+
+    fn show_form(&mut self, ui: &mut Ui) -> Option<Action> {
+        let p = self.p;
+        let state = self.state;
+        let mut draft = self.view.draft.take().unwrap_or_else(|| recall(DRAFT_KEY).unwrap_or_default());
+        let before = draft.clone();
+        if draft.workspace.as_ref().is_none_or(|id| !state.workspaces.contains_key(id)) {
+            draft.workspace.clone_from(&state.selected_workspace_id);
+        }
+        let mut settings = state.spydr.settings().clone();
+        choose_provider(&mut settings.model, &state.providers);
+
+        let view = ui.available_rect_before_wrap();
+        ui.set_clip_rect(ui.clip_rect().intersect(view));
+        let column = page_column(view.width(), PAGE_WIDTH);
+        let hook = Pos2::new(view.center().x + column * 0.5 - 54.0, view.top() + 96.0);
+        let is_ready = self.start_error(&draft, self.place_of(&draft).as_ref(), &settings).is_none();
+        let ready = flow::toward(ui.scope_id().with("ready"), f32::from(u8::from(is_ready)), 0.01);
+        web::paint_empty(ui, view, self.texture, hook, ready);
+
+        let mut action = None;
+        page(ui, "spydr_new", PAGE_WIDTH, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(ui_row(28.0));
+                if self.view.run.is_some()
+                    && TextButton::new(ButtonKind::Ghost, "Back to the web").icon(Icon::ArrowLeft).show(ui, &p).clicked()
+                {
+                    self.view.screen = Screen::Run;
+                }
+                if TextButton::new(ButtonKind::Ghost, "Settings").icon(Icon::Settings).show(ui, &p).clicked() {
+                    self.view.screen = Screen::Settings;
+                }
+            });
+            ui.add_space(34.0);
+            let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, 28.0)).color(INK);
+            ui.label(headline);
+            ui.add_space(2.0);
+            let text = "spydr splits it into a web of smaller tasks, and agents bring the results back together.";
+            let right = ui.available_width() - 110.0;
+            ui.scope(|ui| {
+                ui.set_max_width(right.max(180.0));
+                ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 14.0)).color(SOFT_INK));
+            });
+            ui.add_space(22.0);
+            self.show_save_error(ui, &p);
+            let frame = egui::Frame::new()
+                .fill(web::PLATE)
+                .stroke(Stroke::new(1.0, INK.gamma_multiply(0.14)))
+                .corner_radius(12)
+                .inner_margin(egui::Margin::same(20));
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                action = self.show_fields(ui, &mut draft, &mut settings);
+            });
+        });
+        if draft != before {
+            remember(DRAFT_KEY, &draft);
+        }
+        self.view.draft = Some(draft);
+        // Settings that changed in the frame of the start are saved in the next one.
+        action.or_else(|| (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())))
+    }
+
+    fn place_of(&self, draft: &Draft) -> Option<Place> {
+        let id = draft.workspace.as_ref()?;
+        let cwd = self.state.workspaces.get(id)?.directory().to_owned();
+        (!cwd.is_empty()).then(|| Place { workspace: id.clone(), cwd })
+    }
+
+    fn show_fields(&self, ui: &mut Ui, draft: &mut Draft, settings: &mut Settings) -> Option<Action> {
+        let p = self.p;
+        let state = self.state;
+        let width = ui.available_width();
+        let label = |ui: &mut Ui, text: &str| {
+            ui.label(muted(&p, text));
+            ui.add_space(4.0);
+        };
+        label(ui, "Task");
+        text_field(ui, &p, "spydr_title", &mut draft.title, "Name it in a line", width, FieldStyle::default());
+        ui.add_space(12.0);
+        label(ui, "Description");
+        let hint = "What the agents have to know: goal, constraints, and what the result should look like.";
+        growing_field(ui, &p, "spydr_description", &mut draft.description, hint, width);
+        ui.add_space(12.0);
+
+        let default = format!("As in the settings ({})", depth_label(settings.max_depth));
+        let depth = draft.depth.map(levels_of);
+        let half = if width < 460.0 { width } else { (width - 12.0) * 0.5 };
+        let is_wide = half < width;
+        let place = |ui: &mut Ui, draft: &mut Draft| {
+            label(ui, "Workspace");
+            self.workspace_select(ui, draft, half);
+        };
+        let levels = |ui: &mut Ui, draft: &mut Draft| {
+            label(ui, "Depth of the web");
+            let text = depth.map_or(default.clone(), depth_label);
+            let picked = depth_select(ui, &p, &self.menu, "spydr_draft_depth", half, &text, Some(&default), depth);
+            if let Some(picked) = picked {
+                draft.depth = picked.map(|levels| levels.map_or(Depth::Unlimited, Depth::Levels));
+            }
+        };
+        if is_wide {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.vertical(|ui| place(ui, draft));
+                ui.vertical(|ui| levels(ui, draft));
+            });
+        } else {
+            place(ui, draft);
+            ui.add_space(12.0);
+            levels(ui, draft);
+        }
+        ui.add_space(12.0);
+        label(ui, "Model");
+        model_selects(ui, &p, &self.menu, &state.providers, "spydr_model", &mut settings.model);
+        ui.add_space(12.0);
+        self.show_numbers(ui, width, settings);
+        if depth.unwrap_or(settings.max_depth) != Some(0) {
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                toggle_switch(ui, &p, &mut draft.force_split, "Always split");
+                ui.add(egui::Label::new(muted(&p, "Always split, even where one agent could do it all")).wrap());
+            });
+        }
+        ui.add_space(18.0);
+
+        let place = self.place_of(draft);
+        let reason = self.start_error(draft, place.as_ref(), settings);
+        let mut start = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            let button = TextButton::new(ButtonKind::Primary, "Start").icon(Icon::Zap);
+            start = ui.add_enabled_ui(reason.is_none(), |ui| button.show(ui, &p)).inner.clicked();
+            if let Some(reason) = reason {
+                ui.add(egui::Label::new(muted(&p, reason)).wrap());
+            }
+        });
+        // As in the message box, for a form that is filled in from the keyboard.
+        start |= reason.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        ui.add_space(12.0);
+        let text = "Agents work in the folder of the workspace with your normal permissions, and use your plan or credits.";
+        ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(SOFT_INK));
+        let place = place.filter(|_| start)?;
+        // The next run is likely in the same workspace and of the same kind.
+        let next = Draft { title: String::new(), description: String::new(), ..draft.clone() };
+        Some(Action::Start(std::mem::replace(draft, next), place))
+    }
+
+    /// How many agents a run gets.
+    fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings) {
+        let (p, menu) = (self.p, self.menu);
+        let mut numbers = vec![
+            ("Agents at once", &mut settings.concurrency, AGENTS, 1),
+            ("Workers on a task", &mut settings.workers, WORKERS, 1),
+        ];
+        if let Some(most) = &mut settings.max_tasks {
+            numbers.push(("Tasks at most", most, TASKS, 5));
+        }
+        if width < 460.0 {
+            for (name, value, range, step) in numbers {
+                ui.horizontal(|ui| {
+                    ui.label(muted(&p, name));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        stepper(ui, &p, &menu, name, value, range, step);
+                    });
+                });
+            }
+            return;
+        }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 44.0;
+            for (name, value, range, step) in numbers {
+                ui.vertical(|ui| {
+                    ui.label(muted(&p, name));
+                    ui.add_space(2.0);
+                    stepper(ui, &p, &menu, name, value, range, step);
+                });
+            }
+        });
+    }
+
+    fn start_error(&self, draft: &Draft, place: Option<&Place>, settings: &Settings) -> Option<&'static str> {
+        let state = self.state;
+        if !matches!(state.connection, ConnectionState::Connected(_)) {
+            Some("Connect to a daemon to start.")
+        } else if draft.title.trim().is_empty() {
+            Some("Name the task to start.")
+        } else if place.is_none() {
+            Some("Choose a workspace to start.")
+        } else if !Role::ALL.iter().all(|role| settings.model_for(*role).is_available(&state.providers)) {
+            Some("Choose an available provider and model. Each role can have its own in the settings.")
+        } else {
+            None
+        }
+    }
+
+    fn workspace_select(&self, ui: &mut Ui, draft: &mut Draft, width: f32) {
+        let (state, p, menu) = (self.state, &self.p, &self.menu);
+        let chosen = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
+        let text = chosen.map_or("Choose a workspace", |workspace| workspace.display_name());
+        let style = SelectStyle { width: Some(width), ..Default::default() };
+        let mut picked = None;
+        select(ui, p, "spydr_workspace", text, style, |ui| {
+            let mut is_empty = true;
+            for id in &state.sorted_workspace_ids {
+                let workspace = state.workspaces.get(id).filter(|workspace| !workspace.directory().is_empty());
+                let Some(workspace) = workspace else { continue };
+                is_empty = false;
+                let row = MenuRow {
+                    label: workspace.display_name(),
+                    selected: draft.workspace.as_ref() == Some(id),
+                    ..Default::default()
+                };
+                if menu_row(ui, menu, row).clicked() {
+                    picked = Some(id.clone());
+                }
+            }
+            if is_empty {
+                menu_message(ui, menu, "No workspaces");
+            }
+        });
+        if picked.is_some() {
+            draft.workspace = picked;
+        }
+    }
+
+    // -- Settings --------------------------------------------------------------------------------
+
+    fn show_settings(&mut self, ui: &mut Ui) -> Option<Action> {
+        let p = self.menu;
+        let state = self.state;
+        let mut settings = state.spydr.settings().clone();
+        choose_provider(&mut settings.model, &state.providers);
+        page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
+            page_header(ui, &p, "spydr settings", "They apply to running tasks too, from the next step on.", |ui| {
+                if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
+                    self.view.screen = Screen::Run;
+                }
+            });
+            self.show_save_error(ui, &p);
+            let set = &mut settings;
+
+            section_heading(ui, &p, "Splitting", "How a task becomes smaller ones.");
+            card(ui, &p, |ui| {
+                setting_row(ui, &p, "Subtasks at most", "For each task that is split.", |ui| {
+                    stepper(ui, &p, &p, "Subtasks at most", &mut set.max_subtasks, 2..=32, 1);
+                });
+                row_rule(ui, &p);
+                setting_row(ui, &p, "Subtasks at least", "With fewer a task is not split.", |ui| {
+                    stepper(ui, &p, &p, "Subtasks at least", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
+                });
+                row_rule(ui, &p);
+                setting_row(ui, &p, "Depth", "How often a task may be split again.", |ui| {
+                    let text = depth_label(set.max_depth);
+                    let picked = depth_select(ui, &p, &p, "spydr_depth", 210.0, &text, None, Some(set.max_depth));
+                    if let Some(Some(levels)) = picked {
+                        set.max_depth = levels;
+                    }
+                });
+                row_rule(ui, &p);
+                let subtitle = "A run that has this many does the rest without splitting.";
+                setting_row(ui, &p, "Limit tasks in a run", subtitle, |ui| {
+                    let mut is_limited = set.max_tasks.is_some();
+                    if toggle_switch(ui, &p, &mut is_limited, "Limit tasks in a run") {
+                        set.max_tasks = if is_limited { Settings::default().max_tasks } else { None };
+                    }
+                    if let Some(limit) = &mut set.max_tasks {
+                        stepper(ui, &p, &p, "Tasks in a run", limit, TASKS, 5);
+                    }
+                });
+            });
+
+            section_gap(ui);
+            section_heading(ui, &p, "Work", "How the agents share it.");
+            card(ui, &p, |ui| {
+                setting_row(ui, &p, "Agents at once", "In all runs together.", |ui| {
+                    stepper(ui, &p, &p, "Agents at once", &mut set.concurrency, AGENTS, 1);
+                });
+                row_rule(ui, &p);
+                let subtitle = "With several, they only reply and do not change files.";
+                setting_row(ui, &p, "Workers on a task", subtitle, |ui| {
+                    stepper(ui, &p, &p, "Workers on a task", &mut set.workers, WORKERS, 1);
+                });
+                if set.workers > 1 {
+                    row_rule(ui, &p);
+                    setting_row(ui, &p, "Results of several workers", "What becomes of them.", |ui| {
+                        let choices = [(Merge::Best, "Pick the best"), (Merge::Reconcile, "Merge all")];
+                        if let Some(merge) = segmented_control(ui, &p, &choices, set.merge) {
+                            set.merge = merge;
+                        }
+                    });
+                }
+                row_rule(ui, &p);
+                setting_row(ui, &p, "Time limit", "Minutes an agent may take for its answer.", |ui| {
+                    let mut minutes = set.timeout_minutes as usize;
+                    stepper(ui, &p, &p, "Time limit", &mut minutes, 5..=24 * 60, 5);
+                    set.timeout_minutes = minutes as u32;
+                });
+                row_rule(ui, &p);
+                let subtitle = "After an agent failed or its answer could not be read.";
+                setting_row(ui, &p, "New attempts", subtitle, |ui| {
+                    let mut retries = set.agent_retries as usize;
+                    stepper(ui, &p, &p, "New attempts", &mut retries, 0..=20, 1);
+                    set.agent_retries = retries as u32;
+                });
+                row_rule(ui, &p);
+                let subtitle = "Otherwise the chat of an agent is archived once it is done.";
+                setting_row(ui, &p, "Keep chats", subtitle, |ui| {
+                    toggle_switch(ui, &p, &mut set.keep_chats, "Keep chats");
+                });
+            });
+
+            section_gap(ui);
+            section_heading(ui, &p, "Review", "Every result of a subtask is reviewed.");
+            card(ui, &p, |ui| {
+                let subtitle = "After that many rejections in a row a task fails.";
+                setting_row(ui, &p, "Rejections to work off", subtitle, |ui| {
+                    let mut retries = set.review_retries as usize;
+                    stepper(ui, &p, &p, "Rejections to work off", &mut retries, 0..=20, 1);
+                    set.review_retries = retries as u32;
+                });
+                row_rule(ui, &p);
+                let subtitle = "The result of a run waits until you approve it.";
+                setting_row(ui, &p, "Approve results", subtitle, |ui| {
+                    toggle_switch(ui, &p, &mut set.approve_root, "Approve results");
+                });
+            });
+
+            section_gap(ui);
+            section_heading(ui, &p, "Models", "A role without its own uses the first one.");
+            card(ui, &p, |ui| {
+                setting_row(ui, &p, "All roles", "Used unless a role has its own.", |_| {});
+                model_selects(ui, &p, &p, &state.providers, "spydr_model", &mut set.model);
+                for role in Role::ALL {
+                    row_rule(ui, &p);
+                    let choice = &mut set.role_models[role as usize];
+                    setting_row(ui, &p, role.label(), role.purpose(), |ui| {
+                        let mut has_own = choice.is_some();
+                        if toggle_switch(ui, &p, &mut has_own, &format!("Own model for the {}", role.label())) {
+                            *choice = has_own.then(|| set.model.clone());
+                        }
+                    });
+                    if let Some(choice) = choice {
+                        ui.add_space(6.0);
+                        model_selects(ui, &p, &p, &state.providers, role.label(), choice);
+                    }
+                }
+            });
+        });
+        settings.clamp();
+        (settings != *state.spydr.settings()).then(|| Action::Set(settings.into()))
+    }
+}
+
+/// A line below the web about something that waits for the user, with a button that goes there.
+struct Banner {
+    tint: Color32,
+    text: String,
+    button: &'static str,
+    goal: Goal,
+}
+
+enum Goal {
+    Chat(String),
+    Task(TaskId),
+    Retry(TaskId),
+}
+
+/// What a task is at, in a few words.
+struct Progress {
+    icon: Icon,
+    tint: Color32,
+    text: String,
+}
+
+fn group_of(tint: Color32) -> Group {
+    match tint {
+        ASKS => Group::NeedsYou,
+        FAILED => Group::Failed,
+        WAITING => Group::Waiting,
+        DONE => Group::Done,
+        _ => Group::AtWork,
+    }
+}
+
+/// What happened, for the activity.
+fn tell(event: &Event) -> (Icon, Color32, String) {
+    let text = &event.text;
+    match event.what {
+        What::Submitted => (Icon::Plus, SOFT_INK, "New task".to_owned()),
+        What::Split => (Icon::GitFork, tint_of(Role::Decomposer), format!("Split into {text}")),
+        What::Answered => (Icon::Zap, tint_of(Role::Worker), "Finished, up for review".to_owned()),
+        What::Accepted => (Icon::CircleCheck, DONE, "Accepted".to_owned()),
+        What::Rejected => (Icon::RotateCcw, ASKS, format!("Sent back. {text}")),
+        What::Again => (Icon::RotateCcw, ASKS, format!("New attempt. {text}")),
+        What::Offered => (Icon::Star, ASKS, "Needs your approval".to_owned()),
+        What::Closed => (Icon::CircleCheck, DONE, "Done".to_owned()),
+        What::Failed => (Icon::TriangleAlert, FAILED, format!("Failed. {text}")),
+        What::Retried => (Icon::RotateCcw, SOFT_INK, "Tried again".to_owned()),
+    }
+}
+
+fn clock(secs: i64) -> String {
+    let at = jiff::Timestamp::from_second(secs).unwrap_or_default();
+    at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string()
+}
+
+fn heading_text(p: &Palette, text: &str) -> egui::RichText {
+    egui::RichText::new(text).font(ui_font(Weight::SemiBold, 13.0)).color(p.foreground)
+}
+
+/// A small label in the colour of a status.
+fn pill(ui: &mut Ui, tint: Color32, text: &str) {
+    let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), tint);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 14.0, ui_row(20.0)), Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, tint.gamma_multiply(0.16));
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, tint);
+}
+
+const fn levels_of(depth: Depth) -> Option<u32> {
+    match depth {
+        Depth::Levels(levels) => Some(levels),
+        Depth::Unlimited => None,
+    }
+}
+
+fn depth_label(levels: Option<u32>) -> String {
+    match levels {
+        None => "No limit".to_owned(),
+        Some(0) => "Not split".to_owned(),
+        Some(levels) => plural(levels as usize, "level"),
+    }
+}
+
+/// A menu of depths, in the colours of `menu`. `Some(None)` is the choice to follow the settings,
+/// which `default` names.
+#[allow(clippy::too_many_arguments)]
+fn depth_select(
+    ui: &mut Ui,
+    p: &Palette,
+    menu: &Palette,
+    id: &str,
+    width: f32,
+    text: &str,
+    default: Option<&str>,
+    current: Option<Option<u32>>,
+) -> Option<Option<Option<u32>>> {
+    let style = SelectStyle { width: Some(width), ..Default::default() };
+    let mut picked = None;
+    select(ui, p, id, text, style, |ui| {
+        if let Some(label) = default
+            && menu_row(ui, menu, MenuRow { label, selected: current.is_none(), ..Default::default() }).clicked()
+        {
+            picked = Some(None);
+        }
+        for levels in (0..=6).map(Some).chain([None]) {
+            let label = depth_label(levels);
+            let row = MenuRow { label: &label, selected: current == Some(levels), ..Default::default() };
+            if menu_row(ui, menu, row).clicked() {
+                picked = Some(Some(levels));
+            }
+        }
+    });
+    picked
+}
+
+/// A number that can be typed or dragged, between two buttons. Tooltips are in the colours of `menu`.
+fn stepper(
+    ui: &mut Ui,
+    p: &Palette,
+    menu: &Palette,
+    name: &str,
+    value: &mut usize,
+    range: RangeInclusive<usize>,
+    step: usize,
+) {
+    let (least, most, now) = (*range.start(), *range.end(), *value);
+    let button = |ui: &mut Ui, icon, tooltip: String, is_on: bool| {
+        let button = IconButton::new(icon, &tooltip).tooltip_palette(menu).small();
+        ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
+    };
+    ui.allocate_ui_with_layout(STEPPER, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if button(ui, Icon::Minus, format!("{name}: less"), now > least) {
+            *value = now.saturating_sub(step).max(least);
+        }
+        ui.scope(|ui| {
+            let style = ui.style_mut();
+            style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
+            let visuals = &mut style.visuals;
+            visuals.override_text_color = Some(p.foreground);
+            visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+            let number = DragValue::new(&mut *value).range(range).speed(0.05 * step as f32);
+            let resp = ui.add_sized(Vec2::new(40.0, 22.0), number);
+            resp.widget_info(|| WidgetInfo { label: Some(name.into()), ..WidgetInfo::drag_value(true, *value as f64) });
+        });
+        if button(ui, Icon::Plus, format!("{name}: more"), now < most) {
+            *value = (now + step).min(most);
+        }
+    });
+}
+
+/// Takes the first provider there is as long as none was chosen.
+fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]) {
+    if choice.provider.is_empty()
+        && let Some(provider) = providers.iter().find(|provider| available(provider))
+    {
+        choice.provider.clone_from(&provider.provider);
+    }
+}
+
+/// The provider and the model side by side, below each other where there is no room.
+fn model_selects(
+    ui: &mut Ui,
+    p: &Palette,
+    menu: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    id: &str,
+    choice: &mut ModelChoice,
+) {
+    let room = ui.available_width();
+    let width = if room < 360.0 { room } else { (room - 8.0) * 0.5 };
+    ui.push_id(id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+            let name = provider_name(providers, &choice.provider);
+            let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
+            let icon = (!choice.provider.is_empty()).then(|| Icon::for_provider(&choice.provider));
+            let style = SelectStyle { icon, width: Some(width), ..Default::default() };
+            let mut picked = None;
+            select(ui, p, "provider", text, style, |ui| {
+                for provider in providers.iter().filter(|provider| available(provider)) {
+                    let label = provider_name(providers, &provider.provider);
+                    let row = MenuRow {
+                        icon: Some(Icon::for_provider(&provider.provider)),
+                        label: &label,
+                        selected: provider.provider == choice.provider,
+                        ..Default::default()
+                    };
+                    if menu_row(ui, menu, row).clicked() {
+                        picked = Some(provider.provider.clone());
+                    }
+                }
+                if !providers.iter().any(available) {
+                    menu_message(ui, menu, "No enabled providers");
+                }
+            });
+            let entry = providers.iter().find(|entry| entry.provider == choice.provider);
+            let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
+            let model = choice.model.as_deref();
+            let text = model.map_or("Provider default", |id| model_name(providers, &choice.provider, id));
+            let menu_width = model_menu_width(ui, models, true);
+            let style = SelectStyle { width: Some(width), menu_width, ..Default::default() };
+            let mut model = None;
+            select(ui, p, "model", text, style, |ui| {
+                model = model_menu(ui, menu, models, choice.model.as_deref(), true);
+            });
+            if let Some(model) = model {
+                choice.model = model;
+            }
+            if let Some(provider) = picked.filter(|provider| *provider != choice.provider) {
+                *choice = ModelChoice { provider, model: None };
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::WorkspaceDescriptor;
+    use crate::state::ActiveView;
+    use egui::{Event, PointerButton, Shape, pos2, vec2};
+
+    type Texts = Vec<(String, Rect)>;
+
+    struct App {
+        ctx: egui::Context,
+        state: AppState,
+        time: f64,
+        size: Vec2,
+    }
+
+    impl App {
+        fn new(size: Vec2) -> Self {
+            let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+            state.connection = ConnectionState::Connected(Default::default());
+            state.providers.push(ProviderSnapshotEntry { provider: "codex".into(), ..Default::default() });
+            let workspace = WorkspaceDescriptor {
+                id: "ws".into(),
+                workspace_directory: Some("/repo".into()),
+                ..Default::default()
+            };
+            state.workspaces.insert("ws".into(), workspace);
+            state.sorted_workspace_ids.push("ws".into());
+            state.active_view = ActiveView::Spydr;
+            // Beside the sidebar there is no room in a narrow window.
+            state.show_left_sidebar = size.x > 600.0;
+            let mut app = Self { ctx, state, time: 0.0, size };
+            app.frame(Vec::new());
+            app
+        }
+
+        /// A run with four subtasks, the last of them split in two.
+        fn with_run(size: Vec2) -> (Self, TaskId) {
+            let mut app = Self::new(size);
+            let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
+            let draft = Draft { title: "Write the manual".into(), ..Default::default() };
+            let root = app.state.spydr.submit(&draft, place);
+            let below = app.state.spydr.grow(root, &["Install", "Configure", "Upgrade", "Reference"]);
+            app.state.spydr.grow(below[3], &["Commands", "Files"]);
+            (app, root)
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Texts {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let state = &mut self.state;
+            let mut out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            // Catches points that are not numbers.
+            self.ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+            let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                Shape::Text(text) => {
+                    let rect = Rect::from_min_size(text.pos, text.galley.size());
+                    Some((text.galley.text().to_owned(), rect))
+                }
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        }
+
+        fn settle(&mut self) -> Texts {
+            for _ in 0..40 {
+                self.frame(Vec::new());
+            }
+            self.frame(Vec::new())
+        }
+
+        fn click(&mut self, text: &str) -> Texts {
+            let rect = find(&self.settle(), text).unwrap_or_else(|| panic!("{text} is not on screen"));
+            self.click_at(rect.center())
+        }
+
+        fn click_at(&mut self, pos: Pos2) -> Texts {
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.settle()
+        }
+
+        fn escape(&mut self) {
+            self.press(Key::Escape);
+        }
+
+        fn press(&mut self, key: Key) {
+            let event = Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![event]);
+            self.frame(Vec::new());
+        }
+    }
+
+    fn find(texts: &Texts, text: &str) -> Option<Rect> {
+        texts.iter().rev().find(|(shown, _)| shown == text).map(|(_, rect)| *rect)
+    }
+
+    #[test]
+    fn the_sidebar_has_a_row_for_it_until_the_plugin_is_turned_off() {
+        let mut app = App::new(vec2(1280.0, 820.0));
+        app.state.active_view = ActiveView::Conversation;
+        if find(&app.settle(), "Agent arena").is_none() {
+            app.click("Tools");
+        }
+        app.click("spydr");
+        assert_eq!(app.state.active_view, ActiveView::Spydr);
+
+        app.state.config.builtin_plugin_uis.set_builtin_for(crate::spydr::PLUGIN_ID, false);
+        app.state.enforce_active_view_enabled();
+        let texts = app.settle();
+        assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
+        assert!(find(&texts, "Agent arena").is_some() && find(&texts, "spydr").is_none(), "{texts:?}");
+    }
+
+    #[test]
+    fn the_form_says_what_is_missing_and_starts_a_run() {
+        let mut app = App::new(vec2(1280.0, 1000.0));
+        assert!(find(&app.settle(), "Name the task to start.").is_some());
+        app.click("Start");
+        assert!(app.state.spydr.tasks().is_empty());
+
+        let draft = Draft { title: "Write the manual".into(), workspace: Some("ws".into()), ..Default::default() };
+        app.state.spydr.view.draft = Some(draft);
+        let texts = app.click("Start");
+        assert_eq!(app.state.spydr.tasks().len(), 1);
+        assert!(find(&texts, "1 waiting").is_some(), "{texts:?}");
+        assert_eq!(app.state.spydr.settings().model.provider, "codex");
+    }
+
+    #[test]
+    fn a_click_on_a_task_tells_about_it_and_escape_goes_back() {
+        for size in [vec2(1280.0, 820.0), vec2(420.0, 820.0)] {
+            let (mut app, _) = App::with_run(size);
+            let texts = app.settle();
+            assert!(find(&texts, "0 of 4 subtasks done").is_some() || size.x < 500.0, "{texts:?}");
+            app.state.spydr.view.selected = app.state.spydr.tasks().keys().nth(1).copied();
+            let texts = app.settle();
+            for text in ["Part of Write the manual", "Pause", "Delete"] {
+                let rect = find(&texts, text).unwrap_or_else(|| panic!("{text} at {size}: {texts:?}"));
+                assert!(rect.right() <= size.x, "{text} at {size}");
+            }
+            let texts = app.click("Delete");
+            assert!(find(&texts, "Keep").is_some());
+            app.escape();
+            assert!(app.state.spydr.view.asking.is_none() && app.state.spydr.view.selected.is_some());
+            app.escape();
+            assert!(app.state.spydr.view.selected.is_none());
+            assert_eq!(app.state.active_view, ActiveView::Spydr);
+            app.escape();
+            assert_eq!(app.state.active_view, ActiveView::Conversation);
+        }
+    }
+
+    #[test]
+    fn spiders_come_down_and_go_around_their_task_until_it_is_gone() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        app.state.spydr.on_listed();
+        // A thread draws the lights.
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.state.graph.view.texture(&app.ctx).is_none() {
+            assert!(std::time::Instant::now() < give_up, "the lights are never drawn");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for mode in [Mode::Web, Mode::Tree] {
+            remember(MODE_KEY, mode);
+            // Longer than the first steps of a spider.
+            for _ in 0..12 {
+                app.settle();
+            }
+        }
+        assert_eq!(app.state.spydr.tasks().keys().filter(|id| app.state.spydr.calls(**id).next().is_some()).count(), 5);
+        assert!(find(&app.settle(), "4 at work").is_some());
+        app.state.spydr.delete(root);
+        assert!(find(&app.settle(), "What should be done?").is_some());
+    }
+
+    #[test]
+    fn arrows_and_chips_go_from_task_to_task() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let below = app.state.spydr.tasks()[&root].children.clone();
+        app.settle();
+        for (key, goal) in [
+            (Key::ArrowDown, root),
+            (Key::ArrowDown, below[0]),
+            (Key::ArrowRight, below[1]),
+            (Key::ArrowLeft, below[0]),
+            (Key::ArrowLeft, below[0]),
+            (Key::ArrowUp, root),
+        ] {
+            app.press(key);
+            assert_eq!(app.state.spydr.view.selected, Some(goal), "{key:?}");
+        }
+        app.state.spydr.offer(below[2], "Done.");
+        app.click("1 needs you");
+        assert_eq!(app.state.spydr.view.selected, Some(below[2]));
+    }
+
+    #[test]
+    fn a_result_is_approved_or_sent_back_from_its_details() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        app.state.spydr.offer(root, "The **manual**.");
+        app.click("Read it");
+        assert_eq!(app.state.spydr.view.selected, Some(root));
+        app.click("Reject");
+        app.state.spydr.view.notes = "Shorter.".into();
+        app.click("Send back");
+        assert_eq!(app.state.spydr.tasks()[&root].verdict.as_ref().unwrap().notes, "Shorter.");
+
+        app.state.spydr.offer(root, "The manual.");
+        app.click("Approve");
+        assert_eq!(app.state.spydr.tasks()[&root].status, Status::Closed);
+    }
+
+    #[test]
+    fn the_number_of_agents_is_set_in_the_form_and_beside_the_web() {
+        let mut app = App::new(vec2(1280.0, 1000.0));
+        let label = find(&app.settle(), "Agents at once").unwrap();
+        // The buttons are below the label, one on each side of the number.
+        let row = label.bottom() + 16.0;
+        app.click_at(pos2(label.left() + STEPPER.x - 12.0, row));
+        assert_eq!(app.state.spydr.settings().concurrency, 5);
+        app.click_at(pos2(label.left() + STEPPER.x * 0.5, row));
+        app.frame(vec![Event::Text("12".into())]);
+        app.press(Key::Enter);
+        app.settle();
+        assert_eq!(app.state.spydr.settings().concurrency, 12);
+        assert!(app.state.spydr.tasks().is_empty(), "Enter in the field starts nothing");
+
+        let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
+        let texts = app.settle();
+        let number = texts.iter().rev().find(|(text, rect)| text == "4" && rect.top() > 700.0).unwrap().1;
+        app.click_at(number.center() - vec2(34.0, 0.0));
+        assert_eq!(app.state.spydr.settings().concurrency, 3);
+    }
+
+    #[test]
+    fn the_buttons_of_the_bar_work_beside_every_panel() {
+        for size in [vec2(420.0, 820.0), vec2(1280.0, 820.0), vec2(1440.0, 900.0)] {
+            let (mut app, root) = App::with_run(size);
+            for selected in [None, Some(root)] {
+                app.state.spydr.view.screen = Screen::Run;
+                app.state.spydr.view.selected = selected;
+                // The activity has a line with the same words. The gear is left of the button.
+                let name = if size.x < 500.0 { "New" } else { "New task" };
+                let texts = app.settle();
+                let new = texts.iter().find(|(text, rect)| text == name && rect.top() < 90.0).unwrap().1;
+                app.click_at(new.left_center() - vec2(52.0, 0.0));
+                assert_eq!(app.state.spydr.view.screen, Screen::Settings, "{size} {selected:?}");
+                app.state.spydr.view.screen = Screen::Run;
+                app.click_at(new.center());
+                assert_eq!(app.state.spydr.view.screen, Screen::New, "{size} {selected:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_are_kept_in_range_at_every_width() {
+        for width in [420.0, 1280.0] {
+            let mut app = App::new(vec2(width, 2400.0));
+            app.state.spydr.view.screen = Screen::Settings;
+            let texts = app.settle();
+            for text in ["Subtasks at most", "Agents at once", "Approve results", "Aggregator"] {
+                assert!(find(&texts, text).is_some_and(|rect| rect.right() <= width), "{text} at {width}");
+            }
+        }
+    }
+}

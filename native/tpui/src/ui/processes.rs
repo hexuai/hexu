@@ -5,6 +5,8 @@ use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
 use crate::icons::Icon;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use crate::processes::ProcessPriority;
 use crate::processes::{
     DiskSpace, DiskUse, Owner, PERF_HISTORY_LEN, PerfSample, ProcessInfo, ROW_SPARKLINE_LEN,
 };
@@ -80,11 +82,48 @@ pub enum ProcessView {
     Suggestions,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResourceMode {
+    Simple,
+    #[default]
+    Standard,
+    Expert,
+}
+
+impl ResourceMode {
+    fn tabs(self, local: bool, remote: bool, wide: bool) -> Vec<(ProcessView, &'static str)> {
+        let mut tabs = vec![(ProcessView::Running, "Running")];
+        if self != Self::Simple {
+            if local {
+                tabs.push((ProcessView::Folders, if wide { "Disk space" } else { "Disk" }));
+            }
+            if local || remote {
+                tabs.push((ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }));
+            }
+        }
+        if self == Self::Expert {
+            if local && cfg!(target_os = "linux") {
+                tabs.push((ProcessView::Units, if wide { "Systemd units" } else { "Units" }));
+            }
+            if local {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                tabs.push((ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }));
+                tabs.push((ProcessView::AgentData, if wide { "Agent data" } else { "Data" }));
+            }
+            if local || remote {
+                tabs.push((ProcessView::Suggestions, "Suggestions"));
+            }
+        }
+        tabs
+    }
+}
+
 /// View state of the page, with the rows laid out for the last sample.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProcessPage {
     view: ProcessView,
+    mode: ResourceMode,
     #[serde(skip)]
     summary_selection: Option<&'static str>,
     filter: String,
@@ -110,6 +149,8 @@ pub struct ProcessPage {
     agent_data: AgentDataPage,
     #[serde(skip)]
     fs: FsPage,
+    #[serde(skip)]
+    storage: super::storage::StoragePage,
     #[serde(skip)]
     ui_rev: u64,
     #[serde(skip)]
@@ -137,12 +178,17 @@ impl ProcessPage {
         self.pending_prompt.is_some()
     }
 
+    pub fn is_database_open(&self) -> bool {
+        self.summary_selection == Some(DATABASE_TILE)
+    }
+
     /// Fast hash of local Resources view state so retained pre-tessellated frame replay works
     /// on the Resources screen at >1M FPS while invalidating immediately on any UI interaction.
     pub fn state_hash(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = crate::ui::widgets::FxHasher::default();
         (self.view as u8).hash(&mut h);
+        (self.mode as u8).hash(&mut h);
         self.filter.hash(&mut h);
         self.summary_selection.hash(&mut h);
         (self.column as u8).hash(&mut h);
@@ -155,6 +201,8 @@ impl ProcessPage {
         self.inspected.hash(&mut h);
         self.pending_prompt.is_some().hash(&mut h);
         self.fs.ui_revision().hash(&mut h);
+        self.storage.revision().hash(&mut h);
+        self.storage.is_busy().hash(&mut h);
         self.agent_data.kind().hash(&mut h);
         h.finish()
     }
@@ -618,6 +666,138 @@ pub enum Action {
     },
     Confirm(u32, u64),
     End(u32, String),
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    SetPriority(PriorityTarget, ProcessPriority),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub enum PriorityTarget {
+    Process(u32, u64),
+    Group(String),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPriority) -> String {
+    fn collect(nodes: &[Node], key: Option<&str>, targets: &mut Vec<(u32, u64)>) {
+        for node in nodes {
+            let key = key.filter(|key| *key != node.key);
+            if key.is_none()
+                && let RowKind::Process { info, .. } = &node.kind
+            {
+                targets.push((info.pid, info.started));
+            }
+            collect(&node.children, key, targets);
+        }
+    }
+
+    let mut targets = Vec::new();
+    match target {
+        PriorityTarget::Process(pid, started) => targets.push((pid, started)),
+        PriorityTarget::Group(key) => collect(&build_tree(state), Some(&key), &mut targets),
+    }
+    let label = priority.label();
+    if targets.is_empty() {
+        return format!("No running processes to set {label} for");
+    }
+    let total = targets.len();
+    let mut updated = 0;
+    let mut first_error = None;
+    for (pid, started) in targets {
+        match priority.apply(pid, started) {
+            Ok(()) => updated += 1,
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    match first_error {
+        None => format!("{label} set for {}", plural(updated, "process")),
+        Some(error) => format!(
+            "{label} fully set for {updated} of {total} processes. {}",
+            error_text(&error)
+        ),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn priority_menu(resp: &egui::Response, row: &Row) -> Option<Action> {
+    let mut selected = None;
+    resp.context_menu(|ui| {
+        if !matches!(row.kind, RowKind::Process { .. }) {
+            ui.label("Applies to all running processes in this group");
+        }
+        ui.menu_button("CPU priority", |ui| {
+            #[cfg(unix)]
+            ui.label("The operating system may prevent raising CPU priority again.");
+            #[cfg(unix)]
+            let options = [
+                ("Normal (+0)", ProcessPriority::CpuNice(0)),
+                ("Low (+5)", ProcessPriority::CpuNice(5)),
+                ("Very low (+10)", ProcessPriority::CpuNice(10)),
+                ("Lowest (+19)", ProcessPriority::CpuNice(19)),
+            ];
+            #[cfg(windows)]
+            let options = {
+                use windows_sys::Win32::System::Threading::{
+                    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+                    NORMAL_PRIORITY_CLASS,
+                };
+                [
+                    ("Above normal", ProcessPriority::CpuClass(ABOVE_NORMAL_PRIORITY_CLASS)),
+                    ("Normal", ProcessPriority::CpuClass(NORMAL_PRIORITY_CLASS)),
+                    ("Below normal", ProcessPriority::CpuClass(BELOW_NORMAL_PRIORITY_CLASS)),
+                    ("Idle", ProcessPriority::CpuClass(IDLE_PRIORITY_CLASS)),
+                ]
+            };
+            for (label, priority) in options {
+                if ui.button(label).clicked() {
+                    selected = Some(priority);
+                    ui.close();
+                }
+            }
+        });
+        #[cfg(target_os = "macos")]
+        ui.menu_button("CPU and disk I/O background mode", |ui| {
+            for (label, enabled) in [("Background", true), ("Turn off background mode", false)] {
+                if ui.button(label).clicked() {
+                    selected = Some(ProcessPriority::Background(enabled));
+                    ui.close();
+                }
+            }
+        });
+        #[cfg(windows)]
+        ui.menu_button("I/O priority", |ui| {
+            use windows_sys::Wdk::Foundation::{IoPriorityLow, IoPriorityNormal, IoPriorityVeryLow};
+            for (label, hint) in [("Normal", IoPriorityNormal), ("Low", IoPriorityLow), ("Very low", IoPriorityVeryLow)] {
+                if ui.button(label).clicked() {
+                    selected = Some(ProcessPriority::WindowsIo(hint));
+                    ui.close();
+                }
+            }
+        });
+        #[cfg(target_os = "linux")]
+        ui.menu_button("Disk I/O priority", |ui| {
+            for (label, priority) in [
+                ("System default", ProcessPriority::DiskDefault),
+                ("High (best effort 0)", ProcessPriority::DiskBestEffort(0)),
+                ("Normal (best effort 4)", ProcessPriority::DiskBestEffort(4)),
+                ("Low (best effort 7)", ProcessPriority::DiskBestEffort(7)),
+                ("Idle", ProcessPriority::DiskIdle),
+            ] {
+                if ui.button(label).clicked() {
+                    selected = Some(priority);
+                    ui.close();
+                }
+            }
+        });
+    });
+    selected.map(|priority| {
+        let target = match &row.kind {
+            RowKind::Process { info, .. } => PriorityTarget::Process(info.pid, info.started),
+            _ => PriorityTarget::Group(row.key.clone()),
+        };
+        Action::SetPriority(target, priority)
+    })
 }
 
 pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
@@ -648,14 +828,56 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             "What your agents run on this computer, and what it takes.".to_owned()
         };
         page_header(ui, &p, "Resources", &subtitle, |ui| {
-            if available {
+            if available || view.is_database_open() {
                 refresh = TextButton::new(ButtonKind::Secondary, "Refresh")
                     .icon(Icon::RefreshCw)
                     .show(ui, &p)
                     .clicked();
             }
         });
+        let modes = [
+            (ResourceMode::Simple, "Simple"),
+            (ResourceMode::Standard, "Standard"),
+            (ResourceMode::Expert, "Expert"),
+        ];
+        if let Some(mode) = segmented_control(ui, &p, &modes, view.mode) {
+            view.mode = mode;
+            view.summary_selection = None;
+            view.confirming = None;
+            view.inspected = None;
+            view.ui_rev = view.ui_rev.wrapping_add(1);
+        }
+        if (view.mode != ResourceMode::Expert && view.column == SortColumn::Pid)
+            || (view.mode == ResourceMode::Simple
+                && matches!(view.column, SortColumn::Gpu | SortColumn::Vram | SortColumn::Disk))
+        {
+            view.column = SortColumn::Cpu;
+            view.reversed = false;
+            view.built_from = None;
+        }
+        ui.add_space(10.0);
+        let wide = ui.available_width() >= ui_row(640.0);
+        let views = view.mode.tabs(here, remote, wide);
+        if !views.iter().any(|(tab, _)| *tab == view.view) {
+            view.view = ProcessView::Running;
+            view.filter.clear();
+            view.fold_depth = None;
+            view.built_from = None;
+            view.jump_filter = None;
+        }
+        view.storage
+            .poll(ui.ctx(), state, refresh, view.is_database_open());
         if !available {
+            show_database_summary_only(
+                ui,
+                state,
+                &p,
+                view.fs.graph_window(),
+                &mut view.summary_selection,
+                view.mode,
+                &mut view.storage,
+            );
+            ui.add_space(10.0);
             let detail = match &state.connection {
                 ConnectionState::Connected(info) if state.remote_resources.unsupported.is_some() => {
                     format!(
@@ -663,82 +885,54 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                         info.hostname
                     )
                 }
-                ConnectionState::Connected(info) if cfg!(target_os = "linux") => format!(
+                ConnectionState::Connected(info) => format!(
                     "{} is another computer, and only processes on this one can be read.",
                     info.hostname
                 ),
-                ConnectionState::Connected(_) => "Processes can be read on Linux only.".to_owned(),
                 _ => "Connect to a daemon to see its resources.".to_owned(),
             };
             empty_state(ui, &p, Icon::Cpu, "Resources not available", &detail, None);
             return;
         }
-        if remote
-            && !matches!(
-                view.view,
-                ProcessView::Running | ProcessView::Filesystem | ProcessView::Suggestions
-            )
-        {
-            view.view = ProcessView::Running;
-        }
-        if state.processes.snapshot.cores == 0 {
-            // The first figures take two samples.
-            ui.add_space(120.0);
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
-            let color = p.foreground_muted;
-            paint_spinner(ui.painter(), rect.center(), 8.0, color, state.anim_time());
-            ui.ctx().request_repaint();
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Performance")
-                    .font(ui_font(Weight::SemiBold, 14.0))
-                    .color(p.foreground),
+        let sampled = state.processes.snapshot.cores != 0;
+        if sampled {
+            if view.mode != ResourceMode::Simple {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Performance")
+                            .font(ui_font(Weight::SemiBold, 14.0))
+                            .color(p.foreground),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let ranges = [
+                            (GraphWindow::TwoMin, "2 min"),
+                            (GraphWindow::FifteenMin, "15 min"),
+                        ];
+                        if segmented_control(ui, &p, &ranges, view.fs.graph_window()).is_some() {
+                            view.fs.toggle_graph_window();
+                            view.ui_rev = view.ui_rev.wrapping_add(1);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            }
+            show_summary(
+                ui,
+                state,
+                &p,
+                view.fs.graph_window(),
+                &mut view.summary_selection,
+                view.mode,
+                &mut view.storage,
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ranges = [
-                    (GraphWindow::TwoMin, "2 min"),
-                    (GraphWindow::FifteenMin, "15 min"),
-                ];
-                if segmented_control(ui, &p, &ranges, view.fs.graph_window()).is_some() {
-                    view.fs.toggle_graph_window();
-                    view.ui_rev = view.ui_rev.wrapping_add(1);
-                }
-            });
-        });
-        ui.add_space(6.0);
-        show_summary(ui, state, &p, view.fs.graph_window(), &mut view.summary_selection);
-        ui.add_space(10.0);
+            ui.add_space(10.0);
+        }
         let mut looking = false;
         let tabs = ui.horizontal(|ui| {
-            let wide = ui.available_width() >= ui_row(640.0);
-            let picked = if remote {
-                let views = [
-                    (ProcessView::Running, "Running"),
-                    (ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }),
-                    (ProcessView::Suggestions, "Suggestions"),
-                ];
-                ui.scope(|ui| {
-                    ui.set_max_width(ui.available_width() - SPINNER_ROOM);
-                    segmented_control(ui, &p, &views, view.view)
-                })
-            } else {
-                let views = [
-                    (ProcessView::Running, "Running"),
-                    (ProcessView::Folders, if wide { "Disk space" } else { "Disk" }),
-                    (ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }),
-                    (ProcessView::Units, if wide { "Systemd units" } else { "Units" }),
-                    (ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }),
-                    (ProcessView::AgentData, if wide { "Agent data" } else { "Data" }),
-                    (ProcessView::Suggestions, "Suggestions"),
-                ];
-                ui.scope(|ui| {
-                    ui.set_max_width(ui.available_width() - SPINNER_ROOM);
-                    segmented_control(ui, &p, &views, view.view)
-                })
-            };
+            let picked = ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - SPINNER_ROOM);
+                segmented_control(ui, &p, &views, view.view)
+            });
             if let Some(picked) = picked.inner {
                 view.view = picked;
                 if view.jump_filter.take().is_some_and(|filter| filter == view.filter) {
@@ -759,7 +953,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 ProcessView::Suggestions => {
                     if remote {
                         None
-                    } else if state.units.list().is_none() {
+                    } else if cfg!(target_os = "linux") && state.units.list().is_none() {
                         Some("Checking systemd units".to_owned())
                     } else if state.folder_sizes.left() > 0 {
                         Some(format!("Measuring {}", plural(state.folder_sizes.left(), "folder")))
@@ -768,7 +962,9 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                             .or_else(|| agent_progress_text(state.agent_data.listing()))
                     }
                 }
-                ProcessView::Running | ProcessView::Filesystem | ProcessView::Units => None,
+                ProcessView::Running
+                | ProcessView::Filesystem
+                | ProcessView::Units => None,
             };
             looking = busy.is_some();
             if let Some(busy) = busy {
@@ -783,8 +979,25 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
         });
         ui.add_space(10.0);
+        if !sampled {
+            ui.add_space(120.0);
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+            paint_spinner(
+                ui.painter(),
+                rect.center(),
+                8.0,
+                p.foreground_muted,
+                state.anim_time(),
+            );
+            ui.ctx().request_repaint();
+            return;
+        }
         let hint = match view.view {
-            ProcessView::Running => "Filter processes or :port",
+            ProcessView::Running if cfg!(any(target_os = "linux", windows)) || remote => {
+                "Filter processes or :port"
+            }
+            ProcessView::Running => "Filter processes",
             ProcessView::Folders => "Filter folders",
             ProcessView::Filesystem => "Filter filesystems or worktrees",
             ProcessView::Units => "Filter units",
@@ -801,7 +1014,12 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
         view.ensure_fresh(state);
         ui.add_space(6.0);
-        if !remote && view.view != ProcessView::Scratch && tabs.response.contains_pointer() {
+        if cfg!(any(target_os = "linux", target_os = "macos"))
+            && !remote
+            && view.mode == ResourceMode::Expert
+            && view.view != ProcessView::Scratch
+            && tabs.response.contains_pointer()
+        {
             let ProcessPage { scratch, filter, toggled, .. } = &mut view;
             prepare_scratch(ui, state, &p, scratch, filter, toggled);
         }
@@ -836,10 +1054,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 return;
             }
         }
-        if let Some(port_action) = show_listening_ports_bar(ui, state, &p, &mut view) {
+        if view.mode == ResourceMode::Expert
+            && let Some(port_action) = show_listening_ports_bar(ui, state, &p, &mut view)
+        {
             action = Some(port_action);
         }
-        show_footprint_bar(ui, &p, &mut view);
+        if view.mode != ResourceMode::Simple {
+            show_footprint_bar(ui, &p, &mut view);
+        }
         if view.rows.is_empty() {
             let (title, detail) = if view.filter.trim().is_empty() {
                 ("Nothing is running", "Processes show up here once an agent starts one.")
@@ -857,11 +1079,13 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             confirming: view.confirming,
             full_bar: largest,
             show_gpu,
+            mode: view.mode,
             can_end: here,
         };
         let mut still_asking = false;
         list_card(ui, &p, |ui| {
-            show_column_titles(ui, &p, &mut view, show_gpu);
+            let io_column = if process_io_label(state) == PROCESS_IO { "I/O" } else { "Disk" };
+            show_column_titles(ui, &p, &mut view, show_gpu, io_column);
             for (i, row) in view.rows.iter().enumerate() {
                 if row.depth == 0 {
                     hairline(ui, &p);
@@ -939,6 +1163,12 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             };
             state.show_toast(message);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        Some(Action::SetPriority(target, priority)) if state.sees_processes() => {
+            state.show_toast(change_priority(state, target, priority));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        Some(Action::SetPriority(..)) => {}
         None => {}
     }
     state.process_page = view;
@@ -1145,6 +1375,7 @@ enum TileScrubKind {
     DiskRate,
     NetRate,
     DiskUsedBase(u64),
+    CacheActivity,
 }
 
 /// Inline live sparkline inside a summary tile.
@@ -1178,6 +1409,7 @@ impl TileGraph {
 /// One figure of the summary.
 struct Tile {
     label: &'static str,
+    icon: Option<Icon>,
     value: String,
     detail: String,
     foot: Foot,
@@ -1236,13 +1468,118 @@ fn count_text(processes: &[ProcessInfo], remote_host: Option<&str>) -> String {
     }
 }
 
-/// Totals over every process on the page, filtered out or not.
+const DISK_ACTIVITY: &str = "Disk activity";
+const PROCESS_IO: &str = "Process I/O";
+const DATABASE_TILE: &str = "Database";
+
+fn database_tile(
+    p: &Palette,
+    state: &AppState,
+    window: GraphWindow,
+    mode: ResourceMode,
+    storage: &super::storage::StoragePage,
+) -> Tile {
+    let data = storage.tile_data(p, state, mode, window);
+    let graph = (!data.primary.is_empty()).then_some(TileGraph {
+        primary: data.primary,
+        primary_color: data.primary_color,
+        secondary: data.secondary,
+        y_max: data.y_max,
+        window,
+        scrub: if data.scrub_is_activity {
+            TileScrubKind::CacheActivity
+        } else {
+            TileScrubKind::DiskUsedBase(data.scrub_base)
+        },
+    });
+    let foot = if let Some((share, color)) = data.foot_meter {
+        Foot::Meter(share, color)
+    } else {
+        Foot::Text(data.foot_text.unwrap_or_default())
+    };
+    Tile {
+        label: DATABASE_TILE,
+        icon: Some(Icon::Database),
+        value: data.value,
+        detail: data.detail,
+        foot,
+        graph,
+        tooltip: Some(data.tooltip),
+    }
+}
+
+fn show_database_summary_only(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    window: GraphWindow,
+    selection: &mut Option<&'static str>,
+    mode: ResourceMode,
+    storage: &mut super::storage::StoragePage,
+) {
+    let tile = database_tile(p, state, window, mode, storage);
+    let height = ui_row(if tile.graph.is_some() { 110.0 } else { 84.0 });
+    let width = ui.available_width().min(ui_row(300.0));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let response = ui.interact(rect, ui.scope_id().with(("summary", tile.label)), Sense::click());
+    if response.clicked() {
+        *selection = (*selection != Some(tile.label)).then_some(tile.label);
+    }
+    let selected = *selection == Some(tile.label);
+    let border = if selected {
+        Stroke::new(2.0, p.accent)
+    } else if response.hovered() || response.has_focus() {
+        Stroke::new(1.0, p.border_accent)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    let fill = if selected {
+        p.surface_selected
+    } else if response.hovered() {
+        p.surface_hover
+    } else {
+        p.surface1
+    };
+    let scrubbing = paint_tile(ui, p, response.rect, &tile, fill, border);
+    paint_icon(
+        ui,
+        if selected { Icon::ChevronDown } else { Icon::ChevronRight },
+        Pos2::new(response.rect.right() - 18.0, response.rect.top() + ui_row(20.0)),
+        14.0,
+        if selected { p.accent } else { p.foreground_muted },
+    );
+    if !scrubbing
+        && let Some(tip) = &tile.tooltip
+        && response.hovered()
+    {
+        text_tooltip(response, p, tip, ui_mono(11.0));
+    }
+    if selected {
+        ui.add_space(8.0);
+        if storage.show_detail(ui, p, state, window) {
+            *selection = None;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+fn process_io_label(state: &AppState) -> &'static str {
+    if cfg!(windows) && state.sees_processes() {
+        PROCESS_IO
+    } else {
+        DISK_ACTIVITY
+    }
+}
+
+/// Totals over all tracked processes.
 fn show_summary(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     window: GraphWindow,
     selection: &mut Option<&'static str>,
+    mode: ResourceMode,
+    storage: &mut super::storage::StoragePage,
 ) {
     const GAP: f32 = 12.0;
     let snapshot = &state.processes.snapshot;
@@ -1269,7 +1606,7 @@ fn show_summary(
         }
         _ => (&state.processes.history, "2m"),
     };
-    let has_graph = history.len() >= 2;
+    let has_graph = mode != ResourceMode::Simple && history.len() >= 2;
 
     let mut cpu_vals = Vec::new();
     let mut mem_vals = Vec::new();
@@ -1359,7 +1696,8 @@ fn show_summary(
                 scrub: TileScrubKind::DiskRate,
             }),
             Some(format!(
-                "Disk I/O history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {} read, {} written",
+                "{} history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {} read, {} written",
+                process_io_label(state),
                 disk_text(disk),
                 format_rate(peak_r),
                 format_rate(peak_w),
@@ -1372,6 +1710,7 @@ fn show_summary(
     let mut tiles = vec![
         Tile {
             label: "CPU",
+            icon: None,
             value: format_cpu(cpu),
             detail: format!("{:.1} of {cores} cores", cpu / 100.0),
             foot: Foot::Meter(cpu_share, share_color(cpu_share)),
@@ -1380,6 +1719,7 @@ fn show_summary(
         },
         Tile {
             label: "Memory",
+            icon: None,
             value: format_memory(memory),
             detail: match snapshot.total_memory {
                 0 => String::new(),
@@ -1390,7 +1730,8 @@ fn show_summary(
             tooltip: mem_tip,
         },
         Tile {
-            label: "Disk activity",
+            label: process_io_label(state),
+            icon: None,
             value: format_rate(disk.total()),
             detail: String::new(),
             foot: Foot::Text(disk_split(disk)),
@@ -1439,6 +1780,7 @@ fn show_summary(
         });
         tiles.push(Tile {
             label: "GPU",
+            icon: None,
             value: format_cpu(util),
             detail,
             foot: Foot::Meter(gpu_share, share_color(gpu_share)),
@@ -1494,6 +1836,7 @@ fn show_summary(
         };
         tiles.push(Tile {
             label: "VRAM",
+            icon: None,
             value: format_memory(vram_used),
             detail,
             foot,
@@ -1528,6 +1871,7 @@ fn show_summary(
         });
         tiles.push(Tile {
             label: "Disk used",
+            icon: None,
             value: format_memory(used),
             detail: format!("{} free", format_memory(space.free)),
             foot: Foot::Meter(used_share, share_color(used_share)),
@@ -1566,6 +1910,7 @@ fn show_summary(
     });
     tiles.push(Tile {
         label: "Network",
+        icon: None,
         value: if net.ifaces.is_empty() {
             "—".to_owned()
         } else {
@@ -1583,6 +1928,8 @@ fn show_summary(
         graph: net_graph,
         tooltip: None,
     });
+
+    tiles.push(database_tile(p, state, window, mode, storage));
 
     if selection.is_some_and(|label| !tiles.iter().any(|tile| tile.label == label)) {
         *selection = None;
@@ -1676,7 +2023,12 @@ fn show_summary(
 
     if let Some(tile) = tiles.iter().find(|tile| *selection == Some(tile.label)) {
         ui.add_space(8.0);
-        if show_summary_detail(ui, state, p, tile, history) {
+        let close = if tile.label == DATABASE_TILE {
+            storage.show_detail(ui, p, state, window)
+        } else {
+            show_summary_detail(ui, state, p, tile, history)
+        };
+        if close {
             *selection = None;
             ui.ctx().request_repaint();
         }
@@ -1762,7 +2114,7 @@ fn show_summary_history(ui: &mut Ui, p: &Palette, tile: &Tile) {
         "Memory" => ("Resident memory", "", |n| format_memory(n as u64)),
         "GPU" => ("GPU utilization", "", format_cpu),
         "VRAM" => ("VRAM used", "", |n| format_memory(n as u64)),
-        "Disk activity" => ("Read", "Write", |n| format_rate(n as u64)),
+        DISK_ACTIVITY | PROCESS_IO => ("Read", "Write", |n| format_rate(n as u64)),
         "Network" => ("Receive", "Transmit", |n| format_rate(n as u64)),
         _ => ("Change in used space", "", |n| {
             let sign = if n < 0.0 {
@@ -1933,7 +2285,9 @@ fn show_summary_detail(
                             );
                             bytes(ui, "Peak tracked resident memory", peak(|s| s.memory));
                             bytes(ui, "Installed memory", snapshot.total_memory);
-                            if fs.sampled_secs != 0 {
+                            if fs.sampled_secs != 0
+                                && (cfg!(target_os = "linux") || state.is_remote_resources())
+                            {
                                 bytes(ui, "Host swap used", kernel.mem.swap_used_bytes);
                                 bytes(ui, "Host swap capacity", kernel.mem.swap_total_bytes);
                                 bytes(ui, "Host dirty pages", kernel.mem.dirty_bytes);
@@ -1946,7 +2300,7 @@ fn show_summary_detail(
                                 pressure(ui, kernel.psi_mem);
                             }
                         }
-                        "Disk activity" => {
+                        DISK_ACTIVITY | PROCESS_IO => {
                             let disk: DiskUse = snapshot.processes.iter().map(|p| p.disk).sum();
                             rate(ui, "Tracked reads", disk.read);
                             rate(ui, "Tracked writes", disk.written);
@@ -2115,7 +2469,7 @@ fn show_summary_detail(
             let process_metric: Option<fn(&ProcessInfo) -> (f64, String)> = match label {
                 "CPU" => Some(|p| (f64::from(p.cpu), format_cpu(p.cpu))),
                 "Memory" => Some(|p| (p.memory as f64, format_memory(p.memory))),
-                "Disk activity" => Some(|p| {
+                DISK_ACTIVITY | PROCESS_IO => Some(|p| {
                     (
                         p.disk.total() as f64,
                         format!(
@@ -2205,7 +2559,22 @@ fn paint_tile(
     let muted = p.foreground_muted;
     let small = ui_font(Weight::Medium, 12.0);
     let label_y = rect.top() + ui_row(20.0);
-    let label_w = paint_truncated_text(painter, x, label_y, max - 16.0, tile.label, small, muted);
+    let (label_x, label_offset) = if let Some(icon) = tile.icon {
+        paint_icon(ui, icon, Pos2::new(x + 6.5, label_y), 13.0, p.accent_bright);
+        (x + 18.0, 18.0)
+    } else {
+        (x, 0.0)
+    };
+    let label_w = label_offset
+        + paint_truncated_text(
+            painter,
+            label_x,
+            label_y,
+            (max - 16.0 - label_offset).max(0.0),
+            tile.label,
+            small,
+            muted,
+        );
     let y = rect.top() + ui_row(44.0);
     let large = ui_font(Weight::SemiBold, 18.0);
     let value = truncated_galley(painter, &tile.value, large, p.foreground, max);
@@ -2287,6 +2656,9 @@ fn paint_tile(
                     TileScrubKind::DiskUsedBase(base) => {
                         format!("{age} · {}", format_memory(base.saturating_add(pv as u64)))
                     }
+                    TileScrubKind::CacheActivity => {
+                        format!("{age} · {} hit {} miss", pv as u64, sv as u64)
+                    }
                 };
                 let pill_right = rect.right() - 28.0;
                 let pill_max = (pill_right - (x + label_w + 8.0)).max(0.0);
@@ -2338,19 +2710,19 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(row: Rect, show_gpu: bool) -> Self {
+    fn new(row: Rect, show_gpu: bool, mode: ResourceMode) -> Self {
         let at_least = |width: f32| row.width() >= ui_row(width);
         let mut right = row.right() - ACTION_W;
-        if !show_gpu {
-            let bars = at_least(640.0);
-            let pid = bars.then_some(right);
-            if bars {
+        if !show_gpu || mode == ResourceMode::Simple {
+            let bars = mode != ResourceMode::Simple && at_least(640.0);
+            let pid = (mode == ResourceMode::Expert && bars).then_some(right);
+            if pid.is_some() {
                 right -= ui_row(PID_W);
             }
             let less = if at_least(480.0) { 0.0 } else { TIGHTER_BY };
             let figure_w = ui_row(FIGURE_W - less);
             // In a narrow window names need the room more.
-            let disk = at_least(400.0).then_some(right);
+            let disk = (mode != ResourceMode::Simple && at_least(400.0)).then_some(right);
             if disk.is_some() {
                 right -= figure_w;
             }
@@ -2370,7 +2742,7 @@ impl Columns {
         }
 
         let bars = at_least(780.0);
-        let pid = at_least(720.0).then_some(right);
+        let pid = (mode == ResourceMode::Expert && at_least(720.0)).then_some(right);
         if pid.is_some() {
             right -= ui_row(PID_W);
         }
@@ -3050,11 +3422,11 @@ fn show_process_inspector(
     action
 }
 
-fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu: bool) {
+fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu: bool, io_column: &str) {
     let size = Vec2::new(ui.available_width(), ui_row(32.0));
     let (row, slot) = ui.allocate_exact_size(size, Sense::hover());
     let cy = row.center().y;
-    let columns = Columns::new(row, show_gpu);
+    let columns = Columns::new(row, show_gpu, view.mode);
     let font = ui_font(Weight::Medium, 12.0);
     let titles = [
         (SortColumn::Name, "Name", Some(row.left() + 16.0)),
@@ -3062,7 +3434,7 @@ fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu
         (SortColumn::Memory, "Memory", columns.memory),
         (SortColumn::Gpu, "GPU", columns.gpu),
         (SortColumn::Vram, "VRAM", columns.vram),
-        (SortColumn::Disk, "Disk", columns.disk),
+        (SortColumn::Disk, io_column, columns.disk),
         (SortColumn::Pid, "PID", columns.pid),
     ];
     for (column, title, at) in titles {
@@ -3184,6 +3556,7 @@ struct ListContext<'a> {
     /// CPU use that fills a row's bar.
     full_bar: f32,
     show_gpu: bool,
+    mode: ResourceMode,
     can_end: bool,
 }
 
@@ -3218,7 +3591,7 @@ fn show_row(
     }
     paint_hover(ui, p, resp.id, rect, radius, hovered);
     flow::opens(&resp);
-    let columns = Columns::new(rect, list.show_gpu);
+    let columns = Columns::new(rect, list.show_gpu, list.mode);
     let cy = rect.center().y;
     for level in 0..row.depth {
         let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
@@ -3254,6 +3627,10 @@ fn show_row(
     } else {
         None
     };
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if list.can_end && let Some(picked) = priority_menu(&resp, row) {
+        action = Some(picked);
+    }
     let mut right = columns.name;
     if !row.listening_ports.is_empty() && right - left >= 150.0 {
         let port_text = match row.listening_ports.as_slice() {
@@ -3630,6 +4007,7 @@ mod tests {
         ctx.set_fonts(fonts.definitions());
         let p = state.palette;
         let mut selected = None;
+        let mut storage = crate::ui::storage::StoragePage::default();
         let mut frame = |events| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
@@ -3637,7 +4015,15 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                show_summary(ui, &state, &p, GraphWindow::TwoMin, &mut selected);
+                show_summary(
+                    ui,
+                    &state,
+                    &p,
+                    GraphWindow::TwoMin,
+                    &mut selected,
+                    ResourceMode::Standard,
+                    &mut storage,
+                );
             });
             if let Some(label) = selected {
                 let heading = format!("{label} details");
@@ -3652,8 +4038,12 @@ mod tests {
             selected
         };
         frame(Vec::new());
-        for (x, expected) in [(70.0, Some("CPU")), (820.0, Some("Network")), (820.0, None)] {
-            let pos = Pos2::new(x, 30.0);
+        for (pos, expected) in [
+            (Pos2::new(70.0, 30.0), Some("CPU")),
+            (Pos2::new(450.0, 140.0), Some("Network")),
+            (Pos2::new(780.0, 140.0), Some("Database")),
+            (Pos2::new(780.0, 140.0), None),
+        ] {
             frame(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 let selected = frame(vec![egui::Event::PointerButton {
@@ -3674,6 +4064,7 @@ mod tests {
         let p = Palette::for_theme(ThemeKind::Light);
         let tile = Tile {
             label: "Disk used",
+            icon: None,
             value: "4 TB".into(),
             detail: String::new(),
             foot: Foot::Meter(0.8, p.meter()),
@@ -3739,6 +4130,7 @@ mod tests {
         let p = Palette::for_theme(ThemeKind::Light);
         let tile = Tile {
             label: "CPU",
+            icon: None,
             value: "85%".to_owned(),
             detail: "0.9 of 32 cores".to_owned(),
             foot: Foot::Meter(0.1, p.meter()),
@@ -3993,9 +4385,9 @@ mod tests {
     #[test]
     fn gpu_columns_only_appear_when_gpu_telemetry_is_present() {
         let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(860.0, 30.0));
-        let without = Columns::new(row, false);
+        let without = Columns::new(row, false, ResourceMode::Expert);
         assert!(without.gpu.is_none() && without.vram.is_none());
-        let with = Columns::new(row, true);
+        let with = Columns::new(row, true, ResourceMode::Expert);
         assert!(with.gpu.is_some() && with.vram.is_some() && with.disk.is_some() && with.pid.is_some());
         assert!(with.name > 250.0);
     }

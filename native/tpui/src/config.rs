@@ -510,6 +510,12 @@ pub struct BuiltinPluginUisConfig {
     pub daybreak: bool,
     #[serde(default = "default_true")]
     pub nested_workspaces: bool,
+    #[serde(default = "default_true")]
+    pub spydr: bool,
+    #[serde(default = "default_true")]
+    pub quick_terminal: bool,
+    #[serde(default = "default_true")]
+    pub statistics: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -523,6 +529,9 @@ impl Default for BuiltinPluginUisConfig {
             better_paseo: true,
             daybreak: true,
             nested_workspaces: true,
+            spydr: true,
+            quick_terminal: true,
+            statistics: true,
         }
     }
 }
@@ -556,6 +565,14 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.nested_workspaces
     }
 
+    pub const fn use_spydr(&self) -> bool {
+        self.enabled && self.spydr
+    }
+
+    pub const fn use_statistics(&self) -> bool {
+        self.enabled && self.statistics
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -566,6 +583,9 @@ impl BuiltinPluginUisConfig {
                 | "better-paseo"
                 | "paseo-daybreak"
                 | "nested-workspaces"
+                | "spydr"
+                | "quick-terminal"
+                | "paseo-statistics"
         )
     }
 
@@ -578,6 +598,9 @@ impl BuiltinPluginUisConfig {
             "better-paseo" => self.use_better_paseo(),
             "paseo-daybreak" => self.use_daybreak(),
             "nested-workspaces" => self.use_nested_workspaces(),
+            "spydr" => self.use_spydr(),
+            "quick-terminal" => self.enabled && self.quick_terminal,
+            "paseo-statistics" => self.use_statistics(),
             _ => false,
         }
     }
@@ -591,6 +614,9 @@ impl BuiltinPluginUisConfig {
             "better-paseo" => self.better_paseo = enabled,
             "paseo-daybreak" => self.daybreak = enabled,
             "nested-workspaces" => self.nested_workspaces = enabled,
+            "spydr" => self.spydr = enabled,
+            "quick-terminal" => self.quick_terminal = enabled,
+            "paseo-statistics" => self.statistics = enabled,
             _ => return false,
         }
         true
@@ -849,6 +875,9 @@ impl AppConfig {
                         better_paseo: false,
                         daybreak: false,
                         nested_workspaces: false,
+                        spydr: false,
+                        quick_terminal: false,
+                        statistics: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
@@ -1176,74 +1205,93 @@ impl AppConfig {
         }
     }
 
-    /// Atomically persists config to disk via a sibling temp file + rename.
-    /// Offloaded to a single idle-priority background writer so UI toggles never stall on disk.
-    /// Never panics; silently ignores filesystem errors.
+    /// Queues the latest config for an atomic write on a background thread.
     pub fn save(&self) {
-        let path = Self::config_path();
+        #[cfg(test)]
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            write_config_atomic(&Self::config_path(), &json);
+        }
+        #[cfg(not(test))]
+        self.queue_save(Self::config_path());
+    }
+
+    fn queue_save(&self, path: PathBuf) {
         let Ok(json) = serde_json::to_string_pretty(self) else {
             return;
         };
-        #[cfg(test)]
-        {
+        if let Some(writer) = CONFIG_WRITER.get_or_init(ConfigWriter::spawn) {
+            let (lock, ready) = &**writer;
+            lock.lock().unwrap().pending = Some((path, json));
+            ready.notify_all();
+        } else {
             write_config_atomic(&path, &json);
-            return;
         }
-        #[cfg(not(test))]
-        {
-            use std::sync::{Condvar, Mutex, OnceLock};
-            static WRITER: OnceLock<std::sync::Arc<(Mutex<Option<(PathBuf, String)>>, Condvar)>> =
-                OnceLock::new();
-            let slot = WRITER.get_or_init(|| {
-                let pair = std::sync::Arc::new((
-                    Mutex::new(None::<(PathBuf, String)>),
-                    Condvar::new(),
-                ));
-                let worker_pair = std::sync::Arc::clone(&pair);
-                let _ = std::thread::Builder::new()
-                    .name("paseo-config-save".into())
-                    .spawn(move || {
-                        crate::perf::make_thread_idle();
-                        let (lock, cvar) = &*worker_pair;
-                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        loop {
-                            while guard.is_none() {
-                                guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
-                            }
-                            let Some((path, json)) = guard.take() else {
-                                continue;
-                            };
-                            drop(guard);
-                            write_config_atomic(&path, &json);
-                            guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        }
-                    });
-                pair
-            });
-            let (lock, cvar) = &**slot;
-            if let Ok(mut guard) = lock.lock() {
-                *guard = Some((path, json));
-                cvar.notify_one();
-            }
+    }
+
+    /// Waits for pending and in-flight settings writes.
+    pub fn flush_saves() {
+        if let Some(Some(writer)) = CONFIG_WRITER.get() {
+            let (lock, ready) = &**writer;
+            drop(
+                ready
+                    .wait_while(lock.lock().unwrap(), |state| {
+                        state.writing || state.pending.is_some()
+                    })
+                    .unwrap(),
+            );
         }
     }
 }
 
-fn write_config_atomic(path: &PathBuf, json: &str) {
+type ConfigWriterSlot = std::sync::Arc<(std::sync::Mutex<ConfigWriter>, std::sync::Condvar)>;
+
+static CONFIG_WRITER: std::sync::OnceLock<Option<ConfigWriterSlot>> = std::sync::OnceLock::new();
+
+#[derive(Default)]
+struct ConfigWriter {
+    pending: Option<(PathBuf, String)>,
+    writing: bool,
+}
+
+impl ConfigWriter {
+    fn spawn() -> Option<ConfigWriterSlot> {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let writer = Arc::new((Mutex::new(Self::default()), Condvar::new()));
+        let worker = Arc::clone(&writer);
+        std::thread::Builder::new()
+            .name("paseo-config-save".into())
+            .spawn(move || {
+                crate::perf::make_thread_idle();
+                let (lock, ready) = &*worker;
+                let mut state = lock.lock().unwrap();
+                loop {
+                    state = ready.wait_while(state, |state| state.pending.is_none()).unwrap();
+                    let (path, json) = state.pending.take().unwrap();
+                    state.writing = true;
+                    drop(state);
+                    write_config_atomic(&path, &json);
+                    state = lock.lock().unwrap();
+                    state.writing = false;
+                    ready.notify_all();
+                }
+            })
+            .ok()?;
+        Some(writer)
+    }
+}
+
+fn write_config_atomic(path: &std::path::Path, json: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let tmp_name = format!("config.json.tmp.{}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-    if std::fs::write(&tmp_path, json).is_err() {
+    let tmp_path = parent.join(format!("config.json.tmp.{}", std::process::id()));
+    let result = std::fs::create_dir_all(parent)
+        .and_then(|()| std::fs::write(&tmp_path, json))
+        .and_then(|()| std::fs::rename(&tmp_path, path));
+    if let Err(err) = result {
         let _ = std::fs::remove_file(&tmp_path);
-        return;
-    }
-    if std::fs::rename(&tmp_path, path).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        log::warn!("could not save settings to {}: {err}", path.display());
     }
 }
 
@@ -1300,6 +1348,22 @@ mod tests {
         assert_eq!(config.workspace_names, WorkspaceNames::Branch);
         let expected = AlertsConfig { permission: true, error: false, finished: false, plugins: false, sound: true };
         assert_eq!((config.desktop_alerts, config.alerts), (true, expected));
+    }
+
+    #[test]
+    fn flushing_persists_the_latest_notification_setting() {
+        let dir = std::env::temp_dir()
+            .join(format!("tpui-notification-settings-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut config = AppConfig::default();
+        config.queue_save(path.clone());
+        config.desktop_alerts = false;
+        config.queue_save(path.clone());
+        AppConfig::flush_saves();
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!serde_json::from_str::<AppConfig>(&saved).unwrap().desktop_alerts);
     }
 
     #[test]

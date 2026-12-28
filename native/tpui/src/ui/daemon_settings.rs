@@ -5,7 +5,7 @@ use crate::protocol::{DaemonConfig, ProviderSnapshotEntry};
 use crate::state::plural;
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
-use crate::ui::widgets::{ButtonKind, TextButton, Tone, card, growing_field, notice, toggle_switch};
+use crate::ui::widgets::{ButtonKind, TextButton, Tone, card, growing_field, muted, notice, toggle_switch};
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -138,6 +138,9 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
             "Archives a clean workspace once its pull request is merged.",
             |on| json!({ "autoArchiveAfterMerge": on }),
         );
+        if rows.empty {
+            rows.ui.label(muted(p, "Requires a connected daemon that supports these settings."));
+        }
     });
 
     if let Some(saved) = &mut config.append_system_prompt {
@@ -308,7 +311,7 @@ mod tests {
             let named = |(_, node): &(_, egui::accesskit::Node)| {
                 let at = node.bounds()?;
                 let center = Pos2::new((at.x0 + at.x1) as f32, (at.y0 + at.y1) as f32) * 0.5;
-                Some((node.label()?.to_owned(), center))
+                Some((node.label().or_else(|| node.value())?.to_owned(), center))
             };
             self.controls = update.nodes.iter().filter_map(named).collect();
             self.patches.extend(patch);
@@ -374,6 +377,9 @@ mod tests {
         let page = Page::new(Some(DaemonConfig { auto_archive_after_merge: Some(true), ..Default::default() }));
         assert!(page.shows("Archive merged workspaces"));
         assert!(!page.shows("Resume after a restart") && !page.shows("Give tools to agents"));
+        let why = "Requires a connected daemon that supports these settings.";
+        assert!(!page.shows(why));
+        assert!(Page::new(Some(DaemonConfig::default())).shows(why), "an empty card says why");
         let page = Page::new(None);
         assert!(!page.shows("Codex"), "without a connection nothing can be changed");
     }

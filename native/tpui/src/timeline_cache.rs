@@ -24,6 +24,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,7 +40,7 @@ const KNOWN_TIMELINE_LAYOUT: i64 = 8;
 /// Short SQLite busy timeout so a busy WAL checkpoint never stalls interactive agent switching.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 /// Maximum conversations kept in `tpui`'s own persistent LRU cache.
-const MAX_CACHED_TIMELINES: i64 = 256;
+pub(crate) const MAX_CACHED_TIMELINES: i64 = 256;
 /// Prune the LRU table after every N writes.
 const PRUNE_EVERY_WRITES: usize = 16;
 /// Compressed payload format version prefix byte.
@@ -68,8 +69,44 @@ struct PersistRequest {
     page: TimelinePage,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReadStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub errors: u64,
+    pub unavailable: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CacheStats {
+    pub daemon: ReadStats,
+    pub disk: ReadStats,
+    pub writes: u64,
+    pub write_errors: u64,
+    pub removed: u64,
+    pub removal_errors: u64,
+}
+
+pub(crate) type QueryStats = HashMap<(&'static str, String), QueryTiming>;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct QueryTiming {
+    pub calls: u64,
+    pub total: Duration,
+    pub longest: Duration,
+}
+
+impl QueryTiming {
+    fn add(&mut self, elapsed: Duration) {
+        self.calls += 1;
+        self.total += elapsed;
+        self.longest = self.longest.max(elapsed);
+    }
+}
+
 #[derive(Default)]
 struct Mailbox {
+    stats: CacheStats,
     /// Current daemon URL / cache namespace key.
     server_key: String,
     /// Verified `server_id` from `ServerInfo` (when connected).
@@ -152,6 +189,7 @@ pub struct TimelineCacheWorker {
     mailbox: Arc<(Mutex<Mailbox>, Condvar)>,
     rx: Receiver<CachedTimelineHit>,
     has_ctx: AtomicBool,
+    queries: Arc<Mutex<QueryStats>>,
     #[cfg(test)]
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -174,14 +212,17 @@ impl TimelineCacheWorker {
         ));
         let (tx, rx) = unbounded();
         let worker_box = Arc::clone(&mailbox);
+        let queries = Arc::new(Mutex::new(QueryStats::new()));
+        let worker_queries = Arc::clone(&queries);
         let handle = std::thread::Builder::new()
             .name("tpui-timeline-cache".into())
-            .spawn(move || worker_loop(worker_box, tx, paths))
+            .spawn(move || worker_loop(worker_box, tx, paths, worker_queries))
             .ok();
         Self {
             mailbox,
             rx,
             has_ctx: AtomicBool::new(false),
+            queries,
             #[cfg(test)]
             handle,
         }
@@ -307,6 +348,23 @@ impl TimelineCacheWorker {
         cvar.notify_one();
     }
 
+    pub(crate) fn stats(&self) -> (CacheStats, [usize; 4]) {
+        let guard = self.mailbox.0.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.stats,
+            [
+                guard.urgent.len(),
+                guard.warmup.len(),
+                guard.persist.len(),
+                guard.evictions.len(),
+            ],
+        )
+    }
+
+    pub(crate) fn query_stats(&self) -> QueryStats {
+        self.queries.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn try_recv(&self) -> Option<CachedTimelineHit> {
         self.rx.try_recv().ok()
     }
@@ -327,6 +385,8 @@ impl Drop for TimelineCacheWorker {
 // ---------------------------------------------------------------------------
 
 struct WorkerState {
+    queries: Arc<Mutex<QueryStats>>,
+    stats: CacheStats,
     paths: CachePaths,
     /// Persistent `tpui` cache DB connection.
     cache_db: Option<Connection>,
@@ -338,9 +398,11 @@ struct WorkerState {
 }
 
 impl WorkerState {
-    fn new(paths: CachePaths) -> Self {
+    fn new(paths: CachePaths, queries: Arc<Mutex<QueryStats>>) -> Self {
         Self {
             paths,
+            queries,
+            stats: CacheStats::default(),
             cache_db: None,
             cache_db_failed: false,
             writes_since_prune: 0,
@@ -353,7 +415,10 @@ impl WorkerState {
         if self.cache_db.is_none() && !self.cache_db_failed {
             if let Some(path) = &self.paths.cache_db {
                 match open_cache_db(path) {
-                    Ok(conn) => self.cache_db = Some(conn),
+                    Ok(mut conn) => {
+                        self.profile(&mut conn, "Timeline cache");
+                        self.cache_db = Some(conn);
+                    }
                     Err(err) => {
                         log::warn!("timeline cache DB unavailable ({}): {err}", path.display());
                         self.cache_db_failed = true;
@@ -378,7 +443,10 @@ impl WorkerState {
         if !reuse {
             self.daemon_db = None;
             match open_daemon_db(&target) {
-                Ok(conn) => self.daemon_db = Some((target, conn)),
+                Ok(mut conn) => {
+                    self.profile(&mut conn, "Paseo SQLite");
+                    self.daemon_db = Some((target, conn));
+                }
                 Err(DaemonDbError::IncompatibleSchema) => {
                     self.daemon_db_incompatible = true;
                     return None;
@@ -392,6 +460,26 @@ impl WorkerState {
         self.daemon_db.as_ref().map(|(_, conn)| conn)
     }
 
+    fn profile(&self, conn: &mut Connection, source: &'static str) {
+        let queries = Arc::clone(&self.queries);
+        if let Err(err) = conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Profile(statement, elapsed) = event {
+                    let key = (source, statement.sql().into_owned());
+                    queries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(key)
+                        .or_default()
+                        .add(elapsed);
+                }
+            }),
+        ) {
+            log::debug!("Could not profile {source} statements: {err}");
+        }
+    }
+
     fn load_page(
         &mut self,
         req: &LoadRequest,
@@ -401,21 +489,37 @@ impl WorkerState {
         // Tier 1: Direct read-only local daemon SQLite fast-path (always freshest for local daemons).
         if let Some(conn) = self.ensure_daemon_db(server_id, is_local) {
             match read_daemon_timeline(conn, &req.agent_id, None, req.limit) {
-                Ok(Some(page)) if !page.entries.is_empty() => return Some(page),
-                Ok(_) => {}
+                Ok(Some(page)) if !page.entries.is_empty() => {
+                    self.stats.daemon.hits += 1;
+                    return Some(page);
+                }
+                Ok(_) => self.stats.daemon.misses += 1,
                 Err(err) => {
                     log::debug!("local paseo.db timeline read failed for {}: {err}", req.agent_id);
                     // Drop handle so a recreated/rotated DB will be reopened cleanly next time.
                     self.daemon_db = None;
+                    self.stats.daemon.errors += 1;
                 }
             }
+        } else {
+            self.stats.daemon.unavailable += 1;
         }
         // Tier 2: Persistent `tpui` compressed LRU cache (remote daemons & cold startup fallback).
-        let conn = self.ensure_cache_db()?;
+        let Some(conn) = self.ensure_cache_db() else {
+            self.stats.disk.unavailable += 1;
+            return None;
+        };
         match read_cached_page(conn, &req.server_key, &req.agent_id) {
-            Ok(Some(page)) => Some(page),
-            Ok(None) => None,
+            Ok(Some(page)) => {
+                self.stats.disk.hits += 1;
+                Some(page)
+            }
+            Ok(None) => {
+                self.stats.disk.misses += 1;
+                None
+            }
             Err(err) => {
+                self.stats.disk.errors += 1;
                 log::debug!("timeline-cache.db read failed for {}: {err}", req.agent_id);
                 None
             }
@@ -424,11 +528,13 @@ impl WorkerState {
 
     fn persist(&mut self, req: PersistRequest) {
         let Some(blob) = encode_cached_page(&req.page) else {
+            self.stats.write_errors += 1;
             return;
         };
         let writes = self.writes_since_prune + 1;
         let prune = writes >= PRUNE_EVERY_WRITES;
         let Some(conn) = self.ensure_cache_db() else {
+            self.stats.write_errors += 1;
             return;
         };
         let now_ms = now_millis_i64();
@@ -440,11 +546,12 @@ impl WorkerState {
             params![req.server_key, req.agent_id, now_ms, blob],
         );
         if let Err(err) = res {
+            self.stats.write_errors += 1;
             log::debug!("timeline-cache.db write failed for {}: {err}", req.agent_id);
             return;
         }
-        if prune {
-            let _ = conn.execute(
+        let removed = if prune {
+            conn.execute(
                 "DELETE FROM cached_timelines
                  WHERE rowid IN (
                      SELECT rowid FROM cached_timelines
@@ -452,17 +559,31 @@ impl WorkerState {
                      LIMIT -1 OFFSET ?1
                  )",
                 params![MAX_CACHED_TIMELINES],
-            );
-        }
+            )
+        } else {
+            Ok(0)
+        };
+        self.stats.writes += 1;
+        self.record_removal(removed);
         self.writes_since_prune = if prune { 0 } else { writes };
     }
 
     fn evict(&mut self, server_key: &str, agent_id: &str) {
-        if let Some(conn) = self.ensure_cache_db() {
-            let _ = conn.execute(
-                "DELETE FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
-                params![server_key, agent_id],
-            );
+        let Some(conn) = self.ensure_cache_db() else {
+            self.stats.removal_errors += 1;
+            return;
+        };
+        let removed = conn.execute(
+            "DELETE FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
+            params![server_key, agent_id],
+        );
+        self.record_removal(removed);
+    }
+
+    fn record_removal(&mut self, result: rusqlite::Result<usize>) {
+        match result {
+            Ok(count) => self.stats.removed += count as u64,
+            Err(_) => self.stats.removal_errors += 1,
         }
     }
 }
@@ -471,9 +592,10 @@ fn worker_loop(
     mailbox: Arc<(Mutex<Mailbox>, Condvar)>,
     tx: Sender<CachedTimelineHit>,
     paths: CachePaths,
+    queries: Arc<Mutex<QueryStats>>,
 ) {
     perf::boost_io_thread_priority();
-    let mut state = WorkerState::new(paths);
+    let mut state = WorkerState::new(paths, queries);
 
     loop {
         let (work, server_id, is_local, ctx) = {
@@ -549,6 +671,7 @@ fn worker_loop(
                 state.evict(&server_key, &agent_id);
             }
         }
+        mailbox.0.lock().unwrap_or_else(|e| e.into_inner()).stats = state.stats;
     }
 }
 
@@ -1061,7 +1184,7 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
                     level: level.clone(),
                     message: message.clone(),
                 },
-                TimelineItem::Compaction { status } => CachedItem::Compaction {
+                TimelineItem::Compaction { status, .. } => CachedItem::Compaction {
                     status: status.clone(),
                 },
                 TimelineItem::ProviderSwitch {
@@ -1173,7 +1296,9 @@ fn decode_cached_page(bytes: &[u8]) -> Option<TimelinePage> {
                 CachedItem::Notification { level, message } => {
                     TimelineItem::Notification { level, message }
                 }
-                CachedItem::Compaction { status } => TimelineItem::Compaction { status },
+                CachedItem::Compaction { status } => {
+                    TimelineItem::Compaction { status, trigger: None, pre_tokens: None }
+                }
                 CachedItem::ProviderSwitch {
                     from_provider,
                     to_provider,
@@ -1392,6 +1517,9 @@ mod tests {
             .expect("local fast-path hit");
         assert_eq!(hit.agent_id, "agent-a");
         assert_eq!(hit.timeline.rows.len(), 2);
+        assert!(worker.query_stats().iter().any(|((source, sql), timing)| {
+            *source == "Paseo SQLite" && sql.contains("FROM timeline_rows") && timing.calls == 1
+        }));
         assert!(matches!(
             &hit.timeline.rows[1].kind,
             TimelineRowKind::Assistant { md, .. } if md.source == "Hello from SQLite!"

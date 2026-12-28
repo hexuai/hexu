@@ -47,7 +47,7 @@ pub fn list_card(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn section_title(ui: &mut Ui, p: &Palette, title: &str, count: Option<usize>) {
+pub fn section_title(ui: &mut Ui, p: &Palette, title: &str, count: Option<usize>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(
@@ -594,6 +594,8 @@ enum AccountAction {
 /// Accounts per provider with their usage, and which one new agents use.
 pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
+    let connected = matches!(state.connection, crate::state::ConnectionState::Connected(_));
+    let refreshing = state.subscriptions_refreshing;
     let mut refresh = false;
     let mut action: Option<(String, AccountAction)> = None;
     let subs = &state.subscriptions;
@@ -619,10 +621,20 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                     || "No usage refresh recorded".to_owned(),
                     |(_, fetched_at)| format!("Last refreshed {}", clock_time(fetched_at)),
                 );
-            refresh |= TextButton::new(ButtonKind::Secondary, "Refresh usage")
-                .icon(Icon::RefreshCw)
-                .show(ui, &p)
-                .clicked();
+            let label = if refreshing {
+                "Refreshing…"
+            } else {
+                "Refresh usage"
+            };
+            let button = TextButton::new(ButtonKind::Secondary, label);
+            let button = if refreshing {
+                button.busy()
+            } else {
+                button.icon(Icon::RefreshCw)
+            };
+            ui.add_enabled_ui(connected && !refreshing, |ui| {
+                refresh |= button.show(ui, &p).clicked();
+            });
             if ui.available_width() >= ui_row(160.0) {
                 ui.label(muted(&p, last_refresh));
             }
@@ -675,12 +687,8 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     });
 
     if refresh {
-        state.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-subscriptions".into(),
-            method: "subscriptions.state".into(),
-            input: json!({ "refreshUsage": true }),
-        });
-        state.show_toast("Refreshing usage");
+        state.refresh_subscriptions_usage();
+        ui.ctx().request_repaint();
     }
     if let Some((account_id, action)) = action {
         apply_account_action(state, account_id, &action);
@@ -1053,6 +1061,7 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
             ("available", json!({ "accountId": account_id }))
         }
     };
+    state.subscriptions_revision = state.subscriptions_revision.wrapping_add(1);
     state.send_cmd(UiCommand::PluginRpc {
         plugin_id: "paseo-subscriptions".into(),
         method: format!("subscriptions.accounts.{method}"),
@@ -1914,5 +1923,38 @@ mod tests {
             ..half_5h
         };
         assert_eq!(window_elapsed_fraction(&expired, now), None);
+    }
+
+    #[test]
+    fn subscriptions_screen_animates_spinner_while_refreshing_usage() {
+        use super::show_subscriptions_screen;
+        use crate::config::AppConfig;
+        use crate::state::{AppState, ConnectionState};
+        use crate::ui::widgets::take_animated;
+
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+
+        let _ = take_animated();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_subscriptions_screen(ui, &mut state);
+        });
+        out.drop_without_applying_deltas();
+        assert!(!take_animated(), "idle subscriptions screen should not animate");
+
+        state.subscriptions_refreshing = true;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_subscriptions_screen(ui, &mut state);
+        });
+        out.drop_without_applying_deltas();
+        assert!(take_animated(), "refreshing subscriptions screen should spin");
     }
 }

@@ -24,7 +24,7 @@ import { daemonStatus, daemonText, observeDaemon, restart, start, stop } from ".
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
-import { CONFIG, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
+import { CONFIG, DAEMON_SETTINGS, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import { VERSION } from "./version.ts";
 
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
@@ -489,6 +489,39 @@ function status(home: string[]): void {
   else if (!daemon?.running) note("start the daemon with: tp start");
 }
 
+type DaemonSettingName = keyof typeof DAEMON_SETTINGS;
+
+function daemonSetting(name: DaemonSettingName, directory: string) {
+  const { useUgit, worktreesRoot, configError } = daemonConfig(directory);
+  if (configError) fail("parse", configError);
+  const { path, ...setting } = DAEMON_SETTINGS[name];
+  const configured = name === "ugit"
+    ? (typeof useUgit === "boolean" ? String(useUgit) : undefined)
+    : (typeof worktreesRoot === "string" ? worktreesRoot.trim() : undefined);
+  return { ...setting, value: configured || setting.default };
+}
+
+function saveDaemonSetting(name: DaemonSettingName, value: string, home: string[]): void {
+  const setting = DAEMON_SETTINGS[name];
+  const args = value === setting.default ? ["unset", setting.path] : ["set", setting.path, value];
+  if (args[0] === "set" && name === "worktrees-root") args.push("--string");
+  const run = spawnSync(installedPaseo() ?? "paseo", ["daemon", "config", ...args, ...home, "--json"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (run.status !== 0) {
+    let detail = run.error?.message ?? (run.stderr || run.stdout || "").trim();
+    try {
+      const reply = JSON.parse(detail);
+      if (typeof reply.error?.message === "string") detail = reply.error.message;
+    } catch {
+      // Keep plain-text errors from Paseo.
+    }
+    fail("daemon", `could not update ${name}${detail ? `: ${detail}` : ""}`);
+  }
+  const reply = JSON.parse(run.stdout ?? "{}");
+  if (reply.applied === false && typeof reply.message === "string") note(reply.message);
+  if (name === "worktrees-root") note("restart the daemon to use the new worktree directory");
+}
+
 async function run({ command, args, words }: Invocation): Promise<void> {
   const directory = daemonHome(args.home);
   const home = ["--home", directory];
@@ -586,13 +619,13 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       });
     case "config list": {
       const saved = savedConfig();
-      const items = Object.keys(SETTINGS).map((name) => settingRow(name, saved));
+      const items = [...Object.keys(SETTINGS).map((name) => settingRow(name, saved)), ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, directory))];
       const text = items.map((item) => {
-        const value = saved[item.name] ?? `${item.value} (default)`;
+        const value = item.value === item.default ? `${item.value} (default)` : item.value;
         return `${item.name.padEnd(8)} ${value.padEnd(15)} ${item.description}`;
       });
       result({ items, path: CONFIG }, text.join("\n"));
-      note(`\nchange one: tp config set memory 16G; saved in ${CONFIG}`);
+      note("\nchange a setting with tp config set");
       return;
     }
     case "config get":
@@ -600,6 +633,21 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     case "config unset": {
       const name = args.name!;
       checkSetting(name);
+      if (Object.hasOwn(DAEMON_SETTINGS, name)) {
+        const setting = name as DaemonSettingName;
+        const row = daemonSetting(setting, directory);
+        if (command === "config get") return result(row, row.value);
+        const value = command === "config set" ? args.value!.trim() : row.default;
+        if (setting === "ugit" && !["auto", "true", "false"].includes(value)) {
+          fail("usage", "ugit expects true, false, or auto");
+        }
+        if (setting === "worktrees-root" && (!value || value.includes("\0"))) {
+          fail("usage", "worktrees-root expects a directory path or auto");
+        }
+        const changed = value !== row.value;
+        if (changed) saveDaemonSetting(setting, value, home);
+        return result({ ...row, value, changed }, `${name}: ${value}`);
+      }
       if (command === "config get") {
         const row = settingRow(name, savedConfig());
         return result(row, row.value);
@@ -607,7 +655,9 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const changed = saveSetting(name, command === "config set" ? args.value : undefined);
       const row = settingRow(name, savedConfig());
       result({ ...row, changed }, `${name}: ${row.value}`);
-      if (changed) note("a running daemon keeps its limits until: tp restart");
+      if (changed) note(name === "tmp-mount"
+        ? "apply the mount to the daemon and terminal workers with tp stop followed by tp start"
+        : "a running daemon keeps its limits until: tp restart");
       return;
     }
     case "schema":

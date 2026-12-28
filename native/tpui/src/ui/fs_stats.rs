@@ -282,20 +282,20 @@ pub fn show_filesystem(
             state.processes.snapshot.inotify_watches,
         );
 
-        page.ensure_kernel_graphs(fs_rev, history);
-
-        // 1. Shared Kernel I/O, PSI, Swap/ZRAM, Inotify, Network & Block Devices card.
-        show_kernel_card(
-            ui,
-            p,
-            &snap.kernel,
-            &snap.overall_health,
-            history.back().copied().unwrap_or_default(),
-            tracked_inotify,
-            page,
-            &mut want_refresh,
-        );
-        ui.add_space(10.0);
+        if cfg!(target_os = "linux") || state.is_remote_resources() {
+            page.ensure_kernel_graphs(fs_rev, history);
+            show_kernel_card(
+                ui,
+                p,
+                &snap.kernel,
+                &snap.overall_health,
+                history.back().copied().unwrap_or_default(),
+                tracked_inotify,
+                page,
+                &mut want_refresh,
+            );
+            ui.add_space(10.0);
+        }
 
         // 2. Mounted filesystems (rich FS cards first, then compact table for generic mounts).
         let matching: Vec<&MountedFs> = snap

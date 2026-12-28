@@ -43,10 +43,6 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 #[cfg(tpui_ghostty)]
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let metrics = CodeMetrics::new(ui, state.config.code_font_size, 1.25);
-    let area = ui.available_rect_before_wrap().shrink(4.0);
-    let cols = ((area.width() / metrics.column_width) as u16).clamp(2, 512);
-    let rows = ((area.height() / metrics.row_height) as u16).clamp(2, 256);
     let Some(id) = state.terminal_tabs.selected.clone() else {
         let hint = state
             .terminal_tabs
@@ -56,6 +52,16 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         empty_state(ui, &p, Icon::SquareTerminal, "No terminals", hint, None);
         return;
     };
+    show_session(ui, state, id);
+}
+
+#[cfg(tpui_ghostty)]
+pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
+    let p = state.palette;
+    let metrics = CodeMetrics::new(ui, state.config.code_font_size, 1.25);
+    let area = ui.available_rect_before_wrap().shrink(4.0);
+    let cols = ((area.width() / metrics.column_width) as u16).clamp(2, 512);
+    let rows = ((area.height() / metrics.row_height) as u16).clamp(2, 256);
     if !matches!(state.connection, ConnectionState::Connected(_)) {
         return;
     }
@@ -380,13 +386,13 @@ pub fn rail_width(state: &AppState, available: f32) -> f32 {
     if !cfg!(tpui_ghostty) || state.selected_directory().is_none() {
         return 0.0;
     }
-    let tabs = if state.terminal_tabs.entries.is_empty() {
-        0.0
-    } else {
-        (state.terminal_tabs.entries.len() as f32 * (workspace_tab::WIDTH + workspace_tab::GAP))
-            .min((available * 0.5 - 64.0).max(0.0))
-    };
-    tabs + workspace_tab::NEW_CONTROL_WIDTH
+    let visible = state
+        .terminal_tabs
+        .entries
+        .iter()
+        .filter(|terminal| state.quick_terminal.open_id() != Some(terminal.id.as_str()))
+        .count();
+    workspace_tab::rail_width(visible, available)
 }
 
 pub fn show_rail(
@@ -400,7 +406,7 @@ pub fn show_rail(
     use crate::state::ActiveView;
     use egui::{Align, Layout, Pos2, Rect, UiBuilder, Vec2};
 
-    if width < 30.0 {
+    if width == 0.0 {
         return left;
     }
     let mut selected = None;
@@ -418,16 +424,6 @@ pub fn show_rail(
     );
     row.set_clip_rect(row.max_rect().intersect(ui.clip_rect()));
     row.spacing_mut().item_spacing.x = workspace_tab::GAP;
-    let new = row
-        .add_enabled_ui(
-            !state.terminal_tabs.creating
-                && matches!(
-                    state.connection,
-                    crate::state::ConnectionState::Connected(_)
-                ),
-            |ui| workspace_tab::new_control(ui, palette, Icon::SquareTerminal, "New terminal"),
-        )
-        .inner;
     let strip_width = row.available_width();
     if strip_width > 0.0 && !state.terminal_tabs.entries.is_empty() {
         egui::ScrollArea::horizontal()
@@ -437,6 +433,9 @@ pub fn show_rail(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = workspace_tab::GAP;
                     for terminal in &state.terminal_tabs.entries {
+                        if state.quick_terminal.open_id() == Some(terminal.id.as_str()) {
+                            continue;
+                        }
                         let entry = Tab {
                             id: &terminal.id,
                             title: terminal
@@ -448,6 +447,7 @@ pub fn show_rail(
                             selected: state.active_view == ActiveView::Terminal
                                 && state.terminal_tabs.selected.as_ref() == Some(&terminal.id),
                             loading: false,
+                            pinned: false,
                             close_label: "Close terminal tab",
                         };
                         match entry.show(
@@ -466,10 +466,8 @@ pub fn show_rail(
     if let Some(terminal_id) = close {
         state.send_cmd(crate::client::UiCommand::CloseTerminal { terminal_id });
     }
-    if new.clicked() {
-        state.create_terminal_tab();
-    }
     if let Some(id) = selected {
+        state.quick_terminal.hide();
         if state.terminal_dock.error.is_some() {
             state.observe_terminal(None, 24, 80);
         }

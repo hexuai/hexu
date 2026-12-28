@@ -4,7 +4,7 @@ use crate::motion;
 use crate::protocol::{AgentModelDefinition, AgentStatus};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
-use crate::theme::{Palette, ThemeKind, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
+use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
 use egui::emath::GuiRounding as _;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rangef, Rect, RectAlign, Response,
@@ -317,7 +317,8 @@ thread_local! {
     static ANIMATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn keep_animating(painter: &egui::Painter, area: Rect) {
+/// Asks for frames at the pace of spinners while `area` is in view.
+pub fn keep_animating(painter: &egui::Painter, area: Rect) {
     if painter.clip_rect().intersects(area) {
         ANIMATED.set(true);
     }
@@ -932,6 +933,13 @@ pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color
     }
 }
 
+/// Marks a fraction of the bar `rect` of [`paint_meter`] with a small column across it.
+pub fn paint_meter_mark(painter: &egui::Painter, p: &Palette, rect: Rect, fraction: f32) {
+    let x = rect.left() + rect.width() * fraction.clamp(0.0, 1.0);
+    let column = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(2.0, rect.height() + 6.0));
+    painter.rect_filled(column, CornerRadius::same(1), p.foreground_muted);
+}
+
 /// Paints an anti-aliased clockwise radial quota ring starting at 12 o'clock.
 pub fn paint_quota_ring(
     ui: &Ui,
@@ -1322,17 +1330,6 @@ pub fn select(
     }
 }
 
-/// The two halves of a theme's disc. `Auto` is half light and half dark.
-pub const fn theme_swatch(kind: ThemeKind) -> [Color32; 2] {
-    match kind {
-        ThemeKind::Auto => [
-            ThemeKind::Light.swatch(),
-            Palette::for_theme(ThemeKind::PaseoDark).surface0,
-        ],
-        _ => [kind.swatch(); 2],
-    }
-}
-
 /// A disc in a theme's colours.
 pub fn paint_swatch(ui: &Ui, p: &Palette, center: Pos2, swatch: [Color32; 2]) {
     const RADIUS: f32 = 6.0;
@@ -1545,22 +1542,51 @@ fn model_rows(models: &[AgentModelDefinition]) -> Vec<(&str, &str)> {
 }
 
 /// The width of a menu with [`model_menu`] in it.
-pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition]) -> f32 {
+pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
     if models.len() > PLAIN_MODELS {
         return MAX_MENU_WIDTH;
     }
-    menu_width(ui, model_rows(models).into_iter())
+    let default = allow_default.then(|| default_model_row(models, false));
+    menu_width(
+        ui,
+        model_rows(models)
+            .into_iter()
+            .chain(default.map(|row| (row.label, row.detail))),
+    )
+    .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
+    .min(MAX_MENU_WIDTH)
 }
 
-/// The models of a provider as menu rows, with a filter when there are many. Returns the id of the
-/// one that was picked.
+fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow<'_> {
+    let model = models.iter().find(|model| model.is_default == Some(true));
+    MenuRow {
+        icon: Some(Icon::Sparkles),
+        label: "Provider default",
+        detail: model.map_or("", AgentModelDefinition::name),
+        selected,
+        ..Default::default()
+    }
+}
+
+/// Returns a picked model ID, or `Some(None)` to follow the provider default.
 pub fn model_menu(
     ui: &mut Ui,
     p: &Palette,
     models: &[AgentModelDefinition],
     selected: Option<&str>,
-) -> Option<String> {
+    allow_default: bool,
+) -> Option<Option<String>> {
     const LIST_HEIGHT: f32 = 308.0;
+    let mut picked_default = false;
+    if allow_default {
+        picked_default = menu_row(ui, p, default_model_row(models, selected.is_none())).clicked();
+        if !models.is_empty() {
+            menu_separator(ui, p);
+        }
+    }
+    if models.is_empty() && !allow_default {
+        menu_message(ui, p, "No models reported");
+    }
     let rows = model_rows(models);
     let show_row = |ui: &mut Ui, i: usize| {
         let (label, detail) = rows[i];
@@ -1573,7 +1599,11 @@ pub fn model_menu(
         menu_row(ui, p, row).clicked().then(|| models[i].id.clone())
     };
     if models.len() <= PLAIN_MODELS {
-        return (0..models.len()).filter_map(|i| show_row(ui, i)).last();
+        return (0..models.len())
+            .filter_map(|i| show_row(ui, i))
+            .last()
+            .map(Some)
+            .or_else(|| picked_default.then_some(None));
     }
 
     let filter = menu_filter(ui, p, "Filter models");
@@ -1606,7 +1636,7 @@ pub fn model_menu(
             }
         }
     });
-    picked
+    picked.map(Some).or_else(|| picked_default.then_some(None))
 }
 
 /// Whether the menu around `ui` opened in this pass.
@@ -1964,6 +1994,13 @@ impl ScrollKey {
     /// there two frames later, so it must not.
     pub fn jumps(ctx: &egui::Context) -> bool {
         ctx.data(|d| d.get_temp(egui::Id::unique(SCROLL_JUMP))) == Some(ctx.cumulative_frame_nr())
+    }
+
+    /// Takes an arrow key pressed in this frame, for a page on which the arrows do not scroll.
+    pub fn take_line(ctx: &egui::Context) -> Option<f32> {
+        let Self::Line(by) = ctx.data(|d| d.get_temp(egui::Id::unique(SCROLL_KEY)))? else { return None };
+        Self::clear(ctx);
+        Some(by)
     }
 
     pub fn clear(ctx: &egui::Context) {
@@ -2644,6 +2681,7 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ThemeKind;
 
     const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 

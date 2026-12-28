@@ -264,7 +264,7 @@ pub struct KernelStorage {
     pub devices: Vec<DeviceRate>,
 }
 
-/// Capacity & inode usage from `statvfs` (only populated for local filesystems).
+/// Filesystem capacity and inode counts, where available.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FsSpace {
     pub total_bytes: u64,
@@ -1200,7 +1200,10 @@ fn run_fs_sampler(
     ctx: &egui::Context,
 ) {
     crate::perf::lower_worker_thread_priority();
+    #[cfg(not(any(target_os = "macos", windows)))]
     let mut collector = FsCollector::new(PathBuf::from("/proc"), PathBuf::from("/sys"));
+    #[cfg(any(target_os = "macos", windows))]
+    let mut disks = sysinfo::Disks::new();
     let mut last_wt_scan: Option<Instant> = None;
     let mut last_refresh_seq = 0u64;
     let mut cached_worktrees: Option<WorktreeSummary> = None;
@@ -1236,7 +1239,10 @@ fn run_fs_sampler(
             last_wt_scan = Some(Instant::now());
         }
 
+        #[cfg(not(any(target_os = "macos", windows)))]
         let mut snapshot = collector.sample();
+        #[cfg(any(target_os = "macos", windows))]
+        let mut snapshot = sample_mounted_volumes(&mut disks);
         snapshot.worktrees = cached_worktrees.clone();
 
         // Recheck mode before pushing to prevent stale repaints after a mid-sample pause.
@@ -1275,6 +1281,59 @@ fn run_fs_sampler(
         if cur_mode == SampleMode::Idle {
             warm = false;
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn sample_mounted_volumes(disks: &mut sysinfo::Disks) -> FsSnapshot {
+    disks.refresh(true);
+    let mut filesystems = disks
+        .list()
+        .iter()
+        .map(|disk| {
+            let mount_point = disk.mount_point().to_string_lossy().into_owned();
+            let total = disk.total_space();
+            let free = disk.available_space();
+            let space = (total > 0).then(|| FsSpace {
+                total_bytes: total,
+                used_bytes: total.saturating_sub(free),
+                avail_bytes: free,
+                ..FsSpace::default()
+            });
+            let health = classify_space_health(space.as_ref()).unwrap_or_else(|| {
+                if space.is_some() {
+                    FsHealth::ok("Space available", "")
+                } else {
+                    FsHealth::ok("Capacity unavailable", "")
+                }
+            });
+            MountedFs {
+                id: mount_point.clone(),
+                mount_point,
+                extra_mounts: Vec::new(),
+                fstype: disk.file_system().to_string_lossy().into_owned(),
+                source: disk.name().to_string_lossy().into_owned(),
+                options: Vec::new(),
+                read_only: disk.is_read_only(),
+                space,
+                device_rate: None,
+                health,
+                detail: FsDetail::Generic,
+            }
+        })
+        .collect::<Vec<_>>();
+    filesystems.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    let overall_health = filesystems
+        .iter()
+        .max_by_key(|fs| fs.health.level)
+        .map_or_else(FsHealth::default, |fs| fs.health.clone());
+    FsSnapshot {
+        filesystems,
+        overall_health,
+        sampled_secs: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64),
+        ..FsSnapshot::default()
     }
 }
 

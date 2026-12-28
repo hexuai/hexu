@@ -2,7 +2,7 @@
 
 use crate::client::UiCommand;
 use crate::clipboard::write_clipboard_text;
-use crate::cron;
+use crate::cron::{self, Picked, Repeat};
 use crate::flow;
 use crate::icons::Icon;
 use crate::protocol::{ScheduleCadence, ScheduleRun, ScheduleSummary, ScheduleTarget};
@@ -352,9 +352,14 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
     page(ui, "paseo_schedules_screen", PAGE_WIDTH, |ui| {
         let subtitle = "Agents that start or continue on a timer.";
         page_header(ui, &p, "Schedules", subtitle, |ui| {
-            let button = TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw);
+            let narrow = ui.available_width() < ui_row(250.0);
             ui.add_enabled_ui(connected, |ui| {
-                refresh = button.show(ui, &p).clicked();
+                refresh = if narrow {
+                    IconButton::new(Icon::RefreshCw, "Refresh").show(ui, &p).clicked()
+                } else {
+                    let button = TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw);
+                    button.show(ui, &p).clicked()
+                };
                 let new = TextButton::new(ButtonKind::Primary, "New schedule").icon(Icon::Plus);
                 if new.show(ui, &p).clicked() {
                     state.schedules.editor = Some(new_draft(state));
@@ -614,7 +619,7 @@ fn local_zone() -> String {
 
 fn new_draft(state: &AppState) -> ScheduleDraft {
     ScheduleDraft {
-        when: "weekdays at 9".to_owned(),
+        picked: Picked { repeat: Repeat::Weekly, ..Picked::default() },
         timezone: local_zone(),
         cwd: state
             .projects
@@ -634,7 +639,10 @@ fn edit_draft(schedule: &ScheduleSummary) -> ScheduleDraft {
         }
         ScheduleCadence::Every { .. } => (String::new(), local_zone()),
     };
+    let picked = Picked::from_expression(&when);
+    let when = if picked.is_none() && !when.is_empty() { cron::plain(&when) } else { when };
     ScheduleDraft {
+        picked: picked.unwrap_or_default(),
         id: Some(schedule.id.clone()),
         name: schedule.name.clone().unwrap_or_default(),
         prompt: schedule.prompt.clone(),
@@ -656,14 +664,15 @@ fn usable_providers(state: &AppState) -> impl Iterator<Item = &str> {
 fn save_fields(draft: &ScheduleDraft, old: Option<&ScheduleSummary>) -> Result<Value, String> {
     let prompt = draft.prompt.trim();
     if prompt.is_empty() {
-        return Err("Write a prompt".to_owned());
+        return Err("Say what the agent should do".to_owned());
     }
     let name = draft.name.trim();
-    let keeps_interval = draft.when.trim().is_empty()
+    let keeps_interval = draft.picked.repeat == Repeat::Custom
+        && draft.when.trim().is_empty()
         && old.is_some_and(|s| matches!(s.cadence, ScheduleCadence::Every { .. }));
     let mut fields = json!({ "prompt": prompt });
     if !keeps_interval {
-        let expression = cron::read(&draft.when)?;
+        let expression = chosen(draft)?;
         let zone = draft.timezone.trim();
         jiff::tz::TimeZone::get(zone).map_err(|_| format!("\"{zone}\" is not a time zone"))?;
         let cadence = json!({ "type": "cron", "expression": expression, "timezone": zone });
@@ -679,7 +688,7 @@ fn save_fields(draft: &ScheduleDraft, old: Option<&ScheduleSummary>) -> Result<V
         fields["name"] = if name.is_empty() { Value::Null } else { json!(name) };
     } else {
         if draft.cwd.is_empty() || draft.provider.is_empty() {
-            return Err("Pick a project and a provider".to_owned());
+            return Err("Pick a project and an assistant".to_owned());
         }
         if !name.is_empty() {
             fields["name"] = json!(name);
@@ -692,26 +701,161 @@ fn save_fields(draft: &ScheduleDraft, old: Option<&ScheduleSummary>) -> Result<V
     Ok(fields)
 }
 
-/// The sentence for what is in the "when" field, and what each cron field of it means.
-fn show_meaning(ui: &mut Ui, p: &Palette, when: &str, zone: &str) {
-    let small = ui_font(Weight::Regular, 12.0);
-    match cron::read(when) {
-        Ok(expression) => {
-            let said = cron::describe(&expression, zone).unwrap_or_default();
-            ui.label(muted(p, &said).color(p.foreground));
-            ui.label(egui::RichText::new(&expression).font(ui_mono(12.0)).color(p.accent_bright));
-            egui::Grid::new("schedule_cron_fields").num_columns(3).spacing([14.0, 2.0]).show(ui, |ui| {
-                for (name, value, meaning) in cron::explain(&expression).into_iter().flatten() {
-                    ui.label(muted(p, name).font(small.clone()));
-                    ui.label(egui::RichText::new(value).font(ui_mono(12.0)).color(p.foreground));
-                    ui.label(muted(p, &meaning).font(small.clone()));
-                    ui.end_row();
+/// The cron expression that the draft stands for now.
+fn chosen(draft: &ScheduleDraft) -> Result<String, String> {
+    match draft.picked.repeat {
+        Repeat::Custom => cron::read(&draft.when),
+        _ => draft.picked.expression(),
+    }
+}
+
+/// A button that is filled while it is on.
+fn chip(ui: &mut Ui, p: &Palette, label: &str, on: bool) -> bool {
+    let kind = if on { ButtonKind::Primary } else { ButtonKind::Secondary };
+    TextButton::new(kind, label).show(ui, p).clicked()
+}
+
+/// A row of chips, one of which is `value`.
+fn chips(ui: &mut Ui, p: &Palette, lead: &str, choices: &[(u32, &str)], value: &mut u32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(muted(p, lead));
+        for &(choice, label) in choices {
+            if chip(ui, p, label, *value == choice) {
+                *value = choice;
+            }
+        }
+    });
+}
+
+/// The buttons that pick when to run, and a sentence that says it back.
+fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Option<&str>) {
+    ui.label(muted(p, "How often?"));
+    let repeats = [
+        (Repeat::Minutes, "Minutes"),
+        (Repeat::Hourly, "Hourly"),
+        (Repeat::Daily, "Daily"),
+        (Repeat::Weekly, "Weekly"),
+        (Repeat::Monthly, "Monthly"),
+        (Repeat::Custom, "Other"),
+    ];
+    if let Some(repeat) = segmented_control(ui, p, &repeats, draft.picked.repeat) {
+        // What was picked so far is where typing starts.
+        if repeat == Repeat::Custom
+            && let Ok(expression) = draft.picked.expression()
+        {
+            draft.when = cron::plain(&expression);
+        }
+        draft.picked.repeat = repeat;
+    }
+    let width = ui.available_width();
+    let picked = &mut draft.picked;
+    match picked.repeat {
+        Repeat::Minutes => {
+            let every = [(5, "5"), (10, "10"), (15, "15"), (30, "30")];
+            chips(ui, p, "Every how many minutes?", &every, &mut picked.every);
+        }
+        Repeat::Hourly => {
+            let past = [(0, ":00"), (15, ":15"), (30, ":30"), (45, ":45")];
+            chips(ui, p, "At which minute?", &past, &mut picked.past);
+        }
+        Repeat::Weekly => {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(muted(p, "On which days?"));
+                // Monday first; bit 0 is Sunday.
+                for (day, label) in [(1, "Mon"), (2, "Tue"), (3, "Wed"), (4, "Thu"), (5, "Fri"), (6, "Sat"), (0, "Sun")] {
+                    if chip(ui, p, label, picked.days & (1 << day) != 0) {
+                        picked.days ^= 1 << day;
+                    }
                 }
             });
         }
-        Err(reason) => {
+        Repeat::Monthly => {
+            ui.horizontal(|ui| {
+                ui.label(muted(p, "On which day of the month?"));
+                let style = SelectStyle {
+                    icon: None,
+                    project: None,
+                    dot: None,
+                    gauge: None,
+                    tooltip: "",
+                    width: Some(80.0),
+                    max_text_width: 60.0,
+                    menu_width: 100.0,
+                    opens_up: false,
+                    tint: None,
+                };
+                select(ui, p, "schedule_date", &picked.date.to_string(), style, |ui| {
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        for date in 1..=31 {
+                            let label = date.to_string();
+                            let row = MenuRow { label: &label, selected: picked.date == date, ..Default::default() };
+                            if menu_row(ui, p, row).clicked() {
+                                picked.date = date;
+                            }
+                        }
+                    });
+                });
+            });
+            if picked.date > 28 {
+                ui.label(muted(p, "Months without that day are skipped."));
+            }
+        }
+        Repeat::Daily => {}
+        Repeat::Custom => {
+            let hint = "weekdays at 9:30, every 2 hours, on the 1st at noon";
+            let style = FieldStyle { mono: false, password: false, inset: 0.0 };
+            text_field(ui, p, "schedule_when", &mut draft.when, hint, width, style);
+        }
+    }
+    if matches!(draft.picked.repeat, Repeat::Daily | Repeat::Weekly | Repeat::Monthly) {
+        ui.horizontal(|ui| {
+            ui.label(muted(p, "At what time?"));
+            let style = FieldStyle { mono: false, password: false, inset: 0.0 };
+            text_field(ui, p, "schedule_time", &mut draft.picked.time, "9:00 or 5 pm", 120.0, style);
+        });
+    }
+
+    ui.add_space(4.0);
+    let zone = draft.timezone.trim();
+    match (interval, chosen(draft)) {
+        (Some(interval), _) if draft.picked.repeat == Repeat::Custom && draft.when.trim().is_empty() => {
+            ui.label(muted(p, &format!("Runs {}. Pick how often to change that.", interval.to_lowercase())));
+        }
+        (_, Ok(expression)) => {
+            let said = cron::describe(&expression, &format!("({zone} time)")).unwrap_or_default();
+            ui.label(muted(p, &format!("Runs: {said}")).color(p.foreground));
+        }
+        (_, Err(reason)) => {
             ui.label(muted(p, &reason).color(p.status_danger));
         }
+    }
+    let toggle = if draft.details { "Hide details" } else { "Time zone and cron details" };
+    if TextButton::new(ButtonKind::Secondary, toggle).show(ui, p).clicked() {
+        draft.details = !draft.details;
+    }
+    if draft.details {
+        show_details(ui, p, draft, width);
+    }
+}
+
+/// The time zone, and the cron expression with what each of its fields means.
+fn show_details(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, width: f32) {
+    let small = ui_font(Weight::Regular, 12.0);
+    let style = FieldStyle { mono: false, password: false, inset: 0.0 };
+    ui.label(muted(p, "Time zone"));
+    text_field(ui, p, "schedule_zone", &mut draft.timezone, "Such as UTC or Europe/Paris", width.min(260.0), style);
+    if let Ok(expression) = chosen(draft) {
+        ui.label(egui::RichText::new(&expression).font(ui_mono(12.0)).color(p.accent_bright));
+        egui::Grid::new("schedule_cron_fields").num_columns(3).spacing([14.0, 2.0]).show(ui, |ui| {
+            for (name, value, meaning) in cron::explain(&expression).into_iter().flatten() {
+                ui.label(muted(p, name).font(small.clone()));
+                ui.label(egui::RichText::new(value).font(ui_mono(12.0)).color(p.foreground));
+                ui.label(muted(p, &meaning).font(small.clone()));
+                ui.end_row();
+            }
+        });
     }
     ui.add(egui::Label::new(muted(p, cron::SYNTAX).font(small)).wrap());
 }
@@ -734,25 +878,19 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
             let plain = || FieldStyle { mono: false, password: false, inset: 0.0 };
             let title = if draft.id.is_some() { "Edit schedule" } else { "New schedule" };
             ui.label(muted(p, title).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
-            text_field(ui, p, "schedule_name", &mut draft.name, "Name (optional)", width, plain());
-            growing_field(ui, p, "schedule_prompt_edit", &mut draft.prompt, "Prompt", width);
+            ui.label(muted(p, "What should the agent do?"));
+            let example = "Such as: check for new bug reports and summarize them";
+            growing_field(ui, p, "schedule_prompt_edit", &mut draft.prompt, example, width);
+            text_field(ui, p, "schedule_name", &mut draft.name, "Give it a name (optional)", width, plain());
             if draft.id.is_none() {
                 show_target(ui, state, p, &mut draft);
             }
             ui.add_space(4.0);
-            ui.label(muted(p, "When, as cron or in English"));
-            let hint = "*/15 * * * *, or weekdays at 9:30";
-            text_field(ui, p, "schedule_when", &mut draft.when, hint, width, plain());
-            text_field(ui, p, "schedule_zone", &mut draft.timezone, "Time zone, such as UTC", width.min(260.0), plain());
-            match &interval {
-                Some(interval) if draft.when.trim().is_empty() => {
-                    ui.label(muted(p, &format!("{interval}. Leave empty to keep it.")));
-                }
-                _ => show_meaning(ui, p, &draft.when, draft.timezone.trim()),
-            }
-            // A "when" that cannot be read is already explained above.
+            show_when(ui, p, &mut draft, interval.as_deref());
+            // What is wrong with the time is already said above.
             let problem = draft.error.clone().or_else(|| {
-                let unread = !draft.when.trim().is_empty() && cron::read(&draft.when).is_err();
+                let timed = draft.picked.repeat == Repeat::Custom && draft.when.trim().is_empty();
+                let unread = !timed && chosen(&draft).is_err();
                 fields.as_ref().err().filter(|_| !unread).cloned()
             });
             if let Some(problem) = problem {
@@ -799,9 +937,9 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
     let mut projects: Vec<_> = state.projects.values().collect();
     projects.sort_by_key(|project| project.effective_name());
     let chosen = projects.iter().find(|project| project.project_root_path == draft.cwd);
-    let project_label = chosen.map_or("Project", |project| project.effective_name());
+    let project_label = chosen.map_or("Project folder", |project| project.effective_name());
     let provider_label = if draft.provider.is_empty() {
-        "Provider".to_owned()
+        "Assistant".to_owned()
     } else {
         provider_name(&state.providers, &draft.provider)
     };
@@ -899,10 +1037,14 @@ fn show_schedule_row(
         let galley = cached_no_wrap_galley(ui.painter(), text, badge_font.clone(), Color32::PLACEHOLDER);
         (galley.size().x + 12.0).ceil() + 6.0
     };
-    let badges_w: f32 = badges.iter().map(badge_w).sum();
     let left = rect.left() + 44.0;
+    let mut badges_w: f32 = badges.iter().map(badge_w).sum();
+    // In a narrow row the title needs the room more than the kind does.
+    if right - left - badges_w < 80.0 {
+        badges_w -= badges.pop().as_ref().map_or(0.0, badge_w);
+    }
     let font = ui_font(Weight::Medium, 13.0);
-    let title_w = (right - left - badges_w - 2.0).max(40.0);
+    let title_w = (right - left - badges_w - 2.0).max(24.0);
     let painter = ui.painter_at(rect.with_max_x(right.max(left)));
     let shown_w = paint_truncated_text(&painter, left, cy - line, title_w, &title, font, p.foreground);
     // A schedule without a name is titled by its prompt, which the details then need not repeat.
@@ -1662,6 +1804,37 @@ mod tests {
             }
         }
         remember("schedules/expanded", &None::<String>);
+    }
+
+    #[test]
+    fn a_narrow_page_covers_neither_its_title_nor_a_badge() {
+        let (ctx, mut state) = state_with_schedules();
+        let mut out = egui::FullOutput::default();
+        for _ in 0..4 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 800.0)));
+            let input = egui::RawInput { screen_rect, ..Default::default() };
+            out = ctx.run_ui(input, |ui| show_schedules_screen(ui, &mut state));
+            out.textures_delta.clear();
+        }
+        let mut badges = Vec::new();
+        for item in &out.shapes {
+            if let egui::Shape::Text(text) = &item.shape
+                && matches!(text.galley.text(), "Paused" | "Schedule")
+            {
+                let rect = text.visual_bounding_rect();
+                assert!(item.clip_rect.contains_rect(rect), "{} is cut", text.galley.text());
+                badges.push(text.galley.text());
+            }
+        }
+        assert!(badges.contains(&"Paused"), "{badges:?}");
+        let at = |name: &str| {
+            out.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+        };
+        let (title, button) = (at("Schedules").unwrap(), at("New schedule").unwrap());
+        assert!(title.right() < button.left(), "{title:?} {button:?}");
     }
 
     #[test]

@@ -103,12 +103,14 @@ enum Page {
     Schedules,
     AgentGraph,
     Arena,
+    Spydr,
     Processes,
     Skills,
     Subscriptions,
     Aliases,
     Cleanup,
     Yolo,
+    Statistics,
 }
 
 impl Page {
@@ -118,12 +120,14 @@ impl Page {
             Self::Schedules => ActiveView::Schedules,
             Self::AgentGraph => ActiveView::AgentGraph,
             Self::Arena => ActiveView::Arena,
+            Self::Spydr => ActiveView::Spydr,
             Self::Processes => ActiveView::Processes,
             Self::Skills => ActiveView::Skills,
             Self::Subscriptions => ActiveView::Subscriptions,
             Self::Aliases => ActiveView::Aliases,
             Self::Cleanup => ActiveView::Cleanup,
             Self::Yolo => ActiveView::Yolo,
+            Self::Statistics => ActiveView::Statistics,
         }
     }
 
@@ -139,12 +143,14 @@ impl Page {
             Self::Aliases => state.use_builtin_aliases() && state.has_plugin("paseo-alias"),
             Self::Cleanup => state.use_builtin_cleanup() && state.has_plugin("paseo-cleanup"),
             Self::Yolo => state.config.builtin_plugin_uis.use_yolo(),
+            Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
+            Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
         }
     }
 }
 
 impl Command {
-    const ALL: [Self; 63] = [
+    const ALL: [Self; 65] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -171,12 +177,14 @@ impl Command {
         Self::Open(Page::Schedules),
         Self::Open(Page::AgentGraph),
         Self::Open(Page::Arena),
+        Self::Open(Page::Spydr),
         Self::Open(Page::Processes),
         Self::Open(Page::Skills),
         Self::Open(Page::Subscriptions),
         Self::Open(Page::Aliases),
         Self::Open(Page::Cleanup),
         Self::Open(Page::Yolo),
+        Self::Open(Page::Statistics),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::TerminalTabs,
@@ -316,12 +324,14 @@ impl Command {
             Self::Open(Page::Schedules) => "Schedules",
             Self::Open(Page::AgentGraph) => "Agent graph",
             Self::Open(Page::Arena) => "Agent arena",
+            Self::Open(Page::Spydr) => "spydr",
             Self::Open(Page::Processes) => "Resources",
             Self::Open(Page::Skills) => "Skills",
             Self::Open(Page::Subscriptions) => "Subscriptions",
             Self::Open(Page::Aliases) => "Aliases",
             Self::Open(Page::Cleanup) => "Cleanup",
             Self::Open(Page::Yolo) => "YOLO mode",
+            Self::Open(Page::Statistics) => "Statistics",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::TerminalTabs => "Workspace terminals",
@@ -392,12 +402,14 @@ impl Command {
             Self::Open(Page::Schedules) => "cron timer automation",
             Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Arena) => "proposals judge debate verdict",
+            Self::Open(Page::Spydr) => "split task tree decompose subtasks plan spider",
             Self::Open(Page::Processes) => "cpu memory monitor system",
             Self::Open(Page::Skills) => "installed agent skills library sources updates",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
             Self::Open(Page::Aliases) => "slash shortcuts prompts macros",
             Self::Open(Page::Cleanup) => "stuck prune sweep",
             Self::Open(Page::Yolo) => "auto approve permissions",
+            Self::Open(Page::Statistics) => "token usage cost price spend lines of code activity",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::TerminalTabs => "shell console bash",
@@ -456,12 +468,14 @@ impl Command {
             Self::Open(Page::Schedules) => Icon::Clock,
             Self::Open(Page::AgentGraph) => Icon::Waypoints,
             Self::Open(Page::Arena) => Icon::Columns2,
+            Self::Open(Page::Spydr) => Icon::GitFork,
             Self::Open(Page::Processes) => Icon::Cpu,
             Self::Open(Page::Skills) => Icon::Blocks,
             Self::Open(Page::Subscriptions) => Icon::Gauge,
             Self::Open(Page::Aliases) => Icon::SquareSlash,
             Self::Open(Page::Cleanup) => Icon::BrushCleaning,
             Self::Open(Page::Yolo) => Icon::Zap,
+            Self::Open(Page::Statistics) => Icon::ChartColumn,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::TerminalTabs => Icon::SquareTerminal,
@@ -939,7 +953,9 @@ impl PaletteStateKey {
             | (u32::from(state.use_builtin_subscriptions()) << 7)
             | (u32::from(state.use_builtin_aliases()) << 8)
             | (u32::from(state.use_builtin_cleanup()) << 9)
-            | (u32::from(state.config.builtin_plugin_uis.use_yolo()) << 10);
+            | (u32::from(state.config.builtin_plugin_uis.use_yolo()) << 10)
+            | (u32::from(state.config.builtin_plugin_uis.use_spydr()) << 11)
+            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 12);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()

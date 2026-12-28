@@ -179,6 +179,14 @@ pub fn describe(expression: &str, zone: &str) -> Option<String> {
     Some(sentence)
 }
 
+/// The expression in words that read back as it, or else itself.
+pub fn plain(expression: &str) -> String {
+    describe(expression, "")
+        .map(|said| said.replace(" ,", ",").trim().to_owned())
+        .filter(|said| read(said).as_deref() == Ok(expression))
+        .unwrap_or_else(|| expression.to_owned())
+}
+
 /// Each field with what it means, for showing under the expression.
 pub fn explain(expression: &str) -> Option<[(&'static str, String, String); 5]> {
     let fields = parse(expression).ok()?;
@@ -200,7 +208,7 @@ fn named(word: &str, names: &[&str]) -> Option<usize> {
 }
 
 /// `9`, `9:30`, `9am`, `17:00`, `noon`, `midnight`, as hour and minute.
-fn clock(word: &str) -> Option<(u32, u32)> {
+pub fn clock(word: &str) -> Option<(u32, u32)> {
     match word {
         "noon" => return Some((12, 0)),
         "midnight" => return Some((0, 0)),
@@ -415,6 +423,98 @@ pub fn read(input: &str) -> Result<String, String> {
     }
 }
 
+/// How often, as picked with buttons. `Custom` is typed instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    Minutes,
+    Hourly,
+    Daily,
+    Weekly,
+    Monthly,
+    #[default]
+    Custom,
+}
+
+/// A time picked without writing cron.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picked {
+    pub repeat: Repeat,
+    /// Minutes between runs.
+    pub every: u32,
+    /// Minute of the hour, for hourly runs.
+    pub past: u32,
+    /// Time of day as typed.
+    pub time: String,
+    /// Bit 0 is Sunday.
+    pub days: u8,
+    /// Day of the month.
+    pub date: u32,
+}
+
+const WORKDAYS: u8 = 0b011_1110;
+
+impl Default for Picked {
+    fn default() -> Self {
+        Self { repeat: Repeat::Custom, every: 15, past: 0, time: "9:00".to_owned(), days: WORKDAYS, date: 1 }
+    }
+}
+
+impl Picked {
+    /// The cron expression of the choice. `Custom` has none.
+    pub fn expression(&self) -> Result<String, String> {
+        match self.repeat {
+            Repeat::Minutes => return Ok(format!("*/{} * * * *", self.every)),
+            Repeat::Hourly => return Ok(format!("{} * * * *", self.past)),
+            Repeat::Custom => return Err("Describe when it should run".to_owned()),
+            _ => {}
+        }
+        let time = self.time.to_ascii_lowercase().replace(' ', "");
+        let (hour, minute) = clock(&time).ok_or("Enter a time, such as 9:00 or 5:30 pm")?;
+        Ok(match self.repeat {
+            Repeat::Weekly if self.days == 0 => return Err("Pick at least one day".to_owned()),
+            Repeat::Weekly if self.days == WORKDAYS => format!("{minute} {hour} * * 1-5"),
+            Repeat::Weekly => {
+                let days: Vec<u32> = (0..7).filter(|day| self.days & (1 << day) != 0).collect();
+                format!("{minute} {hour} * * {}", list(&days))
+            }
+            Repeat::Monthly => format!("{minute} {hour} {} * *", self.date),
+            _ => format!("{minute} {hour} * * *"),
+        })
+    }
+
+    /// The buttons that stand for exactly `expression`, if any do.
+    pub fn from_expression(expression: &str) -> Option<Self> {
+        let [minute, hour, dom, month, dow] = parse(expression).ok()?;
+        let mut picked = Self::default();
+        if let Ok(h) = hour.parse::<u32>() {
+            picked.time = format!("{h}:{:02}", minute.parse::<u32>().ok()?);
+        }
+        picked.repeat = match (hour, dom, month, dow) {
+            ("*", "*", "*", "*") if step_of(minute).is_some() => {
+                picked.every = step_of(minute)?;
+                Repeat::Minutes
+            }
+            ("*", "*", "*", "*") => {
+                picked.past = minute.parse().ok()?;
+                Repeat::Hourly
+            }
+            (_, "*", "*", "*") => Repeat::Daily,
+            (_, "*", "*", _) => {
+                let days = if dow == "1-5" { vec![1, 2, 3, 4, 5] } else { numbers(dow)? };
+                picked.days = days.iter().fold(0, |mask, day| mask | 1 << day);
+                Repeat::Weekly
+            }
+            (_, _, "*", "*") => {
+                picked.date = dom.parse().ok()?;
+                Repeat::Monthly
+            }
+            _ => return None,
+        };
+        // Anything the buttons would write differently stays as typed.
+        (picked.expression().ok()? == expression).then_some(picked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,10 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn buttons_stand_for_exactly_their_expression() {
+        for cron in ["*/15 * * * *", "30 * * * *", "5 9 * * *", "0 17 * * 1-5", "0 8 * * 0,6", "0 9 15 * *"] {
+            let picked = Picked::from_expression(cron).expect(cron);
+            assert_eq!(picked.expression().as_deref(), Ok(cron));
+        }
+        for cron in ["* * * * *", "0 9,17 * * *", "0 9 * * 1,2,3,4,5", "0 9 1 1 *", "0 */2 * * *"] {
+            assert_eq!(Picked::from_expression(cron), None, "{cron}");
+        }
+        let mut picked = Picked { repeat: Repeat::Daily, time: "5:30 pm".into(), ..Picked::default() };
+        assert_eq!(picked.expression().as_deref(), Ok("30 17 * * *"));
+        picked.time = "soon".into();
+        assert!(picked.expression().is_err());
+    }
+
+    #[test]
     fn what_it_says_it_reads_back() {
         for cron in ["* * * * *", "*/15 * * * *", "0 * * * *", "0 9 * * *", "30 9,17 * * 1-5", "0 9 * * 1,5", "0 8 * * 0,6"] {
             let said = describe(cron, "").expect("valid");
             assert_eq!(read(&said).as_deref(), Ok(cron), "{said}");
         }
+        assert_eq!(plain("30 9,17 * * 1-5"), "Weekdays at 09:30 and 17:30");
+        assert_eq!(plain("0 0 1 * 1"), "0 0 1 * 1");
     }
 }

@@ -7,7 +7,7 @@ use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
     AppState, WorkspacePlacement, home_relative, provider_label, provider_name, relative_time,
 };
-use crate::theme::{Palette, ui_row};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, account_detail, attach_button, composer_column, composer_frame, dictation_disc,
@@ -19,10 +19,11 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
-    message_editor, model_menu, model_menu_width, neutral_fill, paint_spinner, search_field,
+    message_editor, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner, search_field,
     segmented_control, select, single_line_summary, text_field, tooltip,
 };
-use egui::{Align, Layout, Pos2, Sense, Ui, Vec2};
+use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, Pos2, RichText, Sense, Stroke, Ui, Vec2};
+use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -51,15 +52,10 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
                 let detail = format!("New agent in {}", name.unwrap_or("this workspace"));
                 ("What should this agent do?".to_owned(), detail)
             } else if let Some(name) = project_name(state) {
-                let detail = if state.makes_worktree() {
-                    "New workspace in a worktree of its own"
-                } else {
-                    "New workspace in the project folder"
-                };
-                (format!("What should we build in {name}?"), detail.to_owned())
+                (format!("What should we build in {name}?"), String::new())
             } else {
                 let detail = if draft.placement == WorkspacePlacement::NoProject {
-                    "New workspace without a project"
+                    ""
                 } else {
                     "Choose a project below, then write the first message."
                 };
@@ -186,6 +182,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             ui.add_enabled_ui(!creating, |ui| show_setup(ui, p, state));
             ui.add_space(6.0);
         }
+        show_workspace_destination(ui, p, state);
         if let Some(preview) = alias_preview {
             let row = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
@@ -250,6 +247,97 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     });
     space_below_composer(ui, state);
     create
+}
+
+fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
+    let folder = state.new_agent_folder();
+    let (icon, title, detail, is_path) = if state.new_workspace.placement
+        == WorkspacePlacement::NoProject
+        && state.new_workspace.workspace_id.is_none()
+    {
+        (
+            Icon::Folder,
+            "New standalone folder",
+            "Under Paseo home / workspaces",
+            false,
+        )
+    } else if folder.is_empty() {
+        return;
+    } else if state.new_workspace.workspace_id.is_some() {
+        (Icon::FolderOpen, "Workspace folder", folder, true)
+    } else if state.makes_worktree() {
+        match state
+            .daemon_config
+            .as_ref()
+            .and_then(|config| config.worktrees.as_ref())
+        {
+            Some(settings) if settings.restart_required => (
+                Icon::FolderGit2,
+                "Separate Git checkout",
+                "The saved worktree directory takes effect after restart",
+                false,
+            ),
+            Some(settings) => match settings.root.as_deref() {
+                Some(root) => (Icon::FolderGit2, "New checkout under", root, true),
+                None => (
+                    Icon::FolderGit2,
+                    "Separate Git checkout",
+                    "Under Paseo home / worktrees",
+                    false,
+                ),
+            },
+            None => (
+                Icon::FolderGit2,
+                "Separate Git checkout",
+                "Paseo creates its own worktree",
+                false,
+            ),
+        }
+    } else {
+        (Icon::FolderOpen, "Edit in the project folder", folder, true)
+    };
+
+    Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(9, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (mark, _) = ui.allocate_exact_size(Vec2::splat(ui_row(30.0)), Sense::hover());
+                ui.painter().rect_filled(
+                    mark,
+                    CornerRadius::same(6),
+                    p.accent.gamma_multiply(0.13),
+                );
+                paint_icon(ui, icon, mark.center(), ui_row(16.0), p.accent);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        Label::new(
+                            RichText::new(title)
+                                .font(ui_font(Weight::Medium, 12.0))
+                                .color(p.foreground),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                    let font = if is_path {
+                        ui_mono(11.0)
+                    } else {
+                        ui_font(Weight::Regular, 11.0)
+                    };
+                    let response = ui.add(
+                        Label::new(RichText::new(detail).font(font).color(p.foreground_muted))
+                            .truncate()
+                            .selectable(false),
+                    );
+                    tooltip(response, p, detail, None);
+                });
+            });
+        });
+    ui.add_space(8.0);
 }
 
 /// Turns where [`send_disc`] was while the daemon makes the agent.
@@ -510,9 +598,9 @@ fn isolation_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     use WorkspaceIsolation::{NewWorktree, ProjectFolder};
     let is_git = state.new_workspace_project().is_none_or(|project| project.is_git());
     let worktree = state.makes_worktree();
-    let no_worktree = if is_git { "Own checkout" } else { "Needs git" };
+    let no_worktree = if is_git { "Separate checkout" } else { "Requires a Git project" };
     for (icon, isolation, detail, usable) in [
-        (Icon::FolderOpen, ProjectFolder, "Edits in place", true),
+        (Icon::FolderOpen, ProjectFolder, "Edits files in place", true),
         (Icon::FolderGit2, NewWorktree, no_worktree, is_git),
     ] {
         let row = MenuRow {
@@ -657,9 +745,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         Some(id) => models.iter().find(|m| m.id == id),
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
-    let model = draft.model.as_deref().map_or("Default model", |id| {
-        models.iter().find(|m| m.id == id).map_or(id, |m| m.name())
-    });
+    let model = selected_model.map_or_else(
+        || draft.model.as_deref().unwrap_or("Provider default"),
+        |model| model.name(),
+    );
     let thinking_options = selected_model
         .and_then(|m| m.thinking_options.as_deref())
         .unwrap_or(&[]);
@@ -685,7 +774,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let provider = provider_name(providers, &draft.provider);
     let mut pills = vec![
         pill(Icon::for_provider(&draft.provider), provider.clone(), format!("Provider: {provider}")),
-        pill(Icon::Sparkles, model.to_owned(), format!("Model: {model}")),
+        pill(
+            Icon::Sparkles,
+            model.to_owned(),
+            if draft.model.is_none() && selected_model.is_some() {
+                format!("{model} · Provider default")
+            } else {
+                format!("Choose model · {provider}")
+            },
+        ),
     ];
     let thinking_at = (!thinking_options.is_empty()).then(|| {
         let text = match draft.thinking_option_id.as_deref() {
@@ -735,7 +832,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let text = |i: usize| if widths[i] > 0.0 { pills[i].text.as_ref() } else { "" };
 
     let mut picked_model = None;
-    let model_style = style(1, model_menu_width(ui, models));
+    let model_style = style(1, model_menu_width(ui, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
     let mut picked_account: Option<Option<String>> = None;
@@ -785,17 +882,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         }
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
-        let row = MenuRow {
-            label: "Default model",
-            selected: draft.model.is_none(),
-            ..Default::default()
-        };
-        if menu_row(ui, p, row).clicked() {
-            picked_model = Some(None);
-        }
-        if let Some(id) = model_menu(ui, p, models, draft.model.as_deref()) {
-            picked_model = Some(Some(id));
-        }
+        picked_model = model_menu(ui, p, models, draft.model.as_deref(), true);
     });
     if let Some(i) = thinking_at {
         select(ui, p, "new_ws_thinking", text(i), style(i, 220.0), |ui| {

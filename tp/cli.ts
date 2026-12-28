@@ -2,7 +2,7 @@
 // and errors. Follows clig.dev and clispec.dev.
 import { ERRORS, fail, TpError } from "./errors.ts";
 import type { ErrorKind } from "./errors.ts";
-import { SETTINGS } from "./settings.ts";
+import { DAEMON_SETTINGS, SETTINGS } from "./settings.ts";
 import { VERSION } from "./version.ts";
 
 export const REPO = "maci0/turbopaseo";
@@ -247,10 +247,10 @@ export const COMMANDS: Command[] = [
   {
     name: "config list",
     aliases: ["config"],
-    description: "Show the limits for the daemon",
+    description: "Show daemon settings",
     examples: ["tp config"],
     effects: "read_only",
-    args: [],
+    args: [HOME],
     errors: ["parse", "io"],
     output: { cardinality: "bounded", fields: SETTING },
   },
@@ -259,18 +259,18 @@ export const COMMANDS: Command[] = [
     description: "Show one setting",
     examples: ["tp config get memory"],
     effects: "read_only",
-    args: [NAME],
+    args: [NAME, HOME],
     errors: ["parse", "io"],
     output: { cardinality: "single", fields: SETTING },
   },
   {
     name: "config set",
     description: "Change a setting",
-    notes: "Takes effect when the daemon starts.",
+    notes: "Launcher settings take effect when the daemon starts. Changing worktrees-root requires a daemon restart.",
     examples: ["tp config set memory 16G", "tp config set memory 50%", "tp config set swap 0"],
     effects: "idempotent",
-    args: [NAME, { name: "value", type: "string", required: true, description: "see tp config for the values" }],
-    errors: ["parse", "io"],
+    args: [NAME, { name: "value", type: "string", required: true, description: "see tp config for the values" }, HOME],
+    errors: ["parse", "io", "daemon"],
     output: { cardinality: "single", fields: [...SETTING, CHANGED] },
   },
   {
@@ -278,8 +278,8 @@ export const COMMANDS: Command[] = [
     description: "Return a setting to its default",
     examples: ["tp config unset memory"],
     effects: "idempotent",
-    args: [NAME],
-    errors: ["parse", "io"],
+    args: [NAME, HOME],
+    errors: ["parse", "io", "daemon"],
     output: { cardinality: "single", fields: [...SETTING, CHANGED] },
   },
   {
@@ -527,10 +527,10 @@ function helpTopic(words: string[]): string[] {
 }
 
 export function checkSetting(name: string): void {
-  if (SETTINGS[name] !== undefined) return;
-  const guess = closest(name, Object.keys(SETTINGS));
-  const names = Object.keys(SETTINGS).join(", ");
-  fail("usage", `unknown setting "${name}"`, guess === undefined ? `settings: ${names}` : `did you mean: ${guess}`);
+  if (Object.hasOwn(DAEMON_SETTINGS, name) || SETTINGS[name] !== undefined) return;
+  const names = [...Object.keys(SETTINGS), ...Object.keys(DAEMON_SETTINGS)];
+  const guess = closest(name, names);
+  fail("usage", `unknown setting "${name}"`, guess === undefined ? `settings: ${names.join(", ")}` : `did you mean: ${guess}`);
 }
 
 /** Command result on stdout. */

@@ -45,6 +45,7 @@ impl Mark {
 pub enum Link {
     Open(String),
     Archive(String),
+    Detach(String),
     /// Archives the finished subagents of this agent.
     ArchiveFinished(String),
     OpenProvider { parent_id: String, id: String },
@@ -141,7 +142,7 @@ fn show_children(
                 // The newest are at the end.
                 for id in children.iter().rev() {
                     if let Some(picked) = child_row(ui, state, p, id) {
-                        if matches!(picked, Link::Open(_)) {
+                        if matches!(picked, Link::Open(_) | Link::Detach(_)) {
                             ui.close();
                         }
                         *link = Some(picked);
@@ -251,7 +252,6 @@ fn paint_archiving(ui: &Ui, p: &Palette, at: Pos2) -> f32 {
     label.width() + 10.0
 }
 
-/// A subagent in a list, with a button that archives it.
 pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option<Link> {
     let entry = state.agents.get(id)?;
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
@@ -264,6 +264,7 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
     let mut right = rect.right() - 8.0;
     let mut archive = false;
+    let mut detach = false;
     if state.is_archiving_subagent(id, None) {
         right -= paint_archiving(ui, p, Pos2::new(right, cy));
     } else if hovered {
@@ -273,6 +274,13 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
             .show_at(ui, p, Pos2::new(right - 6.0, cy), resp.id.with("archive"))
             .clicked();
         right -= 26.0;
+        if state.can_detach_subagent(id) {
+            detach = IconButton::new(Icon::ExternalLink, "Detach into own tab")
+                .small()
+                .show_at(ui, p, Pos2::new(right - 6.0, cy), resp.id.with("detach"))
+                .clicked();
+            right -= 26.0;
+        }
     } else if let Some(secs) = entry.updated_secs {
         let text = relative_time(secs, jiff::Timestamp::now().as_second());
         let font = ui_font(Weight::Regular, 12.0);
@@ -295,6 +303,8 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
     if archive {
         Some(Link::Archive(id.to_owned()))
+    } else if detach {
+        Some(Link::Detach(id.to_owned()))
     } else {
         resp.clicked().then(|| Link::Open(id.to_owned()))
     }

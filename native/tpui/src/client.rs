@@ -19,15 +19,15 @@ use crate::protocol::{
     build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
     build_dictation_stream_start, build_directory_suggestions,
     build_fetch_agents, build_fetch_archived_agents, build_fetch_provider_subagent_timeline,
-    build_fetch_timeline,
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
     build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
-    build_heartbeat, build_hello, build_list_provider_subagents, build_list_terminals, build_permission_response,
+    build_heartbeat, build_hello_with_options, build_list_provider_subagents, build_list_terminals,
+    build_permission_response,
     build_plugin_catalog_get, build_plugin_disable, build_plugin_enable, build_plugin_list,
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_read_history, build_release_subscription, build_reload_agent,
+    build_release_subscription,
     build_resources_snapshot_request, build_schedule_delete, build_schedule_list,
     build_schedule_logs,
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
@@ -37,8 +37,8 @@ use crate::protocol::{
 };
 use crate::state::error_text;
 use crate::turbopaseo::{
-    AgentSnapshotOrDelta, TpInboundMessage, TpStreamEvent, TurbopaseoClientSession,
-    WorkspaceOrDelta, negotiate_protocol_version,
+    AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
+    TurbopaseoClientSession, WorkspaceFastDelta, WorkspaceOrDelta, agent_action, simple_req,
 };
 use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -158,6 +158,7 @@ pub enum UiCommand {
         agent_id: String,
     },
     Archive(ArchiveTarget),
+    DetachAgent(String),
     ArchiveWorkspace {
         workspace_id: String,
     },
@@ -204,7 +205,7 @@ pub enum UiCommand {
     ListTerminals {
         cwd: Option<String>,
     },
-    CreateTerminal { cwd: String, rows: u16, cols: u16 },
+    CreateTerminal { cwd: String, rows: u16, cols: u16, quick: Option<crate::protocol::QuickTerminalTarget> },
     CloseTerminal { terminal_id: String },
     ObserveTerminal { terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
     ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
@@ -375,13 +376,27 @@ pub enum ArchiveTarget {
     ProviderSubagent { parent_agent_id: String, subagent_id: String },
 }
 
+/// Pending `plugin.rpc.invoke` request metadata.
+struct PluginRpcRequest {
+    plugin_id: String,
+    method: String,
+    refresh_usage: bool,
+}
+
+fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, input: &Value) -> bool {
+    plugin_id == "paseo-subscriptions"
+        && method == "subscriptions.state"
+        && input.get("refreshUsage").and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// What the connection has asked for and not finished with.
 #[derive(Default)]
 struct Requests {
     asks: HashMap<String, Ask>,
+    detaches: HashMap<String, (String, tokio::time::Instant)>,
     archives: HashMap<String, (ArchiveTarget, tokio::time::Instant)>,
     /// Plugin and method by request.
-    plugin_rpcs: HashMap<String, (String, String)>,
+    plugin_rpcs: HashMap<String, PluginRpcRequest>,
     /// Plugin, method and number of a compiled plugin's request, by request.
     plugin_calls: HashMap<String, (String, String, u64)>,
     /// Agent by request.
@@ -407,8 +422,15 @@ struct Requests {
     browser_host_subscription: Option<String>,
     diff: Option<DiffRead>,
     terminal: Option<TerminalObservation>,
-    terminal_create: HashMap<String, String>,
+    terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
     turbopaseo_version: u8,
+    pending_shm_path: Option<String>,
+    pending_shm_fd_pass: bool,
+    resume_epoch: Option<String>,
+    resume_seq: u64,
+    had_bootstrap: bool,
+    cached_agents: Vec<CachedAgentRow>,
+    cached_workspaces: Vec<CachedWorkspaceRow>,
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
@@ -459,6 +481,11 @@ impl Requests {
             browser_host: self.browser_host.clone(),
             browser_reply_tx: self.browser_reply_tx.clone(),
             active_workspace_id: self.active_workspace_id.clone(),
+            resume_epoch: self.resume_epoch.clone(),
+            resume_seq: self.resume_seq,
+            had_bootstrap: self.had_bootstrap,
+            cached_agents: std::mem::take(&mut self.cached_agents),
+            cached_workspaces: std::mem::take(&mut self.cached_workspaces),
             ..Self::default()
         };
     }
@@ -656,6 +683,12 @@ fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
 /// Pre-parsed events delivered from the WebSocket thread to the UI thread.
 #[derive(Clone, Debug)]
 pub enum DaemonEvent {
+    Batch(Vec<DaemonEvent>),
+    DiffChunk {
+        path: String,
+        hunks: Vec<u8>,
+        done: bool,
+    },
     Connecting {
         url: String,
     },
@@ -696,6 +729,7 @@ pub enum DaemonEvent {
     AgentDelta(Box<crate::turbopaseo::AgentDelta>),
     AgentRemove(String),
     ArchiveAnswered { target: ArchiveTarget, result: Result<(), String> },
+    DetachAnswered { agent_id: String, result: Result<(), String> },
     AgentCreated { agent: AgentSnapshot, error: Option<String> },
     ArenaCreated { request_id: String, agent: Option<AgentSnapshot>, error: Option<String> },
     ArenaRead { request_id: String, result: Result<TimelinePage, String> },
@@ -804,7 +838,7 @@ pub enum DaemonEvent {
         cwd: Option<String>,
         terminals: Vec<TerminalInfo>,
     },
-    TerminalCreated { cwd: String, result: Result<TerminalInfo, String> },
+    TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, result: Result<TerminalInfo, String> },
     TerminalClosed { terminal_id: String, success: bool },
     TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
     TerminalEnded { generation: u64, error: Option<String> },
@@ -823,7 +857,14 @@ pub enum DaemonEvent {
     PluginRpcResponse {
         plugin_id: String,
         method: String,
+        refresh_usage: bool,
         output: Value,
+    },
+    PluginRpcFailed {
+        plugin_id: String,
+        method: String,
+        refresh_usage: bool,
+        reason: String,
     },
     PluginCallAnswered {
         plugin_id: String,
@@ -1006,6 +1047,232 @@ fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
     ctx.request_repaint();
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct CachedAgentRow {
+    id: String,
+    provider: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    model: Option<String>,
+    status: String,
+    title: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    requires_attention: Option<bool>,
+    archived_at: Option<String>,
+    background: Option<bool>,
+}
+
+impl CachedAgentRow {
+    fn from_snapshot(a: &AgentSnapshot) -> Self {
+        Self {
+            id: a.id.clone(),
+            provider: a.provider.clone(),
+            cwd: a.cwd.clone(),
+            workspace_id: a.workspace_id.clone(),
+            model: a.model.clone(),
+            status: a.status.clone(),
+            title: a.title.clone(),
+            created_at: a.created_at.clone(),
+            updated_at: a.updated_at.clone(),
+            requires_attention: a.requires_attention,
+            archived_at: a.archived_at.clone(),
+            background: a.background,
+        }
+    }
+
+    fn into_snapshot(self) -> AgentSnapshot {
+        AgentSnapshot {
+            id: self.id,
+            provider: self.provider,
+            cwd: self.cwd,
+            workspace_id: self.workspace_id,
+            model: self.model,
+            status: self.status,
+            title: self.title,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            requires_attention: self.requires_attention,
+            archived_at: self.archived_at,
+            background: self.background,
+            ..AgentSnapshot::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct CachedWorkspaceRow {
+    id: String,
+    project_id: Option<String>,
+    project_display_name: Option<String>,
+    project_custom_name: Option<String>,
+    project_root_path: Option<String>,
+    workspace_directory: Option<String>,
+    worktree_slug: Option<String>,
+    project_kind: Option<String>,
+    workspace_kind: String,
+    name: String,
+    title: Option<String>,
+    branch: Option<String>,
+    pinned_at: Option<String>,
+    background: Option<bool>,
+    status: String,
+    activity_at: Option<String>,
+    created_at: Option<String>,
+}
+
+impl CachedWorkspaceRow {
+    fn from_descriptor(w: &WorkspaceDescriptor) -> Self {
+        Self {
+            id: w.id.clone(),
+            project_id: w.project_id.clone(),
+            project_display_name: w.project_display_name.clone(),
+            project_custom_name: w.project_custom_name.clone(),
+            project_root_path: w.project_root_path.clone(),
+            workspace_directory: w.workspace_directory.clone(),
+            worktree_slug: w.worktree_slug.clone(),
+            project_kind: w.project_kind.clone(),
+            workspace_kind: w.workspace_kind.clone(),
+            name: w.name.clone(),
+            title: w.title.clone(),
+            branch: w.branch.clone(),
+            pinned_at: w.pinned_at.clone(),
+            background: w.background,
+            status: w.status.clone(),
+            activity_at: w.activity_at.clone(),
+            created_at: w.created_at.clone(),
+        }
+    }
+
+    fn into_descriptor(self) -> WorkspaceDescriptor {
+        WorkspaceDescriptor {
+            id: self.id,
+            project_id: self.project_id,
+            project_display_name: self.project_display_name,
+            project_custom_name: self.project_custom_name,
+            project_root_path: self.project_root_path,
+            workspace_directory: self.workspace_directory,
+            worktree_slug: self.worktree_slug,
+            project_kind: self.project_kind,
+            workspace_kind: self.workspace_kind,
+            name: self.name,
+            title: self.title,
+            branch: self.branch,
+            pinned_at: self.pinned_at,
+            background: self.background,
+            status: self.status,
+            activity_at: self.activity_at,
+            created_at: self.created_at,
+            ..WorkspaceDescriptor::default()
+        }
+    }
+}
+
+fn snapshot_cache_db_path() -> Option<std::path::PathBuf> {
+    if std::env::var("TPUI_RESUME_CACHE").as_deref() == Ok("0") {
+        return None;
+    }
+    let home = std::env::var("PASEO_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".paseo"))
+        })?;
+    Some(home.join("tp3-snapshot-cache.db"))
+}
+
+fn open_snapshot_cache_db() -> Option<rusqlite::Connection> {
+    let path = snapshot_cache_db_path()?;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let conn = rusqlite::Connection::open(&path).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(50));
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         CREATE TABLE IF NOT EXISTS tp3_snapshots (
+           url TEXT PRIMARY KEY,
+           epoch TEXT NOT NULL,
+           seq INTEGER NOT NULL,
+           saved_at_ms INTEGER NOT NULL,
+           agents_z BLOB NOT NULL,
+           workspaces_z BLOB NOT NULL
+         );",
+    );
+    Some(conn)
+}
+
+fn deflate_bytes(raw: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write as _;
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(raw).ok()?;
+    enc.finish().ok()
+}
+
+fn inflate_bytes(z: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut dec = flate2::read::DeflateDecoder::new(z);
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+fn load_sqlite_snapshot(
+    url: &str,
+) -> Option<(String, u64, Vec<CachedAgentRow>, Vec<CachedWorkspaceRow>)> {
+    let conn = open_snapshot_cache_db()?;
+    let (epoch, seq, saved_at_ms, agents_z, ws_z): (String, i64, i64, Vec<u8>, Vec<u8>) = conn
+        .query_row(
+            "SELECT epoch, seq, saved_at_ms, agents_z, workspaces_z FROM tp3_snapshots WHERE url = ?1",
+            [url],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .ok()?;
+    if now_millis().saturating_sub(saved_at_ms.max(0) as u64) > 10 * 60 * 1000 {
+        return None;
+    }
+    let agents_raw = inflate_bytes(&agents_z)?;
+    let ws_raw = inflate_bytes(&ws_z)?;
+    let agents: Vec<CachedAgentRow> = serde_json::from_slice(&agents_raw).ok()?;
+    let workspaces: Vec<CachedWorkspaceRow> = serde_json::from_slice(&ws_raw).ok()?;
+    Some((epoch, seq.max(0) as u64, agents, workspaces))
+}
+
+fn save_sqlite_snapshot_async(
+    url: String,
+    epoch: Option<String>,
+    seq: u64,
+    agents: Vec<CachedAgentRow>,
+    workspaces: Vec<CachedWorkspaceRow>,
+) {
+    let Some(epoch) = epoch else { return };
+    if seq == 0 || (agents.is_empty() && workspaces.is_empty()) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Some(conn) = open_snapshot_cache_db() else { return };
+        let Ok(a_raw) = serde_json::to_vec(&agents) else { return };
+        let Ok(w_raw) = serde_json::to_vec(&workspaces) else { return };
+        let (Some(a_z), Some(w_z)) = (deflate_bytes(&a_raw), deflate_bytes(&w_raw)) else { return };
+        let _ = conn.execute(
+            "INSERT INTO tp3_snapshots (url, epoch, seq, saved_at_ms, agents_z, workspaces_z)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(url) DO UPDATE SET
+               epoch = excluded.epoch,
+               seq = excluded.seq,
+               saved_at_ms = excluded.saved_at_ms,
+               agents_z = excluded.agents_z,
+               workspaces_z = excluded.workspaces_z",
+            rusqlite::params![url, epoch, seq as i64, now_millis() as i64, a_z, w_z],
+        );
+    });
+}
+
 async fn run_client_loop(
     mut url: String,
     mut password: Option<String>,
@@ -1022,6 +1289,32 @@ async fn run_client_loop(
         browser_reply_tx: Some(browser_reply_tx),
         ..Requests::default()
     };
+    if let Some((epoch, seq, agents, workspaces)) = load_sqlite_snapshot(&url) {
+        requests.resume_epoch = Some(epoch);
+        requests.resume_seq = seq;
+        if !agents.is_empty() || !workspaces.is_empty() {
+            requests.cached_agents = agents.clone();
+            requests.cached_workspaces = workspaces.clone();
+            requests.had_bootstrap = true;
+            let hydrated_ws: Vec<WorkspaceDescriptor> =
+                workspaces.into_iter().map(CachedWorkspaceRow::into_descriptor).collect();
+            let hydrated_ag: Vec<(AgentSnapshot, Option<ProjectPlacement>)> = agents
+                .into_iter()
+                .map(|a| (a.into_snapshot(), None))
+                .collect();
+            emit(
+                &event_tx,
+                &egui_ctx,
+                DaemonEvent::Batch(vec![
+                    DaemonEvent::WorkspacesSnapshot {
+                        workspaces: hydrated_ws,
+                        empty_projects: Vec::new(),
+                    },
+                    DaemonEvent::AgentsSnapshot(hydrated_ag),
+                ]),
+            );
+        }
+    }
 
     loop {
         emit(
@@ -1047,7 +1340,24 @@ async fn run_client_loop(
                     .browser_host
                     .as_ref()
                     .map(|h| (h.identity.label.as_str(), h.identity.instance_id.as_str()));
-                let hello = build_hello(&client_id, daemon_password.as_deref(), host_id);
+                let resume = requests
+                    .had_bootstrap
+                    .then(|| {
+                        requests
+                            .resume_epoch
+                            .as_deref()
+                            .map(|ep| (ep, requests.resume_seq))
+                    })
+                    .flatten();
+                let want_shm = socket.is_unix_tp3()
+                    && std::env::var("TPUI_DISABLE_SHM").as_deref() != Ok("1");
+                let hello = build_hello_with_options(
+                    &client_id,
+                    daemon_password.as_deref(),
+                    host_id,
+                    resume,
+                    want_shm,
+                );
                 if socket.send(Message::Text(hello.into())).await.is_err() {
                     emit(
                         &event_tx,
@@ -1065,7 +1375,6 @@ async fn run_client_loop(
                 ping_interval.tick().await; // skip immediate first tick
 
                 let mut reconnect_requested = false;
-                let mut tp_out: Vec<TpInboundMessage> = Vec::with_capacity(16);
                 requests.forget_requests();
                 for message in &requests.messages {
                     // A failure shows up as the end of the stream below.
@@ -1118,12 +1427,15 @@ async fn run_client_loop(
                                 }
                             }
                             let mut send_failed = false;
-                            let mut pending_batch: Vec<String> = Vec::new();
+                            let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(burst.len());
                             for cmd in burst {
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
                                     url = new_url;
                                     password = new_pw;
+                                    requests.resume_epoch = None;
+                                    requests.resume_seq = 0;
+                                    requests.had_bootstrap = false;
                                     reconnect_requested = true;
                                     let _ = socket.close().await;
                                     send_failed = true;
@@ -1132,28 +1444,39 @@ async fn run_client_loop(
                                 UiCommand::RefreshAll => {
                                     let sched_req = next_req_id("sched_list");
                                     requests.schedules.insert(sched_req.clone(), ScheduleRequest::List);
-                                    pending_batch.extend([
-                                        build_fetch_workspaces(&next_req_id("workspaces")),
-                                        build_fetch_agents(&next_req_id("agents")),
-                                        build_project_list(&next_req_id("projlist")),
-                                        build_get_providers_snapshot(&next_req_id("prov")),
-                                        build_daemon_get_status(&next_req_id("status")),
-                                        build_plugin_list(&next_req_id("plist")),
-                                        build_schedule_list(&sched_req),
+                                    pending_ops.extend([
+                                        TpC2sOp::FetchWorkspaces { request_id: next_req_id("workspaces") },
+                                        TpC2sOp::FetchAgents { request_id: next_req_id("agents") },
+                                        TpC2sOp::SimpleReq { kind: simple_req::PROJECT_LIST, request_id: next_req_id("projlist") },
+                                        TpC2sOp::SimpleReq { kind: simple_req::GET_PROVIDERS_SNAPSHOT, request_id: next_req_id("prov") },
+                                        TpC2sOp::SimpleReq { kind: simple_req::DAEMON_GET_STATUS, request_id: next_req_id("status") },
+                                        TpC2sOp::SimpleReq { kind: simple_req::PLUGIN_LIST, request_id: next_req_id("plist") },
+                                        TpC2sOp::SimpleReq { kind: simple_req::SCHEDULE_LIST, request_id: sched_req },
                                     ]);
                                 }
+                                UiCommand::DetachAgent(agent_id) => {
+                                    let request_id = next_req_id("detach");
+                                    let message = crate::protocol::wrap_session(json!({
+                                        "type": "agent.detach.request",
+                                        "agentId": agent_id,
+                                        "requestId": request_id,
+                                    }));
+                                    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+                                    requests.detaches.insert(request_id, (agent_id, deadline));
+                                    pending_ops.push(TpC2sOp::RawJson(message));
+                                }
                                 UiCommand::Archive(target) => {
-                                    pending_batch.push(requests.archive(target));
+                                    pending_ops.push(TpC2sOp::RawJson(requests.archive(target)));
                                 }
                                 UiCommand::Ask(ask) => {
                                     let req_id = next_req_id("ask");
                                     let payload = ask.message(&req_id);
                                     requests.asks.insert(req_id, ask);
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::SetAlerts(on) => {
                                     requests.no_alerts = !on;
-                                    pending_batch.push(build_set_event_subscriptions(&next_req_id("subev"), on));
+                                    pending_ops.push(TpC2sOp::RawJson(build_set_event_subscriptions(&next_req_id("subev"), on)));
                                 }
                                 UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
@@ -1161,7 +1484,12 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
-                                    pending_batch.push(requests.heartbeat());
+                                    let (agent_id, focused, active_at) = requests.heartbeat_fields();
+                                    pending_ops.push(TpC2sOp::Heartbeat {
+                                        focused_agent_id: agent_id.map(str::to_owned),
+                                        app_visible: focused,
+                                        last_activity_at: crate::turbopaseo::format_iso_ms(active_at as i64),
+                                    });
                                 }
                                 UiCommand::SetActiveWorkspace(ws_id) => {
                                     requests.active_workspace_id = ws_id;
@@ -1169,140 +1497,269 @@ async fn run_client_loop(
                                 UiCommand::ListSchedules => {
                                     let req_id = next_req_id("sched_list");
                                     requests.schedules.insert(req_id.clone(), ScheduleRequest::List);
-                                    pending_batch.push(build_schedule_list(&req_id));
+                                    pending_ops.push(TpC2sOp::SimpleReq {
+                                        kind: simple_req::SCHEDULE_LIST,
+                                        request_id: req_id,
+                                    });
                                 }
                                 UiCommand::FetchScheduleLogs { schedule_id } => {
                                     let req_id = next_req_id("sched_logs");
                                     let payload = build_schedule_logs(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Logs(schedule_id));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::PauseSchedule { schedule_id } => {
                                     let req_id = next_req_id("sched_pause");
                                     let payload = build_schedule_pause(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::ResumeSchedule { schedule_id } => {
                                     let req_id = next_req_id("sched_resume");
                                     let payload = build_schedule_resume(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::RunScheduleOnce { schedule_id } => {
                                     let req_id = next_req_id("sched_run");
                                     let payload = build_schedule_run_once(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::DeleteSchedule { schedule_id } => {
                                     let req_id = next_req_id("sched_del");
                                     let payload = build_schedule_delete(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::SaveSchedule(fields) => {
                                     let req_id = next_req_id("sched_save");
-                                    pending_batch.push(build_schedule_save(&req_id, fields));
+                                    pending_ops.push(TpC2sOp::RawJson(build_schedule_save(&req_id, fields)));
                                     requests.schedules.insert(req_id, ScheduleRequest::Save);
                                 }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
-                                    requests.plugin_rpcs.insert(req_id.clone(), (plugin_id.clone(), method.clone()));
-                                    pending_batch.push(build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input));
+                                    let refresh_usage =
+                                        is_subscriptions_usage_refresh(&plugin_id, &method, &input);
+                                    requests.plugin_rpcs.insert(
+                                        req_id.clone(),
+                                        PluginRpcRequest {
+                                            plugin_id: plugin_id.clone(),
+                                            method: method.clone(),
+                                            refresh_usage,
+                                        },
+                                    );
+                                    pending_ops.push(TpC2sOp::RawJson(build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input)));
                                 }
                                 UiCommand::PluginReloadAgent { plugin_id, agent_id, call } => {
                                     let req_id = next_req_id("preload");
-                                    let payload = build_reload_agent(&req_id, &agent_id);
-                                    requests.plugin_calls.insert(req_id, (plugin_id, "agents.reload".to_owned(), call));
-                                    pending_batch.push(payload);
+                                    requests.plugin_calls.insert(req_id.clone(), (plugin_id, "agents.reload".to_owned(), call));
+                                    pending_ops.push(TpC2sOp::AgentAction {
+                                        action: agent_action::RELOAD,
+                                        request_id: req_id,
+                                        agent_id,
+                                    });
                                 }
                                 UiCommand::PluginCall { plugin_id, method, input, call } => {
                                     let req_id = next_req_id("pcall");
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
                                     requests.plugin_calls.insert(req_id, (plugin_id, method, call));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::FetchDiff { cwd, ignore_whitespace, force } => {
-                                    pending_batch.extend(requests.read_diff(cwd, ignore_whitespace, force));
+                                    pending_ops.extend(
+                                        requests
+                                            .read_diff(cwd, ignore_whitespace, force)
+                                            .into_iter()
+                                            .map(TpC2sOp::RawJson),
+                                    );
                                 }
                                 UiCommand::FetchTimeline { agent_id, before, limit } => {
                                     let req_id = next_req_id("tl");
                                     requests.timelines.insert(req_id.clone(), agent_id.clone());
-                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
-                                        let dir = if before.is_some() { 1 } else { 0 };
-                                        let bytes = tp.encode_fetch_timeline(
-                                            &req_id, &agent_id, dir, before.as_ref(), limit, true,
-                                        );
-                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
-                                            send_failed = true;
-                                            break;
-                                        }
-                                    } else {
-                                        pending_batch.push(build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit));
-                                    }
+                                    let direction = if before.is_some() { 1 } else { 0 };
+                                    pending_ops.push(TpC2sOp::FetchTimeline {
+                                        request_id: req_id,
+                                        agent_id,
+                                        direction,
+                                        cursor: before,
+                                        limit: limit as usize,
+                                        canonical: true,
+                                    });
                                 }
                                 UiCommand::ArenaRead { request_id, agent_id, limit } => {
-                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
-                                        let bytes = tp.encode_fetch_timeline(&request_id, &agent_id, 0, None, limit, true);
-                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
-                                            send_failed = true;
-                                            break;
-                                        }
-                                    } else {
-                                        pending_batch.push(build_fetch_timeline(&request_id, &agent_id, None, limit));
-                                    }
+                                    pending_ops.push(TpC2sOp::FetchTimeline {
+                                        request_id,
+                                        agent_id,
+                                        direction: 0,
+                                        cursor: None,
+                                        limit: limit as usize,
+                                        canonical: true,
+                                    });
                                 }
                                 UiCommand::ReadHistory { agent_id, after } => {
                                     let req_id = next_req_id("hist");
                                     requests.history_reads.insert(req_id.clone(), agent_id.clone());
-                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
-                                        let dir = if after.is_some() { 2 } else { 0 };
-                                        let bytes = tp.encode_fetch_timeline(
-                                            &req_id, &agent_id, dir, after.as_ref(), HISTORY_PAGE, false,
-                                        );
-                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
-                                            send_failed = true;
-                                            break;
-                                        }
-                                    } else {
-                                        pending_batch.push(build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE));
-                                    }
+                                    let direction = if after.is_some() { 2 } else { 0 };
+                                    pending_ops.push(TpC2sOp::FetchTimeline {
+                                        request_id: req_id,
+                                        agent_id,
+                                        direction,
+                                        cursor: after,
+                                        limit: HISTORY_PAGE as usize,
+                                        canonical: false,
+                                    });
                                 }
                                 UiCommand::ListArchivedAgents => {
                                     requests.archive_pages = ARCHIVE_PAGES - 1;
-                                    let req_id = next_req_id("arch");
-                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
-                                        let bytes = tp.encode_fetch_archived_agents(&req_id, None);
-                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
-                                            send_failed = true;
-                                            break;
-                                        }
-                                    } else {
-                                        pending_batch.push(build_fetch_archived_agents(&req_id, None));
-                                    }
+                                    pending_ops.push(TpC2sOp::FetchArchivedAgents {
+                                        request_id: next_req_id("arch"),
+                                        cursor: None,
+                                    });
+                                }
+                                UiCommand::SendTerminalInput { terminal_id, data } => {
+                                    pending_ops.push(TpC2sOp::TerminalInput { terminal_id, data });
+                                }
+                                UiCommand::ResizeTerminal { terminal_id, rows, cols, claim } => {
+                                    pending_ops.push(TpC2sOp::TerminalResize { terminal_id, rows, cols, claim });
+                                }
+                                UiCommand::SubscribeTimelines { agent_ids } => {
+                                    pending_ops.push(TpC2sOp::SubscribeTimeline {
+                                        request_id: next_req_id("subtl"),
+                                        agent_ids,
+                                    });
+                                }
+                                UiCommand::SetModel { agent_id, model_id } => {
+                                    pending_ops.push(TpC2sOp::SetAgentOpt {
+                                        kind: 0,
+                                        request_id: next_req_id("model"),
+                                        agent_id,
+                                        value: model_id,
+                                    });
+                                }
+                                UiCommand::SetMode { agent_id, mode_id } => {
+                                    pending_ops.push(TpC2sOp::SetAgentOpt {
+                                        kind: 1,
+                                        request_id: next_req_id("mode"),
+                                        agent_id,
+                                        value: Some(mode_id),
+                                    });
+                                }
+                                UiCommand::SetThinking { agent_id, thinking_option_id } => {
+                                    pending_ops.push(TpC2sOp::SetAgentOpt {
+                                        kind: 2,
+                                        request_id: next_req_id("think"),
+                                        agent_id,
+                                        value: thinking_option_id,
+                                    });
+                                }
+                                UiCommand::ArchiveWorkspace { workspace_id } => {
+                                    pending_ops.push(TpC2sOp::WorkspaceAction {
+                                        kind: 0,
+                                        request_id: next_req_id("archive_ws"),
+                                        workspace_id,
+                                    });
+                                }
+                                UiCommand::SetWorkspacePin { workspace_id, pinned } => {
+                                    pending_ops.push(TpC2sOp::WorkspaceAction {
+                                        kind: if pinned { 1 } else { 2 },
+                                        request_id: next_req_id("pin_ws"),
+                                        workspace_id,
+                                    });
+                                }
+                                UiCommand::CancelAgent { agent_id } => {
+                                    pending_ops.push(TpC2sOp::AgentAction {
+                                        action: agent_action::CANCEL,
+                                        request_id: next_req_id("cancel"),
+                                        agent_id,
+                                    });
+                                }
+                                UiCommand::DeleteAgent { agent_id } => {
+                                    pending_ops.push(TpC2sOp::AgentAction {
+                                        action: agent_action::DELETE,
+                                        request_id: next_req_id("del"),
+                                        agent_id,
+                                    });
+                                }
+                                UiCommand::ClearAttention { agent_id } => {
+                                    pending_ops.push(TpC2sOp::AgentAction {
+                                        action: agent_action::CLEAR_ATTENTION,
+                                        request_id: String::new(),
+                                        agent_id,
+                                    });
+                                }
+                                UiCommand::ListFiles { cwd, path } => {
+                                    pending_ops.push(TpC2sOp::FileExplorer {
+                                        request_id: next_req_id("fs"),
+                                        cwd,
+                                        path,
+                                        is_file: false,
+                                    });
+                                }
+                                UiCommand::ReadFile { cwd, path } => {
+                                    pending_ops.push(TpC2sOp::FileExplorer {
+                                        request_id: next_req_id("fsc"),
+                                        cwd,
+                                        path: Some(path),
+                                        is_file: true,
+                                    });
+                                }
+                                UiCommand::SendMessage {
+                                    agent_id,
+                                    text,
+                                    client_message_id,
+                                    active_turn_behavior,
+                                    images,
+                                } => {
+                                    let request_id = next_req_id("send");
+                                    let payload = build_send_message(
+                                        &request_id,
+                                        &agent_id,
+                                        &text,
+                                        &client_message_id,
+                                        &active_turn_behavior,
+                                        &images,
+                                    );
+                                    requests.messages.push(UnansweredMessage {
+                                        request_id: request_id.clone(),
+                                        client_message_id: client_message_id.clone(),
+                                        payload,
+                                        is_switch: false,
+                                    });
+                                    let img_pairs = images
+                                        .into_iter()
+                                        .map(|(data, mime)| (mime, data))
+                                        .collect();
+                                    pending_ops.push(TpC2sOp::SendMessage {
+                                        request_id,
+                                        agent_id,
+                                        text,
+                                        message_id: client_message_id,
+                                        active_turn_behavior,
+                                        images: img_pairs,
+                                    });
                                 }
                                 UiCommand::SearchGithubRepos { query } => {
                                     let req_id = next_req_id("ghrepo");
                                     let payload = build_github_search_repositories(&req_id, &query, 30);
                                     requests.github_queries.insert(req_id, query);
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::DirectorySuggestions { query } => {
                                     let req_id = next_req_id("dirsug");
                                     let payload = build_directory_suggestions(&req_id, &query);
                                     requests.dir_queries.insert(req_id, query);
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::BranchSuggestions { cwd, query } => {
                                     let req_id = next_req_id("brsug");
                                     let payload = build_branch_suggestions(&req_id, &cwd, &query);
                                     requests.branch_queries.insert(req_id, (cwd, query));
-                                    pending_batch.push(payload);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
                                 UiCommand::ObserveTerminal { terminal_id, generation, rows, cols } => {
                                     if let Some(release) = requests.terminal.take().and_then(|old| old.release()) {
-                                        pending_batch.push(release);
+                                        pending_ops.push(TpC2sOp::RawJson(release));
                                     }
                                     if let Some(terminal_id) = terminal_id {
                                         let request_id = next_req_id("terminal");
@@ -1312,14 +1769,14 @@ async fn run_client_loop(
                                         requests.terminal = Some(TerminalObservation {
                                             terminal_id, request_id, generation, subscription: None,
                                         });
-                                        pending_batch.push(message);
+                                        pending_ops.push(TpC2sOp::RawJson(message));
                                     }
                                 }
-                                UiCommand::CreateTerminal { cwd, rows, cols } => {
+                                UiCommand::CreateTerminal { cwd, rows, cols, quick } => {
                                     let request_id = next_req_id("terminal_new");
-                                    let message = crate::protocol::build_create_terminal(&request_id, &cwd, rows, cols);
-                                    requests.terminal_create.insert(request_id, cwd);
-                                    pending_batch.push(message);
+                                    let message = crate::protocol::build_create_terminal(&request_id, &cwd, rows, cols, quick.as_ref());
+                                    requests.terminal_create.insert(request_id, (cwd, quick));
+                                    pending_ops.push(TpC2sOp::RawJson(message));
                                 }
                                 other => {
                                     let sent = match &other {
@@ -1345,7 +1802,7 @@ async fn run_client_loop(
                                         });
                                     }
                                     if let Some(payload) = payload {
-                                        pending_batch.push(payload);
+                                        pending_ops.push(TpC2sOp::RawJson(payload));
                                     }
                                 }
                             }
@@ -1353,8 +1810,8 @@ async fn run_client_loop(
                             if send_failed {
                                 break;
                             }
-                            if !pending_batch.is_empty()
-                                && socket.send_json_batch(&pending_batch).await.is_err()
+                            if !pending_ops.is_empty()
+                                && socket.send_ops_batch(&pending_ops).await.is_err()
                             {
                                 break;
                             }
@@ -1371,6 +1828,12 @@ async fn run_client_loop(
                                     if requests.turbopaseo_version > 0 && !socket.is_turbopaseo() {
                                         socket.enable_turbopaseo(requests.turbopaseo_version);
                                     }
+                                    if requests.pending_shm_fd_pass {
+                                        requests.pending_shm_fd_pass = false;
+                                        let _ = socket.upgrade_to_shm_fd().await;
+                                    } else if let Some(shm_path) = requests.pending_shm_path.take() {
+                                        let _ = socket.upgrade_to_shm(&shm_path).await;
+                                    }
                                     if let Some(follow_ups) = follow_ups
                                         && socket.send_json_batch(&follow_ups).await.is_err()
                                     {
@@ -1379,16 +1842,31 @@ async fn run_client_loop(
                                 }
                                 Some(Ok(Message::Binary(frame))) => {
                                     if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(&frame) {
-                                        tp_out.clear();
-                                        match socket.decode_tp_frame(&frame, &mut tp_out) {
+                                        let mut follow_ups = Vec::new();
+                                        let mut batch: Vec<DaemonEvent> = Vec::new();
+                                        let mut direct_emitted = false;
+                                        match socket.decode_tp_frame_ref(&frame, |msg| {
+                                            if let Some(mut more) = handle_inbound_tp_ref(
+                                                msg,
+                                                &mut batch,
+                                                &mut direct_emitted,
+                                                &event_tx,
+                                                &egui_ctx,
+                                                &mut requests,
+                                            ) {
+                                                follow_ups.append(&mut more);
+                                            }
+                                        }) {
                                             Ok(()) => {
-                                                let mut follow_ups = Vec::new();
-                                                for msg in tp_out.drain(..) {
-                                                    if let Some(mut more) = handle_inbound_tp_message(
-                                                        msg, &event_tx, &egui_ctx, &mut requests,
-                                                    ) {
-                                                        follow_ups.append(&mut more);
-                                                    }
+                                                // Deliver whole TP3 super-frame in 1 channel send + 1 repaint wake
+                                                let sent_batch = !batch.is_empty();
+                                                if batch.len() == 1 {
+                                                    let _ = event_tx.send(batch.pop().unwrap());
+                                                } else if batch.len() > 1 {
+                                                    let _ = event_tx.send(DaemonEvent::Batch(batch));
+                                                }
+                                                if sent_batch || direct_emitted {
+                                                    egui_ctx.request_repaint();
                                                 }
                                                 if !follow_ups.is_empty()
                                                     && socket.send_json_batch(&follow_ups).await.is_err()
@@ -1412,6 +1890,13 @@ async fn run_client_loop(
                                     let _ = socket.send(Message::Pong(data)).await;
                                 }
                                 Some(Ok(Message::Close(frame))) => {
+                                    save_sqlite_snapshot_async(
+                                        url.clone(),
+                                        requests.resume_epoch.clone(),
+                                        requests.resume_seq,
+                                        requests.cached_agents.clone(),
+                                        requests.cached_workspaces.clone(),
+                                    );
                                     let reason = frame
                                         .map(|f| f.reason.to_string())
                                         .filter(|s| !s.is_empty())
@@ -1438,6 +1923,15 @@ async fn run_client_loop(
                         }
                         _ = ping_interval.tick() => {
                             let now = tokio::time::Instant::now();
+                            requests.detaches.retain(|_, (agent_id, deadline)| {
+                                if now < *deadline {
+                                    return true;
+                                }
+                                emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
+                                    agent_id: agent_id.clone(), result: Err("Daemon reply timed out".into()),
+                                });
+                                false
+                            });
                             requests.archives.retain(|_, (target, deadline)| {
                                 if now < *deadline {
                                     return true;
@@ -1480,6 +1974,11 @@ async fn run_client_loop(
                     }
                 }
 
+                for (_, (agent_id, _)) in requests.detaches.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
+                        agent_id, result: Err("Connection dropped before the daemon answered".into()),
+                    });
+                }
                 for (_, (target, _)) in requests.archives.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
                         target, result: Err("Connection dropped before the daemon answered".into()),
@@ -1507,6 +2006,9 @@ async fn run_client_loop(
                         password = new_pw;
                         backoff = Duration::from_millis(250);
                     }
+                    UiCommand::DetachAgent(agent_id) => emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
+                        agent_id, result: Err("Daemon is disconnected".into()),
+                    }),
                     UiCommand::Archive(target) => emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
                         target, result: Err("Daemon is disconnected".into()),
                     }),
@@ -1712,6 +2214,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::CreateTerminal { .. }
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
+        | UiCommand::DetachAgent(_)
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
         | UiCommand::PluginReloadAgent { .. }
@@ -1752,6 +2255,132 @@ fn emit_timeline_result(
         }
     };
     emit(tx, ctx, event);
+}
+
+/// Zero-copy visitor dispatcher for `decode_tp_frame_ref`: collects hot streaming, delta, PTY,
+/// and pong events into a single per-super-frame batch (1 channel send + 1 repaint wake).
+fn handle_inbound_tp_ref(
+    msg: TpInboundRef<'_>,
+    batch: &mut Vec<DaemonEvent>,
+    direct_emitted: &mut bool,
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    requests: &mut Requests,
+) -> Option<Vec<String>> {
+    match msg {
+        TpInboundRef::Pong { client_sent_at, .. } => {
+            let rtt = now_millis().saturating_sub(client_sent_at) as u32;
+            batch.push(DaemonEvent::RttMs(rtt));
+            None
+        }
+        TpInboundRef::JournalSync(seq) => {
+            if seq > requests.resume_seq {
+                requests.resume_seq = seq;
+            }
+            None
+        }
+        TpInboundRef::DiffChunk { path, hunks, done } => {
+            batch.push(DaemonEvent::DiffChunk {
+                path: path.to_owned(),
+                hunks: hunks.to_vec(),
+                done,
+            });
+            None
+        }
+        TpInboundRef::TerminalOutput { slot, data } => {
+            if let Some(terminal) = &requests.terminal
+                && terminal.subscription.as_ref().is_some_and(|(s, _)| *s == slot)
+            {
+                batch.push(DaemonEvent::TerminalFrame {
+                    generation: terminal.generation,
+                    frame: crate::protocol::TerminalFrame::Output(data.to_vec()),
+                });
+            }
+            None
+        }
+        TpInboundRef::RawBinary(bytes) => {
+            *direct_emitted = true;
+            handle_inbound_frame(bytes, tx, ctx, requests).map(|release| vec![release])
+        }
+        TpInboundRef::AgentStreamText {
+            agent_id,
+            timestamp,
+            epoch,
+            seq,
+            kind,
+            message_id,
+            client_message_id,
+            text,
+        } => {
+            let item = match kind {
+                0 => TimelineItem::AssistantMessage {
+                    text: text.to_owned(),
+                    message_id: message_id.map(str::to_owned),
+                },
+                1 => TimelineItem::Reasoning { text: text.to_owned() },
+                _ => TimelineItem::UserMessage {
+                    text: text.to_owned(),
+                    message_id: message_id.map(str::to_owned),
+                    client_message_id: client_message_id.map(str::to_owned),
+                    images: Vec::new(),
+                },
+            };
+            if let Some(band) = &requests.band {
+                band.hear(agent_id, &item);
+            }
+            let at = seq.map(|seq| TimelineCursor { epoch: epoch.to_owned(), seq });
+            let live = LiveItem::new(item, timestamp.to_iso_string(), at);
+            batch.push(DaemonEvent::TimelineStreamItem { agent_id: agent_id.to_owned(), live });
+            None
+        }
+        TpInboundRef::AgentFastDelta {
+            id,
+            is_status,
+            updated_at,
+            status,
+            last_usage,
+            waiting_on,
+            requires_attention,
+        } => {
+            if !is_status
+                && let Some(band) = &requests.band
+                && let Some(st) = status
+            {
+                band.set_status(id, crate::protocol::AgentStatus::from_wire(st));
+            }
+            batch.push(DaemonEvent::AgentFastDelta(AgentFastDelta {
+                id: Arc::from(id),
+                is_status,
+                updated_at: updated_at.map(|t| t.to_owned_tp()),
+                status: status.map(Arc::from),
+                last_usage: last_usage.map(Box::new),
+                waiting_on,
+                requires_attention,
+                session_metrics: None,
+            }));
+            None
+        }
+        TpInboundRef::WorkspaceFastDelta {
+            id,
+            status,
+            activity_at,
+            updated_at,
+            diff_stat,
+        } => {
+            batch.push(DaemonEvent::WorkspaceFastDelta(WorkspaceFastDelta {
+                id: Arc::from(id),
+                status: status.map(Arc::from),
+                activity_at: activity_at.map(|t| t.to_owned_tp()),
+                updated_at: updated_at.map(|t| t.to_owned_tp()),
+                diff_stat,
+            }));
+            None
+        }
+        TpInboundRef::Owned(owned) => {
+            *direct_emitted = true;
+            handle_inbound_tp_message(owned, tx, ctx, requests)
+        }
+    }
 }
 
 fn handle_inbound_tp_message(
@@ -1869,6 +2498,16 @@ fn handle_inbound_tp_message(
                     },
                 );
             }
+            None
+        }
+        TpInboundMessage::JournalSync(seq) => {
+            if seq > requests.resume_seq {
+                requests.resume_seq = seq;
+            }
+            None
+        }
+        TpInboundMessage::DiffChunk { path, hunks, done } => {
+            emit(tx, ctx, DaemonEvent::DiffChunk { path, hunks, done });
             None
         }
         TpInboundMessage::AgentUpsert { agent, project, is_status } => {
@@ -1989,6 +2628,7 @@ fn handle_inbound_tp_message(
                 }
             }
             if !list.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
+                requests.cached_agents = list.iter().map(|(a, _)| CachedAgentRow::from_snapshot(a)).collect();
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             }
             for d in fast_deltas {
@@ -2014,6 +2654,9 @@ fn handle_inbound_tp_message(
                     WorkspaceOrDelta::FastDelta(d) => fast_deltas.push(d),
                     WorkspaceOrDelta::Delta(d) => deltas.push(d),
                 }
+            }
+            if !full.is_empty() {
+                requests.cached_workspaces = full.iter().map(CachedWorkspaceRow::from_descriptor).collect();
             }
             if !full.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
                 emit(
@@ -2266,6 +2909,17 @@ fn handle_inbound_session_value(
             }
             return None;
         }
+        "agent.detach.response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some((agent_id, _)) = request_id.and_then(|id| requests.detaches.remove(id)) {
+                let result = if payload.get("accepted").and_then(Value::as_bool) == Some(true) {
+                    Ok(())
+                } else {
+                    Err(payload.get("error").and_then(Value::as_str).unwrap_or("Request failed").to_owned())
+                };
+                emit(tx, ctx, DaemonEvent::DetachAnswered { agent_id, result });
+            }
+        }
         "agent.queue.update" => emit(tx, ctx, DaemonEvent::QueueUpdate(payload.clone())),
         "agent.background_work.update" => {
             if let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) {
@@ -2289,18 +2943,64 @@ fn handle_inbound_session_value(
             if status_kind == "server_info"
                 && let Ok(info) = serde_json::from_value::<ServerInfo>(payload.clone())
             {
-                requests.turbopaseo_version =
-                    negotiate_protocol_version(info.features.turbopaseo);
+                requests.turbopaseo_version = info.wire_protocol_version();
+                requests.pending_shm_fd_pass = info.tp3_shm.as_ref().is_some_and(|s| s.fd_pass);
+                requests.pending_shm_path = info
+                    .tp3_shm
+                    .as_ref()
+                    .and_then(|s| s.path.clone())
+                    .filter(|s| !s.is_empty());
+                let mut delta_resumed = false;
+                if let Some(resume) = payload
+                    .get("resume")
+                    .or_else(|| payload.pointer("/features/resume"))
+                {
+                    if let Some(ep) = resume.get("epoch").and_then(Value::as_str) {
+                        requests.resume_epoch = Some(ep.to_owned());
+                    }
+                    if let Some(seq) = resume.get("seq").and_then(Value::as_u64) {
+                        requests.resume_seq = seq;
+                    }
+                    if resume.get("resumed").and_then(Value::as_bool) == Some(true)
+                        && requests.had_bootstrap
+                    {
+                        delta_resumed = true;
+                    }
+                }
                 emit(tx, ctx, DaemonEvent::Connected(info));
+                if delta_resumed {
+                    // Daemon already replayed missed deltas into the TP3 stream; only refresh subscriptions.
+                    let mut minimal = vec![build_set_event_subscriptions(
+                        &next_req_id("subev"),
+                        !requests.no_alerts,
+                    )];
+                    if let Some(ref host) = requests.browser_host {
+                        minimal.push(build_browser_host_register(
+                            &next_req_id("bhost"),
+                            &host.identity.label,
+                            &host.identity.instance_id,
+                        ));
+                    }
+                    return Some(minimal);
+                }
+                requests.had_bootstrap = true;
                 let sub_req = next_req_id("prpc");
                 requests.plugin_rpcs.insert(
                     sub_req.clone(),
-                    ("paseo-subscriptions".into(), "subscriptions.state".into()),
+                    PluginRpcRequest {
+                        plugin_id: "paseo-subscriptions".into(),
+                        method: "subscriptions.state".into(),
+                        refresh_usage: false,
+                    },
                 );
                 let alias_req = next_req_id("prpc");
                 requests.plugin_rpcs.insert(
                     alias_req.clone(),
-                    ("paseo-alias".into(), "settings.aliases.read".into()),
+                    PluginRpcRequest {
+                        plugin_id: "paseo-alias".into(),
+                        method: "settings.aliases.read".into(),
+                        refresh_usage: false,
+                    },
                 );
                 let sched_req = next_req_id("sched_list");
                 requests
@@ -2474,14 +3174,15 @@ fn handle_inbound_session_value(
                         output,
                     },
                 );
-            } else if let Some((plugin_id, method)) = requests.plugin_rpcs.remove(req_id) {
+            } else if let Some(req) = requests.plugin_rpcs.remove(req_id) {
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 emit(
                     tx,
                     ctx,
                     DaemonEvent::PluginRpcResponse {
-                        plugin_id,
-                        method,
+                        plugin_id: req.plugin_id,
+                        method: req.method,
+                        refresh_usage: req.refresh_usage,
                         output,
                     },
                 );
@@ -3165,13 +3866,13 @@ fn handle_inbound_session_value(
         }
         "create_terminal_response" => {
             if let Some(request) = payload.get("requestId").and_then(Value::as_str)
-                && let Some(cwd) = requests.terminal_create.remove(request)
+                && let Some((cwd, quick)) = requests.terminal_create.remove(request)
             {
                 let result = payload.get("terminal")
                     .and_then(|terminal| serde_json::from_value(terminal.clone()).ok())
                     .ok_or_else(|| payload.get("error").and_then(Value::as_str)
                         .unwrap_or("Could not create terminal").to_owned());
-                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, result });
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, result });
             }
         }
         "schedule/list/response" => {
@@ -3339,6 +4040,10 @@ fn handle_inbound_session_value(
                 });
             } else if let Some(request_id) = req_id.filter(|id| id.starts_with("arenaread-")) {
                 emit(tx, ctx, DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result: Err(reason) });
+            } else if let Some((cwd, quick)) = req_id.and_then(|id| requests.terminal_create.remove(id)) {
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, result: Err(reason) });
+            } else if let Some((agent_id, _)) = req_id.and_then(|id| requests.detaches.remove(id)) {
+                emit(tx, ctx, DaemonEvent::DetachAnswered { agent_id, result: Err(reason) });
             } else if requests.archives.contains_key(req_id.unwrap_or_default()) {
                 requests.answer_archive(req_id, Err(reason), tx, ctx);
             } else if let Some((client_message_id, is_switch)) = requests.answered(req_id) {
@@ -3375,6 +4080,17 @@ fn handle_inbound_session_value(
                         method,
                         call,
                         output: Err(reason),
+                    },
+                );
+            } else if let Some(req) = req_id.and_then(|id| requests.plugin_rpcs.remove(id)) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::PluginRpcFailed {
+                        plugin_id: req.plugin_id,
+                        method: req.method,
+                        refresh_usage: req.refresh_usage,
+                        reason,
                     },
                 );
             } else if requests.is_diff(req_id) {
@@ -4279,5 +4995,88 @@ mod tests {
             [DaemonEvent::DictationError { dictation_id, error, retryable: false }]
                 if dictation_id == "d-1" && error == "STT unavailable"
         ));
+    }
+
+    #[test]
+    fn plugin_rpc_tracks_usage_refresh_and_failures() {
+        let mut requests = Requests::default();
+        requests.plugin_rpcs.insert(
+            "prpc-bg".into(),
+            PluginRpcRequest {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: false,
+            },
+        );
+        requests.plugin_rpcs.insert(
+            "prpc-refresh".into(),
+            PluginRpcRequest {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: true,
+            },
+        );
+        requests.plugin_rpcs.insert(
+            "prpc-fail".into(),
+            PluginRpcRequest {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: true,
+            },
+        );
+
+        let (bg_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "plugin.rpc.invoke.response",
+                "payload": { "requestId": "prpc-bg", "output": { "accounts": [] } }
+            }),
+        );
+        assert!(matches!(
+            bg_events.as_slice(),
+            [DaemonEvent::PluginRpcResponse {
+                plugin_id,
+                method,
+                refresh_usage: false,
+                ..
+            }] if plugin_id == "paseo-subscriptions" && method == "subscriptions.state"
+        ));
+
+        let (refresh_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "plugin.rpc.invoke.response",
+                "payload": { "requestId": "prpc-refresh", "output": { "accounts": [] } }
+            }),
+        );
+        assert!(matches!(
+            refresh_events.as_slice(),
+            [DaemonEvent::PluginRpcResponse {
+                plugin_id,
+                method,
+                refresh_usage: true,
+                ..
+            }] if plugin_id == "paseo-subscriptions" && method == "subscriptions.state"
+        ));
+
+        let (fail_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "rpc_error",
+                "payload": { "requestId": "prpc-fail", "error": "upstream timed out" }
+            }),
+        );
+        assert!(matches!(
+            fail_events.as_slice(),
+            [DaemonEvent::PluginRpcFailed {
+                plugin_id,
+                method,
+                refresh_usage: true,
+                reason,
+            }] if plugin_id == "paseo-subscriptions"
+                && method == "subscriptions.state"
+                && reason == "upstream timed out"
+        ));
+        assert!(requests.plugin_rpcs.is_empty());
     }
 }

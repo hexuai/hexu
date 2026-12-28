@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::client::{TimelinePage, UiCommand, next_req_id};
@@ -10,14 +11,14 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_TEXT_BYTES: usize = 32 * 1024;
 const HISTORY_LIMIT: u32 = 200;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelChoice {
     pub provider: String,
     pub model: Option<String>,
 }
 
 impl ModelChoice {
-    fn is_available(&self, providers: &[ProviderSnapshotEntry]) -> bool {
+    pub fn is_available(&self, providers: &[ProviderSnapshotEntry]) -> bool {
         providers.iter().any(|provider| {
             provider.provider == self.provider
                 && available(provider)
@@ -37,11 +38,19 @@ pub fn available(provider: &ProviderSnapshotEntry) -> bool {
 }
 
 #[derive(Default)]
-pub struct Arena {
+pub struct ArenaSession {
     pub prompt: String,
     pub workspace: Option<String>,
     pub choices: [ModelChoice; 3],
     pub round: Option<Round>,
+}
+
+#[derive(Default)]
+pub struct Arena {
+    /// Arena sessions pinned to workspaces, keyed by workspace ID.
+    sessions: BTreeMap<String, ArenaSession>,
+    /// Fallback session when no workspace is active.
+    unpinned: ArenaSession,
     // Creation can succeed after a stop or a request timeout.
     cancelled_creates: Vec<String>,
 }
@@ -93,7 +102,7 @@ impl Stage {
     }
 }
 
-impl Arena {
+impl ArenaSession {
     pub fn start_error(&self, state: &AppState) -> Option<&'static str> {
         if !matches!(state.connection, ConnectionState::Connected(_)) {
             return Some("Connect to a daemon to start a round.");
@@ -122,6 +131,96 @@ impl Arena {
         None
     }
 
+    fn stop(&mut self, cancelled_creates: &mut Vec<String>) -> Vec<UiCommand> {
+        let Some(round) = self.round.as_mut() else {
+            return Vec::new();
+        };
+        let mut commands = Vec::new();
+        for role in &mut round.roles {
+            if !role.stage.pending() {
+                continue;
+            }
+            if let Stage::Creating(id, _) = &role.stage {
+                cancelled_creates.push(id.clone());
+            }
+            if matches!(role.stage, Stage::Running)
+                && let Some(id) = &role.agent_id
+            {
+                commands.push(UiCommand::CancelAgent {
+                    agent_id: id.clone(),
+                });
+            }
+            role.stage = Stage::Failed("Round stopped.".into());
+        }
+        commands
+    }
+}
+
+impl Arena {
+    pub fn open_in_workspace(&mut self, workspace_id: Option<&str>) {
+        if let Some(id) = workspace_id {
+            let entry = self.sessions.entry(id.to_owned()).or_default();
+            entry.workspace = Some(id.to_owned());
+        }
+    }
+
+    pub fn is_pinned_to(&self, workspace_id: &str) -> bool {
+        self.sessions.contains_key(workspace_id)
+    }
+
+    pub fn is_pinned_for_active(&self, workspace_id: Option<&str>) -> bool {
+        workspace_id.is_some_and(|id| self.is_pinned_to(id))
+    }
+
+    pub fn pinned_workspaces(&self) -> Vec<String> {
+        self.sessions.keys().cloned().collect()
+    }
+
+    pub fn restore_pinned_workspaces(&mut self, workspaces: Vec<String>) {
+        for id in workspaces {
+            if !id.is_empty() {
+                let entry = self.sessions.entry(id.clone()).or_default();
+                entry.workspace = Some(id);
+            }
+        }
+    }
+
+    pub fn session(&self, workspace_id: Option<&str>) -> &ArenaSession {
+        workspace_id
+            .and_then(|id| self.sessions.get(id))
+            .unwrap_or(&self.unpinned)
+    }
+
+    pub fn session_mut(&mut self, workspace_id: Option<&str>) -> &mut ArenaSession {
+        if let Some(id) = workspace_id
+            && self.sessions.contains_key(id)
+        {
+            return self.sessions.get_mut(id).expect("checked contains_key");
+        }
+        &mut self.unpinned
+    }
+
+    pub fn close_workspace(&mut self, workspace_id: &str) -> Vec<UiCommand> {
+        let Some(mut session) = self.sessions.remove(workspace_id) else {
+            return Vec::new();
+        };
+        session.stop(&mut self.cancelled_creates)
+    }
+
+    pub fn stop_for(&mut self, workspace_id: Option<&str>) -> Vec<UiCommand> {
+        let cancelled = &mut self.cancelled_creates;
+        let session = workspace_id
+            .and_then(|id| self.sessions.get_mut(id))
+            .unwrap_or(&mut self.unpinned);
+        session.stop(cancelled)
+    }
+
+    fn all_sessions_mut(&mut self) -> impl Iterator<Item = &mut ArenaSession> {
+        self.sessions
+            .values_mut()
+            .chain(std::iter::once(&mut self.unpinned))
+    }
+
     pub fn on_created(
         &mut self,
         id: &str,
@@ -138,12 +237,14 @@ impl Arena {
                 agent_id: id.to_owned(),
             });
         }
-        let role = self
-            .round
-            .as_mut()?
-            .roles
-            .iter_mut()
-            .find(|role| matches!(&role.stage, Stage::Creating(request, _) if request == id))?;
+        let role = self.all_sessions_mut().find_map(|session| {
+            session
+                .round
+                .as_mut()?
+                .roles
+                .iter_mut()
+                .find(|role| matches!(&role.stage, Stage::Creating(request, _) if request == id))
+        })?;
         role.agent_id = agent_id.map(ToOwned::to_owned);
         role.stage = match (agent_id, error) {
             (_, Some(error)) => Stage::Failed(error),
@@ -154,12 +255,13 @@ impl Arena {
     }
 
     pub fn on_history(&mut self, id: &str, result: Result<TimelinePage, String>) {
-        let Some(role) = self
-            .round
-            .iter_mut()
-            .flat_map(|round| &mut round.roles)
-            .find(|role| matches!(&role.stage, Stage::Reading(request, _) if request == id))
-        else {
+        let Some(role) = self.all_sessions_mut().find_map(|session| {
+            session
+                .round
+                .iter_mut()
+                .flat_map(|round| &mut round.roles)
+                .find(|role| matches!(&role.stage, Stage::Reading(request, _) if request == id))
+        }) else {
             return;
         };
         role.stage = match result.and_then(|page| extract_answer(&page, &role.input)) {
@@ -169,137 +271,146 @@ impl Arena {
     }
 
     pub fn on_agent_stopped(&mut self, agent_id: &str, reason: &str) {
-        if let Some(role) = self
-            .round
-            .iter_mut()
-            .flat_map(|round| &mut round.roles)
-            .find(|role| role.agent_id.as_deref() == Some(agent_id) && role.stage.pending())
-        {
-            role.stage = Stage::Failed(reason.into());
+        for session in self.all_sessions_mut() {
+            if let Some(role) = session
+                .round
+                .iter_mut()
+                .flat_map(|round| &mut round.roles)
+                .find(|role| role.agent_id.as_deref() == Some(agent_id) && role.stage.pending())
+            {
+                role.stage = Stage::Failed(reason.into());
+            }
         }
     }
 
     pub fn disconnected(&mut self) {
         self.cancelled_creates.clear();
-        if let Some(round) = self.round.as_mut() {
-            for role in &mut round.roles {
-                if role.stage.pending() {
-                    role.stage = Stage::Failed(
-                        "Connection lost. Check the agent chat after reconnecting.".into(),
-                    );
+        for session in self.all_sessions_mut() {
+            if let Some(round) = session.round.as_mut() {
+                for role in &mut round.roles {
+                    if role.stage.pending() {
+                        role.stage = Stage::Failed(
+                            "Connection lost. Check the agent chat after reconnecting.".into(),
+                        );
+                    }
                 }
             }
         }
-    }
-
-    pub fn stop(&mut self) -> Vec<UiCommand> {
-        let Some(round) = self.round.as_mut() else {
-            return Vec::new();
-        };
-        let mut commands = Vec::new();
-        for role in &mut round.roles {
-            if !role.stage.pending() {
-                continue;
-            }
-            if let Stage::Creating(id, _) = &role.stage {
-                self.cancelled_creates.push(id.clone());
-            }
-            if matches!(role.stage, Stage::Running)
-                && let Some(id) = &role.agent_id
-            {
-                commands.push(UiCommand::CancelAgent {
-                    agent_id: id.clone(),
-                });
-            }
-            role.stage = Stage::Failed("Round stopped.".into());
-        }
-        commands
     }
 }
 
 pub fn start(state: &mut AppState) {
-    if state.arena.round.as_ref().is_some_and(Round::active)
-        || state.arena.start_error(state).is_some()
-    {
+    let ws_id = state.selected_workspace_id.clone();
+    let session = state.arena.session(ws_id.as_deref());
+    if session.round.as_ref().is_some_and(Round::active) || session.start_error(state).is_some() {
         return;
     }
-    let workspace = &state.workspaces[state.arena.workspace.as_ref().unwrap()];
-    let mut round = Round {
-        prompt: state.arena.prompt.trim().to_owned(),
-        cwd: workspace.directory().to_owned(),
-        workspace: workspace.id.clone(),
-        roles: state.arena.choices.clone().map(|choice| Participant {
-            choice,
-            agent_id: None,
-            stage: Stage::Waiting,
-            input: String::new(),
-        }),
+    let Some(target_ws) = session
+        .workspace
+        .as_ref()
+        .and_then(|id| state.workspaces.get(id))
+    else {
+        return;
     };
-    for i in 0..2 {
-        round.roles[i].input = proposal_prompt(&round.prompt);
-        state.send_cmd(launch(&mut round, i, Instant::now()));
+    let cwd = target_ws.directory().to_owned();
+    let workspace = target_ws.id.clone();
+    let (round, commands) = {
+        let session = state.arena.session_mut(ws_id.as_deref());
+        let mut round = Round {
+            prompt: session.prompt.trim().to_owned(),
+            cwd,
+            workspace,
+            roles: session.choices.clone().map(|choice| Participant {
+                choice,
+                agent_id: None,
+                stage: Stage::Waiting,
+                input: String::new(),
+            }),
+        };
+        let now = Instant::now();
+        let mut commands = Vec::with_capacity(2);
+        for i in 0..2 {
+            round.roles[i].input = proposal_prompt(&round.prompt);
+            commands.push(launch(&mut round, i, now));
+        }
+        (round, commands)
+    };
+    state.arena.session_mut(ws_id.as_deref()).round = Some(round);
+    for command in commands {
+        state.send_cmd(command);
     }
-    state.arena.round = Some(round);
 }
 
 pub fn tick(state: &mut AppState, ctx: &egui::Context) {
-    let Some(round) = state.arena.round.as_mut().filter(|round| round.active()) else {
-        return;
-    };
     let now = Instant::now();
     let mut commands = Vec::new();
-    for role in &mut round.roles {
-        if role
-            .stage
-            .deadline()
-            .is_some_and(|deadline| now >= deadline)
-        {
-            if let Stage::Creating(id, _) = &role.stage {
-                state.arena.cancelled_creates.push(id.clone());
-            }
-            role.stage =
-                Stage::Failed("Daemon request timed out. Check the agent chat for details.".into());
-        }
-        if !matches!(role.stage, Stage::Running) {
+    let mut next_deadline: Option<Instant> = None;
+    let Arena {
+        sessions,
+        unpinned,
+        cancelled_creates,
+    } = &mut state.arena;
+    for session in sessions.values_mut().chain(std::iter::once(unpinned)) {
+        let Some(round) = session.round.as_mut().filter(|round| round.active()) else {
             continue;
-        }
-        let Some(id) = &role.agent_id else { continue };
-        match state.agents.get(id).map(|entry| &entry.snapshot) {
-            Some(snapshot) => {
-                if let Some(error) = finished_error(snapshot) {
-                    role.stage = Stage::Failed(error);
-                } else if snapshot.is_finished() {
-                    let request_id = next_req_id("arenaread");
-                    role.stage = Stage::Reading(request_id.clone(), now + REQUEST_TIMEOUT);
-                    commands.push(UiCommand::ArenaRead {
-                        request_id,
-                        agent_id: id.clone(),
-                        limit: HISTORY_LIMIT,
-                    });
+        };
+        for role in &mut round.roles {
+            if role
+                .stage
+                .deadline()
+                .is_some_and(|deadline| now >= deadline)
+            {
+                if let Stage::Creating(id, _) = &role.stage {
+                    cancelled_creates.push(id.clone());
                 }
+                role.stage = Stage::Failed(
+                    "Daemon request timed out. Check the agent chat for details.".into(),
+                );
             }
-            None => role.stage = Stage::Failed("Agent is missing from the workspace.".into()),
+            if !matches!(role.stage, Stage::Running) {
+                continue;
+            }
+            let Some(id) = &role.agent_id else { continue };
+            match state.agents.get(id).map(|entry| &entry.snapshot) {
+                Some(snapshot) => {
+                    if let Some(error) = finished_error(snapshot) {
+                        role.stage = Stage::Failed(error);
+                    } else if snapshot.is_finished() {
+                        let request_id = next_req_id("arenaread");
+                        role.stage = Stage::Reading(request_id.clone(), now + REQUEST_TIMEOUT);
+                        commands.push(UiCommand::ArenaRead {
+                            request_id,
+                            agent_id: id.clone(),
+                            limit: HISTORY_LIMIT,
+                        });
+                    }
+                }
+                None => role.stage = Stage::Failed("Agent is missing from the workspace.".into()),
+            }
+        }
+        if matches!(round.roles[2].stage, Stage::Waiting) {
+            match (&round.roles[0].stage, &round.roles[1].stage) {
+                (Stage::Answer(first), Stage::Answer(second)) => {
+                    round.roles[2].input = judge_prompt(&round.prompt, first, second);
+                    commands.push(launch(round, 2, now));
+                }
+                (Stage::Failed(_), _) | (_, Stage::Failed(_)) => {
+                    round.roles[2].stage =
+                        Stage::Failed("Judging requires two completed proposals.".into());
+                }
+                _ => {}
+            }
+        }
+        if let Some(deadline) = round
+            .roles
+            .iter()
+            .filter_map(|role| role.stage.deadline())
+            .min()
+        {
+            next_deadline = Some(next_deadline.map_or(deadline, |best| best.min(deadline)));
         }
     }
-    if matches!(round.roles[2].stage, Stage::Waiting) {
-        match (&round.roles[0].stage, &round.roles[1].stage) {
-            (Stage::Answer(first), Stage::Answer(second)) => {
-                round.roles[2].input = judge_prompt(&round.prompt, first, second);
-                commands.push(launch(round, 2, now));
-            }
-            (Stage::Failed(_), _) | (_, Stage::Failed(_)) => {
-                round.roles[2].stage =
-                    Stage::Failed("Judging requires two completed proposals.".into());
-            }
-            _ => {}
-        }
-    }
-    if let Some(deadline) = round
-        .roles
-        .iter()
-        .filter_map(|role| role.stage.deadline())
-        .min()
-    {
+    if let Some(deadline) = next_deadline {
         ctx.request_repaint_after(deadline.saturating_duration_since(now));
     }
     for command in commands {
@@ -323,6 +434,8 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
             subscription_account_id: None,
             initial_prompt: Some(role.input.clone()),
             images: Vec::new(),
+            agent_id: None,
+            title: None,
         },
     }
 }
@@ -347,7 +460,7 @@ pub fn prefer_create_snapshot(current: &AgentSnapshot, created: &AgentSnapshot) 
         || current.updated_at < created.updated_at
 }
 
-fn finished_error(snapshot: &AgentSnapshot) -> Option<String> {
+pub fn finished_error(snapshot: &AgentSnapshot) -> Option<String> {
     if snapshot.is_running() || snapshot.has_pending_permissions() {
         return None;
     }
@@ -495,9 +608,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        state.arena.workspace = Some("ws".into());
-        state.arena.prompt = "question".into();
-        state.arena.choices = std::array::from_fn(|_| ModelChoice {
+        state.selected_workspace_id = Some("ws".into());
+        state.arena.open_in_workspace(Some("ws"));
+        let session = state.arena.session_mut(Some("ws"));
+        session.prompt = "question".into();
+        session.choices = std::array::from_fn(|_| ModelChoice {
             provider: "codex".into(),
             model: None,
         });
@@ -581,36 +696,82 @@ mod tests {
                 ("assistant_message", "A wins"),
             ])),
         );
-        let round = state.arena.round.as_ref().unwrap();
+        let round = state.arena.session(Some("ws")).round.as_ref().unwrap();
         assert!(!round.active());
         assert!(matches!(&round.roles[2].stage, Stage::Answer(answer) if answer == "A wins"));
     }
 
     #[test]
     fn stopping_a_round_cancels_agents_created_after_its_end() {
-        let mut arena = Arena {
-            round: Some(Round {
-                prompt: "question".into(),
-                roles: std::array::from_fn(|index| Participant {
-                    choice: ModelChoice::default(),
-                    agent_id: None,
-                    stage: if index == 0 {
-                        Stage::Creating("arena-old".into(), Instant::now() + REQUEST_TIMEOUT)
-                    } else {
-                        Stage::Waiting
-                    },
-                    input: String::new(),
-                }),
-                cwd: "/repo".into(),
-                workspace: "ws".into(),
+        let mut arena = Arena::default();
+        arena.open_in_workspace(Some("ws"));
+        arena.session_mut(Some("ws")).round = Some(Round {
+            prompt: "question".into(),
+            roles: std::array::from_fn(|index| Participant {
+                choice: ModelChoice::default(),
+                agent_id: None,
+                stage: if index == 0 {
+                    Stage::Creating("arena-old".into(), Instant::now() + REQUEST_TIMEOUT)
+                } else {
+                    Stage::Waiting
+                },
+                input: String::new(),
             }),
-            ..Default::default()
-        };
-        assert!(arena.stop().is_empty());
-        assert!(!arena.round.as_ref().unwrap().active());
-        arena.round = None;
+            cwd: "/repo".into(),
+            workspace: "ws".into(),
+        });
+        assert!(arena.stop_for(Some("ws")).is_empty());
+        assert!(!arena.session(Some("ws")).round.as_ref().unwrap().active());
+        arena.session_mut(Some("ws")).round = None;
         assert!(matches!(
             arena.on_created("arena-old", Some("late"), None),
+            Some(UiCommand::CancelAgent { agent_id }) if agent_id == "late"
+        ));
+    }
+
+    #[test]
+    fn arena_sessions_are_pinned_per_workspace() {
+        let mut arena = Arena::default();
+        assert!(!arena.is_pinned_to("ws-1"));
+        arena.open_in_workspace(Some("ws-1"));
+        assert!(arena.is_pinned_to("ws-1"));
+        assert!(!arena.is_pinned_to("ws-2"));
+        arena.session_mut(Some("ws-1")).prompt = "first".into();
+
+        arena.open_in_workspace(Some("ws-2"));
+        arena.session_mut(Some("ws-2")).prompt = "second".into();
+        assert_eq!(arena.session(Some("ws-1")).prompt, "first");
+        assert_eq!(arena.session(Some("ws-2")).prompt, "second");
+
+        assert!(arena.close_workspace("ws-1").is_empty());
+        assert!(!arena.is_pinned_to("ws-1"));
+        assert!(arena.is_pinned_to("ws-2"));
+        assert_eq!(arena.session(Some("ws-2")).prompt, "second");
+    }
+
+    #[test]
+    fn closing_pinned_workspace_cancels_in_flight_creates() {
+        let mut arena = Arena::default();
+        arena.open_in_workspace(Some("ws-1"));
+        arena.session_mut(Some("ws-1")).round = Some(Round {
+            prompt: "question".into(),
+            roles: std::array::from_fn(|index| Participant {
+                choice: ModelChoice::default(),
+                agent_id: None,
+                stage: if index == 0 {
+                    Stage::Creating("arena-ws1".into(), Instant::now() + REQUEST_TIMEOUT)
+                } else {
+                    Stage::Waiting
+                },
+                input: String::new(),
+            }),
+            cwd: "/repo".into(),
+            workspace: "ws-1".into(),
+        });
+        assert!(arena.close_workspace("ws-1").is_empty());
+        assert!(!arena.is_pinned_to("ws-1"));
+        assert!(matches!(
+            arena.on_created("arena-ws1", Some("late"), None),
             Some(UiCommand::CancelAgent { agent_id }) if agent_id == "late"
         ));
     }

@@ -635,20 +635,28 @@ fn show_wire_strip(ui: &mut Ui, state: &AppState, width: f32, span: &str) {
     };
     let is_tp = tp_ver > 0;
 
-    // Protocol pill + live decode/batching summary header
+    // Protocol pill + live decode/batching/transport summary header
     let header_h = ui_px(20.0);
     let (hdr, _) = ui.allocate_exact_size(Vec2::new(width, header_h), Sense::hover());
+    let transport_tag = match wire.transport_kind {
+        crate::turbopaseo::TP_TRANSPORT_SHM => "SHM",
+        crate::turbopaseo::TP_TRANSPORT_UNIX => "Unix",
+        crate::turbopaseo::TP_TRANSPORT_WT => "WT",
+        _ => "WS",
+    };
     let (badge_label, dot_color, badge_fg) = match &state.connection {
         ConnectionState::Connected(_) if tp_ver >= 3 => {
-            ("TP3 binary", p.accent_bright, p.accent_bright)
+            (format!("TP3 · {transport_tag}"), p.accent_bright, p.accent_bright)
         }
-        ConnectionState::Connected(_) if is_tp => ("TP1 binary", p.accent_bright, p.accent_bright),
-        ConnectionState::Connected(_) => ("Legacy JSON", p.foreground_muted, p.foreground_muted),
-        ConnectionState::Connecting(_) => ("Connecting", p.foreground_muted, p.foreground_muted),
-        ConnectionState::Disconnected(_) => ("Offline", p.foreground_extra_muted, p.foreground_extra_muted),
+        ConnectionState::Connected(_) if is_tp => {
+            (format!("TP1 · {transport_tag}"), p.accent_bright, p.accent_bright)
+        }
+        ConnectionState::Connected(_) => ("Legacy JSON".to_owned(), p.foreground_muted, p.foreground_muted),
+        ConnectionState::Connecting(_) => ("Connecting".to_owned(), p.foreground_muted, p.foreground_muted),
+        ConnectionState::Disconnected(_) => ("Offline".to_owned(), p.foreground_extra_muted, p.foreground_extra_muted),
     };
     let badge_font = ui_font(Weight::Medium, 10.5);
-    let badge_galley = ui.painter().layout_no_wrap(badge_label.to_owned(), badge_font, badge_fg);
+    let badge_galley = ui.painter().layout_no_wrap(badge_label, badge_font, badge_fg);
     let pill_w = 18.0 + badge_galley.size().x + 8.0;
     let pill_rect = Rect::from_min_size(
         Pos2::new(hdr.left(), hdr.center().y - header_h * 0.44),
@@ -689,10 +697,23 @@ fn show_wire_strip(ui: &mut Ui, state: &AppState, width: f32, span: &str) {
         } else {
             format!("{avg_us:.0} µs/msg")
         };
+        let ratio = if wire.rx_uncompressed_bytes > wire.rx_wire_bytes && wire.rx_uncompressed_bytes > 0 {
+            let pct = ((1.0 - wire.rx_wire_bytes as f64 / wire.rx_uncompressed_bytes as f64) * 100.0).round() as u32;
+            format!(" · -{pct}%")
+        } else {
+            String::new()
+        };
+        let batch = if wire.rx_frames > 0 && wire.rx_messages > wire.rx_frames {
+            format!(" · {:.1}x", wire.rx_messages as f64 / wire.rx_frames as f64)
+        } else {
+            String::new()
+        };
         format!(
-            "↓{} ↑{} · {}",
+            "↓{} ↑{}{}{} · {}",
             format_file_size(wire.rx_wire_bytes),
             format_file_size(wire.tx_wire_bytes),
+            ratio,
+            batch,
             dec,
         )
     } else {

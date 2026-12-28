@@ -14,3 +14,8 @@ including to this file. Limit review to affected content and relevant dependenci
 - Prioritize accuracy, completeness, and clarity over brevity. Keep text when
   equivalence is uncertain or the gain is negligible.
 - Verify the diff for omissions, new assumptions, weakened requirements, and behavior changes.
+
+# Tooling
+
+- Always use `bun` instead of `npm` wherever possible.
+- Write scripts in TypeScript (run with `bun`) instead of Python.

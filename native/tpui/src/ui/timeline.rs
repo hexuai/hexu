@@ -4,8 +4,8 @@ use crate::motion;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
 use crate::protocol::{
-    AgentMetric, AgentPermissionRequest, AgentStatus, AgentUsage, PermissionAction, PermissionAnswer, TodoItem, ToolCallDetail,
-    WorkspaceDescriptor,
+    AgentMetric, AgentPermissionRequest, AgentStatus, AgentUsage, PermissionAction, PermissionAnswer,
+    ProviderSubagentDescriptor, TodoItem, ToolCallDetail, WorkspaceDescriptor,
 };
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
@@ -96,7 +96,11 @@ struct AssistantQuote {
 
 impl AssistantQuote {
     fn id(ctx: &egui::Context) -> egui::Id {
-        egui::Id::new(("assistant_quote", ctx.viewport_id()))
+        egui::Id::unique(("assistant_quote", ctx.viewport_id()))
+    }
+
+    fn row_id(ui: &Ui, agent_id: &str, row_id: u64) -> egui::Id {
+        ui.make_persistent_id(("assistant_quote", agent_id, row_id))
     }
 
     fn observe_row(ui: &Ui, row: egui::Id, body: Rect) {
@@ -117,7 +121,12 @@ impl AssistantQuote {
         }
     }
 
-    fn show_button(ui: &mut Ui, p: &Palette, row: egui::Id, source: &str) -> (Response, Option<String>) {
+    fn show_button(
+        ui: &mut Ui,
+        p: &Palette,
+        row: egui::Id,
+        source: &str,
+    ) -> (Response, Option<String>) {
         let id = Self::id(ui.ctx());
         let selected = ui.data(|data| {
             data.get_temp::<Self>(id)
@@ -135,7 +144,9 @@ impl AssistantQuote {
                 data.get_temp_mut_or_default::<Self>(id).quote_held = true;
             });
         }
-        let text = quote.clicked().then(|| selected.as_deref().unwrap_or(source).to_owned());
+        let text = quote
+            .clicked()
+            .then(|| selected.as_deref().unwrap_or(source).to_owned());
         (quote, text)
     }
 }
@@ -151,18 +162,50 @@ impl egui::Plugin for AssistantQuoteSelection {
     fn on_end_pass(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
         let id = AssistantQuote::id(ctx);
-        let (pressed, released, down, shift, pos, multi_click) = ui.input(|input| {
-            let pointer = &input.pointer;
-            let primary = egui::PointerButton::Primary;
-            (
-                pointer.any_pressed(),
-                pointer.button_released(primary),
-                pointer.primary_down(),
-                input.modifiers.shift,
-                pointer.interact_pos(),
-                pointer.button_double_clicked(primary) || pointer.button_triple_clicked(primary),
-            )
-        });
+        let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+        let (pressed, released, down, shift, pos, multi_click, keyboard_selection) =
+            ui.input(|input| {
+                let pointer = &input.pointer;
+                let primary = egui::PointerButton::Primary;
+                let keyboard_selection = input.events.iter().rev().find_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } => match key {
+                        egui::Key::A if modifiers.command => Some(true),
+                        egui::Key::ArrowLeft
+                        | egui::Key::ArrowRight
+                        | egui::Key::ArrowUp
+                        | egui::Key::ArrowDown
+                        | egui::Key::Home
+                        | egui::Key::End => Some(modifiers.shift),
+                        egui::Key::P
+                        | egui::Key::N
+                        | egui::Key::B
+                        | egui::Key::F
+                        | egui::Key::A
+                        | egui::Key::E
+                            if mac && modifiers.ctrl && !modifiers.shift =>
+                        {
+                            Some(false)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                (
+                    pointer.any_pressed(),
+                    pointer.button_released(primary),
+                    pointer.primary_down(),
+                    input.modifiers.shift,
+                    pointer.interact_pos(),
+                    pointer.button_double_clicked(primary)
+                        || pointer.button_triple_clicked(primary),
+                    keyboard_selection,
+                )
+            });
         let has_selection = ctx
             .with_plugin(|state: &mut egui::text_selection::LabelSelectionState| {
                 state.has_selection()
@@ -171,10 +214,16 @@ impl egui::Plugin for AssistantQuoteSelection {
         // The label selection plugin runs first and publishes the rendered selection here.
         let settled = if has_selection {
             ctx.output(|output| {
-                output.commands.iter().rev().find_map(|command| match command {
-                    egui::OutputCommand::TextSelectionSettled(text) => Some(Arc::<str>::from(text.as_str())),
-                    _ => None,
-                })
+                output
+                    .commands
+                    .iter()
+                    .rev()
+                    .find_map(|command| match command {
+                        egui::OutputCommand::TextSelectionSettled(text) => {
+                            Some(Arc::<str>::from(text.as_str()))
+                        }
+                        _ => None,
+                    })
             })
         } else {
             None
@@ -202,18 +251,31 @@ impl egui::Plugin for AssistantQuoteSelection {
             if released {
                 // egui publishes the entire label when the caret has an empty range after a click.
                 selection.made_selection |= multi_click
-                    || selection.press.take().zip(pos).is_some_and(|(start, end)| start != end);
+                    || selection
+                        .press
+                        .take()
+                        .zip(pos)
+                        .is_some_and(|(start, end)| start != end);
             }
             if released && selection.row != pointer_row {
                 selection.row = None;
             }
+            if let Some(selecting) = keyboard_selection {
+                selection.made_selection = selecting;
+                selection.text = None;
+            }
             if selection.row.is_none() || (!has_selection && !down) {
                 selection.row = None;
                 selection.text = None;
-            } else if selection.made_selection && let Some(text) = settled {
+            } else if selection.made_selection
+                && let Some(text) = settled
+            {
                 selection.text = (!text.trim().is_empty()).then_some(text);
             }
-            released && selection.row.is_some() && selection.made_selection && selection.text.is_none()
+            (released || keyboard_selection == Some(true))
+                && selection.row.is_some()
+                && selection.made_selection
+                && selection.text.is_none()
         });
         if waiting_for_selection {
             ctx.request_repaint();
@@ -227,6 +289,7 @@ pub(super) struct RowContext<'a> {
     pub(super) p: &'a Palette,
     agent_id: &'a str,
     agents: &'a HashMap<String, AgentEntry>,
+    provider_subagents: &'a [ProviderSubagentDescriptor],
     cwd: Option<&'a str>,
     provider: Option<&'a str>,
     model: Option<String>,
@@ -558,10 +621,15 @@ pub fn show_timeline_for(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     let timeline_action = RefCell::new(None);
+    let provider_subagents = state
+        .provider_subagents
+        .get(&agent_id)
+        .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
         p: &p,
         agent_id: &agent_id,
         agents: &state.agents,
+        provider_subagents,
         cwd: agent.map(|a| a.cwd.as_str()),
         provider: agent.map(|a| a.provider.as_str()),
         model: agent.and_then(|a| {
@@ -621,7 +689,9 @@ pub fn show_timeline_for(
     };
 
     let was_visible = flow::stays(list.with("visible"));
-    if jump_to_end && flow::go_to_end(list) {
+    let estimated_rows_id = list.with("estimated_rows");
+    let had_estimated_rows = ui.data(|d| d.get_temp::<bool>(estimated_rows_id)).unwrap_or(false);
+    if jump_to_end && was_visible && !had_estimated_rows && flow::go_to_end(list) {
         jump_to_end = false;
     }
     if jump_to_end && is_active_pane {
@@ -636,7 +706,7 @@ pub fn show_timeline_for(
         && !(can_restore && tl.restoring.is_some())
         && given.is_none();
     let offset = restored.or(given).or_else(|| {
-        if pane_stick && !resume_at_end {
+        if pane_stick && !resume_at_end && !had_estimated_rows {
             flow::trail(ui, list)
         } else {
             None
@@ -647,7 +717,7 @@ pub fn show_timeline_for(
         None => egui::ScrollArea::vertical().id_salt(("timeline_scroll", &agent_id)),
     }
     .stick_to_bottom(pane_stick && offset.is_none())
-    .animated(!resume_at_end && !ScrollKey::jumps(ui.ctx()))
+    .animated(!resume_at_end && !jump_to_end && !ScrollKey::jumps(ui.ctx()))
     .auto_shrink([false, false]);
     if let Some(offset) = offset {
         area = area.vertical_scroll_offset(offset);
@@ -656,6 +726,7 @@ pub fn show_timeline_for(
     let wheel_before = can_restore
         && tl.restoring.is_some()
         && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
+    let has_estimated_rows = Cell::new(false);
     let scroll = area.show(ui, |ui| {
             if resume_at_end || (jump_to_end && !is_active_pane) {
                 ui.scroll_with_delta(Vec2::new(0.0, -1e6));
@@ -674,7 +745,10 @@ pub fn show_timeline_for(
                     ui.set_width(content_w);
                     let shown = rows_before_requests(&tl.rows, permissions);
                     let last_user = tl.last_user_index(shown);
-                    show_rows(ui, &mut tl.rows[..shown], last_user, &ctx, running);
+                    let rows = &mut tl.rows[..shown];
+                    let cold_tail = rows.len() >= 8 && rows.iter().rev().take(8).all(|row| row.last_height == 0.0);
+                    let measure_tail = pane_stick && offset.is_none() && (resume_at_end || cold_tail);
+                    has_estimated_rows.set(show_rows(ui, rows, last_user, &ctx, running, measure_tail));
                     if is_active_pane {
                         find::follow(ui, &mut state.find, find::end());
                     }
@@ -694,6 +768,8 @@ pub fn show_timeline_for(
                 scroll_with_key(ui, height, ui.min_rect().height() > height);
             }
         });
+    let has_estimated_rows = has_estimated_rows.get();
+    ui.data_mut(|d| d.insert_temp(estimated_rows_id, has_estimated_rows));
 
     let steady = tl.restoring.is_none() && !toggled.get();
     anchor.hold(ui, list, &scroll, first.get(), steady, pane_stick);
@@ -704,13 +780,17 @@ pub fn show_timeline_for(
     let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     let offset = scroll.state.clamped_offset().y;
-    if resume_at_end && offset > 0.0 {
-        ui.ctx().request_discard("resuming at the timeline end");
+    let settling_at_end = resume_at_end || jump_to_end || had_estimated_rows || has_estimated_rows;
+    let painted_offset = view.top() - anchor.content_top.get();
+    if pane_stick && settling_at_end && below <= 0.5 && (painted_offset - offset).abs() > 0.5 {
+        ui.ctx().request_discard("pinning the timeline end while measuring rows");
     }
     let end = scroll.content_size.y - view.height();
     flow::list(ui, list, from, &scroll);
-    // What is still to go to the end counts as gone.
-    let below = below - flow::trailed(ui, list, &scroll, pane_stick && !toggled.get());
+    // Estimated row heights can change every pass until the history is measured.
+    let animate_follow = pane_stick && !toggled.get() && !settling_at_end;
+    // Exclude the remaining animation distance from the bottom gap.
+    let below = below - flow::trailed(ui, list, &scroll, animate_follow);
     let wanted_top = wanted_top.get().map(|top| top - view.top());
     let wheeled = wheel_before && ui.rect_contains_pointer(view);
     let mut wants_older = false;
@@ -742,9 +822,13 @@ pub fn show_timeline_for(
         .min(view.right() - SCROLL_BAR_SPACE);
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
-    let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
     let range = scroll.content_size.y - view.height();
-    if scroll_to_bottom_button(ui, &p, list, button_at, below, range, &tl.rows) {
+    let activity = if !permissions.is_empty() {
+        Some(("Approval needed", p.dot_warning))
+    } else {
+        running.then_some(("Working", p.dot_running))
+    };
+    if scroll_to_bottom_button(ui, &p, list, view, below, range, &tl.rows, activity) {
         if pane_state_id.is_some() {
             pane_stick = true;
             jump_to_end = true;
@@ -936,10 +1020,15 @@ fn show_provider_subagent_timeline(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     let timeline_action = RefCell::new(None);
+    let provider_subagents = state
+        .provider_subagents
+        .get(parent_id)
+        .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
         p: &p,
         agent_id: subagent_id,
         agents: &state.agents,
+        provider_subagents,
         cwd: sub_cwd.as_deref(),
         provider: sub_provider.as_deref(),
         model: None,
@@ -985,7 +1074,7 @@ fn show_provider_subagent_timeline(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_width(content_w);
                 let last_user = tl.last_user_index(tl.rows.len());
-                show_rows(ui, &mut tl.rows, last_user, &ctx, running);
+                show_rows(ui, &mut tl.rows, last_user, &ctx, running, false);
             },
         );
         ui.add_space(20.0);
@@ -997,7 +1086,6 @@ fn show_provider_subagent_timeline(
         anchor.stay(ui, list, &scroll);
     }
     let view = scroll.inner_rect;
-    let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     flow::list(ui, list, from, &scroll);
     let below = below - flow::trailed(ui, list, &scroll, tl.stick_to_bottom && !toggled.get());
@@ -1010,9 +1098,9 @@ fn show_provider_subagent_timeline(
         .min(view.right() - SCROLL_BAR_SPACE);
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
-    let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
     let range = scroll.content_size.y - view.height();
-    if scroll_to_bottom_button(ui, &p, list, button_at, below, range, &tl.rows) {
+    let activity = running.then_some(("Working", p.dot_running));
+    if scroll_to_bottom_button(ui, &p, list, view, below, range, &tl.rows, activity) {
         tl.go_to_end();
         ui.ctx().request_repaint();
     }
@@ -1093,10 +1181,11 @@ fn scroll_to_bottom_button(
     ui: &Ui,
     p: &Palette,
     list: egui::Id,
-    center: Pos2,
+    view: Rect,
     below: f32,
     scroll_range: f32,
     rows: &[TimelineRow],
+    activity: Option<(&str, Color32)>,
 ) -> bool {
     let id = list.with("scroll_to_bottom");
     let unseen = ui.data_mut(|data| {
@@ -1114,7 +1203,16 @@ fn scroll_to_bottom_button(
     let label = if unseen { "New reply" } else { "Jump to latest" };
     let tint = if unseen { p.accent_foreground } else { p.foreground };
     let galley = cached_no_wrap_galley(painter, label, ui_font(Weight::Medium, 12.0), tint);
-    let rect = Rect::from_center_size(center, Vec2::new(galley.size().x + 48.0, 32.0));
+    let action_width = galley.size().x + 48.0;
+    let status = activity
+        .map(|(label, dot)| {
+            let text = cached_no_wrap_galley(painter, label, ui_font(Weight::Regular, 12.0), tint);
+            (text, dot)
+        })
+        .filter(|(text, _)| action_width + text.size().x + 34.0 <= view.width() - 24.0);
+    let status_width = status.as_ref().map_or(0.0, |(text, _)| text.size().x + 34.0);
+    let center = Pos2::new(view.center().x.round(), view.bottom().round() - 28.0);
+    let rect = Rect::from_center_size(center, Vec2::new(action_width + status_width, 32.0));
     let resp = ui
         .interact(rect, id, if shown { Sense::click() } else { Sense::empty() })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1141,10 +1239,18 @@ fn scroll_to_bottom_button(
     paint_icon(ui, Icon::ArrowDown, arrow, 13.0, tint);
     let text_top = center.y - galley.size().y * 0.5;
     painter.galley(Pos2::new(rect.left() + 34.0, text_top), galley, tint);
+    if let Some((text, dot)) = status {
+        let divider = rect.left() + action_width;
+        painter.vline(divider, center.y - 7.0..=center.y + 7.0, Stroke::new(1.0, tint.gamma_multiply(0.24)));
+        painter.circle_filled(Pos2::new(divider + 11.0, center.y), 3.0, if unseen { tint } else { dot });
+        let text_top = center.y - text.size().y * 0.5;
+        painter.galley(Pos2::new(divider + 20.0, text_top), text, tint);
+    }
     flow::fade_since(ui, from, opacity);
     let clicked = resp.clicked();
     let tip = if unseen { "New reply. Jump to latest" } else { "Jump to latest" };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, shown, tip));
+    let tip = activity.map_or_else(|| tip.to_owned(), |(label, _)| format!("{tip} · {label}"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, shown, &tip));
     if shown {
         let percent = (progress * 100.0).floor();
         tooltip(resp, p, &format!("{tip} · {percent:.0}% through conversation"), None);
@@ -1224,7 +1330,8 @@ fn show_rows(
     last_user: Option<usize>,
     ctx: &RowContext<'_>,
     running: bool,
-) {
+    measure_tail: bool,
+) -> bool {
     let mut i = 0;
     let mut previous: Option<Spacing> = None;
     // Rows before these indices belong to a turn whose header is closed or open.
@@ -1251,6 +1358,15 @@ fn show_rows(
     const COLD_ROWS_PER_FRAME: usize = if cfg!(test) { 16 } else { 8 };
     const COLD_ROW_BUDGET: std::time::Duration = std::time::Duration::from_micros(1500);
     let cold_start = std::time::Instant::now();
+    // A corrective layout pass reuses offscreen estimates to keep its scroll offset valid.
+    let measure_offscreen = ui.ctx().current_pass_index() == 0;
+    // Measure the rows the first jump to the bottom will bring into view.
+    let tail_start = if measure_offscreen && measure_tail {
+        let count = ((clip.height() + 320.0) / turn_header_h).ceil() as usize;
+        rows.len().saturating_sub(count)
+    } else {
+        rows.len()
+    };
     let mut cold_measured = 0usize;
     let mut cold_skipped = false;
 
@@ -1335,11 +1451,10 @@ fn show_rows(
         let cold_offscreen = last_h == 0.0
             && can_cull_cold
             && (row_top > clip.bottom() + 160.0 || row_top < clip.top() - 160.0);
-        let cold_budget_left = if cfg!(test) {
-            cold_measured < COLD_ROWS_PER_FRAME
-        } else {
-            cold_measured < COLD_ROWS_PER_FRAME && cold_start.elapsed() < COLD_ROW_BUDGET
-        };
+        let cold_budget_left = i >= tail_start
+            || (measure_offscreen
+                && cold_measured < COLD_ROWS_PER_FRAME
+                && (cfg!(test) || cold_start.elapsed() < COLD_ROW_BUDGET));
         let (cull_h, precomputed_shown, is_cold_skip) = if last_h > 4.0 {
             (last_h, None, false)
         } else if cold_offscreen && !cold_budget_left {
@@ -1449,6 +1564,7 @@ fn show_rows(
         });
         show_working(ui, ctx, elapsed_secs);
     }
+    cold_skipped
 }
 
 /// Fast O(1) height estimate for an unmeasured offscreen row so first-frame switches to large
@@ -1483,8 +1599,9 @@ fn estimated_row_height(
     };
     match &rows[i].kind {
         TimelineRowKind::User { text, image_count, .. } => {
-            let imgs = if *image_count > 0 { 22.0 } else { 0.0 };
-            (estimate_text(text, 0.80) + 20.0 + imgs).max(38.0)
+            let body = if text.is_empty() { 0.0 } else { estimate_text(text, 0.80) };
+            let images = if *image_count == 0 { 0.0 } else if text.is_empty() { 24.0 } else { 32.0 };
+            body + images + 26.0 + FOOTER_HEIGHT
         }
         TimelineRowKind::Assistant { md, .. } => {
             (estimate_text(&md.source, 1.0) + FOOTER_HEIGHT + 8.0).max(44.0)
@@ -1762,14 +1879,13 @@ fn show_row(
             find::enter_row(Some(row.id));
             md.render(ui, p, ctx.md_style(), ctx.cwd);
             find::enter_row(None);
-            let quote_row = ui.make_persistent_id(("assistant_quote", ctx.agent_id, row.id));
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
-                AssistantQuote::observe_row(ui, quote_row, body);
+                AssistantQuote::observe_row(ui, AssistantQuote::row_id(ui, ctx.agent_id, row.id), body);
             }
             if with_footer {
                 ui.add_space(6.0);
-                show_message_footer(ui, ctx, row.id, quote_row, &md.source, &row.time, worked_secs, latest, &row.turn_metrics);
+                show_message_footer(ui, ctx, row.id, &md.source, &row.time, worked_secs, latest, &row.turn_metrics);
             }
         }
         TimelineRowKind::Reasoning { md, expanded } => {
@@ -1938,7 +2054,6 @@ fn show_message_footer(
     ui: &mut Ui,
     ctx: &RowContext<'_>,
     row_id: u64,
-    quote_row: egui::Id,
     source: &str,
     time: &str,
     worked_secs: Option<i64>,
@@ -1958,6 +2073,7 @@ fn show_message_footer(
     );
     child.spacing_mut().item_spacing.x = 2.0;
     copy_button(&mut child, p, "Copy message", source);
+    let quote_row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
     if ctx.opts.quote_actions
         && let (_, Some(text)) = AssistantQuote::show_button(&mut child, p, quote_row, source)
     {
@@ -2549,7 +2665,7 @@ pub(super) fn row_header(
     let radius = CornerRadius { nw: 8, ne: 8, sw: bottom, se: bottom };
     paint_hover(ui, ctx.p, resp.id, row, radius, hovered || in_card);
     let show_tail = !(has_button && pointer_in(ui, row));
-    paint_row_header(ui, ctx, header, inner, hovered, open, show_tail);
+    paint_row_header(ui, ctx, header, inner, hovered, open, show_tail, true);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::DisclosureTriangle,
@@ -2562,6 +2678,13 @@ pub(super) fn row_header(
     resp
 }
 
+/// A tool row with nothing to expand.
+fn static_row_header(ui: &mut Ui, ctx: &RowContext<'_>, header: &RowHeader<'_>) {
+    let size = Vec2::new(ui.available_width(), ui_row(TOOL_ROW_HEIGHT));
+    let (slot_rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    paint_row_header(ui, ctx, header, slot_rect, false, false, true, false);
+}
+
 fn paint_row_header(
     ui: &Ui,
     ctx: &RowContext<'_>,
@@ -2570,6 +2693,7 @@ fn paint_row_header(
     hovered: bool,
     open: bool,
     show_tail: bool,
+    expandable: bool,
 ) {
     let p = ctx.p;
     let cy = rect.center().y;
@@ -2579,7 +2703,7 @@ fn paint_row_header(
         p.foreground_muted
     };
     let slot = Pos2::new(rect.left() + ICON_X, cy);
-    if hovered || open {
+    if expandable && (hovered || open) {
         let chevron = if open {
             Icon::ChevronDown
         } else {
@@ -2894,14 +3018,133 @@ fn detail_repeats(detail: &ToolCallDetail, summary: &str) -> bool {
         &detail.pattern,
         &detail.query,
         &detail.url,
+        &detail.description,
     ]
     .into_iter()
     .flatten()
     .any(|text| single_line_summary(text, SUMMARY_LENGTH) == summary)
 }
 
+/// A provider subagent linked to a tool call, either from the live subagent list or from a child
+/// session ID recorded on the call itself.
+pub(super) enum LinkedSubagent<'a> {
+    Descriptor(&'a ProviderSubagentDescriptor),
+    SessionId(&'a str),
+}
+
+impl<'a> LinkedSubagent<'a> {
+    pub(super) fn id(&self) -> &'a str {
+        match self {
+            Self::Descriptor(desc) => &desc.id,
+            Self::SessionId(id) => id,
+        }
+    }
+}
+
+/// Provider subagents started by `call_id` or referenced by `detail.child_session_id`.
+pub(super) fn linked_subagents<'a>(
+    provider_subagents: &'a [ProviderSubagentDescriptor],
+    call_id: &str,
+    detail: Option<&'a ToolCallDetail>,
+) -> Vec<LinkedSubagent<'a>> {
+    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent");
+    let child_session_id = detail
+        .and_then(|d| d.child_session_id.as_deref())
+        .filter(|id| !id.is_empty());
+    let mut found = Vec::new();
+    for desc in provider_subagents {
+        let matches_session = child_session_id == Some(desc.id.as_str());
+        let matches_call = !call_id.is_empty()
+            && (desc.tool_call_id.as_deref() == Some(call_id)
+                || (is_sub_agent && desc.id == call_id));
+        if (matches_session || matches_call)
+            && !found.iter().any(|item: &LinkedSubagent<'_>| item.id() == desc.id)
+        {
+            found.push(LinkedSubagent::Descriptor(desc));
+        }
+    }
+    if let Some(child_id) = child_session_id
+        && !found.iter().any(|item| item.id() == child_id)
+    {
+        found.push(LinkedSubagent::SessionId(child_id));
+    }
+    found
+}
+
+/// Fallback prompt/subtitle taken from a single linked subagent when the tool call has none.
+pub(super) fn linked_subagent_description<'a>(
+    linked: &'a [LinkedSubagent<'a>],
+    detail: Option<&ToolCallDetail>,
+) -> Option<&'a str> {
+    if detail
+        .and_then(|d| d.description.as_deref())
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return None;
+    }
+    match linked {
+        [LinkedSubagent::Descriptor(desc)] => desc
+            .description
+            .as_deref()
+            .or(desc.subtitle.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+/// Shows buttons to open the provider subagents linked to a tool call. Returns the clicked ID.
+pub(super) fn show_linked_subagents(
+    ui: &mut Ui,
+    p: &Palette,
+    anim_time: f64,
+    linked: &[LinkedSubagent<'_>],
+    row_label: &str,
+) -> Option<String> {
+    let mut open_id = None;
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for item in linked {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let LinkedSubagent::Descriptor(desc) = item {
+                        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        paint_status_indicator(
+                            ui.painter(),
+                            dot_rect.center(),
+                            desc.agent_status(),
+                            p,
+                            anim_time,
+                        );
+                        let title = desc.display_title();
+                        let show_title = linked.len() > 1
+                            || (!title.is_empty() && title != row_label && title != desc.id);
+                        if show_title {
+                            let label = single_line_summary(title, SUMMARY_LENGTH);
+                            ui.label(
+                                egui::RichText::new(label.as_ref())
+                                    .font(ui_font(Weight::Medium, 13.0))
+                                    .color(p.foreground),
+                            );
+                        }
+                    }
+                    if TextButton::new(ButtonKind::Secondary, "Open subagent")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        open_id = Some(item.id().to_owned());
+                    }
+                });
+            }
+        });
+    open_id
+}
+
 fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     let TimelineRowKind::ToolCall {
+        call_id,
         name,
         status,
         summary,
@@ -2917,25 +3160,57 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     let kind = detail.as_ref().map_or("", |d| d.kind.as_str());
     let is_path = matches!(kind, "read" | "edit" | "write");
     let failed = status == "failed" || error.is_some();
-    let effective_open = if failed && ctx.opts.open_failed_calls && recall::<bool>(&open_key(row.id)).is_none() {
+    let linked = linked_subagents(ctx.provider_subagents, call_id, detail.as_ref());
+    let single_desc = match linked.as_slice() {
+        [LinkedSubagent::Descriptor(desc)] => Some(*desc),
+        _ => None,
+    };
+    let extra_description = linked_subagent_description(&linked, detail.as_ref());
+    let has_detail =
+        has_known_detail(detail.as_ref(), error.as_deref()) || extra_description.is_some();
+    let can_open = !linked.is_empty() || has_detail;
+    let effective_open = if !can_open {
+        false
+    } else if failed && ctx.opts.open_failed_calls && recall::<bool>(&open_key(row.id)).is_none() {
         true
     } else {
         *expanded
     };
+    let effective_label = if kind == "sub_agent"
+        && matches!(name.as_str(), "Sub-agent" | "Task")
+        && let Some(title) = single_desc
+            .and_then(|d| d.title.as_deref())
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !matches!(*t, "Sub-agent" | "Task" | "Codex subagent"))
+    {
+        title
+    } else {
+        name.as_str()
+    };
     let repeats = |d: &ToolCallDetail| d.plan().is_some() || detail_repeats(d, summary);
-    let repeated = effective_open && detail.as_ref().is_some_and(repeats);
+    let repeated = effective_open
+        && (detail.as_ref().is_some_and(repeats)
+            || (summary.is_empty() && extra_description.is_some()));
     let (summary_text, note) = match kind {
         _ if repeated => (Cow::Borrowed(""), Cow::Borrowed("")),
         "plain_text" | "unknown" | "sub_agent" | "plan" => {
-            let title = ctx.title_of(summary);
-            (Cow::Borrowed(""), title.unwrap_or(Cow::Borrowed(summary.as_str())))
+            if !summary.is_empty() {
+                let title = ctx.title_of(summary);
+                (Cow::Borrowed(""), title.unwrap_or(Cow::Borrowed(summary.as_str())))
+            } else if let Some(desc) = extra_description {
+                (Cow::Borrowed(""), single_line_summary(desc, SUMMARY_LENGTH))
+            } else if linked.len() > 1 {
+                (Cow::Borrowed(""), Cow::Owned(plural(linked.len(), "subagent")))
+            } else {
+                (Cow::Borrowed(""), Cow::Borrowed(""))
+            }
         }
         _ => (tool_target(summary, detail.as_ref(), ctx.cwd).0, Cow::Borrowed("")),
     };
-    let icon = tool_row_icon(name, detail.as_ref(), ctx.opts.tool_icons);
+    let icon = tool_row_icon(effective_label, detail.as_ref(), ctx.opts.tool_icons);
     let header = RowHeader {
         icon,
-        label: name,
+        label: effective_label,
         note: &note,
         summary: &summary_text,
         is_path,
@@ -2943,12 +3218,17 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
         running: status == "running",
         failed,
     };
+    if !can_open {
+        static_row_header(ui, ctx, &header);
+        return;
+    }
     let row_id = row.id;
-    let copy_payload = tool_copy_text(detail.as_ref(), error.as_deref());
-    let child_session_id = detail
-        .as_ref()
-        .and_then(|d| d.child_session_id.as_deref())
-        .filter(|id| !id.is_empty());
+    let mut copy_payload = tool_copy_text(detail.as_ref(), error.as_deref());
+    if copy_payload.is_empty()
+        && let Some(desc) = extra_description
+    {
+        copy_payload = desc.to_owned();
+    }
     let clicked = expandable_with_menu(
         ui,
         ctx,
@@ -2957,25 +3237,28 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
         row_id,
         &copy_payload,
         |ui| {
-            if let Some(child_id) = child_session_id {
-                egui::Frame::new()
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        if TextButton::new(ButtonKind::Secondary, "Open subagent")
-                            .show(ui, ctx.p)
-                            .clicked()
-                        {
-                            *ctx.action.borrow_mut() =
-                                Some(TimelineAction::OpenProviderSubagent(child_id.to_owned()));
-                        }
-                    });
-            }
-            scrolling_body(ui, &format!("tool/{:016x}", row_id), |ui| {
-                let drew = show_known_detail(ui, detail.as_ref(), error.as_deref(), ctx.detail_style());
-                if !drew && child_session_id.is_none() {
-                    show_no_details(ui, ctx.p);
+            let style = ctx.detail_style();
+            if !linked.is_empty() {
+                if let Some(child_id) =
+                    show_linked_subagents(ui, ctx.p, ctx.anim_time, &linked, header.label)
+                {
+                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenProviderSubagent(child_id));
                 }
-            });
+                if has_detail {
+                    show_rule(ui, style);
+                }
+            }
+            if has_detail {
+                scrolling_body(ui, &format!("tool/{:016x}", row_id), |ui| {
+                    show_known_detail(
+                        ui,
+                        detail.as_ref(),
+                        error.as_deref(),
+                        extra_description,
+                        style,
+                    );
+                });
+            }
         },
     );
     if clicked {
@@ -3040,7 +3323,7 @@ pub fn show_tool_detail(
     error: Option<&str>,
     style: DetailStyle<'_>,
 ) {
-    if !show_known_detail(ui, detail, error, style) {
+    if !show_known_detail(ui, detail, error, None, style) {
         show_no_details(ui, style.p);
     }
 }
@@ -3051,11 +3334,37 @@ fn show_no_details(ui: &mut Ui, p: &Palette) {
         .show(ui, |ui| ui.label(muted(p, "No details")));
 }
 
+/// Whether [`show_known_detail`] has anything to draw for `detail` and `error`.
+pub(super) fn has_known_detail(detail: Option<&ToolCallDetail>, error: Option<&str>) -> bool {
+    let non_empty = |text: Option<&str>| text.is_some_and(|s| !s.trim().is_empty());
+    if let Some(d) = detail {
+        if d.plan().is_some() && error.is_none() {
+            return true;
+        }
+        if non_empty(d.command.as_deref())
+            || non_empty(d.file_path.as_deref().or(d.path.as_deref()))
+            || non_empty(d.pattern.as_deref().or(d.query.as_deref()))
+            || non_empty(d.url.as_deref())
+            || non_empty(d.description.as_deref())
+            || non_empty(d.input.as_ref().map(|input| input.text.as_str()))
+            || d.unified_diff.is_some()
+            || d.old_string.is_some()
+            || d.new_string.is_some()
+            || non_empty(detail_body(d).map(String::as_str))
+            || d.exit_code.is_some_and(|code| code != 0)
+        {
+            return true;
+        }
+    }
+    non_empty(error)
+}
+
 /// As [`show_tool_detail`]. False when there was nothing to show.
-fn show_known_detail(
+pub(super) fn show_known_detail(
     ui: &mut Ui,
     detail: Option<&ToolCallDetail>,
     error: Option<&str>,
+    extra_description: Option<&str>,
     style: DetailStyle<'_>,
 ) -> bool {
     let p = style.p;
@@ -3096,7 +3405,7 @@ fn show_known_detail(
             });
     };
     if let Some(d) = detail {
-        if let Some(command) = &d.command {
+        if let Some(command) = d.command.as_deref().filter(|s| !s.trim().is_empty()) {
             // Does not wrap after the prompt.
             block(ui, &format!("$\u{a0}{command}"), p.foreground);
         }
@@ -3109,12 +3418,16 @@ fn show_known_detail(
         if let Some(url) = &d.url {
             block(ui, url, p.foreground);
         }
+        if let Some(description) = &d.description {
+            block(ui, description, p.foreground);
+        }
         if let Some(input) = d.input.as_ref().map(|input| input.text.as_str()) {
             block(ui, input, p.foreground);
         }
         if d.unified_diff.is_some() || d.old_string.is_some() || d.new_string.is_some() {
-            block(ui, "", p.foreground);
-            show_rule(ui, style);
+            if std::mem::replace(&mut drew, true) {
+                show_rule(ui, style);
+            }
             show_diff(ui, d, style);
         }
         if let Some(body) = detail_body(d) {
@@ -3123,6 +3436,13 @@ fn show_known_detail(
         if let Some(code) = d.exit_code.filter(|code| *code != 0) {
             block(ui, &format!("Exit code {code}"), p.status_danger);
         }
+    }
+    if detail
+        .and_then(|d| d.description.as_deref())
+        .is_none_or(|s| s.trim().is_empty())
+        && let Some(description) = extra_description
+    {
+        block(ui, description, p.foreground);
     }
     if let Some(error) = error.filter(|error| !detail.is_some_and(|d| error_repeats(d, error))) {
         block(ui, error, p.status_danger);
@@ -3135,7 +3455,7 @@ fn detail_body(detail: &ToolCallDetail) -> Option<&String> {
     [&detail.output, &detail.content, &detail.result, &detail.text]
         .into_iter()
         .flatten()
-        .find(|text| !text.is_empty())
+        .find(|text| !text.trim().is_empty())
 }
 
 /// Whether `error` only says what the output or exit code of `detail` already do.
@@ -3523,6 +3843,106 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn assistant_quote_uses_the_dragged_text_and_falls_back_to_the_row_source() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(AssistantQuoteSelection);
+        let palette = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut result = (Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, Pos2::ZERO, None);
+            ctx.run_ui(input, |ui| {
+                for (i, (display, source)) in [
+                    ("First selected tail", "First **selected** tail"),
+                    ("Second reply", "**Second reply**"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let row = AssistantQuote::row_id(ui, "assistant_quote_test", i as u64);
+                    let galley = ui.painter().layout_no_wrap(
+                        display.to_owned(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        palette.foreground,
+                    );
+                    let body = ui
+                        .add(egui::Label::new(Arc::clone(&galley)).selectable(true))
+                        .rect;
+                    AssistantQuote::observe_row(ui, row, body);
+                    let (button, quote) = AssistantQuote::show_button(ui, &palette, row, source);
+                    if i == 0 {
+                        let at = |index| {
+                            body.min
+                                + galley
+                                    .pos_from_cursor(egui::text::CCursor::new(index))
+                                    .center()
+                                    .to_vec2()
+                        };
+                        result.0 = at("First ".len());
+                        result.1 = at("First selected".len());
+                        result.2 = button.rect.center();
+                    } else {
+                        result.3 = button.rect.center();
+                    }
+                    if quote.is_some() {
+                        result.4 = quote;
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+            result
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (start, end, first_quote, second_quote, _) = frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        frame(vec![
+            egui::Event::PointerMoved(first_quote),
+            button(first_quote, true),
+        ]);
+        assert_eq!(
+            frame(vec![button(first_quote, false)]).4.as_deref(),
+            Some("selected")
+        );
+
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        frame(vec![
+            egui::Event::PointerMoved(second_quote),
+            button(second_quote, true),
+        ]);
+        assert_eq!(
+            frame(vec![button(second_quote, false)]).4.as_deref(),
+            Some("**Second reply**")
+        );
+
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        frame(vec![button(start, false)]);
+        frame(vec![]);
+        frame(vec![
+            egui::Event::PointerMoved(first_quote),
+            button(first_quote, true),
+        ]);
+        assert_eq!(
+            frame(vec![button(first_quote, false)]).4.as_deref(),
+            Some("First **selected** tail")
+        );
+    }
+
+    #[test]
     fn recent_agents_show_the_four_latest_in_order() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         for i in 1..=5 {
@@ -3845,5 +4265,236 @@ mod tests {
         assert_eq!(relative_path("/w/app/src/a.rs", Some("/w/app/")), "src/a.rs");
         assert_eq!(relative_path("/w/apple/a.rs", Some("/w/app")), "/w/apple/a.rs");
         assert_eq!(relative_path("src/a.rs", None), "src/a.rs");
+    }
+
+    #[test]
+    fn linked_subagents_match_by_tool_call_id_and_child_session_id() {
+        let codex = ProviderSubagentDescriptor {
+            id: "thread-1".into(),
+            tool_call_id: Some("call-1".into()),
+            title: Some("Sub-agent".into()),
+            ..Default::default()
+        };
+        let second = ProviderSubagentDescriptor {
+            id: "thread-2".into(),
+            tool_call_id: Some("call-1".into()),
+            title: Some("Explorer".into()),
+            ..Default::default()
+        };
+        let opencode = ProviderSubagentDescriptor {
+            id: "ses-child".into(),
+            tool_call_id: Some("call-oc".into()),
+            ..Default::default()
+        };
+        let list = [codex, second, opencode];
+
+        let detail = ToolCallDetail { kind: "sub_agent".into(), ..Default::default() };
+        let ids: Vec<_> = linked_subagents(&list, "call-1", Some(&detail))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["thread-1", "thread-2"]);
+
+        let oc_detail = ToolCallDetail {
+            kind: "sub_agent".into(),
+            child_session_id: Some("ses-child".into()),
+            ..Default::default()
+        };
+        let ids: Vec<_> = linked_subagents(&list, "call-oc", Some(&oc_detail))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["ses-child"]);
+
+        let fallback_detail = ToolCallDetail {
+            kind: "sub_agent".into(),
+            child_session_id: Some("ses-unlisted".into()),
+            ..Default::default()
+        };
+        let ids: Vec<_> = linked_subagents(&list, "call-other", Some(&fallback_detail))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["ses-unlisted"]);
+    }
+
+    #[test]
+    fn sub_agent_detail_renders_description_and_skips_empty_details() {
+        let empty = ToolCallDetail {
+            kind: "sub_agent".into(),
+            sub_agent_type: Some("Sub-agent".into()),
+            ..Default::default()
+        };
+        assert!(!has_known_detail(Some(&empty), None));
+        assert!(has_known_detail(Some(&empty), Some("Sub-agent failed")));
+
+        let with_desc = ToolCallDetail {
+            kind: "sub_agent".into(),
+            sub_agent_type: Some("Sub-agent".into()),
+            description: Some("Inspect the tax binaries.".into()),
+            ..Default::default()
+        };
+        assert!(has_known_detail(Some(&with_desc), None));
+        assert!(detail_repeats(&with_desc, "Inspect the tax binaries."));
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: true };
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut drew = false;
+        let mut output = ctx.run_ui(input, |ui| {
+            drew = show_known_detail(ui, Some(&with_desc), None, None, style);
+        });
+        output.textures_delta.clear();
+        assert!(drew);
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"Inspect the tax binaries."), "texts={texts:?}");
+    }
+
+    #[test]
+    fn sub_agent_row_shows_linked_subagent_and_never_expands_no_details() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let agents = HashMap::new();
+        let opts = TimelineOpts {
+            content_width: 480.0,
+            content_font_size: 14.0,
+            code_font_size: 12.0,
+            auto_expand_reasoning: false,
+            display: ChatDisplay::Compact,
+            message_gap: 12.0,
+            tool_gap: 4.0,
+            agent_steps: None,
+            tool_icons: true,
+            open_failed_calls: true,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+
+        let run = |row: &mut TimelineRow, subagents: &[ProviderSubagentDescriptor]| -> Vec<String> {
+            let toggled = Cell::new(false);
+            let wanted_top = Cell::new(None);
+            let first = Cell::new(None);
+            let action = RefCell::new(None);
+            let exec_sel = Cell::new(None);
+            let exec_jump = Cell::new(None);
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let anchor = Anchor::of(ui, egui::Id::new("test_anchor"));
+                let row_ctx = RowContext {
+                    p: &p,
+                    agent_id: "parent",
+                    agents: &agents,
+                    provider_subagents: subagents,
+                    cwd: None,
+                    provider: Some("codex"),
+                    model: None,
+                    thinking: None,
+                    usage: None,
+                    session_metrics: &[],
+                    anim_time: 0.0,
+                    opts,
+                    live: false,
+                    toggled: &toggled,
+                    wanted: None,
+                    wanted_top: &wanted_top,
+                    first: &first,
+                    anchor: &anchor,
+                    action: &action,
+                    find_active: false,
+                    execution_selection: &exec_sel,
+                    execution_jump: &exec_jump,
+                };
+                show_tool_call(ui, row, &row_ctx);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // An empty sub_agent row with no linked subagent must never show "No details", even if
+        // `expanded` was previously set.
+        let mut empty_row = TimelineRow {
+            id: 1,
+            time: String::new(),
+            ts_secs: None,
+            turn_id: None,
+            turn_metrics: Vec::new(),
+            last_height: 0.0,
+            kind: TimelineRowKind::ToolCall {
+                call_id: "orphan-call".into(),
+                name: "Sub-agent".into(),
+                status: "completed".into(),
+                summary: String::new(),
+                detail: Some(ToolCallDetail {
+                    kind: "sub_agent".into(),
+                    sub_agent_type: Some("Sub-agent".into()),
+                    ..Default::default()
+                }),
+                error: None,
+                timing: Default::default(),
+                diff_stats: (0, 0),
+                expanded: true,
+            },
+        };
+        let texts = run(&mut empty_row, &[]);
+        assert!(!texts.iter().any(|t| t == "No details"), "texts={texts:?}");
+
+        // A Codex sub_agent row linked via tool_call_id shows "Open subagent" and its description.
+        let mut linked_row = TimelineRow {
+            id: 2,
+            time: String::new(),
+            ts_secs: None,
+            turn_id: None,
+            turn_metrics: Vec::new(),
+            last_height: 0.0,
+            kind: TimelineRowKind::ToolCall {
+                call_id: "codex-call-1".into(),
+                name: "Sub-agent".into(),
+                status: "completed".into(),
+                summary: String::new(),
+                detail: Some(ToolCallDetail {
+                    kind: "sub_agent".into(),
+                    sub_agent_type: Some("Sub-agent".into()),
+                    ..Default::default()
+                }),
+                error: None,
+                timing: Default::default(),
+                diff_stats: (0, 0),
+                expanded: true,
+            },
+        };
+        let subagents = [ProviderSubagentDescriptor {
+            id: "codex-thread-1".into(),
+            parent_agent_id: "parent".into(),
+            provider: "codex".into(),
+            title: Some("Sub-agent".into()),
+            description: Some("Check atlas build metadata".into()),
+            status: "completed".into(),
+            tool_call_id: Some("codex-call-1".into()),
+            ..Default::default()
+        }];
+        let texts = run(&mut linked_row, &subagents);
+        assert!(texts.iter().any(|t| t == "Open subagent"), "texts={texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Check atlas build metadata")),
+            "texts={texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No details"), "texts={texts:?}");
     }
 }

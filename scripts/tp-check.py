@@ -101,8 +101,24 @@ def main() -> None:
         assert data("config", "set", "memory", "3g")["changed"] is True
         assert data("config", "--json", "set", "memory", "3G")["changed"] is False
         assert run("-o", "text", "config", "get", "memory").stdout == "3G\n"
-        assert len(data("config")["items"]) == 5
+        assert data("config", "get", "tmp-mount")["value"] == "none"
+        fails("usage", "config", "set", "tmp-mount", "relative/path")
+        assert data("config", "set", "tmp-mount", "tmpfs")["value"] == "tmpfs"
+        assert data("config", "set", "tmp-mount", "/mnt/paseo tmp")["value"] == "/mnt/paseo tmp"
+        assert data("config", "unset", "tmp-mount")["value"] == "none"
+        assert data("config", "get", "ugit")["value"] == "auto"
+        fails("usage", "config", "set", "ugit", "maybe")
+        (home / "config.json").write_text(
+            json.dumps({"daemon": {"git": {"useUgit": False}}}), encoding="utf-8"
+        )
+        assert data("config", "get", "ugit", "--home", str(home))["value"] == "false"
         assert data("config", "unset", "memory")["value"] == "80%"
+        assert data("config", "get", "worktrees-root")["value"] == "auto"
+        fails("usage", "config", "set", "worktrees-root", " ")
+        (home / "config.json").write_text(
+            json.dumps({"worktrees": {"root": "/mnt/paseo xfs/worktrees"}}), encoding="utf-8"
+        )
+        assert data("config", "get", "worktrees-root")["value"] == "/mnt/paseo xfs/worktrees"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
     print("tp-check: passed")

@@ -2,11 +2,11 @@
 //! and a resting one a planet, its size is the length of its history, and messages fly between
 //! them. The same picture turns between 3D and 2D, and the time line replays how it came about.
 
-mod atlas;
+pub(in crate::ui) mod atlas;
 mod skybox;
 
 use crate::agent_graph::{
-    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, Vec3, chance, radius_of,
+    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, System, Vec3, chance, radius_of,
 };
 use crate::icons::Icon;
 use crate::motion;
@@ -21,12 +21,12 @@ use crate::ui::widgets::{
 };
 use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, light, surface_of};
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense,
+    Align2, Color32, ColorImage, CornerRadius, Galley, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense,
     Shape, Stroke, TextureHandle, TextureId, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
-use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -51,6 +51,11 @@ const LISTED: usize = 6;
 const RAISED: f32 = 0.09;
 /// From this size on the screen a planet shows its surface.
 const DETAIL: f32 = 7.0;
+/// How long the pointer rests on an agent before it lights up, and how long it stays lit after that.
+const DWELL: f64 = 0.12;
+const LINGER: f64 = 0.25;
+/// How fast lights and names fade.
+const FADE: f32 = 9.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Camera {
@@ -152,6 +157,12 @@ pub struct View {
     /// The camera stays with the chosen agent.
     follows: bool,
     selected: Option<String>,
+    /// The agent under the pointer, and since when.
+    aimed: (Option<String>, f64),
+    /// The agent the pointer rests on.
+    lit: Option<String>,
+    /// How far everything steps back behind the agent that is lit.
+    dim: f32,
     /// The past moment on screen, in Unix seconds.
     time: Option<f64>,
     playing: bool,
@@ -179,6 +190,9 @@ impl Default for View {
             moved: false,
             follows: false,
             selected: None,
+            aimed: (None, 0.0),
+            lit: None,
+            dim: 0.0,
             time: None,
             playing: false,
             legend: false,
@@ -206,7 +220,7 @@ impl View {
     }
 
     /// Prepare the graph atlas and skybox off the UI thread on first open.
-    fn texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
+    pub(in crate::ui) fn texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
         if self.texture.is_none() {
             let done = self.drawing.take_if(|drawing| drawing.is_finished()).map(JoinHandle::join);
             let images = match done {
@@ -247,7 +261,20 @@ impl View {
     }
 
     fn orbiting(&self, time: f64) -> bool {
-        !self.is_flat && !self.follows && time - self.touched > 3.0
+        !self.is_flat && !self.follows && self.lit.is_none() && time - self.touched > 3.0
+    }
+
+    /// Lights the agent `under` the pointer once it rests there. One that the pointer only passes does not
+    /// count, and neither does one that turns below a pointer that was not `moved`.
+    fn aim(&mut self, under: Option<&str>, moved: bool, now: f64) {
+        if self.aimed.0.as_deref() != under {
+            self.aimed = (under.map(ToOwned::to_owned), now);
+        }
+        let rested = now - self.aimed.1;
+        let is_due = if under.is_some() { moved && rested >= DWELL } else { rested >= LINGER };
+        if is_due && self.lit != self.aimed.0 {
+            self.lit.clone_from(&self.aimed.0);
+        }
     }
 
     /// Eases the camera to where it should be.
@@ -357,20 +384,23 @@ impl Scene<'_> {
         self.graph.view.glide(&self.graph.galaxy, if moves { dt } else { 60.0 });
 
         let texture = self.graph.view.texture(ui.ctx());
-        let mut shown = self.project();
+        let shown = self.project();
         let hovered = sky.hover_pos().filter(|at| !self.graph.view.card.contains(*at));
         let under = hovered.filter(|_| !sky.dragged()).and_then(|at| body_at(&shown, at));
         let selected = self.graph.view.selected.as_ref()
             .and_then(|id| self.graph.galaxy.find(id))
             .filter(|&at| self.graph.galaxy.bodies[at].created <= self.time());
-        // One that is not there yet at this moment leaves the others as they are.
-        let focus = under.or(selected).filter(|at| shown.iter().any(|shown| shown.body == *at));
-        let near = focus.map(|at| self.graph.galaxy.around(at, self.time()));
-        if let Some(near) = &near {
-            for body in shown.iter_mut().filter(|shown| !near.contains(&shown.body)) {
-                body.clear *= 0.22;
-            }
+        let (is_held, rest) = ui.input(|i| (i.pointer.any_down(), i.pointer.time_since_last_movement()));
+        if !is_held {
+            let id = under.map(|at| self.graph.galaxy.bodies[at].id.as_str());
+            self.graph.view.aim(id, rest < 0.5, now);
         }
+        // One that is not there yet at this moment leaves the others as they are.
+        let is_shown = |at: &usize| shown.iter().any(|shown| shown.body == *at);
+        let lit = self.graph.view.lit.as_ref().and_then(|id| self.graph.galaxy.find(id)).filter(is_shown);
+        let focus = lit.or(selected.filter(is_shown));
+        let fade = if moves { 1.0 - (-dt * FADE).exp() } else { 1.0 };
+        let mut is_fading = self.shine(focus, fade);
 
         let painter = ui.painter().clone();
         painter.rect_filled(self.view, crate::ui::CARD_RADIUS, SKY);
@@ -380,13 +410,19 @@ impl Scene<'_> {
         if let Some(texture) = texture {
             let mut canvas = Canvas::new(texture);
             self.draw_sky(&mut canvas, turn);
-            self.draw_links(&mut canvas, &shown, near.as_ref(), focus, turn);
+            self.draw_links(&mut canvas, &shown, turn);
             for body in &shown {
                 self.draw_body(&mut canvas, body, Some(body.body) == selected, turn);
             }
             painter.add(Shape::mesh(canvas.mesh));
         }
-        let system = self.draw_names(ui, &painter, &shown, near.as_ref(), selected, hovered);
+        is_fading |= self.place_names(&painter, &shown, selected, fade);
+        let system = self.draw_names(ui, &painter, &shown, selected, hovered);
+        if let Some(shown) = shown.iter().find(|shown| Some(shown.body) == lit && lit != selected) {
+            let mut painter = painter.clone();
+            painter.multiply_opacity(self.graph.galaxy.bodies[shown.body].lit);
+            self.draw_note(&painter, shown);
+        }
 
         let mut open = None;
         if let Some(at) = under {
@@ -396,11 +432,6 @@ impl Scene<'_> {
                 open = (!body.archived).then(|| body.id.clone());
             } else if sky.clicked() {
                 self.graph.view.select(body);
-            }
-            if let Some(shown) = shown.iter().find(|shown| shown.body == at)
-                && Some(at) != selected
-            {
-                self.draw_note(&painter, shown);
             }
         } else if let Some(system) = system {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -428,6 +459,9 @@ impl Scene<'_> {
         let is_busy = view.texture.is_none()
             || now - view.touched < 2.0
             || view.playing
+            || is_fading
+            // Frames only for the pointer would come unevenly.
+            || hovered.is_some() && rest < 0.5
             || !self.graph.galaxy.flights.is_empty()
             || self.graph.galaxy.is_settling()
             || view.now.differs(&view.goal, view.is_flat);
@@ -438,6 +472,17 @@ impl Scene<'_> {
             ui.ctx().request_repaint_after(Duration::from_millis(pause));
         }
         open
+    }
+
+    /// Fades the lights towards `focus` and what it has to do with. Returns whether they still change.
+    fn shine(&mut self, focus: Option<usize>, fade: f32) -> bool {
+        let near = focus.map(|at| self.graph.galaxy.around(at, self.time()));
+        let mut is_fading = ease(&mut self.graph.view.dim, near.is_some(), fade);
+        for (at, body) in self.graph.galaxy.bodies.iter_mut().enumerate() {
+            is_fading |= ease(&mut body.lit, focus == Some(at), fade);
+            is_fading |= ease(&mut body.dimmed, near.as_ref().is_some_and(|near| !near.contains(&at)), fade);
+        }
+        is_fading
     }
 
     /// Moves the time line on while it plays.
@@ -555,6 +600,7 @@ impl Scene<'_> {
                 // Right in front of the camera a body would fill the view.
                 let close = ((camera.dist + seen.depth) / (camera.dist * 0.3)).clamp(0.0, 1.0);
                 let clear = body.presence * (1.0 - fog) * if camera.flat > 0.5 { 1.0 } else { close };
+                let clear = clear * egui::lerp(1.0..=0.22, body.dimmed);
                 self.view.expand(radius * 3.0 + 60.0).contains(seen.at).then_some(Shown {
                     body: at,
                     seen,
@@ -664,8 +710,6 @@ impl Scene<'_> {
         &self,
         canvas: &mut Canvas,
         shown: &[Shown],
-        near: Option<&HashSet<usize>>,
-        focus: Option<usize>,
         t: f32,
     ) {
         let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
@@ -678,24 +722,29 @@ impl Scene<'_> {
         let recent = galaxy.span.1 - 86_400;
         let mut line = Vec::with_capacity(27);
         for link in &galaxy.links {
-            let is_focus = focus.is_some_and(|at| link.to == at || link.from == Some(at));
-            if link.rank >= MOST_LINES && !is_focus {
+            let to = &galaxy.bodies[link.to];
+            let from = link.from.map(|at| &galaxy.bodies[at]);
+            let lit = to.lit.max(from.map_or(0.0, |from| from.lit));
+            let is_lit = lit > 0.0;
+            if link.rank >= MOST_LINES && !is_lit {
                 continue;
             }
             let count = link.count_at(time);
-            let to = &galaxy.bodies[link.to];
-            let from = link.from.map(|at| &galaxy.bodies[at]);
             let presence = to.presence.min(from.map_or(1.0, |from| from.presence));
             if count == 0 || presence < 0.05 {
                 continue;
             }
-            let mut strength = presence * if is_focus { 1.0 } else if near.is_some() { 0.10 } else { 0.62 };
-            // Everyone hears from the user, so only what is recent shows without a focus.
-            if link.from.is_none() && !is_focus {
-                if link.times[count - 1] < recent && time == i64::MAX {
+            let mut quiet = egui::lerp(0.62..=0.10, self.graph.view.dim);
+            // Everyone hears from the user, so only what is recent shows without a light.
+            if link.from.is_none() {
+                let is_old = link.times[count - 1] < recent && time == i64::MAX;
+                if is_old && !is_lit {
                     continue;
                 }
-                strength *= 0.35;
+                quiet *= if is_old { 0.0 } else { 0.35 };
+            }
+            if link.rank >= MOST_LINES {
+                quiet = 0.0;
             }
             let color = |at: Option<usize>| at.map_or(WARM, |at| galaxy.systems[galaxy.bodies[at].system].color);
             let (start, end) = match link.kind {
@@ -703,7 +752,7 @@ impl Scene<'_> {
                 LinkKind::Wrote => (color(link.from), color(Some(link.to))),
             };
             let sight = clear[link.to].max(link.from.map_or(0.0, |at| clear[at])).max(0.25);
-            strength *= if is_focus { 1.0 } else { sight };
+            let strength = presence * egui::lerp(quiet * sight..=1.0, lit);
             let width = match link.kind {
                 LinkKind::Started => 0.9,
                 LinkKind::Wrote => 1.0 + 0.42 * (count as f32).log2(),
@@ -728,7 +777,7 @@ impl Scene<'_> {
             }));
             canvas.beam(&line);
             // Small lights show which way messages went.
-            if link.kind == LinkKind::Wrote && (link.from.is_some() || is_focus) && self.graph.view.time.is_none() {
+            if link.kind == LinkKind::Wrote && (link.from.is_some() || is_lit) && self.graph.view.time.is_none() {
                 let lights = (1.0 + (count as f32).log2()).min(5.0) as u16;
                 // Neither another agent nor one more message moves the lights that are there.
                 let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
@@ -795,6 +844,8 @@ impl Scene<'_> {
         let ring_radius = body.radius * 1.62 + 2.0;
         let ring_width = (radius * 0.12).clamp(0.9, 4.5);
         let front = yaw.cos().atan2(yaw.sin()) + FRAC_PI_2;
+        // It comes in with the size, so that turning the view does not switch it on and off.
+        let ring_clear = clear * ((radius - 5.0) / 3.0).clamp(0.0, 1.0);
         let half_ring = |canvas: &mut Canvas, from: f32| {
             let Some(used) = ring else {
                 return;
@@ -802,12 +853,12 @@ impl Scene<'_> {
             let tint = color.lerp_to_gamma(Color32::WHITE, 0.45);
             let turn = |part: f32| front + part * TAU;
             canvas.beam(&self.orbit(body.at, ring_radius, turn(from), turn(from + 0.5), 28, |_| {
-                (ring_width * 0.7, light(tint, clear * 0.16))
+                (ring_width * 0.7, light(tint, ring_clear * 0.16))
             }));
             let to = used.clamp(from, from + 0.5);
             if to > from {
                 canvas.beam(&self.orbit(body.at, ring_radius, turn(from), turn(to), 28, |_| {
-                    (ring_width, light(tint, clear * 0.95))
+                    (ring_width, light(tint, ring_clear * 0.95))
                 }));
             }
         };
@@ -888,107 +939,157 @@ impl Scene<'_> {
         }
     }
 
-    /// Writes names where they fit. Returns the project whose name is under the pointer.
-    fn draw_names(
-        &self,
-        ui: &Ui,
-        painter: &Painter,
-        shown: &[Shown],
-        near: Option<&HashSet<usize>>,
-        selected: Option<usize>,
-        pointer: Option<Pos2>,
-    ) -> Option<usize> {
-        let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
+    /// Finds the names that fit and fades them in, and the others out. Returns whether some still change.
+    fn place_names(&mut self, painter: &Painter, shown: &[Shown], selected: Option<usize>, fade: f32) -> bool {
+        let (view, now) = (self.view, self.graph.view.now);
         let mut taken = vec![
-            Rect::from_min_size(self.view.min, Vec2::new(300.0, 58.0)),
+            Rect::from_min_size(view.min, Vec2::new(300.0, 58.0)),
             self.time_line_rect(),
             self.graph.view.card,
         ];
-        let mut free = |rect: Rect| {
-            let is_free = self.view.contains_rect(rect) && !taken.iter().any(|t| t.intersects(rect));
+        // A name that shows keeps its place, and a new one needs some more room than it takes, or names that
+        // are close to each other would take turns while the view moves.
+        let mut fits = |rect: Rect, named: f32| {
+            let room = if named > 0.0 { rect } else { rect.expand(4.0) };
+            let is_free = view.contains_rect(rect) && !taken.iter().any(|t| t.intersects(room));
             if is_free {
                 taken.push(rect.expand(3.0));
             }
             is_free
         };
-        if let Some(seen) = camera.see(self.view, Vec3::default()) {
-            let galley = cached_no_wrap_galley(painter, "You", ui_font(Weight::SemiBold, 13.0), INK);
-            let at = seen.at + Vec2::new(-galley.size().x * 0.5, 15.0 * seen.scale + 6.0);
-            if free(Rect::from_min_size(at, galley.size())) {
-                write(painter, at, galley, if near.is_some() { 0.45 } else { 1.0 });
-            }
+        if let Some((rect, _)) = self.your_name(painter) {
+            fits(rect, 1.0);
         }
-        // First those one looks for, then the largest.
-        let rank = |shown: &Shown| {
-            let body = &galaxy.bodies[shown.body];
-            let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Running);
-            let is_near = near.is_some_and(|near| near.contains(&shown.body));
-            (Some(shown.body) == selected, is_near, calls && !body.archived && self.graph.view.time.is_none())
-        };
-        let mut order: Vec<&Shown> = shown.iter().filter(|s| s.clear > 0.3 && s.radius > 3.0).collect();
-        order.sort_by(|a, b| rank(b).cmp(&rank(a)).then(b.radius.total_cmp(&a.radius)));
-
-        let mut found = None;
+        let galaxy = &self.graph.galaxy;
         let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|at| galaxy.systems[*at].members > 0).collect();
-        systems.sort_by(|a, b| galaxy.systems[*b].radius.total_cmp(&galaxy.systems[*a].radius));
+        systems.sort_by(|a, b| {
+            let key = |at: &usize| (galaxy.systems[*at].named > 0.0, galaxy.systems[*at].radius);
+            let (a, b) = (key(a), key(b));
+            b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))
+        });
+        let mut system_named = vec![false; galaxy.systems.len()];
         for at in systems {
             let system = &galaxy.systems[at];
-            let (yaw, _) = camera.angles();
-            // The point of the circle nearest to the viewer.
-            let edge = system.at + Vec3::new(-yaw.sin(), 0.0, -yaw.cos()) * system.radius;
-            let (Some(edge), Some(middle)) = (camera.see(self.view, edge), camera.see(self.view, system.at)) else {
-                continue;
-            };
-            if system.radius * middle.scale < 16.0 {
-                continue;
+            let least = if system.named > 0.0 { 14.0 } else { 16.0 };
+            if now.see(view, system.at).is_some_and(|middle| system.radius * middle.scale >= least)
+                && let Some((rect, _)) = self.system_name(painter, system)
+            {
+                system_named[at] = fits(rect, system.named);
             }
-            let font = ui_font(Weight::SemiBold, 13.0);
-            let galley = truncated_galley(painter, &system.name, font, INK, 180.0);
-            let size = galley.size() + Vec2::new(14.0, 0.0);
-            let min = Pos2::new(edge.at.x - size.x * 0.5, edge.at.y + 5.0);
-            let rect = Rect::from_min_size(min, size);
-            if !free(rect) {
-                continue;
-            }
-            let is_hot = pointer.is_some_and(|at| rect.expand(4.0).contains(at));
-            if is_hot {
-                found = Some(at);
-                painter.rect_filled(rect.expand2(Vec2::new(6.0, 3.0)), CornerRadius::same(6), PLATE);
-            }
-            let clear = if near.is_some() && !is_hot { 0.45 } else { 0.95 };
-            let dot = Pos2::new(min.x + 4.0, rect.center().y);
-            painter.circle_filled(dot, 3.5, system.color.gamma_multiply(clear));
-            write(painter, min + Vec2::new(14.0, 0.0), galley, clear);
         }
+        // First those one looks for, then those that show, then the largest.
+        let is_dim = self.graph.view.dim > 0.5;
+        let mut order: Vec<_> = shown.iter()
+            .filter(|s| s.clear > 0.3 && s.radius > 3.0)
+            .map(|s| {
+                let body = &galaxy.bodies[s.body];
+                let is_near = is_dim && body.dimmed < 0.5;
+                let calls = self.calls(body) && !body.archived;
+                ((Some(s.body) == selected, is_near, calls, body.named > 0.0), s)
+            })
+            .collect();
+        order.sort_by(|(a, x), (b, y)| b.cmp(a).then(y.radius.total_cmp(&x.radius)));
+        let mut body_named = vec![false; galaxy.bodies.len()];
         let mut names = 0;
-        for shown in order {
+        for ((is_selected, is_near, _, is_named), shown) in order {
             if names == MOST_NAMES {
                 break;
             }
             let body = &galaxy.bodies[shown.body];
-            let (is_selected, _, calls) = rank(shown);
-            let is_near = near.is_some_and(|near| near.contains(&shown.body));
-            if shown.radius < 9.0 && !calls && !is_near || near.is_some() && !is_near {
+            let is_large = shown.radius >= if is_named { 8.0 } else { 9.0 };
+            if is_near || !is_dim && (is_large || self.calls(body)) {
+                let (rect, _) = self.body_name(painter, shown, is_selected);
+                body_named[shown.body] = fits(rect, body.named);
+                names += usize::from(body_named[shown.body]);
+            }
+        }
+        let galaxy = &mut self.graph.galaxy;
+        let mut is_fading = false;
+        for (system, named) in galaxy.systems.iter_mut().zip(system_named) {
+            is_fading |= ease(&mut system.named, named, fade);
+        }
+        for (body, named) in galaxy.bodies.iter_mut().zip(body_named) {
+            is_fading |= ease(&mut body.named, named, fade);
+        }
+        is_fading
+    }
+
+    /// Whether the name of an agent shows although it is small.
+    fn calls(&self, body: &Body) -> bool {
+        let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Running);
+        calls && self.graph.view.time.is_none()
+    }
+
+    fn your_name(&self, painter: &Painter) -> Option<(Rect, Arc<Galley>)> {
+        let seen = self.graph.view.now.see(self.view, Vec3::default())?;
+        let galley = cached_no_wrap_galley(painter, "You", ui_font(Weight::SemiBold, 13.0), INK);
+        let at = seen.at + Vec2::new(-galley.size().x * 0.5, 15.0 * seen.scale + 6.0);
+        Some((Rect::from_min_size(at, galley.size()), galley))
+    }
+
+    fn system_name(&self, painter: &Painter, system: &System) -> Option<(Rect, Arc<Galley>)> {
+        let camera = self.graph.view.now;
+        let (yaw, _) = camera.angles();
+        // The point of the circle nearest to the viewer.
+        let edge = system.at + Vec3::new(-yaw.sin(), 0.0, -yaw.cos()) * system.radius;
+        let edge = camera.see(self.view, edge)?;
+        let galley = truncated_galley(painter, &system.name, ui_font(Weight::SemiBold, 13.0), INK, 180.0);
+        let size = galley.size() + Vec2::new(14.0, 0.0);
+        Some((Rect::from_min_size(Pos2::new(edge.at.x - size.x * 0.5, edge.at.y + 5.0), size), galley))
+    }
+
+    fn body_name(&self, painter: &Painter, shown: &Shown, is_selected: bool) -> (Rect, Arc<Galley>) {
+        let body = &self.graph.galaxy.bodies[shown.body];
+        let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
+        let wide = galley.size().x + if self.calls(body) { 16.0 } else { 0.0 };
+        // Below the marks around the chosen one.
+        let below = if is_selected { shown.radius * 1.3 + 14.0 } else { shown.radius + 7.0 };
+        let min = shown.seen.at + Vec2::new(-wide * 0.5, below);
+        (Rect::from_min_size(min, Vec2::new(wide, galley.size().y)), galley)
+    }
+
+    /// Writes the names that show. Returns the project whose name is under the pointer.
+    fn draw_names(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        shown: &[Shown],
+        selected: Option<usize>,
+        pointer: Option<Pos2>,
+    ) -> Option<usize> {
+        let galaxy = &self.graph.galaxy;
+        let dim = self.graph.view.dim;
+        if let Some((rect, galley)) = self.your_name(painter) {
+            write(painter, rect.min, galley, egui::lerp(1.0..=0.45, dim));
+        }
+        let mut found = None;
+        for (at, system) in galaxy.systems.iter().enumerate().filter(|(_, system)| system.named > 0.0) {
+            let Some((rect, galley)) = self.system_name(painter, system) else {
+                continue;
+            };
+            let is_hot = pointer.is_some_and(|at| rect.expand(4.0).contains(at)) && system.named > 0.5;
+            if is_hot {
+                found = Some(at);
+                painter.rect_filled(rect.expand2(Vec2::new(6.0, 3.0)), CornerRadius::same(6), PLATE);
+            }
+            let clear = if is_hot { 0.95 } else { egui::lerp(0.95..=0.45, dim) * system.named };
+            let dot = Pos2::new(rect.left() + 4.0, rect.center().y);
+            painter.circle_filled(dot, 3.5, system.color.gamma_multiply(clear));
+            write(painter, rect.min + Vec2::new(14.0, 0.0), galley, clear);
+        }
+        for shown in shown {
+            let body = &galaxy.bodies[shown.body];
+            if body.named == 0.0 {
                 continue;
             }
-            let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
-            let mark = calls && self.graph.view.time.is_none();
-            let wide = galley.size().x + if mark { 16.0 } else { 0.0 };
-            // Below the marks around the chosen one.
-            let below = if is_selected { shown.radius * 1.3 + 14.0 } else { shown.radius + 7.0 };
-            let min = shown.seen.at + Vec2::new(-wide * 0.5, below);
-            if !free(Rect::from_min_size(min, Vec2::new(wide, galley.size().y))) {
-                continue;
-            }
-            let mut left = min.x;
-            if mark {
+            let (rect, galley) = self.body_name(painter, shown, Some(shown.body) == selected);
+            let mut left = rect.left();
+            if self.calls(body) {
                 let (icon, color, _) = self.status(body);
-                let at = Pos2::new(left + 6.0, min.y + galley.size().y * 0.5);
-                paint_icon(ui, icon, at, 12.0, color);
+                paint_icon(ui, icon, Pos2::new(left + 6.0, rect.center().y), 12.0, color.gamma_multiply(body.named));
                 left += 16.0;
             }
-            write(painter, Pos2::new(left, min.y), galley, (shown.clear + 0.2).min(0.92));
-            names += 1;
+            write(painter, Pos2::new(left, rect.top()), galley, (shown.clear + 0.2).min(0.92) * body.named);
         }
         found
     }
@@ -1532,8 +1633,18 @@ fn body_at(shown: &[Shown], at: Pos2) -> Option<usize> {
     shown.iter().rev().find(hit).map(|shown| shown.body)
 }
 
+/// Moves `value` towards 1 or 0. Returns whether it is still on its way.
+fn ease(value: &mut f32, is_on: bool, by: f32) -> bool {
+    let to = f32::from(u8::from(is_on));
+    *value += (to - *value) * by;
+    if (to - *value).abs() < 0.01 {
+        *value = to;
+    }
+    *value != to
+}
+
 /// Text on a soft shadow, readable on any part of the sky.
-fn write(painter: &Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>, clear: f32) {
+fn write(painter: &Painter, at: Pos2, galley: Arc<Galley>, clear: f32) {
     let shadow = SKY.gamma_multiply(0.85 * clear);
     let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(7.0, 2.0));
     let soft = egui::epaint::RectShape::filled(back, CornerRadius::same(8), SKY.gamma_multiply(0.45 * clear));
@@ -1976,5 +2087,108 @@ mod tests {
         app.settle();
         let view = &app.state.graph.view;
         assert!(view.card == Rect::NOTHING || view.rect.contains_rect(view.card), "{:?}", view.card);
+    }
+
+    /// Sixty agents in six projects, drawn at 60 frames a second.
+    fn crowd() -> App {
+        let mut app = App::new();
+        app.state.agents.clear();
+        for i in 0..60 {
+            let id = format!("agent-{i}");
+            let snapshot = AgentSnapshot {
+                id: id.clone(),
+                title: Some(format!("Name of agent {i}")),
+                cwd: format!("/work/project-{}", i % 6),
+                status: if i % 3 == 0 { "running" } else { "idle" }.into(),
+                created_at: Some(format!("2026-01-01T00:{i:02}:00Z")),
+                updated_at: Some("2026-01-02T00:00:00Z".into()),
+                ..Default::default()
+            };
+            app.state.agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+            let read = HistoryRead { entries: 200 + i * i * 4, ..Default::default() };
+            app.state.graph.learn(id, Some(read));
+        }
+        app.state.rebuild_sorted_agents();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.settle();
+        app
+    }
+
+    /// How often a name comes and goes within a third of a second while the view turns once around.
+    fn blinks(app: &mut App) -> usize {
+        let mut since: std::collections::HashMap<String, (bool, u32)> = Default::default();
+        let mut blinks = 0;
+        for frame in 0..600_u32 {
+            app.state.graph.view.goal.yaw += TAU / 600.0;
+            app.time -= 0.1 - 1.0 / 60.0;
+            let texts = app.frame(Vec::new());
+            let is_there: std::collections::HashSet<&str> =
+                texts.iter().map(|(text, _)| text.as_str()).filter(|text| text.starts_with("Name of")).collect();
+            for i in 0..60 {
+                let name = format!("Name of agent {i}");
+                let is_there = is_there.contains(name.as_str());
+                let (was_there, at) = since.entry(name).or_insert((is_there, 0));
+                if is_there != *was_there {
+                    blinks += usize::from(*at > 0 && frame - *at < 20);
+                    (*was_there, *at) = (is_there, frame);
+                }
+            }
+        }
+        blinks
+    }
+
+    #[test]
+    fn names_do_not_blink_while_the_view_turns() {
+        let blinks = blinks(&mut crowd());
+        assert!(blinks < 5, "{blinks} blinks");
+    }
+
+    #[test]
+    fn only_an_agent_the_pointer_rests_on_lights_up() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.key(Key::Num2);
+        app.settle();
+        let (a, away) = (app.place("a"), app.state.graph.view.rect.left_bottom() + Vec2::new(20.0, -150.0));
+        let mut step = |app: &mut App, at: Option<Pos2>| {
+            app.time -= 0.1 - 1.0 / 60.0;
+            app.frame(at.map(egui::Event::PointerMoved).into_iter().collect())
+        };
+        for at in [away, a, away, a, away] {
+            step(&mut app, Some(at));
+            assert_eq!((&app.state.graph.view.lit, app.state.graph.view.dim), (&None, 0.0));
+        }
+        step(&mut app, Some(a));
+        let mut most = 0.0_f32;
+        for _ in 0..60 {
+            let before = app.state.graph.view.dim;
+            step(&mut app, None);
+            most = most.max(app.state.graph.view.dim - before);
+        }
+        let galaxy = |app: &App, id: &str| app.state.graph.galaxy.bodies[app.state.graph.galaxy.find(id).unwrap()].clone();
+        assert_eq!(app.state.graph.view.lit.as_deref(), Some("a"));
+        assert!(app.state.graph.view.dim == 1.0 && most < 0.2, "the light comes in steps of {most}");
+        assert_eq!((galaxy(&app, "a").lit, galaxy(&app, "b").dimmed), (1.0, 0.0), "b was started by a");
+        // On the way over another place it stays lit.
+        step(&mut app, Some(away));
+        step(&mut app, Some(a));
+        assert_eq!(app.state.graph.view.dim, 1.0);
+        step(&mut app, Some(away));
+        for _ in 0..90 {
+            step(&mut app, None);
+        }
+        assert_eq!((&app.state.graph.view.lit, app.state.graph.view.dim), (&None, 0.0));
+    }
+
+    #[test]
+    fn an_agent_that_turns_below_a_still_pointer_does_not_light_up() {
+        let mut view = View::default();
+        for now in [1.0, 2.0, 3.0] {
+            view.aim(Some("a"), false, now);
+        }
+        assert_eq!(view.lit, None);
+        view.aim(Some("a"), true, 4.0);
+        assert_eq!(view.lit.as_deref(), Some("a"));
+        assert!(!view.orbiting(100.0), "it holds still while one looks at an agent");
     }
 }
