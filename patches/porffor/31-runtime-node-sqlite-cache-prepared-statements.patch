@@ -1,0 +1,323 @@
+diff --git a/runtime/node/sqlite.js b/runtime/node/sqlite.js
+--- a/runtime/node/sqlite.js
++++ b/runtime/node/sqlite.js
+@@ -6,7 +6,10 @@
+ const SQLITE_INTEGER = 1, SQLITE_FLOAT = 2, SQLITE_TEXT = 3, SQLITE_BLOB = 4;
+ const SQLITE_OPEN_READONLY = 1, SQLITE_OPEN_READWRITE = 2, SQLITE_OPEN_CREATE = 4;
+ const SQLITE_TRANSIENT = -1n;
++const MAX_CACHED_STATEMENTS = 128;
+ const signature = (returns, ...args) => ({ return: returns, arguments: args });
++const EMPTY_BUF = Buffer.alloc(1);
++const PTR_OUT = new Uint8Array(8);
+ let library;
+ 
+ function sqlite() {
+@@ -22,6 +25,8 @@
+       sqlite3_changes64: signature('int64', 'pointer'),
+       sqlite3_last_insert_rowid: signature('int64', 'pointer'),
+       sqlite3_prepare_v2: signature('int32', 'pointer', 'string', 'int32', 'buffer', 'pointer'),
++      sqlite3_reset: signature('int32', 'pointer'),
++      sqlite3_clear_bindings: signature('int32', 'pointer'),
+       sqlite3_finalize: signature('int32', 'pointer'),
+       sqlite3_bind_parameter_count: signature('int32', 'pointer'),
+       sqlite3_bind_null: signature('int32', 'pointer', 'int32'),
+@@ -63,9 +68,27 @@
+   return number;
+ }
+ 
++function readColumnNames(ffi, statement, count) {
++  const names = new Array(count);
++  for (let index = 0; index < count; index++) {
++    names[index] = toString(ffi.sqlite3_column_name(statement, index));
++  }
++  return names;
++}
++
++function readRow(ffi, statement, names, asBigInt) {
++  const row = Object.create(null);
++  for (let index = 0; index < names.length; index++) {
++    row[names[index]] = column(ffi, statement, index, asBigInt);
++  }
++  return row;
++}
++
+ export class DatabaseSync {
+   #handle = 0n;
+   #active = [];
++  // Bounded per-database LRU of compiled sqlite3_stmt handles finalized on eviction and close().
++  #cache = new Map();
+ 
+   constructor(path, options = {}) {
+     const ffi = sqlite();
+@@ -96,38 +119,32 @@
+   }
+ 
+   prepare(sql) {
+-    // Native statements are owned by a single execution. Unused JS wrappers
+-    // do not retain native resources or require a garbage-collector finalizer.
+-    this.#finalize(this.#compile(sql));
++    // Compile once and retain in the database's bounded statement cache; evicted and closed
++    // deterministically without needing a GC finalizer.
++    this.#cacheEntry(sql);
+     let asBigInt = false;
+     const database = this;
+     return {
+       setReadBigInts(enabled) { asBigInt = enabled; },
+-      get: (...params) => {
+-        const rows = database.#iterate(sql, params, asBigInt);
+-        const first = rows.next().value;
+-        rows.return();
+-        return first;
+-      },
+-      all(...params) { return Array.from(database.#iterate(sql, params, asBigInt)); },
++      get: (...params) => database.#get(sql, params, asBigInt),
++      all(...params) { return database.#all(sql, params, asBigInt); },
+       iterate(...params) { return database.#iterate(sql, params, asBigInt); },
+-      run(...params) {
+-        const ffi = sqlite();
+-        const handle = database.#getHandle();
+-        const rows = database.#iterate(sql, params, asBigInt);
+-        for (const row of rows) { void row; }
+-        return {
+-          changes: readInteger(ffi.sqlite3_changes64(handle), asBigInt),
+-          lastInsertRowid: readInteger(ffi.sqlite3_last_insert_rowid(handle), asBigInt),
+-        };
+-      },
++      run(...params) { return database.#run(sql, params, asBigInt); },
+     };
+   }
+ 
+   close() {
+     const handle = this.#getHandle();
++    const ffi = sqlite();
+     while (this.#active.length) this.#finalize(this.#active[this.#active.length - 1]);
+-    check(sqlite().sqlite3_close_v2(handle), handle);
++    for (const entry of this.#cache.values()) {
++      if (!entry.closed) {
++        entry.closed = true;
++        ffi.sqlite3_finalize(entry.statement);
++      }
++    }
++    this.#cache.clear();
++    check(ffi.sqlite3_close_v2(handle), handle);
+     this.#handle = 0n;
+   }
+ 
+@@ -136,43 +153,163 @@
+     return this.#handle;
+   }
+ 
+-  #compile(sql) {
++  #compileRaw(sql, cached) {
+     const handle = this.#getHandle();
+-    const out = new Uint8Array(8);
+-    check(sqlite().sqlite3_prepare_v2(handle, sql, -1, out, null), handle);
+-    const statement = getUint64(getRawPointer(out));
++    const ffi = sqlite();
++    check(ffi.sqlite3_prepare_v2(handle, sql, -1, PTR_OUT, null), handle);
++    const statement = getUint64(getRawPointer(PTR_OUT));
+     if (!statement) throw new Error('SQL did not contain a statement');
+-    const cursor = { statement, closed: false };
+-    this.#active.push(cursor);
+-    return cursor;
++    const paramCount = ffi.sqlite3_bind_parameter_count(statement);
++    const columnCount = ffi.sqlite3_column_count(statement);
++    const columnNames = readColumnNames(ffi, statement, columnCount);
++    return { statement, paramCount, columnNames, cached, inUse: false, closed: false };
+   }
+ 
+-  #finalize(cursor) {
+-    if (cursor.closed) return;
+-    cursor.closed = true;
+-    this.#active.splice(this.#active.indexOf(cursor), 1);
+-    sqlite().sqlite3_finalize(cursor.statement);
++  #cacheEntry(sql) {
++    const existing = this.#cache.get(sql);
++    if (existing && !existing.closed) {
++      this.#cache.delete(sql);
++      this.#cache.set(sql, existing);
++      return existing;
++    }
++    const entry = this.#compileRaw(sql, true);
++    if (this.#cache.size >= MAX_CACHED_STATEMENTS) {
++      for (const [oldSql, oldEntry] of this.#cache) {
++        if (!oldEntry.inUse) {
++          this.#cache.delete(oldSql);
++          if (!oldEntry.closed) {
++            oldEntry.closed = true;
++            sqlite().sqlite3_finalize(oldEntry.statement);
++          }
++          break;
++        }
++      }
++    }
++    this.#cache.set(sql, entry);
++    return entry;
+   }
+ 
+-  #iterate(sql, params, asBigInt) {
++  #acquire(sql, params) {
+     const ffi = sqlite();
+     const handle = this.#getHandle();
+-    const cursor = this.#compile(sql);
+-    const { statement } = cursor;
++    let entry = this.#cache.get(sql);
++    if (entry && !entry.closed && !entry.inUse) {
++      entry.inUse = true;
++    } else if (!entry || entry.closed) {
++      entry = this.#cacheEntry(sql);
++      entry.inUse = true;
++    } else {
++      entry = this.#compileRaw(sql, false);
++      entry.inUse = true;
++      this.#active.push(entry);
++    }
++    const { statement } = entry;
+     try {
+-      const count = ffi.sqlite3_bind_parameter_count(statement);
+-      if (params.length > count) throw new RangeError('Too many SQLite bind parameters');
++      if (params.length > entry.paramCount) throw new RangeError('Too many SQLite bind parameters');
+       for (let index = 0; index < params.length; index++) {
+         check(bind(ffi, statement, index + 1, params[index]), handle);
+       }
+     } catch (error) {
+-      this.#finalize(cursor);
++      this.#release(entry);
+       throw error;
+     }
+-    const columns = ffi.sqlite3_column_count(statement);
++    return entry;
++  }
++
++  #release(entry) {
++    if (entry.closed) return;
++    const ffi = sqlite();
++    if (entry.cached) {
++      ffi.sqlite3_reset(entry.statement);
++      ffi.sqlite3_clear_bindings(entry.statement);
++      entry.inUse = false;
++    } else {
++      this.#finalize(entry);
++    }
++  }
++
++  #finalize(cursor) {
++    if (cursor.closed) return;
++    cursor.closed = true;
++    cursor.inUse = false;
++    const at = this.#active.indexOf(cursor);
++    if (at >= 0) {
++      const last = this.#active.pop();
++      if (at < this.#active.length) this.#active[at] = last;
++    }
++    sqlite().sqlite3_finalize(cursor.statement);
++  }
++
++  #columnNames(ffi, entry) {
++    const count = ffi.sqlite3_column_count(entry.statement);
++    if (count !== entry.columnNames.length) {
++      entry.columnNames = readColumnNames(ffi, entry.statement, count);
++    }
++    return entry.columnNames;
++  }
++
++  #get(sql, params, asBigInt) {
++    const ffi = sqlite();
++    const handle = this.#getHandle();
++    const entry = this.#acquire(sql, params);
++    try {
++      const result = ffi.sqlite3_step(entry.statement);
++      if (result === SQLITE_DONE) return undefined;
++      if (result !== SQLITE_ROW) check(result, handle);
++      return readRow(ffi, entry.statement, this.#columnNames(ffi, entry), asBigInt);
++    } finally {
++      this.#release(entry);
++    }
++  }
++
++  #all(sql, params, asBigInt) {
++    const ffi = sqlite();
++    const handle = this.#getHandle();
++    const entry = this.#acquire(sql, params);
++    const rows = [];
++    try {
++      let names = null;
++      for (;;) {
++        const result = ffi.sqlite3_step(entry.statement);
++        if (result === SQLITE_DONE) break;
++        if (result !== SQLITE_ROW) check(result, handle);
++        names ??= this.#columnNames(ffi, entry);
++        rows.push(readRow(ffi, entry.statement, names, asBigInt));
++      }
++      return rows;
++    } finally {
++      this.#release(entry);
++    }
++  }
++
++  #run(sql, params, asBigInt) {
++    const ffi = sqlite();
++    const handle = this.#getHandle();
++    const entry = this.#acquire(sql, params);
++    try {
++      for (;;) {
++        const result = ffi.sqlite3_step(entry.statement);
++        if (result === SQLITE_DONE) break;
++        if (result !== SQLITE_ROW) check(result, handle);
++      }
++    } finally {
++      this.#release(entry);
++    }
++    return {
++      changes: readInteger(ffi.sqlite3_changes64(handle), asBigInt),
++      lastInsertRowid: readInteger(ffi.sqlite3_last_insert_rowid(handle), asBigInt),
++    };
++  }
++
++  #iterate(sql, params, asBigInt) {
++    const ffi = sqlite();
++    const handle = this.#getHandle();
++    const entry = this.#acquire(sql, params);
++    const { statement } = entry;
++    let names = null;
+     let done = false;
+     const close = () => {
+-      if (!done) this.#finalize(cursor);
++      if (!done) this.#release(entry);
+       done = true;
+       return { done: true, value: undefined };
+     };
+@@ -180,17 +317,13 @@
+       [Symbol.iterator]() { return this; },
+       return: close,
+       next: () => {
+-        if (done || cursor.closed) return close();
++        if (done || entry.closed) return close();
+         try {
+           const result = ffi.sqlite3_step(statement);
+           if (result === SQLITE_DONE) return close();
+           if (result !== SQLITE_ROW) check(result, handle);
+-          const row = Object.create(null);
+-          for (let index = 0; index < columns; index++) {
+-            const name = toString(ffi.sqlite3_column_name(statement, index));
+-            row[name] = column(ffi, statement, index, asBigInt);
+-          }
+-          return { done: false, value: row };
++          names ??= this.#columnNames(ffi, entry);
++          return { done: false, value: readRow(ffi, statement, names, asBigInt) };
+         } catch (error) {
+           close();
+           throw error;
+@@ -206,10 +339,10 @@
+   if (typeof value === 'number') return ffi.sqlite3_bind_double(statement, index, value);
+   if (typeof value === 'string') {
+     const bytes = Buffer.from(value, 'utf8');
+-    return ffi.sqlite3_bind_text(statement, index, bytes.length ? bytes : Buffer.alloc(1), bytes.length, SQLITE_TRANSIENT);
++    return ffi.sqlite3_bind_text(statement, index, bytes.length ? bytes : EMPTY_BUF, bytes.length, SQLITE_TRANSIENT);
+   }
+   if (ArrayBuffer.isView(value)) {
+-    return ffi.sqlite3_bind_blob(statement, index, value.byteLength ? value : Buffer.alloc(1), value.byteLength, SQLITE_TRANSIENT);
++    return ffi.sqlite3_bind_blob(statement, index, value.byteLength ? value : EMPTY_BUF, value.byteLength, SQLITE_TRANSIENT);
+   }
+   throw new TypeError('Unsupported SQLite bind value');
+ }
