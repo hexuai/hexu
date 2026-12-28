@@ -990,7 +990,13 @@ struct KanbanCache {
     fingerprint: u64,
     lanes: std::sync::Arc<[Vec<String>; 4]>,
     all_providers: std::sync::Arc<BTreeMap<String, String>>,
-    card_heights: std::collections::HashMap<String, f32, crate::ui::widgets::FxBuildHasher>,
+    /// Per-lane cached card heights aligned with `lanes[lane]`, keyed by `(width_bits, font_bits)`.
+    lane_layout_key: [Option<(u32, u32)>; 4],
+    lane_heights: [Vec<f32>; 4],
+    /// Prefix-sum top offsets (`y` relative to lane content top) when all cards in the lane are
+    /// measured, enabling O(log N) viewport binary search.
+    lane_tops: [Vec<f32>; 4],
+    lane_total_h: [f32; 4],
 }
 
 thread_local! {
@@ -1010,8 +1016,11 @@ fn kanban_fingerprint(
         h ^= v;
         h = h.wrapping_mul(0x100000001b3);
     };
+    mix(state.agents_version);
+    mix(state.workspaces_version);
     mix(state.agents.len() as u64);
     mix(state.workspaces.len() as u64);
+    mix(u64::from(state.lists_subagents()));
     mix(u64::from(show_subagents));
     mix(sort as u64);
     for b in query.as_bytes() {
@@ -1021,19 +1030,6 @@ fn kanban_fingerprint(
     for b in provider_filter.as_bytes() {
         mix(u64::from(*b));
     }
-    // Fold agent statuses + updated timestamps (order-independent XOR sum).
-    let mut ag_xor = 0u64;
-    for (id, entry) in &state.agents {
-        let mut ah: u64 = 0x9e3779b97f4a7c15;
-        for b in id.as_bytes() {
-            ah = ah.wrapping_mul(31).wrapping_add(u64::from(*b));
-        }
-        ah ^= (state.agent_status(id) as u64) << 40;
-        ah ^= (entry.updated_secs.unwrap_or(0) as u64).wrapping_mul(0x517cc1b727220a95);
-        ah ^= u64::from(entry.snapshot.archived_at.is_some()) << 56;
-        ag_xor ^= ah;
-    }
-    mix(ag_xor);
     h
 }
 
@@ -1057,6 +1053,12 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let mut sort = recall::<BoardSort>("bp/board/sort").unwrap_or_default();
     let mut show_details = recall::<bool>("bp/board/show_details").unwrap_or(true);
     let mut selected_id = recall::<Option<String>>(SELECTED_KEY).unwrap_or(None);
+    let orig_filter = filter.clone();
+    let orig_provider = provider_filter.clone();
+    let orig_subagents = show_subagents;
+    let orig_sort = sort;
+    let orig_details = show_details;
+    let orig_selected = selected_id.clone();
     let mut focus_search = false;
     let mut scroll_to_card = false;
     let mut action: Option<KanbanAction> = None;
@@ -1121,6 +1123,14 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             cache.fingerprint = fp;
             cache.lanes = std::sync::Arc::new(lanes);
             cache.all_providers = std::sync::Arc::new(all_providers);
+            cache.lane_layout_key = [None; 4];
+            for h in &mut cache.lane_heights {
+                h.clear();
+            }
+            for t in &mut cache.lane_tops {
+                t.clear();
+            }
+            cache.lane_total_h = [0.0; 4];
         }
         (
             std::sync::Arc::clone(&cache.lanes),
@@ -1291,12 +1301,24 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             });
     });
 
-    remember("bp/board/filter", filter);
-    remember("bp/board/provider", provider_filter);
-    remember_flag("bp/board/subagents", show_subagents);
-    remember("bp/board/sort", sort);
-    remember("bp/board/show_details", show_details);
-    remember(SELECTED_KEY, selected_id);
+    if filter != orig_filter {
+        remember("bp/board/filter", filter);
+    }
+    if provider_filter != orig_provider {
+        remember("bp/board/provider", provider_filter);
+    }
+    if show_subagents != orig_subagents {
+        remember_flag("bp/board/subagents", show_subagents);
+    }
+    if sort != orig_sort {
+        remember("bp/board/sort", sort);
+    }
+    if show_details != orig_details {
+        remember("bp/board/show_details", show_details);
+    }
+    if selected_id != orig_selected {
+        remember(SELECTED_KEY, selected_id);
+    }
 
     match action {
         Some(KanbanAction::OpenAgent(id)) => state.select_agent(id),
@@ -1440,28 +1462,142 @@ fn show_lane_cards(
             egui::scroll_area::ScrollBarVisibility::AlwaysHidden
         };
         let area = egui::ScrollArea::vertical().scroll_bar_visibility(bar);
+        let lane_idx = lane as usize;
+        let layout_key = (card_w.to_bits(), ui_row(18.0).to_bits());
+        let (mut heights, mut tops, mut total_h) = KANBAN_CACHE.with(|c| {
+            let mut cache = c.borrow_mut();
+            if cache.lane_layout_key[lane_idx] != Some(layout_key)
+                || cache.lane_heights[lane_idx].len() != ids.len()
+            {
+                cache.lane_layout_key[lane_idx] = Some(layout_key);
+                cache.lane_heights[lane_idx].clear();
+                cache.lane_heights[lane_idx].resize(ids.len(), 0.0);
+                cache.lane_tops[lane_idx].clear();
+                cache.lane_total_h[lane_idx] = 0.0;
+            }
+            (
+                std::mem::take(&mut cache.lane_heights[lane_idx]),
+                std::mem::take(&mut cache.lane_tops[lane_idx]),
+                cache.lane_total_h[lane_idx],
+            )
+        });
+        let mut heights_changed = false;
+        let mut all_measured = tops.len() == ids.len() && !ids.is_empty();
+
         area.auto_shrink([false, false]).show(ui, |ui| {
-            for id in ids {
-                let top = ui.cursor().min;
-                let clip = ui.clip_rect();
-                let known = KANBAN_CACHE.with(|c| c.borrow().card_heights.get(id).copied());
-                let away = |h: f32| top.y + h < clip.top() - 120.0 || top.y > clip.bottom() + 120.0;
+            let origin_y = ui.cursor().min.y;
+            let clip = ui.clip_rect();
+            // Fast O(log N + visible) path when all cards in the lane already have measured heights
+            // and no off-screen card is being scrolled to.
+            if all_measured && scroll_to.is_none() {
+                let rel_top = clip.top() - 120.0 - origin_y;
+                let rel_bot = clip.bottom() + 120.0 - origin_y;
+                let first = tops.partition_point(|&t| t < rel_top).saturating_sub(1);
+                let first = if first < ids.len() && tops[first] + heights[first] < rel_top {
+                    first + 1
+                } else {
+                    first
+                };
+                if first >= ids.len() {
+                    ui.add_space(total_h);
+                    return;
+                }
+                if first > 0 {
+                    ui.add_space(tops[first]);
+                }
+                let mut i = first;
+                while i < ids.len() {
+                    if tops[i] > rel_bot {
+                        break;
+                    }
+                    let id = &ids[i];
+                    let is_selected = selected == Some(id.as_str());
+                    let (rect, picked) =
+                        task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
+                    ui.add_space(CARD_GAP);
+                    let h = rect.height();
+                    if (heights[i] - h).abs() > 0.5 {
+                        heights[i] = h;
+                        heights_changed = true;
+                    }
+                    event = event.take().or(picked.map(TaskEvent::Act));
+                    i += 1;
+                }
+                if i < ids.len() {
+                    ui.add_space((total_h - tops[i]).max(0.0));
+                }
+                return;
+            }
+
+            let mut skipped_y = 0.0_f32;
+            let mut cur_y = origin_y;
+            let mut complete = !ids.is_empty();
+            for (i, id) in ids.iter().enumerate() {
+                let known = heights[i];
                 let wanted = scroll_to.as_ref() == Some(id);
-                if let Some(height) = known.filter(|h| away(*h) && !wanted) {
-                    ui.add_space(height + CARD_GAP);
+                if known > 0.0
+                    && !wanted
+                    && (cur_y + known < clip.top() - 120.0 || cur_y > clip.bottom() + 120.0)
+                {
+                    skipped_y += known + CARD_GAP;
+                    cur_y += known + CARD_GAP;
                     continue;
                 }
+                if skipped_y > 0.0 {
+                    ui.add_space(skipped_y);
+                    skipped_y = 0.0;
+                }
                 let is_selected = selected == Some(id.as_str());
-                let (rect, picked) = task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
+                let (rect, picked) =
+                    task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
                 if wanted {
                     // Not past the top, where the area would show a fade for a moment.
                     let top = (rect.top() - CARD_GAP).max(ui.min_rect().top());
                     ui.scroll_to_rect(rect.expand(CARD_GAP).with_min_y(top), None);
                 }
                 ui.add_space(CARD_GAP);
-                KANBAN_CACHE.with(|c| c.borrow_mut().card_heights.insert(id.clone(), rect.height()));
+                let h = rect.height();
+                if (heights[i] - h).abs() > 0.5 {
+                    heights[i] = h;
+                    heights_changed = true;
+                }
+                if heights[i] <= 0.0 {
+                    complete = false;
+                }
+                cur_y = ui.cursor().min.y;
                 event = event.take().or(picked.map(TaskEvent::Act));
             }
+            if skipped_y > 0.0 {
+                ui.add_space(skipped_y);
+            }
+            if complete && (heights_changed || !all_measured) {
+                tops.clear();
+                tops.reserve(heights.len());
+                let mut acc = 0.0_f32;
+                for &h in &heights {
+                    tops.push(acc);
+                    acc += h + CARD_GAP;
+                }
+                total_h = acc;
+                all_measured = true;
+            }
+        });
+
+        if heights_changed && all_measured {
+            tops.clear();
+            tops.reserve(heights.len());
+            let mut acc = 0.0_f32;
+            for &h in &heights {
+                tops.push(acc);
+                acc += h + CARD_GAP;
+            }
+            total_h = acc;
+        }
+        KANBAN_CACHE.with(|c| {
+            let mut cache = c.borrow_mut();
+            cache.lane_heights[lane_idx] = heights;
+            cache.lane_tops[lane_idx] = tops;
+            cache.lane_total_h[lane_idx] = total_h;
         });
     });
     event

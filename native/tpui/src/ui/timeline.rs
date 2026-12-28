@@ -7,7 +7,7 @@ use crate::protocol::{
     AgentPermissionRequest, AgentStatus, AgentUsage, PermissionAction, PermissionAnswer, TodoItem, ToolCallDetail,
     WorkspaceDescriptor,
 };
-use crate::session::{forget, kept_scroll, recall, remember, remember_flag};
+use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
     ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, Reading, TimelineRow, TimelineRowKind,
     format_duration_secs, home_relative, model_name, open_key, plural, reading_key,
@@ -797,6 +797,13 @@ fn show_rows(
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
     let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
+    let clip = ui.clip_rect();
+    let origin_x = ui.cursor().left();
+    let avail_w = ui.available_width();
+    let mut cur_y = ui.cursor().top();
+    let mut skipped_space = 0.0_f32;
+    let turn_header_h = ui_row(TOOL_ROW_HEIGHT);
+
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
             turn_start_secs = rows[i].ts_secs;
@@ -813,15 +820,47 @@ fn show_rows(
             && i >= hidden_until
             && let Some(reply) = folded_until(rows, i, ctx.live)
         {
-            ui.add_space(Spacing::User.gap_to(Spacing::Activity, &ctx.opts));
-            let top = ui.cursor().top();
-            if show_turn_header(ui, rows[i - 1].id, &rows[i..reply], ctx) {
+            let gap = Spacing::User.gap_to(Spacing::Activity, &ctx.opts);
+            let header_top = cur_y + gap;
+            let offscreen = header_top + turn_header_h < clip.top() - 160.0
+                || header_top > clip.bottom() + 160.0;
+            let open = if offscreen {
+                let open_now = match recall_turn_open(rows[i - 1].id) {
+                    Some(v) => v,
+                    None => rows[i..reply].iter().any(|row| {
+                        matches!(row.kind, TimelineRowKind::ToolCall { expanded: true, .. })
+                    }),
+                };
+                if !open_now {
+                    skipped_space += gap + turn_header_h;
+                    cur_y = header_top + turn_header_h;
+                    hidden_until = reply;
+                    if ctx.wanted.is_some_and(|id| rows[i..reply].iter().any(|row| row.id == id)) {
+                        ctx.wanted_top.set(Some(header_top));
+                    }
+                    previous = Some(Spacing::Activity);
+                    continue;
+                }
+                if skipped_space + gap > 0.0 {
+                    ui.add_space(skipped_space + gap);
+                    skipped_space = 0.0;
+                }
+                show_turn_header(ui, rows[i - 1].id, &rows[i..reply], ctx)
+            } else {
+                if skipped_space + gap > 0.0 {
+                    ui.add_space(skipped_space + gap);
+                    skipped_space = 0.0;
+                }
+                show_turn_header(ui, rows[i - 1].id, &rows[i..reply], ctx)
+            };
+            cur_y = ui.cursor().top();
+            if open {
                 nested_until = reply;
-                rail_top = ui.cursor().top();
+                rail_top = cur_y;
             } else {
                 hidden_until = reply;
                 if ctx.wanted.is_some_and(|id| rows[i..reply].iter().any(|row| row.id == id)) {
-                    ctx.wanted_top.set(Some(top));
+                    ctx.wanted_top.set(Some(header_top));
                 }
             }
             previous = Some(Spacing::Activity);
@@ -833,14 +872,41 @@ fn show_rows(
             i += 1;
             continue;
         }
-        if let Some(previous) = previous {
-            ui.add_space(previous.gap_to(spacing, &ctx.opts));
-        }
+        let gap = previous.map_or(0.0, |prev| prev.gap_to(spacing, &ctx.opts));
         previous = Some(spacing);
 
+        let nested = i < nested_until;
+        let last_h = rows[i].last_height;
+        let row_top = cur_y + gap;
+        if !nested
+            && sent != Some(i)
+            && last_h > 4.0
+            && (row_top + last_h < clip.top() - 160.0 || row_top > clip.bottom() + 160.0)
+        {
+            let shown = grouped_row_count(rows, i, ctx);
+            if ctx.find_active && shown == 1 {
+                let area = Rect::from_min_size(Pos2::new(origin_x, row_top), Vec2::new(avail_w, last_h));
+                find::skip_row(rows[i].id, area);
+            }
+            last = Some((rows[i].id, row_top));
+            if ctx.first.get().is_none() && row_top + last_h > clip.top() {
+                ctx.first.set(last);
+            }
+            if ctx.wanted.is_some_and(|id| rows[i..i + shown].iter().any(|row| row.id == id)) {
+                ctx.wanted_top.set(Some(row_top));
+            }
+            skipped_space += gap + last_h;
+            cur_y = row_top + last_h;
+            i += shown;
+            continue;
+        }
+
+        if skipped_space + gap > 0.0 {
+            ui.add_space(skipped_space + gap);
+            skipped_space = 0.0;
+        }
         let top = ui.cursor().top();
         let flying = (sent == Some(i)).then(|| motion::mark(ui));
-        let nested = i < nested_until;
         let turn = Turn {
             start_secs: turn_start_secs,
             is_latest: last_user.is_none_or(|user| i >= user),
@@ -861,8 +927,9 @@ fn show_rows(
         {
             motion::shift(ui, from, transform, ui.clip_rect());
         }
+        cur_y = ui.cursor().top();
         last = Some((rows[i].id, top));
-        if ctx.first.get().is_none() && ui.cursor().top() > ui.clip_rect().top() {
+        if ctx.first.get().is_none() && cur_y > clip.top() {
             ctx.first.set(last);
         }
         if ctx.wanted.is_some_and(|id| rows[i..i + shown].iter().any(|row| row.id == id)) {
@@ -872,8 +939,11 @@ fn show_rows(
         if nested && i >= nested_until {
             let x = (ui.max_rect().left() + ICON_X).floor() + 0.5;
             let rail = Stroke::new(1.0, ctx.p.tree_guide);
-            ui.painter().vline(x, rail_top..=ui.cursor().top(), rail);
+            ui.painter().vline(x, rail_top..=cur_y, rail);
         }
+    }
+    if skipped_space > 0.0 {
+        ui.add_space(skipped_space);
     }
     // With all rows above the view, someone reads the request below them.
     if ctx.first.get().is_none() {
@@ -888,6 +958,33 @@ fn show_rows(
             jiff::Timestamp::now().as_second().saturating_sub(start).max(0)
         });
         show_working(ui, ctx, elapsed_secs);
+    }
+}
+
+/// Number of consecutive rows consumed by a non-nested row at `i` (matches `show_next_row`).
+fn grouped_row_count(rows: &[TimelineRow], i: usize, ctx: &RowContext<'_>) -> usize {
+    match ctx.opts.agent_steps {
+        Some(AgentStepsLevel::Simple) => 1,
+        Some(AgentStepsLevel::Standard) => {
+            if is_work_card_tool(&rows[i]) {
+                rows[i..].iter().take_while(|r| is_work_card_tool(r)).count().max(1)
+            } else {
+                1
+            }
+        }
+        Some(AgentStepsLevel::Detailed) | None => {
+            if ctx.opts.display != ChatDisplay::Full
+                && matches!(rows[i].kind, TimelineRowKind::ToolCall { .. })
+            {
+                rows[i..]
+                    .iter()
+                    .take_while(|row| matches!(row.kind, TimelineRowKind::ToolCall { .. }))
+                    .count()
+                    .max(1)
+            } else {
+                1
+            }
+        }
     }
 }
 

@@ -1964,6 +1964,21 @@ fn handle_history_keys(
     if !is_focused {
         return false;
     }
+    let has_arrow = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::ArrowUp | Key::ArrowDown,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    });
+    if !has_arrow {
+        return false;
+    }
     let plain = |m: Modifiers| !(m.shift || m.command || m.alt);
     let cursor = cursor_char_index(ui.ctx(), id);
     let can_up = state.composer_text.is_empty()

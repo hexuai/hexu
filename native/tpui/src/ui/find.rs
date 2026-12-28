@@ -46,6 +46,8 @@ pub struct Find {
     /// Moves the focus to the bar, with its text selected.
     pub focus: bool,
     hits: Vec<Hit>,
+    /// Row indices in `tl.rows` that matched `searched.query`, enabling prefix-narrowed re-scans.
+    matched_rows: Vec<usize>,
     at: usize,
     searched: Option<(Searched, Instant)>,
     /// Scrolls to the current match.
@@ -70,16 +72,37 @@ pub fn count(text: &str, needle: &[char]) -> usize {
 
 /// As many as [`matches`] finds, without a folded copy of the text.
 fn count_ascii(text: &[u8], needle: &[char]) -> usize {
-    let is = |byte: &u8, c: &char| char::from(byte.to_ascii_lowercase()) == *c;
-    let Some(first) = needle.first() else {
+    let Some(&first_ch) = needle.first() else {
         return 0;
     };
-    let (mut found, mut rest) = (0, text);
-    while let Some(at) = rest.iter().position(|byte| is(byte, first)) {
-        rest = &rest[at..];
-        let is_match = rest.len() >= needle.len() && rest.iter().zip(needle).all(|(byte, c)| is(byte, c));
-        found += usize::from(is_match);
-        rest = &rest[if is_match { needle.len() } else { 1 }..];
+    if !first_ch.is_ascii() {
+        return 0;
+    }
+    let first_lo = first_ch as u8;
+    let first_hi = first_lo.to_ascii_uppercase();
+    let nlen = needle.len();
+    if nlen > text.len() {
+        return 0;
+    }
+    if nlen == 1 {
+        return text.iter().filter(|&&b| b == first_lo || b == first_hi).count();
+    }
+    let mut found = 0usize;
+    let mut i = 0usize;
+    let limit = text.len() - nlen;
+    while i <= limit {
+        let b = text[i];
+        if (b == first_lo || b == first_hi)
+            && text[i + 1..i + nlen]
+                .iter()
+                .zip(&needle[1..])
+                .all(|(&byte, &c)| char::from(byte.to_ascii_lowercase()) == c)
+        {
+            found += 1;
+            i += nlen;
+        } else {
+            i += 1;
+        }
     }
     found
 }
@@ -109,17 +132,75 @@ fn matches(text: impl Iterator<Item = char>, needle: &[char]) -> Vec<usize> {
     found
 }
 
-fn hits_in(rows: &mut [TimelineRow], needle: &[char]) -> Vec<Hit> {
+/// Zero-`Vec<char>` match positions when `text` is ASCII, falling back to [`matches`].
+fn matches_str(text: &str, needle: &[char]) -> Vec<usize> {
+    if !text.is_ascii() {
+        return matches(text.chars(), needle);
+    }
+    let Some(&first_ch) = needle.first() else {
+        return Vec::new();
+    };
+    if !first_ch.is_ascii() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let nlen = needle.len();
+    if nlen > bytes.len() {
+        return Vec::new();
+    }
+    let first_lo = first_ch as u8;
+    let first_hi = first_lo.to_ascii_uppercase();
+    let mut found = Vec::new();
+    let mut i = 0usize;
+    let limit = bytes.len() - nlen;
+    while i <= limit {
+        let b = bytes[i];
+        if (b == first_lo || b == first_hi)
+            && bytes[i + 1..i + nlen]
+                .iter()
+                .zip(&needle[1..])
+                .all(|(&byte, &c)| char::from(byte.to_ascii_lowercase()) == c)
+        {
+            found.push(i);
+            i += nlen;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+fn hits_in(
+    rows: &mut [TimelineRow],
+    needle: &[char],
+    narrow: Option<&[usize]>,
+) -> (Vec<Hit>, Vec<usize>) {
     let mut hits = Vec::new();
-    for row in rows {
+    let mut matched_rows = Vec::new();
+    let mut scratch = String::new();
+    let mut visit = |idx: usize, row: &mut TimelineRow| {
         let found = match &mut row.kind {
             TimelineRowKind::User { text, .. } => count(text, needle),
-            TimelineRowKind::Assistant { md, .. } => md.count_matches(needle),
+            TimelineRowKind::Assistant { md, .. } => md.count_matches_with(needle, &mut scratch),
             _ => 0,
         };
-        hits.extend((0..found).map(|nth| Hit { row: row.id, nth }));
+        if found > 0 {
+            matched_rows.push(idx);
+            hits.extend((0..found).map(|nth| Hit { row: row.id, nth }));
+        }
+    };
+    if let Some(indices) = narrow {
+        for &idx in indices {
+            if let Some(row) = rows.get_mut(idx) {
+                visit(idx, row);
+            }
+        }
+    } else {
+        for (idx, row) in rows.iter_mut().enumerate() {
+            visit(idx, row);
+        }
     }
-    hits
+    (hits, matched_rows)
 }
 
 impl Find {
@@ -153,8 +234,25 @@ impl Find {
             return;
         }
         let same = known.is_some_and(|(s, _)| s.agent_id == now.agent_id && s.query == now.query);
+        let can_narrow = known.is_some_and(|(s, _)| {
+            s.agent_id == now.agent_id
+                && s.rows == now.rows
+                && s.first == now.first
+                && s.last == now.last
+                && !s.query.is_empty()
+                && now.query.len() > s.query.len()
+                && s.query.is_ascii()
+                && now.query.is_ascii()
+                && now.query.as_bytes()[..s.query.len()].eq_ignore_ascii_case(s.query.as_bytes())
+        });
         let current = self.hits.get(self.at).copied().filter(|_| same);
-        self.hits = hits_in(&mut tl.rows, &fold(&self.query));
+        let (hits, matched_rows) = hits_in(
+            &mut tl.rows,
+            &fold(&self.query),
+            can_narrow.then_some(self.matched_rows.as_slice()),
+        );
+        self.hits = hits;
+        self.matched_rows = matched_rows;
         self.searched = Some((now, Instant::now()));
         if let Some(at) = current.and_then(|hit| self.hits.iter().position(|h| *h == hit)) {
             // Older messages came in above.
@@ -299,7 +397,7 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
     with(|m| {
         let mut shapes = Vec::new();
         let mut covered = Vec::new();
-        for start in matches(galley.text().chars(), &m.needle) {
+        for start in matches_str(galley.text(), &m.needle) {
             let hit = m.row.map(|row| Hit { row, nth: m.seen });
             m.seen += 1;
             let is_current = hit.is_some() && hit == m.current;

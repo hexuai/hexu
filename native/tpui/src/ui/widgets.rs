@@ -2250,9 +2250,60 @@ pub fn message_editor(
     }
     let under_caret = ui.painter().add(egui::Shape::Noop);
     let color = p.foreground;
-    // egui keeps the layout while it is in use. The cache would keep one per keystroke.
+    let (ppp_bits, atlas_resets) = frame_render_metrics(ui.ctx());
+    // Cache the last shaped editor galley per widget id: `TextEdit::multiline` invokes the
+    // layouter twice per edited frame (pre-edit with last frame's unchanged text, then post-edit),
+    // so a 1-entry cache eliminates the redundant pre-edit clone & shape pass.
+    type EditorGalleyEntry = (egui::Id, String, u32, Color32, u32, u32, u32, Arc<Galley>);
+    thread_local! {
+        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<EditorGalleyEntry>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let font_bits = font.size.to_bits();
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
-        ui.painter().layout_job(wrapped_job(text.as_str(), font.clone(), color, width))
+        let s = text.as_str();
+        let w_bits = width.to_bits();
+        if let Some(hit) = LAST_EDITOR_GALLEY.with(|cell| {
+            let guard = cell.borrow();
+            let (cid, ctext, cfont, ccol, cw, cppp, catlas, galley) = guard.as_ref()?;
+            (*cid == id
+                && *cfont == font_bits
+                && *ccol == color
+                && *cw == w_bits
+                && *cppp == ppp_bits
+                && *catlas == atlas_resets
+                && ctext.as_str() == s)
+                .then(|| Arc::clone(galley))
+        }) {
+            return hit;
+        }
+        let galley = ui.painter().layout_job(wrapped_job(s, font.clone(), color, width));
+        LAST_EDITOR_GALLEY.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            if let Some((cid, ctext, cfont, ccol, cw, cppp, catlas, cgalley)) = guard.as_mut() {
+                *cid = id;
+                ctext.clear();
+                ctext.push_str(s);
+                *cfont = font_bits;
+                *ccol = color;
+                *cw = w_bits;
+                *cppp = ppp_bits;
+                *catlas = atlas_resets;
+                *cgalley = Arc::clone(&galley);
+            } else {
+                *guard = Some((
+                    id,
+                    s.to_owned(),
+                    font_bits,
+                    color,
+                    w_bits,
+                    ppp_bits,
+                    atlas_resets,
+                    Arc::clone(&galley),
+                ));
+            }
+        });
+        galley
     };
     let resp = ui.add(
         egui::TextEdit::multiline(text)
