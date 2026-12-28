@@ -65,20 +65,6 @@ impl Status {
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Closed | Self::Failed)
     }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Decomposing => "Decomposing",
-            Self::Blocked => "Blocked",
-            Self::Ready => "Ready",
-            Self::Working => "Working",
-            Self::Reviewing => "Reviewing",
-            Self::AwaitingApproval => "Awaiting approval",
-            Self::Closed => "Closed",
-            Self::Failed => "Failed",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1044,10 +1044,10 @@ fn fs_header_subtitle(fs: &MountedFs) -> String {
                 parts.push(b.label.clone());
             }
             if b.devices > 0 {
-                parts.push(format!("{}x{}", b.devices, b.device_kind));
+                parts.push(format!("{}× {}", b.devices, b.device_kind));
             }
             if !fs.extra_mounts.is_empty() {
-                parts.push(format!("+{} subvols", fs.extra_mounts.len()));
+                parts.push(format!("+{} subvolumes", fs.extra_mounts.len()));
             }
         }
         FsDetail::Zfs(z) => parts.push(z.pool.clone()),
@@ -1128,7 +1128,7 @@ fn show_btrfs_body(ui: &mut Ui, p: &Palette, fs_id: &str, b: &BtrfsStats, page: 
 
     // 2. Pool raw allocation bar
     let pool_pct = b.pool_util_pct();
-    let pool_tier = format!("{}x{}", b.devices, b.device_kind);
+    let pool_tier = format!("{}× {}", b.devices, b.device_kind);
     let pool_right = format!("{} unalloc", format_memory(b.unallocated_bytes));
     let total = b.total_device_bytes as f64;
     let data_frac = if total > 0.0 {
@@ -1512,6 +1512,16 @@ fn show_bcachefs_body(ui: &mut Ui, p: &Palette, space: Option<&FsSpace>, b: &Bca
     );
 }
 
+/// The mean time of the calls that were made, short enough for its column.
+fn nfs_latency(n: &NfsStats) -> String {
+    let times = [("R", n.avg_read_rtt_ms), ("W", n.avg_write_rtt_ms), ("C", n.avg_commit_rtt_ms)];
+    let known: Vec<_> = times
+        .into_iter()
+        .filter_map(|(call, ms)| ms.map(|ms| format!("{call} {ms:.*}", usize::from(ms < 10.0))))
+        .collect();
+    if known.is_empty() { "—".to_owned() } else { format!("{} ms", known.join(" · ")) }
+}
+
 fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
     let rw = format!(
         "R {} · W {}",
@@ -1519,13 +1529,7 @@ fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
         format_rate_compact(n.write_bps),
     );
     let ops = format!("{:.1} ops/s", n.ops_per_sec);
-    let ms = |time: Option<f32>| time.map_or_else(|| "—".to_owned(), |ms| format!("{ms:.1}"));
-    let rtt = format!(
-        "R {} · W {} · C {} ms",
-        ms(n.avg_read_rtt_ms),
-        ms(n.avg_write_rtt_ms),
-        ms(n.avg_commit_rtt_ms),
-    );
+    let rtt = nfs_latency(n);
     let errs = format!("{} retries · {} timeouts", n.retransmits, n.timeouts);
     let err_color = if n.timeouts > 0 {
         Tone::Danger.color(p)
@@ -1553,7 +1557,7 @@ fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
                 "rsize {} · wsize {} · errors {}",
                 format_memory(n.rsize),
                 format_memory(n.wsize),
-                n.errors,
+                format_compact_count(n.errors),
             ),
         );
     }
@@ -1591,7 +1595,12 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
                 ui_font(Weight::Medium, 12.5),
                 p.foreground,
             );
-            let info = format!("{} · {}", fs.fstype, fs.source);
+            // The kernel names many of its own filesystems after their type.
+            let info = if fs.source == fs.fstype {
+                fs.fstype.clone()
+            } else {
+                format!("{} · {}", fs.fstype, fs.source)
+            };
             let info_x = left + name_w + 8.0;
             let bar_right = right - 150.0;
             if bar_right > info_x + 40.0 {
@@ -3172,5 +3181,19 @@ fn show_kernel_perf_graphs(
             );
             text_tooltip(resp, p, &tip, ui_mono(11.0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_drive_latency_names_only_the_calls_that_were_made() {
+        let mut drive = NfsStats::default();
+        assert_eq!(nfs_latency(&drive), "—");
+        drive.avg_read_rtt_ms = Some(2.44);
+        drive.avg_commit_rtt_ms = Some(104.3);
+        assert_eq!(nfs_latency(&drive), "R 2.4 · C 104 ms");
     }
 }

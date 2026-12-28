@@ -16,7 +16,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley,
+    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley,
     empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
     paint_cached_text, paint_hover, paint_icon, paint_meter, paint_status_indicator, paint_truncated_text,
     pointer_in, row_galley_top, search_field, text_field, toggle_switch, tooltip, wrapped_galley,
@@ -1669,6 +1669,7 @@ fn stuck_agent_card(
             hairline(ui, p);
             egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    ui.set_min_height(ui_row(CONTROL_HEIGHT));
                     ui.label(muted(p, format!("End {}?", plural(agent.subagents.len(), "subagent"))));
                     if let Some(end) = confirm_removal(ui, p, "End") {
                         purge = end;

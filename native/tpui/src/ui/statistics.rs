@@ -14,7 +14,7 @@ use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, card, empty_state, hairline, lines_tooltip, muted,
+    CONTROL_HEIGHT, ButtonKind, IconButton, TextButton, Tone, card, empty_state, hairline, lines_tooltip, muted,
     notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_truncated_text, segmented_control, wrapped_galley,
 };
@@ -1079,6 +1079,7 @@ fn show_notes(
     );
     card(ui, &p, |ui| {
         ui.horizontal(|ui| {
+            ui.set_min_height(ui_row(CONTROL_HEIGHT));
             heading(ui, &p, "About these numbers");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let button = TextButton::new(ButtonKind::Secondary, "Update prices");

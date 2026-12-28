@@ -15,7 +15,7 @@ use crate::state::{AppState, ConnectionState, format_duration_secs, model_name, 
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
+    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
@@ -454,9 +454,11 @@ impl Page<'_> {
                     let roots: Vec<_> = spydr.roots().collect();
                     for id in roots.into_iter().rev() {
                         let task = &spydr.tasks()[&id];
+                        let progress = self.progress(id, task);
                         let row = MenuRow {
                             label: &task.title,
-                            detail: task.status.label(),
+                            detail: &progress.text,
+                            detail_at_edge: true,
                             selected: id == run,
                             ..Default::default()
                         };
@@ -689,6 +691,10 @@ impl Page<'_> {
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 14, bottom: 6 }).show(ui, |ui| {
             ui.label(heading_text(&p, "Activity"));
             ui.add_space(8.0);
+            if events.is_empty() {
+                ui.label(muted(&p, "No recent events in this run."));
+                return;
+            }
             let row = ui_row(44.0);
             let area = egui::ScrollArea::vertical().id_salt("spydr_activity").auto_shrink([false, false]);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -796,6 +802,7 @@ impl Page<'_> {
         if let Some(result) = &task.result {
             ui.add_space(20.0);
             ui.horizontal(|ui| {
+                ui.set_min_height(ui_row(24.0));
                 ui.label(heading_text(&p, "Result"));
                 copy_button(ui, &p, "Copy the result", result);
             });
@@ -808,11 +815,11 @@ impl Page<'_> {
         }
         if !task.reason.is_empty() {
             self.heading(ui, if task.children.is_empty() { "Why it is not split" } else { "Why it is split" });
-            self.text(ui, &task.reason);
+            self.markdown(ui, "reason", &task.reason);
         }
         if let Some(verdict) = task.verdict.as_ref().filter(|verdict| !verdict.notes.trim().is_empty()) {
             self.heading(ui, if verdict.accepted { "Review" } else { "Last rejection" });
-            self.text(ui, &verdict.notes);
+            self.markdown(ui, "verdict", &verdict.notes);
         }
         if task.candidates.len() > 1 {
             self.heading(ui, "Results of the workers");
@@ -826,8 +833,8 @@ impl Page<'_> {
         }
         if !task.memory.is_empty() {
             self.heading(ui, "What it remembers");
-            for entry in &task.memory {
-                self.text(ui, entry);
+            for (at, entry) in task.memory.iter().enumerate() {
+                self.markdown(ui, ("memory", at), entry);
                 ui.add_space(6.0);
             }
         }
@@ -916,12 +923,17 @@ impl Page<'_> {
         let is_known = self.state.agents.contains_key(call.agent_id());
         let mut open = false;
         let text = if self.asks(call) { "Asks you" } else { call.progress() };
-        setting_row(ui, p, call.role.label(), text, |ui| {
-            if is_known {
-                open = TextButton::new(ButtonKind::Secondary, "Open chat").show(ui, p).clicked();
-            }
+        ui.horizontal(|ui| {
+            ui.set_min_height(ui_row(CONTROL_HEIGHT));
+            ui.label(egui::RichText::new(call.role.label()).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
+            ui.label(muted(p, text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if is_known {
+                    open = TextButton::new(ButtonKind::Secondary, "Open chat").show(ui, p).clicked();
+                }
+            });
         });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         open.then(|| Action::Open(call.agent_id().to_owned()))
     }
 
@@ -931,12 +943,7 @@ impl Page<'_> {
         ui.add_space(4.0);
     }
 
-    fn text(&self, ui: &mut Ui, text: &str) {
-        let label = egui::RichText::new(text).font(ui_font(Weight::Regular, 13.0)).color(self.p.foreground);
-        ui.add(egui::Label::new(label).wrap().selectable(true));
-    }
-
-    fn markdown(&self, ui: &mut Ui, salt: &str, text: &str) {
+    fn markdown(&self, ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, text: &str) {
         let config = &self.state.config;
         let style = crate::markdown::MdStyle {
             font_size: config.content_font_size,
@@ -1032,7 +1039,7 @@ impl Page<'_> {
         growing_field(ui, &p, "spydr_description", &mut draft.description, hint, width);
         ui.add_space(12.0);
 
-        let default = format!("As in the settings ({})", depth_label(settings.max_depth));
+        let default = format!("As in the settings, {}", depth_label(settings.max_depth));
         let depth = draft.depth.map(levels_of);
         let half = if width < 460.0 { width } else { (width - 12.0) * 0.5 };
         let is_wide = half < width;
@@ -1436,6 +1443,8 @@ fn stepper(
         }
         ui.scope(|ui| {
             let style = ui.style_mut();
+            // With padding the number is higher than the buttons and moves the second one down.
+            style.spacing.button_padding.y = 0.0;
             style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
             let visuals = &mut style.visuals;
             visuals.override_text_color = Some(p.foreground);

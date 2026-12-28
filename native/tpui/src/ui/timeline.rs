@@ -25,7 +25,7 @@ use crate::ui::question::{show_question, title};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
+    CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
     context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
     menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
@@ -3398,6 +3398,7 @@ pub(super) fn show_linked_subagents(
             ui.spacing_mut().item_spacing.y = 6.0;
             for item in linked {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(ui_row(CONTROL_HEIGHT));
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if let LinkedSubagent::Descriptor(desc) = item {
                         let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());

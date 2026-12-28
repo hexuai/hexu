@@ -1769,6 +1769,7 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
         egui::Frame::new().inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(20.0);
                     ui.label(RichText::new("Sync to Resources").font(ui_font(Weight::SemiBold, 13.5)).color(p.foreground));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         changed = toggle_switch(ui, &p, &mut state.vibe.sync_resources, "Sync to Resources");

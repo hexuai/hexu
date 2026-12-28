@@ -1941,6 +1941,11 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     });
 }
 
+/// The time a message takes to the daemon and back.
+fn latency_text(ms: u32) -> String {
+    if ms == 0 { "<1 ms".to_owned() } else { format!("{ms} ms") }
+}
+
 fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     let (color, label) = match &state.connection {
         ConnectionState::Connected(_) => (p.dot_success, "Online"),
@@ -1977,7 +1982,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
             ui.painter(),
             Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            format!("{rtt} ms"),
+            latency_text(rtt),
             font.clone(),
             p.foreground_muted,
         );
@@ -2085,7 +2090,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             };
             let mut tip = format!("Connected to {host}");
             if let Some(rtt) = state.rtt_ms {
-                tip.push_str(&format!(", {rtt} ms"));
+                tip.push_str(&format!(", {}", latency_text(rtt)));
             }
             (host.to_owned(), tip)
         }

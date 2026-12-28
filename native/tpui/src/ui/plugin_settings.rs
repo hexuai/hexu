@@ -15,7 +15,7 @@ use crate::ui::settings::{
     section_gap, section_heading, setting_row,
 };
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
+    CONTROL_HEIGHT, ButtonKind, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
     paint_cached_text, paint_hover, paint_icon, paint_truncated_text, pointer_in, search_field,
     segmented_control, single_line_summary, titled_block, toggle_switch, tooltip, wrapped_galley,
 };
@@ -974,6 +974,7 @@ fn show_buttons(
 ) {
     if open.removing.as_deref() == Some(entry.id) {
         ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(ui_row(CONTROL_HEIGHT));
             ui.label(muted(p, format!("Remove {} from the daemon?", entry.title)));
             ui.add_space(6.0);
             if let Some(remove) = confirm_removal(ui, p, "Remove") {

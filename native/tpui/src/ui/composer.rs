@@ -19,7 +19,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Modifiers, Pos2, Rect, RectAlign,
@@ -995,6 +995,8 @@ fn show_broadcast_picker(
         .show(|ui| {
             ui.set_width(280.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            menu_caption(ui, p, "Send to");
+            let caption_only = ui.min_rect().height();
 
             let open_tabs = state.visual_workspace_tabs();
             let open_count = open_tabs.len();
@@ -1005,7 +1007,7 @@ fn show_broadcast_picker(
                     p,
                     MenuRow {
                         icon: Some(Icon::Users),
-                        label: "All open tabs",
+                        label: "All tabs of this workspace",
                         detail: &all_count,
                         detail_at_edge: true,
                         ..Default::default()
@@ -1100,7 +1102,9 @@ fn show_broadcast_picker(
             }
 
             if !candidates.is_empty() {
-                menu_separator(ui, p);
+                if ui.min_rect().height() > caption_only {
+                    menu_separator(ui, p);
+                }
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     for id in &candidates {
                         let Some(entry) = state.agents.get(id) else {
@@ -1110,9 +1114,8 @@ fn show_broadcast_picker(
                         let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
                         let (r, r_resp) = ui.allocate_exact_size(size, Sense::click());
                         let r_hot = r_resp.has_focus() || pointer_in(ui, r);
-                        if r_hot || checked {
-                            let fill = if checked { selected_fill(p) } else { hover_fill(p) };
-                            ui.painter().rect_filled(r, CornerRadius::same(5), fill);
+                        if r_hot {
+                            ui.painter().rect_filled(r, CornerRadius::same(5), hover_fill(p));
                         }
                         let rcy = r.center().y;
                         // The box and the name line up with the icons and labels of the rows above.

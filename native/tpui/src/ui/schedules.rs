@@ -239,15 +239,15 @@ pub fn cycle_progress(schedule: &ScheduleSummary, now_secs: i64) -> Option<f32> 
 }
 
 /// Chooses the tightest horizon window and labeled ticks that fit upcoming active runs.
-fn timeline_window(max_offset_secs: i64) -> (i64, [(f32, &'static str); 4]) {
+fn timeline_window(max_offset_secs: i64) -> (i64, [&'static str; 5]) {
     if max_offset_secs <= 3_600 {
-        (3_600, [(0.0, "Now"), (0.25, "+15m"), (0.5, "+30m"), (1.0, "+1h")])
-    } else if max_offset_secs <= 21_600 {
-        (21_600, [(0.0, "Now"), (1.0 / 3.0, "+2h"), (2.0 / 3.0, "+4h"), (1.0, "+6h")])
+        (3_600, ["Now", "+15m", "+30m", "+45m", "+1h"])
+    } else if max_offset_secs <= 28_800 {
+        (28_800, ["Now", "+2h", "+4h", "+6h", "+8h"])
     } else if max_offset_secs <= 86_400 {
-        (86_400, [(0.0, "Now"), (0.25, "+6h"), (0.5, "+12h"), (1.0, "+24h")])
+        (86_400, ["Now", "+6h", "+12h", "+18h", "+24h"])
     } else {
-        (604_800, [(0.0, "Now"), (1.0 / 7.0, "+1d"), (3.0 / 7.0, "+3d"), (1.0, "+7d")])
+        (691_200, ["Now", "+2d", "+4d", "+6d", "+8d"])
     }
 }
 
@@ -709,12 +709,15 @@ fn chosen(draft: &ScheduleDraft) -> Result<String, String> {
     }
 }
 
+/// Below this width the rows of the form put their answer under the label.
+const NARROW_FORM: f32 = 460.0;
+
 /// A row of the form: what is asked at the left, and the answer beside it. In a narrow page the
 /// answer goes below.
 fn form_row(ui: &mut Ui, p: &Palette, label: &str, answer: impl FnOnce(&mut Ui)) {
     const LABEL: f32 = 92.0;
     let height = ui_row(CONTROL_HEIGHT);
-    if ui.available_width() < 460.0 {
+    if ui.available_width() < NARROW_FORM {
         if !label.is_empty() {
             ui.label(muted(p, label));
         }
@@ -857,13 +860,15 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Opti
         (_, Err(reason)) if untold => (reason, p.foreground_muted),
         (_, Err(reason)) => (reason, p.status_danger),
     };
+    // On a line of its own the text of a borderless button looks indented.
+    let toggle_kind = if ui.available_width() < NARROW_FORM { ButtonKind::Secondary } else { ButtonKind::Ghost };
     form_row(ui, p, "", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(ui_row(CONTROL_HEIGHT));
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(muted(p, &said).color(color));
             let toggle = if draft.details { "Hide details" } else { "Time zone and cron" };
-            if TextButton::new(ButtonKind::Ghost, toggle).show(ui, p).clicked() {
+            if TextButton::new(toggle_kind, toggle).show(ui, p).clicked() {
                 draft.details = !draft.details;
             }
         });
@@ -965,11 +970,12 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
 
 /// The project and the provider that a new schedule starts its agents with.
 fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleDraft) {
+    let width = ((ui.available_width() - 8.0) * 0.5).floor().min(220.0);
     let style = |icon, brand| SelectStyle {
         icon: Some(icon),
         brand,
-        width: Some(220.0),
-        max_text_width: 200.0,
+        width: Some(width),
+        max_text_width: width - 20.0,
         menu_width: 260.0,
         ..Default::default()
     };
@@ -1284,6 +1290,7 @@ fn show_schedule_details(
         let runs = logs.map_or(&[][..], |logs| &logs.runs);
         let title = if runs.is_empty() { "Runs" } else { "Latest runs" };
         ui.horizontal(|ui| {
+            ui.set_min_height(ui_row(24.0));
             ui.label(muted(p, title).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
             let loading = logs.is_some_and(|l| l.loading);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1610,15 +1617,16 @@ fn show_upcoming_timeline(
                 // Axis ticks & labels
                 let tick_font = ui_font(Weight::Regular, 10.5);
                 let label_y = bar_y + 12.0;
-                for (i, (frac, label)) in ticks.into_iter().enumerate() {
-                    let tx = (track_left + track_w * frac).round();
+                let last = ticks.len() - 1;
+                for (i, label) in ticks.into_iter().enumerate() {
+                    let tx = (track_left + track_w * i as f32 / last as f32).round();
                     ui.painter().line_segment(
                         [Pos2::new(tx, bar_y - 3.0), Pos2::new(tx, bar_y + 3.0)],
                         Stroke::new(1.0, p.border_accent),
                     );
                     let align = match i {
                         0 => Align2::LEFT_CENTER,
-                        3 => Align2::RIGHT_CENTER,
+                        _ if i == last => Align2::RIGHT_CENTER,
                         _ => Align2::CENTER_CENTER,
                     };
                     paint_cached_text(

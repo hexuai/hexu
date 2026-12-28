@@ -1368,7 +1368,7 @@ fn show_folders(
             let tip = if caches.is_empty() {
                 format!("Open {title}")
             } else {
-                format!("Open {title}\nBuild/cache dirs: {}", caches.join(", "))
+                format!("Open {title}\nBuild and cache folders: {}", caches.join(", "))
             };
             text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
         }
@@ -2252,6 +2252,7 @@ fn show_summary_detail(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                ui.set_min_height(ui_row(24.0));
                 detail_heading(ui, p, tile.icon, &format!("{label} details"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = IconButton::new(Icon::X, "Close resource details")

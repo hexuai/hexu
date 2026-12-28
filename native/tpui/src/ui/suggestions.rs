@@ -598,7 +598,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
             HealthLevel::Warn => Severity::Medium,
             HealthLevel::Ok => continue,
         };
-        let title = format!("Filesystem {}: {}", fs.mount_point, fs.health.label);
+        let title = format!("Filesystem {}", fs.mount_point);
         let detail = format!("{} · {}", fs.fstype.to_uppercase(), fs.health.reason);
         let tip = format!("{title}\n{detail}\nClick to inspect in Filesystem");
         out.push(Suggestion {

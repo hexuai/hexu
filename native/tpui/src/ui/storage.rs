@@ -979,6 +979,7 @@ impl StoragePage {
 
                 // Header bar
                 ui.horizontal(|ui| {
+                    ui.set_min_height(ui_row(24.0));
                     super::processes::detail_heading(ui, p, Icon::Database, "Database details");
                     if any_err {
                         badge(ui, p, Tone::Danger, "Error");
@@ -1648,6 +1649,7 @@ fn show_group_card(
                     }
                 });
                 ui.horizontal(|ui| {
+                    ui.set_min_height(ui_row(24.0));
                     let path_str = home_relative(&group.root);
                     ui.label(
                         egui::RichText::new(&path_str)

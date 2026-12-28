@@ -8,7 +8,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::question::{asked, title as request_title};
 use crate::ui::widgets::{
-    ButtonKind, TextButton, Tone, card, hairline, hover_fill, muted, page, page_header,
+    CONTROL_HEIGHT, ButtonKind, TextButton, Tone, card, hairline, hover_fill, muted, page, page_header,
     paint_icon, paint_truncated_text, pulse_phase, segmented_control,
 };
 use egui::{
@@ -373,6 +373,7 @@ fn show_waiting_row(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                ui.set_min_height(ui_row(34.0));
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let (icon_box, _) = ui.allocate_exact_size(Vec2::splat(ROW_ICON), Sense::hover());
                 let (icon, tint) = if is_question {
@@ -474,6 +475,7 @@ fn show_audit_section(
         .collect();
 
     ui.horizontal(|ui| {
+        ui.set_min_height(ui_row(CONTROL_HEIGHT));
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(
             RichText::new("Recent auto-approvals")
