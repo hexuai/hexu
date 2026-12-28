@@ -6,7 +6,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
@@ -72,9 +71,14 @@ function sha256(bytes: Uint8Array): string {
 }
 
 /** Downloads a file of a release and checks it against the `<name>.sha256` beside it. */
-async function download(tag: string, name: string): Promise<Uint8Array> {
+async function fetchSha256(tag: string, name: string): Promise<string> {
+  const url = `${RELEASES}/download/${tag}/${name}.sha256`;
+  return (await (await get(url)).text()).split(/\s/)[0];
+}
+
+async function download(tag: string, name: string, prechecked?: string): Promise<Uint8Array> {
   const url = `${RELEASES}/download/${tag}/${name}`;
-  const expected = (await (await get(`${url}.sha256`)).text()).split(/\s/)[0];
+  const expected = prechecked ?? (await fetchSha256(tag, name));
   const stall = new AbortController();
   let timer = setTimeout(() => stall.abort(), STALL_MS);
   const chunks: Uint8Array[] = [];
@@ -100,7 +104,8 @@ async function download(tag: string, name: string): Promise<Uint8Array> {
   } finally {
     clearTimeout(timer);
   }
-  const bytes = new Uint8Array(Buffer.concat(chunks));
+  const buf = Buffer.concat(chunks);
+  const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   if (sha256(bytes) !== expected) fail("checksum", `checksum mismatch for ${name}`, "try again");
   return bytes;
 }
@@ -199,24 +204,25 @@ function unpack(tarball: string, tag: string): void {
   const tar = spawnSync(tarBin, ["-xzf", tarball, "-C", stage], { stdio: ["ignore", "ignore", "inherit"] });
   if (tar.status !== 0) fail("io", `tar failed on ${tarball}`);
   if (!existsSync(join(stage, name, `paseo${EXE}`))) fail("not_found", `${tarball} holds no ${name}/paseo${EXE}`);
-  rmSync(join(OPT, name), { recursive: true, force: true });
-  renameSync(join(stage, name), join(OPT, name));
+  // Running daemons can still load files from their original release directory.
+  let release = name;
+  for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
+  renameSync(join(stage, name), join(OPT, release));
+  const current = join(OPT, "current");
+  const next = join(stage, "current");
+  if (IS_WIN) writeFileSync(next, `${release}\n`);
+  else symlinkSync(release, next);
+  renameSync(next, current);
   rmSync(stage, { recursive: true, force: true });
-  rmSync(join(OPT, "current"), { force: true });
-  if (IS_WIN) writeFileSync(join(OPT, "current"), `${name}\n`);
-  else symlinkSync(name, join(OPT, "current"));
   writeFileSync(join(OPT, "release"), `${tag}\n`);
   mkdirSync(BIN, { recursive: true });
   rmSync(PASEO_LINK, { force: true });
   if (IS_WIN) {
-    const exePath = join(OPT, name, "paseo.exe");
+    const exePath = join(OPT, release, "paseo.exe");
     writeFileSync(PASEO_LINK, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${exePath}" %*\r\n`);
   } else {
     symlinkSync(join(OPT, "current", "paseo"), PASEO_LINK);
     linkUi();
-  }
-  for (const old of readdirSync(OPT)) {
-    if (old.startsWith("paseo-") && old !== name) rmSync(join(OPT, old), { recursive: true, force: true });
   }
 }
 
@@ -283,8 +289,10 @@ function installLocal(tarball: string): string {
 /** Replaces the running tp with the release's. Returns false if they are the same. */
 async function updateTp(tag: string): Promise<boolean> {
   const self = SELF;
-  const bytes = await download(tag, `tp-${HOST}${EXE}`);
-  if (sha256(bytes) === sha256(readFileSync(self))) return false;
+  const name = `tp-${HOST}${EXE}`;
+  const expected = await fetchSha256(tag, name);
+  if (expected === sha256(readFileSync(self))) return false;
+  const bytes = await download(tag, name, expected);
   writeFileSync(`${self}.new`, bytes);
   if (!IS_WIN) chmodSync(`${self}.new`, 0o755);
   if (IS_WIN) {
@@ -353,8 +361,7 @@ function status(home: string[]): void {
 
 async function run({ command, args, words }: Invocation): Promise<void> {
   const home = args.home === undefined ? [] : ["--home", args.home];
-  const showDaemon = (changed: boolean, text = "") => {
-    const daemon = daemonStatus(neededPaseo(), home);
+  const showDaemon = (daemon: ReturnType<typeof daemonStatus>, changed: boolean, text = "") => {
     result({ ...daemon, changed }, `${text}${daemonText(daemon)}`);
   };
   switch (command) {
@@ -365,7 +372,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
       if (changed && existsSync(join(OPT, "current", "tpui"))) note("open the desktop client: tpui");
-      if (changed) note("start the daemon: tp start; a running one keeps the old binary until: paseo daemon restart");
+      if (changed) note("start the daemon with tp start, or switch a running daemon with tp restart");
       return;
     }
     case "update": {
@@ -385,7 +392,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         { tag, tp_changed: tpChanged, paseo_changed: paseoChanged, changed: tpChanged || paseoChanged },
         `${line("tp", tpChanged)}\n${line("Paseo", paseoChanged)}`,
       );
-      if (paseoChanged) note("a running daemon keeps the old binary until: paseo daemon restart");
+      if (paseoChanged) note("switch a running daemon to the update with tp restart");
       return;
     }
     case "remove": {
@@ -396,16 +403,18 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     case "status":
       return status(home);
     case "start": {
-      const changed = start(neededPaseo(), home);
-      return showDaemon(changed, changed ? "" : "already running, with the limits it started with\n");
+      const { changed, daemon } = start(neededPaseo(), home);
+      return showDaemon(daemon, changed, changed ? "" : "already running, with the limits it started with\n");
     }
     case "stop": {
-      const changed = stop(neededPaseo(), home);
-      return showDaemon(changed, changed ? "stopped\n" : "");
+      const { changed, daemon } = stop(neededPaseo(), home);
+      return showDaemon(daemon, changed, changed ? "stopped\n" : "");
     }
     case "restart":
-      restart(neededPaseo(), home);
-      return showDaemon(true);
+      return locked(async () => {
+        const daemon = restart(neededPaseo(), home);
+        showDaemon(daemon, true);
+      });
     case "config list": {
       const saved = savedConfig();
       const items = Object.keys(SETTINGS).map((name) => settingRow(name, saved));

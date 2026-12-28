@@ -172,10 +172,13 @@ function paseo(prefix: string[], binary: string, args: string[]): Reply {
 
 export type Daemon = { running: boolean; pid: number | null; listen: string | null; limits: InForce | null };
 
-export function daemonStatus(binary: string, home: string[]): Daemon {
-  const { pid, listen } = paseo([], binary, ["status", ...home]);
+function daemonFromReply({ pid, listen }: Reply): Daemon {
   if (pid === null) return { running: false, pid: null, listen: null, limits: null };
   return { running: true, pid, listen: listen ?? null, limits: process.platform === "linux" ? limitsInForce(pid) : null };
+}
+
+export function daemonStatus(binary: string, home: string[]): Daemon {
+  return daemonFromReply(paseo([], binary, ["status", ...home]));
 }
 
 export function daemonText({ pid, listen, limits }: Daemon): string {
@@ -184,49 +187,52 @@ export function daemonText({ pid, listen, limits }: Daemon): string {
   return limits === null ? line : `${line}\nlimits: ${limitsText(limits)}`;
 }
 
-/** Starts the daemon unless it runs. Returns whether it did. */
-export function start(binary: string, home: string[]): boolean {
-  if (paseo([], binary, ["status", ...home]).pid !== null) return false;
-  const sandbox = sandboxFor(savedConfig());
+/** Starts the daemon unless it runs. Returns whether it did and its status. */
+export function start(binary: string, home: string[]): { changed: boolean; daemon: Daemon } {
+  const current = paseo([], binary, ["status", ...home]);
+  if (current.pid !== null) return { changed: false, daemon: daemonFromReply(current) };
+  const reply = launch(binary, home, sandboxFor(savedConfig()));
+  return { changed: true, daemon: daemonFromReply(reply) };
+}
+
+function launch(binary: string, home: string[], sandbox: Sandbox): Reply {
   if (sandbox.name === "ulimit") {
     warn("ulimit sets only the memory of each process, not a total, and ignores swap, cpu and tasks");
   }
   note("starting the daemon");
-  paseo(sandbox.command, binary, ["start", ...home]);
+  const reply = paseo(sandbox.command, binary, ["start", ...home]);
   if (sandbox.command.includes("--user") && !existsSync(`/var/lib/systemd/linger/${userInfo().username}`)) {
     note("it stops when you log out; to keep it running: loginctl enable-linger");
   }
-  return true;
+  return reply;
 }
 
-/** Stops the daemon if it runs. Returns whether it did. */
-export function stop(binary: string, home: string[]): boolean {
-  if (paseo([], binary, ["status", ...home]).pid === null) return false;
+/** Stops the daemon if it runs. Returns whether it did and its status. */
+export function stop(binary: string, home: string[]): { changed: boolean; daemon: Daemon } {
+  const stopped: Daemon = { running: false, pid: null, listen: null, limits: null };
+  if (paseo([], binary, ["status", ...home]).pid === null) return { changed: false, daemon: stopped };
   note("stopping the daemon");
   paseo([], binary, ["stop", ...home]);
   if (process.platform === "linux") removeEmptyGroups();
-  return true;
+  return { changed: true, daemon: stopped };
 }
 
-/** Whether this command runs in a terminal or agent of the daemon. */
-function runsInside(daemon: Daemon): boolean {
-  // Terminals are not children of the daemon, but know its address.
-  const terminal = /^http:\/\/[^/]*:(\d+)\//.exec(process.env.PASEO_TERMINAL_ACTIVITY_URL ?? "")?.[1];
-  if (terminal !== undefined && daemon.listen?.endsWith(`:${terminal}`)) return true;
-  for (let pid = process.pid; pid > 1; ) {
-    if (pid === daemon.pid) return true;
-    pid = Number(/^PPid:\s+(\d+)/m.exec(read(`/proc/${pid}/status`) ?? "")?.[1] ?? 0);
+export function restart(binary: string, home: string[]): Daemon {
+  const { pid } = daemonStatus(binary, home);
+  for (let parent = process.pid; pid !== null && parent > 1; ) {
+    if (parent === pid) {
+      fail("conflict", "restarting the daemon would stop this command too", "run it outside the agent");
+    }
+    parent = Number(/^PPid:\s+(\d+)/m.exec(read(`/proc/${parent}/status`) ?? "")?.[1] ?? 0);
   }
-  return false;
-}
-
-export function restart(binary: string, home: string[]): void {
-  const daemon = daemonStatus(binary, home);
-  if (daemon.running && runsInside(daemon)) {
-    fail("conflict", "restarting the daemon would stop this command too", "run it outside Paseo");
+  const sandbox = sandboxFor(savedConfig());
+  if (pid !== null) {
+    note("saving daemon state and leaving terminals running");
+    paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
   }
-  // Fails on unusable settings while the old daemon still runs.
-  if (process.platform === "linux") sandboxFor(savedConfig());
-  stop(binary, home);
-  start(binary, home);
+  const replacement = launch(binary, home, sandbox);
+  if (replacement.pid === null || replacement.pid === pid || !replacement.listen) {
+    fail("daemon", "replacement daemon readiness was not confirmed", "check: tp status");
+  }
+  return daemonFromReply(replacement);
 }
