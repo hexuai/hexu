@@ -205,35 +205,37 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 }
 
 fn priority(status: AgentStatus) -> u8 {
-    match status {
-        AgentStatus::NeedsInput => 0,
-        AgentStatus::Failed => 1,
-        AgentStatus::RateLimited => 2,
-        AgentStatus::Unread => 3,
-        AgentStatus::Running => 4,
-        AgentStatus::Idle => 5,
-    }
+    AppState::attention_priority(status)
 }
 
 pub(super) fn next_attention(state: &mut AppState) {
-    let mut queue = attention(state);
-    queue.retain(|(_, status)| priority(*status) < 4);
-    let index = queue.iter().position(|(id, _)| Some(*id) == state.selected_agent_id.as_deref());
+    let fallback;
+    let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
+        &state.attention_rows
+    } else {
+        fallback = attention_fallback(state);
+        &fallback
+    };
+    let split = rows.partition_point(|(_, status)| priority(*status) < 4);
+    let queue = &rows[..split];
+    let index = queue
+        .iter()
+        .position(|(id, _)| Some(id.as_str()) == state.selected_agent_id.as_deref());
     if queue.is_empty() || (index.is_some() && queue.len() == 1) {
         state.show_toast("No other agents need attention.");
         return;
     }
     let next = index.map_or(0, |i| (i + 1) % queue.len());
-    state.select_agent(queue[next].0.to_owned());
+    state.select_agent(queue[next].0.clone());
 }
 
-fn attention(state: &AppState) -> Vec<(&str, AgentStatus)> {
+fn attention_fallback(state: &AppState) -> Vec<(String, AgentStatus)> {
     let mut rows: Vec<_> = state
         .listed_agent_ids
         .iter()
         .filter_map(|id| {
             let status = state.agent_status(id);
-            (status != AgentStatus::Idle).then_some((id.as_str(), status))
+            (status != AgentStatus::Idle).then(|| (id.clone(), status))
         })
         .collect();
     rows.sort_by_key(|(_, status)| priority(*status));
@@ -242,17 +244,29 @@ fn attention(state: &AppState) -> Vec<(&str, AgentStatus)> {
 
 fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions: &mut ListActions) {
     let density = state.config.density;
-    let rows = attention(state);
+    let fallback;
+    let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
+        &state.attention_rows
+    } else {
+        fallback = attention_fallback(state);
+        &fallback
+    };
     let split = rows.partition_point(|(_, status)| priority(*status) < 4);
     let mut inbox = state.inbox_open;
     let mut working = state.working_open;
+    let item_step = ui_row(density.sidebar_nav_row_height()) + density.sidebar_row_spacing();
     for (label, items, expanded) in
         [("Inbox", &rows[..split], &mut inbox), ("Working", &rows[split..], &mut working)]
     {
         if items.is_empty() {
             continue;
         }
-        let count = items.iter().filter(|(_, status)| *status != AgentStatus::Unread).count();
+        // `Working` contains only `Running` (never `Unread`); `Inbox` puts `Unread` at the tail.
+        let count = if label == "Working" {
+            items.len()
+        } else {
+            items.partition_point(|(_, status)| priority(*status) < 3)
+        };
         let arrow = if *expanded { Icon::ChevronDown } else { Icon::ChevronRight };
         let title = if count == 0 { "Finished" } else { label };
         if nav_row(
@@ -269,7 +283,20 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
         }
         if *expanded {
             ui.push_id(label, |ui| {
-                for &(id, status) in items {
+                let origin_y = ui.cursor().top();
+                let clip = ui.clip_rect();
+                let total = items.len();
+                let (first, last) = if total > 24 && item_step > 0.0 {
+                    let f = (((clip.top() - origin_y) / item_step).floor().max(0.0) as usize).min(total);
+                    let l = (((clip.bottom() - origin_y) / item_step).ceil().max(0.0) as usize + 1).min(total);
+                    (f, l)
+                } else {
+                    (0, total)
+                };
+                if first > 0 {
+                    ui.add_space(first as f32 * item_step);
+                }
+                for (id, status) in &items[first..last] {
                     let Some(entry) = state.agents.get(id) else { continue };
                     let hint = match status {
                         AgentStatus::NeedsInput => "Reply",
@@ -287,10 +314,13 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
                         Icon::MessageSquare,
                         &name,
                         NavFigure::Count(0),
-                        state.selected_agent_id.as_deref() == Some(id),
+                        state.selected_agent_id.as_deref() == Some(id.as_str()),
                     ) {
-                        actions.open_agent = Some(id.to_owned());
+                        actions.open_agent = Some(id.clone());
                     }
+                }
+                if last < total {
+                    ui.add_space((total - last) as f32 * item_step);
                 }
             });
         }
@@ -745,25 +775,34 @@ fn show_list(
     let tail_pad = if density == DensityPreset::Compact { 4.0 } else { 8.0 };
     // A conversation opened elsewhere brings its row into view. Check if selection changed
     // in O(1) before scanning `rows` with `rposition`.
-    let reveal = if state.active_view == ActiveView::Conversation {
+    let reveal = if state.active_view == ActiveView::Conversation
+        && (state.selected_workspace_id.is_some() || state.selected_agent_id.is_some())
+    {
         let current = (&state.selected_workspace_id, &state.selected_agent_id);
         let reveal_id = egui::Id::unique("sidebar_revealed_mem");
-        let cached = ui.data(|d| d.get_temp::<(Option<String>, Option<String>)>(reveal_id));
-        let last = cached
-            .as_ref()
-            .cloned()
-            .or_else(|| recall::<(Option<String>, Option<String>)>("sidebar/revealed"));
-        let changed = last
-            .as_ref()
-            .is_none_or(|(workspace, agent)| (workspace, agent) != current);
-        if !changed {
-            if cached.is_none() {
+        let versions = (
+            state.agents_version,
+            state.workspaces_version,
+            tree.rows().len(),
+        );
+        let cached = ui.data(|d| {
+            d.get_temp::<(Option<String>, Option<String>, (u64, u64, usize), bool)>(reveal_id)
+        });
+        let skip = match &cached {
+            Some((w, a, v, found)) if (w, a) == current => *found || *v == versions,
+            _ => recall::<(Option<String>, Option<String>)>("sidebar/revealed")
+                .is_some_and(|(w, a)| (&w, &a) == current),
+        };
+        if skip {
+            if cached.as_ref().is_none_or(|(w, a, _, _)| (w, a) != current) {
                 ui.data_mut(|d| {
                     d.insert_temp(
                         reveal_id,
                         (
                             state.selected_workspace_id.clone(),
                             state.selected_agent_id.clone(),
+                            versions,
+                            true,
                         ),
                     );
                 });
@@ -771,16 +810,19 @@ fn show_list(
             None
         } else {
             let shown = tree.rows().iter().rposition(|row| is_shown(state, row));
-            if shown.is_some() {
-                ui.data_mut(|d| {
-                    d.insert_temp(
-                        reveal_id,
-                        (
-                            state.selected_workspace_id.clone(),
-                            state.selected_agent_id.clone(),
-                        ),
-                    );
-                });
+            let found = shown.is_some();
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    reveal_id,
+                    (
+                        state.selected_workspace_id.clone(),
+                        state.selected_agent_id.clone(),
+                        versions,
+                        found,
+                    ),
+                );
+            });
+            if found {
                 remember("sidebar/revealed", current);
             }
             shown

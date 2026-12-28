@@ -993,6 +993,23 @@ struct KanbanCache {
     card_heights: std::collections::HashMap<String, f32, crate::ui::widgets::FxBuildHasher>,
     /// Parallel height array per lane (`0.0` = unmeasured) to avoid per-card HashMap lookups.
     lane_heights: [std::sync::Arc<Vec<f32>>; 4],
+    /// Cumulative prefix sums (`len == lane_heights[l].len() + 1`) when all card heights in the
+    /// lane are known (> 0), enabling O(log N) viewport culling.
+    lane_tops: [std::sync::Arc<Vec<f32>>; 4],
+}
+
+fn build_lane_tops(heights: &[f32]) -> Vec<f32> {
+    if heights.is_empty() || heights.iter().any(|&h| h <= 0.0) {
+        return Vec::new();
+    }
+    let mut tops = Vec::with_capacity(heights.len() + 1);
+    let mut y = 0.0_f32;
+    tops.push(y);
+    for &h in heights {
+        y += h + CARD_GAP;
+        tops.push(y);
+    }
+    tops
 }
 
 thread_local! {
@@ -1116,7 +1133,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     }
                 });
             }
-            let lane_heights = std::array::from_fn(|lane_idx| {
+            let lane_heights: [std::sync::Arc<Vec<f32>>; 4] = std::array::from_fn(|lane_idx| {
                 std::sync::Arc::new(
                     lanes[lane_idx]
                         .iter()
@@ -1124,10 +1141,14 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                         .collect(),
                 )
             });
+            let lane_tops: [std::sync::Arc<Vec<f32>>; 4] = std::array::from_fn(|lane_idx| {
+                std::sync::Arc::new(build_lane_tops(&lane_heights[lane_idx]))
+            });
             cache.fingerprint = fp;
             cache.lanes = std::sync::Arc::new(lanes);
             cache.all_providers = std::sync::Arc::new(all_providers);
             cache.lane_heights = lane_heights;
+            cache.lane_tops = lane_tops;
         }
         (
             std::sync::Arc::clone(&cache.lanes),
@@ -1462,43 +1483,78 @@ fn show_lane_cards(
             let clip = ui.clip_rect();
             let cull_top = clip.top() - 120.0;
             let cull_bottom = clip.bottom() + 120.0;
-            // Read cached heights once per lane instead of a TLS HashMap lookup per card, and
-            // coalesce consecutive off-screen cards into a single `ui.add_space`.
-            let heights = KANBAN_CACHE.with(|c| std::sync::Arc::clone(&c.borrow().lane_heights[lane_idx]));
+            // Read cached heights/tops once per lane instead of a TLS HashMap lookup per card,
+            // and binary-search visible range when all card heights in the lane are known.
+            let (heights, tops) = KANBAN_CACHE.with(|c| {
+                let cache = c.borrow();
+                (
+                    std::sync::Arc::clone(&cache.lane_heights[lane_idx]),
+                    std::sync::Arc::clone(&cache.lane_tops[lane_idx]),
+                )
+            });
             let mut updates: Vec<(usize, f32)> = Vec::new();
-            let mut pending_space = 0.0_f32;
-            let mut cur_y = ui.cursor().min.y;
-            for (idx, id) in ids.iter().enumerate() {
-                let known = heights.get(idx).copied().unwrap_or(0.0);
-                let wanted = scroll_to.as_ref() == Some(id);
-                if known > 0.0 && !wanted && (cur_y + known < cull_top || cur_y > cull_bottom) {
-                    let step = known + CARD_GAP;
-                    pending_space += step;
-                    cur_y += step;
-                    continue;
+            if scroll_to.is_none() && tops.len() == ids.len() + 1 && !ids.is_empty() {
+                let origin_y = ui.cursor().min.y;
+                let rel_top = cull_top - origin_y;
+                let rel_bottom = cull_bottom - origin_y;
+                let first = tops[1..].partition_point(|&bottom| bottom - CARD_GAP < rel_top);
+                let last = tops[..ids.len()]
+                    .partition_point(|&top| top <= rel_bottom)
+                    .max(first);
+                if first > 0 {
+                    ui.add_space(tops[first]);
+                }
+                for (offset, id) in ids[first..last].iter().enumerate() {
+                    let idx = first + offset;
+                    let known = heights[idx];
+                    let is_selected = selected == Some(id.as_str());
+                    let (rect, picked) =
+                        task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
+                    ui.add_space(CARD_GAP);
+                    let h = rect.height();
+                    if (h - known).abs() > 0.01 {
+                        updates.push((idx, h));
+                    }
+                    event = event.take().or(picked.map(TaskEvent::Act));
+                }
+                if last < ids.len() {
+                    ui.add_space(tops[ids.len()] - tops[last]);
+                }
+            } else {
+                let mut pending_space = 0.0_f32;
+                let mut cur_y = ui.cursor().min.y;
+                for (idx, id) in ids.iter().enumerate() {
+                    let known = heights.get(idx).copied().unwrap_or(0.0);
+                    let wanted = scroll_to.as_ref() == Some(id);
+                    if known > 0.0 && !wanted && (cur_y + known < cull_top || cur_y > cull_bottom) {
+                        let step = known + CARD_GAP;
+                        pending_space += step;
+                        cur_y += step;
+                        continue;
+                    }
+                    if pending_space > 0.0 {
+                        ui.add_space(pending_space);
+                        pending_space = 0.0;
+                    }
+                    let is_selected = selected == Some(id.as_str());
+                    let (rect, picked) =
+                        task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
+                    if wanted {
+                        // Not past the top, where the area would show a fade for a moment.
+                        let top = (rect.top() - CARD_GAP).max(ui.min_rect().top());
+                        ui.scroll_to_rect(rect.expand(CARD_GAP).with_min_y(top), None);
+                    }
+                    ui.add_space(CARD_GAP);
+                    cur_y = ui.cursor().min.y;
+                    let h = rect.height();
+                    if (h - known).abs() > 0.01 {
+                        updates.push((idx, h));
+                    }
+                    event = event.take().or(picked.map(TaskEvent::Act));
                 }
                 if pending_space > 0.0 {
                     ui.add_space(pending_space);
-                    pending_space = 0.0;
                 }
-                let is_selected = selected == Some(id.as_str());
-                let (rect, picked) =
-                    task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
-                if wanted {
-                    // Not past the top, where the area would show a fade for a moment.
-                    let top = (rect.top() - CARD_GAP).max(ui.min_rect().top());
-                    ui.scroll_to_rect(rect.expand(CARD_GAP).with_min_y(top), None);
-                }
-                ui.add_space(CARD_GAP);
-                cur_y = ui.cursor().min.y;
-                let h = rect.height();
-                if (h - known).abs() > 0.01 {
-                    updates.push((idx, h));
-                }
-                event = event.take().or(picked.map(TaskEvent::Act));
-            }
-            if pending_space > 0.0 {
-                ui.add_space(pending_space);
             }
             if !updates.is_empty() {
                 KANBAN_CACHE.with(|c| {
@@ -1513,6 +1569,7 @@ fn show_lane_cards(
                             cache.card_heights.insert(id.clone(), h);
                         }
                     }
+                    cache.lane_tops[lane_idx] = std::sync::Arc::new(build_lane_tops(lane_h));
                 });
             }
         });

@@ -1718,6 +1718,12 @@ pub struct AppState {
     pub agents_version: u64,
     non_idle_agent_count: usize,
     non_idle_subagents: bool,
+    /// Non-idle listed agents sorted by `(attention_priority(status), listed_agent_ids order)`.
+    /// Maintained incrementally so sidebar `show_attention` does O(1) work on steady-state frames.
+    pub attention_rows: Vec<(String, AgentStatus)>,
+    running_agent_ids: Vec<String>,
+    attention_agents_len: usize,
+    attention_listed_len: usize,
     pub subagents: Subagents,
     pub provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>>,
     pub provider_subagent_timelines: HashMap<(String, String), AgentTimeline>,
@@ -1960,6 +1966,10 @@ impl AppState {
             agents_version: 0,
             non_idle_agent_count: 0,
             non_idle_subagents: false,
+            attention_rows: Vec::new(),
+            running_agent_ids: Vec::new(),
+            attention_agents_len: 0,
+            attention_listed_len: 0,
             subagents: Subagents::default(),
             provider_subagents: HashMap::new(),
             provider_subagent_timelines: HashMap::new(),
@@ -3465,7 +3475,13 @@ impl AppState {
     }
 
     pub fn has_any_running_agent(&self) -> bool {
-        self.agents.values().any(|a| a.snapshot.is_running())
+        if self.attention_rows_fresh() {
+            self.running_agent_ids
+                .iter()
+                .any(|id| self.agents.get(id).is_some_and(|a| a.snapshot.is_running()))
+        } else {
+            self.agents.values().any(|a| a.snapshot.is_running())
+        }
     }
 
     /// Time-budgeted event draining so bursts of streaming tokens never delay typing, clicks,
@@ -5032,6 +5048,75 @@ impl AppState {
         }
     }
 
+    /// Priority order for the sidebar attention queue (`Inbox` < 4, `Working` == 4, `Idle` == 5).
+    #[inline]
+    pub const fn attention_priority(status: AgentStatus) -> u8 {
+        match status {
+            AgentStatus::NeedsInput => 0,
+            AgentStatus::Failed => 1,
+            AgentStatus::RateLimited => 2,
+            AgentStatus::Unread => 3,
+            AgentStatus::Running => 4,
+            AgentStatus::Idle => 5,
+        }
+    }
+
+    /// Whether `self.attention_rows` matches the current `agents` / `listed_agent_ids` / subagents
+    /// settings (false only if a test mutated `agents` or `config.list_subagents` directly).
+    #[inline]
+    pub fn attention_rows_fresh(&self) -> bool {
+        self.non_idle_subagents == self.lists_subagents()
+            && self.attention_agents_len == self.agents.len()
+            && self.attention_listed_len == self.listed_agent_ids.len()
+    }
+
+    fn compare_attention_entry(&self, a: &(String, AgentStatus), b: &(String, AgentStatus)) -> std::cmp::Ordering {
+        Self::attention_priority(a.1)
+            .cmp(&Self::attention_priority(b.1))
+            .then_with(|| self.compare_agent_ids(&a.0, &b.0))
+    }
+
+    fn update_attention_row_after_mutation(
+        &mut self,
+        agent_id: &str,
+        new_status: AgentStatus,
+    ) {
+        if !self.attention_rows_fresh() {
+            return;
+        }
+        let listed = self.listed_agent(agent_id) == agent_id && !self.is_left_out(agent_id);
+        let old_pos = self.attention_rows.iter().position(|(id, _)| id == agent_id);
+        if !listed || new_status == AgentStatus::Idle {
+            if let Some(pos) = old_pos {
+                self.attention_rows.remove(pos);
+            }
+            return;
+        }
+        let target = (agent_id.to_owned(), new_status);
+        if let Some(pos) = old_pos {
+            self.attention_rows[pos].1 = new_status;
+            let mut rows = std::mem::take(&mut self.attention_rows);
+            let len = rows.len();
+            if pos > 0 && self.compare_attention_entry(&rows[pos - 1], &rows[pos]) == std::cmp::Ordering::Greater {
+                let new_pos = rows[..pos].partition_point(|other| {
+                    self.compare_attention_entry(other, &rows[pos]) == std::cmp::Ordering::Less
+                });
+                rows[new_pos..=pos].rotate_right(1);
+            } else if pos + 1 < len && self.compare_attention_entry(&rows[pos], &rows[pos + 1]) == std::cmp::Ordering::Greater {
+                let rel = rows[pos + 1..].partition_point(|other| {
+                    self.compare_attention_entry(other, &rows[pos]) == std::cmp::Ordering::Less
+                });
+                rows[pos..=pos + rel].rotate_left(1);
+            }
+            self.attention_rows = rows;
+        } else {
+            let pos = self.attention_rows.partition_point(|other| {
+                self.compare_attention_entry(other, &target) == std::cmp::Ordering::Less
+            });
+            self.attention_rows.insert(pos, target);
+        }
+    }
+
     fn note_agent_status_mutation(
         &mut self,
         agent_id: &str,
@@ -5050,6 +5135,9 @@ impl AppState {
             } else {
                 self.non_idle_agent_count = self.non_idle_agent_count.saturating_sub(1);
             }
+        }
+        if before_agent != after_agent {
+            self.update_attention_row_after_mutation(agent_id, after_agent);
         }
         if let Some(ws_id) = ws_id
             && let Some(slot) = self.workspace_index.get(ws_id)
@@ -5665,6 +5753,15 @@ impl AppState {
         };
 
         let old_agent_status = self.agent_status(&snap.id);
+        let old_was_running = before.snapshot.is_running();
+        let old_attention_pos = if old_agent_status != AgentStatus::Idle && self.attention_rows_fresh() {
+            let probe = (snap.id.clone(), old_agent_status);
+            self.attention_rows
+                .binary_search_by(|other| self.compare_attention_entry(other, &probe))
+                .ok()
+        } else {
+            None
+        };
         let old_created = before.snapshot.created_at.clone();
         if self
             .staged_switches
@@ -5685,7 +5782,17 @@ impl AppState {
             entry.project_label = custom.to_owned();
         }
         let id = entry.snapshot.id.clone();
+        let new_is_running = entry.snapshot.is_running();
         self.agents.insert(id.clone(), entry);
+        if old_was_running != new_is_running {
+            if new_is_running {
+                if !self.running_agent_ids.iter().any(|existing| existing == &id) {
+                    self.running_agent_ids.push(id.clone());
+                }
+            } else if let Some(pos) = self.running_agent_ids.iter().position(|existing| existing == &id) {
+                self.running_agent_ids.swap_remove(pos);
+            }
+        }
 
         let new_agent_status = self.agent_status(&id);
         if (old_agent_status != AgentStatus::Idle) != (new_agent_status != AgentStatus::Idle) {
@@ -5703,6 +5810,44 @@ impl AppState {
         let mut listed = std::mem::take(&mut self.listed_agent_ids);
         self.reposition_agent_in_list(&mut listed, old_listed_pos);
         self.listed_agent_ids = listed;
+
+        if self.attention_rows_fresh() {
+            if let Some(pos) = old_attention_pos {
+                if new_agent_status == AgentStatus::Idle {
+                    self.attention_rows.remove(pos);
+                } else {
+                    self.attention_rows[pos].1 = new_agent_status;
+                    let mut rows = std::mem::take(&mut self.attention_rows);
+                    let len = rows.len();
+                    if pos > 0
+                        && self.compare_attention_entry(&rows[pos - 1], &rows[pos])
+                            == std::cmp::Ordering::Greater
+                    {
+                        let new_pos = rows[..pos].partition_point(|other| {
+                            self.compare_attention_entry(other, &rows[pos])
+                                == std::cmp::Ordering::Less
+                        });
+                        rows[new_pos..=pos].rotate_right(1);
+                    } else if pos + 1 < len
+                        && self.compare_attention_entry(&rows[pos], &rows[pos + 1])
+                            == std::cmp::Ordering::Greater
+                    {
+                        let rel = rows[pos + 1..].partition_point(|other| {
+                            self.compare_attention_entry(other, &rows[pos])
+                                == std::cmp::Ordering::Less
+                        });
+                        rows[pos..=pos + rel].rotate_left(1);
+                    }
+                    self.attention_rows = rows;
+                }
+            } else if new_agent_status != AgentStatus::Idle {
+                let target = (id.clone(), new_agent_status);
+                let pos = self.attention_rows.partition_point(|other| {
+                    self.compare_attention_entry(other, &target) == std::cmp::Ordering::Less
+                });
+                self.attention_rows.insert(pos, target);
+            }
+        }
 
         if let Some((ws_id, old_ws_pos, old_ws_status, tree_loc)) = ws_ctx {
             let mut ws_index = std::mem::take(&mut self.workspace_index);
@@ -5954,7 +6099,13 @@ impl AppState {
         }
         let mut listed_len = 0usize;
         let mut non_idle_agents = 0usize;
+        self.attention_rows.clear();
+        self.running_agent_ids.clear();
         for (i, (_, _, status, _, id)) in keyed.into_iter().enumerate() {
+            let is_running = self.agents.get(id).is_some_and(|a| a.snapshot.is_running());
+            if is_running {
+                self.running_agent_ids.push(id.to_owned());
+            }
             if let Some(slot) = self.sorted_agent_ids.get_mut(i) {
                 slot.clear();
                 slot.push_str(id);
@@ -5964,6 +6115,7 @@ impl AppState {
             if self.listed_agent(id) == id && !self.is_left_out(id) {
                 if status != AgentStatus::Idle {
                     non_idle_agents += 1;
+                    self.attention_rows.push((id.to_owned(), status));
                 }
                 if let Some(slot) = self.listed_agent_ids.get_mut(listed_len) {
                     slot.clear();
@@ -5975,8 +6127,12 @@ impl AppState {
             }
         }
         self.listed_agent_ids.truncate(listed_len);
+        self.attention_rows
+            .sort_by_key(|(_, status)| Self::attention_priority(*status));
         self.non_idle_agent_count = non_idle_agents;
         self.non_idle_subagents = self.lists_subagents();
+        self.attention_agents_len = self.agents.len();
+        self.attention_listed_len = self.listed_agent_ids.len();
         if !self.workspaces.is_empty() {
             self.non_idle_workspace_count = self
                 .workspaces
@@ -6015,6 +6171,10 @@ impl AppState {
         self.agents.clear();
         self.sorted_agent_ids.clear();
         self.listed_agent_ids.clear();
+        self.attention_rows.clear();
+        self.running_agent_ids.clear();
+        self.attention_agents_len = 0;
+        self.attention_listed_len = 0;
         self.non_idle_agent_count = 0;
         self.agents_version = self.agents_version.wrapping_add(1);
         self.subagents = Subagents::default();
@@ -7504,6 +7664,9 @@ impl AppState {
             && let Some(entry) = self.agents.get_mut(&agent_id)
         {
             entry.snapshot.status = "running".into();
+            if !self.running_agent_ids.iter().any(|existing| existing == &agent_id) {
+                self.running_agent_ids.push(agent_id.clone());
+            }
         }
 
         if let Some(sw) = staged_switch {

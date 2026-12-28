@@ -1859,7 +1859,7 @@ fn handle_inbound_tp_message(
             request_id,
             agent_id,
             is_before,
-            is_after: _,
+            is_after,
             reset,
             has_older,
             has_newer,
@@ -1874,7 +1874,14 @@ fn handle_inbound_tp_message(
                     let read = if error.is_some() {
                         None
                     } else {
-                        HistoryRead::from_tp_page(&entries, end, has_newer, window_max_seq)
+                        HistoryRead::from_tp_page(
+                            &entries,
+                            is_after && !reset,
+                            end,
+                            has_newer,
+                            has_older,
+                            window_max_seq,
+                        )
                     };
                     emit(tx, ctx, DaemonEvent::HistoryRead { agent_id: hist_agent_id, read });
                     return None;

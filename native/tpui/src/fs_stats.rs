@@ -1361,9 +1361,24 @@ impl FsCollector {
 
         let mountinfo_text = read_text(&self.proc_root.join("self/mountinfo"));
         let mounts = parse_mountinfo(&mountinfo_text);
-        let nfs_map = parse_mountstats(&read_text(&self.proc_root.join("self/mountstats")));
-        let zfs_arc = parse_zfs_arcstats(&read_text(&self.proc_root.join("spl/kstat/zfs/arcstats")));
-        let xfs_global = parse_xfs_stats(&read_text(&self.sys_root.join("fs/xfs/stats/stats")));
+        let has_nfs = mounts.iter().any(|m| m.fstype.starts_with("nfs"));
+        let has_zfs = mounts.iter().any(|m| m.fstype == "zfs");
+        let has_xfs = mounts.iter().any(|m| m.fstype == "xfs");
+        let nfs_map = if has_nfs {
+            parse_mountstats(&read_text(&self.proc_root.join("self/mountstats")))
+        } else {
+            HashMap::new()
+        };
+        let zfs_arc = if has_zfs {
+            parse_zfs_arcstats(&read_text(&self.proc_root.join("spl/kstat/zfs/arcstats")))
+        } else {
+            None
+        };
+        let xfs_global = if has_xfs {
+            parse_xfs_stats(&read_text(&self.sys_root.join("fs/xfs/stats/stats")))
+        } else {
+            None
+        };
 
         // Discover mounted Btrfs pools by UUID.
         let btrfs_uuids = list_btrfs_uuids(&self.sys_root.join("fs/btrfs"));

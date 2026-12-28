@@ -157,6 +157,55 @@ impl HistoryRead {
         tidy(&mut read.growth);
         Some(read)
     }
+
+    /// Reads a decoded Turbopaseo `FetchTimelineResponse` without building a JSON DOM.
+    pub fn from_tp_page(
+        entries: &[crate::protocol::TimelineEntryPayload],
+        continues: bool,
+        end: Option<TimelineCursor>,
+        has_newer: bool,
+        has_older: bool,
+        window_max_seq: Option<u64>,
+    ) -> Option<Self> {
+        let mut read = Self {
+            entries: window_max_seq?,
+            continues,
+            end,
+            has_newer,
+            has_older,
+            ..Self::default()
+        };
+        for entry in entries {
+            let Some(at) = seconds(&entry.timestamp) else {
+                continue;
+            };
+            read.growth.push((at, entry.seq_end));
+            if let Some(t) = talk_from_item(&entry.item, at) {
+                read.talks.push(t);
+            }
+        }
+        tidy(&mut read.growth);
+        Some(read)
+    }
+}
+
+fn talk_from_item(item: &crate::protocol::TimelineItem, at: i64) -> Option<Talk> {
+    let summary = |s: &str| crate::ui::widgets::single_line_summary(s, 160);
+    match item {
+        crate::protocol::TimelineItem::UserMessage { text, .. } => {
+            Some(Talk { from: Speaker::You, at, text: summary(text) })
+        }
+        crate::protocol::TimelineItem::ToolCall { name, detail, .. } => {
+            let detail = detail.as_ref()?;
+            let title = detail.label.as_deref()?;
+            REPORTS.contains(&name.as_str()).then(|| Talk {
+                from: Speaker::Titled(title.to_owned()),
+                at,
+                text: summary(detail.text.as_deref().unwrap_or("")),
+            })
+        }
+        _ => None,
+    }
 }
 
 fn talk(item: &Value, at: i64) -> Option<Talk> {
@@ -445,8 +494,11 @@ impl Body {
     }
 
     /// Whether something was written to its history in the `window` seconds before `time`.
+    /// O(log H) binary search over timestamp-sorted `self.growth`.
     fn worked(&self, time: i64, window: i64) -> bool {
-        self.growth.iter().any(|(at, _)| (time - window..=time).contains(at))
+        let lo = time.saturating_sub(window);
+        let idx = self.growth.partition_point(|&(at, _)| at < lo);
+        self.growth.get(idx).is_some_and(|&(at, _)| at <= time)
     }
 }
 
@@ -542,6 +594,11 @@ pub struct Galaxy {
     names: Names,
     /// Pairs in one system that the layout keeps close.
     springs: Vec<(usize, usize)>,
+    /// Per-body incident link indices rebuilt with `self.links` for O(degree) `around()` queries.
+    link_adj: Vec<Vec<usize>>,
+    /// Reusable scratch buffers for `settle()` physics ticks (avoids per-frame heap allocations).
+    settle_sizes: Vec<f32>,
+    settle_members: Vec<Vec<usize>>,
     /// Entries written per bucket of the span, as a share of the busiest.
     pub activity: Vec<f32>,
     /// The first agent and now, in Unix seconds.
@@ -770,6 +827,19 @@ impl Galaxy {
         };
         let wrote = order.iter().filter_map(inside).take(most);
         self.springs = (0..start).filter_map(|at| inside(&at)).chain(wrote).collect();
+        self.link_adj.clear();
+        self.link_adj.resize_with(self.bodies.len(), Vec::new);
+        for (link_idx, link) in self.links.iter().enumerate() {
+            if link.to < self.link_adj.len() {
+                self.link_adj[link.to].push(link_idx);
+            }
+            if let Some(from) = link.from
+                && from != link.to
+                && from < self.link_adj.len()
+            {
+                self.link_adj[from].push(link_idx);
+            }
+        }
     }
 
     fn measure_activity(&mut self) {
@@ -895,8 +965,9 @@ impl Galaxy {
             return;
         }
         let pull = self.energy * 0.05;
-        let sizes: Vec<f32> =
-            self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)).collect();
+        let mut sizes = std::mem::take(&mut self.settle_sizes);
+        sizes.clear();
+        sizes.extend(self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)));
         for body in &mut self.bodies {
             body.place = body.place * (1.0 - pull);
         }
@@ -908,17 +979,25 @@ impl Galaxy {
             self.bodies[from].place = self.bodies[from].place + step;
             self.bodies[to].place = self.bodies[to].place - step;
         }
-        let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.systems.len()];
+        let sys_len = self.systems.len();
+        let mut members = std::mem::take(&mut self.settle_members);
+        if members.len() < sys_len {
+            members.resize_with(sys_len, Vec::new);
+        }
+        for list in &mut members[..sys_len] {
+            list.clear();
+        }
         for (at, body) in self.bodies.iter().enumerate() {
             members[body.system].push(at);
         }
-        for (system, members) in self.systems.iter_mut().zip(&members) {
-            for (i, &a) in members.iter().enumerate() {
-                for &b in &members[i + 1..] {
+        for (system, sys_members) in self.systems.iter_mut().zip(&members[..sys_len]) {
+            for (i, &a) in sys_members.iter().enumerate() {
+                for &b in &sys_members[i + 1..] {
                     let gap = sizes[a] + sizes[b] + 9.0;
                     let way = flat(self.bodies[b].place - self.bodies[a].place);
-                    let far = way.length();
-                    if far < gap {
+                    let far_sq = way.x * way.x + way.z * way.z;
+                    if far_sq < gap * gap {
+                        let far = far_sq.sqrt();
                         let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
                         // The larger one gives way less.
                         let share = sizes[b] / (sizes[a] + sizes[b]);
@@ -929,8 +1008,10 @@ impl Galaxy {
                 }
             }
             let reach = |at: &usize| flat(self.bodies[*at].place).length() + sizes[*at];
-            system.radius = members.iter().map(reach).fold(10.0, f32::max) + 12.0;
+            system.radius = sys_members.iter().map(reach).fold(10.0, f32::max) + 12.0;
         }
+        self.settle_sizes = sizes;
+        self.settle_members = members;
         for body in &mut self.bodies {
             let spread = (chance(body.seed ^ 0x77) - 0.5) * self.systems[body.system].radius * 0.5;
             body.place.y = spread - f32::from(body.depth) * 24.0;
@@ -943,8 +1024,9 @@ impl Galaxy {
                 for b in a + 1..self.systems.len() {
                     let gap = self.systems[a].radius + self.systems[b].radius + 26.0;
                     let way = flat(self.systems[b].at - self.systems[a].at);
-                    let far = way.length();
-                    if far < gap {
+                    let far_sq = way.x * way.x + way.z * way.z;
+                    if far_sq < gap * gap {
+                        let far = far_sq.sqrt();
                         let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
                         let push = way * ((gap - far) * 0.5);
                         self.systems[a].at = self.systems[a].at - push;
@@ -964,6 +1046,20 @@ impl Galaxy {
 
     /// The bodies that `at` started, was started by, wrote to or heard from, and itself.
     pub fn around(&self, at: usize, time: i64) -> HashSet<usize> {
+        if let Some(incident) = self.link_adj.get(at) {
+            let mut out = HashSet::with_capacity(incident.len() + 1);
+            out.insert(at);
+            for &link_idx in incident {
+                let link = &self.links[link_idx];
+                if link.count_at(time) > 0 {
+                    out.insert(link.to);
+                    if let Some(from) = link.from {
+                        out.insert(from);
+                    }
+                }
+            }
+            return out;
+        }
         let ends = self.links.iter().filter(|link| {
             (link.to == at || link.from == Some(at)) && link.count_at(time) > 0
         });

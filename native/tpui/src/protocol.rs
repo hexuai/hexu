@@ -1152,6 +1152,16 @@ pub enum AgentStatus {
     Idle,
 }
 
+impl AgentStatus {
+    pub fn from_wire(status: &str) -> Self {
+        match status {
+            "running" | "initializing" => Self::Running,
+            "error" => Self::Failed,
+            _ => Self::Idle,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallDetail {

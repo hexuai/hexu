@@ -543,6 +543,13 @@ pub fn find_browser_binary() -> Option<PathBuf> {
         }
     }
 
+    static CACHED_BROWSER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHED_BROWSER
+        .get_or_init(discover_browser_binary)
+        .clone()
+}
+
+fn discover_browser_binary() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     let names: &[&str] = &[
         "chromium",
@@ -577,24 +584,19 @@ pub fn find_browser_binary() -> Option<PathBuf> {
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let names: &[&str] = &[];
 
+    let path_var = std::env::var_os("PATH");
     for candidate in names {
         let path = Path::new(candidate);
         if path.is_absolute() && path.is_file() {
             return Some(path.to_path_buf());
         }
-        if let Some(found) = find_in_path(candidate) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let full = dir.join(name);
-        if full.is_file() {
-            return Some(full);
+        if let Some(ref pv) = path_var {
+            for dir in std::env::split_paths(pv) {
+                let full = dir.join(candidate);
+                if full.is_file() {
+                    return Some(full);
+                }
+            }
         }
     }
     None
@@ -2861,10 +2863,28 @@ fn parse_key_spec(spec: &str) -> ParsedKey {
 }
 
 fn png_dimensions_from_b64(b64: &str) -> Option<(u32, u32)> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
-        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    // Only the 24-byte PNG signature + IHDR width/height header is needed (32 base64 chars).
+    let mut prefix = [0u8; 32];
+    let mut len = 0usize;
+    for &b in b64.as_bytes() {
+        if !b.is_ascii_whitespace() {
+            prefix[len] = b;
+            len += 1;
+            if len == 32 {
+                break;
+            }
+        }
+    }
+    if len < 32 {
+        return None;
+    }
+    let mut header = [0u8; 32];
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode_slice(prefix, &mut header)
+        .ok()?;
+    if decoded >= 24 && &header[0..8] == b"\x89PNG\r\n\x1a\n" {
+        let w = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+        let h = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
         return Some((w, h));
     }
     None
