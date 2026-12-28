@@ -38,7 +38,7 @@ screenshots show demo data.
 
 **Resources** shows the CPU, memory and disk use of every process that agents, terminals and
 scripts started, grouped by project and agent. Other tabs list disk space per project, leftover
-systemd units and scratch files, and what to clean up.
+systemd units and scratch files, the sessions and memories of agents, and what to clean up.
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
 

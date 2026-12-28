@@ -59,7 +59,7 @@ pub struct ScratchPage {
     built_from: Option<u64>,
 }
 
-fn folder_name(folder: &str) -> String {
+pub fn folder_name(folder: &str) -> String {
     folder.rsplit('/').next().unwrap_or(folder).to_owned()
 }
 
@@ -267,7 +267,7 @@ pub fn show_scratch(
     action
 }
 
-fn paint_hover(ui: &Ui, p: &Palette, rect: Rect, (top, bottom): (u8, u8)) {
+pub fn paint_hover(ui: &Ui, p: &Palette, rect: Rect, (top, bottom): (u8, u8)) {
     let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
     ui.painter().rect_filled(rect, radius, hover_fill(p));
 }
@@ -352,7 +352,7 @@ fn show_group(
     action
 }
 
-fn time_ago(secs: i64, now: i64) -> String {
+pub fn time_ago(secs: i64, now: i64) -> String {
     match relative_time(secs, now).as_str() {
         "now" => "just now".to_owned(),
         time => format!("{time} ago"),

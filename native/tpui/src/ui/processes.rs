@@ -8,6 +8,7 @@ use crate::state::{
     AgentEntry, AppState, ConnectionState, error_text, home_relative, plural, provider_name,
 };
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
+use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
@@ -55,6 +56,7 @@ pub enum ProcessView {
     Folders,
     Units,
     Scratch,
+    AgentData,
     Suggestions,
 }
 
@@ -79,6 +81,8 @@ pub struct ProcessPage {
     built_from: Option<u64>,
     #[serde(skip)]
     scratch: ScratchPage,
+    #[serde(skip)]
+    agent_data: AgentDataPage,
     #[serde(skip)]
     pending_prompt: Option<PendingCleanupPrompt>,
     /// The filter that a suggestion set when it opened another tab.
@@ -512,12 +516,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     ProcessView::Folders => "Filter folders",
                     ProcessView::Units => "Filter units",
                     ProcessView::Scratch => "Filter files",
+                    ProcessView::AgentData => "Filter sessions and memories",
                     ProcessView::Suggestions => "Filter suggestions",
                 };
                 let filter = &mut view.filter;
                 if search_field(ui, &p, "process_filter", filter, hint, width).changed() {
                     view.built_from = None;
                     view.scratch.invalidate();
+                    view.agent_data.invalidate();
                 }
             }
         });
@@ -548,12 +554,13 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(10.0);
         let mut looking = false;
         let tabs = ui.horizontal(|ui| {
-            let wide = ui.available_width() >= ui_row(460.0);
+            let wide = ui.available_width() >= ui_row(540.0);
             let views = [
                 (ProcessView::Running, "Running"),
                 (ProcessView::Folders, if wide { "Disk space" } else { "Disk" }),
                 (ProcessView::Units, if wide { "Systemd units" } else { "Units" }),
                 (ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }),
+                (ProcessView::AgentData, if wide { "Agent data" } else { "Data" }),
                 (ProcessView::Suggestions, "Suggestions"),
             ];
             if let Some(picked) = segmented_control(ui, &p, &views, view.view) {
@@ -562,6 +569,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     view.filter.clear();
                     view.built_from = None;
                     view.scratch.invalidate();
+                    view.agent_data.invalidate();
                 }
             }
             let busy = match view.view {
@@ -570,6 +578,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     left => Some(format!("Measuring {}", plural(left, "folder"))),
                 },
                 ProcessView::Scratch => progress_text(state.scratch.listing()),
+                ProcessView::AgentData => agent_progress_text(state.agent_data.listing()),
                 ProcessView::Suggestions => {
                     if state.units.list().is_none() {
                         Some("Checking systemd units".to_owned())
@@ -577,6 +586,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                         Some(format!("Measuring {}", plural(state.folder_sizes.left(), "folder")))
                     } else {
                         progress_text(state.scratch.listing())
+                            .or_else(|| agent_progress_text(state.agent_data.listing()))
                     }
                 }
                 ProcessView::Running | ProcessView::Units => None,
@@ -611,6 +621,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             ProcessView::Scratch => {
                 let ProcessPage { scratch, filter, toggled, .. } = &mut view;
                 action = show_scratch(ui, state, &p, scratch, filter, toggled);
+                return;
+            }
+            ProcessView::AgentData => {
+                let ProcessPage { agent_data, filter, toggled, .. } = &mut view;
+                action = show_agent_data(ui, state, &p, agent_data, filter, toggled);
                 return;
             }
             ProcessView::Suggestions => {
@@ -664,6 +679,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
             view.built_from = None;
             view.scratch.invalidate();
+            view.agent_data.invalidate();
         }
         Some(Action::Open(id)) => state.select_agent(id),
         Some(Action::OpenWorkspace(id)) => state.select_workspace(id),
@@ -674,6 +690,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             view.confirming = None;
             view.built_from = None;
             view.scratch.invalidate();
+            view.agent_data = AgentDataPage::default();
         }
         Some(Action::AskCleanup(offer)) => {
             view.confirming = None;

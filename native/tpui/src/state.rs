@@ -1,3 +1,4 @@
+use crate::agent_data::AgentData;
 use crate::client::{DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
@@ -1425,6 +1426,7 @@ pub struct AppState {
 
     pub processes: ProcessMonitor,
     pub folder_sizes: FolderSizes,
+    pub agent_data: AgentData,
     pub units: Units,
     pub scratch: Scratch,
     pub process_page: ProcessPage,
@@ -1593,6 +1595,7 @@ impl AppState {
             block_details: None,
             processes: ProcessMonitor::default(),
             folder_sizes: FolderSizes::default(),
+            agent_data: AgentData::default(),
             units: Units::default(),
             scratch: Scratch::default(),
             process_page: ProcessPage::default(),
@@ -2718,6 +2721,13 @@ impl AppState {
             let mut units = std::mem::take(&mut self.units);
             units.update(self, ctx);
             self.units = units;
+        }
+        if matches!(view, Some(ProcessView::AgentData | ProcessView::Suggestions)) {
+            let mut agent_data = std::mem::take(&mut self.agent_data);
+            agent_data.update(self, ctx);
+            self.agent_data = agent_data;
+        } else {
+            self.agent_data.stop();
         }
         // Its first look reads the whole history, so it does not wait for the tab.
         if self.on_agents == OnAgents::Nothing && self.sees_processes() {

@@ -408,7 +408,7 @@ impl Store {
 
 /// Does `work` for each number below `count` on a few threads, each with a state of its own, and
 /// passes the results on as they come, until `each` returns false.
-fn spread<S, T: Send>(
+pub(crate) fn spread<S, T: Send>(
     count: usize,
     state: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, usize) -> T + Sync,
@@ -672,7 +672,7 @@ impl Worker {
 /// Bytes on the disk and what identifies a file with several names. `None` when it belongs to
 /// another user.
 #[cfg(target_os = "linux")]
-fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
+pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
     use std::os::unix::fs::MetadataExt as _;
     // SAFETY: the call takes nothing and cannot fail.
     let me = unsafe { libc::getuid() };
@@ -681,12 +681,12 @@ fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
+pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
     Some((meta.len(), None))
 }
 
 /// What a folder and everything in it take on the disk. `None` when stopped.
-fn size_of(folder: &Path, stop: &AtomicBool) -> Option<u64> {
+pub(crate) fn size_of(folder: &Path, stop: &AtomicBool) -> Option<u64> {
     let (mut bytes, mut counted, mut left) = (0, HashSet::new(), vec![folder.to_owned()]);
     while let Some(folder) = left.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
@@ -707,7 +707,7 @@ fn size_of(folder: &Path, stop: &AtomicBool) -> Option<u64> {
     Some(bytes)
 }
 
-fn unix_secs(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
+pub(crate) fn unix_secs(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
     let since = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     i64::try_from(since.as_secs()).ok()
 }
@@ -1053,13 +1053,13 @@ impl<'a> Reader<'a> {
 }
 
 /// The database of the daemon on this computer, opened for reading.
-struct History {
-    db: Connection,
+pub(crate) struct History {
+    pub(crate) db: Connection,
     file: PathBuf,
 }
 
 impl History {
-    fn open(server: Option<&str>) -> Result<Self, &'static str> {
+    pub(crate) fn open(server: Option<&str>) -> Result<Self, &'static str> {
         const MISSING: &str = "This daemon keeps no history on this computer.";
         let home = places::paseo_home().ok_or(MISSING)?;
         let id = std::fs::read_to_string(home.join("server-id")).map_err(|_| MISSING)?;
@@ -1086,7 +1086,7 @@ impl History {
         Ok(Self { db, file: path.to_owned() })
     }
 
-    fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    pub(crate) fn connect(path: &Path) -> rusqlite::Result<Connection> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
@@ -1206,6 +1206,12 @@ pub fn linked(path: &str, bytes: u64, agent: &str, action: &str) -> Entry {
     let (agent, action) = (agent.to_owned(), action.to_owned());
     let link = Link { agent, at: 0, action, distance: 0, born: 0, others: BTreeSet::new() };
     Entry { link: Some(link), ..unlinked(path, bytes, None) }
+}
+
+/// Encodes a path the way Claude Code names per-project directories under `/tmp/claude-<uid>/` and
+/// `~/.claude/projects/`.
+pub(crate) fn encode_claude_cwd(path: &str) -> String {
+    path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 #[cfg(all(test, target_os = "linux"))]
