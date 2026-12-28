@@ -293,6 +293,12 @@ impl Completions<'_> {
             store(ui.ctx(), view);
             return false;
         };
+        // With a selection already stored, show() can refresh the list once after text input.
+        if token.mention && view.selected.is_some()
+            && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })))
+        {
+            return false;
+        }
         let offers = self.offers(state, &token);
         if offers.is_empty() {
             store(ui.ctx(), view);
@@ -640,6 +646,30 @@ mod tests {
         let by_id = session_offers("old-id", None, agents.iter().map(|(id, entry)| (id, entry)), 1);
         assert_eq!(by_id.len(), 1);
         assert!(by_id[0].insert.ends_with("(agent ID: old-id) "));
+    }
+
+    #[test]
+    fn session_keys_refresh_after_an_idle_frame() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let field = Id::unique("test-session-completion");
+        let list = Completions { agent_id: None, cwd: None };
+        state.composer_text = "@session:run".into();
+        let mut pass = |events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                list.take_keys(ui, &mut state, field, |s| &mut s.composer_text);
+            }).drop_without_applying_deltas();
+            state.composer_text.clone()
+        };
+        assert_eq!(pass(vec![]), "@session:run");
+        assert_eq!(pass(vec![]), "@session:run");
+        let tab = egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(pass(vec![tab]), "Paseo session \"Running task\" (agent ID: agent-0) ");
     }
 
     #[test]
