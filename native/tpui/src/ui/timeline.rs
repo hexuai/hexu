@@ -3124,7 +3124,7 @@ pub(super) fn show_linked_subagents(
                         if show_title {
                             let label = single_line_summary(title, SUMMARY_LENGTH);
                             ui.label(
-                                egui::RichText::new(label.as_ref())
+                                egui::RichText::new(label)
                                     .font(ui_font(Weight::Medium, 13.0))
                                     .color(p.foreground),
                             );
@@ -3198,7 +3198,7 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
                 let title = ctx.title_of(summary);
                 (Cow::Borrowed(""), title.unwrap_or(Cow::Borrowed(summary.as_str())))
             } else if let Some(desc) = extra_description {
-                (Cow::Borrowed(""), single_line_summary(desc, SUMMARY_LENGTH))
+                (Cow::Borrowed(""), Cow::Owned(single_line_summary(desc, SUMMARY_LENGTH)))
             } else if linked.len() > 1 {
                 (Cow::Borrowed(""), Cow::Owned(plural(linked.len(), "subagent")))
             } else {
@@ -3377,12 +3377,12 @@ pub(super) fn show_known_detail(
         return true;
     }
     let mono = FontId::monospace(style.code_font_size);
-    let mut drew = false;
-    let mut block = |ui: &mut Ui, text: &str, color: Color32| {
+    let drew = Cell::new(false);
+    let block = |ui: &mut Ui, text: &str, color: Color32| {
         if text.trim().is_empty() {
             return;
         }
-        if std::mem::replace(&mut drew, true) {
+        if drew.replace(true) {
             show_rule(ui, style);
         }
         let (text, cut) = first_lines(text, MAX_DETAIL_LINES);
@@ -3425,7 +3425,7 @@ pub(super) fn show_known_detail(
             block(ui, input, p.foreground);
         }
         if d.unified_diff.is_some() || d.old_string.is_some() || d.new_string.is_some() {
-            if std::mem::replace(&mut drew, true) {
+            if drew.replace(true) {
                 show_rule(ui, style);
             }
             show_diff(ui, d, style);
@@ -3447,7 +3447,7 @@ pub(super) fn show_known_detail(
     if let Some(error) = error.filter(|error| !detail.is_some_and(|d| error_repeats(d, error))) {
         block(ui, error, p.status_danger);
     }
-    drew
+    drew.get()
 }
 
 /// What a tool call returned.
@@ -4370,7 +4370,7 @@ mod tests {
             content_font_size: 14.0,
             code_font_size: 12.0,
             auto_expand_reasoning: false,
-            display: ChatDisplay::Compact,
+            display: ChatDisplay::default(),
             message_gap: 12.0,
             tool_gap: 4.0,
             agent_steps: None,
@@ -4390,7 +4390,7 @@ mod tests {
             let exec_jump = Cell::new(None);
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
-                let anchor = Anchor::of(ui, egui::Id::new("test_anchor"));
+                let anchor = Anchor::of(ui, egui::Id::unique("test_anchor"));
                 let row_ctx = RowContext {
                     p: &p,
                     agent_id: "parent",
