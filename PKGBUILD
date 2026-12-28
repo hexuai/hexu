@@ -1,7 +1,7 @@
 # Maintainer: Turbopaseo contributors
 pkgbase=turbopaseo
 pkgname=('turbopaseo' 'tpui')
-pkgver=0.22.4
+pkgver=0.23.0
 pkgrel=1
 arch=('x86_64' 'aarch64')
 url='https://github.com/maci0/turbopaseo'
