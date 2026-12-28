@@ -1424,6 +1424,8 @@ pub struct AppState {
     pub yolo_mode: bool,
     /// Shows the warning dialog before turning YOLO mode on.
     pub yolo_confirm_open: bool,
+    /// An answer from the keyboard, until the card of the request takes it.
+    pub approval_key: Option<ApprovalKey>,
     /// `(agent_id, request_id)` pairs already auto-approved and awaiting daemon resolution.
     yolo_approved: HashSet<(String, String)>,
     /// An update that a restart puts to use.
@@ -1435,6 +1437,13 @@ pub struct AppState {
     // Native Wayland drag-and-drop bridge
     pub wayland_dnd_rx: Option<crossbeam_channel::Receiver<crate::wayland_dnd::WaylandDndEvent>>,
     pub wayland_dnd_hovering: bool,
+}
+
+pub struct ApprovalKey {
+    pub agent_id: String,
+    pub allow: bool,
+    /// When it was pressed. A card that opens much later is not what it was for.
+    pub pressed: f64,
 }
 
 impl AppState {
@@ -1574,6 +1583,7 @@ impl AppState {
             on_agents: OnAgents::OpenFirst,
             yolo_mode: false,
             yolo_confirm_open: false,
+            approval_key: None,
             yolo_approved: HashSet::new(),
             update_ready: false,
             restart_requested: false,
@@ -5047,6 +5057,18 @@ impl AppState {
             });
         }
         count
+    }
+
+    /// Whether the open conversation waits for an approval, which the keyboard can give.
+    pub fn waits_for_approval(&self) -> bool {
+        self.pending_permissions_for_selected().iter().any(|request| request.questions().is_none())
+    }
+
+    /// Answers the first approval of the open conversation, which its card does when it is shown.
+    pub fn answer_approval(&mut self, allow: bool, now: f64) {
+        if let Some(agent_id) = self.selected_agent_id.clone().filter(|_| self.waits_for_approval()) {
+            self.approval_key = Some(ApprovalKey { agent_id, allow, pressed: now });
+        }
     }
 
     pub fn pending_permissions_for_selected(&self) -> &[AgentPermissionRequest] {

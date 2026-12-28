@@ -161,9 +161,175 @@ pub struct WorkspaceDescriptor {
     pub diff_stat: Option<WorkspaceDiffStat>,
     #[serde(default)]
     pub project: Option<ProjectPlacement>,
+    /// The forge that has the pull request. Daemons that leave it out only know GitHub.
+    #[serde(default)]
+    pub forge: Option<String>,
+    /// What any forge reports about the branch, in spite of its name.
+    #[serde(default)]
+    pub github_runtime: Option<ForgeRuntime>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeRuntime {
+    #[serde(default)]
+    pub pull_request: Option<Box<PullRequest>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequest {
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub base_ref_name: String,
+    #[serde(default)]
+    pub head_ref_name: String,
+    #[serde(default)]
+    pub is_merged: bool,
+    #[serde(default)]
+    pub is_draft: Option<bool>,
+    #[serde(default)]
+    pub mergeable: Option<String>,
+    #[serde(default)]
+    pub checks: Option<Vec<PullRequestCheck>>,
+    /// All checks in one word, the only report of forges that do not list them.
+    #[serde(default)]
+    pub checks_status: Option<String>,
+    #[serde(default)]
+    pub review_decision: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestCheck {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub duration: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullRequestState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+impl PullRequestState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "Draft",
+            Self::Open => "Open",
+            Self::Merged => "Merged",
+            Self::Closed => "Closed",
+        }
+    }
+
+    pub const fn is_unfinished(self) -> bool {
+        matches!(self, Self::Draft | Self::Open)
+    }
+}
+
+/// How many checks of a pull request ended or still run. Skipped and cancelled ones do not count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckTally {
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
+}
+
+impl PullRequest {
+    pub fn state(&self) -> PullRequestState {
+        match self.state.to_ascii_lowercase().as_str() {
+            _ if self.is_merged => PullRequestState::Merged,
+            "merged" => PullRequestState::Merged,
+            "open" | "opened" if self.is_draft == Some(true) => PullRequestState::Draft,
+            "open" | "opened" => PullRequestState::Open,
+            _ => PullRequestState::Closed,
+        }
+    }
+
+    fn is_merge_request(&self) -> bool {
+        self.url.contains("/merge_requests/")
+    }
+
+    pub fn noun(&self) -> &'static str {
+        if self.is_merge_request() { "Merge request" } else { "Pull request" }
+    }
+
+    /// The number the forge gave it, which older daemons only have in the link.
+    fn number(&self) -> Option<u64> {
+        let from_link = || {
+            let (_, rest) = ["/pull/", "/pulls/", "/merge_requests/"].iter().find_map(|s| self.url.split_once(s))?;
+            rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+        };
+        self.number.or_else(from_link)
+    }
+
+    /// `#12`, or `!12` on GitLab.
+    pub fn name(&self) -> String {
+        let sign = if self.is_merge_request() { '!' } else { '#' };
+        self.number().map_or_else(|| self.noun().to_owned(), |number| format!("{sign}{number}"))
+    }
+
+    pub fn tally(&self) -> CheckTally {
+        let mut tally = CheckTally::default();
+        let single = self.checks_status.as_deref().unwrap_or_default();
+        let listed = self.checks.as_deref().unwrap_or_default();
+        let each = listed.iter().map(|check| check.status.as_str());
+        let one = std::iter::once(single).filter(|_| listed.is_empty());
+        for status in each.chain(one) {
+            match status {
+                "success" => tally.passed += 1,
+                "failure" => tally.failed += 1,
+                "skipped" | "cancelled" | "none" | "" => {}
+                _ => tally.running += 1,
+            }
+        }
+        tally
+    }
+
+    /// The checks, with what needs a look first.
+    pub fn sorted_checks(&self) -> Vec<&PullRequestCheck> {
+        let mut checks: Vec<_> = self.checks.iter().flatten().collect();
+        checks.sort_by_key(|check| match check.status.as_str() {
+            "failure" => 0,
+            "success" => 2,
+            "skipped" | "cancelled" => 3,
+            _ => 1,
+        });
+        checks
+    }
 }
 
 impl WorkspaceDescriptor {
+    pub fn pull_request(&self) -> Option<&PullRequest> {
+        self.github_runtime.as_ref()?.pull_request.as_deref().filter(|pull| !pull.url.is_empty())
+    }
+
+    pub fn forge_name(&self) -> &str {
+        match self.forge.as_deref().filter(|forge| !forge.is_empty()) {
+            None | Some("github") => "GitHub",
+            Some("gitlab") => "GitLab",
+            Some("gitea") => "Gitea",
+            Some("forgejo") => "Forgejo",
+            Some("codeberg") => "Codeberg",
+            Some(_) => "the web",
+        }
+    }
+
     pub fn directory(&self) -> &str {
         self.workspace_directory
             .as_deref()

@@ -7,7 +7,7 @@ use crate::protocol::{
 };
 use crate::session::{forget, kept_scroll, recall, remember, remember_flag};
 use crate::state::{
-    ActiveView, AgentEntry, AppState, ConnectionState, Reading, TimelineRow, TimelineRowKind,
+    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, Reading, TimelineRow, TimelineRowKind,
     format_duration_secs, home_relative, model_name, open_key, plural, reading_key,
 };
 use crate::theme::{Palette, ui_font, ui_row};
@@ -278,6 +278,9 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         action: &timeline_action,
     };
     let mut decision = None;
+    let now = ui.input(|i| i.time);
+    let for_this = |key: &mut ApprovalKey| key.agent_id == agent_id;
+    let approval_key = state.approval_key.take_if(for_this).filter(|key| now - key.pressed < 1.0).map(|key| key.allow);
     find::begin(&state.find, &p);
     if std::mem::take(&mut tl.to_end) {
         ScrollKey::End(1.0).set(ui.ctx());
@@ -305,9 +308,11 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                     let shown = rows_before_requests(&tl.rows, permissions);
                     show_rows(ui, &mut tl.rows[..shown], &ctx, running);
                     find::follow(ui, &mut state.find, find::end());
+                    // The keyboard answers the first request that takes a yes or a no.
+                    let mut key = Some(approval_key);
                     for request in permissions {
                         ui.add_space(opts.message_gap);
-                        if let Some(answer) = show_permission(ui, request, &ctx) {
+                        if let Some(answer) = show_permission(ui, request, &ctx, &mut key) {
                             decision = Some(answer);
                         }
                     }
@@ -2419,10 +2424,17 @@ fn ordered_actions(actions: &[PermissionAction]) -> Vec<(ButtonKind, &Permission
     ordered
 }
 
+/// How long a request has to be on screen before the keyboard answers it, so that a key meant for
+/// something else does not.
+const LEAST_SEEN: f64 = 0.5;
+
+/// Shows a request with its answers. The first card that takes a yes or a no takes `key`, which
+/// holds the answer when one was given from the keyboard.
 fn show_permission(
     ui: &mut Ui,
     request: &AgentPermissionRequest,
     ctx: &RowContext<'_>,
+    key: &mut Option<Option<bool>>,
 ) -> Option<PermissionDecision> {
     let p = ctx.p;
     if let Some(answer) = show_question(ui, p, request, ctx.md_style()) {
@@ -2480,34 +2492,66 @@ fn show_permission(
                     });
             }
             ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
+            let choices = choices(request);
+            let first = key.take();
+            let allow = choices.iter().position(|c| c.kind == ButtonKind::Primary && c.behavior == "allow");
+            let deny = choices.iter().position(|c| c.behavior == "deny");
+            let row = ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                let mut answer = |behavior: &str, action_id: Option<String>| {
-                    let answer = PermissionAnswer::from_behavior(behavior, action_id);
-                    decision = Some((request.id.clone(), answer));
-                };
-                match request.actions.as_deref().filter(|a| !a.is_empty()) {
-                    Some(actions) => {
-                        for (kind, action) in ordered_actions(actions) {
-                            if TextButton::new(kind, &action.label).show(ui, p).clicked() {
-                                answer(&action.behavior, Some(action.id.clone()));
-                            }
-                        }
+                for (index, choice) in choices.iter().enumerate() {
+                    let mut resp = TextButton::new(choice.kind, choice.label).show(ui, p);
+                    if first.is_some() && allow == Some(index) {
+                        resp = tooltip(resp, p, choice.label, Some("Alt+Enter"));
+                    } else if first.is_some() && deny == Some(index) {
+                        resp = tooltip(resp, p, choice.label, Some("Alt+Shift+Backspace"));
                     }
-                    None => {
-                        for (kind, label, behavior) in [
-                            (ButtonKind::Primary, "Allow", "allow"),
-                            (ButtonKind::Danger, "Deny", "deny"),
-                        ] {
-                            if TextButton::new(kind, label).show(ui, p).clicked() {
-                                answer(behavior, None);
-                            }
-                        }
+                    if resp.clicked() {
+                        decision = Some((request.id.clone(), choice.answer()));
                     }
                 }
             });
+            let on_screen = ui.clip_rect().contains(row.response.rect.left_center());
+            let now = ui.input(|i| i.time);
+            let seen = egui::Id::unique(("permission_seen", &request.id));
+            let since = if on_screen { ui.data_mut(|data| *data.get_temp_mut_or(seen, now)) } else { now };
+            if let Some(allows) = first.flatten() {
+                match if allows { allow } else { deny }.map(|index| &choices[index]) {
+                    Some(choice) if now - since >= LEAST_SEEN => decision = Some((request.id.clone(), choice.answer())),
+                    _ => row.response.scroll_to_me(None),
+                }
+            }
         });
     decision
+}
+
+/// One answer a request offers.
+struct Choice<'a> {
+    kind: ButtonKind,
+    label: &'a str,
+    behavior: &'a str,
+    action_id: Option<&'a str>,
+}
+
+impl Choice<'_> {
+    fn answer(&self) -> PermissionAnswer {
+        PermissionAnswer::from_behavior(self.behavior, self.action_id.map(ToOwned::to_owned))
+    }
+}
+
+fn choices(request: &AgentPermissionRequest) -> Vec<Choice<'_>> {
+    let Some(actions) = request.actions.as_deref().filter(|actions| !actions.is_empty()) else {
+        let plain = |kind, label, behavior| Choice { kind, label, behavior, action_id: None };
+        return vec![plain(ButtonKind::Primary, "Allow", "allow"), plain(ButtonKind::Danger, "Deny", "deny")];
+    };
+    ordered_actions(actions)
+        .into_iter()
+        .map(|(kind, action)| Choice {
+            kind,
+            label: &action.label,
+            behavior: &action.behavior,
+            action_id: Some(&action.id),
+        })
+        .collect()
 }
 
 #[cfg(test)]

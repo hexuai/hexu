@@ -51,6 +51,7 @@ enum Command {
     ToggleSidebar,
     ToggleExplorer,
     Find,
+    AnswerRequest { allow: bool },
     ToggleFocus,
     ToggleOverview,
     CycleTheme,
@@ -107,7 +108,9 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 45] = [
+    const ALL: [Self; 47] = [
+        Self::AnswerRequest { allow: true },
+        Self::AnswerRequest { allow: false },
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -185,6 +188,7 @@ impl Command {
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
             Self::CloseTab | Self::ArchiveAgent => state.selected_agent_id.is_some(),
+            Self::AnswerRequest { .. } => state.waits_for_approval(),
             Self::CloseOtherTabs | Self::NextTab | Self::PrevTab => {
                 state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1
             }
@@ -244,6 +248,8 @@ impl Command {
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleExplorer => "Toggle explorer",
             Self::Find => "Find in conversation",
+            Self::AnswerRequest { allow: true } => "Allow the waiting request",
+            Self::AnswerRequest { allow: false } => "Deny the waiting request",
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::CycleTheme => "Cycle theme",
@@ -299,6 +305,8 @@ impl Command {
             Self::ToggleSidebar => "left panel navigation hide show",
             Self::ToggleExplorer => "right panel files diff hide show",
             Self::Find => "search text match history",
+            Self::AnswerRequest { allow: true } => "approve accept permission yes",
+            Self::AnswerRequest { allow: false } => "reject refuse permission no",
             Self::ToggleFocus => "zen distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
             Self::CycleTheme => "appearance colors dark light next",
@@ -343,6 +351,8 @@ impl Command {
             Self::ToggleSidebar => Icon::PanelLeft,
             Self::ToggleExplorer => Icon::PanelRight,
             Self::Find => Icon::Search,
+            Self::AnswerRequest { allow: true } => Icon::ShieldCheck,
+            Self::AnswerRequest { allow: false } => Icon::CircleX,
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::CycleTheme => Icon::Palette,
@@ -370,6 +380,8 @@ impl Command {
             Self::ToggleSidebar => "Ctrl+B",
             Self::ToggleExplorer => "Ctrl+E",
             Self::Find => "Ctrl+F",
+            Self::AnswerRequest { allow: true } => "Alt+Enter",
+            Self::AnswerRequest { allow: false } => "Alt+Shift+Backspace",
             Self::ToggleFocus => "Ctrl+Shift+F",
             Self::CycleTheme => "Ctrl+Alt+T",
             Self::Stroll => "Ctrl+Shift+P",
@@ -2214,6 +2226,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Find => {
             state.active_view = ActiveView::Conversation;
             state.find.open();
+        }
+        Command::AnswerRequest { allow } => {
+            state.active_view = ActiveView::Conversation;
+            state.answer_approval(allow, ctx.input(|i| i.time));
         }
         Command::ToggleFocus => state.focus_mode = !state.focus_mode,
         Command::ToggleOverview => {

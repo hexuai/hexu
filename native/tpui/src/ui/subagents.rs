@@ -26,6 +26,7 @@ const MENU_WIDTH: f32 = 340.0;
 #[derive(Clone, Copy)]
 pub enum Mark {
     Icon(Icon),
+    Tinted(Icon, egui::Color32),
     Status(AgentStatus),
 }
 
@@ -188,6 +189,7 @@ pub fn pill(
         let at = Pos2::new(x + mark.width() * 0.5, cy);
         match *mark {
             Mark::Icon(icon) => paint_icon(ui, icon, at, MARK, color),
+            Mark::Tinted(icon, tint) => paint_icon(ui, icon, at, MARK, tint),
             Mark::Status(status) => {
                 paint_status_indicator(ui.painter(), at, status, p, state.anim_time());
             }

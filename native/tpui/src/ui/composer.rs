@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
-use crate::ui::{overview, queue};
+use crate::ui::{overview, pull_request, queue};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
@@ -583,8 +583,8 @@ pub fn changed_lines(state: &AppState) -> (usize, usize) {
         .map_or_else(listed, |d| (d.additions, d.deletions))
 }
 
-/// The agent's tasks, how much of its work shows, and the workspace's changed lines. The tasks and
-/// the changes are left to the overview card when that is on screen.
+/// The agent's tasks, how much of its work shows, the workspace's changed lines and its pull
+/// request. The tasks and the changes are left to the overview card when that is on screen.
 fn show_status_pills(
     ui: &mut Ui,
     state: &AppState,
@@ -678,6 +678,7 @@ fn show_status_pills(
             action = Some(PillAction::Changes);
         }
     }
+    pull_request::show_pill(ui, state, p);
     action
 }
 

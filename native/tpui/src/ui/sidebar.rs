@@ -6,6 +6,7 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::processes::paint_cpu_use;
+use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, context_menu, hairline,
@@ -1010,6 +1011,11 @@ fn draw_workspace_row(
             paint_icon(ui, Icon::Pin, center, 12.0, p.foreground_extra_muted);
             right -= 18.0;
         }
+        if let Some(pull) = ws.pull_request() {
+            let behind = if selected { p.surface_sidebar_selected } else { p.surface_sidebar };
+            paint_sidebar_mark(ui, p, pull, Pos2::new(right - 6.0, title_y), 12.0, behind);
+            right -= 20.0;
+        }
     }
 
     let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
@@ -1073,6 +1079,13 @@ fn draw_workspace_row(
             };
             if menu_row(ui, p, copy_row).clicked() {
                 actions.copy_dir = Some(ws_dir.to_owned());
+            }
+        }
+        if let Some(pull) = ws.pull_request().filter(|pull| is_web_link(&pull.url)) {
+            let label = format!("Open {} {}", pull.noun().to_lowercase(), pull.name());
+            let row = MenuRow { icon: Some(Icon::ExternalLink), label: &label, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
             }
         }
         menu_separator(ui, p);

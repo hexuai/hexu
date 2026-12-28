@@ -13,6 +13,7 @@ pub mod paseo_mark;
 pub mod plugins;
 pub mod processes;
 pub mod question;
+pub mod pull_request;
 pub mod queue;
 pub mod schedules;
 pub mod scratch;
@@ -989,6 +990,24 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 state.stop_agent(id);
             }
         }
+        // The message box would take these as a new line and a deleted word.
+        if state.active_view == ActiveView::Conversation
+            && !state.command_center.open
+            && !overlay_open
+            && state.waits_for_approval()
+        {
+            let keys = [(Modifiers::ALT, Key::Enter, true), (Modifiers::ALT | Modifiers::SHIFT, Key::Backspace, false)];
+            for (modifiers, key, allow) in keys {
+                // A key held down must not answer the next request too.
+                let fresh = |e: &egui::Event| {
+                    matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+                };
+                let fresh = i.events.iter().any(fresh);
+                if i.consume_key(modifiers, key) && fresh {
+                    state.answer_approval(allow, i.time);
+                }
+            }
+        }
         // Ctrl+1..9 opens a workspace, Alt+1..9 a tab
         let num_keys = [
             Key::Num1,
@@ -1370,6 +1389,49 @@ mod tests {
 
     fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
         vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+    }
+
+    #[test]
+    fn the_keyboard_answers_a_request_once_it_was_on_screen_for_a_moment() {
+        let (ctx, mut state) = state_with_tabs(1);
+        let id = state.selected_agent_id.clone().unwrap();
+        let requests = serde_json::from_value(serde_json::json!([
+            { "id": "r1", "name": "Bash", "kind": "tool", "title": "One" },
+            { "id": "r2", "name": "Bash", "kind": "tool", "title": "Two" },
+            { "id": "r3", "name": "Bash", "kind": "tool", "title": "Three" }
+        ]));
+        state.agents.get_mut(&id).unwrap().snapshot.pending_permissions = requests.unwrap();
+        state.timelines.entry(id.clone()).or_insert_with(|| AgentTimeline::new(&id)).loaded = true;
+        let mut time = 1.0;
+        let mut pass = |state: &mut AppState, wait: f64, events: Vec<egui::Event>| {
+            time += wait;
+            let input = egui::RawInput { time: Some(time), ..raw_input(events) };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            state.pending_permissions_for_selected().iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+        };
+        let allow = || press_with(Key::Enter, Modifiers::ALT);
+        let release = || {
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }]
+        };
+        pass(&mut state, 0.1, Vec::new());
+        assert_eq!(["r1", "r2", "r3"], pass(&mut state, 0.1, allow()).as_slice(), "it only just appeared");
+        pass(&mut state, 1.0, release());
+        assert_eq!(["r2", "r3"], pass(&mut state, 0.1, allow()).as_slice());
+        assert_eq!(["r2", "r3"], pass(&mut state, 1.0, allow()).as_slice(), "the key was held down");
+        pass(&mut state, 0.1, release());
+        let deny = press_with(Key::Backspace, Modifiers::ALT | Modifiers::SHIFT);
+        assert_eq!(["r3"], pass(&mut state, 1.0, deny).as_slice());
+        state.open_view(ActiveView::Settings);
+        pass(&mut state, 1.0, allow());
+        state.active_view = ActiveView::Conversation;
+        assert_eq!(["r3"], pass(&mut state, 1.0, Vec::new()).as_slice(), "the card was not on screen");
     }
 
     #[test]
