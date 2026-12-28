@@ -251,19 +251,21 @@ failures. Select an event to jump to it in the chat. When only one timestamp is 
 the timeline shows a milestone. Enable **Reply details** to see provider-reported metrics
 on completed turns. Select the gauge for **Turn statistics** and available session totals.
 
-In **Tools → Agent arena**, choose a workspace and models for two proposals and a judge.
-The judge receives the question and both answers. All three agents use the same workspace
-and their normal permissions. The prompts ask for written answers only. Each run can incur
-provider charges. The round stays in the current client. Its chats remain in the workspace.
+In **Tools → Agent arena**, write a question and pick the provider and model of agent A,
+agent B and the judge. Outside a workspace, choose one as well. The judge receives the question
+and both answers. All three agents use the same workspace and their normal permissions. The
+prompts ask for written answers only. Each run can incur provider charges. The round stays in
+the current client. Its chats remain in the workspace, titled with their role and the question.
+The verdict is shown first. A long answer shows its start until you select **Show all**.
 
 The round is shown as a duel in one of five settings: **Gladiators**, **Pirates**, **Samurai**,
 **Space** or **Wild West**. Written text turns into strikes, thinking into a charge and every
-tool call into a special move that carries the tool's name. Damage and HP are decoration. The
+tool call into a special move that carries the tool's name. Damage, HP and MP are decoration. The
 first line of the judge's reply names the winner, and the loser goes to the lions, sharks,
 dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
 **Settings → Appearance → Animate the interface** for a still one.
 
-![A samurai charges a ray while its rival waits over a pit with a dragon](docs/tpui-arena.png)
+![A samurai has won a round. The verdict and both answers follow below the duel](docs/tpui-arena.png)
 
 **Settings → Budgets** sets token and USD limits per agent session. Both default to
 unlimited. TPUI warns when reported usage reaches a limit and can request that the active

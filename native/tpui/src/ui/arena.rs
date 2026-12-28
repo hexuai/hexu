@@ -4,18 +4,20 @@ mod canvas;
 mod stage;
 
 use crate::arena::fight::{Activity, Bout, Corner, Doing, Fight, Ruling};
-use crate::arena::{self, ModelChoice, ROLES, Round, Stage, Theme};
+use crate::arena::{self, ModelChoice, Participant, ROLES, Round, Stage, Theme};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::state::{ActiveView, AppState, model_name, provider_name};
 
+use super::composer::{DISC, composer_frame, fit_pills, send_disc, take_send_key};
+use super::new_workspace::{agent_pills, provider_menu};
 use super::plugins::PAGE_WIDTH;
 use super::widgets::{
-    ButtonKind, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page, page_column, page_header,
-    paint_icon, segmented_control, select,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, message_box_height,
+    message_editor, model_menu, model_menu_width, muted, page, page_column, page_header, paint_edge_fade, select,
 };
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::icons::Icon;
-use crate::theme::{Palette, ui_font};
+use crate::theme::{Palette, ui_font, ui_row};
 use art::Art;
 use egui::{
     Align, Color32, Id, Layout, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions, Ui, UiBuilder, pos2, vec2,
@@ -28,6 +30,8 @@ const FRAME: Duration = Duration::from_millis(16);
 /// Between frames while the window has no focus.
 const SLOW_FRAME: Duration = Duration::from_millis(66);
 const TITLE: &str = "Agent arena";
+/// Between two cards.
+const GAP: f32 = 12.0;
 
 pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
     let pinned = state
@@ -93,7 +97,7 @@ pub fn release(ctx: &egui::Context) {
 }
 
 /// The screen pixels an art pixel takes and the part of the stage that is shown.
-fn frame_stage(width: f32, height: f32, ppp: f32, lobby: bool) -> (f32, stage::View) {
+fn frame_stage(width: f32, height: f32, ppp: f32) -> (f32, stage::View) {
     const LEAST_WIDTH: f32 = 400.0;
     const LEAST_ROWS: f32 = 160.0;
     let (across, down) = (width * ppp, height * ppp);
@@ -103,8 +107,8 @@ fn frame_stage(width: f32, height: f32, ppp: f32, lobby: bool) -> (f32, stage::V
     let height = (down / zoom).floor().clamp(LEAST_ROWS, art::STAGE.y);
     let view = stage::View {
         left: (art::STAGE.x - width) * 0.5,
-        // The sky goes first. Before a round the pit may go as well.
-        top: ((art::STAGE.y - height) * if lobby { 0.5 } else { 1.0 }).floor(),
+        // The sky goes first.
+        top: art::STAGE.y - height,
         width,
         height,
     };
@@ -112,7 +116,7 @@ fn frame_stage(width: f32, height: f32, ppp: f32, lobby: bool) -> (f32, stage::V
 }
 
 /// A provider's logo as pixels for the banner of a side.
-fn badge(ctx: &egui::Context, kept: &mut Option<(Icon, u32, TextureHandle)>, icon: Icon, size: u32) -> Option<TextureHandle> {
+fn logo(ctx: &egui::Context, kept: &mut Option<(Icon, u32, TextureHandle)>, icon: Icon, size: u32) -> Option<TextureHandle> {
     if let Some((known, at, texture)) = kept
         && *known == icon
         && *at == size
@@ -147,30 +151,45 @@ fn fighter_names(providers: &[ProviderSnapshotEntry], choices: [&ModelChoice; 2]
     }
 }
 
-fn status_line(corner: Corner, activity: &Activity, fight: &Fight, side: usize, theme: Theme) -> String {
-    match fight.winner() {
-        Some(winner) if winner == side && fight.is_over() => return "Champion".into(),
-        Some(winner) if winner != side && fight.is_over() => {
-            return art::set(theme).prey.into();
-        }
-        Some(winner) => return if winner == side { "Finishing it" } else { "Begs for mercy" }.into(),
-        None => {}
-    }
-    match (corner, &activity.doing) {
-        (Corner::Arriving, _) => "Entering".into(),
-        (Corner::Waiting, _) => "Needs you".into(),
-        (Corner::Done, _) => "Answer ready".into(),
-        (Corner::Fallen, _) => "Out of the round".into(),
-        (Corner::Fighting, Some(Doing::Thinking)) => "Thinking".into(),
-        (Corner::Fighting, Some(Doing::Writing)) => "Writing".into(),
-        (Corner::Fighting, Some(Doing::Tool(name))) => format!("Uses {name}"),
-        (Corner::Fighting, None) => "Working".into(),
-    }
+type Status = (Tone, String);
+
+/// What the picture shows, which the text must not run ahead of.
+struct Seen {
+    names: [String; 2],
+    /// The verdict once the picture has told it.
+    ruling: Ruling,
+    /// One a role.
+    status: [Status; 3],
 }
 
-/// The picture of the round. `height` is the most it may take. Returns whether the picture is about
-/// to reveal the verdict, so the text below does not give it away.
-fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
+/// How a role is doing, in the words for both the picture and the text. `asks` tells that its agent
+/// waits for the user, `over` that the end of the duel has been shown.
+fn status(round: &Round, index: usize, asks: bool, ruling: Ruling, over: bool, theme: Theme) -> Status {
+    let role = &round.roles[index];
+    let judge = index == 2;
+    let (tone, text) = match (ruling, &role.stage) {
+        (Ruling::Winner(winner), _) if winner == index => (Tone::Success, if over { "Champion" } else { "Finishing it" }),
+        (Ruling::Winner(_), _) if !judge => (Tone::Neutral, if over { art::set(theme).prey } else { "Begs for mercy" }),
+        (Ruling::Tie, _) if !judge => (Tone::Success, "Spared"),
+        (_, Stage::Waiting) => (Tone::Neutral, "Waits for both answers"),
+        (_, Stage::Creating(..)) => (Tone::Neutral, "Starting"),
+        (_, Stage::Running) if asks => (Tone::Warning, "Needs you"),
+        (_, Stage::Running) => match &role.activity.doing {
+            Some(Doing::Thinking) => (Tone::Info, "Thinking"),
+            Some(Doing::Writing) => (Tone::Info, "Writing"),
+            Some(Doing::Tool(name)) => return (Tone::Info, format!("Using {name}")),
+            None => (Tone::Info, "Working"),
+        },
+        (_, Stage::Reading(..) | Stage::Answer(_)) if judge => (Tone::Success, "Has decided"),
+        (_, Stage::Reading(..) | Stage::Answer(_)) => (Tone::Success, "Answer ready"),
+        (_, Stage::Failed(_)) if round.stopped => (Tone::Neutral, "Stopped"),
+        (_, Stage::Failed(_)) => (Tone::Danger, "Failed"),
+    };
+    (tone, text.to_owned())
+}
+
+/// The picture of the round. `height` is the most it may take.
+fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
     let theme = state.arena.theme();
@@ -183,7 +202,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
         last: ui.input(|i| i.time),
     });
 
-    let (zoom, view) = frame_stage(ui.available_width(), height, ppp, state.arena.session(workspace).round.is_none());
+    let (zoom, view) = frame_stage(ui.available_width(), height, ppp);
     let size = vec2(view.width, view.height) * zoom / ppp;
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
     let left = ((row.left() + (row.width() - size.x) * 0.5) * ppp).round() / ppp;
@@ -193,7 +212,9 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
         state.agents.get(id).is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput)
     };
     let waiting = Bout { corners: [Corner::Arriving; 2], ruling: Ruling::None };
-    let bout = state.arena.session(workspace).round.as_ref().map_or(waiting, |round| round.bout(asks));
+    let round = state.arena.session(workspace).round.as_ref();
+    let bout = round.map_or(waiting, |round| round.bout(asks));
+    let asking = [0, 1, 2].map(|i| round.and_then(|round| round.roles[i].agent_id.as_deref()).is_some_and(asks));
     let (now, dt, focused) = ui.input(|i| (i.time, i.time - show.last, i.focused));
     show.last = now;
     let visible = ui.is_rect_visible(rect);
@@ -218,23 +239,26 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
     let fight = session.fight.as_ref().expect("the fight is set above");
     let round = session.round.as_ref();
     let choices = [0, 1].map(|side| round.map_or(&session.choices[side], |round| &round.roles[side].choice));
-    let mut names = fighter_names(&state.providers, choices);
+    let names = fighter_names(&state.providers, choices);
+    // Out of sight the duel stands still, and nobody waits for its end.
+    let ruling = if visible && fight.in_suspense(bout.ruling) { Ruling::Deliberating } else { bout.ruling };
+    let over = !visible || fight.is_over();
+    let status = [0, 1, 2].map(|i| match round {
+        Some(round) => status(round, i, asking[i], ruling, over, theme),
+        None => (Tone::Neutral, String::new()),
+    });
     let cards = std::array::from_fn(|side| {
         let choice = choices[side];
         let icon = Icon::for_provider(&choice.provider);
-        let name = std::mem::take(&mut names[side]);
-        let status = round.map_or_else(String::new, |round| {
-            status_line(bout.corners[side], &round.roles[side].activity, fight, side, theme)
-        });
         let radius = show.art.get().map_or(0.0, |art| art.set.disc);
         let badge = (radius > 0.0 && !choice.provider.is_empty())
-            .then(|| badge(&ctx, &mut show.badges[side], icon, (radius * 1.3) as u32))
+            .then(|| logo(&ctx, &mut show.badges[side], icon, (radius * 1.3) as u32))
             .flatten();
-        stage::Card { name, status, badge }
+        stage::Card { name: names[side].clone(), status: status[side].1.clone(), badge }
     });
     response.widget_info(|| {
         let label = match fight.winner() {
-            Some(winner) if fight.is_over() => format!("{} wins the duel", cards[winner].name),
+            Some(winner) if fight.is_over() => format!("{} wins", cards[winner].name),
             _ => format!("{} against {}", cards[0].name, cards[1].name),
         };
         egui::WidgetInfo::labeled(Role::Image, true, label)
@@ -242,439 +266,427 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, 0.0, Color32::from_rgb(18, 12, 28));
     if visible && let Some(art) = show.art.get() {
-        let notice = (bout.ruling == Ruling::Deliberating).then_some("The judge is thinking");
+        let judge = if asking[2] { "The judge needs you" } else { "The judge is thinking" };
+        let notice = (bout.ruling == Ruling::Deliberating).then_some(judge);
         let unit = zoom / ppp;
         let origin = rect.min - vec2(0.0, view.top * unit);
         let mut canvas = canvas::Canvas::new(painter, origin, unit, view.left);
         stage::paint(&mut canvas, art, fight, view, &cards, notice);
     }
     ctx.data_mut(|d| d.insert_temp(show_id(), show));
-    visible && fight.in_suspense(bout.ruling)
+    Seen { names, ruling, status }
 }
 
 /// The colours of the two fighters and the judge, as on the stage.
 fn role_color(p: &Palette, index: usize) -> Color32 {
-    [Color32::from_rgb(74, 144, 226), Color32::from_rgb(222, 84, 70), p.foreground][index]
+    [Color32::from_rgb(74, 144, 226), Color32::from_rgb(222, 84, 70), p.foreground_muted][index]
 }
 
-fn role_label(ui: &mut Ui, p: &Palette, index: usize) {
+/// The letter of a role on a disc in its colour, and a title beside it.
+fn role_title(ui: &mut Ui, p: &Palette, index: usize, title: &str) {
     let color = role_color(p, index);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.;
-        let (rect, _) = ui.allocate_exact_size(vec2(24., 24.), Sense::hover());
-        let at = rect.center();
-        if index == 2 {
-            let points = [vec2(0., -11.), vec2(11., 0.), vec2(0., 11.), vec2(-11., 0.)];
-            ui.painter().add(egui::Shape::convex_polygon(
-                points.map(|v| at + v).to_vec(),
-                color,
-                Stroke::NONE,
-            ));
-            ui.painter().circle_filled(at, 3., p.surface0);
-        } else {
-            ui.painter()
-                .circle_filled(at, 11., color.linear_multiply(0.16));
-            ui.painter()
-                .circle_stroke(at, 10.5, Stroke::new(1.5, color));
-            ui.painter().text(
-                at,
-                egui::Align2::CENTER_CENTER,
-                ["A", "B"][index],
-                ui_font(Weight::SemiBold, 12.),
-                p.foreground,
-            );
-        }
-        ui.label(
-            RichText::new(ROLES[index])
-                .font(ui_font(Weight::SemiBold, 14.))
-                .color(p.foreground),
-        );
-    });
+    let (rect, _) = ui.allocate_exact_size(vec2(22., 22.), Sense::hover());
+    let at = rect.center();
+    ui.painter().circle(at, 10., color.linear_multiply(0.16), Stroke::new(1.5, color));
+    let font = ui_font(Weight::SemiBold, 12.);
+    ui.painter().text(at, egui::Align2::CENTER_CENTER, ["A", "B", "J"][index], font, p.foreground);
+    ui.add_space(8.);
+    let title = RichText::new(title).font(ui_font(Weight::SemiBold, 14.)).color(p.foreground);
+    ui.add(egui::Label::new(title).truncate());
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
+    /// What a page takes above and below the picture before a round.
+    const BESIDES: f32 = 356.;
     let p = state.palette;
-    let workspace = state.selected_workspace_id.clone();
-    let workspace = workspace.as_deref();
-    let round = &state.arena.session(workspace).round;
-    let active = round.as_ref().is_some_and(Round::active);
-    let setup = round.is_none();
-    let page_id = if setup {
-        "arena_setup"
-    } else {
-        "arena_results"
-    };
-    // The widest stage that still fits its height, and no wider than its picture.
     let ppp = ui.ctx().pixels_per_point();
     let room = ui.clip_rect().height();
-    // The fields of a new round take about 490 points.
-    let stage_height = if setup { (room * 0.42).min(330.0).max(room - 490.0) } else { room * 0.62 };
+    let stage_height = (room - BESIDES).clamp(room * 0.42, room * 0.62);
     let avail = ui.available_width();
-    let (zoom, _) = frame_stage(page_column(avail, f32::INFINITY), stage_height, ppp, setup);
-    let stage_width = (art::STAGE.x * zoom / ppp).max(PAGE_WIDTH);
-    // The picture may be wider than a page. The title and the text start where they do elsewhere.
+    let zoom = |max_width: f32| frame_stage(page_column(avail, max_width), stage_height, ppp).0;
+    // The picture is wider than a page only where that makes its pixels larger. The title and the
+    // text start where they do elsewhere.
+    let widest = zoom(f32::INFINITY);
+    let width = if widest > zoom(PAGE_WIDTH) { (art::STAGE.x * widest / ppp).max(PAGE_WIDTH) } else { PAGE_WIDTH };
     let margin = |max_width: f32| ((avail - page_column(avail, max_width)) * 0.5).floor();
-    let inset = margin(PAGE_WIDTH) - margin(stage_width);
-    page(ui, page_id, stage_width, |ui| {
-        let mut reset = false;
-        let mut replay = false;
-        let theme = state.arena.theme();
-        let mut picked_theme = None;
+    let inset = margin(PAGE_WIDTH) - margin(width);
+    page(ui, "arena", width, |ui| {
+        let purpose = "Two agents fight over your question. A third decides who survives.";
+        in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
+        let seen = show_stage(ui, state, stage_height);
+        ui.add_space(16.);
         in_column(ui, inset, |ui| {
-            let roomy = ui.available_width() >= 780.0;
-            page_header(
-                ui,
-                &p,
-                "Agent arena",
-                if setup {
-                    "Two agents fight over your question. A third decides who survives."
-                } else {
-                    ""
-                },
-                |ui| {
-                    if active {
-                        if TextButton::new(ButtonKind::Danger, "Stop round")
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            for command in state.arena.stop_for(workspace) {
-                                state.send_cmd(command);
-                            }
-                        }
-                    } else if !setup {
-                        reset = TextButton::new(ButtonKind::Secondary, "New round")
-                            .show(ui, &p)
-                            .clicked();
-                        let ended = state.arena.session(workspace).fight.as_ref().is_some_and(|fight| fight.winner().is_some() && fight.is_over());
-                        replay = roomy
-                            && ended
-                            && state.config.animate_interface
-                            && TextButton::new(ButtonKind::Ghost, "Watch the end again").show(ui, &p).clicked();
+            ui.spacing_mut().item_spacing.y = 0.;
+            let session = state.arena.session(state.selected_workspace_id.as_deref());
+            match &session.round {
+                None => show_setup(ui, state),
+                Some(round) => {
+                    if let Some(id) = show_round(ui, state, round, &seen) {
+                        state.select_agent(id);
                     }
-                    if roomy {
-                        picked_theme = theme_switch(ui, &p, theme);
-                    }
-                },
-            );
-            if !roomy && setup {
-                picked_theme = theme_switch(ui, &p, theme);
-                ui.add_space(12.0);
+                }
             }
         });
-        if let Some(theme) = picked_theme {
-            state.arena.set_theme(theme);
-        }
-        if reset {
-            let session = state.arena.session_mut(workspace);
-            session.round = None;
-            session.fight = None;
-            return;
-        }
-        if replay && let Some(fight) = &mut state.arena.session_mut(workspace).fight {
-            fight.replay();
-        }
-        let suspense = show_stage(ui, state, stage_height);
-        ui.add_space(20.0);
-        in_column(ui, inset, |ui| show_text(ui, state, suspense));
     });
 }
 
 /// Lays out content `inset` points in from both sides.
 fn in_column(ui: &mut Ui, inset: f32, content: impl FnOnce(&mut Ui)) {
-    let column = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(column), content);
+    let column = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.));
+    ui.scope_builder(UiBuilder::new().max_rect(column), content);
 }
 
-fn theme_switch(ui: &mut Ui, p: &Palette, theme: Theme) -> Option<Theme> {
-    let width = ui.available_width();
-    if width >= 390.0 {
-        return segmented_control(ui, p, &Theme::ALL, theme);
-    }
+/// The setting of the duel, at the same place at all times, and what can be done with the round.
+fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let workspace = state.selected_workspace_id.clone();
+    let workspace = workspace.as_deref();
+    let theme = state.arena.theme();
     let label = Theme::ALL.iter().find(|(value, _)| *value == theme).map_or("", |(_, label)| label);
-    let rows = Theme::ALL.into_iter().map(|(value, label)| (value, label.to_owned()));
-    pick(ui, p, "arena-theme", label, width, &theme, rows)
-}
-
-/// The fields of a new round, or the question, the proposals and the verdict of the current one.
-fn show_text(ui: &mut Ui, state: &mut AppState, suspense: bool) {
-    let Some(round) = &state.arena.session(state.selected_workspace_id.as_deref()).round else {
-        show_setup(ui, state);
-        return;
-    };
-    ui.add(
-        egui::Label::new(RichText::new(&round.prompt).size(16.))
-            .wrap()
-            .selectable(true),
-    );
-    ui.add_space(14.);
-    let mut open = None;
-    let judged = matches!(round.roles[2].stage, Stage::Answer(_)) && !suspense;
-    if judged {
-        open = result(ui, state, round, 2, false);
-        ui.add_space(16.);
-        ui.separator();
-        ui.add_space(12.);
-    }
-    if ui.available_width() >= 610. {
-        ui.columns(2, |cols| {
-            for (i, col) in cols.iter_mut().enumerate() {
-                if let Some(id) = result(col, state, round, i, false) {
-                    open = Some(id);
-                }
-            }
-        });
-    } else {
-        open = result(ui, state, round, 0, false).or(open);
-        ui.add_space(12.);
-        ui.separator();
-        open = result(ui, state, round, 1, false).or(open);
-    }
-    if !judged {
-        ui.add_space(16.);
-        ui.separator();
-        open = result(ui, state, round, 2, suspense).or(open);
-    }
-    if let Some(id) = open {
-        state.select_agent(id);
-    }
-}
-
-fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
-    let font = ui_font(Weight::Medium, 12.);
-    ui.label(RichText::new(text).font(font).color(p.foreground_muted));
-    ui.add_space(6.);
-}
-
-/// A [`select`] as wide as a field. Returns the row picked in its menu.
-fn pick<T: Clone + PartialEq>(
-    ui: &mut Ui,
-    p: &Palette,
-    id_salt: &str,
-    text: &str,
-    width: f32,
-    current: &T,
-    rows: impl Iterator<Item = (T, String)>,
-) -> Option<T> {
+    let style = SelectStyle { icon: Some(Icon::Palette), tooltip: "Setting", max_text_width: 120., menu_width: 170., ..Default::default() };
+    // A narrow window has room for the icon alone.
+    let label = if ui.available_width() < 300. { "" } else { label };
     let mut picked = None;
-    let style = SelectStyle { width: Some(width), ..Default::default() };
-    select(ui, p, id_salt, text, style, |ui| {
-        for (value, label) in rows {
-            let row = MenuRow { label: &label, selected: value == *current, ..Default::default() };
-            if menu_row(ui, p, row).clicked() {
+    select(ui, p, "arena-theme", label, style, |ui| {
+        for (value, label) in Theme::ALL {
+            if menu_row(ui, p, MenuRow { label, selected: value == theme, ..Default::default() }).clicked() {
                 picked = Some(value);
             }
         }
     });
-    picked
+    if let Some(theme) = picked {
+        state.arena.set_theme(theme);
+    }
+    let Some(round) = &state.arena.session(workspace).round else { return };
+    if round.active() {
+        if TextButton::new(ButtonKind::Danger, "Stop round").show(ui, p).clicked() {
+            for command in state.arena.stop_for(workspace) {
+                state.send_cmd(command);
+            }
+        }
+        return;
+    }
+    let reset = TextButton::new(ButtonKind::Secondary, "New round").show(ui, p).clicked();
+    let animates = state.config.animate_interface;
+    let session = state.arena.session_mut(workspace);
+    if let Some(fight) = session.fight.as_mut().filter(|fight| animates && fight.winner().is_some() && fight.is_over())
+        && IconButton::new(Icon::RotateCcw, "Watch the end again").show(ui, p).clicked()
+    {
+        fight.replay();
+    }
+    if reset {
+        session.round = None;
+        session.fight = None;
+    }
 }
 
-/// The provider and model of one role, the model below the provider or beside it.
-fn role_fields(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) {
+/// Two cards side by side below their fighters, or below each other where the page is narrow.
+fn show_sides(ui: &mut Ui, p: &Palette, mut content: impl FnMut(&mut Ui, usize)) {
+    if ui.available_width() >= 610. {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.columns(2, |cols| {
+            for (side, ui) in cols.iter_mut().enumerate() {
+                card(ui, p, |ui| content(ui, side));
+            }
+        });
+    } else {
+        card(ui, p, |ui| content(ui, 0));
+        ui.add_space(GAP);
+        card(ui, p, |ui| content(ui, 1));
+    }
+}
+
+/// Who takes a role: its title, its provider and its model.
+fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) {
+    let mut usable = providers.iter().filter(|p| arena::available(p));
     if choice.provider.is_empty()
-        && let Some(provider) = providers
-            .iter()
-            .filter(|p| arena::available(p))
-            .nth(index)
-            .or_else(|| providers.iter().find(|p| arena::available(p)))
+        && let Some(first) = usable.clone().nth(index).or_else(|| usable.next())
     {
-        choice.provider.clone_from(&provider.provider);
+        choice.provider.clone_from(&first.provider);
     }
     ui.push_id(("arena-role", index), |ui| {
-        role_label(ui, p, index);
+        ui.spacing_mut().item_spacing.x = 0.;
+        role_title(ui, p, index, ROLES[index]);
         ui.add_space(8.);
-        let (width, gap) = (ui.available_width(), 8.);
-        let field = if width < 360. { width } else { ((width - gap) * 0.5).floor() };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            let label = if choice.provider.is_empty() {
-                "Choose provider".into()
-            } else {
-                provider_name(providers, &choice.provider)
-            };
-            let rows = providers
-                .iter()
-                .filter(|p| arena::available(p))
-                .map(|p| (p.provider.clone(), provider_name(providers, &p.provider)));
-            let picked = pick(ui, p, "provider", &label, field, &choice.provider, rows);
-            if let Some(provider) = picked.filter(|picked| *picked != choice.provider) {
-                choice.provider = provider;
-                choice.model = None;
-            }
-            let models = providers
-                .iter()
-                .find(|p| p.provider == choice.provider)
-                .and_then(|provider| provider.models.as_deref())
-                .unwrap_or_default();
-            let selected = choice.model.as_deref().map_or("Default model", |id| {
-                models
-                    .iter()
-                    .find(|model| model.id == id)
-                    .map_or(id, |model| model.name())
-            });
-            let rows = models
-                .iter()
-                .filter(|model| !model.id.is_empty() && model.is_selectable != Some(false))
-                .map(|model| (Some(model.id.clone()), model.name().to_owned()));
-            let rows = std::iter::once((None, "Default model".to_owned())).chain(rows);
-            if let Some(model) = pick(ui, p, "model", selected, field, &choice.model, rows) {
-                choice.model = model;
-            }
+        ui.spacing_mut().item_spacing.x = 2.;
+        let mut pills = agent_pills(providers, &choice.provider, choice.model.as_deref());
+        if choice.provider.is_empty() {
+            pills[0].text = "Choose provider".into();
+        }
+        let widths = fit_pills(ui, &pills);
+        let text = |i: usize| if widths[i] > 0. { pills[i].text.as_ref() } else { "" };
+        let style = |i: usize, menu_width: f32| SelectStyle {
+            icon: Some(pills[i].icon),
+            brand: pills[i].brand,
+            tooltip: &pills[i].tooltip,
+            max_text_width: widths[i],
+            menu_width,
+            ..Default::default()
+        };
+        let entry = providers.iter().find(|entry| entry.provider == choice.provider);
+        let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
+        let (mut provider, mut model) = (None, None);
+        select(ui, p, "provider", text(0), style(0, 260.), |ui| {
+            provider = provider_menu(ui, p, providers, &choice.provider);
         });
+        select(ui, p, "model", text(1), style(1, model_menu_width(ui, models, true)), |ui| {
+            model = model_menu(ui, p, models, choice.model.as_deref(), true);
+        });
+        if let Some(model) = model {
+            choice.model = model;
+        }
+        if let Some(provider) = provider {
+            *choice = ModelChoice { provider, model: None };
+        }
     });
 }
 
-fn show_setup(ui: &mut egui::Ui, state: &mut AppState) {
+/// The row of a role on a line as tall as a control.
+fn picker_row(ui: &mut Ui, row: Rect, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) {
+    let layout = Layout::left_to_right(Align::Center);
+    let mut line = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
+    show_picker(&mut line, p, providers, choice, index);
+}
+
+fn show_setup(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let ws_id = state.selected_workspace_id.clone();
-    ui.spacing_mut().item_spacing.y = 0.;
-    let providers = &state.providers;
-    let choices = &mut state.arena.session_mut(ws_id.as_deref()).choices;
-    if ui.available_width() >= 610. {
-        // Each below its place on the stage.
-        ui.spacing_mut().item_spacing.x = 24.;
-        ui.columns(3, |cols| {
-            for (col, index) in cols.iter_mut().zip([0, 2, 1]) {
-                role_fields(col, &p, providers, &mut choices[index], index);
-            }
-        });
-    } else {
-        for (index, choice) in choices.iter_mut().enumerate() {
-            role_fields(ui, &p, providers, choice, index);
-            ui.add_space(16.);
-        }
+    let selected = state.selected_workspace_id.clone();
+    let selected = selected.as_deref();
+    if selected.is_none_or(|id| !state.arena.is_pinned_to(id)) {
+        show_workspace_choice(ui, state, &p);
+        ui.add_space(6.);
     }
-    ui.add_space(20.);
-    let width = ui.available_width();
-    field_label(ui, &p, "Question");
-    let hint = "What should the agents solve?";
-    let prompt = &mut state.arena.session_mut(ws_id.as_deref()).prompt;
-    growing_field(ui, &p, "arena-question", prompt, hint, width);
-    ui.add_space(16.);
-    field_label(ui, &p, "Workspace");
-    let pinned_ws = ws_id.as_deref().filter(|id| state.arena.is_pinned_to(id));
-    if let Some(id) = pinned_ws {
-        let workspace_name = state
-            .workspaces
-            .get(id)
-            .map_or(id, |workspace| workspace.display_name());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            let (rect, _) = ui.allocate_exact_size(vec2(14., 18.), egui::Sense::hover());
-            paint_icon(ui, Icon::Pin, rect.center(), 12., p.accent_bright);
-            ui.label(
-                RichText::new(workspace_name)
-                    .font(ui_font(Weight::Medium, 13.))
-                    .color(p.foreground),
-            );
-            ui.label(muted(&p, "· Pinned to this workspace"));
+    let id = Id::unique("arena-question").with(selected);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut start = focused && take_send_key(ui, state.config.send_shortcut);
+    let session = state.arena.session(selected);
+    let lack = session.start_error(state);
+    let asked = !session.prompt.trim().is_empty();
+    let place = session.workspace.as_ref().and_then(|id| state.workspaces.get(id));
+    let note = match place {
+        Some(place) => format!("All three chats run in {} with your normal agent permissions.", place.title_across_projects()),
+        None => "All three chats use your normal agent permissions.".to_owned(),
+    };
+    let AppState { arena, providers, config, .. } = state;
+    let session = arena.session_mut(selected);
+    composer_frame(&p, focused, config.density.composer_pad_v()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            let font = egui::FontId::proportional(config.content_font_size);
+            let area = egui::ScrollArea::vertical().id_salt(id).max_height(message_box_height(ui, font.size));
+            let hint = "What should the agents answer?";
+            area.show(ui, |ui| message_editor(ui, &p, &mut session.prompt, id, font, hint, 2));
         });
-    } else {
-        if state.arena.session(ws_id.as_deref()).workspace.is_none() {
-            state.arena.session_mut(ws_id.as_deref()).workspace = ws_id.clone();
-        }
-        let workspace_name = state
-            .arena
-            .session(ws_id.as_deref())
-            .workspace
-            .as_ref()
-            .and_then(|id| state.workspaces.get(id))
-            .map_or("Choose workspace", |workspace| workspace.display_name());
-        let workspaces = state
-            .sorted_workspace_ids
-            .iter()
-            .filter_map(|id| Some((id, state.workspaces.get(id)?)))
-            .filter(|(_, workspace)| !workspace.directory().is_empty())
-            .map(|(id, workspace)| (Some(id.clone()), workspace.display_name().to_owned()));
-        let current = &state.arena.session(ws_id.as_deref()).workspace;
-        if let Some(picked) = pick(ui, &p, "arena-workspace", workspace_name, width, current, workspaces) {
-            state.arena.session_mut(ws_id.as_deref()).workspace = picked;
-        }
-    }
-    ui.add_space(16.);
-    ui.label(muted(&p, "The judge gets your question and both replies. All three chats stay in this workspace and use your normal agent permissions."));
-    ui.add_space(16.);
-    let reason = state.arena.session(ws_id.as_deref()).start_error(state);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.;
-        let button = TextButton::new(ButtonKind::Primary, "Start round").icon(Icon::Swords);
-        if ui
-            .add_enabled_ui(reason.is_none(), |ui| button.show(ui, &p))
-            .inner
-            .clicked()
-        {
-            arena::start(state);
-            ui.ctx().request_repaint();
-        }
-        if let Some(reason) = reason {
-            ui.add(egui::Label::new(muted(&p, reason)).wrap());
-        }
+        ui.add_space(8.);
+        let size = vec2(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
+        let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
+        let disc = pos2(bar.right() - DISC * 0.5, bar.center().y);
+        let keys = config.send_shortcut.label();
+        start |= send_disc(ui, &p, disc, id, lack.unwrap_or("Start round"), keys, lack.is_none());
+        let row = bar.with_min_x(bar.left() + 8.).with_max_x(bar.right() - DISC - 10.);
+        picker_row(ui, row, &p, providers, &mut session.choices[2], 2);
     });
+    ui.add_space(GAP);
+    show_sides(ui, &p, |ui, side| {
+        let size = vec2(ui.available_width(), ui_row(CONTROL_HEIGHT));
+        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        picker_row(ui, row, &p, providers, &mut session.choices[side], side);
+    });
+    ui.add_space(GAP);
+    // An empty question explains itself.
+    match lack.filter(|_| asked) {
+        Some(lack) => ui.label(muted(&p, lack).color(p.status_warning)),
+        None => ui.label(muted(&p, note)),
+    };
+    if start {
+        arena::start(state);
+        ui.ctx().request_repaint();
+    }
 }
 
-/// One agent and its reply. `sealed` holds the reply back.
-fn result(ui: &mut egui::Ui, state: &AppState, round: &Round, index: usize, sealed: bool) -> Option<String> {
-    let role = &round.roles[index];
-    let provider = provider_name(&state.providers, &role.choice.provider);
-    let p = &state.palette;
-    role_label(ui, p, index);
-    ui.weak(match &role.choice.model {
-        Some(model) => format!("{provider} · {model}"),
-        None => provider,
+/// Where the round takes place, for an arena that belongs to no workspace.
+fn show_workspace_choice(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let current = state.arena.session(None).workspace.clone();
+    let known = current.as_ref().and_then(|id| state.workspaces.get(id));
+    let text = known.map_or("Choose workspace", |workspace| workspace.title_across_projects());
+    let style = SelectStyle { icon: Some(Icon::Folder), tooltip: "Workspace", max_text_width: 240., menu_width: 260., ..Default::default() };
+    let mut picked = None;
+    select(ui, p, "arena-workspace", text, style, |ui| {
+        let workspaces = state.sorted_workspace_ids.iter().filter_map(|id| state.workspaces.get(id));
+        for workspace in workspaces.filter(|workspace| !workspace.directory().is_empty()) {
+            let row = MenuRow {
+                label: workspace.title_across_projects(),
+                detail: workspace.name_beside_title(),
+                selected: current.as_ref() == Some(&workspace.id),
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some(workspace.id.clone());
+            }
+        }
     });
-    let open = role
-        .agent_id
-        .as_ref()
-        .filter(|id| state.agents.contains_key(*id))
-        .filter(|_| {
-            TextButton::new(ButtonKind::Ghost, "Open chat")
-                .show(ui, p)
-                .clicked()
-        })
-        .cloned();
-    match &role.stage {
-        Stage::Waiting => {
-            ui.weak("Waiting for both proposals…");
-        }
-        Stage::Creating(..) => {
-            ui.weak("Starting agent…");
-        }
-        Stage::Running
-            if role
-                .agent_id
-                .as_ref()
-                .and_then(|id| state.agents.get(id))
-                .is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput) =>
-        {
-            ui.label("Open the chat to answer the agent.");
-        }
-        Stage::Running => {
-            ui.weak("Working…");
-        }
-        Stage::Reading(..) => {
-            ui.weak("Reading reply…");
-        }
-        Stage::Answer(_) if sealed => {
-            ui.weak("The judge has decided…");
-        }
-        Stage::Answer(answer) => {
-            ui.add_space(6.);
-            super::timeline::show_markdown(
-                ui,
-                p,
-                answer,
-                crate::markdown::MdStyle {
-                    font_size: state.config.content_font_size,
-                    code_font_size: state.config.code_font_size,
-                    muted: false,
-                },
-                None,
-            );
-        }
-        Stage::Failed(error) => {
-            ui.colored_label(p.status_danger, error);
-        }
+    if picked.is_some() {
+        state.arena.session_mut(None).workspace = picked;
     }
+}
+
+/// The question with the verdict, and below it the two answers. Returns the chat to open.
+fn show_round(ui: &mut Ui, state: &AppState, round: &Round, seen: &Seen) -> Option<String> {
+    let p = &state.palette;
+    let mut open = None;
+    card(ui, p, |ui| {
+        let font = egui::FontId::proportional(state.config.content_font_size);
+        let area = egui::ScrollArea::vertical().id_salt("arena-asked").max_height(message_box_height(ui, font.size) * 0.5);
+        area.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let question = RichText::new(&round.prompt).font(font).color(p.foreground);
+            ui.add(egui::Label::new(question).wrap().selectable(true));
+        });
+        ui.add_space(10.);
+        let judge = &round.roles[2];
+        let (role, title) = match seen.ruling {
+            Ruling::Winner(winner) => (winner, format!("{} wins", seen.names[winner])),
+            Ruling::Tie => (2, "Both are spared".to_owned()),
+            Ruling::NoContest => (2, "No contest".to_owned()),
+            Ruling::None | Ruling::Deliberating => (2, ROLES[2].to_owned()),
+        };
+        let decided = !matches!(seen.ruling, Ruling::None | Ruling::Deliberating);
+        let who = model_line(&state.providers, &judge.choice, "");
+        let unasked = round.roles[..2].iter().any(|role| matches!(role.stage, Stage::Failed(_)));
+        let line = match &judge.stage {
+            Stage::Answer(_) if decided => format!("judged by {who}"),
+            _ if unasked => String::new(),
+            _ => who,
+        };
+        let status = (!decided).then_some(&seen.status[2]);
+        open = role_row(ui, state, judge, (role, &title), &line, status);
+        if decided {
+            match &judge.stage {
+                Stage::Answer(answer) => show_reply(ui, state, judge, arena::opinion(answer)),
+                Stage::Failed(error) => show_failure(ui, p, error, round.stopped || unasked),
+                _ => {}
+            }
+        }
+    });
+    ui.add_space(GAP);
+    show_sides(ui, p, |ui, side| {
+        let role = &round.roles[side];
+        let name = &seen.names[side];
+        let line = model_line(&state.providers, &role.choice, name);
+        if let Some(id) = role_row(ui, state, role, (side, name), &line, Some(&seen.status[side])) {
+            open = Some(id);
+        }
+        match &role.stage {
+            Stage::Answer(answer) => show_reply(ui, state, role, answer),
+            Stage::Failed(error) if !round.stopped => show_failure(ui, p, error, false),
+            _ => {}
+        }
+    });
     open
+}
+
+/// The provider and the model of a role, as far as they are known and its `name` does not say them.
+fn model_line(providers: &[ProviderSnapshotEntry], choice: &ModelChoice, name: &str) -> String {
+    let pills = agent_pills(providers, &choice.provider, choice.model.as_deref());
+    let parts = pills.iter().map(|pill| pill.text.as_ref());
+    let parts: Vec<_> = parts.filter(|part| *part != name && *part != "Provider default").collect();
+    parts.join(" · ")
+}
+
+/// Who it is and what it runs, and on the right its status and its chat. Returns the chat to open.
+fn role_row(ui: &mut Ui, state: &AppState, role: &Participant, (letter, title): (usize, &str), line: &str, status: Option<&Status>) -> Option<String> {
+    let p = &state.palette;
+    let size = vec2(ui.available_width(), ui_row(CONTROL_HEIGHT));
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let layout = Layout::right_to_left(Align::Center);
+    let mut right = ui.new_child(UiBuilder::new().id_salt("arena-row-end").max_rect(row).layout(layout));
+    right.spacing_mut().item_spacing.x = 8.;
+    let chat = role.agent_id.as_ref().filter(|id| state.agents.contains_key(*id));
+    let open = chat.filter(|_| TextButton::new(ButtonKind::Ghost, "Open chat").show(&mut right, p).clicked());
+    if let Some((tone, text)) = status {
+        badge(&mut right, p, *tone, text);
+    }
+    let rest = row.with_max_x((right.min_rect().left() - 10.).max(row.left()));
+    let layout = Layout::left_to_right(Align::Center);
+    let mut left = ui.new_child(UiBuilder::new().id_salt("arena-row-start").max_rect(rest).layout(layout));
+    left.set_clip_rect(rest.intersect(ui.clip_rect()));
+    left.spacing_mut().item_spacing.x = 0.;
+    role_title(&mut left, p, letter, title);
+    left.add_space(10.);
+    if left.available_width() > 50. {
+        left.add(egui::Label::new(muted(p, line)).truncate());
+    }
+    open.cloned()
+}
+
+fn show_failure(ui: &mut Ui, p: &Palette, error: &str, expected: bool) {
+    ui.add_space(8.);
+    let color = if expected { p.foreground_muted } else { p.status_danger };
+    ui.add(egui::Label::new(muted(p, error).color(color)).wrap().selectable(true));
+}
+
+/// What a long reply shows before it is unfolded: its first paragraph, without headings above it.
+fn lead(text: &str) -> &str {
+    /// A reply this short needs no folding, in bytes.
+    const SHORT: usize = 240;
+    if text.len() <= SHORT {
+        return text;
+    }
+    let mut rest = text;
+    while rest.starts_with('#') {
+        let Some((_, below)) = rest.split_once('\n') else { return text };
+        rest = below.trim_start();
+    }
+    // "Here is my answer:" is no answer yet.
+    let mut ends = rest.match_indices("\n\n").map(|(at, _)| rest[..at].trim_end());
+    ends.find(|part| !part.ends_with(':')).unwrap_or(rest)
+}
+
+/// A reply that shows its start until it is unfolded.
+fn show_reply(ui: &mut Ui, state: &AppState, role: &Participant, text: &str) {
+    /// The most a folded reply takes.
+    const FOLDED: f32 = 130.;
+    /// Longer lines are hard to read.
+    const WIDEST: f32 = 820.;
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let p = &state.palette;
+    ui.add_space(8.);
+    let id = Id::unique("arena-reply").with(&role.agent_id);
+    let unfolded = ui.data(|d| d.get_temp(id).unwrap_or(false));
+    let shown = if unfolded { text } else { lead(text) };
+    let start = ui.cursor().min;
+    let width = ui.available_width();
+    let room = Rect::from_min_size(start, vec2(width.min(WIDEST), f32::INFINITY));
+    let view = Rect::from_min_size(start, vec2(width, FOLDED));
+    let mut reply = ui.new_child(UiBuilder::new().id_salt(id).max_rect(room));
+    if !unfolded {
+        reply.set_clip_rect(view.expand(4.).intersect(ui.clip_rect()));
+    }
+    let style = crate::markdown::MdStyle {
+        font_size: state.config.content_font_size,
+        code_font_size: state.config.code_font_size,
+        muted: false,
+    };
+    super::timeline::show_markdown(&mut reply, p, shown, style, None);
+    let full = reply.min_rect().height();
+    let is_cut = !unfolded && full > FOLDED;
+    ui.allocate_exact_size(vec2(width, if is_cut { FOLDED } else { full }), Sense::hover());
+    if is_cut {
+        paint_edge_fade(ui, view.with_max_y(view.bottom() + 4.), egui::Direction::BottomUp, full - FOLDED, p.surface1);
+    }
+    if !unfolded && !is_cut && shown.len() == text.len() {
+        return;
+    }
+    ui.add_space(4.);
+    let (row, _) = ui.allocate_exact_size(vec2(width, ui_row(CONTROL_HEIGHT)), Sense::hover());
+    // The icon of the button starts where the reply does.
+    let mut line = ui.new_child(UiBuilder::new().id_salt(id.with("fold")).max_rect(row.with_min_x(row.left() - 8.)));
+    let (icon, label) = if unfolded { (Icon::ListChevronsDownUp, "Show less") } else { (Icon::ListChevronsUpDown, "Show all") };
+    if TextButton::new(ButtonKind::Ghost, label).icon(icon).show(&mut line, p).clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !unfolded));
+    }
 }
 
 #[cfg(test)]
@@ -682,7 +694,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setup_keeps_the_match_and_action_visible_at_both_widths() {
+    fn setup_shows_the_question_and_every_role_at_both_widths() {
         for width in [340., 980.] {
             let (ctx, mut state) = super::super::tests::test_ctx_and_state();
             let input = egui::RawInput {
@@ -698,13 +710,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| show(ui, &mut state));
             output.textures_delta.clear();
             let mut previous = 0.;
-            for label in [
-                "Agent arena",
-                "Proposal A",
-                "Proposal B",
-                "Judge",
-                "Start round",
-            ] {
+            for label in ["Agent arena", "What should the agents answer?", "Judge", "Agent A", "Agent B"] {
                 let text = output
                     .shapes
                     .iter()
@@ -717,8 +723,9 @@ mod tests {
                     text.pos.y > 0. && text.pos.x + text.galley.size().x <= width,
                     "{label} at {width}"
                 );
-                assert!(label != "Start round" || text.pos.y > previous, "{label} at {width}");
-                previous = text.pos.y.max(previous);
+                // Both agents share a row where the page is wide.
+                assert!(text.pos.y > previous || (label == "Agent B" && width > 600.), "{label} at {width}");
+                previous = text.pos.y;
             }
             for item in &output.shapes {
                 if let egui::Shape::Text(text) = &item.shape {
@@ -769,40 +776,149 @@ mod tests {
         texts
     }
 
+    /// An arena in the workspace "ws" with one provider and a question.
+    fn arena_with_a_question() -> (egui::Context, AppState) {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        state.providers.push(ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() });
+        let workspace = crate::protocol::WorkspaceDescriptor {
+            id: "ws".into(),
+            workspace_directory: Some("/repo".into()),
+            ..Default::default()
+        };
+        state.workspaces.insert("ws".into(), workspace);
+        state.selected_workspace_id = Some("ws".into());
+        state.arena.open_in_workspace(Some("ws"));
+        state.arena.session_mut(Some("ws")).prompt = "Which queue?".into();
+        (ctx, state)
+    }
+
+    fn answer(state: &mut AppState, answers: [&str; 3]) {
+        let round = state.arena.session_mut(Some("ws")).round.as_mut().unwrap();
+        for ((index, role), answer) in round.roles.iter_mut().enumerate().zip(answers) {
+            role.agent_id = Some(format!("agent {index}"));
+            role.stage = Stage::Answer(answer.into());
+        }
+    }
+
+    #[test]
+    fn a_long_answer_shows_its_start_until_it_is_unfolded() {
+        let (ctx, mut state) = arena_with_a_question();
+        state.config.animate_interface = false;
+        let mut clock = 0.0;
+        watch(&ctx, &mut state, &mut clock, 0.1);
+        arena::start(&mut state);
+        let long = "One writer owns the file.\n\n".repeat(40);
+        answer(&mut state, [&long, "Use shards.", "Winner: tie\n\nBoth hold."]);
+        let mut frame = |events: Vec<egui::Event>| {
+            clock += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 900.))),
+                time: Some(clock),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, &mut state));
+            output.textures_delta.clear();
+            let find = |label: &str| {
+                output.shapes.iter().find_map(|item| match &item.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + vec2(4., 4.)),
+                    _ => None,
+                })
+            };
+            (find("Show all"), find("Show less"))
+        };
+        for _ in 0..3 {
+            frame(Vec::new());
+        }
+        let (all, less) = frame(Vec::new());
+        assert!(less.is_none());
+        let at = all.expect("the long answer is folded");
+        assert!(at.y < 900., "its button is on the page: {at:?}");
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(vec![egui::Event::PointerMoved(at), click]);
+        }
+        frame(Vec::new());
+        let (all, less) = frame(Vec::new());
+        assert!(all.is_none() && less.is_some_and(|less| less.y > at.y + 200.), "{less:?}");
+    }
+
+    #[test]
+    fn a_folded_reply_shows_its_first_paragraph() {
+        let more = "\n\nAnd many more words. ".repeat(20);
+        assert_eq!(lead(&format!("## Queue\n\nUse one writer.\nReally.{more}")), "Use one writer.\nReally.");
+        assert_eq!(lead(&format!("My answer:\n\nUse shards.{more}")), "My answer:\n\nUse shards.");
+        assert_eq!(lead("## Queue\n\nUse one writer."), "## Queue\n\nUse one writer.", "a short one is whole");
+        let heading = "#".repeat(300);
+        assert_eq!(lead(&heading), heading);
+    }
+
+    #[test]
+    fn the_cards_of_a_round_stay_inside_the_page() {
+        for width in [340., 1000.] {
+            let (ctx, mut state) = arena_with_a_question();
+            state.config.animate_interface = false;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.))), ..Default::default() };
+            ctx.run_ui(input.clone(), |ui| show(ui, &mut state)).textures_delta.clear();
+            arena::start(&mut state);
+            let long = "One writer owns the file.\n\n".repeat(40);
+            answer(&mut state, [&long, &long, "Winner: A\n\nIt holds."]);
+            let mut output = ctx.run_ui(input, |ui| show(ui, &mut state));
+            output.textures_delta.clear();
+            let border = state.palette.border;
+            let cards: Vec<_> = output.shapes.iter().filter_map(|item| match &item.shape {
+                egui::Shape::Rect(card) if card.stroke.color == border && card.rect.width() > 200. => Some(card.rect),
+                _ => None,
+            }).collect();
+            assert_eq!(cards.len(), 3, "{cards:?}");
+            let (left, right) = (cards[0].left(), cards[0].right());
+            assert!(cards.iter().all(|card| card.left() >= left - 0.1 && card.right() <= right + 0.1), "{cards:?} at {width}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_round_is_no_failure_and_a_finished_one_has_no_open_ends() {
+        let (_, mut state) = arena_with_a_question();
+        state.arena.session_mut(Some("ws")).choices = std::array::from_fn(|_| ModelChoice { provider: "claude".into(), model: None });
+        arena::start(&mut state);
+        let words = |state: &AppState, index: usize, ruling: Ruling, over: bool| {
+            let round = state.arena.session(Some("ws")).round.as_ref().unwrap();
+            status(round, index, false, ruling, over, Theme::Pirates).1
+        };
+        assert_eq!(words(&state, 0, Ruling::None, false), "Starting");
+        assert_eq!(words(&state, 2, Ruling::None, false), "Waits for both answers");
+        answer(&mut state, ["a", "b", "Winner: A"]);
+        assert_eq!([0, 1, 2].map(|i| words(&state, i, Ruling::Deliberating, false)), ["Answer ready", "Answer ready", "Has decided"]);
+        assert_eq!([0, 1].map(|i| words(&state, i, Ruling::Winner(0), true)), ["Champion", "Shark bait"]);
+        state.arena.session_mut(Some("ws")).round = None;
+        arena::start(&mut state);
+        state.arena.stop_for(Some("ws"));
+        assert_eq!([0, 1, 2].map(|i| words(&state, i, Ruling::NoContest, true)), ["Stopped"; 3]);
+    }
+
     #[test]
     fn a_round_is_fought_to_the_end_in_every_theme() {
         for (theme, _) in Theme::ALL {
-            let (ctx, mut state) = super::super::tests::test_ctx_and_state();
-            state.connection = crate::state::ConnectionState::Connected(Default::default());
-            state.providers.push(ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() });
-            let workspace = crate::protocol::WorkspaceDescriptor {
-                id: "ws".into(),
-                workspace_directory: Some("/repo".into()),
-                ..Default::default()
-            };
-            state.workspaces.insert("ws".into(), workspace);
-            state.selected_workspace_id = Some("ws".into());
-            state.arena.open_in_workspace(Some("ws"));
-            state.arena.session_mut(Some("ws")).prompt = "Which queue?".into();
+            let (ctx, mut state) = arena_with_a_question();
             state.arena.set_theme(theme);
             let mut clock = 0.0;
             let setup = watch(&ctx, &mut state, &mut clock, 0.5);
-            assert!(setup.iter().any(|text| text == "Start round"));
+            assert!(setup.iter().any(|text| text == "Agent A"));
             assert!(state.arena.session(Some("ws")).fight.as_ref().unwrap().is_lobby());
 
             arena::start(&mut state);
-            let answers = ["Use one writer.", "Use shards.", "Winner: B\n\nIt scales."];
-            for (role, answer) in state.arena.session_mut(Some("ws")).round.as_mut().unwrap().roles.iter_mut().zip(answers) {
-                role.stage = Stage::Answer(answer.into());
-            }
-            let told = |texts: &[String]| texts.iter().any(|text| text.contains("It scales."));
+            answer(&mut state, ["Use one writer.", "Use shards.", "Winner: B\n\nIt scales."]);
+            let told = |texts: &[String]| texts.iter().any(|text| text.contains("It scales.") || text == "Claude B wins");
             assert!(!told(&watch(&ctx, &mut state, &mut clock, 1.0)), "the picture tells the verdict first");
             assert!(told(&watch(&ctx, &mut state, &mut clock, 8.0)));
             assert_eq!(state.arena.session(Some("ws")).fight.as_ref().unwrap().winner(), Some(1));
             let texts = watch(&ctx, &mut state, &mut clock, 9.0);
             assert!(state.arena.session(Some("ws")).fight.as_ref().unwrap().is_over());
-            assert!(texts.iter().any(|text| text == "Watch the end again"));
-            assert!(texts.iter().any(|text| text.contains("Use shards.")), "{texts:?}");
+            for text in ["Claude B wins", "It scales.", "Use shards.", "Champion", art::set(theme).prey] {
+                assert!(texts.iter().any(|shown| shown == text), "{text} in {texts:?}");
+            }
+            assert!(!texts.iter().any(|text| text.contains("Winner:")), "{texts:?}");
 
             release(&ctx);
             assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
@@ -812,13 +928,11 @@ mod tests {
     #[test]
     fn the_stage_takes_whole_pixels_and_stays_in_its_room() {
         for (width, height, ppp) in [(308., 500., 1.), (952., 530., 1.), (952., 530., 2.), (1880., 860., 1.), (700., 200., 1.5)] {
-            for lobby in [false, true] {
-                let (zoom, view) = frame_stage(width, height, ppp, lobby);
-                assert_eq!(zoom, zoom.round());
-                assert!(view.width * zoom <= width * ppp && view.width <= art::STAGE.x);
-                assert!(view.height * zoom <= (height * ppp).max(160.), "{width} {height} {ppp}");
-                assert!(view.top >= 0. && view.top + view.height <= art::STAGE.y);
-            }
+            let (zoom, view) = frame_stage(width, height, ppp);
+            assert_eq!(zoom, zoom.round());
+            assert!(view.width * zoom <= width * ppp && view.width <= art::STAGE.x);
+            assert!(view.height * zoom <= (height * ppp).max(160.), "{width} {height} {ppp}");
+            assert!(view.top >= 0. && view.top + view.height <= art::STAGE.y);
         }
     }
 
@@ -871,11 +985,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(texts.iter().any(|t| t == "Alpha"), "{texts:?}");
-        assert!(
-            texts.iter().any(|t| t.contains("Pinned to this workspace")),
-            "{texts:?}"
-        );
+        assert!(texts.iter().any(|t| t.starts_with("All three chats run in Alpha")), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "Choose workspace"), "{texts:?}");
     }
 }

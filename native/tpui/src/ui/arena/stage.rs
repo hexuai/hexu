@@ -16,7 +16,11 @@ pub(super) const INK: Color32 = Color32::from_rgb(18, 12, 28);
 pub(super) const CREAM: Color32 = Color32::from_rgb(255, 246, 220);
 pub(super) const GOLD: Color32 = Color32::from_rgb(255, 214, 90);
 const HUD_WIDTH: f32 = 134.0;
-const HUD_HEIGHT: f32 = 46.0;
+const HUD_HEIGHT: f32 = 50.0;
+const CAPTION_HEIGHT: f32 = 21.0;
+/// Between a window and the edge of the picture.
+const EDGE: f32 = 4.0;
+const SPARED: &str = "Both are spared!";
 
 /// What the windows say about one side.
 pub struct Card {
@@ -90,7 +94,7 @@ pub fn paint(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card
             cut_in(c, art, view, side, way, fight.time);
         }
         if let Some(text) = fight.technique().or(notice) {
-            headline(c, &art.font, view, text);
+            caption(c, art, view, Side::Top, view.width - 40.0, text, usize::MAX);
         }
     }
     if let Some((banner, since)) = fight.banner() {
@@ -454,17 +458,16 @@ fn effects(c: &mut Canvas, art: &Art, fight: &Fight) {
 }
 
 fn windows(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card; 2]) {
-    // The windows leave the pit free.
-    let width = HUD_WIDTH.min(view.width * 0.5 - 76.0).max(68.0).floor();
-    let y = view.bottom() - HUD_HEIGHT - 4.0;
+    let width = hud_width(view);
+    let y = view.bottom() - HUD_HEIGHT - EDGE;
     for (side, card) in cards.iter().enumerate() {
         let fighter = &fight.fighters[side];
-        let x = if side == 0 { view.left + 4.0 } else { view.right() - 4.0 - width };
+        let x = if side == 0 { view.left + EDGE } else { view.right() - EDGE - width };
         c.window(Rect::from_min_size(pos2(x, y), vec2(width, HUD_HEIGHT)));
         let roomy = width >= 112.0;
         let mut text_x = x + 7.0;
         if roomy {
-            let face = pos2(if side == 0 { x + 6.0 } else { x + width - 40.0 }, y + 6.0);
+            let face = pos2(if side == 0 { x + 7.0 } else { x + width - 41.0 }, y + 8.0);
             c.fill(face.x - 1.0, face.y - 1.0, 36.0, 36.0, INK);
             let tint = if fighter.gone { Color32::from_gray(90) } else { Color32::WHITE };
             c.slice(&art.faces, art.faces.part(side), face, side == 1, tint);
@@ -473,38 +476,59 @@ fn windows(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card; 
             }
         }
         let room = width - 14.0 - if roomy { 38.0 } else { 0.0 };
-        let name = fitted(&card.name, room);
-        c.text(&art.font, text_x + 1.0, y + 7.0, 1.0, &name, INK);
-        c.text(&art.font, text_x, y + 6.0, 1.0, &name, TEAM[side][0]);
-        let status = fitted(&card.status, room);
-        c.text(&art.font, text_x, y + 15.0, 1.0, &status, Color32::from_rgb(200, 204, 232));
-        let hp = format!("{}", fighter.shown_hp.round() as i32);
-        let low = fighter.hp < MAX_HP / 4;
-        let color = if low { Color32::from_rgb(255, 150, 110) } else { CREAM };
-        c.text(&art.font, text_x, y + 25.0, 1.0, "HP", GOLD);
-        c.text(&art.font, text_x + room - text_width(&hp), y + 25.0, 1.0, &hp, color);
-        let (light, dark) = if low {
-            (Color32::from_rgb(255, 170, 120), Color32::from_rgb(214, 60, 40))
-        } else {
-            (Color32::from_rgb(170, 255, 150), Color32::from_rgb(60, 190, 80))
+        shadowed(c, &art.font, pos2(text_x, y + 7.0), &fitted(&card.name, room), TEAM[side][0]);
+        shadowed(c, &art.font, pos2(text_x, y + 17.0), &fitted(&card.status, room), Color32::from_rgb(200, 204, 232));
+        let mut gauge = |y: f32, label: &str, share: f32, number: i32, color: Color32, [light, dark]: [Color32; 2]| {
+            let number = number.to_string();
+            shadowed(c, &art.font, pos2(text_x, y), label, GOLD);
+            shadowed(c, &art.font, pos2(text_x + room - text_width(&number), y), &number, color);
+            c.bar(text_x + 15.0, y + 2.0, room - 35.0, share, light, dark);
         };
-        c.bar(text_x + 14.0, y + 27.0, room - 34.0, fighter.shown_hp / MAX_HP as f32, light, dark);
-        let full = fighter.gauge >= 1.0 && (fight.time * 8.0) as usize % 2 == 0;
-        let (light, dark) = if full { (CREAM, GOLD) } else { (Color32::from_rgb(255, 232, 140), Color32::from_rgb(224, 160, 40)) };
-        c.bar(text_x, y + 37.0, room, fighter.gauge, light, dark);
+        let (color, bar) = if fighter.hp < MAX_HP / 4 {
+            (Color32::from_rgb(255, 150, 110), [Color32::from_rgb(255, 170, 120), Color32::from_rgb(214, 60, 40)])
+        } else {
+            (CREAM, [Color32::from_rgb(170, 255, 150), Color32::from_rgb(60, 190, 80)])
+        };
+        gauge(y + 27.0, "HP", fighter.shown_hp / MAX_HP as f32, fighter.shown_hp.round() as i32, color, bar);
+        // Whoever lost has no strength left.
+        let strength = if fighter.gone { 0.0 } else { fighter.gauge };
+        let blinks = strength >= 1.0 && !fight.is_over() && (fight.time * 8.0) as usize % 2 == 0;
+        let bar = if blinks { [CREAM, GOLD] } else { [Color32::from_rgb(255, 232, 140), Color32::from_rgb(224, 160, 40)] };
+        gauge(y + 37.0, "MP", strength, (strength * 100.0) as i32, CREAM, bar);
     }
 }
 
-/// The box with the name of a move.
-fn headline(c: &mut Canvas, font: &TextureHandle, view: View, text: &str) {
-    let text = fitted(text, view.width - 40.0);
-    let width = (text_width(&text) + 24.0).max(110.0);
-    let x = (MIDDLE - width * 0.5).round();
-    let y = view.top + 4.0;
-    c.window(Rect::from_min_size(pos2(x, y), vec2(width, 19.0)));
-    let x = (MIDDLE - text_width(&text) * 0.5).round();
-    c.text(font, x + 1.0, y + 7.0, 1.0, &text, INK);
-    c.text(font, x, y + 6.0, 1.0, &text, CREAM);
+/// The windows leave the pit free.
+fn hud_width(view: View) -> f32 {
+    HUD_WIDTH.min(view.width * 0.5 - 76.0).max(68.0).floor()
+}
+
+fn shadowed(c: &mut Canvas, font: &TextureHandle, at: Pos2, text: &str, color: Color32) {
+    c.text(font, at.x + 1.0, at.y + 1.0, 1.0, text, INK);
+    c.text(font, at.x, at.y, 1.0, text, color);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Top,
+    Bottom,
+}
+
+/// The window for everything the picture announces, of which the first `shown` letters are there.
+fn caption(c: &mut Canvas, art: &Art, view: View, side: Side, room: f32, text: &str, shown: usize) {
+    const PAD: f32 = 12.0;
+    let text = fitted(text, room - 2.0 * PAD);
+    let width = (text_width(&text) + 2.0 * PAD).max(110.0);
+    let y = if side == Side::Top { view.top + EDGE } else { view.bottom() - EDGE - CAPTION_HEIGHT };
+    c.window(Rect::from_min_size(pos2((MIDDLE - width * 0.5).round(), y), vec2(width, CAPTION_HEIGHT)));
+    let left = (MIDDLE - text_width(&text) * 0.5).round();
+    let shown: String = text.chars().take(shown).collect();
+    shadowed(c, &art.font, pos2(left, y + 7.0), &shown, CREAM);
+}
+
+/// How the picture names the winner.
+fn wins(card: &Card) -> String {
+    format!("{} wins!", card.name)
 }
 
 /// Streaks that rush across `area`, to the right for a positive `dir`.
@@ -594,18 +618,13 @@ fn verdict(c: &mut Canvas, art: &Art, view: View, (since, left, turned): (f32, f
     c.sprite(&art.judge, frame, pos2(MIDDLE, foot), false, Color32::WHITE, false);
     let text = match (turned, fight.sentence()) {
         (false, _) => "The judge has seen enough…".to_owned(),
-        (true, Some(winner)) => format!("{} wins the round!", cards[winner].name),
-        (true, None) => "Both fought well. Let them live!".to_owned(),
+        (true, Some(winner)) => wins(&cards[winner]),
+        (true, None) => SPARED.to_owned(),
     };
-    let text = fitted(&text, view.width - 40.0);
-    let width = (text_width(&text) + 28.0).max(170.0);
-    let y = view.bottom() - 28.0;
     if there >= 1.0 {
-        c.window(Rect::from_min_size(pos2((MIDDLE - width * 0.5).round(), y), vec2(width, 22.0)));
         // Letter by letter, as such windows do.
         let shown = ((since - if turned { fight.thumb_time() } else { 0.3 }) * 45.0) as usize;
-        let shown: String = text.chars().take(shown).collect();
-        c.text(&art.font, (MIDDLE - text_width(&text) * 0.5).round(), y + 8.0, 1.0, &shown, CREAM);
+        caption(c, art, view, Side::Bottom, view.width - 40.0, &text, shown);
     }
 }
 
@@ -642,10 +661,14 @@ fn lettering(c: &mut Canvas, art: &Art, view: View, fight: &Fight, banner: Banne
             c.outlined(&art.font, at, zoom, text, GOLD, INK);
         }
     }
-    if banner == Banner::Victory
-        && since > 0.25
-        && let Some(winner) = fight.winner()
-    {
-        headline(c, &art.font, View { top: view.bottom() - 27.0, ..view }, &cards[winner].name);
+    let text = match (banner, fight.winner()) {
+        (Banner::Victory, Some(winner)) => wins(&cards[winner]),
+        (Banner::Spared, _) => SPARED.to_owned(),
+        _ => return,
+    };
+    if since > 0.25 {
+        // Between the windows of the fighters.
+        let room = view.width - 2.0 * (hud_width(view) + 2.0 * EDGE);
+        caption(c, art, view, Side::Bottom, room, &text, usize::MAX);
     }
 }

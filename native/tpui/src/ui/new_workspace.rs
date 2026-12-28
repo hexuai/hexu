@@ -2,7 +2,7 @@ use crate::client::UiCommand;
 use crate::config::WorkspaceIsolation;
 use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{SubscriptionAccount, expand_draft_alias};
-use crate::protocol::{WorkspaceDescriptor, WorktreeAction, thinking_label};
+use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
     AppState, WorkspacePlacement, home_relative, provider_label, provider_name, relative_time,
@@ -712,6 +712,90 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
     });
 }
 
+/// What a toolbar shows for an agent's provider and its model.
+pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, model: Option<&str>) -> [Pill<'static>; 2] {
+    let entry = providers.iter().find(|e| e.provider == provider);
+    let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
+    let known = match model {
+        Some(id) => models.iter().find(|m| m.id == id),
+        None => models.iter().find(|m| m.is_default == Some(true)),
+    };
+    let name = known.map_or_else(|| model.unwrap_or("Provider default"), |model| model.name());
+    let brand = known
+        .and_then(|m| BrandIcon::for_model(&m.id, m.name(), provider))
+        .or_else(|| model.and_then(|id| BrandIcon::for_model(id, name, provider)))
+        .or_else(|| BrandIcon::for_provider(provider));
+    let label = provider_name(providers, provider);
+    let pill = |icon, brand, text: String, tooltip: String| Pill {
+        icon,
+        brand,
+        text: text.into(),
+        tooltip,
+        tint: None,
+        gauge: None,
+    };
+    let model_tip = if model.is_none() && known.is_some() {
+        format!("{name} · Provider default")
+    } else {
+        format!("Choose model · {label}")
+    };
+    [
+        pill(Icon::for_provider(provider), BrandIcon::for_provider(provider), label.clone(), format!("Provider: {label}")),
+        pill(Icon::Sparkles, brand, name.to_owned(), model_tip),
+    ]
+}
+
+/// The rows of a provider select. Returns the provider that was picked in place of `selected`.
+pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], selected: &str) -> Option<String> {
+    let mut picked = None;
+    let mut provider_row = |ui: &mut Ui, id: &str, label: &str, usable: bool| {
+        let brand = BrandIcon::for_provider(id);
+        let row = MenuRow {
+            icon: brand.is_none().then(|| Icon::for_provider(id)),
+            brand,
+            label,
+            detail: if usable { "" } else { "Unavailable" },
+            selected: selected == id,
+            ..Default::default()
+        };
+        let clicked = ui.add_enabled_ui(usable, |ui| menu_row(ui, p, row).clicked()).inner;
+        if clicked && selected != id {
+            picked = Some(id.to_owned());
+        }
+    };
+    if providers.is_empty() {
+        for id in FALLBACK_PROVIDERS {
+            provider_row(ui, id, &provider_label(id), true);
+        }
+        return picked;
+    }
+    let (cloud, other): (Vec<_>, Vec<_>) = providers
+        .iter()
+        .filter(|entry| entry.enabled != Some(false))
+        .partition(|entry| entry.provider.ends_with("-cloud"));
+    if cloud.is_empty() && other.is_empty() {
+        menu_message(ui, p, "No enabled providers");
+        return None;
+    }
+    let grouped = !cloud.is_empty();
+    for (heading, entries) in [("Cloud agents", cloud), ("Other providers", other)] {
+        if entries.is_empty() {
+            continue;
+        }
+        if grouped {
+            if heading == "Other providers" {
+                menu_separator(ui, p);
+            }
+            menu_message(ui, p, heading);
+        }
+        for entry in entries {
+            let usable = entry.error.is_none();
+            provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), usable);
+        }
+    }
+    picked
+}
+
 fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let use_subscriptions = state.use_builtin_subscriptions();
     let refreshing_usage = state.subscriptions_refreshing;
@@ -722,10 +806,6 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         Some(id) => models.iter().find(|m| m.id == id),
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
-    let model = selected_model.map_or_else(
-        || draft.model.as_deref().unwrap_or("Provider default"),
-        |model| model.name(),
-    );
     let thinking_options = selected_model
         .and_then(|m| m.thinking_options.as_deref())
         .unwrap_or(&[]);
@@ -749,34 +829,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         tint: None,
         gauge: None,
     };
-    let provider = provider_name(providers, &draft.provider);
-    let model_brand = selected_model
-        .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &draft.provider))
-        .or_else(|| {
-            draft
-                .model
-                .as_deref()
-                .and_then(|id| BrandIcon::for_model(id, model, &draft.provider))
-        })
-        .or_else(|| BrandIcon::for_provider(&draft.provider));
-    let mut pills = vec![
-        pill(
-            Icon::for_provider(&draft.provider),
-            BrandIcon::for_provider(&draft.provider),
-            provider.clone(),
-            format!("Provider: {provider}"),
-        ),
-        pill(
-            Icon::Sparkles,
-            model_brand,
-            model.to_owned(),
-            if draft.model.is_none() && selected_model.is_some() {
-                format!("{model} · Provider default")
-            } else {
-                format!("Choose model · {provider}")
-            },
-        ),
-    ];
+    let mut pills = Vec::from(agent_pills(providers, &draft.provider, draft.model.as_deref()));
     let thinking_at = (!thinking_options.is_empty()).then(|| {
         let text = match draft.thinking_option_id.as_deref() {
             Some(id) => thinking_options
@@ -835,51 +888,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let mut picked_account: Option<Option<String>> = None;
     let mut refresh_usage = false;
     select(ui, p, "new_ws_provider", text(0), style(0, 260.0), |ui| {
-        let mut provider_row = |ui: &mut Ui, id: &str, label: &str, usable: bool| {
-            let brand = BrandIcon::for_provider(id);
-            let row = MenuRow {
-                icon: brand.is_none().then(|| Icon::for_provider(id)),
-                brand,
-                label,
-                detail: if usable { "" } else { "Unavailable" },
-                selected: draft.provider == id,
-                ..Default::default()
-            };
-            let clicked = ui.add_enabled_ui(usable, |ui| menu_row(ui, p, row).clicked()).inner;
-            if clicked && draft.provider != id {
-                picked_provider = Some(id.to_owned());
-            }
-        };
-        if providers.is_empty() {
-            for id in FALLBACK_PROVIDERS {
-                provider_row(ui, id, &provider_label(id), true);
-            }
-            return;
-        }
-        let (cloud, other): (Vec<_>, Vec<_>) = providers
-            .iter()
-            .filter(|entry| entry.enabled != Some(false))
-            .partition(|entry| entry.provider.ends_with("-cloud"));
-        if cloud.is_empty() && other.is_empty() {
-            menu_message(ui, p, "No enabled providers");
-            return;
-        }
-        let grouped = !cloud.is_empty();
-        for (heading, entries) in [("Cloud agents", cloud), ("Other providers", other)] {
-            if entries.is_empty() {
-                continue;
-            }
-            if grouped {
-                if heading == "Other providers" {
-                    menu_separator(ui, p);
-                }
-                menu_message(ui, p, heading);
-            }
-            for entry in entries {
-                let usable = entry.error.is_none();
-                provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), usable);
-            }
-        }
+        picked_provider = provider_menu(ui, p, providers, &draft.provider);
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
         picked_model = model_menu(ui, p, models, draft.model.as_deref(), true);
