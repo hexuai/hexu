@@ -1,0 +1,42 @@
+tpui;<&mut egui::hit_test::hit_test::{closure#3} as core::ops::function::FnMut< 1
+tpui;<alloc::raw_vec::RawVecInner>::finish_grow;realloc 1
+tpui;<alloc::string::String as core::clone::Clone>::clone 3
+tpui;<egui::load::Loaders>::end_pass 1
+tpui;<epaint::tessellator::Path>::add_line_loop 1
+tpui;<epaint::tessellator::Tessellator>::tessellate_shape 1
+tpui;<harfrust::ot::map::OtMapBuilder>::compile 1
+tpui;<std::sync::once_lock::OnceLock<alloc::boxed::Box<[font_types::fixed::Fixed]>>>::initialize::<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[font_types::fixed::Fixed]>>>::get_or_init<<read_fonts::model::font::Font>::location_scalars<<read_fonts::model::font::Font>::hvar_scalars::{closure#1}>::{closure#0}>::{closure#0}, !>;<std::sys::sync::once::futex::Once>::call 1
+tpui;[unknown];<alloc::vec::Vec<epaint::mesh::Vertex>>::extend_trusted::<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<epaint::mesh::Vertex>>, <epaint::tessellator::Tessellator>::tessellate_text::{closure#3}>> 2
+tpui;[unknown];<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write 2
+tpui;[unknown];<egui::context::Context>::create_widget;<egui::memory::Focus>::interested_in_focus 1
+tpui;[unknown];<egui::context::Context>::request_repaint_after_for 1
+tpui;[unknown];<egui::ui::Ui>::new_child 1
+tpui;[unknown];<epaint::stats::PaintStats>::add 1
+tpui;[unknown];<epaint::stats::PaintStats>::with_clipped_primitives 1
+tpui;[unknown];<epaint::tessellator::Tessellator>::tessellate_text 1
+tpui;[unknown];<epaint::text::galley_cache::GalleyCache>::layout_internal;epaint::text::text_layout::layout 1
+tpui;[unknown];<epaint::text::galley_cache::GalleyCache>::layout_internal;epaint::text::text_layout::layout;[libc.so.6] 1
+tpui;[unknown];<harfrust::ot::LayoutTable>::langsys;<read_fonts::tables::layout::Script>::default_lang_sys 1
+tpui;[unknown];<harfrust::ot::map::OtMapBuilder>::compile 2
+tpui;[unknown];<read_fonts::tables::gsub::Gsub>::script_list 1
+tpui;[unknown];<tpui::ui::split::render_leaf::{closure#1} as core::ops::function::FnOnce< 1
+tpui;[unknown];[unknown];<harfrust::planner::ShapePlanner>::compile;<harfrust::ot::map::OtMapBuilder>::compile 1
+tpui;[unknown];[unknown];__rustc::__rust_alloc 1
+tpui;[unknown];__rustc::__rust_realloc 1
+tpui;[unknown];core::ptr::drop_glue::<alloc::boxed::Box<tpui::tabs_layout::SplitNode>>;[libc.so.6] 1
+tpui;[unknown];core::ptr::drop_glue::<alloc::boxed::Box<tpui::tabs_layout::SplitNode>>;cfree 1
+tpui;[unknown];epaint::tessellator::stroke_and_fill_path 1
+tpui;[unknown];harfrust::algs::sift_down::<harfrust::ot::map::FeatureMap, <harfrust::ot::map::FeatureMap as core::cmp::Ord>::cmp> 3
+tpui;[unknown];tpui::ui::split::render_empty_pane 12
+tpui;[unknown];tpui::ui::split::render_empty_pane;<alloc::string::String as core::clone::Clone>::clone 17
+tpui;[unknown];tpui::ui::split::render_empty_pane;<alloc::string::String as core::clone::Clone>::clone;[libc.so.6] 8
+tpui;[unknown];tpui::ui::split::render_empty_pane;<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String> 1
+tpui;[unknown];tpui::ui::split::render_empty_pane;[libc.so.6] 8
+tpui;[unknown];tpui::ui::split::render_empty_pane;[libc.so.6];[unknown] 1
+tpui;__rustc::__rust_alloc 104
+tpui;__rustc::__rust_realloc 1
+tpui;core::iter::adapters::filter::filter_fold::<alloc::string::String, alloc::vec::Vec<alloc::string::String>, tpui::ui::split::render_empty_pane::{closure#0}, tpui::ui::split::render_empty_pane::{closure#1}>::{closure#0} 1691
+tpui;core::iter::adapters::filter::filter_fold::<alloc::string::String, alloc::vec::Vec<alloc::string::String>, tpui::ui::split::render_empty_pane::{closure#0}, tpui::ui::split::render_empty_pane::{closure#1}>::{closure#0};[libc.so.6] 12005
+tpui;core::iter::adapters::filter::filter_fold::<alloc::string::String, alloc::vec::Vec<alloc::string::String>, tpui::ui::split::render_empty_pane::{closure#0}, tpui::ui::split::render_empty_pane::{closure#1}>::{closure#0};[libc.so.6];[unknown] 29
+tpui;core::iter::adapters::filter::filter_fold::<alloc::string::String, alloc::vec::Vec<alloc::string::String>, tpui::ui::split::render_empty_pane::{closure#0}, tpui::ui::split::render_empty_pane::{closure#1}>::{closure#0};[unknown] 6
+tpui;harfrust::shape::shape;harfrust::shape::shape_with_font;[libc.so.6] 1

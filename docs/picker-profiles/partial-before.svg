@@ -1,0 +1,1135 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="238" onload="init(evt)" viewBox="0 0 1200 238" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs >
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	.func_g:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	var details, searchbtn, matchedtxt, svg;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+	}
+
+	// mouse-over for info
+	function s(node) {		// show
+		info = g_to_text(node);
+		details.nodeValue = "Function: " + info;
+	}
+	function c() {			// clear
+		details.nodeValue = ' ';
+	}
+
+	// ctrl-F for search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+	})
+
+	// functions
+	function find_child(parent, name, attr) {
+		var children = parent.childNodes;
+		for (var i=0; i<children.length;i++) {
+			if (children[i].tagName == name)
+				return (attr != undefined) ? children[i].attributes[attr].value : children[i];
+		}
+		return;
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_"+attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_"+attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_"+attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes["width"].value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes["x"].value = parseFloat(r.attributes["x"].value) +3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2*12*0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		// Fit in full text width
+		if (/^ *$/.test(txt) || t.getSubStringLength(0, txt.length) < w)
+			return;
+
+		for (var x=txt.length-2; x>0; x--) {
+			if (t.getSubStringLength(0, x+2) <= w) {
+				t.textContent = txt.substring(0,x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for(var i=0, c=e.childNodes; i<c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes["x"] != undefined) {
+				orig_save(e, "x");
+				e.attributes["x"].value = (parseFloat(e.attributes["x"].value) - x - 10) * ratio + 10;
+				if(e.tagName == "text") e.attributes["x"].value = find_child(e.parentNode, "rect", "x") + 3;
+			}
+			if (e.attributes["width"] != undefined) {
+				orig_save(e, "width");
+				e.attributes["width"].value = parseFloat(e.attributes["width"].value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for(var i=0, c=e.childNodes; i<c.length; i++) {
+			zoom_child(c[i], x-10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes["x"] != undefined) {
+				orig_save(e, "x");
+				e.attributes["x"].value = 10;
+			}
+			if (e.attributes["width"] != undefined) {
+				orig_save(e, "width");
+				e.attributes["width"].value = parseInt(svg.width.baseVal.value) - (10*2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for(var i=0, c=e.childNodes; i<c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr["width"].value);
+		var xmin = parseFloat(attr["x"].value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr["y"].value);
+		var ratio = (svg.width.baseVal.value - 2*10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		var unzoombtn = document.getElementById("unzoom");
+		unzoombtn.style["opacity"] = "1.0";
+
+		var el = document.getElementsByTagName("g");
+		for(var i=0;i<el.length;i++){
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a["x"].value);
+			var ew = parseFloat(a["width"].value);
+			// Is it an ancestor
+			if (0 == 0) {
+				var upstack = parseFloat(a["y"].value) > ymin;
+			} else {
+				var upstack = parseFloat(a["y"].value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.style["opacity"] = "0.5";
+					zoom_parent(e);
+					e.onclick = function(e){unzoom(); zoom(this);};
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.style["display"] = "none";
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.style["display"] = "none";
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					e.onclick = function(e){zoom(this);};
+					update_text(e);
+				}
+			}
+		}
+	}
+	function unzoom() {
+		var unzoombtn = document.getElementById("unzoom");
+		unzoombtn.style["opacity"] = "0.0";
+
+		var el = document.getElementsByTagName("g");
+		for(i=0;i<el.length;i++) {
+			el[i].style["display"] = "block";
+			el[i].style["opacity"] = "1";
+			zoom_reset(el[i]);
+			update_text(el[i]);
+		}
+	}
+
+	// search
+	function reset_search() {
+		var el = document.getElementsByTagName("rect");
+		for (var i=0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)", "");
+			if (term != null) {
+				search(term)
+			}
+		} else {
+			reset_search();
+			searching = 0;
+			searchbtn.style["opacity"] = "0.1";
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.style["opacity"] = "0.0";
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		var re = new RegExp(term);
+		var el = document.getElementsByTagName("g");
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			if (e.attributes["class"].value != "func_g")
+				continue;
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (rect == null) {
+				// the rect might be wrapped in an anchor
+				// if nameattr href is being used
+				if (rect = find_child(e, "a")) {
+				    rect = find_child(r, "rect");
+				}
+			}
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes["width"].value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes["x"].value);
+				orig_save(rect, "fill");
+				rect.attributes["fill"].value =
+				    "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+
+		searchbtn.style["opacity"] = "1.0";
+		searchbtn.firstChild.nodeValue = "Reset Search"
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.style["opacity"] = "1.0";
+		pct = 100 * count / maxwidth;
+		if (pct == 100)
+			pct = "100"
+		else
+			pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+	function searchover(e) {
+		searchbtn.style["opacity"] = "1.0";
+	}
+	function searchout(e) {
+		if (searching) {
+			searchbtn.style["opacity"] = "1.0";
+		} else {
+			searchbtn.style["opacity"] = "0.1";
+		}
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="238.0" fill="url(#background)"  />
+<text text-anchor="middle" x="600.00" y="24" font-size="17" font-family="Verdana" fill="rgb(0,0,0)"  >frame.partial=10000 before</text>
+<text text-anchor="middle" x="600.00" y="48" font-size="12" font-family="Verdana" fill="rgb(160,160,160)"  >perf instructions:u, period 50009, DWARF</text>
+<text text-anchor="" x="10.00" y="221" font-size="12" font-family="Verdana" fill="rgb(0,0,0)" id="details" > </text>
+<text text-anchor="" x="10.00" y="24" font-size="12" font-family="Verdana" fill="rgb(0,0,0)" id="unzoom" onclick="unzoom()" style="opacity:0.0;cursor:pointer" >Reset Zoom</text>
+<text text-anchor="" x="1090.00" y="24" font-size="12" font-family="Verdana" fill="rgb(0,0,0)" id="search" onmouseover="searchover()" onmouseout="searchout()" onclick="search_prompt()" style="opacity:0.1;cursor:pointer" >Search</text>
+<text text-anchor="" x="1090.00" y="221" font-size="12" font-family="Verdana" fill="rgb(0,0,0)" id="matched" > </text>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>malloc (4,167 estimated instructions/op, 0.05%)</title><rect x="1098.1" y="109" width="0.6" height="15.0" fill="rgb(216,54,49)" rx="2" ry="2" />
+<text text-anchor="" x="1101.12" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::ui::render_app::{closure#2} as core::ops::function::FnOnce&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="209.2" y="141" width="0.6" height="15.0" fill="rgb(253,134,11)" rx="2" ry="2" />
+<text text-anchor="" x="212.25" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::motion::Motion&gt;::glide (4,167 estimated instructions/op, 0.05%)</title><rect x="67.7" y="157" width="0.5" height="15.0" fill="rgb(252,2,53)" rx="2" ry="2" />
+<text text-anchor="" x="70.69" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::raw_vec::RawVecInner&gt;::finish_grow (4,167 estimated instructions/op, 0.05%)</title><rect x="216.2" y="125" width="0.5" height="15.0" fill="rgb(224,17,16)" rx="2" ry="2" />
+<text text-anchor="" x="219.19" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_no_alloc_shim_is_unstable_v2 (4,167 estimated instructions/op, 0.05%)</title><rect x="566.6" y="141" width="0.5" height="15.0" fill="rgb(245,105,13)" rx="2" ry="2" />
+<text text-anchor="" x="569.61" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::completions::rank (8,335 estimated instructions/op, 0.09%)</title><rect x="1184.7" y="157" width="1.0" height="15.0" fill="rgb(220,19,31)" rx="2" ry="2" />
+<text text-anchor="" x="1187.66" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::ot::map::OtMapBuilder&gt;::compile (8,335 estimated instructions/op, 0.09%)</title><rect x="56.5" y="157" width="1.0" height="15.0" fill="rgb(221,131,16)" rx="2" ry="2" />
+<text text-anchor="" x="59.47" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher&gt;::new (4,167 estimated instructions/op, 0.05%)</title><rect x="1098.7" y="109" width="0.5" height="15.0" fill="rgb(253,52,23)" rx="2" ry="2" />
+<text text-anchor="" x="1101.66" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>all (9,205,823 estimated instructions/op, 100%)</title><rect x="10.0" y="189" width="1180.0" height="15.0" fill="rgb(253,75,40)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="199.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>harfrust::algs::sift_down::&lt;harfrust::ot::map::LookupMap, &lt;harfrust::ot::map::LookupMap as core::cmp::Ord&gt;::cmp&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="586.4" y="141" width="0.5" height="15.0" fill="rgb(234,180,3)" rx="2" ry="2" />
+<text text-anchor="" x="589.38" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;fearless_simd::generated::avx512::Avx512 as fearless_simd::generated::simd_trait::Simd&gt;::vectorize::vectorize_avx512::&lt;vello_common::strip::render::{closure#3},  (4,167 estimated instructions/op, 0.05%)</title><rect x="54.9" y="157" width="0.5" height="15.0" fill="rgb(247,137,32)" rx="2" ry="2" />
+<text text-anchor="" x="57.87" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="132.9" y="125" width="0.5" height="15.0" fill="rgb(209,126,1)" rx="2" ry="2" />
+<text text-anchor="" x="135.86" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::FontRef&gt;::table_data (4,167 estimated instructions/op, 0.05%)</title><rect x="58.6" y="157" width="0.5" height="15.0" fill="rgb(251,202,17)" rx="2" ry="2" />
+<text text-anchor="" x="61.61" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="1184.1" y="125" width="0.6" height="15.0" fill="rgb(227,228,27)" rx="2" ry="2" />
+<text text-anchor="" x="1187.12" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::variations::ItemVariationStore&gt;::compute_scalars (8,335 estimated instructions/op, 0.09%)</title><rect x="63.4" y="157" width="1.1" height="15.0" fill="rgb(227,152,18)" rx="2" ry="2" />
+<text text-anchor="" x="66.42" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::triangulate_convex_path as core::ops::function::Fn&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="54.3" y="157" width="0.6" height="15.0" fill="rgb(237,198,0)" rx="2" ry="2" />
+<text text-anchor="" x="57.34" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[unknown] (16,670 estimated instructions/op, 0.18%)</title><rect x="216.2" y="141" width="2.1" height="15.0" fill="rgb(245,195,7)" rx="2" ry="2" />
+<text text-anchor="" x="219.19" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::shape::Shape&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1112.0" y="125" width="0.5" height="15.0" fill="rgb(207,123,30)" rx="2" ry="2" />
+<text text-anchor="" x="1115.01" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_alloc (20,837 estimated instructions/op, 0.23%)</title><rect x="1115.2" y="157" width="2.7" height="15.0" fill="rgb(215,178,38)" rx="2" ry="2" />
+<text text-anchor="" x="1118.22" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_circle (20,837 estimated instructions/op, 0.23%)</title><rect x="43.1" y="157" width="2.7" height="15.0" fill="rgb(207,213,23)" rx="2" ry="2" />
+<text text-anchor="" x="46.12" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="101.3" y="93" width="0.6" height="15.0" fill="rgb(222,45,29)" rx="2" ry="2" />
+<text text-anchor="" x="104.34" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::flow::Rows&gt;::row::&lt;tpui::ui::sidebar::show_list::{closure#7}::{closure#0}::{closure#1}&gt; (16,670 estimated instructions/op, 0.18%)</title><rect x="65.6" y="157" width="2.1" height="15.0" fill="rgb(207,207,32)" rx="2" ry="2" />
+<text text-anchor="" x="68.55" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;std::sys::pal::unix::time::Timespec&gt;::sub_timespec (4,167 estimated instructions/op, 0.05%)</title><rect x="67.2" y="125" width="0.5" height="15.0" fill="rgb(224,106,25)" rx="2" ry="2" />
+<text text-anchor="" x="70.16" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::ui::Ui&gt;::new_child (8,335 estimated instructions/op, 0.09%)</title><rect x="146.2" y="141" width="1.1" height="15.0" fill="rgb(219,165,43)" rx="2" ry="2" />
+<text text-anchor="" x="149.22" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::plan::ShapePlan&gt;::from_layout (4,167 estimated instructions/op, 0.05%)</title><rect x="57.5" y="157" width="0.6" height="15.0" fill="rgb(229,85,31)" rx="2" ry="2" />
+<text text-anchor="" x="60.54" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::ui::Ui&gt;::delayed_highlight (4,167 estimated instructions/op, 0.05%)</title><rect x="145.7" y="141" width="0.5" height="15.0" fill="rgb(218,97,51)" rx="2" ry="2" />
+<text text-anchor="" x="148.68" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::gpos::Gpos&gt;::script_list (4,167 estimated instructions/op, 0.05%)</title><rect x="61.3" y="157" width="0.5" height="15.0" fill="rgb(216,35,13)" rx="2" ry="2" />
+<text text-anchor="" x="64.28" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::fill_closed_path (8,335 estimated instructions/op, 0.09%)</title><rect x="584.8" y="141" width="1.0" height="15.0" fill="rgb(234,167,38)" rx="2" ry="2" />
+<text text-anchor="" x="587.78" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::stroke_and_fill_path (8,335 estimated instructions/op, 0.09%)</title><rect x="100.3" y="109" width="1.0" height="15.0" fill="rgb(211,167,0)" rx="2" ry="2" />
+<text text-anchor="" x="103.28" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_alloc (2,708,821 estimated instructions/op, 29.43%)</title><rect x="218.3" y="141" width="347.2" height="15.0" fill="rgb(224,166,50)" rx="2" ry="2" />
+<text text-anchor="" x="221.33" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >__rustc::__rust_alloc</text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::hash::sip::Hasher&lt;core::hash::sip::Sip13Rounds&gt; as core::hash::Hasher&gt;::write (4,167 estimated instructions/op, 0.05%)</title><rect x="123.8" y="141" width="0.5" height="15.0" fill="rgb(211,160,4)" rx="2" ry="2" />
+<text text-anchor="" x="126.78" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::completions::rank (4,092,403 estimated instructions/op, 44.45%)</title><rect x="586.9" y="141" width="524.6" height="15.0" fill="rgb(224,103,21)" rx="2" ry="2" />
+<text text-anchor="" x="589.91" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui::ui::completions::rank</text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::sidebar::nav_row (4,167 estimated instructions/op, 0.05%)</title><rect x="1186.3" y="157" width="0.5" height="15.0" fill="rgb(224,218,4)" rx="2" ry="2" />
+<text text-anchor="" x="1189.26" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::mvar::MvarInstance&gt;::get (4,167 estimated instructions/op, 0.05%)</title><rect x="159.6" y="141" width="0.5" height="15.0" fill="rgb(214,215,44)" rx="2" ry="2" />
+<text text-anchor="" x="162.57" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::vec::Vec&lt;emath::pos2::Pos2&gt; as alloc::vec::spec_from_iter_nested::SpecFromIterNested&lt;emath::pos2::Pos2, core::iter::adapters::map::Map&lt;core::ops::range::RangeInclusive&lt;usize&gt;, tpui::ui::widgets::paint_spinner::{closure#0}&gt;&gt;&gt;::from_iter (29,172 estimated instructions/op, 0.32%)</title><rect x="115.2" y="141" width="3.8" height="15.0" fill="rgb(244,137,2)" rx="2" ry="2" />
+<text text-anchor="" x="118.23" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::hvar::Hvar&gt;::advance_delta_with_scalars (4,167 estimated instructions/op, 0.05%)</title><rect x="158.0" y="141" width="0.5" height="15.0" fill="rgb(252,60,51)" rx="2" ry="2" />
+<text text-anchor="" x="160.97" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::ui::Ui&gt;::allocate_response (4,167 estimated instructions/op, 0.05%)</title><rect x="1186.3" y="141" width="0.5" height="15.0" fill="rgb(227,206,33)" rx="2" ry="2" />
+<text text-anchor="" x="1189.26" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::pivot::median3_rec::&lt; (12,502 estimated instructions/op, 0.14%)</title><rect x="567.1" y="141" width="1.7" height="15.0" fill="rgb(233,41,1)" rx="2" ry="2" />
+<text text-anchor="" x="570.15" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::check_for_id_clash (4,167 estimated instructions/op, 0.05%)</title><rect x="133.4" y="141" width="0.5" height="15.0" fill="rgb(249,141,52)" rx="2" ry="2" />
+<text text-anchor="" x="136.40" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_rect (12,502 estimated instructions/op, 0.14%)</title><rect x="49.5" y="157" width="1.6" height="15.0" fill="rgb(215,46,2)" rx="2" ry="2" />
+<text text-anchor="" x="52.53" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[unknown] (4,167 estimated instructions/op, 0.05%)</title><rect x="1098.7" y="125" width="0.5" height="15.0" fill="rgb(207,98,8)" rx="2" ry="2" />
+<text text-anchor="" x="1101.66" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="157.4" y="77" width="0.6" height="15.0" fill="rgb(247,207,18)" rx="2" ry="2" />
+<text text-anchor="" x="160.43" y="87.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;str&gt;::to_lowercase (62,511 estimated instructions/op, 0.68%)</title><rect x="1090.6" y="125" width="8.1" height="15.0" fill="rgb(227,137,11)" rx="2" ry="2" />
+<text text-anchor="" x="1093.64" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;skrifa::outline::autohint::outline::Outline as read_fonts::model::glyph::outline::unscaled::UnscaledOutlineSink&gt;::point (8,335 estimated instructions/op, 0.09%)</title><rect x="64.5" y="157" width="1.1" height="15.0" fill="rgb(228,140,3)" rx="2" ry="2" />
+<text text-anchor="" x="67.49" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>harfrust::ot::lookup::walk_sharing_second_glyph (8,335 estimated instructions/op, 0.09%)</title><rect x="1183.6" y="157" width="1.1" height="15.0" fill="rgb(212,64,24)" rx="2" ry="2" />
+<text text-anchor="" x="1186.59" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::register_accesskit_parent (8,335 estimated instructions/op, 0.09%)</title><rect x="138.2" y="141" width="1.1" height="15.0" fill="rgb(223,5,6)" rx="2" ry="2" />
+<text text-anchor="" x="141.20" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::planner::ShapePlanner&gt;::new (4,167 estimated instructions/op, 0.05%)</title><rect x="1184.1" y="141" width="0.6" height="15.0" fill="rgb(223,29,54)" rx="2" ry="2" />
+<text text-anchor="" x="1187.12" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::placer::Placer&gt;::align_size_within_rect (4,167 estimated instructions/op, 0.05%)</title><rect x="144.6" y="141" width="0.5" height="15.0" fill="rgb(228,228,18)" rx="2" ry="2" />
+<text text-anchor="" x="147.61" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::read::&lt;bool, &lt;egui::context::Context&gt;::memory&lt;bool, &lt;egui::containers::popup::Popup&gt;::is_id_open::{closure#0}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="137.7" y="141" width="0.5" height="15.0" fill="rgb(216,158,17)" rx="2" ry="2" />
+<text text-anchor="" x="140.67" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::shape::Shape&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1185.7" y="125" width="0.6" height="15.0" fill="rgb(246,156,42)" rx="2" ry="2" />
+<text text-anchor="" x="1188.73" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::paint_truncated_text (8,335 estimated instructions/op, 0.09%)</title><rect x="1188.9" y="157" width="1.1" height="15.0" fill="rgb(219,158,8)" rx="2" ry="2" />
+<text text-anchor="" x="1191.93" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[unknown] (8,113,960 estimated instructions/op, 88.14%)</title><rect x="75.2" y="157" width="1040.0" height="15.0" fill="rgb(248,207,18)" rx="2" ry="2" />
+<text text-anchor="" x="78.17" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >[unknown]</text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_line_segment::&lt;epaint::stroke::Stroke&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="150.5" y="125" width="0.5" height="15.0" fill="rgb(235,36,11)" rx="2" ry="2" />
+<text text-anchor="" x="153.49" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>vello_common::strip::render (8,335 estimated instructions/op, 0.09%)</title><rect x="1114.1" y="141" width="1.1" height="15.0" fill="rgb(207,14,39)" rx="2" ry="2" />
+<text text-anchor="" x="1117.15" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::read::&lt;bool, &lt;egui::context::Context&gt;::memory&lt;bool, &lt;egui::response::Response&gt;::has_focus::{closure#1}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="215.7" y="125" width="0.5" height="15.0" fill="rgb(206,194,41)" rx="2" ry="2" />
+<text text-anchor="" x="218.66" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Path&gt;::add_open_points (12,502 estimated instructions/op, 0.14%)</title><rect x="41.5" y="157" width="1.6" height="15.0" fill="rgb(219,50,37)" rx="2" ry="2" />
+<text text-anchor="" x="44.52" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_dealloc (8,335 estimated instructions/op, 0.09%)</title><rect x="565.5" y="141" width="1.1" height="15.0" fill="rgb(226,106,0)" rx="2" ry="2" />
+<text text-anchor="" x="568.55" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::planner::ShapePlanner&gt;::new (4,167 estimated instructions/op, 0.05%)</title><rect x="57.5" y="141" width="0.6" height="15.0" fill="rgb(223,206,16)" rx="2" ry="2" />
+<text text-anchor="" x="60.54" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (87,516 estimated instructions/op, 0.95%)</title><rect x="1079.4" y="109" width="11.2" height="15.0" fill="rgb(220,8,11)" rx="2" ry="2" />
+<text text-anchor="" x="1082.43" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::stroke_and_fill_path (4,167 estimated instructions/op, 0.05%)</title><rect x="585.8" y="141" width="0.6" height="15.0" fill="rgb(205,82,9)" rx="2" ry="2" />
+<text text-anchor="" x="588.84" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::ui::widgets::GalleyCache&gt;::get (45,842 estimated instructions/op, 0.50%)</title><rect x="209.8" y="141" width="5.9" height="15.0" fill="rgb(231,41,16)" rx="2" ry="2" />
+<text text-anchor="" x="212.78" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::text::fonts::FontsImpl&gt;::allocate_glyph (12,502 estimated instructions/op, 0.14%)</title><rect x="1181.5" y="141" width="1.6" height="15.0" fill="rgb(253,150,28)" rx="2" ry="2" />
+<text text-anchor="" x="1184.45" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::model::metrics::glyph::GlyphMetrics&gt;::h_advance_batched_varied::&lt;i32, &lt;read_fonts::model::metrics::scaled::ScaledGlyphMetrics&lt;harfrust::scale::Scale&gt;&gt;::h_advance_batched&lt;i32, &lt;harfrust::shaper_font::ShaperFont&gt;::default_glyph_h_advances::{closure#0}, harfrust::shaper_font::AdvancesIter&gt;::{closure#0}, harfrust::shaper_font::AdvancesIter&gt; (8,335 estimated instructions/op, 0.09%)</title><rect x="59.7" y="157" width="1.0" height="15.0" fill="rgb(242,162,52)" rx="2" ry="2" />
+<text text-anchor="" x="62.68" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>realloc (29,172 estimated instructions/op, 0.32%)</title><rect x="22.8" y="141" width="3.8" height="15.0" fill="rgb(208,58,31)" rx="2" ry="2" />
+<text text-anchor="" x="25.82" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::rect_shape::RectShape&gt; (12,502 estimated instructions/op, 0.14%)</title><rect x="142.5" y="141" width="1.6" height="15.0" fill="rgb(227,31,18)" rx="2" ry="2" />
+<text text-anchor="" x="145.48" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[unknown] (4,167 estimated instructions/op, 0.05%)</title><rect x="208.7" y="125" width="0.5" height="15.0" fill="rgb(231,108,33)" rx="2" ry="2" />
+<text text-anchor="" x="211.71" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::ot::LayoutTable&gt;::langsys (8,335 estimated instructions/op, 0.09%)</title><rect x="55.4" y="157" width="1.1" height="15.0" fill="rgb(229,208,51)" rx="2" ry="2" />
+<text text-anchor="" x="58.41" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::ot::map::OtMapBuilder&gt;::compile (4,167 estimated instructions/op, 0.05%)</title><rect x="155.3" y="141" width="0.5" height="15.0" fill="rgb(219,186,7)" rx="2" ry="2" />
+<text text-anchor="" x="158.30" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::containers::popup::Popup&gt;::menu (4,167 estimated instructions/op, 0.05%)</title><rect x="132.9" y="141" width="0.5" height="15.0" fill="rgb(213,226,27)" rx="2" ry="2" />
+<text text-anchor="" x="135.86" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui (9,205,823 estimated instructions/op, 100.00%)</title><rect x="10.0" y="173" width="1180.0" height="15.0" fill="rgb(226,10,11)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="183.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >tpui</text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::vec::Vec&lt; (100,018 estimated instructions/op, 1.09%)</title><rect x="101.9" y="141" width="12.8" height="15.0" fill="rgb(236,186,25)" rx="2" ry="2" />
+<text text-anchor="" x="104.88" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::cached_no_wrap_galley (12,502 estimated instructions/op, 0.14%)</title><rect x="1186.8" y="157" width="1.6" height="15.0" fill="rgb(253,160,35)" rx="2" ry="2" />
+<text text-anchor="" x="1189.79" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>realloc (12,502 estimated instructions/op, 0.14%)</title><rect x="156.4" y="93" width="1.6" height="15.0" fill="rgb(249,7,43)" rx="2" ry="2" />
+<text text-anchor="" x="159.36" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::sort4_stable::&lt; (12,502 estimated instructions/op, 0.14%)</title><rect x="572.0" y="141" width="1.6" height="15.0" fill="rgb(241,125,41)" rx="2" ry="2" />
+<text text-anchor="" x="574.96" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher as core::str::pattern::Searcher&gt;::next_match (66,679 estimated instructions/op, 0.72%)</title><rect x="26.6" y="157" width="8.5" height="15.0" fill="rgb(245,96,46)" rx="2" ry="2" />
+<text text-anchor="" x="29.56" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::raw_vec::RawVecInner&gt;::finish_grow (29,172 estimated instructions/op, 0.32%)</title><rect x="22.8" y="157" width="3.8" height="15.0" fill="rgb(226,59,39)" rx="2" ry="2" />
+<text text-anchor="" x="25.82" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::text::galley_cache::GalleyCache&gt;::layout_internal (4,167 estimated instructions/op, 0.05%)</title><rect x="152.6" y="141" width="0.6" height="15.0" fill="rgb(223,150,20)" rx="2" ry="2" />
+<text text-anchor="" x="155.63" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::pivot::median3_rec::&lt; (8,335 estimated instructions/op, 0.09%)</title><rect x="567.7" y="125" width="1.1" height="15.0" fill="rgb(231,211,13)" rx="2" ry="2" />
+<text text-anchor="" x="570.68" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::widgets::text_edit::builder::TextEdit as egui::widgets::Widget&gt;::ui (4,167 estimated instructions/op, 0.05%)</title><rect x="38.3" y="157" width="0.5" height="15.0" fill="rgb(242,43,51)" rx="2" ry="2" />
+<text text-anchor="" x="41.31" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::raw_vec::RawVecInner&gt;::finish_grow (4,167 estimated instructions/op, 0.05%)</title><rect x="53.3" y="141" width="0.5" height="15.0" fill="rgb(207,111,13)" rx="2" ry="2" />
+<text text-anchor="" x="56.27" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>roundf (4,167 estimated instructions/op, 0.05%)</title><rect x="150.5" y="109" width="0.5" height="15.0" fill="rgb(225,195,48)" rx="2" ry="2" />
+<text text-anchor="" x="153.49" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="157.4" y="61" width="0.6" height="15.0" fill="rgb(251,19,48)" rx="2" ry="2" />
+<text text-anchor="" x="160.43" y="71.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (16,670 estimated instructions/op, 0.18%)</title><rect x="24.4" y="109" width="2.2" height="15.0" fill="rgb(229,107,28)" rx="2" ry="2" />
+<text text-anchor="" x="27.42" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::row_text_top (4,167 estimated instructions/op, 0.05%)</title><rect x="217.8" y="125" width="0.5" height="15.0" fill="rgb(226,22,44)" rx="2" ry="2" />
+<text text-anchor="" x="220.80" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (8,335 estimated instructions/op, 0.09%)</title><rect x="100.3" y="125" width="1.0" height="15.0" fill="rgb(209,131,43)" rx="2" ry="2" />
+<text text-anchor="" x="103.28" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;ahash::random_state::DefaultRandomSource as ahash::random_state::RandomSource&gt;::gen_hasher_seed (4,167 estimated instructions/op, 0.05%)</title><rect x="84.8" y="141" width="0.5" height="15.0" fill="rgb(244,84,15)" rx="2" ry="2" />
+<text text-anchor="" x="87.78" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::row_baseline (4,167 estimated instructions/op, 0.05%)</title><rect x="146.7" y="125" width="0.6" height="15.0" fill="rgb(242,7,49)" rx="2" ry="2" />
+<text text-anchor="" x="149.75" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::raw_vec::RawVec&lt;epaint::shapes::path_shape::PathShape&gt;&gt;::grow_one (4,167 estimated instructions/op, 0.05%)</title><rect x="22.3" y="157" width="0.5" height="15.0" fill="rgb(206,92,18)" rx="2" ry="2" />
+<text text-anchor="" x="25.29" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_rect (4,167 estimated instructions/op, 0.05%)</title><rect x="150.5" y="141" width="0.5" height="15.0" fill="rgb(212,97,44)" rx="2" ry="2" />
+<text text-anchor="" x="153.49" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (16,670 estimated instructions/op, 0.18%)</title><rect x="24.4" y="125" width="2.2" height="15.0" fill="rgb(222,224,19)" rx="2" ry="2" />
+<text text-anchor="" x="27.42" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::state::AppState&gt;::workspace_status (8,335 estimated instructions/op, 0.09%)</title><rect x="68.2" y="157" width="1.1" height="15.0" fill="rgb(207,68,31)" rx="2" ry="2" />
+<text text-anchor="" x="71.23" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::widgets::text_edit::builder::TextEdit&gt;::show_returning_text (4,167 estimated instructions/op, 0.05%)</title><rect x="38.3" y="141" width="0.5" height="15.0" fill="rgb(208,38,27)" rx="2" ry="2" />
+<text text-anchor="" x="41.31" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::ui::widgets::IconButton&gt;::paint (4,167 estimated instructions/op, 0.05%)</title><rect x="71.4" y="157" width="0.6" height="15.0" fill="rgb(229,165,54)" rx="2" ry="2" />
+<text text-anchor="" x="74.43" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::write::&lt;egui::layers::ShapeIdx, &lt;egui::context::Context&gt;::graphics_mut&lt;egui::layers::ShapeIdx, &lt;egui::painter::Painter&gt;::paint_list&lt;egui::layers::ShapeIdx, &lt;egui::painter::Painter&gt;::add&lt;epaint::shapes::circle_shape::CircleShape&gt;::{closure#1}&gt;::{closure#0}&gt;::{closure#0}&gt; (8,335 estimated instructions/op, 0.09%)</title><rect x="139.3" y="141" width="1.0" height="15.0" fill="rgb(214,160,27)" rx="2" ry="2" />
+<text text-anchor="" x="142.27" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::variations::ItemVariationStore&gt;::compute_delta_with_scalars (4,167 estimated instructions/op, 0.05%)</title><rect x="160.1" y="141" width="0.5" height="15.0" fill="rgb(230,188,27)" rx="2" ry="2" />
+<text text-anchor="" x="163.10" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::insert_tail::&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="570.4" y="141" width="0.5" height="15.0" fill="rgb(251,203,17)" rx="2" ry="2" />
+<text text-anchor="" x="573.35" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::vec::Vec&lt;egui::data::input::event::Event&gt;&gt;::retain::&lt;&lt;egui::input_state::InputState&gt;::consume_accesskit_action_requests&lt;&lt;egui::context::Context&gt;::create_widget::{closure#4}::{closure#0}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="114.7" y="141" width="0.5" height="15.0" fill="rgb(213,145,40)" rx="2" ry="2" />
+<text text-anchor="" x="117.70" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::sidebar::draw_row (12,502 estimated instructions/op, 0.14%)</title><rect x="66.1" y="141" width="1.6" height="15.0" fill="rgb(206,182,48)" rx="2" ry="2" />
+<text text-anchor="" x="69.09" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::layout::Script&gt;::default_lang_sys (4,167 estimated instructions/op, 0.05%)</title><rect x="154.8" y="125" width="0.5" height="15.0" fill="rgb(223,157,49)" rx="2" ry="2" />
+<text text-anchor="" x="157.76" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_text (12,502 estimated instructions/op, 0.14%)</title><rect x="151.0" y="141" width="1.6" height="15.0" fill="rgb(210,92,16)" rx="2" ry="2" />
+<text text-anchor="" x="154.02" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="53.3" y="109" width="0.5" height="15.0" fill="rgb(222,137,8)" rx="2" ry="2" />
+<text text-anchor="" x="56.27" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::raw_vec::RawVecInner&gt;::finish_grow (12,502 estimated instructions/op, 0.14%)</title><rect x="156.4" y="109" width="1.6" height="15.0" fill="rgb(243,127,24)" rx="2" ry="2" />
+<text text-anchor="" x="159.36" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::variations::DeltaSetIndexMap&gt;::get (4,167 estimated instructions/op, 0.05%)</title><rect x="62.9" y="157" width="0.5" height="15.0" fill="rgb(239,187,27)" rx="2" ry="2" />
+<text text-anchor="" x="65.88" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="58.1" y="141" width="0.5" height="15.0" fill="rgb(226,219,8)" rx="2" ry="2" />
+<text text-anchor="" x="61.08" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher&gt;::new (229,208 estimated instructions/op, 2.49%)</title><rect x="1061.3" y="125" width="29.3" height="15.0" fill="rgb(206,44,12)" rx="2" ry="2" />
+<text text-anchor="" x="1064.26" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >&lt;c..</text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;&amp;alloc::string::String as core::str::pattern::Pattern&gt;::into_searcher (4,167 estimated instructions/op, 0.05%)</title><rect x="1057.0" y="125" width="0.5" height="15.0" fill="rgb(222,134,24)" rx="2" ry="2" />
+<text text-anchor="" x="1059.99" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::ui::widgets::GalleyCache&gt;::get (4,167 estimated instructions/op, 0.05%)</title><rect x="70.9" y="157" width="0.5" height="15.0" fill="rgb(213,62,51)" rx="2" ry="2" />
+<text text-anchor="" x="73.90" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>cfree (95,851 estimated instructions/op, 1.04%)</title><rect x="1099.2" y="125" width="12.3" height="15.0" fill="rgb(210,66,44)" rx="2" ry="2" />
+<text text-anchor="" x="1102.19" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="53.3" y="93" width="0.5" height="15.0" fill="rgb(237,203,19)" rx="2" ry="2" />
+<text text-anchor="" x="56.27" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::shape::Shape&gt; (8,335 estimated instructions/op, 0.09%)</title><rect x="1188.9" y="141" width="1.1" height="15.0" fill="rgb(222,41,35)" rx="2" ry="2" />
+<text text-anchor="" x="1191.93" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::paint_cached_text::&lt;&amp;str&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1112.0" y="141" width="0.5" height="15.0" fill="rgb(236,226,13)" rx="2" ry="2" />
+<text text-anchor="" x="1115.01" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::sort4_stable::&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1128.0" y="141" width="0.6" height="15.0" fill="rgb(246,62,0)" rx="2" ry="2" />
+<text text-anchor="" x="1131.04" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::text::text_layout::emit_continuation_glyphs (12,502 estimated instructions/op, 0.14%)</title><rect x="1181.5" y="157" width="1.6" height="15.0" fill="rgb(208,35,27)" rx="2" ry="2" />
+<text text-anchor="" x="1184.45" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::containers::scroll_area::ScrollArea&gt;::begin (4,167 estimated instructions/op, 0.05%)</title><rect x="216.7" y="125" width="0.6" height="15.0" fill="rgb(215,162,2)" rx="2" ry="2" />
+<text text-anchor="" x="219.73" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::stroke_and_fill_path (25,004 estimated instructions/op, 0.27%)</title><rect x="46.3" y="141" width="3.2" height="15.0" fill="rgb(218,188,45)" rx="2" ry="2" />
+<text text-anchor="" x="49.32" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::planner::ShapePlanner&gt;::compile (4,167 estimated instructions/op, 0.05%)</title><rect x="217.3" y="125" width="0.5" height="15.0" fill="rgb(248,114,25)" rx="2" ry="2" />
+<text text-anchor="" x="220.26" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;&amp;mut tpui::ui::completions::session_offers&lt;std::collections::hash::map::Iter&lt;alloc::string::String, tpui::state::AgentEntry&gt;&gt;::{closure#1} as core::ops::function::FnMut&lt; (75,014 estimated instructions/op, 0.81%)</title><rect x="75.2" y="141" width="9.6" height="15.0" fill="rgb(245,96,18)" rx="2" ry="2" />
+<text text-anchor="" x="78.17" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::bidirectional_merge::&lt; (12,502 estimated instructions/op, 0.14%)</title><rect x="568.8" y="141" width="1.6" height="15.0" fill="rgb(252,206,26)" rx="2" ry="2" />
+<text text-anchor="" x="571.75" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::unstable::quicksort::quicksort::&lt; (375,068 estimated instructions/op, 4.07%)</title><rect x="1128.6" y="157" width="48.0" height="15.0" fill="rgb(237,105,8)" rx="2" ry="2" />
+<text text-anchor="" x="1131.57" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >core..</text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::small_sort_general::&lt; (8,335 estimated instructions/op, 0.09%)</title><rect x="570.9" y="141" width="1.1" height="15.0" fill="rgb(242,187,22)" rx="2" ry="2" />
+<text text-anchor="" x="573.89" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::memory::Focus&gt;::interested_in_focus (4,167 estimated instructions/op, 0.05%)</title><rect x="135.5" y="125" width="0.6" height="15.0" fill="rgb(254,75,38)" rx="2" ry="2" />
+<text text-anchor="" x="138.53" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::read::&lt;core::option::Option&lt;tpui::ui::tab_drag::DragState&gt;, &lt;egui::context::Context&gt;::data&lt;core::option::Option&lt;tpui::ui::tab_drag::DragState&gt;, tpui::ui::tab_drag::vertical_tab_bar_drag::{closure#0}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="35.6" y="157" width="0.6" height="15.0" fill="rgb(212,213,23)" rx="2" ry="2" />
+<text text-anchor="" x="38.64" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::ui::widgets::IconButton&gt;::paint (4,167 estimated instructions/op, 0.05%)</title><rect x="215.7" y="141" width="0.5" height="15.0" fill="rgb(250,208,53)" rx="2" ry="2" />
+<text text-anchor="" x="218.66" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::layout::Layout&gt;::region_from_max_rect (4,167 estimated instructions/op, 0.05%)</title><rect x="141.4" y="141" width="0.5" height="15.0" fill="rgb(228,39,31)" rx="2" ry="2" />
+<text text-anchor="" x="144.41" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="119.0" y="125" width="0.5" height="15.0" fill="rgb(248,135,16)" rx="2" ry="2" />
+<text text-anchor="" x="121.97" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::planner::ShapePlanner&gt;::compile (4,167 estimated instructions/op, 0.05%)</title><rect x="58.1" y="157" width="0.5" height="15.0" fill="rgb(239,88,16)" rx="2" ry="2" />
+<text text-anchor="" x="61.08" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (25,005 estimated instructions/op, 0.27%)</title><rect x="72.0" y="157" width="3.2" height="15.0" fill="rgb(240,52,32)" rx="2" ry="2" />
+<text text-anchor="" x="74.96" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::read::&lt;bool, &lt;egui::context::Context&gt;::memory&lt;bool, &lt;egui::response::Response&gt;::has_focus::{closure#1}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="71.4" y="141" width="0.6" height="15.0" fill="rgb(207,136,38)" rx="2" ry="2" />
+<text text-anchor="" x="74.43" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::row_baseline (4,167 estimated instructions/op, 0.05%)</title><rect x="144.1" y="125" width="0.5" height="15.0" fill="rgb(212,72,17)" rx="2" ry="2" />
+<text text-anchor="" x="147.08" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::vec::Vec&lt;epaint::ClippedPrimitive&gt; as core::ops::drop::Drop&gt;::drop (4,167 estimated instructions/op, 0.05%)</title><rect x="119.0" y="141" width="0.5" height="15.0" fill="rgb(225,4,13)" rx="2" ry="2" />
+<text text-anchor="" x="121.97" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;hashbrown::map::HashMap&lt;egui::util::id_type_map::RawKey, egui::util::id_type_map::Element, core::hash::BuildHasherDefault&lt;nohash_hasher::NoHashHasher&lt;egui::util::id_type_map::RawKey&gt;&gt;&gt;&gt;::insert (4,167 estimated instructions/op, 0.05%)</title><rect x="155.8" y="141" width="0.6" height="15.0" fill="rgb(247,132,0)" rx="2" ry="2" />
+<text text-anchor="" x="158.83" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;fearless_simd::generated::avx512::Avx512 as fearless_simd::generated::simd_trait::Simd&gt;::vectorize::vectorize_avx512::&lt;vello_common::strip::render::{closure#3},  (8,335 estimated instructions/op, 0.09%)</title><rect x="1114.1" y="125" width="1.1" height="15.0" fill="rgb(219,66,19)" rx="2" ry="2" />
+<text text-anchor="" x="1117.15" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>harfrust::algs::sift_down::&lt;harfrust::ot::map::LookupMap, &lt;harfrust::ot::map::LookupMap as core::cmp::Ord&gt;::cmp&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1183.1" y="157" width="0.5" height="15.0" fill="rgb(219,13,10)" rx="2" ry="2" />
+<text text-anchor="" x="1186.06" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_realloc (4,167 estimated instructions/op, 0.05%)</title><rect x="1117.9" y="157" width="0.5" height="15.0" fill="rgb(235,217,6)" rx="2" ry="2" />
+<text text-anchor="" x="1120.89" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::text::text_layout::layout (4,167 estimated instructions/op, 0.05%)</title><rect x="152.6" y="125" width="0.6" height="15.0" fill="rgb(248,147,49)" rx="2" ry="2" />
+<text text-anchor="" x="155.63" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::stats::PaintStats&gt;::add (12,502 estimated instructions/op, 0.14%)</title><rect x="147.3" y="141" width="1.6" height="15.0" fill="rgb(219,3,47)" rx="2" ry="2" />
+<text text-anchor="" x="150.28" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>hypotf (8,335 estimated instructions/op, 0.09%)</title><rect x="42.1" y="141" width="1.0" height="15.0" fill="rgb(229,151,14)" rx="2" ry="2" />
+<text text-anchor="" x="45.05" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;skrifa::outline::autohint::outline::Outline as read_fonts::model::glyph::outline::unscaled::UnscaledOutlineSink&gt;::point (8,335 estimated instructions/op, 0.09%)</title><rect x="160.6" y="141" width="1.1" height="15.0" fill="rgb(232,86,43)" rx="2" ry="2" />
+<text text-anchor="" x="163.64" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="216.7" y="109" width="0.6" height="15.0" fill="rgb(236,51,22)" rx="2" ry="2" />
+<text text-anchor="" x="219.73" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::model::font::Font&gt;::hvar_scalars (4,167 estimated instructions/op, 0.05%)</title><rect x="59.1" y="157" width="0.6" height="15.0" fill="rgb(252,61,21)" rx="2" ry="2" />
+<text text-anchor="" x="62.14" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_shape (25,005 estimated instructions/op, 0.27%)</title><rect x="51.1" y="157" width="3.2" height="15.0" fill="rgb(228,157,38)" rx="2" ry="2" />
+<text text-anchor="" x="54.13" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::insert_tail::&lt; (75,014 estimated instructions/op, 0.81%)</title><rect x="1118.4" y="157" width="9.6" height="15.0" fill="rgb(250,97,36)" rx="2" ry="2" />
+<text text-anchor="" x="1121.42" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::vec::Vec&lt;epaint::mesh::Vertex&gt;&gt;::extend_trusted::&lt;core::iter::adapters::map::Map&lt;core::iter::adapters::enumerate::Enumerate&lt;core::slice::iter::Iter&lt;epaint::mesh::Vertex&gt;&gt;, &lt;epaint::tessellator::Tessellator&gt;::tessellate_text::{closure#3}&gt;&gt; (33,339 estimated instructions/op, 0.36%)</title><rect x="119.5" y="141" width="4.3" height="15.0" fill="rgb(208,225,46)" rx="2" ry="2" />
+<text text-anchor="" x="122.51" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;alloc::raw_vec::RawVecInner&gt;::finish_grow (129,190 estimated instructions/op, 1.40%)</title><rect x="85.3" y="141" width="16.6" height="15.0" fill="rgb(223,18,23)" rx="2" ry="2" />
+<text text-anchor="" x="88.32" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::create_widget (16,670 estimated instructions/op, 0.18%)</title><rect x="133.9" y="141" width="2.2" height="15.0" fill="rgb(241,142,11)" rx="2" ry="2" />
+<text text-anchor="" x="136.93" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::layout::ScriptList&gt;::get (8,335 estimated instructions/op, 0.09%)</title><rect x="61.8" y="157" width="1.1" height="15.0" fill="rgb(212,86,5)" rx="2" ry="2" />
+<text text-anchor="" x="64.82" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::shape::Shape&gt; (8,335 estimated instructions/op, 0.09%)</title><rect x="1113.1" y="125" width="1.0" height="15.0" fill="rgb(230,216,21)" rx="2" ry="2" />
+<text text-anchor="" x="1116.08" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::ot::LayoutTable&gt;::langsys (16,670 estimated instructions/op, 0.18%)</title><rect x="153.2" y="141" width="2.1" height="15.0" fill="rgb(235,131,30)" rx="2" ry="2" />
+<text text-anchor="" x="156.16" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Path&gt;::add_line_loop (20,837 estimated instructions/op, 0.23%)</title><rect x="38.8" y="157" width="2.7" height="15.0" fill="rgb(252,192,7)" rx="2" ry="2" />
+<text text-anchor="" x="41.85" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::gpos::Gpos&gt;::feature_list (4,167 estimated instructions/op, 0.05%)</title><rect x="60.7" y="157" width="0.6" height="15.0" fill="rgb(205,62,23)" rx="2" ry="2" />
+<text text-anchor="" x="63.75" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher as core::str::pattern::Searcher&gt;::next_match (29,172 estimated instructions/op, 0.32%)</title><rect x="1057.5" y="125" width="3.8" height="15.0" fill="rgb(244,214,48)" rx="2" ry="2" />
+<text text-anchor="" x="1060.52" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::layout::Layout&gt;::advance_after_rects (4,167 estimated instructions/op, 0.05%)</title><rect x="140.9" y="141" width="0.5" height="15.0" fill="rgb(251,115,17)" rx="2" ry="2" />
+<text text-anchor="" x="143.87" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::id::Id&gt;::unique::&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="70.4" y="141" width="0.5" height="15.0" fill="rgb(248,60,30)" rx="2" ry="2" />
+<text text-anchor="" x="73.36" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::model::font::InstanceBuilder&gt;::build (12,502 estimated instructions/op, 0.14%)</title><rect x="156.4" y="141" width="1.6" height="15.0" fill="rgb(224,183,36)" rx="2" ry="2" />
+<text text-anchor="" x="159.36" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>sincosf32 (29,172 estimated instructions/op, 0.32%)</title><rect x="115.2" y="125" width="3.8" height="15.0" fill="rgb(220,32,40)" rx="2" ry="2" />
+<text text-anchor="" x="118.23" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::paint_spinner (12,502 estimated instructions/op, 0.14%)</title><rect x="1112.5" y="141" width="1.6" height="15.0" fill="rgb(247,130,30)" rx="2" ry="2" />
+<text text-anchor="" x="1115.54" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::paint_cached_text::&lt;alloc::string::String&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1188.4" y="157" width="0.5" height="15.0" fill="rgb(211,131,26)" rx="2" ry="2" />
+<text text-anchor="" x="1191.40" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="101.3" y="109" width="0.6" height="15.0" fill="rgb(223,29,32)" rx="2" ry="2" />
+<text text-anchor="" x="104.34" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>realloc (4,167 estimated instructions/op, 0.05%)</title><rect x="53.3" y="125" width="0.5" height="15.0" fill="rgb(213,158,33)" rx="2" ry="2" />
+<text text-anchor="" x="56.27" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::stroke_and_fill_path (8,335 estimated instructions/op, 0.09%)</title><rect x="50.1" y="141" width="1.0" height="15.0" fill="rgb(214,21,46)" rx="2" ry="2" />
+<text text-anchor="" x="53.06" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::smallsort::small_sort_general::&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1128.0" y="157" width="0.6" height="15.0" fill="rgb(251,216,30)" rx="2" ry="2" />
+<text text-anchor="" x="1131.04" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="53.8" y="141" width="0.5" height="15.0" fill="rgb(216,187,32)" rx="2" ry="2" />
+<text text-anchor="" x="56.80" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::get_response (8,335 estimated instructions/op, 0.09%)</title><rect x="136.1" y="141" width="1.0" height="15.0" fill="rgb(215,80,36)" rx="2" ry="2" />
+<text text-anchor="" x="139.07" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::unstable::quicksort::quicksort::&lt; (87,516 estimated instructions/op, 0.95%)</title><rect x="573.6" y="141" width="11.2" height="15.0" fill="rgb(209,41,3)" rx="2" ry="2" />
+<text text-anchor="" x="576.56" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_alloc (4,167 estimated instructions/op, 0.05%)</title><rect x="59.1" y="141" width="0.6" height="15.0" fill="rgb(218,0,31)" rx="2" ry="2" />
+<text text-anchor="" x="62.14" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::shape::Shape&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="144.1" y="141" width="0.5" height="15.0" fill="rgb(246,8,18)" rx="2" ry="2" />
+<text text-anchor="" x="147.08" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="215.1" y="125" width="0.6" height="15.0" fill="rgb(243,170,21)" rx="2" ry="2" />
+<text text-anchor="" x="218.12" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::layout::LangSys&gt;::feature_index_for_tag (8,335 estimated instructions/op, 0.09%)</title><rect x="158.5" y="141" width="1.1" height="15.0" fill="rgb(216,78,1)" rx="2" ry="2" />
+<text text-anchor="" x="161.50" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::painter::Painter&gt;::add::&lt;epaint::shapes::circle_shape::CircleShape&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="141.9" y="141" width="0.6" height="15.0" fill="rgb(253,2,50)" rx="2" ry="2" />
+<text text-anchor="" x="144.94" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::write::&lt;f32, &lt;egui::context::Context&gt;::fonts_mut&lt;f32, tpui::ui::widgets::put_line_edit::{closure#0}&gt;::{closure#0}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="140.3" y="141" width="0.6" height="15.0" fill="rgb(250,226,5)" rx="2" ry="2" />
+<text text-anchor="" x="143.34" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>__rustc::__rust_alloc (8,335 estimated instructions/op, 0.09%)</title><rect x="55.4" y="141" width="1.1" height="15.0" fill="rgb(228,92,28)" rx="2" ry="2" />
+<text text-anchor="" x="58.41" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher as core::str::pattern::Searcher&gt;::next_match (116,688 estimated instructions/op, 1.27%)</title><rect x="85.3" y="125" width="15.0" height="15.0" fill="rgb(227,227,42)" rx="2" ry="2" />
+<text text-anchor="" x="88.32" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="216.2" y="93" width="0.5" height="15.0" fill="rgb(236,206,54)" rx="2" ry="2" />
+<text text-anchor="" x="219.19" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::stroke_and_fill_path (20,837 estimated instructions/op, 0.23%)</title><rect x="43.1" y="141" width="2.7" height="15.0" fill="rgb(224,131,22)" rx="2" ry="2" />
+<text text-anchor="" x="46.12" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_clipped_shape (12,502 estimated instructions/op, 0.14%)</title><rect x="148.9" y="141" width="1.6" height="15.0" fill="rgb(218,56,54)" rx="2" ry="2" />
+<text text-anchor="" x="151.89" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::unstable::quicksort::quicksort::&lt; (8,335 estimated instructions/op, 0.09%)</title><rect x="567.7" y="93" width="1.1" height="15.0" fill="rgb(225,10,5)" rx="2" ry="2" />
+<text text-anchor="" x="570.68" y="103.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>realloc (4,167 estimated instructions/op, 0.05%)</title><rect x="101.3" y="125" width="0.6" height="15.0" fill="rgb(232,81,6)" rx="2" ry="2" />
+<text text-anchor="" x="104.34" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;&amp;mut tpui::ui::completions::session_offers&lt;std::collections::hash::map::Iter&lt;alloc::string::String, tpui::state::AgentEntry&gt;&gt;::{closure#1} as core::ops::function::FnMut&lt; (95,851 estimated instructions/op, 1.04%)</title><rect x="10.0" y="157" width="12.3" height="15.0" fill="rgb(233,19,45)" rx="2" ry="2" />
+<text text-anchor="" x="13.00" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::register_accesskit_parent (12,502 estimated instructions/op, 0.14%)</title><rect x="36.2" y="157" width="1.6" height="15.0" fill="rgb(241,82,18)" rx="2" ry="2" />
+<text text-anchor="" x="39.17" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::sidebar::draw_row (4,167 estimated instructions/op, 0.05%)</title><rect x="1111.5" y="141" width="0.5" height="15.0" fill="rgb(226,99,2)" rx="2" ry="2" />
+<text text-anchor="" x="1114.48" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;epaint::tessellator::Tessellator&gt;::tessellate_path (29,172 estimated instructions/op, 0.32%)</title><rect x="45.8" y="157" width="3.7" height="15.0" fill="rgb(220,179,12)" rx="2" ry="2" />
+<text text-anchor="" x="48.79" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>epaint::tessellator::stroke_and_fill_path (37,507 estimated instructions/op, 0.41%)</title><rect x="1176.6" y="157" width="4.9" height="15.0" fill="rgb(214,49,31)" rx="2" ry="2" />
+<text text-anchor="" x="1179.65" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::widgets::slider_core::SliderCore&gt;::drag_value_speed_at (12,502 estimated instructions/op, 0.14%)</title><rect x="156.4" y="125" width="1.6" height="15.0" fill="rgb(222,60,37)" rx="2" ry="2" />
+<text text-anchor="" x="159.36" y="135.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher&gt;::new (4,167 estimated instructions/op, 0.05%)</title><rect x="35.1" y="157" width="0.5" height="15.0" fill="rgb(224,48,52)" rx="2" ry="2" />
+<text text-anchor="" x="38.11" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::widgets::select::&lt;&amp;str, tpui::ui::composer::show_agent_settings::{closure#18}&gt; (4,167 estimated instructions/op, 0.05%)</title><rect x="1185.7" y="141" width="0.6" height="15.0" fill="rgb(205,103,42)" rx="2" ry="2" />
+<text text-anchor="" x="1188.73" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::ui::sidebar::show_list::{closure#7}::{closure#0} as core::ops::function::FnOnce&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="70.4" y="157" width="0.5" height="15.0" fill="rgb(253,131,50)" rx="2" ry="2" />
+<text text-anchor="" x="73.36" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>realloc (4,167 estimated instructions/op, 0.05%)</title><rect x="216.2" y="109" width="0.5" height="15.0" fill="rgb(216,193,16)" rx="2" ry="2" />
+<text text-anchor="" x="219.19" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>hypotf (4,167 estimated instructions/op, 0.05%)</title><rect x="41.0" y="141" width="0.5" height="15.0" fill="rgb(211,147,10)" rx="2" ry="2" />
+<text text-anchor="" x="43.98" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::response::Response&gt;::widget_info::&lt;tpui::ui::widgets::select&lt;&amp;str, tpui::ui::arena::pick&lt;core::option::Option&lt;alloc::string::String&gt;, core::iter::adapters::chain::Chain&lt;core::iter::sources::once::Once&lt; (4,167 estimated instructions/op, 0.05%)</title><rect x="145.1" y="141" width="0.6" height="15.0" fill="rgb(244,219,50)" rx="2" ry="2" />
+<text text-anchor="" x="148.15" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>tpui::ui::composer::show_agent_settings (4,167 estimated instructions/op, 0.05%)</title><rect x="1185.7" y="157" width="0.6" height="15.0" fill="rgb(219,103,10)" rx="2" ry="2" />
+<text text-anchor="" x="1188.73" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::widgets::label::Label&gt;::layout_in_ui (4,167 estimated instructions/op, 0.05%)</title><rect x="37.8" y="157" width="0.5" height="15.0" fill="rgb(229,188,53)" rx="2" ry="2" />
+<text text-anchor="" x="40.78" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;core::str::pattern::StrSearcher as core::str::pattern::Searcher&gt;::next_match (66,679 estimated instructions/op, 0.72%)</title><rect x="124.3" y="141" width="8.6" height="15.0" fill="rgb(225,208,4)" rx="2" ry="2" />
+<text text-anchor="" x="127.31" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;harfrust::ot::map::OtMapBuilder&gt;::compile (4,167 estimated instructions/op, 0.05%)</title><rect x="217.3" y="109" width="0.5" height="15.0" fill="rgb(237,1,21)" rx="2" ry="2" />
+<text text-anchor="" x="220.26" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;read_fonts::tables::layout::LangSys&gt;::feature_index_for_tag (25,005 estimated instructions/op, 0.27%)</title><rect x="72.0" y="141" width="3.2" height="15.0" fill="rgb(218,56,32)" rx="2" ry="2" />
+<text text-anchor="" x="74.96" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>core::slice::sort::shared::pivot::median3_rec::&lt; (8,335 estimated instructions/op, 0.09%)</title><rect x="567.7" y="109" width="1.1" height="15.0" fill="rgb(213,67,20)" rx="2" ry="2" />
+<text text-anchor="" x="570.68" y="119.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;tpui::state::AppState&gt;::workspace_updated_secs (8,335 estimated instructions/op, 0.09%)</title><rect x="69.3" y="157" width="1.1" height="15.0" fill="rgb(234,228,44)" rx="2" ry="2" />
+<text text-anchor="" x="72.29" y="167.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;egui::context::Context&gt;::layer_transform_to_global (4,167 estimated instructions/op, 0.05%)</title><rect x="137.1" y="141" width="0.6" height="15.0" fill="rgb(208,151,49)" rx="2" ry="2" />
+<text text-anchor="" x="140.13" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>[libc.so.6] (4,167 estimated instructions/op, 0.05%)</title><rect x="216.2" y="77" width="0.5" height="15.0" fill="rgb(247,103,44)" rx="2" ry="2" />
+<text text-anchor="" x="219.19" y="87.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  ></text>
+</g>
+<g class="func_g" onmouseover="s(this)" onmouseout="c()" onclick="zoom(this)">
+<title>&lt;str&gt;::trim_matches::&lt;&lt;char&gt;::is_whitespace&gt; (370,900 estimated instructions/op, 4.03%)</title><rect x="161.7" y="141" width="47.5" height="15.0" fill="rgb(253,21,20)" rx="2" ry="2" />
+<text text-anchor="" x="164.71" y="151.5" font-size="12" font-family="Verdana" fill="rgb(0,0,0)"  >&lt;str..</text>
+</g>
+</svg>
