@@ -1960,8 +1960,8 @@ fn paint_tab_preview_card(
             let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(4.0));
             painter.rect_filled(filled, CornerRadius::same(2), fill_color);
         }
-        if let Some(point) = compaction::last_point(&entry.snapshot).filter(|point| *point <= most) {
-            paint_meter_mark(&painter, p, bar, point as f32 / most as f32);
+        if let Some(point) = compaction::point(&entry.snapshot) {
+            paint_meter_mark(&painter, p, bar, point.tokens() as f32 / most as f32);
         }
         y += 18.0;
     }

@@ -4217,10 +4217,13 @@ impl AppState {
                 DaemonEvent::AgentsSnapshot(list) => {
                     budget_snapshot = budgets_enabled;
                     self.agents.clear();
+                    // What the contexts did while disconnected is unknown.
+                    self.compacting = compaction::Compacting::default();
                     for (snap, proj) in list {
                         if snap.archived_at.is_some() {
                             continue;
                         }
+                        self.compacting.observe(&snap);
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(entry.snapshot.id.clone(), entry);
                     }
@@ -4254,6 +4257,7 @@ impl AppState {
                     }
                     if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
                         delta.apply_to(&mut entry.snapshot);
+                        self.compacting.observe(&entry.snapshot);
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
@@ -4285,6 +4289,7 @@ impl AppState {
                             self.staged_switches.remove(&delta.id);
                         }
                         delta.apply_to(&mut entry.snapshot);
+                        self.compacting.observe(&entry.snapshot);
                     } else {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
@@ -4297,6 +4302,7 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(snap.id.clone());
                     }
+                    self.compacting.observe(&snap);
                     let fallback = if !agents_dirty && !workspaces_dirty && !self.yolo_mode {
                         self.try_upsert_agent_fast(snap, proj)
                     } else {
@@ -10915,7 +10921,12 @@ mod tests {
         };
         let codex = agent("a", "codex", 240_000);
         let claude = agent("b", "claude", 1_000);
-        let agents = vec![(codex.clone(), None), (claude.clone(), None)];
+        let grok = |used| AgentSnapshot {
+            status: "running".into(),
+            updated_at: Some("2026-12-28T10:00:00Z".into()),
+            ..agent("c", "grok", used)
+        };
+        let agents = vec![(codex.clone(), None), (claude.clone(), None), (grok(100_000), None)];
         events.send(DaemonEvent::AgentsSnapshot(agents)).unwrap();
         for (status, second) in [("loading", 1), ("completed", 2)] {
             let live = LiveItem::new(
@@ -10940,8 +10951,15 @@ mod tests {
         events.send(DaemonEvent::TimelineLoaded { agent_id: "b".into(), page }).unwrap();
         state.drain_daemon_events(&ctx);
 
-        assert_eq!(compaction::last_point(&codex), Some(240_000));
-        assert_eq!(compaction::last_point(&claude), Some(167_000));
+        // An agent that is not open, of a provider that does not say when it compacts.
+        for used in [200_000, 30_000] {
+            events.send(DaemonEvent::AgentUpsert(grok(used), None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(compaction::point(&codex), Some(compaction::Point::Seen(240_000)));
+        assert_eq!(compaction::point(&claude), Some(compaction::Point::Seen(167_000)));
+        assert_eq!(compaction::point(&agent("d", "grok", 1)), Some(compaction::Point::Seen(200_000)));
     }
 
     #[test]

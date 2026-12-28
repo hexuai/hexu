@@ -1,7 +1,7 @@
 //! A card beside the conversation, where the window is wide enough for one: the workspace's
 //! changes, the context used, the tasks and the subagents of the agent on screen.
 
-use crate::compaction;
+use crate::compaction::{self, Point};
 use crate::icons::Icon;
 use crate::protocol::AgentUsage;
 use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count};
@@ -139,9 +139,12 @@ fn show_sections(
         let bar = meter(ui, p, share, color);
         let tokens = |count: u64| format_compact_count(usize::try_from(count).unwrap_or(usize::MAX));
         let mut tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
-        if let Some(point) = compaction::last_point(agent).filter(|point| *point <= most) {
-            paint_meter_mark(ui.painter(), p, bar, point as f32 / most as f32);
-            tip += &format!(". This model last compacted at {}", tokens(point));
+        if let Some(point) = compaction::point(agent) {
+            paint_meter_mark(ui.painter(), p, bar, point.tokens() as f32 / most as f32);
+            tip += &match point {
+                Point::Seen(at) => format!(". This model last compacted at {}", tokens(at)),
+                Point::Default(at) => format!(". Compacts at about {} by default", tokens(at)),
+            };
         }
         let resp = ui.interact(rect.union(bar), ui.scope_id().with("context"), Sense::hover());
         tooltip(resp, p, &tip, None);
