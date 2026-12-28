@@ -170,7 +170,7 @@ jobs:
             version=$(node -p 'require("../paseo/packages/server/package.json").version')
             archive="paseo-$version-porffor-$HOST_NAME.tar.gz"
             sha256_check "$archive.sha256" "tp-$HOST_NAME$exe.sha256"
-            prefix="$RUNNER_TEMP/installed"
+            prefix="${RUNNER_TEMP//\\//}/installed"
             if [[ "$HOST_NAME" == windows-* ]]; then
               TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
               candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo.exe"
