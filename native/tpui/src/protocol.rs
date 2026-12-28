@@ -1387,6 +1387,7 @@ pub struct DiffHunk {
 pub struct ParsedDiffFile {
     #[serde(default)]
     pub path: String,
+    /// `binary` and `too_large` files have no lines, and those of a `LOADING` one are on their way.
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
@@ -1401,6 +1402,14 @@ pub struct ParsedDiffFile {
     pub is_binary: bool,
     #[serde(default)]
     pub hunks: Vec<DiffHunk>,
+}
+
+impl ParsedDiffFile {
+    pub const LOADING: &str = "loading";
+
+    pub fn is_loading(&self) -> bool {
+        self.status.as_deref() == Some(Self::LOADING)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -2355,12 +2364,17 @@ pub fn build_file_explorer_read(request_id: &str, cwd: &str, path: &str) -> Stri
     }))
 }
 
-pub fn build_checkout_diff(request_id: &str, cwd: &str, ignore_whitespace: bool) -> String {
+/// Asks for the uncommitted changes in `cwd` as the frames that [`crate::diff_stream`] reads.
+/// Without `highlight: false` the daemon spends seconds on syntax colours, which are not used here.
+pub fn build_subscribe_diff(request_id: &str, cwd: &str, ignore_whitespace: bool) -> String {
     wrap_session(json!({
-        "type": "checkout.diff.get.request",
+        "type": "diff.subscribe.request",
         "requestId": request_id,
         "cwd": cwd,
-        "compare": { "mode": "uncommitted", "ignoreWhitespace": ignore_whitespace }
+        "base": { "kind": "rev", "rev": "HEAD" },
+        "head": { "kind": "worktree" },
+        "ignoreWhitespace": ignore_whitespace,
+        "highlight": false
     }))
 }
 

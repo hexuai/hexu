@@ -1028,12 +1028,11 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
 
     // Populate workspace files/diffs automatically when entering Files scope.
     if active_scope == CommandScope::Files
-        && state.explorer.files.is_empty()
-        && state.explorer.diff_files.is_empty()
-        && (state.selected_workspace_id.is_some() || state.selected_agent_id.is_some())
+        && (state.command_center.just_opened || !state.command_center.lists_files)
     {
         state.refresh_explorer_for_selected();
     }
+    state.command_center.lists_files = active_scope == CommandScope::Files;
 
     let sections = matching_sections(state, active_scope, &clean_query);
     let flat: Vec<&ScoredItem> = sections.iter().flat_map(|(_, items)| items).collect();

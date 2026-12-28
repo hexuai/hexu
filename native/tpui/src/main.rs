@@ -5,6 +5,7 @@ mod client;
 mod clipboard;
 mod config;
 mod diff_cache;
+mod diff_stream;
 mod folder_sizes;
 mod frame_stats;
 mod highlight;

@@ -1109,6 +1109,8 @@ pub struct ExplorerState {
     pub preview_content: String,
     pub diff_files: Vec<ParsedDiffFile>,
     pub diff_error: Option<String>,
+    /// The two above answer the last request. Until then no files does not mean no changes.
+    pub diff_loaded: bool,
     pub terminals: Vec<TerminalInfo>,
     pub selected_terminal_id: Option<String>,
     pub terminal_lines: Vec<String>,
@@ -1198,6 +1200,8 @@ pub struct CommandCenterState {
     pub query: String,
     pub selected_index: usize,
     pub just_opened: bool,
+    /// The last frame was in the files scope, which asks for the files when it is entered.
+    pub lists_files: bool,
     pub scope: CommandScope,
     /// Most-recently-run palette item keys (front = newest).
     pub recent: Vec<String>,
@@ -2840,6 +2844,10 @@ impl AppState {
                     }
                     self.queue.agent_id.clear();
                     self.follow_queue();
+                    // What was on its way when the connection dropped is lost.
+                    if self.show_right_explorer {
+                        self.refresh_explorer_for_selected();
+                    }
                 }
                 DaemonEvent::Answered { ask, output } => self.take_answer(ask, output),
                 DaemonEvent::QueueUpdate(update) => self.update_queue(&update),
@@ -3260,12 +3268,15 @@ impl AppState {
                         content
                     };
                 }
-                DaemonEvent::DiffLoaded {
-                    cwd, files, error, ..
-                } => {
+                DaemonEvent::DiffLoaded { cwd, files, error, complete } => {
                     if !self.explorer.takes_answer_for(&cwd) {
                         continue;
                     }
+                    // What was read before has the lines that these files still lack.
+                    if !complete && !self.explorer.diff_files.is_empty() {
+                        continue;
+                    }
+                    self.explorer.diff_loaded = complete;
                     self.explorer.current_cwd = cwd;
                     with_explorer_state(explorer::view_id(), |view| {
                         view.replace_files(&self.explorer.diff_files, &files);
@@ -4643,6 +4654,7 @@ impl AppState {
             }
             ExplorerTab::Changes => {
                 let ignore_whitespace = self.config.hide_whitespace;
+                self.explorer.diff_loaded = false;
                 self.send_cmd(UiCommand::FetchDiff { cwd, ignore_whitespace });
             }
             ExplorerTab::Terminals => {
@@ -5879,12 +5891,30 @@ mod tests {
             cwd: cwd.into(),
             files: vec![ParsedDiffFile::default(); files],
             error: None,
+            complete: true,
         };
         events.send(diff("/w/new", 2)).unwrap();
         events.send(diff("/w/old", 5)).unwrap();
         state.drain_daemon_events(&egui::Context::default());
         assert_eq!(state.explorer.current_cwd, "/w/new");
         assert_eq!(state.explorer.diff_files.len(), 2);
+        assert!(state.explorer.diff_loaded);
+
+        // The names of the files alone show up only where nothing was read before.
+        let names = |files: usize| DaemonEvent::DiffLoaded {
+            cwd: "/w/new".into(),
+            files: vec![ParsedDiffFile::default(); files],
+            error: None,
+            complete: false,
+        };
+        events.send(names(7)).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert_eq!(state.explorer.diff_files.len(), 2);
+        state.explorer.diff_files.clear();
+        events.send(names(7)).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert_eq!(state.explorer.diff_files.len(), 7);
+        assert!(!state.explorer.diff_loaded);
     }
 
     #[test]

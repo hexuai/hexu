@@ -10,15 +10,15 @@ use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::line_height;
 use crate::session::kept_scroll;
-use crate::state::{AppState, ExplorerTab, home_relative};
+use crate::state::{AppState, ConnectionState, ExplorerTab, home_relative};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, TextButton, cached_no_wrap_galley,
     context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill,
-    label_at, menu_row, menu_separator, neutral_fill, paint_cached_text, paint_file_icon,
-    paint_icon, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
+    label_at, menu_row, menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon,
+    paint_icon, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
     scroll_with_key, search_field, segmented_control, show_with_end_fades, text_field, tooltip,
 };
 use egui::{
@@ -199,6 +199,18 @@ fn tab_button(
 
 fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
     empty_state(ui, p, Icon::CircleAlert, "Could not load", message, None);
+}
+
+fn show_loading(ui: &mut Ui, p: &Palette) {
+    ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        let time = ui.input(|i| i.time);
+        paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
+        ui.add_space(8.0);
+        ui.label(muted(p, "Loading changes"));
+    });
+    ui.ctx().request_repaint_after(Duration::from_millis(16));
 }
 
 // ---------------------------------------------------------------------------
@@ -657,11 +669,24 @@ fn toggle_whitespace(state: &mut AppState) {
 
 fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    if let Some(error) = &state.explorer.diff_error {
-        show_error(ui, &p, error);
-        return;
-    }
     if state.explorer.diff_files.is_empty() {
+        if state.selected_directory().is_none() {
+            let hint = "Open a workspace to see its changes.";
+            empty_state(ui, &p, Icon::FileDiff, "No workspace open", hint, None);
+            return;
+        }
+        if let ConnectionState::Disconnected(reason) = &state.connection {
+            empty_state(ui, &p, Icon::Plug, "Not connected", reason, None);
+            return;
+        }
+        if !state.explorer.diff_loaded {
+            show_loading(ui, &p);
+            return;
+        }
+        if let Some(error) = &state.explorer.diff_error {
+            show_error(ui, &p, error);
+            return;
+        }
         let hidden = state.config.hide_whitespace;
         let hint = if hidden {
             "Changes of whitespace are hidden."
@@ -1272,6 +1297,10 @@ fn show_single_file_diff(
         });
     });
 
+    if file.is_loading() {
+        show_loading(ui, p);
+        return;
+    }
     let hidden = match file.status.as_deref() {
         Some("binary") => Some("Binary file"),
         _ if file.is_binary => Some("Binary file"),
@@ -1757,6 +1786,54 @@ mod tests {
         let first_row = moved.iter().filter(|fade| fade.top() < 10.0).count();
         assert_eq!(first_row, 2, "{moved:?}");
         assert!(moved.iter().all(|fade| fade.left() >= 30.0), "{moved:?}");
+    }
+
+    #[test]
+    fn no_changes_are_only_reported_once_the_daemon_has_answered() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            Some(crate::client::DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let workspace = serde_json::json!({ "id": "w", "workspaceDirectory": "/w" });
+        state.workspaces.insert("w".into(), serde_json::from_value(workspace).unwrap());
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        let shows = |state: &mut AppState, text: &str| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 480.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, state));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        };
+        let answer = |state: &mut AppState, error: Option<&str>| {
+            let (cwd, error) = ("/w".to_owned(), error.map(ToOwned::to_owned));
+            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, files: Vec::new(), error, complete: true };
+            events.send(answer).unwrap();
+            state.drain_daemon_events(&ctx);
+        };
+
+        assert!(shows(&mut state, "No workspace open"));
+        state.selected_workspace_id = Some("w".into());
+        for _ in 0..2 {
+            state.refresh_explorer_for_selected();
+            assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchDiff { cwd, .. }) if cwd == "/w"));
+            assert!(shows(&mut state, "Loading changes"));
+            assert!(!shows(&mut state, "No changes"));
+            answer(&mut state, None);
+            assert!(shows(&mut state, "No changes"));
+        }
+        answer(&mut state, Some("Not a git repository"));
+        assert!(shows(&mut state, "Not a git repository"));
+        state.connection = ConnectionState::Disconnected("gone".into());
+        state.refresh_explorer_for_selected();
+        assert!(shows(&mut state, "Not connected"));
     }
 
     #[test]

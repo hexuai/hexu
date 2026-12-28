@@ -297,6 +297,7 @@ impl DiffCache {
             total_add = total_add.saturating_add(f.additions);
             total_del = total_del.saturating_add(f.deletions);
             path_hash = fnv_bytes(path_hash, f.path.as_bytes());
+            path_hash = fnv_u64(path_hash, u64::from(f.is_loading()));
             path_hash = fnv_u64(path_hash, f.hunks.len() as u64);
             if let Some(first_hunk) = f.hunks.first() {
                 path_hash = fnv_u64(path_hash, first_hunk.lines.len() as u64);
@@ -327,6 +328,7 @@ impl DiffCache {
                 Some("binary") => Some("binary"),
                 _ if file.is_binary => Some("binary"),
                 Some("too_large") => Some("too large"),
+                _ if file.is_loading() => Some("loading"),
                 _ => None,
             };
             if include_headers {
@@ -1376,6 +1378,27 @@ mod tests {
             assert_eq!(cache.row_top(5, 20.0, 30.0), 110.0);
             assert_eq!(cache.row_top(8, 20.0, 30.0), 180.0);
         }
+    }
+
+    #[test]
+    fn a_file_without_lines_stops_loading() {
+        let mut file = ParsedDiffFile {
+            path: "mode.sh".into(),
+            status: Some(ParsedDiffFile::LOADING.into()),
+            ..Default::default()
+        };
+        let mut cache = DiffCache::default();
+        let mut hidden = |file: &ParsedDiffFile| {
+            let files = std::slice::from_ref(file);
+            cache.ensure_fresh(files, DiffViewMode::Unified, &CollapsedBitset::default());
+            match cache.rows() {
+                [FlatDiffRow::FileHeader { hidden, .. }] => *hidden,
+                rows => panic!("{rows:?}"),
+            }
+        };
+        assert_eq!(hidden(&file), Some("loading"));
+        file.status = None;
+        assert_eq!(hidden(&file), None);
     }
 
     #[test]

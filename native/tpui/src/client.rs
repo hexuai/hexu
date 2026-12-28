@@ -1,5 +1,6 @@
 use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{self, Ask};
+use crate::diff_stream::{DiffProgress, DiffRead};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
@@ -9,7 +10,7 @@ use crate::protocol::{
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
     TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
     build_archive_provider_subagents, build_archive_workspace, build_branch_suggestions,
-    build_cancel_agent, build_capture_terminal, build_checkout_diff, build_clear_attention,
+    build_cancel_agent, build_capture_terminal, build_clear_attention,
     build_create_agent, build_daemon_get_status, build_delete_agent, build_directory_suggestions,
     build_fetch_agents, build_fetch_provider_subagent_timeline, build_fetch_timeline,
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
@@ -23,7 +24,7 @@ use crate::protocol::{
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
-    build_subscribe_timeline, build_switch_provider, build_terminal_input, build_workspace_create,
+    build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_input, build_workspace_create,
 };
 use crate::state::error_text;
 use base64::Engine as _;
@@ -291,6 +292,7 @@ struct Requests {
     workspace_subscription: Option<String>,
     event_subscription: Option<String>,
     queue_subscription: Option<String>,
+    diff: Option<DiffRead>,
     /// Desktop notifications are off. Outlives the connection, like the next two.
     no_alerts: bool,
     presence: Presence,
@@ -323,6 +325,79 @@ impl Requests {
         let at = self.messages.iter().position(|m| Some(m.request_id.as_str()) == request_id)?;
         let msg = self.messages.remove(at);
         Some((msg.client_message_id, msg.is_switch))
+    }
+
+    /// The messages that start reading the changes in `cwd` instead of those read now. None when
+    /// those are the same: the daemon starts over by itself when a file changes meanwhile.
+    fn read_diff(&mut self, cwd: String, ignore_whitespace: bool) -> Vec<String> {
+        let same = |read: &DiffRead| read.cwd == cwd && read.ignore_whitespace == ignore_whitespace;
+        if self.diff.as_ref().is_some_and(same) {
+            return Vec::new();
+        }
+        let request_id = next_req_id("diff");
+        let start = build_subscribe_diff(&request_id, &cwd, ignore_whitespace);
+        let previous = self.diff.replace(DiffRead::new(request_id, cwd, ignore_whitespace));
+        let stop = previous.and_then(|read| read.release(&next_req_id("unsub")));
+        stop.into_iter().chain([start]).collect()
+    }
+
+    fn is_diff(&self, request_id: Option<&str>) -> bool {
+        self.diff.as_ref().is_some_and(|read| Some(read.request_id.as_str()) == request_id)
+    }
+
+    fn fail_diff(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context, error: String) {
+        if let Some(DiffRead { cwd, .. }) = self.diff.take() {
+            let (files, error) = (Vec::new(), Some(error));
+            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error, complete: true });
+        }
+    }
+}
+
+/// Notes where the frames of a diff will come from. Returns the message that ends one that is no
+/// longer wanted.
+fn diff_opened(
+    payload: &Value,
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    requests: &mut Requests,
+) -> Option<Vec<String>> {
+    let id = payload.get("subscriptionId").and_then(Value::as_str).filter(|id| !id.is_empty());
+    if !requests.is_diff(payload.get("requestId").and_then(Value::as_str)) {
+        return Some(vec![build_release_subscription(&next_req_id("unsub"), id?)]);
+    }
+    let slot = payload.get("slot").and_then(Value::as_u64).and_then(|slot| u8::try_from(slot).ok());
+    match (&mut requests.diff, id, slot) {
+        (Some(read), Some(id), Some(slot)) => read.started(slot, id.to_owned()),
+        _ => {
+            let error = payload.pointer("/error/message").and_then(Value::as_str);
+            let error = error.unwrap_or("The daemon gave no reason").to_owned();
+            requests.fail_diff(tx, ctx, error);
+        }
+    }
+    None
+}
+
+/// Takes a binary message, which is part of a diff. Returns the message that ends a finished one.
+fn handle_inbound_frame(
+    frame: &[u8],
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    requests: &mut Requests,
+) -> Option<String> {
+    let read = requests.diff.as_mut()?;
+    match read.receive(frame)? {
+        DiffProgress::Listed => {
+            let (cwd, files) = (read.cwd.clone(), read.files.clone());
+            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error: None, complete: false });
+            None
+        }
+        DiffProgress::Finished { error } => {
+            let read = requests.diff.take()?;
+            let release = read.release(&next_req_id("unsub"));
+            let DiffRead { cwd, files, .. } = read;
+            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error, complete: true });
+            release
+        }
     }
 }
 
@@ -471,6 +546,8 @@ pub enum DaemonEvent {
         cwd: String,
         files: Vec<ParsedDiffFile>,
         error: Option<String>,
+        /// The lines of the files are there too, not only their names.
+        complete: bool,
     },
     TerminalsListed {
         terminals: Vec<TerminalInfo>,
@@ -795,6 +872,12 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
+                                UiCommand::FetchDiff { cwd, ignore_whitespace } => {
+                                    for payload in requests.read_diff(cwd, ignore_whitespace) {
+                                        // A failure shows up as the end of the stream.
+                                        let _ = ws_sink.send(Message::Text(payload.into())).await;
+                                    }
+                                }
                                 UiCommand::FetchTimeline { agent_id, before, limit } => {
                                     let req_id = next_req_id("tl");
                                     let payload = build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit);
@@ -867,6 +950,11 @@ async fn run_client_loop(
                                                 break;
                                             }
                                         }
+                                    }
+                                }
+                                Some(Ok(Message::Binary(frame))) => {
+                                    if let Some(release) = handle_inbound_frame(&frame, &event_tx, &egui_ctx, &mut requests) {
+                                        let _ = ws_sink.send(Message::Text(release.into())).await;
                                     }
                                 }
                                 Some(Ok(Message::Ping(data))) => {
@@ -1052,9 +1140,6 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::ReadFile { cwd, path } => {
             Some(build_file_explorer_read(&next_req_id("fsc"), &cwd, &path))
         }
-        UiCommand::FetchDiff { cwd, ignore_whitespace } => {
-            Some(build_checkout_diff(&next_req_id("diff"), &cwd, ignore_whitespace))
-        }
         UiCommand::ListTerminals { cwd } => {
             Some(build_list_terminals(&next_req_id("terms"), cwd.as_deref()))
         }
@@ -1119,6 +1204,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::RefreshAll
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
+        | UiCommand::FetchDiff { .. }
         | UiCommand::FetchTimeline { .. }
         | UiCommand::ListSchedules
         | UiCommand::FetchScheduleLogs { .. }
@@ -1943,22 +2029,7 @@ fn handle_inbound_text(
                 );
             }
         }
-        "checkout.diff.get.response" => {
-            let cwd = payload
-                .get("cwd")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let error = payload
-                .get("error")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let files = payload
-                .get("files")
-                .and_then(readable::<ParsedDiffFile>)
-                .unwrap_or_default();
-            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error });
-        }
+        "diff.subscribe.response" => return diff_opened(payload, tx, ctx, requests),
         "list_terminals_response" | "terminals_changed" => {
             if let Some(terms) = payload
                 .get("terminals")
@@ -2162,6 +2233,8 @@ fn handle_inbound_text(
                         output: Err(reason),
                     },
                 );
+            } else if requests.is_diff(req_id) {
+                requests.fail_diff(tx, ctx, reason);
             } else if let Some(agent_id) = req_id.and_then(|id| requests.timelines.remove(id)) {
                 emit(tx, ctx, DaemonEvent::TimelineFailed { agent_id, reason });
             } else if let Some(query) = req_id.and_then(|id| requests.dir_queries.remove(id)) {
@@ -2258,6 +2331,91 @@ mod tests {
             assert!(matches!(events.as_slice(),
                 [DaemonEvent::TimelineFailed { agent_id, reason }] if agent_id == "a" && reason == "gone"));
         }
+    }
+
+    fn receive_frame(requests: &mut Requests, frame: &[u8]) -> (Vec<DaemonEvent>, Option<String>) {
+        let (tx, rx) = unbounded();
+        let reply = handle_inbound_frame(frame, &tx, &egui::Context::default(), requests);
+        (rx.try_iter().collect(), reply)
+    }
+
+    /// Asks for the changes in `cwd` and returns the ID of the request.
+    fn start_diff(requests: &mut Requests, cwd: &str) -> String {
+        assert!(!requests.read_diff(cwd.to_owned(), false).is_empty());
+        requests.diff.as_ref().unwrap().request_id.clone()
+    }
+
+    fn diff_response(request_id: &str, subscription_id: &str) -> Value {
+        json!({ "type": "diff.subscribe.response", "payload": {
+            "requestId": request_id, "subscriptionId": subscription_id, "slot": 7, "error": null } })
+    }
+
+    #[test]
+    fn changes_arrive_in_two_steps_and_end_their_subscription() {
+        use crate::diff_stream::samples;
+        let mut requests = Requests::default();
+        let request_id = start_diff(&mut requests, "/w");
+        assert!(requests.read_diff("/w".to_owned(), false).is_empty(), "the folder is being read already");
+        let (events, replies) = receive(&mut requests, &diff_response(&request_id, "sub-1"));
+        assert!(events.is_empty() && replies.is_empty());
+
+        let (events, reply) = receive_frame(&mut requests, &samples::begin());
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::DiffLoaded { cwd, files, error: None, complete: false }] if cwd == "/w" && files.len() == 4));
+        assert!(reply.is_none());
+        let (events, _) = receive_frame(&mut requests, &samples::bodies());
+        assert!(events.is_empty());
+        let (events, reply) = receive_frame(&mut requests, &samples::end());
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::DiffLoaded { files, error: None, complete: true, .. }] if files[0].hunks.len() == 1));
+        assert!(reply.is_some_and(|reply| reply.contains("sub-1")));
+        assert!(requests.diff.is_none());
+        assert!(receive_frame(&mut requests, &samples::begin()).0.is_empty());
+    }
+
+    #[test]
+    fn asking_for_other_changes_ends_the_subscription_of_the_first() {
+        let mut requests = Requests::default();
+        let first = start_diff(&mut requests, "/a");
+        receive(&mut requests, &diff_response(&first, "sub-a"));
+        let messages = requests.read_diff("/b".to_owned(), false);
+        assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
+
+        // The daemon had not answered for this one yet.
+        let second = requests.diff.as_ref().unwrap().request_id.clone();
+        let messages = requests.read_diff("/b".to_owned(), true);
+        assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
+        let (events, replies) = receive(&mut requests, &diff_response(&second, "sub-b"));
+        assert!(events.is_empty());
+        assert!(replies.len() == 1 && replies[0].contains("sub-b"), "{replies:?}");
+        assert!(requests.diff.is_some_and(|read| read.ignore_whitespace));
+    }
+
+    #[test]
+    fn a_refused_diff_says_why() {
+        use crate::diff_stream::samples;
+        let mut requests = Requests::default();
+        let reason = |events: &[DaemonEvent]| match events {
+            [DaemonEvent::DiffLoaded { error, complete: true, .. }] => error.clone(),
+            _ => panic!("{} events", events.len()),
+        };
+        let id = start_diff(&mut requests, "/w");
+        let refused = json!({ "type": "diff.subscribe.response", "payload": { "requestId": id, "subscriptionId": "",
+            "slot": 0, "error": { "code": "NOT_GIT_REPO", "message": "Not a git repository" } } });
+        let (events, replies) = receive(&mut requests, &refused);
+        assert_eq!(reason(&events).as_deref(), Some("Not a git repository"));
+        assert!(replies.is_empty());
+
+        let id = start_diff(&mut requests, "/w");
+        let failed = json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "bad" } });
+        assert_eq!(reason(&receive(&mut requests, &failed).0).as_deref(), Some("bad"));
+
+        let id = start_diff(&mut requests, "/w");
+        receive(&mut requests, &diff_response(&id, "sub"));
+        receive_frame(&mut requests, &samples::begin());
+        let (events, reply) = receive_frame(&mut requests, &samples::failed());
+        assert_eq!(reason(&events).as_deref(), Some("no"));
+        assert!(reply.is_some() && requests.diff.is_none());
     }
 
     #[test]
