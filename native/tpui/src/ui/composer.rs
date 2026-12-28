@@ -1221,7 +1221,7 @@ fn show_status_pills(
             None => format!("{}%", progress.percent),
         };
         let tip = match progress.status.as_deref() {
-            Some(status) => format!("{status} — {}%", progress.percent),
+            Some(status) => format!("{status}: {}%", progress.percent),
             None => format!("Progress: {}%", progress.percent),
         };
         let icon = if progress.percent >= 100 {

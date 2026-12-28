@@ -11,9 +11,9 @@ use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::fmt::Write as _;
 
-const PANEL_WIDTH: f32 = 248.0;
+const PANEL_WIDTH: f32 = 240.0;
 /// Room for the value at the right of a trace, so that the bars stay put as it changes.
-const VALUE_WIDTH: f32 = 60.0;
+const VALUE_WIDTH: f32 = 68.0;
 /// Bars in a trace, the newest at the right.
 const TRACE_BARS: usize = RTT_HISTORY;
 const BAR_STEP: f32 = 3.0;
@@ -103,11 +103,13 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
     let popup = egui::Popup::menu(&button)
         .id(popup_id)
         .align(egui::RectAlign::TOP_START)
-        .gap(6.0)
+        .gap(2.0)
         .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             show_summary(ui, state, p);
             menu_separator(ui, p);
             let timing = MenuRow {
+                icon: Some(Icon::Gauge),
                 label: "Frame timing overlay",
                 selected: state.config.show_fps_hud,
                 ..Default::default()
@@ -117,16 +119,16 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
                 state.frame_stats.show_hud = state.config.show_fps_hud;
                 state.config.save();
             }
-            let copy = MenuRow { label: "Copy diagnostics", ..Default::default() };
+            let copy = MenuRow { icon: Some(Icon::Copy), label: "Copy diagnostics", ..Default::default() };
             if menu_row(ui, p, copy).clicked() {
                 crate::clipboard::write_clipboard_text(ui.ctx(), &diagnostics(state));
                 state.show_toast("Copied diagnostics");
             }
-            for (label, url) in [
-                ("Report a tpui issue", "https://github.com/maci0/turbopaseo/issues"),
-                ("Paseo documentation", "https://paseo.sh/docs"),
+            for (icon, label, url) in [
+                (Icon::Bug, "Report a tpui issue", "https://github.com/maci0/turbopaseo/issues"),
+                (Icon::BookOpen, "Paseo documentation", "https://paseo.sh/docs"),
             ] {
-                let row = MenuRow { label, ..Default::default() };
+                let row = MenuRow { icon: Some(icon), label, ..Default::default() };
                 if menu_row(ui, p, row).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }

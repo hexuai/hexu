@@ -1012,18 +1012,18 @@ fn show_tab_rail(
     let tabs_from = motion::mark(ui);
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
-    let arena_width = arena::rail_width(state, room);
-    let browser_width = browser::rail_width(state, (room - arena_width).max(0.0));
-    let terminal_width = terminal::rail_width(state, (room - arena_width - browser_width).max(0.0));
-    let reserve = terminal_width + browser_width;
-    let arena_right = arena::show_rail(ui, state, p, left, arena_width, cy);
+    let arenas = arena::rail(ui, state, room);
+    let browsers = browser::rail(ui, state, room - arenas.width);
+    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width);
+    let reserve = terminals.width + browsers.width;
+    let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
     let agent_right = if tabs_on_left {
         arena_right
     } else {
         tabs::show_tabs(ui, state, p, bar, arena_right..=right - NEW_TAB_WIDTH - reserve, cy)
     };
-    let terminal_right = terminal::show_rail(ui, state, p, agent_right, terminal_width, cy);
-    let tabs_right = browser::show_rail(ui, state, p, terminal_right, browser_width, cy);
+    let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
+    let tabs_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
     let (agent_icon, agent_label, agent_shortcut) = if state.selected_workspace_id.is_some() {
         (Icon::Bot, "New agent", "Ctrl+T")
     } else {

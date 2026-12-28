@@ -1,6 +1,6 @@
 //! Interactive embedded Paseo Browser workspace tab.
 
-use super::workspace_tab::{self, Action, Tab};
+use super::workspace_tab::{Action, Rail, Tab};
 use crate::browser::{
     BrowserCommand, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind, BrowserTabSummary,
     normalize_browser_url, open_external_url,
@@ -19,7 +19,6 @@ use egui::{
 use std::time::Duration;
 
 const MARGIN: f32 = 8.0;
-const TAB_BAR_HEIGHT: f32 = 32.0;
 
 fn visible_tabs(state: &AppState) -> impl Iterator<Item = &BrowserTabSummary> {
     let workspace = state.selected_workspace_id.as_deref();
@@ -102,8 +101,8 @@ fn show_blank_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &BrowserTabSu
     }
 }
 
-pub fn rail_width(state: &AppState, available: f32) -> f32 {
-    workspace_tab::rail_width(visible_tabs(state).count(), available)
+pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
+    Rail::new(ui, visible_tabs(state).map(tab_label), false, available)
 }
 
 pub fn open_blank_tab(state: &mut AppState) {
@@ -111,79 +110,33 @@ pub fn open_blank_tab(state: &mut AppState) {
     state.browser.focus_url_bar = state.browser.handle.is_some();
 }
 
-pub fn show_rail(
-    ui: &mut Ui,
-    state: &mut AppState,
-    p: &Palette,
-    left: f32,
-    width: f32,
-    cy: f32,
-) -> f32 {
-    if width == 0.0 {
-        return left;
-    }
-    let inner = Rect::from_min_size(
-        Pos2::new(left + 4.0, cy - TAB_BAR_HEIGHT / 2.0),
-        Vec2::new(width - 4.0, TAB_BAR_HEIGHT),
-    );
-    let mut select_id: Option<String> = None;
-    let mut close_id: Option<String> = None;
-
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 4.0;
-
-    child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
-    let strip_w = child.available_width();
-    let tab_width = workspace_tab::tab_width(visible_tabs(state).count(), strip_w);
-    if strip_w > 0.0 {
-        child.allocate_ui_with_layout(
-            Vec2::new(strip_w, inner.height()),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                egui::ScrollArea::horizontal()
-                    .id_salt("paseo_browser_tabs_scroll")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for tab in visible_tabs(state) {
-                            let is_active = state.active_view == ActiveView::Browser
-                                && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id);
-                            let title = tab_label(tab);
-                            let entry = Tab {
-                                id: &tab.browser_id,
-                                title: &title,
-                                tooltip: &title,
-                                icon: Icon::Globe,
-                                selected: is_active,
-                                loading: tab.is_loading,
-                                pinned: false,
-                                close_label: "Close browser tab",
-                            };
-                            match entry.show(ui, p, tab_width) {
-                                Some(Action::Select) => select_id = Some(tab.browser_id.clone()),
-                                Some(Action::Close) => close_id = Some(tab.browser_id.clone()),
-                                None => {}
-                            }
-                        }
-                    });
-            },
-        );
-    }
-
-    if let Some(id) = close_id {
-        close_tab(state, id);
-    } else if let Some(id) = select_id {
-        state.open_browser_view();
-        state.browser.selected_tab_id = Some(id.clone());
-        if let Some(ref handle) = state.browser.handle {
-            handle.send(BrowserCommand::SelectTab { browser_id: id });
+pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
+    let tabs: Vec<(&BrowserTabSummary, String)> = visible_tabs(state).map(|tab| (tab, tab_label(tab))).collect();
+    let entries = tabs.iter().map(|(tab, title)| Tab {
+        id: &tab.browser_id,
+        title,
+        tooltip: title,
+        icon: Icon::Globe,
+        selected: state.active_view == ActiveView::Browser
+            && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id),
+        loading: tab.is_loading,
+        pinned: false,
+        close_label: "Close browser tab",
+    });
+    let clicked = rail.show(ui, p, "paseo_browser_tabs_scroll", (left, cy), entries);
+    let clicked = clicked.map(|(i, action)| (tabs[i].0.browser_id.clone(), action));
+    match clicked {
+        Some((id, Action::Close)) => close_tab(state, id),
+        Some((id, Action::Select)) => {
+            state.open_browser_view();
+            state.browser.selected_tab_id = Some(id.clone());
+            if let Some(ref handle) = state.browser.handle {
+                handle.send(BrowserCommand::SelectTab { browser_id: id });
+            }
         }
+        None => {}
     }
-    left + width
+    left + rail.width
 }
 
 fn show_navigation_bar(

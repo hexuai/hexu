@@ -1,34 +1,25 @@
+use super::tabs::{CLOSE_W, GAP, HEIGHT, MARK_W, PIN_W, WIDEST, fit_widths};
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::widgets::{paint_icon, paint_spinner, paint_truncated_text, tooltip};
+use crate::ui::widgets::{
+    IconButton, cached_no_wrap_galley, hover_fill, paint_icon, paint_spinner, paint_truncated_text, pointer_in,
+    tooltip,
+};
 use egui::{
-    Align, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    Align, Color32, CornerRadius, Id, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use std::time::Duration;
 
-pub const WIDTH: f32 = 140.0;
-pub const GAP: f32 = 4.0;
-pub const HEIGHT: f32 = 28.0;
-
-/// Narrowest tab: icon, a few letters and the close button.
-const NARROWEST: f32 = 84.0;
-
-/// Width of each of `tab_count` tabs in a strip. They get narrower before the strip scrolls.
-pub fn tab_width(tab_count: usize, strip: f32) -> f32 {
-    ((strip + GAP) / tab_count.max(1) as f32 - GAP).floor().clamp(NARROWEST, WIDTH)
-}
-
-pub fn rail_width(tab_count: usize, available: f32) -> f32 {
-    let width = (tab_count as f32 * (WIDTH + GAP)).min(available * 0.5);
-    if width >= 30.0 { width } else { 0.0 }
-}
+/// Tabs shrink to this before the strip scrolls.
+const NARROWEST: f32 = 96.0;
 
 pub enum Action {
     Select,
     Close,
 }
 
+/// A tab beside those of the agents, for a terminal, a web page or the arena.
 pub struct Tab<'a> {
     pub id: &'a str,
     pub title: &'a str,
@@ -40,130 +31,133 @@ pub struct Tab<'a> {
     pub close_label: &'a str,
 }
 
+/// The room that a strip of tabs takes in the tab bar.
+#[derive(Default)]
+pub struct Rail {
+    tabs: Vec<f32>,
+    /// With the gap before the first tab, or 0 without tabs.
+    pub width: f32,
+}
+
+impl Rail {
+    /// Sizes the tabs to their titles. The strip takes at most half of `available`.
+    pub fn new<T: AsRef<str>>(ui: &Ui, titles: impl Iterator<Item = T>, pinned: bool, available: f32) -> Self {
+        let around = MARK_W + CLOSE_W + if pinned { PIN_W } else { 0.0 };
+        let mut tabs: Vec<f32> = titles
+            .map(|title| {
+                (around + title_width(ui, title.as_ref())).ceil().min(ui_row(WIDEST))
+            })
+            .collect();
+        let most = available * 0.5;
+        if tabs.is_empty() || most < NARROWEST {
+            return Self::default();
+        }
+        fit_widths(&mut tabs, most - GAP, NARROWEST);
+        let width = tabs.iter().map(|width| GAP + width).sum::<f32>().min(most);
+        Self { tabs, width }
+    }
+
+    /// Draws the strip from `left` on. Returns the place of the tab that was clicked.
+    pub fn show<'a>(
+        &self,
+        ui: &mut Ui,
+        palette: &Palette,
+        id_salt: &str,
+        (left, cy): (f32, f32),
+        tabs: impl Iterator<Item = Tab<'a>>,
+    ) -> Option<(usize, Action)> {
+        if self.width == 0.0 {
+            return None;
+        }
+        let height = ui_row(HEIGHT);
+        let strip = Rect::from_min_size(
+            Pos2::new(left + GAP, cy - height / 2.0),
+            Vec2::new(self.width - GAP, height),
+        );
+        let layout = Layout::left_to_right(Align::Center);
+        let mut row = ui.new_child(UiBuilder::new().max_rect(strip).layout(layout));
+        row.set_clip_rect(strip.intersect(ui.clip_rect()));
+        egui::ScrollArea::horizontal()
+            .id_salt(id_salt)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut row, |ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                let mut clicked = None;
+                for (i, (tab, width)) in tabs.zip(&self.tabs).enumerate() {
+                    clicked = tab.show(ui, palette, *width).map(|action| (i, action)).or(clicked);
+                }
+                clicked
+            })
+            .inner
+    }
+}
+
+fn title_font() -> egui::FontId {
+    ui_font(Weight::Regular, 13.0)
+}
+
+fn title_width(ui: &Ui, title: &str) -> f32 {
+    cached_no_wrap_galley(ui.painter(), title, title_font(), Color32::PLACEHOLDER).size().x
+}
+
 impl Tab<'_> {
-    pub fn show(&self, ui: &mut Ui, palette: &Palette, width: f32) -> Option<Action> {
+    fn show(&self, ui: &mut Ui, palette: &Palette, width: f32) -> Option<Action> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
         let id = ui.scope_id().with(self.id);
-        let close_rect = Rect::from_center_size(
-            Pos2::new(rect.right() - 12.0, rect.center().y),
-            Vec2::splat(20.0),
-        );
-        let tab = ui.interact(rect.with_max_x(close_rect.left()), id, Sense::click());
-        let close = ui.interact(close_rect, id.with("close"), Sense::click());
-        let hovered = tab.hovered() || close.hovered();
-        let focused = tab.has_focus() || close.has_focus();
-
+        let tab = ui.interact(rect, id, Sense::click());
         tab.widget_info(|| {
-            WidgetInfo::selected(
-                egui::Role::RadioButton,
-                ui.is_enabled(),
-                self.selected,
-                self.title,
-            )
-        });
-        close.widget_info(|| {
-            WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), self.close_label)
+            WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), self.selected, self.title)
         });
         crate::render_cache::record_widget(&tab);
-        crate::render_cache::record_widget(&close);
-        if self.selected || hovered || focused {
-            let fill = if self.selected {
-                palette.surface_sidebar_selected
-            } else {
-                palette.surface_sidebar_hover
-            };
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-            if self.selected || focused {
-                let border = if focused {
-                    palette.border_focus
-                } else {
-                    palette.border
-                };
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::same(6),
-                    Stroke::new(1.0, border),
-                    StrokeKind::Inside,
-                );
-            }
+        let radius = CornerRadius::same(6);
+        let lit = tab.has_focus() || pointer_in(ui, rect);
+        let hot = self.selected || lit;
+        if self.selected {
+            ui.painter().rect_filled(rect, radius, palette.surface_sidebar_selected);
+        } else if lit {
+            ui.painter().rect_filled(rect, radius, hover_fill(palette));
+        }
+        if tab.has_focus() {
+            let stroke = Stroke::new(1.0, palette.border_focus);
+            ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
 
+        let color = if hot { palette.foreground } else { palette.foreground_muted };
         let cy = rect.center().y;
-        let at = Pos2::new(rect.left() + 13.0, cy);
-        let icon_color = if self.selected {
-            palette.accent_bright
-        } else {
-            palette.foreground_muted
-        };
+        let mark = Pos2::new(rect.left() + 16.0, cy);
         if self.loading {
-            paint_spinner(
-                ui.painter(),
-                at,
-                5.5,
-                icon_color,
-                ui.input(|input| input.time),
-            );
+            paint_spinner(ui.painter(), mark, 6.0, color, ui.input(|input| input.time));
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         } else {
-            paint_icon(ui, self.icon, at, 12.0, icon_color);
+            paint_icon(ui, self.icon, mark, 14.0, color);
         }
-        let text_left = rect.left() + 25.0;
-        let text_right = if self.pinned {
-            close_rect.left() - 16.0
-        } else {
-            close_rect.left() - 3.0
-        };
-        paint_truncated_text(
-            ui.painter(),
-            text_left,
-            cy,
-            (text_right - text_left).max(0.0),
-            self.title,
-            ui_font(Weight::Medium, 12.0),
-            if self.selected || hovered {
-                palette.foreground
-            } else {
-                palette.foreground_muted
-            },
-        );
-        if self.pinned && close_rect.left() - 14.0 >= text_left {
-            let pin_at = Pos2::new(close_rect.left() - 7.0, cy);
-            paint_icon(ui, Icon::Pin, pin_at, 11.0, palette.accent_bright);
+        let tail = CLOSE_W + if self.pinned { PIN_W } else { 0.0 };
+        let left = rect.left() + MARK_W;
+        let room = (rect.right() - tail + 1.0 - left).max(0.0);
+        paint_truncated_text(ui.painter(), left, cy, room, self.title, title_font(), color);
+        if self.pinned {
+            let at = Pos2::new(rect.right() - 31.0, cy);
+            paint_icon(ui, Icon::Pin, at, 12.0, palette.accent_bright);
         }
 
-        if self.selected || hovered || focused {
-            if close.hovered() {
-                ui.painter().rect_filled(
-                    close_rect.shrink(1.0),
-                    CornerRadius::same(4),
-                    palette.surface_hover,
-                );
+        let mut action = tab.clicked().then_some(Action::Select);
+        if hot {
+            let at = Pos2::new(rect.right() - 14.0, cy);
+            let close = IconButton::new(Icon::X, self.close_label).tiny();
+            if close.show_at(ui, palette, at, id.with("close")).clicked() {
+                action = Some(Action::Close);
             }
-            paint_icon(
-                ui,
-                Icon::X,
-                close_rect.center(),
-                10.0,
-                if close.hovered() || close.has_focus() {
-                    palette.foreground
-                } else {
-                    palette.foreground_muted
-                },
-            );
         }
-
+        if tab.middle_clicked() {
+            action = Some(Action::Close);
+        }
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
-        let tab = tooltip(tab, palette, self.tooltip, None);
-        let close = tooltip(close, palette, self.close_label, None);
-        if close.clicked() {
-            Some(Action::Close)
-        } else if tab.clicked() {
-            Some(Action::Select)
-        } else {
-            None
+        if self.tooltip != self.title || title_width(ui, self.title) > room {
+            tooltip(tab, palette, self.tooltip, None);
         }
+        action
     }
 }
 
@@ -180,18 +174,5 @@ fn reveal_selection(ui: &Ui, id: Id, tab_id: &str, rect: Rect) {
     });
     if changed {
         ui.scroll_to_rect(rect, Some(Align::Center));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{GAP, NARROWEST, WIDTH, tab_width};
-
-    #[test]
-    fn tabs_narrow_down_before_the_strip_scrolls() {
-        assert_eq!(tab_width(1, 400.0), WIDTH);
-        let width = tab_width(3, 400.0);
-        assert!(width < WIDTH && 3.0 * width + 2.0 * GAP <= 400.0);
-        assert_eq!(tab_width(9, 400.0), NARROWEST);
     }
 }

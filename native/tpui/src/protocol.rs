@@ -1443,7 +1443,7 @@ fn brief_input(input: &Value) -> String {
         if let Some(n) = percent.as_f64().filter(|n| n.is_finite()) {
             let pct = n.clamp(0.0, 100.0).round() as u8;
             return match fields.get("status").and_then(text) {
-                Some(status) => format!("{pct}% — {status}"),
+                Some(status) => format!("{pct}% · {status}"),
                 None => format!("{pct}%"),
             };
         }
@@ -3782,7 +3782,7 @@ mod tests {
     fn brief_input_formats_progress_calls() {
         assert_eq!(
             ToolInput::from(json!({ "percent": 42, "status": "Migrating" })).brief,
-            "42% — Migrating"
+            "42% · Migrating"
         );
         assert_eq!(ToolInput::from(json!({ "percent": 100 })).brief, "100%");
         assert_eq!(ToolInput::from(json!({ "percent": null })).brief, "Cleared");

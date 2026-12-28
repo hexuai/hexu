@@ -1603,7 +1603,7 @@ fn show_changes_filter_strip(
             p,
             "changes_tree_filter",
             &mut view.changes_filter,
-            "Filter changed files…",
+            "Filter changed files",
             width,
         );
         if view.focus_changes_filter {

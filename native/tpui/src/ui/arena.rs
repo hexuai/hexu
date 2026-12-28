@@ -13,7 +13,7 @@ use super::widgets::{
     ButtonKind, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page, page_column, page_header,
     paint_icon, segmented_control, select,
 };
-use super::workspace_tab::{self, Action, Tab};
+use super::workspace_tab::{Action, Rail, Tab};
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font};
 use art::Art;
@@ -27,26 +27,16 @@ use std::time::Duration;
 const FRAME: Duration = Duration::from_millis(16);
 /// Between frames while the window has no focus.
 const SLOW_FRAME: Duration = Duration::from_millis(66);
-const RAIL_HEIGHT: f32 = workspace_tab::HEIGHT;
+const TITLE: &str = "Agent arena";
 
-pub fn rail_width(state: &AppState, available: f32) -> f32 {
+pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
     let pinned = state
         .arena
         .is_pinned_for_active(state.selected_workspace_id.as_deref());
-    workspace_tab::rail_width(usize::from(pinned), available)
+    Rail::new(ui, pinned.then_some(TITLE).into_iter(), true, available)
 }
 
-pub fn show_rail(
-    ui: &mut Ui,
-    state: &mut AppState,
-    p: &Palette,
-    left: f32,
-    width: f32,
-    cy: f32,
-) -> f32 {
-    if width == 0.0 {
-        return left;
-    }
+pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
     let Some(workspace_id) = state
         .selected_workspace_id
         .clone()
@@ -54,21 +44,10 @@ pub fn show_rail(
     else {
         return left;
     };
-    let tab_width = workspace_tab::WIDTH.min((width - workspace_tab::GAP).max(82.0));
-    let rect = Rect::from_min_size(
-        pos2(left, cy - RAIL_HEIGHT * 0.5),
-        vec2(tab_width, RAIL_HEIGHT),
-    );
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
     let entry = Tab {
         id: "workspace_arena_tab",
-        title: "Agent arena",
-        tooltip: "Agent arena",
+        title: TITLE,
+        tooltip: TITLE,
         icon: Icon::Swords,
         selected: state.active_view == ActiveView::Arena,
         loading: state
@@ -80,9 +59,9 @@ pub fn show_rail(
         pinned: true,
         close_label: "Close Agent arena",
     };
-    match entry.show(&mut child, p, tab_width) {
-        Some(Action::Select) => state.active_view = ActiveView::Arena,
-        Some(Action::Close) => {
+    match rail.show(ui, p, "workspace_arena_tab", (left, cy), std::iter::once(entry)) {
+        Some((_, Action::Select)) => state.active_view = ActiveView::Arena,
+        Some((_, Action::Close)) => {
             for command in state.arena.close_workspace(&workspace_id) {
                 state.send_cmd(command);
             }
@@ -92,7 +71,7 @@ pub fn show_rail(
         }
         None => {}
     }
-    left + width
+    left + rail.width
 }
 
 /// The textures of the stage. They live as long as the arena is the open page.
@@ -861,10 +840,16 @@ mod tests {
         state.open_view(ActiveView::Arena);
         assert!(state.arena.is_pinned_to("ws-a"));
         assert!(!state.arena.is_pinned_to("ws-b"));
-        assert!(rail_width(&state, 600.) > 0.);
+        let rail_width = |state: &AppState| {
+            let mut width = 0.;
+            let mut output = ctx.run_ui(Default::default(), |ui| width = rail(ui, state, 600.).width);
+            output.textures_delta.clear();
+            width
+        };
+        assert!(rail_width(&state) > 0.);
 
         state.selected_workspace_id = Some("ws-b".into());
-        assert_eq!(rail_width(&state, 600.), 0.);
+        assert_eq!(rail_width(&state), 0.);
 
         state.selected_workspace_id = Some("ws-a".into());
         let input = egui::RawInput {
@@ -872,9 +857,9 @@ mod tests {
             ..Default::default()
         };
         let p = state.palette;
-        let width = rail_width(&state, 600.);
         let mut output = ctx.run_ui(input, |ui| {
-            assert_eq!(show_rail(ui, &mut state, &p, 0., width, 20.), width);
+            let tabs = rail(ui, &state, 600.);
+            assert_eq!(show_rail(ui, &mut state, &p, 0., &tabs, 20.), tabs.width);
             show(ui, &mut state);
         });
         output.textures_delta.clear();

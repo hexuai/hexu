@@ -1,4 +1,11 @@
-use crate::{icons::Icon, state::AppState, ui::widgets::empty_state};
+use super::workspace_tab::{Action, Rail, Tab};
+use crate::{
+    icons::Icon,
+    protocol::TerminalInfo,
+    state::{ActiveView, AppState},
+    theme::Palette,
+    ui::widgets::empty_state,
+};
 use egui::Ui;
 
 #[cfg(tpui_ghostty)]
@@ -7,7 +14,7 @@ use crate::{
     clipboard::write_clipboard_text,
     state::ConnectionState,
     terminal::{MouseAction, Pointer, mouse_button},
-    theme::{Palette, packed_rgb, ui_font},
+    theme::{packed_rgb, ui_font},
     ui::widgets::{MenuRow, context_menu, menu_row},
 };
 #[cfg(tpui_ghostty)]
@@ -88,11 +95,8 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
     let shares_colors = state.features().terminal_palette_ownership;
     let dock = &mut state.terminal_dock;
     let Some(grid) = &mut dock.grid else {
-        let (title, hint) = match &dock.error {
-            Some(error) => ("No terminal", error.as_str()),
-            None => ("Opening the terminal", "The daemon sends what the shell printed so far."),
-        };
-        empty_state(ui, &p, Icon::SquareTerminal, title, hint, None);
+        let error = dock.error.as_deref().unwrap_or("Could not initialize Ghostty");
+        empty_state(ui, &p, Icon::SquareTerminal, "No terminal", error, None);
         return;
     };
     grid.set_colors(theme_colors(&p));
@@ -257,6 +261,7 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
             )
         });
         let (events, alt) = ui.input(|input| (input.events.clone(), input.modifiers.alt));
+        let events = with_typed_ahead(&mut dock.typed_ahead, dock.ready, events);
         for event in events {
             use egui::Event;
             match event {
@@ -338,6 +343,18 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
             data,
         });
     }
+}
+
+/// Holds input back until the terminal is ready, then hands it out ahead of the new input.
+#[cfg(tpui_ghostty)]
+fn with_typed_ahead(held: &mut Vec<egui::Event>, ready: bool, new: Vec<egui::Event>) -> Vec<egui::Event> {
+    use egui::Event;
+    if ready && held.is_empty() {
+        return new;
+    }
+    let input = |event: &Event| matches!(event, Event::Text(_) | Event::Key { .. } | Event::Paste(_) | Event::Ime(_));
+    held.extend(new.into_iter().filter(input));
+    if ready { std::mem::take(held) } else { Vec::new() }
 }
 
 #[cfg(tpui_ghostty)]
@@ -528,8 +545,6 @@ fn paint_terminal(
     }
 }
 
-use super::workspace_tab::{self, Action, Tab};
-use crate::protocol::TerminalInfo;
 
 /// The folder out of a shell's "user@host:~/code/shop", which a tab has no room for.
 fn short_title(title: &str) -> &str {
@@ -543,98 +558,69 @@ fn short_title(title: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(path)
 }
 
-pub fn rail_width(state: &AppState, available: f32) -> f32 {
-    if !cfg!(tpui_ghostty) || state.selected_directory().is_none() {
-        return 0.0;
-    }
-    workspace_tab::rail_width(visible_tabs(state).count(), available)
-}
-
 /// The terminals with a tab. An open Quick Terminal shows in its own panel.
 fn visible_tabs(state: &AppState) -> impl Iterator<Item = &TerminalInfo> {
     let quick = state.quick_terminal.open_id();
-    state.terminal_tabs.entries.iter().filter(move |terminal| quick != Some(terminal.id.as_str()))
+    let shown = cfg!(tpui_ghostty) && state.selected_directory().is_some();
+    let tabs = if shown { state.terminal_tabs.entries.as_slice() } else { &[] };
+    tabs.iter().filter(move |terminal| quick != Some(terminal.id.as_str()))
 }
 
-pub fn show_rail(
-    ui: &mut Ui,
-    state: &mut AppState,
-    palette: &crate::theme::Palette,
-    left: f32,
-    width: f32,
-    cy: f32,
-) -> f32 {
-    use crate::state::ActiveView;
-    use egui::{Align, Layout, Pos2, Rect, UiBuilder, Vec2};
+fn full_title(terminal: &TerminalInfo) -> &str {
+    terminal.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&terminal.name)
+}
 
-    if width == 0.0 {
-        return left;
-    }
-    let mut selected = None;
-    let mut close = None;
-    let start = left + 4.0;
-    let end = left + width;
-    let height = crate::theme::ui_row(workspace_tab::HEIGHT);
-    let mut row = ui.new_child(
-        UiBuilder::new()
-            .max_rect(Rect::from_min_size(
-                Pos2::new(start, cy - height / 2.0),
-                Vec2::new(width - 4.0, height),
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    row.set_clip_rect(row.max_rect().intersect(ui.clip_rect()));
-    row.spacing_mut().item_spacing.x = workspace_tab::GAP;
-    let strip_width = row.available_width();
-    let tab_width = workspace_tab::tab_width(visible_tabs(state).count(), strip_width);
-    if strip_width > 0.0 {
-        egui::ScrollArea::horizontal()
-            .id_salt("workspace_terminal_tabs")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(&mut row, |ui| {
-                ui.spacing_mut().item_spacing.x = workspace_tab::GAP;
-                for terminal in visible_tabs(state) {
-                    let title = terminal
-                        .title
-                        .as_deref()
-                        .filter(|title| !title.is_empty())
-                        .unwrap_or(&terminal.name);
-                    let entry = Tab {
-                        id: &terminal.id,
-                        title: short_title(title),
-                        tooltip: title,
-                        icon: Icon::SquareTerminal,
-                        selected: state.active_view == ActiveView::Terminal
-                            && state.terminal_tabs.selected.as_ref() == Some(&terminal.id),
-                        loading: false,
-                        pinned: false,
-                        close_label: "Close terminal tab",
-                    };
-                    match entry.show(ui, palette, tab_width) {
-                        Some(Action::Select) => selected = Some(terminal.id.clone()),
-                        Some(Action::Close) => close = Some(terminal.id.clone()),
-                        None => {}
-                    }
-                }
-            });
-    }
-    if let Some(terminal_id) = close {
-        state.send_cmd(crate::client::UiCommand::CloseTerminal { terminal_id });
-    }
-    if let Some(id) = selected {
-        state.quick_terminal.hide();
-        if state.terminal_dock.error.is_some() {
-            state.observe_terminal(None, 24, 80);
+pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
+    let titles = visible_tabs(state).map(|terminal| short_title(full_title(terminal)));
+    Rail::new(ui, titles, false, available)
+}
+
+pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
+    let entries = visible_tabs(state).map(|terminal| Tab {
+        id: &terminal.id,
+        title: short_title(full_title(terminal)),
+        tooltip: full_title(terminal),
+        icon: Icon::SquareTerminal,
+        selected: state.active_view == ActiveView::Terminal
+            && state.terminal_tabs.selected.as_ref() == Some(&terminal.id),
+        loading: false,
+        pinned: false,
+        close_label: "Close terminal tab",
+    });
+    let clicked = rail.show(ui, p, "workspace_terminal_tabs", (left, cy), entries);
+    let clicked = clicked.and_then(|(i, action)| Some((visible_tabs(state).nth(i)?.id.clone(), action)));
+    match clicked {
+        Some((terminal_id, Action::Close)) => {
+            state.send_cmd(crate::client::UiCommand::CloseTerminal { terminal_id });
         }
-        state.terminal_tabs.selected = Some(id);
-        state.active_view = ActiveView::Terminal;
+        Some((id, Action::Select)) => {
+            state.quick_terminal.hide();
+            if state.terminal_dock.error.is_some() {
+                state.observe_terminal(None, 24, 80);
+            }
+            state.terminal_tabs.selected = Some(id);
+            state.active_view = ActiveView::Terminal;
+        }
+        None => {}
     }
-    end
+    left + rail.width
 }
 
 #[cfg(test)]
 mod tests {
     use super::short_title;
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn keys_typed_before_the_terminal_is_ready_come_first() {
+        use egui::Event::Text;
+        let mut held = Vec::new();
+        assert!(super::with_typed_ahead(&mut held, false, vec![Text("l".into())]).is_empty());
+        assert!(super::with_typed_ahead(&mut held, false, vec![egui::Event::PointerGone]).is_empty());
+        let all = super::with_typed_ahead(&mut held, true, vec![Text("s".into())]);
+        assert_eq!(all, [Text("l".into()), Text("s".into())]);
+        assert!(held.is_empty());
+    }
 
     #[test]
     fn a_tab_names_the_folder_of_a_shell_title() {

@@ -774,7 +774,8 @@ fn show_calendar(
     let months = ui_row(16.0);
     let size = Vec2::new(ui.available_width(), months + pitch * 7.0);
     let (area, slot) = ui.allocate_exact_size(size, Sense::hover());
-    let grid = area.min + Vec2::new(LABELS, months);
+    // Whole pixels per day leave a rest, which goes to the labels.
+    let grid = area.right_top() + Vec2::new(CELL_GAP - pitch * weeks as f32, months);
     let small = ui_font(Weight::Regular, 11.0);
     let text = |at: Pos2, anchor: Align2, text: &str| {
         paint_cached_text(ui.painter(), at, anchor, text, small.clone(), p.foreground_muted);

@@ -29,7 +29,7 @@ use fastframe_fonts::Weight;
 
 /// Height of the bar at the top of every panel, its bottom rule included.
 pub const BAR_HEIGHT: f32 = 40.0;
-const FOOTER_CONTROLS_HEIGHT: f32 = 44.0;
+const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.
 const ROW_INSET_X: f32 = 8.0;
 /// Centre of the first icon column, shared by nav rows, projects and top-level workspaces.
@@ -1819,7 +1819,8 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
     let host_y = bar.top() + 6.0 + ui_row(28.0) * 0.5;
-    let cy = bar.bottom() - 18.0;
+    // The buttons end level with the page card.
+    let cy = bar.bottom() - 22.0;
     let id = ui.scope_id();
     let mut x = bar.right() - ROW_INSET_X - 14.0;
     let button_step = 26.0;
@@ -1907,10 +1908,10 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     }
 
     let status = if separate_status {
-        Rect::from_min_max(
-            Pos2::new(bar.left() + ROW_INSET_X + 2.0, cy - 14.0 - ui_row(22.0)),
-            Pos2::new(bar.right() - ROW_INSET_X, cy - 14.0),
-        )
+        // Halfway between the host above and the buttons below.
+        let middle = (host_y + ui_row(14.0) + cy - 14.0) * 0.5;
+        let columns = bar.left() + ROW_INSET_X..=bar.right() - ROW_INSET_X;
+        Rect::from_x_y_ranges(columns, middle - ui_row(11.0)..=middle + ui_row(11.0))
     } else {
         Rect::from_min_max(
             Pos2::new(bar.left() + ROW_INSET_X + 32.0, cy - 12.0),

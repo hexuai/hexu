@@ -22,7 +22,7 @@ use crate::protocol::{
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
     build_file_explorer_read_image,
     build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
-    build_heartbeat, build_hello_with_options, build_list_provider_subagents, build_list_terminals,
+    build_hello_with_options, build_list_provider_subagents, build_list_terminals,
     build_permission_response,
     build_plugin_catalog_get, build_plugin_disable, build_plugin_enable, build_plugin_list,
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,

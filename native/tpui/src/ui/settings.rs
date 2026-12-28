@@ -468,7 +468,7 @@ fn show_appearance_section(
     section_heading(ui, p, "Motion", "Everything answers in the same frame either way.");
     card(ui, p, |ui| {
         let title = "Animate the interface";
-        let detail = "Pages, rows, panels and menus glide into place, a light circles the message box while the agent works, and a finished agent throws sparks.";
+        let detail = "Pages, rows and menus glide into place, and a light circles the message box of a busy agent.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });

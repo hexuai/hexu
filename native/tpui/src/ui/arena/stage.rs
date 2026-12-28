@@ -593,7 +593,7 @@ fn verdict(c: &mut Canvas, art: &Art, view: View, (since, left, turned): (f32, f
     let foot = view.bottom() + 14.0 + (1.0 - there) * 200.0;
     c.sprite(&art.judge, frame, pos2(MIDDLE, foot), false, Color32::WHITE, false);
     let text = match (turned, fight.sentence()) {
-        (false, _) => "The judge has seen enough...".to_owned(),
+        (false, _) => "The judge has seen enough…".to_owned(),
         (true, Some(winner)) => format!("{} wins the round!", cards[winner].name),
         (true, None) => "Both fought well. Let them live!".to_owned(),
     };

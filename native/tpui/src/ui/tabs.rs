@@ -34,16 +34,16 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-const HEIGHT: f32 = super::workspace_tab::HEIGHT;
+pub(super) const HEIGHT: f32 = 28.0;
 const LEFT_TAB_HEIGHT: f32 = 34.0;
-const GAP: f32 = 4.0;
-const WIDEST: f32 = 220.0;
+pub(super) const GAP: f32 = 4.0;
+pub(super) const WIDEST: f32 = 220.0;
 /// Tabs shrink to this before the strip scrolls.
 const NARROWEST: f32 = 140.0;
 /// Room for the mark before the title and the close button after it.
-const MARK_W: f32 = 30.0;
-const CLOSE_W: f32 = 29.0;
-const PIN_W: f32 = 15.0;
+pub(super) const MARK_W: f32 = 30.0;
+pub(super) const CLOSE_W: f32 = 29.0;
+pub(super) const PIN_W: f32 = 15.0;
 const BACKGROUND_W: f32 = 24.0;
 /// Width of the fade where tabs continue past an edge.
 const FADE: f32 = 24.0;
@@ -79,9 +79,9 @@ enum Action {
     CloseGroup(String),
 }
 
-/// Narrows the widest tabs until all fit into `room`, but none below `NARROWEST`. Returns whether
+/// Narrows the widest tabs until all fit into `room`, but none below `narrowest`. Returns whether
 /// they fit.
-fn fit_widths(widths: &mut [f32], room: f32) -> bool {
+pub(super) fn fit_widths(widths: &mut [f32], room: f32, narrowest: f32) -> bool {
     let gaps = GAP * widths.len().saturating_sub(1) as f32;
     let room = room - gaps;
     if widths.iter().sum::<f32>() <= room {
@@ -90,7 +90,7 @@ fn fit_widths(widths: &mut [f32], room: f32) -> bool {
     let mut sorted = widths.to_vec();
     sorted.sort_by(f32::total_cmp);
     // Tabs narrower than their share leave the rest of it to the others.
-    let (mut left, mut cap) = (room, NARROWEST);
+    let (mut left, mut cap) = (room, narrowest);
     for (i, width) in sorted.iter().enumerate() {
         let share = left / (sorted.len() - i) as f32;
         if *width > share {
@@ -99,7 +99,7 @@ fn fit_widths(widths: &mut [f32], room: f32) -> bool {
         }
         left -= width;
     }
-    let cap = cap.max(NARROWEST);
+    let cap = cap.max(narrowest);
     for width in &mut *widths {
         *width = width.min(cap);
     }
@@ -615,7 +615,7 @@ pub fn show_tabs(
     let scrolls = if tab_widths.is_empty() {
         chip_total_w + total_gaps > right - left
     } else {
-        !fit_widths(&mut tab_widths, room_for_tabs)
+        !fit_widths(&mut tab_widths, room_for_tabs, NARROWEST)
     };
     // A strip too short for the arrows keeps the menu.
     let arrows = scrolls && right - left >= 240.0;
@@ -2260,9 +2260,9 @@ fn show_group_chip(
     {
         paint_group_hover_card(ui, state, p, group, visible_members, pill_rect, vertical);
     } else {
-        let tip_state = if group.collapsed { "Click to expand" } else { "Click to collapse" };
+        let tip_state = if group.collapsed { "click to expand" } else { "click to collapse" };
         let tip = format!(
-            "{} ({}) — {tip_state}, right-click to edit",
+            "{} ({}): {tip_state}, right-click to edit",
             if group.name.trim().is_empty() {
                 "Tab group"
             } else {
@@ -3104,20 +3104,20 @@ mod tests {
     #[test]
     fn tabs_shrink_from_the_widest_before_the_strip_scrolls() {
         let mut widths = [120.0, 200.0, 220.0];
-        assert!(fit_widths(&mut widths, 600.0));
+        assert!(fit_widths(&mut widths, 600.0, NARROWEST));
         assert_eq!(widths, [120.0, 200.0, 220.0]);
 
-        assert!(fit_widths(&mut widths, 448.0));
+        assert!(fit_widths(&mut widths, 448.0, NARROWEST));
         assert_eq!(widths, [120.0, 160.0, 160.0]);
 
-        assert!(!fit_widths(&mut widths, 300.0));
+        assert!(!fit_widths(&mut widths, 300.0, NARROWEST));
         assert_eq!(widths, [120.0, NARROWEST, NARROWEST]);
     }
 
     #[test]
     fn a_tab_narrower_than_the_minimum_keeps_its_width() {
         let mut widths = [80.0, 220.0, 220.0];
-        assert!(!fit_widths(&mut widths, 200.0));
+        assert!(!fit_widths(&mut widths, 200.0, NARROWEST));
         assert_eq!(widths, [80.0, NARROWEST, NARROWEST]);
     }
 

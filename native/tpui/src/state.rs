@@ -2319,6 +2319,8 @@ pub struct TerminalDock {
     pub typed_at: f64,
     /// The colours that the daemon has from this window.
     pub colors: Option<crate::protocol::TerminalColors>,
+    /// What was typed before the daemon sent the terminal. The shell gets it afterwards.
+    pub typed_ahead: Vec<egui::Event>,
     #[cfg(tpui_ghostty)]
     pub grid: Option<crate::terminal::Terminal>,
 }
@@ -2552,6 +2554,8 @@ pub struct AppState {
     pub busy_total: f32,
 
     pub on_agents: OnAgents,
+    /// The daemon listed no agents before its workspaces, so the first workspace is opened later.
+    open_first_later: bool,
     /// Automatically approves agent approval requests while active.
     pub yolo_mode: bool,
     /// Shows the warning dialog before turning YOLO mode on.
@@ -2796,6 +2800,7 @@ impl AppState {
             busy_workspaces: HashMap::new(),
             busy_total: 0.0,
             on_agents: OnAgents::OpenFirst,
+            open_first_later: false,
             yolo_mode: false,
             yolo_confirm_open: false,
             approval_key: None,
@@ -4311,6 +4316,7 @@ impl AppState {
         let mut budget_updates = HashSet::new();
         let mut budget_snapshot = false;
         let mut restored = false;
+        let mut workspaces_listed = false;
         let mut processed = 0usize;
         let mut batch_iter: std::vec::IntoIter<DaemonEvent> = Vec::new().into_iter();
         let mut next = Some(first);
@@ -4521,6 +4527,7 @@ impl AppState {
                     }
                     self.empty_projects = empty_projects;
                     workspaces_dirty = true;
+                    workspaces_listed = true;
                 }
                 DaemonEvent::WorkspaceUpsert(ws) => {
                     if !workspaces_dirty && !agents_dirty {
@@ -5280,6 +5287,11 @@ impl AppState {
                 }
                 DaemonEvent::TerminalEnded { generation, error } => {
                     if generation == self.terminal_dock.generation {
+                        #[cfg(tpui_ghostty)]
+                        if !self.terminal_dock.ready {
+                            // Nothing arrived, so the error takes the place of the empty screen.
+                            self.terminal_dock.grid = None;
+                        }
                         self.terminal_dock.ready = false;
                         if let Some(error) = error {
                             if error == "Terminal not found"
@@ -5580,23 +5592,33 @@ impl AppState {
         }
         if listed {
             match std::mem::replace(&mut self.on_agents, OnAgents::Nothing) {
-                OnAgents::OpenFirst => {
-                    if self.selected_agent_id.is_none()
-                        && self.active_view == ActiveView::Conversation
-                    {
-                        if let Some(first_ws) = self.sorted_workspace_ids.first().cloned() {
-                            self.select_workspace(first_ws);
-                        } else if let Some(first_id) = self.listed_agent_ids.first().cloned() {
-                            self.select_agent(first_id);
-                        }
-                    }
-                }
+                OnAgents::OpenFirst => self.open_first_later = !self.open_first(),
                 OnAgents::RestoreView => self.load_restored_view(),
                 OnAgents::Nothing => {}
             }
+        } else if workspaces_listed && std::mem::take(&mut self.open_first_later) {
+            self.open_first();
         }
         if warm {
             self.queue_timelines();
+        }
+        true
+    }
+
+    /// Opens the first workspace or agent, unless something is open. False if there is none yet.
+    fn open_first(&mut self) -> bool {
+        if self.selected_agent_id.is_some()
+            || self.selected_workspace_id.is_some()
+            || self.active_view != ActiveView::Conversation
+        {
+            return true;
+        }
+        if let Some(first) = self.sorted_workspace_ids.first().cloned() {
+            self.select_workspace(first);
+        } else if let Some(first) = self.listed_agent_ids.first().cloned() {
+            self.select_agent(first);
+        } else {
+            return false;
         }
         true
     }
@@ -7336,6 +7358,7 @@ impl AppState {
         self.cleanup_initial_scanned = false;
         self.schedules = SchedulesState::default();
         self.on_agents = OnAgents::OpenFirst;
+        self.open_first_later = false;
         self.workspace_panels.clear();
         self.explorer = ExplorerState {
             active_tab: self.explorer.active_tab,
@@ -8577,6 +8600,9 @@ impl AppState {
             generation,
             observing: terminal_id.clone(),
             size: terminal_id.as_ref().map(|_| (rows, cols)),
+            // An empty screen until the daemon answers, so that typing already goes here.
+            #[cfg(tpui_ghostty)]
+            grid: terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols)),
             ..TerminalDock::default()
         };
         self.send_cmd(UiCommand::ObserveTerminal { terminal_id, generation, rows, cols });
@@ -11728,6 +11754,41 @@ mod tests {
         assert_eq!(compaction::point(&codex), Some(compaction::Point::Seen(240_000)));
         assert_eq!(compaction::point(&claude), Some(compaction::Point::Seen(167_000)));
         assert_eq!(compaction::point(&agent("d", "grok", 1)), Some(compaction::Point::Seen(200_000)));
+    }
+
+    #[test]
+    fn first_workspace_opens_when_it_arrives_after_an_empty_agent_list() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let workspaces = |ids: &[&str]| DaemonEvent::WorkspacesSnapshot {
+            workspaces: ids
+                .iter()
+                .map(|id| WorkspaceDescriptor { id: (*id).into(), ..Default::default() })
+                .collect(),
+            empty_projects: Vec::new(),
+        };
+
+        events.send(DaemonEvent::AgentsSnapshot(Vec::new())).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.selected_workspace_id, None);
+        events.send(workspaces(&["first"])).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("first"));
+
+        // Only once: a view that was closed since stays closed.
+        state.selected_workspace_id = None;
+        events.send(workspaces(&["first", "second"])).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.selected_workspace_id, None);
     }
 
     #[test]

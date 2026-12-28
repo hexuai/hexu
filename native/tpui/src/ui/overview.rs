@@ -250,7 +250,7 @@ fn context_use(usage: &AgentUsage) -> Option<(u64, u64)> {
 
 fn progress_tooltip(progress: &AgentProgress, now_secs: i64) -> String {
     let mut tip = match progress.status.as_deref() {
-        Some(status) => format!("{status} — {}%", progress.percent),
+        Some(status) => format!("{status}: {}%", progress.percent),
         None => format!("{}% complete", progress.percent),
     };
     if let Some(secs) = progress
@@ -394,7 +394,7 @@ mod tests {
             status: Some("Indexing workspace".into()),
             updated_at: Some("2026-12-29T03:55:00Z".into()),
         };
-        assert_eq!(progress_tooltip(&with_status, now), "Indexing workspace — 65%\nUpdated 5m ago");
+        assert_eq!(progress_tooltip(&with_status, now), "Indexing workspace: 65%\nUpdated 5m ago");
 
         let bare = AgentProgress { percent: 100, status: None, updated_at: None };
         assert_eq!(progress_tooltip(&bare, now), "100% complete");

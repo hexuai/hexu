@@ -9,11 +9,11 @@ use crate::ui::settings::{
     field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with,
 };
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, muted,
-    notice, paint_hover, paint_icon, segmented_control, select, selected_fill, text_field,
-    toggle_switch,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, muted,
+    notice, paint_hover, paint_icon, paint_truncated_text, segmented_control, select, text_field,
+    toggle_switch, wrapped_galley,
 };
-use egui::{Align, Align2, CornerRadius, Pos2, RichText, Sense, Ui, Vec2};
+use egui::{Align, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -300,7 +300,7 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         let subtitle = model_env
             .map(|v| format!("Locked by {v}. Models run locally via sherpa-onnx on CPU."))
             .unwrap_or_else(|| {
-                "Pick a local sherpa-onnx model. Selecting an uninstalled model downloads it on the daemon."
+                "The model runs on the daemon. Choosing one that is not installed downloads it first."
                     .to_owned()
             });
         section_heading(ui, p, "Local transcription model", &subtitle);
@@ -564,44 +564,27 @@ fn show_local_language_row(
     let lang_env = env_overrides.get(&format!("{site_path}.language"));
     let hint = lang_env
         .map(|v| format!("Set by {v}"))
-        .unwrap_or_else(|| "Optional BCP 47 tag (e.g. en). Leave blank to auto-detect.".to_owned());
-    field_label(ui, p, "Language");
-    ui.label(muted(p, &hint));
-    ui.add_space(6.0);
-    let width = ui.available_width();
-    ui.add_enabled_ui(lang_env.is_none(), |ui| {
-        text_field(
-            ui,
-            p,
-            id,
-            &mut draft.language,
-            "Auto-detect",
-            width,
-            FieldStyle::default(),
-        );
-    });
+        .unwrap_or_else(|| "Such as en or pt-BR. Leave blank to auto-detect.".to_owned());
     let saved = stt.language.clone().unwrap_or_default();
-    let trimmed = draft.language.trim().to_owned();
-    if lang_env.is_none() && trimmed != saved {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if TextButton::new(ButtonKind::Primary, "Save")
-                .show(ui, p)
-                .clicked()
-            {
-                let value = (!trimmed.is_empty()).then_some(trimmed.as_str());
-                stt.language = value.map(ToOwned::to_owned);
-                out.daemon_patch = Some(build_patch(value));
-            }
-            if TextButton::new(ButtonKind::Secondary, "Discard")
-                .show(ui, p)
-                .clicked()
-            {
-                draft.language = saved.clone();
-            }
+    setting_row(ui, p, "Language", &hint, |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let field = ui.add_enabled_ui(lang_env.is_none(), |ui| {
+            text_field(ui, p, id, &mut draft.language, "Auto-detect", 120.0, FieldStyle::default())
         });
-    }
+        let entered = field.inner.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let trimmed = draft.language.trim().to_owned();
+        if lang_env.is_some() || trimmed == saved {
+            return;
+        }
+        if TextButton::new(ButtonKind::Primary, "Save").show(ui, p).clicked() || entered {
+            let value = (!trimmed.is_empty()).then_some(trimmed.as_str());
+            stt.language = value.map(ToOwned::to_owned);
+            out.daemon_patch = Some(build_patch(value));
+        }
+        if TextButton::new(ButtonKind::Secondary, "Discard").show(ui, p).clicked() {
+            draft.language = saved.clone();
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -668,57 +651,28 @@ fn show_local_model_row(
     out: &mut VoiceOutcome,
     build_patch: &mut impl FnMut(&str) -> Value,
 ) {
-    let size_text = format_model_size(model.download_size_bytes);
-    let lang_text = format_languages_short(&model.languages);
-    let meta = format!("{size_text} · {lang_text}");
+    // The first line has the name and the controls, the text below stands under the name.
+    const INDENT: f32 = 24.0;
+    let width = ui.available_width();
+    let title_h = ui_row(CONTROL_HEIGHT);
+    let small = ui_font(Weight::Regular, 12.0);
+    let about = wrapped_galley(ui, &model.description, small.clone(), p.foreground_muted, width - INDENT);
+    let (_, rect) = ui.allocate_space(Vec2::new(width, title_h + about.size().y));
+    let title_row = Rect::from_min_size(rect.min, Vec2::new(width, title_h));
+    let select_id = ui.make_persistent_id(("voice_model_select", &model.id));
+    let resp = ui.interact(rect, select_id, Sense::click());
+    let hot = !locked && !selected && (resp.hovered() || resp.has_focus());
+    paint_hover(ui, p, select_id, rect.expand2(Vec2::new(8.0, 6.0)), CornerRadius::same(6), hot);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, !locked, selected, model.label.as_str())
+    });
+    if resp.clicked() && !locked && !selected {
+        out.daemon_patch = Some(build_patch(&model.id));
+    }
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-
-        // Left clickable selection area (radio indicator + label + badges).
-        let select_id = ui.make_persistent_id(("voice_model_select", &model.id));
-        let row_h = ui_row(26.0);
-        let button_reserve = 112.0;
-        let left_w = (ui.available_width() - button_reserve).max(160.0);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(left_w, row_h), Sense::click());
-        let hot = !locked && (resp.hovered() || resp.has_focus());
-        if selected {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(6), selected_fill(p));
-        } else {
-            paint_hover(ui, p, select_id, rect, CornerRadius::same(6), hot);
-        }
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::Role::RadioButton,
-                !locked,
-                selected,
-                model.label.as_str(),
-            )
-        });
-
-        let cy = rect.center().y;
-        let icon = if selected { Icon::CircleCheck } else { Icon::Circle };
-        let icon_color = if selected {
-            p.accent_bright
-        } else {
-            p.foreground_muted
-        };
-        paint_icon(ui, icon, Pos2::new(rect.left() + 14.0, cy), 14.0, icon_color);
-        let text_left = rect.left() + 28.0;
-        ui.painter().text(
-            Pos2::new(text_left, cy),
-            Align2::LEFT_CENTER,
-            &model.label,
-            ui_font(if selected { Weight::SemiBold } else { Weight::Medium }, 13.0),
-            p.foreground,
-        );
-
-        if resp.clicked() && !locked && !selected {
-            out.daemon_patch = Some(build_patch(&model.id));
-        }
-
-        // Right-aligned status / download / delete controls.
+    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(title_row));
+    let controls = {
+        let ui = &mut controls;
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             match model.status.as_str() {
@@ -766,27 +720,46 @@ fn show_local_model_row(
             if model.is_default {
                 badge(ui, p, Tone::Neutral, "Default");
             }
-        });
-    });
+        })
+        .response
+        .rect
+    };
 
-    ui.add_space(3.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(28.0);
-        ui.label(muted(p, &format!("{} — {}", model.description, meta)));
-    });
+    let cy = title_row.center().y;
+    let (icon, icon_color) = if selected {
+        (Icon::CircleCheck, p.accent_bright)
+    } else {
+        (Icon::Circle, p.foreground_muted)
+    };
+    paint_icon(ui, icon, Pos2::new(rect.left() + 8.0, cy), 16.0, icon_color);
+    let left = rect.left() + INDENT;
+    let right = controls.left() - 12.0;
+    let weight = if selected { Weight::SemiBold } else { Weight::Medium };
+    let name_w = paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        right - left,
+        &model.label,
+        ui_font(weight, 13.0),
+        p.foreground,
+    );
+    let meta = format!(
+        "{} · {}",
+        format_model_size(model.download_size_bytes),
+        format_languages_short(&model.languages)
+    );
+    let meta_left = left + name_w + 10.0;
+    paint_truncated_text(ui.painter(), meta_left, cy, right - meta_left, &meta, small.clone(), p.foreground_muted);
+    ui.painter().galley(Pos2::new(left, title_row.bottom()), about, p.foreground_muted);
 
     if model.status == "failed"
         && let Some(err) = model.error.as_deref().filter(|s| !s.trim().is_empty())
     {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(28.0);
-            ui.label(
-                RichText::new(err)
-                    .font(ui_font(Weight::Regular, 12.0))
-                    .color(Tone::Danger.color(p)),
-            );
-        });
+        let color = Tone::Danger.color(p);
+        let galley = wrapped_galley(ui, err, small, color, width - INDENT);
+        let (_, rect) = ui.allocate_space(Vec2::new(width, galley.size().y + 2.0));
+        ui.painter().galley(rect.min + Vec2::new(INDENT, 2.0), galley, color);
     }
 }
 
@@ -962,7 +935,7 @@ fn show_openai_stt_fields(
     ui.add_space(12.0);
     field_label(ui, p, "API key");
     let key_placeholder = if stt.has_api_key && !draft.clear_api_key {
-        "Saved — enter a new key to replace"
+        "Saved. A new key replaces it."
     } else if draft_custom {
         "Optional for custom servers"
     } else {
@@ -1134,7 +1107,7 @@ fn show_openai_tts_fields(
     ui.add_space(12.0);
     field_label(ui, p, "API key");
     let key_placeholder = if tts.has_api_key && !draft.clear_api_key {
-        "Saved — enter a new key to replace"
+        "Saved. A new key replaces it."
     } else {
         "Optional"
     };
