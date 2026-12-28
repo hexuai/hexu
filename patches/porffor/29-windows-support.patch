@@ -1386,7 +1386,7 @@ index 79cbe35..af32d57 100644
    const file = fileURLToPath(url);
    if (nativeStat(file) !== 0) throw codedError(Error, 'ERR_MODULE_NOT_FOUND', `Cannot find module '${file}' imported from ${parentFile}`);
 diff --git a/runtime/node/os.js b/runtime/node/os.js
-index a9de011..fe78796 100644
+index a9de011..0db7ebd 100644
 --- a/runtime/node/os.js
 +++ b/runtime/node/os.js
 @@ -114,6 +114,10 @@ export const setPriority = (pid, priority) => {
@@ -1400,7 +1400,34 @@ index a9de011..fe78796 100644
    const dir = process.env.TMPDIR || process.env.TMP || process.env.TEMP || '/tmp';
    return dir.length > 1 && dir.endsWith('/') ? dir.slice(0, -1) : dir;
  };
-@@ -251,8 +255,8 @@ export const constants = {
+@@ -220,11 +224,23 @@ typedef struct { const char *name; i32 value; } porf_os_error;
+ static const porf_os_error porf_os_errno[] = {
+ #define E(name) { #name, name },
+   E(E2BIG) E(EACCES) E(EADDRINUSE) E(EADDRNOTAVAIL) E(EAFNOSUPPORT) E(EAGAIN) E(EALREADY) E(EBADF) E(EBADMSG) E(EBUSY) E(ECANCELED) E(ECHILD)
+-  E(ECONNABORTED) E(ECONNREFUSED) E(ECONNRESET) E(EDEADLK) E(EDESTADDRREQ) E(EDOM) E(EDQUOT) E(EEXIST) E(EFAULT) E(EFBIG) E(EHOSTUNREACH) E(EIDRM)
+-  E(EILSEQ) E(EINPROGRESS) E(EINTR) E(EINVAL) E(EIO) E(EISCONN) E(EISDIR) E(ELOOP) E(EMFILE) E(EMLINK) E(EMSGSIZE) E(EMULTIHOP) E(ENAMETOOLONG)
++  E(ECONNABORTED) E(ECONNREFUSED) E(ECONNRESET) E(EDEADLK) E(EDESTADDRREQ) E(EDOM)
++#ifdef EDQUOT
++  E(EDQUOT)
++#endif
++  E(EEXIST) E(EFAULT) E(EFBIG) E(EHOSTUNREACH) E(EIDRM)
++  E(EILSEQ) E(EINPROGRESS) E(EINTR) E(EINVAL) E(EIO) E(EISCONN) E(EISDIR) E(ELOOP) E(EMFILE) E(EMLINK) E(EMSGSIZE)
++#ifdef EMULTIHOP
++  E(EMULTIHOP)
++#endif
++  E(ENAMETOOLONG)
+   E(ENETDOWN) E(ENETRESET) E(ENETUNREACH) E(ENFILE) E(ENOBUFS) E(ENODATA) E(ENODEV) E(ENOENT) E(ENOEXEC) E(ENOLCK) E(ENOLINK) E(ENOMEM) E(ENOMSG)
+   E(ENOPROTOOPT) E(ENOSPC) E(ENOSR) E(ENOSTR) E(ENOSYS) E(ENOTCONN) E(ENOTDIR) E(ENOTEMPTY) E(ENOTSOCK) E(ENOTSUP) E(ENOTTY) E(ENXIO) E(EOPNOTSUPP)
+-  E(EOVERFLOW) E(EPERM) E(EPIPE) E(EPROTO) E(EPROTONOSUPPORT) E(EPROTOTYPE) E(ERANGE) E(EROFS) E(ESPIPE) E(ESRCH) E(ESTALE) E(ETIME) E(ETIMEDOUT)
++  E(EOVERFLOW) E(EPERM) E(EPIPE) E(EPROTO) E(EPROTONOSUPPORT) E(EPROTOTYPE) E(ERANGE) E(EROFS) E(ESPIPE) E(ESRCH)
++#ifdef ESTALE
++  E(ESTALE)
++#endif
++  E(ETIME) E(ETIMEDOUT)
+   E(ETXTBSY) E(EWOULDBLOCK) E(EXDEV)
+ #undef E
+ };
+@@ -251,8 +267,8 @@ export const constants = {
    priority: { PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0, PRIORITY_ABOVE_NORMAL: -7, PRIORITY_HIGH: -14, PRIORITY_HIGHEST: -20 }
  };
  
