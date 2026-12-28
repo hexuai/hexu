@@ -17,6 +17,7 @@ use crate::ui::widgets::{
     neutral_fill, paint_cached_text, paint_icon, paint_meter, paint_spinner, paint_truncated_text,
     text_tooltip, tooltip,
 };
+use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::HashSet;
@@ -784,7 +785,7 @@ fn show_nvme_ribbon(ui: &mut Ui, p: &Palette, drives: &[crate::fs_stats::NvmeHea
         if x + pw > right_limit {
             break;
         }
-        let prect = Rect::from_min_size(Pos2::new(x, (cy - 9.5).round()), Vec2::new(pw, 19.0));
+        let prect = Rect::from_min_size(Pos2::new(x, (cy - 9.5).round_to_pixels(ui.pixels_per_point())), Vec2::new(pw, 19.0));
         let resp = ui.interact(prect, slot.id.with(("nvme", &drive.ctrl)), Sense::hover());
         let bg = if drive.is_crit() || drive.is_warn() {
             tone.fill(p).gamma_multiply(if resp.hovered() { 0.24 } else { 0.14 })
@@ -859,7 +860,7 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
         paint_meter(
             ui,
             p,
-            Rect::from_min_size(Pos2::new(bar_x, (cy - 2.0).round()), Vec2::new(bar_w, 4.0)),
+            Rect::from_min_size(Pos2::new(bar_x, (cy - 2.0).round_to_pixels(ui.pixels_per_point())), Vec2::new(bar_w, 4.0)),
             busy / 100.0,
             bar_color(p, busy),
         );
@@ -1618,7 +1619,7 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
                 let pct = space.used_pct();
                 if rect.width() >= ui_row(480.0) {
                     let bar = Rect::from_min_size(
-                        Pos2::new(right - 220.0, (cy - 2.0).round()),
+                        Pos2::new(right - 220.0, (cy - 2.0).round_to_pixels(ui.pixels_per_point())),
                         Vec2::new(72.0, 4.0),
                     );
                     paint_meter(ui, p, bar, pct / 100.0, bar_color(p, pct));
@@ -1861,7 +1862,7 @@ fn show_worktrees_card(
                     break;
                 }
                 let prect =
-                    Rect::from_min_size(Pos2::new(lx, (ly - 9.0).round()), Vec2::new(pw, 18.0));
+                    Rect::from_min_size(Pos2::new(lx, (ly - 9.0).round_to_pixels(ui.pixels_per_point())), Vec2::new(pw, 18.0));
                 let resp = ui
                     .interact(prect, slot.id.with(("orig_pill", name)), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1947,7 +1948,7 @@ fn show_worktrees_card(
                         break;
                     }
                     let srect = Rect::from_min_size(
-                        Pos2::new(sx, (cy - 9.0).round()),
+                        Pos2::new(sx, (cy - 9.0).round_to_pixels(ui.pixels_per_point())),
                         Vec2::new(sw, 18.0),
                     );
                     let resp = ui
@@ -2340,7 +2341,7 @@ fn show_worktree_row(
             );
             let pw = (galley.size().x + 10.0).ceil();
             let prect = Rect::from_min_size(
-                Pos2::new(right - pw, (cy - 8.5).round()),
+                Pos2::new(right - pw, (cy - 8.5).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(pw, 17.0),
             );
             let fill = if tone == Tone::Neutral {
@@ -2793,7 +2794,7 @@ pub(crate) fn paint_area_graph_scrubbable(
     // Subtle mid-height reference hairline.
     painter.hline(
         rect.x_range(),
-        rect.center().y.round(),
+        rect.center().y.round_to_pixels(painter.pixels_per_point()),
         Stroke::new(1.0, p.border.gamma_multiply(0.55)),
     );
 

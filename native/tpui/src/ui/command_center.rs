@@ -3311,7 +3311,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::StopAgent => {
             if let Some(id) = state.selected_agent_id.clone() {
                 state.stop_agent(id);
-                state.show_toast("Stopping agent");
+                state.show_toast("Stopping the agent");
             }
         }
         Command::TogglePinWorkspace => {

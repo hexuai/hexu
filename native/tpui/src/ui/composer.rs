@@ -21,6 +21,7 @@ use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
+use egui::emath::GuiRounding as _;
 use egui::{
     Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Modifiers, Pos2, Rect, RectAlign,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -939,7 +940,7 @@ fn show_broadcast_picker(
         None => DISC,
     };
     let rect = Rect::from_min_size(
-        Pos2::new((right_edge - width).round(), (cy - height * 0.5).round()),
+        Pos2::new(right_edge - width, cy - height * 0.5).round_to_pixels(ui.pixels_per_point()),
         Vec2::new(width, height),
     );
     let btn_id = composer_id.with("broadcast_btn");
@@ -1488,7 +1489,7 @@ fn show_staged_switch_pill(
     let at = Pos2::new(rect.left() + 20.0, row_galley_top(ui.painter(), cy, &galley));
     ui.painter().galley(at, galley, p.accent_bright);
     paint_icon(ui, Icon::X, Pos2::new(rect.right() - 6.0, cy), 12.0, p.foreground_muted);
-    let tip = "Cancel staged provider switch";
+    let tip = "Cancel the switch";
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     tooltip(resp, p, tip, None).clicked()
 }
@@ -1543,7 +1544,7 @@ fn show_agent_settings(
             tooltip: if agent.staged {
                 format!("Switching to {provider_name_label} on next message")
             } else {
-                format!("Switch provider (current: {provider_name_label})")
+                format!("Provider: {provider_name_label}")
             },
             tint: agent.staged.then_some(p.accent_bright),
             gauge: None,
@@ -1560,9 +1561,9 @@ fn show_agent_settings(
             brand: model_brand,
             text: std::borrow::Cow::Borrowed(model_text),
             tooltip: if agent.staged && agent.model.is_none() && model.is_some() {
-                format!("{model_text} · Provider default")
+                format!("Model: {model_text} · Provider default")
             } else {
-                format!("Choose model · {provider_name_label}")
+                format!("Model: {model_text} · {provider_name_label}")
             },
             tint: None,
             gauge: None,
@@ -2633,7 +2634,7 @@ pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, fiel
         if let Some(img) = crate::clipboard::read_clipboard_image(state.next_pasted_image_id) {
             state.paste_images([img]);
         } else {
-            state.show_toast("No image on the clipboard.");
+            state.show_toast("No image on the clipboard");
         }
     }
 }

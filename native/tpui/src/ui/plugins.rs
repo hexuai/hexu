@@ -21,6 +21,7 @@ use crate::ui::widgets::{
     paint_cached_text, paint_hover, paint_icon, paint_meter, paint_status_indicator, paint_truncated_text,
     pointer_in, row_galley_top, search_field, text_field, toggle_switch, tooltip, wrapped_galley,
 };
+use egui::emath::GuiRounding as _;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
     Stroke, Ui, Vec2,
@@ -894,7 +895,7 @@ fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, lab
         })
     };
     let bar = egui::Rect::from_min_size(
-        Pos2::new(row.left() + bar_x, (cy - 2.0).round()),
+        Pos2::new(row.left() + bar_x, (cy - 2.0).round_to_pixels(ui.pixels_per_point())),
         Vec2::new(bar_w, 4.0),
     );
     paint_meter(ui, p, bar, (window.used_percent / 100.0) as f32, color);
@@ -902,7 +903,7 @@ fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, lab
     if let Some(frac) = elapsed
         && bar_w > 12.0
     {
-        let tick_x = (bar.left() + bar.width() * frac).round();
+        let tick_x = (bar.left() + bar.width() * frac).round_to_pixels(ui.pixels_per_point());
         let tick = egui::Rect::from_min_max(
             Pos2::new(tick_x - 1.0, bar.top() - 2.0),
             Pos2::new(tick_x + 1.0, bar.bottom() + 2.0),

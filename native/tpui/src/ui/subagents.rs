@@ -159,7 +159,7 @@ fn show_children(
             });
         });
     if !open {
-        tooltip(resp, p, &name, None);
+        tooltip(resp, p, "Show subagents", None);
     }
 }
 

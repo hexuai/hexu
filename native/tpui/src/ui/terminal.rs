@@ -1,5 +1,6 @@
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::{
+    ask::Ask,
     icons::Icon,
     protocol::TerminalInfo,
     state::{ActiveView, AppState},
@@ -1048,7 +1049,8 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             && state.terminal_tabs.selected.as_ref() == Some(&terminal.id),
         loading: false,
         pinned: false,
-        close_label: "Close terminal tab",
+        close_label: "Close terminal",
+        name: Some(full_title(terminal)),
     });
     let clicked = rail.show(ui, p, "workspace_terminal_tabs", (left, cy), entries);
     let clicked = clicked.and_then(|(i, action)| Some((visible_tabs(state).nth(i)?.id.clone(), action)));
@@ -1058,6 +1060,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             let name = terminal.map(|terminal| short_title(full_title(terminal)).to_owned());
             state.ask_to_close_terminal(id, name.unwrap_or_default());
         }
+        Some((terminal_id, Action::Rename(title))) => state.ask(Ask::RenameTerminal { terminal_id, title }),
         Some((id, Action::Select)) => {
             state.quick_terminal.hide();
             if state.terminal_dock.error.is_some() {

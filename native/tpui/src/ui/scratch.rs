@@ -17,6 +17,7 @@ use crate::ui::widgets::{
     paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_truncated_text,
     paint_vertical_rule, truncated_galley, tooltip,
 };
+use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::cmp::Reverse;
@@ -482,7 +483,7 @@ fn show_entry(
         );
         let pw = (galley.size().x + 10.0).ceil();
         let prect = Rect::from_min_size(
-            Pos2::new(right - pw, (cy - 8.5).round()),
+            Pos2::new(right - pw, (cy - 8.5).round_to_pixels(ui.pixels_per_point())),
             Vec2::new(pw, 17.0),
         );
         ui.painter()

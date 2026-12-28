@@ -927,7 +927,8 @@ fn show_tab_rail(
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
-    if in_conversation {
+    // A narrow bar has room for these or for the tabs of terminals.
+    if in_conversation && bar.width() >= ui_row(440.0) {
         right -= 30.0;
         let split_v = IconButton::new(Icon::Rows2, "Split down")
             .shortcut("Ctrl+Shift+\\");

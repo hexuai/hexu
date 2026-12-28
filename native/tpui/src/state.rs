@@ -2876,7 +2876,7 @@ impl AppState {
             });
         } else {
             if let Err(err) = crate::browser::open_external_url(&url) {
-                self.show_toast(format!("Could not open browser: {err}"));
+                self.show_toast(format!("Could not open the browser: {err}"));
             }
         }
     }
@@ -3334,7 +3334,7 @@ impl AppState {
                     if !url.is_empty()
                         && let Err(err) = crate::browser::open_external_url(&url)
                     {
-                        self.show_toast(format!("Could not open link: {err}"));
+                        self.show_toast(format!("Could not open the link: {err}"));
                     }
                 }
                 crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
@@ -4799,7 +4799,7 @@ impl AppState {
                         match result {
                             Ok(()) if self.agents.contains_key(&agent_id) => self.select_agent(agent_id),
                             Ok(()) => {}
-                            Err(error) => self.show_toast(format!("Could not detach subagent: {error}")),
+                            Err(error) => self.show_toast(format!("Could not detach the subagent: {error}")),
                         }
                     }
                 }
@@ -5323,7 +5323,7 @@ impl AppState {
                     if success {
                         self.remove_terminal_tab(&terminal_id);
                     } else if self.terminal_tabs.entries.iter().any(|t| t.id == terminal_id) {
-                        self.show_toast("Could not close terminal");
+                        self.show_toast("Could not close the terminal");
                     }
                 }
                 DaemonEvent::TerminalFrame { generation, frame } => {
@@ -5913,7 +5913,7 @@ impl AppState {
         }) {
             self.pending_detaches.insert(agent_id);
         } else {
-            self.show_toast("Could not detach subagent: daemon is disconnected");
+            self.show_toast("Could not detach the subagent: the daemon is not connected");
         }
     }
 
@@ -6067,7 +6067,7 @@ impl AppState {
             .as_ref()
             .filter(|_| matches!(self.connection, ConnectionState::Connected(_)))
         else {
-            self.show_toast("Archive unavailable: daemon is disconnected");
+            self.show_toast("Not archived: the daemon is not connected");
             return;
         };
         self.archive_label = Some(match self.archive_label {
@@ -6086,7 +6086,7 @@ impl AppState {
             } else {
                 self.archive_failed += 1;
                 self.archive_error
-                    .get_or_insert_with(|| "Daemon is disconnected".into());
+                    .get_or_insert_with(|| "The daemon is not connected".into());
             }
         }
         if self.pending_archives.is_empty() {
@@ -9023,7 +9023,7 @@ impl AppState {
                 .get(&agent_id)
                 .is_some_and(|a| a.snapshot.provider == "codex");
             if !is_codex {
-                self.show_toast("Daybreak requires Codex.");
+                self.show_toast("Daybreak requires Codex");
                 return;
             }
             let arg = text
@@ -9041,7 +9041,7 @@ impl AppState {
                 "on" => true,
                 "off" => false,
                 _ => {
-                    self.show_toast("Use /daybreak on or /daybreak off.");
+                    self.show_toast("Use /daybreak on or /daybreak off");
                     return;
                 }
             };

@@ -23,6 +23,7 @@ use crate::ui::widgets::{
     paint_meter, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     row_galley_top, scroll_with_key, search_field, segmented_control, show_with_end_fades, tooltip,
 };
+use egui::emath::GuiRounding as _;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Key, Layout, Painter, Pos2,
     Rangef, Rect, Response, Sense, Stroke, TextFormat, Ui, UiBuilder, Vec2, text::LayoutJob,
@@ -152,7 +153,7 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     // Exactly as tall as the controls, which is what a scroll area inside takes as its height.
     let row = Vec2::new(bar.width() - 2.0 * MARGIN, control_h);
     // Rounds down the page, which lines the tabs up with the main tab bar.
-    let top = (bar.center().y - control_h * 0.5).round();
+    let top = (bar.center().y - control_h * 0.5).round_to_pixels(ui.pixels_per_point());
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_size(Pos2::new(bar.left() + MARGIN, top), row))
@@ -1284,7 +1285,7 @@ fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
         || state.viewing_provider_subagent.is_some()
         || state.broadcast.active
     {
-        state.show_toast("Open a single conversation to add review comments.");
+        state.show_toast("Open a single conversation to add review comments");
         return false;
     }
     if !state.composer_text.is_empty() {
@@ -1795,7 +1796,7 @@ fn paint_diffstat_bar(
 
     let (add_n, del_n, _) = diffstat_blocks(additions, deletions);
     let start_x = right - TOTAL_W;
-    let top = (cy - BLOCK_H * 0.5).round();
+    let top = (cy - BLOCK_H * 0.5).round_to_pixels(painter.pixels_per_point());
     let neutral = p.foreground.gamma_multiply(0.14);
     for idx in 0..5u8 {
         let color = if idx < add_n {

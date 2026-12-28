@@ -43,6 +43,8 @@ pub enum Ask {
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
+    /// Gives a terminal a name that its programs cannot change.
+    RenameTerminal { terminal_id: String, title: String },
 }
 
 impl Ask {
@@ -121,6 +123,11 @@ impl Ask {
                 "itemId": item_id,
                 "stopToken": stop_token,
             }),
+            Self::RenameTerminal { terminal_id, title } => json!({
+                "type": "terminal.rename.request",
+                "terminalId": terminal_id,
+                "title": title,
+            }),
         };
         message["requestId"] = json!(request_id);
         // The daemon takes an absent field for "not given", and refuses null.
@@ -156,6 +163,15 @@ mod tests {
             json!({ "type": "agent.timeline.search.request", "requestId": "r1", "agentId": "a", "query": "fix" })
         );
         assert_eq!(sent(&find(Some(7)))["cursor"], 7);
+    }
+
+    #[test]
+    fn a_terminal_is_renamed_by_its_id() {
+        let ask = Ask::RenameTerminal { terminal_id: "t".into(), title: "Build".into() };
+        assert_eq!(
+            sent(&ask),
+            json!({ "type": "terminal.rename.request", "requestId": "r1", "terminalId": "t", "title": "Build" })
+        );
     }
 
     #[test]

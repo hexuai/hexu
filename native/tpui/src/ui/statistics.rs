@@ -319,7 +319,7 @@ impl StatisticsPage {
                     state.select_agent(agent);
                     state.active_view = ActiveView::Conversation;
                 } else {
-                    state.show_toast("This agent is no longer in the list.");
+                    state.show_toast("This agent is no longer in the list");
                 }
             }
             Action::UpdatePrices => state.statistics.download_prices(ctx),
@@ -951,11 +951,13 @@ fn columns(rect: Rect, current: Metric) -> (Vec<(Metric, &'static str, f32)>, f3
 fn show_columns(ui: &mut Ui, p: &Palette, current: Metric) {
     let size = Vec2::new(ui.available_width(), ui_row(28.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let font = ui_font(Weight::Medium, 11.5);
+    let at = Pos2::new(rect.left() + 14.0, rect.center().y);
+    paint_cached_text(ui.painter(), at, Align2::LEFT_CENTER, "Name", font.clone(), p.foreground_muted);
     for (metric, name, right) in columns(rect, current).0 {
         let color = if metric == current { p.foreground } else { p.foreground_muted };
         let at = Pos2::new(right, rect.center().y);
-        let font = ui_font(Weight::Medium, 11.5);
-        paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, name, font, color);
+        paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, name, font.clone(), color);
     }
     hairline(ui, p);
 }

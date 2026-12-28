@@ -175,6 +175,12 @@ impl AppState {
                     self.show_toast(format!("Not stopped: {reason}"));
                 }
             }
+            // The daemon sends the list with the new name.
+            Ask::RenameTerminal { .. } => {
+                if let Err(reason) = output {
+                    self.show_toast(format!("Terminal not renamed: {reason}"));
+                }
+            }
         }
     }
 

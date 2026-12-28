@@ -307,7 +307,7 @@ pub(super) fn next_attention(state: &mut AppState) {
         .iter()
         .position(|(id, _)| Some(id.as_str()) == state.selected_agent_id.as_deref());
     if queue.is_empty() || (index.is_some() && queue.len() == 1) {
-        state.show_toast("No other agents need attention.");
+        state.show_toast("No other agents need attention");
         return;
     }
     let next = index.map_or(0, |i| (i + 1) % queue.len());

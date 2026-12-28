@@ -142,7 +142,7 @@ impl AppState {
     /// Archives a workspace, after a question if that stops work or deletes files.
     pub fn ask_to_archive_workspace(&mut self, workspace_id: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Archive unavailable: daemon is disconnected");
+            self.show_toast("Workspace not archived: the daemon is not connected");
             return;
         }
         let Some(workspace) = self.workspaces.get(&workspace_id) else {
@@ -168,7 +168,7 @@ impl AppState {
     /// Takes a project off the list after a question, as its workspaces go with it.
     pub fn ask_to_remove_project(&mut self, project_id: String, name: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Remove unavailable: daemon is disconnected");
+            self.show_toast("Project not removed: the daemon is not connected");
             return;
         }
         let of_project = self.workspaces.values().filter(|w| w.project_id.as_deref() == Some(&project_id));

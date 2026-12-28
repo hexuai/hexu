@@ -67,6 +67,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             .is_some_and(Round::active),
         pinned: true,
         close_label: "Close Agent arena",
+        name: None,
     };
     match rail.show(ui, p, "workspace_arena_tab", (left, cy), std::iter::once(entry)) {
         Some((_, Action::Select)) => state.active_view = ActiveView::Arena,
@@ -78,7 +79,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 state.active_view = ActiveView::Conversation;
             }
         }
-        None => {}
+        Some((_, Action::Rename(_))) | None => {}
     }
     left + rail.width
 }

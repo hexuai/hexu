@@ -618,7 +618,9 @@ pub fn show_tabs(
     let scrolls = if tab_widths.is_empty() {
         chip_total_w + total_gaps > right - left
     } else {
-        !fit_widths(&mut tab_widths, room_for_tabs, NARROWEST)
+        // A single tab has no others to scroll to.
+        let narrowest = if tab_widths.len() == 1 { NARROWEST.min(room_for_tabs.floor()) } else { NARROWEST };
+        !fit_widths(&mut tab_widths, room_for_tabs, narrowest)
     };
     // A strip too short for the arrows keeps the menu.
     let arrows = scrolls && right - left >= 240.0;
@@ -2555,6 +2557,24 @@ struct Tab<'a> {
     vertical: bool,
 }
 
+/// Room after the title of a tab. A cut title runs on below the hidden close button.
+pub(super) const fn title_tail(cut: bool, trailing: f32) -> f32 {
+    if cut { 8.0 } else { trailing }
+}
+
+/// Fades out the end of a cut title where the close button shows.
+pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
+    let solid = tab.with_min_x(tab.right() - CLOSE_W + 3.0);
+    let radius = CornerRadius {
+        ne: 6,
+        se: 6,
+        ..CornerRadius::ZERO
+    };
+    let fade = Rect::from_x_y_ranges(solid.left() - 14.0..=solid.left(), tab.y_range());
+    paint_fade(ui, fade, fill.gamma_multiply(0.0), fill);
+    ui.painter().rect_filled(solid, radius, fill);
+}
+
 fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
     let pin = if state.tab_groups.is_pinned(id) { PIN_W } else { 0.0 };
     let background = if state.agents[id].snapshot.background_tasks() > 0 {
@@ -2667,14 +2687,8 @@ fn show_tab(
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
     let background = entry.snapshot.background_tasks();
     let pinned = state.tab_groups.is_pinned(id);
-    let tail = if pinned || background > 0 {
-        tab_trailing_width(state, id)
-    } else if tab.cut && !tab.vertical {
-        // Let the title extend under the close button to keep its width stable.
-        8.0
-    } else {
-        CLOSE_W
-    };
+    let runs_on = tab.cut && !tab.vertical && !pinned && background == 0;
+    let tail = title_tail(runs_on, tab_trailing_width(state, id));
     paint_truncated_text(
         ui.painter(),
         rect.left() + MARK_W,
@@ -2692,16 +2706,8 @@ fn show_tab(
         let center = Pos2::new(rect.right() - tail + BACKGROUND_W * 0.5, cy);
         paint_background_badge(ui.ctx(), ui.painter(), p, center);
     }
-    if background == 0 && !pinned && hot && tab.cut && !tab.vertical && !(active && bare) {
-        let solid = rect.with_min_x(rect.right() - CLOSE_W + 3.0);
-        let radius = CornerRadius {
-            ne: 6,
-            se: 6,
-            ..CornerRadius::ZERO
-        };
-        let fade = Rect::from_x_y_ranges(solid.left() - 14.0..=solid.left(), rect.y_range());
-        paint_fade(ui, fade, fill.gamma_multiply(0.0), fill);
-        ui.painter().rect_filled(solid, radius, fill);
+    if runs_on && hot && !(active && bare) {
+        cover_title_end(ui, rect, fill);
     }
     if pinned {
         let at = Pos2::new(rect.right() - 31.0, cy);

@@ -1323,6 +1323,16 @@ impl Spacing {
     }
 }
 
+/// What the row that sums up a turn needs below it besides the gap below a user message. That gap
+/// is right for tool calls and too small for text.
+fn gap_below_steps(turn: &[TimelineRow], opts: &TimelineOpts) -> f32 {
+    let next = turn.iter().find(|row| !hidden_by_steps(&row.kind, opts.agent_steps));
+    match next.map(|row| Spacing::of(&row.kind)) {
+        Some(Spacing::Other) => opts.message_gap - Spacing::User.gap_to(Spacing::Other, opts),
+        _ => 0.0,
+    }
+}
+
 /// Where the reply that ends the turn at `start` begins, if the agent did or said anything before
 /// it. The last turn has no reply yet while it is `live`.
 fn folded_until(rows: &[TimelineRow], start: usize, live: bool) -> Option<usize> {
@@ -1803,6 +1813,8 @@ fn show_next_row(
             let end = downstream.iter().position(|row| matches!(row.kind, TimelineRowKind::User { .. }));
             let turn_rows = &downstream[..end.unwrap_or(downstream.len())];
             let active = end.is_none() && ctx.live;
+            let folds = ctx.opts.display == ChatDisplay::CollapseTurns && folded_until(rows, i + 1, ctx.live).is_some();
+            let above = ui.cursor().top();
             match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active) {
                 execution_timeline::Action::Jump(row) => {
                     remember(&turn_key(rows[i].id), true);
@@ -1818,6 +1830,9 @@ fn show_next_row(
                 }
                 execution_timeline::Action::Open => ctx.toggled.set(true),
                 execution_timeline::Action::None => {}
+            }
+            if ui.cursor().top() > above && !folds {
+                ui.add_space(gap_below_steps(turn_rows, &ctx.opts));
             }
         }
         rows[i].last_height = (ui.cursor().top() - top).max(0.5);
@@ -4484,6 +4499,33 @@ mod tests {
         assert_eq!(hidden(Some(AgentStepsLevel::Standard)), [false; 3]);
         assert_eq!(hidden(Some(AgentStepsLevel::Detailed)), [false; 3]);
         assert_eq!(hidden(None), [false; 3]);
+    }
+
+    #[test]
+    fn text_below_the_steps_of_a_turn_gets_the_gap_of_a_message() {
+        let mut opts = TimelineOpts {
+            content_width: 820.0,
+            content_font_size: 15.0,
+            code_font_size: 12.0,
+            auto_expand_reasoning: false,
+            display: ChatDisplay::Full,
+            message_gap: 12.0,
+            tool_gap: 2.0,
+            agent_steps: None,
+            tool_icons: true,
+            open_failed_calls: false,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+        let error = TimelineRow { kind: TimelineRowKind::Error { message: String::new() }, ..tool_row("read") };
+        let rows = [tool_row("read"), error];
+        assert_eq!(gap_below_steps(&rows, &opts), 0.0);
+        assert_eq!(gap_below_steps(&rows[1..], &opts), 10.0);
+        // The call is hidden, so the text is next.
+        opts.agent_steps = Some(AgentStepsLevel::Simple);
+        assert_eq!(gap_below_steps(&rows, &opts), 10.0);
+        assert_eq!(gap_below_steps(&[], &opts), 0.0);
     }
 
     #[test]

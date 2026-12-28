@@ -735,9 +735,9 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
         gauge: None,
     };
     let model_tip = if model.is_none() && known.is_some() {
-        format!("{name} · Provider default")
+        format!("Model: {name} · Provider default")
     } else {
-        format!("Choose model · {label}")
+        format!("Model: {name} · {label}")
     };
     [
         pill(Icon::for_provider(provider), BrandIcon::for_provider(provider), label.clone(), format!("Provider: {label}")),

@@ -2155,10 +2155,10 @@ async fn run_client_loop(
                         backoff = Duration::from_millis(250);
                     }
                     UiCommand::DetachAgent(agent_id) => emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
-                        agent_id, result: Err("Daemon is disconnected".into()),
+                        agent_id, result: Err("The daemon is not connected".into()),
                     }),
                     UiCommand::Archive(target) => emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
-                        target, result: Err("Daemon is disconnected".into()),
+                        target, result: Err("The daemon is not connected".into()),
                     }),
                     // The next connection starts with these.
                     UiCommand::SetAlerts(on) => requests.no_alerts = !on,

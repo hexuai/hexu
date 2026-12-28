@@ -7,6 +7,7 @@ use crate::state::AppState;
 use crate::tabs_layout::{SplitDropZone, TabGroupsState};
 use crate::theme::{Palette, ui_font};
 use crate::ui::widgets::{paint_icon_at, paint_status_indicator, paint_truncated_text};
+use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, CursorIcon, Id, Key, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use fastframe_fonts::Weight;
 
@@ -488,12 +489,12 @@ fn paint_drop_preview(
     );
     let cy = pill.center().y;
     let wire = Rect::from_min_size(
-        Pos2::new(pill.left() + 10.0, (cy - WIRE_H * 0.5).round()),
+        Pos2::new(pill.left() + 10.0, (cy - WIRE_H * 0.5).round_to_pixels(painter.pixels_per_point())),
         Vec2::new(WIRE_W, WIRE_H),
     );
     paint_zone_wireframe(&painter, p, wire, target.zone);
     painter.galley(
-        Pos2::new(wire.right() + 8.0, (cy - galley.size().y * 0.5).round()),
+        Pos2::new(wire.right() + 8.0, (cy - galley.size().y * 0.5).round_to_pixels(painter.pixels_per_point())),
         galley,
         p.foreground,
     );

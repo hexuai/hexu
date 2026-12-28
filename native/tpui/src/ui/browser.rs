@@ -122,6 +122,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         loading: tab.is_loading,
         pinned: false,
         close_label: "Close browser tab",
+        name: None,
     });
     let clicked = rail.show(ui, p, "paseo_browser_tabs_scroll", (left, cy), entries);
     let clicked = clicked.map(|(i, action)| (tabs[i].0.browser_id.clone(), action));
@@ -134,7 +135,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 handle.send(BrowserCommand::SelectTab { browser_id: id });
             }
         }
-        None => {}
+        Some((_, Action::Rename(_))) | None => {}
     }
     left + rail.width
 }
@@ -254,7 +255,7 @@ fn show_navigation_bar(
             });
         }
         if ext_clicked && let Err(err) = open_external_url(&tab.url) {
-            state.show_toast(format!("Could not open external browser: {err}"));
+            state.show_toast(format!("Could not open the browser: {err}"));
         }
     }
 

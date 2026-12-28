@@ -33,6 +33,7 @@ use crate::ui::widgets::{
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
     submenu_row,
 };
+use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
@@ -1336,7 +1337,7 @@ fn show_folders(
                 const BAR_W: f32 = 120.0;
                 let left = names_end - BAR_W;
                 if matches!(size, FolderSize::Known(_)) {
-                    let at = Pos2::new(left, (cy - 2.0).round());
+                    let at = Pos2::new(left, (cy - 2.0).round_to_pixels(ui.pixels_per_point()));
                     let bar = Rect::from_min_size(at, Vec2::new(BAR_W, 4.0));
                     paint_meter(ui, p, bar, share(row.bytes(), largest), p.meter());
                 }
@@ -2620,10 +2621,10 @@ fn paint_tile(
     let mut scrubbing = false;
     if let Some(graph) = &tile.graph {
         let foot_top = match &tile.foot {
-            Foot::Meter(_, _) => (rect.bottom() - 22.0).round(),
-            Foot::Text(_) => (rect.bottom() - 26.0).round(),
+            Foot::Meter(_, _) => (rect.bottom() - 22.0).round_to_pixels(ui.pixels_per_point()),
+            Foot::Text(_) => (rect.bottom() - 26.0).round_to_pixels(ui.pixels_per_point()),
         };
-        let graph_top = (rect.top() + ui_row(58.0)).round();
+        let graph_top = (rect.top() + ui_row(58.0)).round_to_pixels(ui.pixels_per_point());
         if foot_top - graph_top >= 12.0 {
             let graph_rect = Rect::from_min_max(
                 Pos2::new(x, graph_top),
@@ -2685,7 +2686,7 @@ fn paint_tile(
                     );
                     let pw = (galley.size().x + 8.0).ceil();
                     let prect = Rect::from_min_size(
-                        Pos2::new(pill_right - pw, (label_y - 8.0).round()),
+                        Pos2::new(pill_right - pw, (label_y - 8.0).round_to_pixels(ui.pixels_per_point())),
                         Vec2::new(pw, 16.0),
                     );
                     painter.rect_filled(prect, CornerRadius::same(4), hover_fill(p));
@@ -2697,7 +2698,7 @@ fn paint_tile(
     match &tile.foot {
         Foot::Meter(share, color) => {
             let bar = Rect::from_min_size(
-                Pos2::new(x, (rect.bottom() - 18.0).round()),
+                Pos2::new(x, (rect.bottom() - 18.0).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(max, 4.0),
             );
             paint_meter(ui, p, bar, *share, *color);
@@ -2870,7 +2871,7 @@ fn show_listening_ports_bar(
                 );
                 break;
             }
-            let crect = Rect::from_min_size(Pos2::new(x, (cy - 10.0).round()), Vec2::new(cw, 20.0));
+            let crect = Rect::from_min_size(Pos2::new(x, (cy - 10.0).round_to_pixels(ui.pixels_per_point())), Vec2::new(cw, 20.0));
             let resp = ui
                 .interact(crect, slot.id.with(("port", item.port)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3010,7 +3011,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         let bar_right = rect.right() - 16.0;
         let bar_w = (bar_right - bar_left).max(1.0);
         let bar_h = 18.0;
-        let bar_top = (cy - bar_h * 0.5).round();
+        let bar_top = (cy - bar_h * 0.5).round_to_pixels(ui.pixels_per_point());
         let bar_bg = Rect::from_min_size(Pos2::new(bar_left, bar_top), Vec2::new(bar_w, bar_h));
         ui.painter()
             .rect_filled(bar_bg, CornerRadius::same(4), neutral_fill(p));
@@ -3121,7 +3122,7 @@ fn show_folder_footprint_bar(
         let bar_right = rect.right() - 16.0;
         let bar_w = (bar_right - bar_left).max(1.0);
         let bar_h = 18.0;
-        let bar_top = (cy - bar_h * 0.5).round();
+        let bar_top = (cy - bar_h * 0.5).round_to_pixels(ui.pixels_per_point());
         let bar_bg = Rect::from_min_size(Pos2::new(bar_left, bar_top), Vec2::new(bar_w, bar_h));
         ui.painter()
             .rect_filled(bar_bg, CornerRadius::same(4), neutral_fill(p));
@@ -3260,7 +3261,7 @@ fn show_process_inspector(
             .layout_no_wrap(label.to_owned(), ui_mono(10.5), p.foreground_muted);
         let pw = (g.size().x + 12.0).ceil();
         let prect = Rect::from_min_size(
-            Pos2::new(btn_right - pw, (y - 9.0).round()),
+            Pos2::new(btn_right - pw, (y - 9.0).round_to_pixels(ui.pixels_per_point())),
             Vec2::new(pw, 18.0),
         );
         let resp = ui
@@ -3320,7 +3321,7 @@ fn show_process_inspector(
             .layout_no_wrap("Copy cwd".to_owned(), ui_mono(10.5), p.foreground_muted);
         let pw = (g.size().x + 12.0).ceil();
         let prect = Rect::from_min_size(
-            Pos2::new(cwd_right - pw, (y - 9.0).round()),
+            Pos2::new(cwd_right - pw, (y - 9.0).round_to_pixels(ui.pixels_per_point())),
             Vec2::new(pw, 18.0),
         );
         let resp = ui
@@ -3388,7 +3389,7 @@ fn show_process_inspector(
                 if cx + w > right {
                     break;
                 }
-                let prect = Rect::from_min_size(Pos2::new(cx, (y - 8.5).round()), Vec2::new(w, 17.0));
+                let prect = Rect::from_min_size(Pos2::new(cx, (y - 8.5).round_to_pixels(ui.pixels_per_point())), Vec2::new(w, 17.0));
                 let resp = ui
                     .interact(prect, slot.id.with(("insp_port", info.pid, port)), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3667,7 +3668,7 @@ fn show_row(
         let pw = (galley.size().x + 10.0).ceil();
         if right - pw - 8.0 > left + 80.0 {
             let prect = Rect::from_min_size(
-                Pos2::new(right - pw, (cy - 8.0).round()),
+                Pos2::new(right - pw, (cy - 8.0).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(pw, 16.0),
             );
             ui.painter()
@@ -3811,7 +3812,7 @@ pub fn end_button(
         .layout_no_wrap(label.to_owned(), font, p.status_danger);
     let size = Vec2::new((galley.size().x + 16.0).ceil(), 22.0);
     let right = row.right() - 6.0;
-    let button = Rect::from_min_size(Pos2::new(right - size.x, (cy - 11.0).round()), size);
+    let button = Rect::from_min_size(Pos2::new(right - size.x, (cy - 11.0).round_to_pixels(ui.pixels_per_point())), size);
     let resp = ui.interact(button, id.with("confirm"), Sense::click());
     let alpha = if resp.hovered() { 0.28 } else { 0.16 };
     ui.painter().rect(
@@ -3907,7 +3908,7 @@ fn paint_figures(
         let spark_peak = owner_hist.map_or(0.0f32, |h| h.iter().copied().fold(0.0f32, f32::max));
         if let Some(hist) = owner_hist.filter(|_| spark_peak >= 0.5) {
             let spark_rect = Rect::from_min_size(
-                Pos2::new(left, (cy - 6.0).round()),
+                Pos2::new(left, (cy - 6.0).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(BAR_W, 12.0),
             );
             let vals: Vec<f32> = hist.iter().copied().collect();
@@ -3927,7 +3928,7 @@ fn paint_figures(
             );
         } else if !idle {
             let bar = Rect::from_min_size(
-                Pos2::new(left, (cy - 2.0).round()),
+                Pos2::new(left, (cy - 2.0).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(BAR_W, 4.0),
             );
             let share = row.cpu / list.full_bar;
