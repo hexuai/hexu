@@ -4,16 +4,20 @@ import os from "node:os";
 import path from "node:path";
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "porffor-fs-watch-"));
-const deadline = setTimeout(() => assert.fail("a file event did not arrive"), 5000);
 const events = [];
+const deadline = setTimeout(() => assert.fail(`a file event did not arrive (seen: ${JSON.stringify(events)})`), 5000);
 let wake = () => {};
 // Unreferenced: only the deadline timer keeps the process alive, as in the daemon.
 const watcher = fs.watch(directory, { persistent: false }, (type, name) => {
-  events.push(`${type} ${name}`);
+  events.push(`${type} ${typeof name === "string" ? name.normalize("NFC") : name}`);
   wake();
 });
-const seen = async (event) => {
-  while (!events.includes(event)) await new Promise((resolve) => { wake = resolve; });
+if (process.platform === "darwin") {
+  // macOS FSEvents starts its background stream asynchronously.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+}
+const seen = async (...expected) => {
+  while (!expected.some((event) => events.includes(event))) await new Promise((resolve) => { wake = resolve; });
   events.length = 0;
 };
 
@@ -29,7 +33,10 @@ try {
   const created = seen("rename zażółć.txt");
   fs.writeFileSync(file, "");
   await created;
-  const changed = seen("change zażółć.txt");
+  // macOS FSEvents keeps the create flag set on rapid writes, reporting rename or change.
+  const changed = process.platform === "darwin"
+    ? seen("change zażółć.txt", "rename zażółć.txt")
+    : seen("change zażółć.txt");
   fs.writeFileSync(file, "text");
   await changed;
   const deleted = seen("rename zażółć.txt");

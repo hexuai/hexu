@@ -12,7 +12,7 @@ Each fix is one commit on its own branch, checked out under `.scratch/porf-up/`;
 `fs-watch` is stacked on `process-signals`. Each reproduction in
 `.scratch/porf-up/repro/` was compiled and run on untouched `728a70c` and on the branch.
 Reproductions and patches here target alpha 28. On alpha 30 only patches `01`, `04`, `05`,
-`06`, `08`, `10`, `11`, `13`, `26`, `27` and `28` remain in `patches/porffor/`
+`06`, `08`, `10`, `11`, `13`, `26`, `27`, `28` and `29` remain in `patches/porffor/`
 ([verdicts](porffor-port.md#porffor-alpha-30)); the others are in git history.
 
 | Branch | Reproduction | Node | `728a70c` | Branch |

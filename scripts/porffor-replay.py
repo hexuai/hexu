@@ -38,7 +38,14 @@ def observe(command):
             )
 
             def encode(data):
-                normalized = data.replace(os.fsencode(folder), b"<PASEO_HOME>")
+                normalized = data
+                if os.sep == "\\":
+                    # Normalize JSON-escaped and double-escaped Windows paths too.
+                    once = folder.replace("\\", "\\\\")
+                    twice = once.replace("\\", "\\\\")
+                    normalized = normalized.replace(os.fsencode(twice), b"<PASEO_HOME>")
+                    normalized = normalized.replace(os.fsencode(once), b"<PASEO_HOME>")
+                normalized = normalized.replace(os.fsencode(folder), b"<PASEO_HOME>")
                 return base64.b64encode(normalized).decode("ascii")
 
             observations.append({

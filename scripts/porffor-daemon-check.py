@@ -6,16 +6,23 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.request import Request, urlopen
 
 
+IS_WIN = sys.platform == "win32"
+
+
 def check(binary, terminal_restart, web_ui, builtins):
-    with tempfile.TemporaryDirectory(prefix="paseo-porffor-daemon-") as folder:
+    temp_kwargs = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
+    with tempfile.TemporaryDirectory(prefix="paseo-porffor-daemon-", **temp_kwargs) as folder:
         home = Path(folder)
-        env = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
-               if key in os.environ}
+        keep = ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+        if IS_WIN:
+            keep += ("SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "PATHEXT", "PROGRAMDATA", "LOCALAPPDATA", "APPDATA")
+        env = {key: os.environ[key] for key in keep if key in os.environ}
         env.update(HOME=folder, USERPROFILE=folder, PASEO_HOME=folder,
                    PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD="0", PASEO_DICTATION_ENABLED="0",
                    PASEO_VOICE_MODE_ENABLED="0", NO_COLOR="1", TERM="dumb")
@@ -29,10 +36,15 @@ def check(binary, terminal_restart, web_ui, builtins):
         if web_ui:
             command("daemon", "config", "set", "features.webUi.enabled", "true")
         output = home / "startup.log"
+        popen_kwargs = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if IS_WIN
+            else {"start_new_session": True}
+        )
         with output.open("w") as log:
             process = subprocess.Popen([binary, "daemon", "run"], env=env, cwd=home,
                                        stdout=log, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
+                                       **popen_kwargs)
         try:
             deadline = time.monotonic() + 90
             while "Listening on " not in output.read_text():
@@ -85,7 +97,8 @@ def check(binary, terminal_restart, web_ui, builtins):
                 terminal = "porffor-smoke-terminal"
                 marker = "paseo-porffor-terminal-restart"
                 command("terminal", "create", "--cwd", str(workspace), "--name", terminal)
-                command("terminal", "send-keys", terminal, f"printf '%s\\n' {marker}", "Enter")
+                send_cmd = f"echo {marker}" if IS_WIN else f"printf '%s\\n' {marker}"
+                command("terminal", "send-keys", terminal, send_cmd, "Enter")
                 command("daemon", "restart", "--timeout", "45", timeout=55)
                 after = status()
                 if after.get("pid") != before.get("pid") or after["workerPid"] == before["workerPid"]:
@@ -109,7 +122,10 @@ def check(binary, terminal_restart, web_ui, builtins):
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, 9)
+                    if IS_WIN:
+                        process.kill()
+                    else:
+                        os.killpg(process.pid, 9)
                     process.wait()
         print("Daemon started, served CLI requests, and shut down")
         return 0

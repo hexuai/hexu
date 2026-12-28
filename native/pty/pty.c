@@ -12,6 +12,391 @@
  * returns native code never touches the closure again. The slot is freed by
  * whichever of release, io and waiter finishes last.
  */
+#if defined(_WIN32)
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PTY_API __declspec(dllexport)
+#define PTY_MAX_SLOTS 256
+#define PTY_EXIT_UNKNOWN (-1)
+
+typedef void (*pty_event_cb)(int32_t kind, int32_t code, int32_t signal,
+                             const uint8_t *data, size_t len, void *ctx);
+
+struct pty_slot {
+  int in_use;
+  DWORD pid;
+  HANDLE hProcess;
+  HPCON hPC;
+  HANDLE hInWrite;
+  HANDLE hOutRead;
+  int started;
+  int child_gone;
+  int exited;
+  int32_t exit_code;
+  int released;
+  int waiter_done;
+};
+
+static CRITICAL_SECTION g_cs;
+static INIT_ONCE g_cs_once = INIT_ONCE_STATIC_INIT;
+static struct pty_slot g_slots[PTY_MAX_SLOTS];
+
+static BOOL CALLBACK init_cs_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once; (void)param; (void)ctx;
+  InitializeCriticalSection(&g_cs);
+  return TRUE;
+}
+
+static void lock_slots(void) {
+  InitOnceExecuteOnce(&g_cs_once, init_cs_cb, NULL, NULL);
+  EnterCriticalSection(&g_cs);
+}
+
+static void unlock_slots(void) { LeaveCriticalSection(&g_cs); }
+
+static struct pty_slot *slot_get(int32_t handle) {
+  if (handle < 0 || handle >= PTY_MAX_SLOTS || !g_slots[handle].in_use)
+    return NULL;
+  return &g_slots[handle];
+}
+
+static void slot_maybe_free(struct pty_slot *s) {
+  if (!(s->released && (!s->started || s->waiter_done)))
+    return;
+  if (s->hPC) { ClosePseudoConsole(s->hPC); s->hPC = NULL; }
+  if (s->hInWrite) { CloseHandle(s->hInWrite); s->hInWrite = NULL; }
+  if (s->hOutRead) { CloseHandle(s->hOutRead); s->hOutRead = NULL; }
+  if (s->hProcess) { CloseHandle(s->hProcess); s->hProcess = NULL; }
+  memset(s, 0, sizeof *s);
+}
+
+static wchar_t *utf8_to_wide(const char *s, size_t len) {
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, NULL, 0);
+  wchar_t *w = (wchar_t *)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+  if (!w) return NULL;
+  if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, s, (int)len, w, wlen);
+  w[wlen] = 0;
+  return w;
+}
+
+static int append_quoted_arg(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *arg) {
+  size_t alen = wcslen(arg);
+  int need_quote = alen == 0;
+  for (size_t i = 0; i < alen && !need_quote; i++) {
+    if (arg[i] == L' ' || arg[i] == L'\t' || arg[i] == L'"') need_quote = 1;
+  }
+  size_t worst = *len + alen * 2 + 4;
+  if (worst > *cap) {
+    size_t ncap = *cap ? *cap * 2 : 256;
+    while (ncap < worst) ncap *= 2;
+    wchar_t *nb = (wchar_t *)realloc(*buf, ncap * sizeof(wchar_t));
+    if (!nb) return -1;
+    *buf = nb;
+    *cap = ncap;
+  }
+  if (*len > 0) (*buf)[(*len)++] = L' ';
+  if (!need_quote) {
+    memcpy(*buf + *len, arg, alen * sizeof(wchar_t));
+    *len += alen;
+    (*buf)[*len] = 0;
+    return 0;
+  }
+  (*buf)[(*len)++] = L'"';
+  size_t bs = 0;
+  for (size_t i = 0; i < alen; i++) {
+    if (arg[i] == L'\\') {
+      bs++;
+    } else if (arg[i] == L'"') {
+      for (size_t k = 0; k < bs * 2 + 1; k++) (*buf)[(*len)++] = L'\\';
+      (*buf)[(*len)++] = L'"';
+      bs = 0;
+    } else {
+      for (size_t k = 0; k < bs; k++) (*buf)[(*len)++] = L'\\';
+      bs = 0;
+      (*buf)[(*len)++] = arg[i];
+    }
+  }
+  for (size_t k = 0; k < bs * 2; k++) (*buf)[(*len)++] = L'\\';
+  (*buf)[(*len)++] = L'"';
+  (*buf)[*len] = 0;
+  return 0;
+}
+
+static wchar_t *build_cmdline(const uint8_t *argv_blob, size_t argv_len) {
+  wchar_t *cmd = NULL;
+  size_t len = 0, cap = 0, pos = 0;
+  while (pos < argv_len) {
+    size_t start = pos;
+    while (pos < argv_len && argv_blob[pos] != 0) pos++;
+    wchar_t *w = utf8_to_wide((const char *)argv_blob + start, pos - start);
+    if (!w) { free(cmd); return NULL; }
+    int rc = append_quoted_arg(&cmd, &len, &cap, w);
+    free(w);
+    if (rc < 0) { free(cmd); return NULL; }
+    if (pos < argv_len) pos++;
+  }
+  return cmd;
+}
+
+static wchar_t *build_env_block(const uint8_t *env_blob, size_t env_len) {
+  if (env_len == 0) return NULL;
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, (const char *)env_blob, (int)env_len, NULL, 0);
+  wchar_t *w = (wchar_t *)malloc(((size_t)wlen + 2) * sizeof(wchar_t));
+  if (!w) return NULL;
+  MultiByteToWideChar(CP_UTF8, 0, (const char *)env_blob, (int)env_len, w, wlen);
+  w[wlen] = 0;
+  w[wlen + 1] = 0;
+  return w;
+}
+
+static DWORD WINAPI waiter_thread_win(LPVOID arg) {
+  struct pty_slot *s = (struct pty_slot *)arg;
+  lock_slots();
+  HANDLE hProc = s->hProcess;
+  unlock_slots();
+  WaitForSingleObject(hProc, INFINITE);
+  DWORD code = 0;
+  int32_t exit_code = GetExitCodeProcess(hProc, &code) ? (int32_t)code : PTY_EXIT_UNKNOWN;
+  lock_slots();
+  s->child_gone = 1;
+  s->exit_code = exit_code;
+  HPCON hPC = s->hPC;
+  s->hPC = NULL;
+  unlock_slots();
+  if (hPC) ClosePseudoConsole(hPC);
+  lock_slots();
+  s->exited = 1;
+  s->waiter_done = 1;
+  slot_maybe_free(s);
+  unlock_slots();
+  return 0;
+}
+
+PTY_API int32_t pty_spawn_cstr(const char *file, const uint8_t *argv, size_t argv_len,
+                               const uint8_t *env, size_t env_len, const char *cwd,
+                               uint32_t cols, uint32_t rows) {
+  (void)file;
+  wchar_t *cmdline = build_cmdline(argv, argv_len);
+  wchar_t *env_block = build_env_block(env, env_len);
+  wchar_t *cwd_w = (cwd && cwd[0]) ? utf8_to_wide(cwd, strlen(cwd)) : NULL;
+  int32_t result = -ENOMEM;
+  HANDLE hInRead = NULL, hInWrite = NULL, hOutRead = NULL, hOutWrite = NULL;
+  HPCON hPC = NULL;
+  LPPROC_THREAD_ATTRIBUTE_LIST attrList = NULL;
+  struct pty_slot *slot = NULL;
+  int32_t handle = -1;
+
+  if (!cmdline) goto out;
+
+  lock_slots();
+  for (int i = 0; i < PTY_MAX_SLOTS; i++) {
+    if (!g_slots[i].in_use) {
+      handle = i;
+      slot = &g_slots[i];
+      slot->in_use = 1;
+      break;
+    }
+  }
+  unlock_slots();
+  if (!slot) { result = -EMFILE; goto out; }
+
+  if (!CreatePipe(&hInRead, &hInWrite, NULL, 0) || !CreatePipe(&hOutRead, &hOutWrite, NULL, 0)) {
+    result = -EIO;
+    goto fail;
+  }
+
+  COORD size = { (SHORT)cols, (SHORT)rows };
+  HRESULT hr = CreatePseudoConsole(size, hInRead, hOutWrite, 0, &hPC);
+  CloseHandle(hInRead); hInRead = NULL;
+  CloseHandle(hOutWrite); hOutWrite = NULL;
+  if (FAILED(hr)) { result = -EIO; goto fail; }
+
+  SIZE_T attrSize = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &attrSize);
+  attrList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attrSize);
+  if (!attrList || !InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize) ||
+      !UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hPC, sizeof(hPC), NULL, NULL)) {
+    result = -EIO;
+    goto fail;
+  }
+
+  STARTUPINFOEXW siEx;
+  memset(&siEx, 0, sizeof siEx);
+  siEx.StartupInfo.cb = sizeof siEx;
+  siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  siEx.lpAttributeList = attrList;
+
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  DWORD flags = EXTENDED_STARTUPINFO_PRESENT | (env_block ? CREATE_UNICODE_ENVIRONMENT : 0);
+  if (!CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, flags, env_block, cwd_w, &siEx.StartupInfo, &pi)) {
+    DWORD err = GetLastError();
+    result = (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? -ENOENT : -EACCES;
+    goto fail;
+  }
+  CloseHandle(pi.hThread);
+
+  lock_slots();
+  slot->pid = pi.dwProcessId;
+  slot->hProcess = pi.hProcess;
+  slot->hPC = hPC;
+  slot->hInWrite = hInWrite;
+  slot->hOutRead = hOutRead;
+  unlock_slots();
+  hPC = NULL; hInWrite = NULL; hOutRead = NULL;
+  slot = NULL;
+  result = handle;
+
+fail:
+  if (attrList) { DeleteProcThreadAttributeList(attrList); free(attrList); }
+  if (hPC) ClosePseudoConsole(hPC);
+  if (hInRead) CloseHandle(hInRead);
+  if (hInWrite) CloseHandle(hInWrite);
+  if (hOutRead) CloseHandle(hOutRead);
+  if (hOutWrite) CloseHandle(hOutWrite);
+  if (slot) { lock_slots(); memset(slot, 0, sizeof *slot); unlock_slots(); }
+out:
+  free(cmdline);
+  free(env_block);
+  free(cwd_w);
+  return result;
+}
+
+PTY_API int32_t pty_start_polling(int32_t handle) {
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  if (!s || s->started || s->released) { unlock_slots(); return -EBADF; }
+  HANDLE hThread = CreateThread(NULL, 0, waiter_thread_win, s, 0, NULL);
+  if (!hThread) {
+    TerminateProcess(s->hProcess, 1);
+    s->child_gone = 1;
+    unlock_slots();
+    return -EAGAIN;
+  }
+  CloseHandle(hThread);
+  s->started = 1;
+  unlock_slots();
+  return 0;
+}
+
+PTY_API int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t status[2]) {
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  if (!s || s->released || !s->hOutRead || !s->started) { unlock_slots(); return -EBADF; }
+  DWORD avail = 0;
+  BOOL peekOk = PeekNamedPipe(s->hOutRead, NULL, 0, NULL, &avail, NULL);
+  if (peekOk && avail > 0) {
+    DWORD toRead = avail < len ? avail : len;
+    DWORD got = 0;
+    BOOL readOk = ReadFile(s->hOutRead, out, toRead, &got, NULL);
+    unlock_slots();
+    return readOk ? (int32_t)got : 0;
+  }
+  int32_t result = 0;
+  if (s->exited) {
+    status[0] = s->exit_code;
+    status[1] = 0;
+    if (s->hPC) { ClosePseudoConsole(s->hPC); s->hPC = NULL; }
+    if (s->hInWrite) { CloseHandle(s->hInWrite); s->hInWrite = NULL; }
+    if (s->hOutRead) { CloseHandle(s->hOutRead); s->hOutRead = NULL; }
+    result = -1;
+  }
+  unlock_slots();
+  return result;
+}
+
+PTY_API void pty_release(int32_t handle, pty_event_cb cb, void *ctx) {
+  (void)cb; (void)ctx;
+  HPCON hPC = NULL;
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  if (s && !s->released) {
+    s->released = 1;
+    hPC = s->hPC;
+    s->hPC = NULL;
+    slot_maybe_free(s);
+  }
+  unlock_slots();
+  if (hPC) ClosePseudoConsole(hPC);
+}
+
+PTY_API int32_t pty_write(int32_t handle, const uint8_t *data, size_t len) {
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  int32_t rc = 0;
+  if (!s || s->released) rc = -EBADF;
+  else if (!s->hInWrite || s->exited) rc = -EIO;
+  else if (len > 0) {
+    DWORD written = 0;
+    if (!WriteFile(s->hInWrite, data, (DWORD)len, &written, NULL)) rc = -EIO;
+  }
+  unlock_slots();
+  return rc;
+}
+
+PTY_API int32_t pty_resize(int32_t handle, uint32_t cols, uint32_t rows) {
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  int32_t rc = 0;
+  if (!s || s->released) rc = -EBADF;
+  else if (!s->hPC) rc = -EIO;
+  else {
+    COORD size = { (SHORT)cols, (SHORT)rows };
+    rc = SUCCEEDED(ResizePseudoConsole(s->hPC, size)) ? 0 : -EIO;
+  }
+  unlock_slots();
+  return rc;
+}
+
+PTY_API int32_t pty_kill(int32_t handle, int32_t sig) {
+  (void)sig;
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  int32_t rc = 0;
+  if (!s || s->released) rc = -EBADF;
+  else if (s->child_gone || !s->hProcess) rc = -ESRCH;
+  else rc = TerminateProcess(s->hProcess, 1) ? 0 : -EPERM;
+  unlock_slots();
+  return rc;
+}
+
+PTY_API int32_t pty_pid(int32_t handle) {
+  lock_slots();
+  struct pty_slot *s = slot_get(handle);
+  int32_t pid = s ? (int32_t)s->pid : -EBADF;
+  unlock_slots();
+  return pid;
+}
+
+PTY_API int32_t pty_signal_number(const uint8_t *name, size_t len) {
+  static const struct { const char *n; int num; } sigs[] = {
+    {"SIGHUP", 1}, {"SIGINT", 2}, {"SIGQUIT", 3}, {"SIGKILL", 9}, {"SIGTERM", 15}
+  };
+  for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+    if (strlen(sigs[i].n) == len && memcmp(sigs[i].n, name, len) == 0) return sigs[i].num;
+  }
+  return -EINVAL;
+}
+
+PTY_API int32_t pty_strerror(int32_t code, uint8_t *out, size_t out_len) {
+  const char *msg = strerror(code);
+  if (!msg) msg = "unknown error";
+  size_t n = strlen(msg);
+  if (n > out_len) n = out_len;
+  memcpy(out, msg, n);
+  return (int32_t)n;
+}
+
+#else /* !_WIN32 */
+
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -820,3 +1205,5 @@ int32_t pty_detach_session(const uint8_t *log_path, size_t len) {
   close(fd);
   return rc;
 }
+
+#endif /* !_WIN32 */

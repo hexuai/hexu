@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-const child = spawn('/bin/cat', [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const child = process.platform === 'win32'
+  ? spawn('node', ['-e', 'process.stdin.pipe(process.stdout)'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  : spawn('/bin/cat', [], { stdio: ['pipe', 'pipe', 'inherit'] });
 const reader = Readable.toWeb(child.stdout).getReader();
 const writer = Writable.toWeb(child.stdin).getWriter();
 try {
