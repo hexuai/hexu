@@ -1630,6 +1630,26 @@ mod tests {
     }
 
     #[test]
+    fn accounts_outside_the_folder_of_their_plugin_are_found() {
+        let temp = Temp::new("account-homes");
+        let paseo = temp.0.join("paseo");
+        let inside = paseo.join("paseo-subscriptions/data/homes/codex-1a2b");
+        let state = serde_json::json!({ "accounts": [
+            { "family": "claude", "home": "/h/.claude-config/claude-a", "auth": "x" },
+            { "family": "claude" },
+            { "family": "claude", "home": "relative" },
+            { "family": "codex", "home": inside },
+            { "family": "grok", "home": "/h/grok" },
+        ] });
+        temp.write("paseo/paseo-subscriptions/data/state.json", state.to_string());
+        let homes = homes_of_accounts(&paseo);
+        let of_agents: Vec<_> = homes.iter().filter(|(provider, _)| *provider != "paseo").collect();
+        assert_eq!(of_agents, [&("claude", PathBuf::from("/h/.claude-config/claude-a"))]);
+        temp.write("paseo/paseo-subscriptions/data/state.json", "no JSON");
+        assert_eq!(homes_of_accounts(&paseo).len(), 3);
+    }
+
+    #[test]
     fn only_the_first_run_shows_a_part_of_the_items() {
         let temp = Temp::new("runs");
         temp.write(&format!("one/projects/-w-app/{ONE}.jsonl"), "{}\n");

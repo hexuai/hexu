@@ -423,13 +423,17 @@ impl AgentGraph {
 
     /// Saves what is known about an agent.
     pub fn keep(&mut self, agents: &HashMap<String, AgentEntry>, id: &str) {
-        let Some(entry) = self.entry(agents, id).map(store::retired) else { return };
+        let Some(kept) = self.kept(agents, id) else { return };
+        self.known.insert(id.to_owned(), kept.0.clone());
+        if let Some(memory) = &self.memory {
+            memory.keep(vec![kept]);
+        }
+    }
+
+    fn kept(&self, agents: &HashMap<String, AgentEntry>, id: &str) -> Option<Kept> {
         // One that could not be read is asked for again next time.
         let history = self.histories.get(id).filter(|history| history.read.entries > 0);
-        if let Some(memory) = &self.memory {
-            memory.keep(vec![(entry.clone(), history.cloned())]);
-        }
-        self.known.insert(id.to_owned(), entry);
+        Some((store::retired(self.entry(agents, id)?), history.cloned()))
     }
 
     /// Answers that were on their way are lost.
@@ -1450,6 +1454,122 @@ mod tests {
         assert_eq!(graph.next_reads(&agents, later).len(), 1);
     }
 
+    /// A database that is removed at the end.
+    struct Temp(std::path::PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            Self(std::env::temp_dir().join(format!("tpui-graph-{name}-{}.db", std::process::id())))
+        }
+
+        /// A graph with what is kept about the agents of `server`, as after a start of the app.
+        fn recall(&self, server: &str) -> AgentGraph {
+            let mut graph = AgentGraph::default();
+            graph.take(store::Store::open(&self.0, server).unwrap().recall(10).unwrap());
+            graph.agents_listed();
+            graph
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            for end in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{end}", self.0.display()));
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_that_paseo_no_longer_lists_stays_with_its_history() {
+        let temp = Temp::new("kept");
+        let mut agents = agents(&[("a", "p", None), ("b", "p", Some("a")), ("c", "q", None)]);
+        let first = agents["a"].updated_secs.unwrap();
+        let mut graph = AgentGraph::default();
+        let read = HistoryRead {
+            entries: 40,
+            growth: vec![(first - 60, 10), (first, 40)],
+            talks: vec![said(Speaker::Agent("a".into()), first), said(Speaker::Titled("Title of c".into()), first)],
+            end: Some(TimelineCursor { epoch: "e".into(), seq: 40 }),
+            ..Default::default()
+        };
+        graph.learn("b".into(), Some(read));
+        graph.learn("c".into(), None);
+        let mut kept = store::Store::open(&temp.0, "here").unwrap();
+        kept.keep(["a", "b", "c"].map(|id| graph.kept(&agents, id).unwrap()).into(), 77);
+        // An agent that is only listed again keeps its history.
+        kept.keep(vec![(store::retired(&agents["b"]), None)], 78);
+
+        // Paseo lists none but a new one.
+        agents.retain(|_, _| false);
+        agents.extend(self::agents(&[("new", "p", None)]));
+        let mut graph = temp.recall("here");
+        assert_eq!(graph.archive_since(), Some(78 - LOOK_BACK));
+        graph.sync(&agents);
+        let galaxy = &graph.galaxy;
+        let body = |id: &str| &galaxy.bodies[galaxy.find(id).unwrap()];
+        assert_eq!(galaxy.bodies.len(), 4);
+        assert_eq!((body("b").entries, body("b").entries_at(first - 30)), (Some(40), 10.0));
+        assert_eq!((body("b").title.as_str(), body("b").archived, body("new").archived), ("Title of b", true, false));
+        assert_eq!((galaxy.systems[body("c").system].name.as_str(), body("c").heat), ("q", 0.0));
+        assert_eq!(galaxy.links.iter().filter(|link| link.kind == LinkKind::Started).count(), 1);
+        assert_eq!(galaxy.totals(i64::MAX).messages, 2);
+        // What was read is not asked for again, and what could not be read is.
+        let asked: Vec<_> = graph.next_reads(&agents, Instant::now()).into_iter().map(|(id, _)| id).collect();
+        assert!(asked.contains(&"c".to_owned()) && !asked.contains(&"b".to_owned()), "{asked:?}");
+
+        assert!(temp.recall("elsewhere").known.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(temp.0.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn known_agents_wait_until_the_active_ones_are_listed() {
+        let agents = agents(&[("a", "p", None), ("b", "p", None)]);
+        let mut graph = AgentGraph::default();
+        graph.keep(&agents, "a");
+        graph.sync(&HashMap::new());
+        assert!(graph.galaxy.bodies.is_empty());
+        graph.agents_listed();
+        graph.sync(&agents);
+        assert_eq!((graph.galaxy.bodies.len(), graph.archived.len()), (2, 0));
+        // One that goes away is archived. The graph never read the other one.
+        graph.sync(&HashMap::new());
+        assert_eq!(graph.archived.keys().collect::<Vec<_>>(), ["a"]);
+        graph.reset_host();
+        graph.sync(&HashMap::new());
+        assert!(graph.galaxy.bodies.is_empty());
+    }
+
+    #[test]
+    fn a_history_that_was_lost_and_begun_anew_keeps_what_was_known() {
+        let mut graph = AgentGraph::default();
+        let read = |entries, growth: &[(i64, u64)], talks: &[i64]| HistoryRead {
+            entries,
+            growth: growth.to_vec(),
+            talks: talks.iter().map(|at| said(Speaker::You, *at)).collect(),
+            end: Some(TimelineCursor { epoch: "e".into(), seq: entries }),
+            ..Default::default()
+        };
+        graph.learn("a".into(), Some(read(50, &[(100, 20), (200, 50)], &[100, 200])));
+        let known = |graph: &AgentGraph| {
+            let history = &graph.histories["a"];
+            (history.read.entries, history.heard[&Speaker::You].times.clone())
+        };
+        graph.learn("a".into(), Some(HistoryRead::default()));
+        assert_eq!(known(&graph), (50, vec![100, 200]));
+        // The end of the old history was imported again, and one message is new.
+        graph.learn("a".into(), Some(read(3, &[(200, 2), (300, 3)], &[200, 300])));
+        assert_eq!(known(&graph), (50, vec![100, 200, 300]));
+        assert_eq!(graph.histories["a"].read.growth, [(100, 20), (200, 50), (300, 50)]);
+        assert_eq!(graph.histories["a"].read.end.as_ref().map(|end| end.seq), Some(3));
+        // One that is longer replaces it.
+        graph.learn("a".into(), Some(read(60, &[(400, 60)], &[400])));
+        assert_eq!(known(&graph), (60, vec![400]));
+    }
+
     #[test]
     fn links_join_those_who_started_and_wrote_to_each_other() {
         let agents =
@@ -1613,19 +1733,19 @@ mod tests {
         }
     }
 
-    /// A graph of 664 agents with 400 messages each, alternating sender IDs and titles.
+    /// Graphs of agents with 400 messages each, alternating sender IDs and titles.
     #[test]
     #[ignore = "measures, does not check"]
     fn how_long_a_large_galaxy_takes() {
-        for (projects, senders) in [(12, 6), (1, 6), (3, 400)] {
+        for (count, projects, senders) in [(664, 12, 6), (664, 1, 6), (664, 3, 400), (2300, 40, 6), (2300, 5, 6)] {
             let ids: Vec<(String, String)> =
-                (0..664).map(|i| (format!("agent-{i}"), format!("project-{}", i % projects))).collect();
+                (0..count).map(|i| (format!("agent-{i}"), format!("project-{}", i % projects))).collect();
             let list: Vec<_> = ids.iter().map(|(id, project)| (id.as_str(), project.as_str(), None)).collect();
             let agents = agents(&list);
             let mut graph = AgentGraph::default();
             for (at, (id, _)) in ids.iter().enumerate() {
                 let talks = (0..400).map(|i| {
-                    let other = format!("agent-{}", (at * 7 + i % senders * 13) % 664);
+                    let other = format!("agent-{}", (at * 7 + i % senders * 13) % count);
                     let titled = i % 2 == 0;
                     let from = if titled { Speaker::Titled(format!("Title of {other}")) } else { Speaker::Agent(other) };
                     said(from, 1_770_000_000 + i as i64)
@@ -1644,7 +1764,7 @@ mod tests {
                 })
                 .collect();
             frames.sort_unstable();
-            println!("{projects} projects, {} links: rebuild {rebuild:?}, layout per frame {:?}, at most {:?}, resting {}",
+            println!("{count} agents in {projects} projects, {} links: rebuild {rebuild:?}, layout per frame {:?}, at most {:?}, resting {}",
                 graph.galaxy.links.len(), frames[85], frames[169], !graph.galaxy.is_settling());
         }
     }

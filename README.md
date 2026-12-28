@@ -291,8 +291,11 @@ systemd units and scratch files, the sessions and memories of agents, and what t
 used on this computer, what those tokens would cost at API list prices, and the lines that agents
 wrote with their edit tools. Break the numbers down by model, thinking level, provider, project,
 agent or subagent. A calendar shows the activity of the last year. Click a day or a row to see
-only that. The first look reads all transcripts, which can take several minutes. The counts stay
-when an agent deletes its transcripts. **Settings → Plugins** turns the page off.
+only that. The first look reads all transcripts, which can take several minutes. After that they are
+read every five minutes while TPUI is open. The counts are kept in
+`~/.local/state/tpui/statistics.db`, so they stay when you delete `~/.claude`, `~/.codex`, the folder
+of a subscription account or that of another agent. Open the page before you do, to count the last
+minutes too. **Settings → Plugins** turns the page off.
 
 ![Cost per day, a calendar of activity and totals for 30 days](docs/tpui-statistics.png)
 
@@ -355,7 +358,9 @@ and failures take priority.
 **Agent graph** shows all agents as a galaxy around you, in 3D or 2D. Each project is a system of
 its own, and the longer an agent's history, the larger its planet. A working agent shines as a star,
 and a comet flies for every message between agents. Click an agent for its figures and whom it
-wrote to, or press Space to replay how it all grew.
+wrote to, or press Space to replay how it all grew. Agents that the graph has read are kept in
+`~/.local/state/tpui/agent-graph.db`. They stay in it when their folders are deleted or Paseo no
+longer lists them, and the 2,000 that were active last are shown.
 
 ![Agents as planets and stars, joined by the messages between them](docs/tpui-graph.png)
 

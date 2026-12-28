@@ -39,14 +39,17 @@ impl Temp {
 
     /// Counts what is new, and returns everything there is.
     fn count(&self) -> Data {
+        self.count_with(&Known::default())
+    }
+
+    fn count_with(&self, known: &Known) -> Data {
         let mut latest = None;
         let mut send = |news| match news {
             News::Data(data) => latest = Some(data),
             News::Failed(issue) => panic!("{issue}"),
         };
-        let known = Known::default();
         let file = self.0.join("statistics.db");
-        run(&file, &self.homes(), Some(&known), &Shared::default(), &mut send).expect("run");
+        run(&file, &self.homes(), Some(known), &Shared::default(), &mut send).expect("run");
         latest.expect("data")
     }
 }
@@ -436,6 +439,30 @@ fn the_database_is_private() {
     temp.count();
     let mode = temp.0.join("statistics.db").metadata().expect("file").permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn counts_and_names_stay_when_the_folders_of_agents_and_paseo_are_gone() {
+    let temp = Temp::new();
+    temp.write(".claude/projects/-w-app/s1.jsonl", claude_request("m1", "s1", "") + "\n");
+    temp.write(".codex/sessions/2026/12/01/rollout-1.jsonl", codex_lines());
+    let agent = ("a1".to_owned(), "Fix it".to_owned());
+    let known = Known {
+        projects: [("/w/app".to_owned(), "/w".to_owned())].into(),
+        agents: [("s1".to_owned(), agent.clone())].into(),
+        ..Known::default()
+    };
+    let before = temp.count_with(&known);
+    for folder in [".claude", ".codex"] {
+        std::fs::remove_dir_all(temp.0.join(folder)).expect("remove");
+    }
+    // A new session, so that the counts are read again.
+    temp.write(".claude/projects/-w-app/s3.jsonl", claude_request("m3", "s3", "") + "\n");
+    let after = temp.count();
+    assert_eq!(total(&after).requests, total(&before).requests + 1);
+    assert_eq!(after.agents, HashMap::from([("s1".to_owned(), agent)]));
+    let at = after.contexts.iter().position(|context| context.session == "s1").expect("session");
+    assert_eq!(after.projects[at], "/w");
 }
 
 #[test]
