@@ -6,7 +6,7 @@ use crate::state::{AppState, provider_name};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     IconButton, cached_no_wrap_galley, confirm_removal, elided_galley, paint_icon, paint_spinner,
-    paint_truncated_text, row_galley_top,
+    paint_truncated_text, row_galley_top, single_line_summary, tooltip,
 };
 use egui::{Align, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
@@ -44,6 +44,85 @@ fn headline(count: usize, held: bool) -> String {
     format!("{count} {noun} {verb} {until}")
 }
 
+fn queue_label(count: usize, held: bool, sending: bool) -> String {
+    if sending {
+        "Sending".to_owned()
+    } else if held {
+        format!("{count} on hold")
+    } else {
+        format!("{count} queued")
+    }
+}
+
+fn queue_header(ui: &mut Ui, state: &AppState, p: &Palette) -> bool {
+    let queue = &state.queue;
+    let first = queue.items.iter().find(|item| item.state == SendState::Dispatching)
+        .unwrap_or(&queue.items[0]);
+    let sending = first.state == SendState::Dispatching;
+    let id = ui.scope_id().with(("queue-fold", &queue.agent_id));
+    let mut folded = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(36.0)), Sense::hover());
+    let response = ui.interact(head, id, Sense::click());
+    if response.clicked() {
+        folded = !folded;
+        ui.data_mut(|d| d.insert_temp(id, folded));
+    }
+    let action = if folded { "Expand queue" } else { "Collapse queue" };
+    let status = queue_label(queue.items.len(), queue.held, sending);
+    let explanation = if sending {
+        "Sending the next message".to_owned()
+    } else {
+        headline(queue.items.len(), queue.held)
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(
+        egui::Role::Button, ui.is_enabled(), format!("{action}. {explanation}"),
+    ));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(head.shrink(2.0), 9.0, p.surface_hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(head.shrink(2.0), 9.0, Stroke::new(1.0, p.border_focus), egui::StrokeKind::Inside);
+    }
+    tooltip(response.on_hover_cursor(egui::CursorIcon::PointingHand), p, &explanation, None);
+
+    let cy = head.center().y;
+    let x = head.left() + PAD_X + 7.0;
+    let right = head.right() - PAD_X - 7.0;
+    let icon = if folded { Icon::ChevronRight } else { Icon::ChevronDown };
+    paint_icon(ui, icon, Pos2::new(right, cy), 14.0, p.foreground_muted);
+    if sending {
+        paint_spinner(ui.painter(), Pos2::new(x, cy), 6.0, p.dot_running, ui.input(|i| i.time));
+        ui.ctx().request_repaint();
+    } else if queue.held {
+        paint_icon(ui, Icon::CirclePause, Pos2::new(x, cy), 16.0, p.status_warning);
+    } else {
+        paint_icon(ui, Icon::Hourglass, Pos2::new(x, cy), 14.0, p.dot_running);
+    }
+    let left = x + 15.0;
+    let available = right - 15.0 - left;
+    let used = paint_truncated_text(ui.painter(), left, cy, available, &status,
+        ui_font(Weight::SemiBold, 13.0), p.foreground);
+    let room = available - used - 20.0;
+    if room >= ui_row(70.0) {
+        let hint = if queue.held && !sending {
+            "Send a message to resume".to_owned()
+        } else if folded {
+            let preview = single_line_summary(&first.text, 120);
+            if preview.is_empty() { details(state, first) } else { preview }
+        } else if sending {
+            String::new()
+        } else {
+            "After this turn".to_owned()
+        };
+        if !hint.is_empty() {
+            ui.painter().circle_filled(Pos2::new(left + used + 10.0, cy), 1.5, p.foreground_muted);
+            paint_truncated_text(ui.painter(), left + used + 20.0, cy, room, &hint,
+                ui_font(Weight::Regular, 12.0), p.foreground_muted);
+        }
+    }
+    folded
+}
+
 pub fn show_queue(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let shown = state.selected_agent_id.as_deref() == Some(state.queue.agent_id.as_str());
     if state.queue.items.is_empty() || !shown {
@@ -58,16 +137,12 @@ pub fn show_queue(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let width = ui.available_width();
             ui.set_width(width);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let (head, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(30.0)), Sense::hover());
-            let cy = head.center().y;
-            paint_icon(ui, Icon::Hourglass, Pos2::new(head.left() + PAD_X + 7.0, cy), 14.0, p.foreground_muted);
-            let text = headline(state.queue.items.len(), state.queue.held);
-            let left = head.left() + PAD_X + 22.0;
-            let font = ui_font(Weight::Medium, 12.0);
-            paint_truncated_text(ui.painter(), left, cy, head.right() - PAD_X - left, &text, font, p.foreground_muted);
+            if queue_header(ui, state, p) {
+                return;
+            }
             egui::ScrollArea::vertical().max_height(MAX_HEIGHT.min(ui.ctx().content_rect().height() * 0.3)).show(ui, |ui| {
-                for item in &state.queue.items {
-                    let act = show_message(ui, state, p, item);
+                for (index, item) in state.queue.items.iter().enumerate() {
+                    let act = show_message(ui, state, p, item, index);
                     action = action.take().or(act);
                 }
             });
@@ -81,13 +156,19 @@ pub fn show_queue(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 }
 
-fn show_message(ui: &mut Ui, state: &AppState, p: &Palette, item: &QueuedMessage) -> Option<Action> {
+fn show_message(ui: &mut Ui, state: &AppState, p: &Palette, item: &QueuedMessage, index: usize) -> Option<Action> {
     let id = ui.scope_id().with(("queued", &item.id));
     let removing = id.with("removing");
     let asks = ui.data(|d| d.get_temp::<bool>(removing)).unwrap_or(false);
     let width = ui.available_width();
     let buttons_w = if asks { 190.0 } else { BUTTONS_W };
-    let text_w = (width - 2.0 * PAD_X - buttons_w).max(40.0);
+    let room = width - 2.0 * PAD_X - buttons_w;
+    let gutter = if state.queue.items.len() > 1 && room >= ui_row(150.0) {
+        ui_row(28.0)
+    } else {
+        0.0
+    };
+    let text_w = (room - gutter).max(1.0);
 
     let font = ui_font(Weight::Regular, 13.0);
     let text = match item.text.trim() {
@@ -116,7 +197,15 @@ fn show_message(ui: &mut Ui, state: &AppState, p: &Palette, item: &QueuedMessage
 
     let block = galley.size().y + details_h;
     let top = (rect.center().y - block * 0.5).round();
-    let left = rect.left() + PAD_X;
+    if gutter > 0.0 {
+        let number = (index + 1).to_string();
+        let color = if index == 0 { p.foreground } else { p.foreground_muted };
+        let label = cached_no_wrap_galley(ui.painter(), &number, ui_font(Weight::Medium, 12.0), color);
+        let x = rect.left() + PAD_X + gutter - 10.0 - label.size().x;
+        let y = row_galley_top(ui.painter(), top + ui_row(9.0), &label);
+        ui.painter().galley(Pos2::new(x, y), label, color);
+    }
+    let left = rect.left() + PAD_X + gutter;
     ui.painter().galley(Pos2::new(left, top), galley.clone(), color);
     if !details.is_empty() {
         let cy = top + galley.size().y + details_h * 0.5 + 1.0;
@@ -168,6 +257,46 @@ fn show_message(ui: &mut Ui, state: &AppState, p: &Palette, item: &QueuedMessage
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folding_is_local_to_the_agent() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        egui_extras::install_image_loaders(&ctx);
+        fastframe_icons::install::<Icon>(&ctx);
+        state.queue.items.push(QueuedMessage {
+            id: "one".into(),
+            seq: 1,
+            text: "Check the build".into(),
+            attachments: Vec::new(),
+            sender: crate::queue::Sender::User,
+            state: SendState::Queued,
+            provider_switch: None,
+        });
+        let mut render = |agent: &str, fold: bool| {
+            state.queue.agent_id = agent.to_owned();
+            let mut folded = false;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(280.0);
+                if fold {
+                    let id = ui.scope_id().with(("queue-fold", &state.queue.agent_id));
+                    ui.data_mut(|d| d.insert_temp(id, true));
+                }
+                folded = queue_header(ui, &state, &state.palette);
+            });
+            output.textures_delta.clear();
+            folded
+        };
+        assert!(render("first", true));
+        assert!(!render("second", false));
+        assert!(render("first", false));
+    }
+
+    #[test]
+    fn queue_status_distinguishes_sending_from_waiting() {
+        assert_eq!(queue_label(1, false, false), "1 queued");
+        assert_eq!(queue_label(32, true, false), "32 on hold");
+        assert_eq!(queue_label(3, false, true), "Sending");
+    }
 
     #[test]
     fn the_headline_counts_and_says_what_is_waited_for() {

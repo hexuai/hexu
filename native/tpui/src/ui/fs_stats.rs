@@ -93,6 +93,38 @@ struct CachedKernelGraphs {
     stall_count: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorktreeSlice {
+    #[default]
+    All,
+    Stale,
+    Ghost,
+    Linked,
+}
+
+impl WorktreeSlice {
+    const ALL: [Self; 4] = [Self::All, Self::Stale, Self::Ghost, Self::Linked];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Stale => "Stale",
+            Self::Ghost => "Ghost",
+            Self::Linked => "Linked",
+        }
+    }
+
+    fn matches(self, w: &WorktreeEntry, now_secs: i64) -> bool {
+        const STALE_SECS: i64 = 7 * 86_400;
+        match self {
+            Self::All => true,
+            Self::Stale => w.exists && w.mtime_secs > 0 && now_secs.saturating_sub(w.mtime_secs) >= STALE_SECS,
+            Self::Ghost => !w.exists,
+            Self::Linked => w.link.is_some(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FsPage {
     internals_open: HashSet<String>,
@@ -101,6 +133,8 @@ pub struct FsPage {
     expanded_repos: HashSet<String>,
     sort_by: WorktreeSort,
     window: GraphWindow,
+    origin_filter: Option<String>,
+    wt_slice: WorktreeSlice,
     prune_armed: bool,
     /// Monotonic counter incremented on any local UI interaction (toggles, sort, prune arm)
     /// so retained frame replay invalidates deterministically in O(1).
@@ -664,6 +698,12 @@ fn show_kernel_card(
             show_kernel_perf_graphs(ui, p, &page.cached_graphs, latest, &kernel.net);
         }
 
+        // Inline NVMe thermal & PCIe link health ribbon
+        if !kernel.nvme.is_empty() {
+            hairline(ui, p);
+            show_nvme_ribbon(ui, p, &kernel.nvme);
+        }
+
         // Collapsible block device activity row
         if !kernel.devices.is_empty() {
             hairline(ui, p);
@@ -727,6 +767,102 @@ fn show_kernel_card(
             }
         }
     });
+}
+
+fn show_nvme_ribbon(ui: &mut Ui, p: &Palette, drives: &[crate::fs_stats::NvmeHealth]) {
+    let (rect, slot) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(30.0)), Sense::hover());
+    let cy = rect.center().y;
+    let mut x = rect.left() + 16.0;
+    let lbl_w = paint_cached_text(
+        ui.painter(),
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        "NVMe",
+        ui_font(Weight::Medium, 11.0),
+        p.foreground_muted,
+    )
+    .width();
+    x += lbl_w + 10.0;
+    let right_limit = rect.right() - 16.0;
+
+    for drive in drives {
+        let tone = if drive.is_crit() {
+            Tone::Danger
+        } else if drive.is_warn() {
+            Tone::Warning
+        } else {
+            Tone::Success
+        };
+        let temp_str = drive.temp_c.map_or_else(|| "—".to_owned(), |t| format!("{t}°C"));
+        let link = drive.link_label();
+        let pill_txt = if link.is_empty() {
+            format!("{} {temp_str}", drive.ctrl)
+        } else {
+            format!("{} {temp_str} · {link}", drive.ctrl)
+        };
+        let galley = crate::ui::widgets::truncated_galley(
+            ui.painter(),
+            &pill_txt,
+            ui_mono(10.5),
+            p.foreground,
+            210.0,
+        );
+        let pw = (galley.size().x + 20.0).ceil();
+        if x + pw > right_limit {
+            break;
+        }
+        let prect = Rect::from_min_size(Pos2::new(x, (cy - 9.5).round()), Vec2::new(pw, 19.0));
+        let resp = ui.interact(prect, slot.id.with(("nvme", &drive.ctrl)), Sense::hover());
+        let bg = if drive.is_crit() || drive.is_warn() {
+            tone.fill(p).gamma_multiply(if resp.hovered() { 0.24 } else { 0.14 })
+        } else if resp.hovered() {
+            hover_fill(p)
+        } else {
+            neutral_fill(p)
+        };
+        ui.painter().rect(
+            prect,
+            CornerRadius::same(5),
+            bg,
+            Stroke::new(
+                1.0,
+                if drive.is_crit() || drive.is_warn() {
+                    tone.fill(p).gamma_multiply(0.5)
+                } else {
+                    p.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter()
+            .circle_filled(Pos2::new(prect.left() + 8.0, cy), 3.0, tone.fill(p));
+        let txt_col = if drive.is_crit() || drive.is_warn() {
+            tone.color(p)
+        } else {
+            p.foreground
+        };
+        ui.painter().galley(
+            Pos2::new(prect.left() + 14.0, prect.center().y - galley.size().y * 0.5),
+            galley,
+            txt_col,
+        );
+        let mut tip_lines = vec![if drive.model.is_empty() {
+            drive.ctrl.clone()
+        } else {
+            format!("{} · {}", drive.ctrl, drive.model)
+        }];
+        if let Some(t) = drive.temp_c {
+            let warn = drive.temp_warn_c.unwrap_or(70);
+            let crit = drive.temp_crit_c.unwrap_or(80);
+            tip_lines.push(format!("Temperature: {t}°C (warn {warn}°C, crit {crit}°C)"));
+        }
+        if !link.is_empty() {
+            tip_lines.push(format!("PCIe link: {link}"));
+        }
+        text_tooltip(resp, p, &tip_lines.join("\n"), ui_font(Weight::Regular, 11.5));
+        x += pw + 6.0;
+    }
 }
 
 fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
@@ -840,9 +976,18 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
 
 fn show_rich_fs_card(ui: &mut Ui, p: &Palette, fs: &MountedFs, page: &mut FsPage) {
     list_card(ui, p, |ui| {
-        // Card header
-        let (rect, _) =
+        // Card header with left-edge health accent bar & hover copy mount point
+        let (rect, slot) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(38.0)), Sense::hover());
+        let accent_bar = Rect::from_min_max(
+            Pos2::new(rect.left() + 1.0, rect.top() + 7.0),
+            Pos2::new(rect.left() + 4.0, rect.bottom() - 7.0),
+        );
+        ui.painter().rect_filled(
+            accent_bar,
+            CornerRadius::same(2),
+            health_tone(fs.health.level).fill(p),
+        );
         let cy = rect.center().y;
         let x = rect.left() + 16.0;
         let title_w = paint_truncated_text(
@@ -854,7 +999,19 @@ fn show_rich_fs_card(ui: &mut Ui, p: &Palette, fs: &MountedFs, page: &mut FsPage
             ui_font(Weight::SemiBold, 13.5),
             p.foreground,
         );
-        let type_x = x + title_w + 8.0;
+        let mut type_x = x + title_w + 8.0;
+        if ui.rect_contains_pointer(rect) {
+            let cp_id = slot.id.with(("cp_mnt", &fs.id));
+            let copy = copy_icon(ui, cp_id, "Copy mount point").small();
+            if copy
+                .show_at(ui, p, Pos2::new(type_x + 7.0, cy), cp_id.with("btn"))
+                .clicked()
+            {
+                write_clipboard_text(ui.ctx(), &fs.mount_point);
+                mark_copied(ui, cp_id);
+            }
+            type_x += 22.0;
+        }
         let type_rect = Rect::from_min_max(
             Pos2::new(type_x, rect.top() + 6.0),
             Pos2::new((type_x + 90.0).min(rect.right() - 120.0), rect.bottom() - 6.0),
@@ -1675,54 +1832,104 @@ fn show_worktrees_card(
             p.foreground_extra_muted,
         );
 
-        // Stacked proportional origin bar + legend
+        // Stacked proportional origin bar + clickable origin filter pills
         if wt.live > 0 && !wt.origins.is_empty() {
-            let (rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), ui_row(34.0)),
+            let (rect, slot) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), ui_row(40.0)),
                 Sense::hover(),
             );
             let bar_x = rect.left() + 16.0;
             let bar_w = (rect.width() - 32.0).max(1.0);
-            let bar_rect = Rect::from_min_size(Pos2::new(bar_x, rect.top() + 4.0), Vec2::new(bar_w, 6.0));
-            ui.painter().rect_filled(bar_rect, CornerRadius::same(3), neutral_fill(p));
+            let bar_rect =
+                Rect::from_min_size(Pos2::new(bar_x, rect.top() + 5.0), Vec2::new(bar_w, 7.0));
+            ui.painter()
+                .rect_filled(bar_rect, CornerRadius::same(3), neutral_fill(p));
             let mut cur_x = bar_x;
             for (i, (name, count)) in wt.origins.iter().enumerate() {
                 let frac = *count as f32 / wt.live as f32;
                 let seg_w = if i + 1 == wt.origins.len() {
                     (bar_rect.right() - cur_x).max(0.0)
                 } else {
-                    (bar_w * frac).max(3.0).min(bar_rect.right() - cur_x)
+                    (bar_w * frac).max(4.0).min(bar_rect.right() - cur_x)
                 };
-                let seg = Rect::from_min_size(Pos2::new(cur_x, bar_rect.top()), Vec2::new((seg_w - 1.0).max(1.0), 6.0));
-                ui.painter().rect_filled(seg, CornerRadius::same(2), origin_color(p, name));
+                let seg = Rect::from_min_size(
+                    Pos2::new(cur_x, bar_rect.top()),
+                    Vec2::new((seg_w - 1.5).max(2.0), 7.0),
+                );
+                let active = page.origin_filter.as_deref() == Some(name.as_str());
+                let dimmed = page.origin_filter.is_some() && !active;
+                let sresp = ui
+                    .interact(seg, slot.id.with(("seg", name)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let col = origin_color(p, name).gamma_multiply(if dimmed { 0.3 } else { 1.0 });
+                ui.painter().rect_filled(seg, CornerRadius::same(2), col);
+                if sresp.clicked() {
+                    page.origin_filter = if active { None } else { Some(name.clone()) };
+                    page.repos_open = true;
+                    page.bump();
+                }
+                tooltip(sresp, p, &format!("{name}: {count} live · Click to filter"), None);
                 cur_x += seg_w;
             }
             let mut lx = bar_x;
-            let ly = bar_rect.bottom() + 12.0;
+            let ly = bar_rect.bottom() + 15.0;
             for (name, count) in &wt.origins {
                 let label = format!("{name} {count}");
                 let color = origin_color(p, name);
-                ui.painter().circle_filled(Pos2::new(lx + 3.0, ly), 3.0, color);
-                let w = paint_cached_text(
-                    ui.painter(),
-                    Pos2::new(lx + 10.0, ly),
-                    Align2::LEFT_CENTER,
-                    &label,
-                    ui_font(Weight::Regular, 11.0),
-                    p.foreground_muted,
-                )
-                .width();
-                lx += w + 20.0;
-                if lx > rect.right() - 60.0 {
+                let active = page.origin_filter.as_deref() == Some(name.as_str());
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(label, ui_font(Weight::Medium, 10.5), p.foreground_muted);
+                let pw = (g.size().x + 20.0).ceil();
+                if lx + pw > rect.right() - 16.0 {
                     break;
                 }
+                let prect =
+                    Rect::from_min_size(Pos2::new(lx, (ly - 9.0).round()), Vec2::new(pw, 18.0));
+                let resp = ui
+                    .interact(prect, slot.id.with(("orig_pill", name)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let fill = if active {
+                    color.gamma_multiply(0.22)
+                } else if resp.hovered() {
+                    hover_fill(p)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                if fill != Color32::TRANSPARENT || active {
+                    ui.painter().rect(
+                        prect,
+                        CornerRadius::same(4),
+                        fill,
+                        Stroke::new(
+                            1.0,
+                            if active { color.gamma_multiply(0.65) } else { p.border },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                ui.painter()
+                    .circle_filled(Pos2::new(prect.left() + 7.0, ly), 3.0, color);
+                ui.painter().galley(
+                    Pos2::new(prect.left() + 14.0, prect.center().y - g.size().y * 0.5),
+                    g,
+                    if active { p.foreground } else { p.foreground_muted },
+                );
+                if resp.clicked() {
+                    page.origin_filter = if active { None } else { Some(name.clone()) };
+                    page.repos_open = true;
+                    page.bump();
+                }
+                lx += pw + 6.0;
             }
         }
 
-        // Expandable Repos list
+        // Expandable Repos list with quick slice chips (All / Stale / Ghost / Linked)
         if !wt.repos.is_empty() {
             hairline(ui, p);
-            let open = page.repos_open || !query.is_empty();
+            let has_active_filter =
+                !query.is_empty() || page.origin_filter.is_some() || page.wt_slice != WorktreeSlice::All;
+            let open = page.repos_open || has_active_filter;
             let (rect, slot) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), ui_row(32.0)),
                 Sense::click(),
@@ -1737,7 +1944,70 @@ fn show_worktrees_card(
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
             });
             let sort_clicked = sort_resp.as_ref().is_some_and(|r| r.clicked());
-            if slot.hovered() && !sort_resp.as_ref().is_some_and(|r| r.hovered()) {
+
+            let title_w = paint_truncated_text(
+                ui.painter(),
+                rect.left() + 16.0,
+                cy,
+                160.0,
+                &format!("Repositories ({})", wt.repos_count),
+                ui_font(Weight::Medium, 12.0),
+                p.foreground_muted,
+            );
+
+            let mut slice_hovered = false;
+            let mut slice_clicked = false;
+            if open && rect.width() >= ui_row(480.0) {
+                let mut sx = rect.left() + 16.0 + title_w + 12.0;
+                let max_sx = sort_rect.left() - 10.0;
+                for slice in WorktreeSlice::ALL {
+                    let g = ui.painter().layout_no_wrap(
+                        slice.label().to_owned(),
+                        ui_font(Weight::Medium, 10.5),
+                        p.foreground_muted,
+                    );
+                    let sw = (g.size().x + 12.0).ceil();
+                    if sx + sw > max_sx {
+                        break;
+                    }
+                    let srect = Rect::from_min_size(
+                        Pos2::new(sx, (cy - 9.0).round()),
+                        Vec2::new(sw, 18.0),
+                    );
+                    let resp = ui
+                        .interact(srect, slot.id.with(("slice", slice.label())), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let active = page.wt_slice == slice;
+                    slice_hovered |= resp.hovered();
+                    if resp.clicked() {
+                        page.wt_slice = slice;
+                        page.bump();
+                        slice_clicked = true;
+                    }
+                    let fill = if active {
+                        p.accent.gamma_multiply(0.18)
+                    } else if resp.hovered() {
+                        hover_fill(p)
+                    } else {
+                        neutral_fill(p)
+                    };
+                    ui.painter().rect(
+                        srect,
+                        CornerRadius::same(4),
+                        fill,
+                        Stroke::new(1.0, if active { p.accent.gamma_multiply(0.55) } else { p.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().galley(
+                        srect.center() - g.size() * 0.5,
+                        g,
+                        if active { p.foreground } else { p.foreground_muted },
+                    );
+                    sx += sw + 4.0;
+                }
+            }
+
+            if slot.hovered() && !sort_resp.as_ref().is_some_and(|r| r.hovered()) && !slice_hovered {
                 let bottom = if open { 0 } else { 7 };
                 ui.painter().rect_filled(
                     rect,
@@ -1748,19 +2018,10 @@ fn show_worktrees_card(
             if sort_clicked {
                 page.sort_by = page.sort_by.next();
                 page.bump();
-            } else if slot.clicked() {
+            } else if !slice_clicked && slot.clicked() {
                 page.repos_open = !page.repos_open;
                 page.bump();
             }
-            paint_truncated_text(
-                ui.painter(),
-                rect.left() + 16.0,
-                cy,
-                220.0,
-                &format!("Repositories ({})", wt.repos_count),
-                ui_font(Weight::Medium, 12.0),
-                p.foreground_muted,
-            );
             if let Some(sr) = sort_resp {
                 ui.painter().rect_filled(
                     sort_rect,
@@ -1780,14 +2041,27 @@ fn show_worktrees_card(
             paint_icon(ui, chev, Pos2::new(rect.right() - 20.0, cy), 14.0, p.foreground_muted);
 
             if open {
+                let origin_filter = page.origin_filter.clone();
+                let wt_slice = page.wt_slice;
+                let wt_passes = |w: &WorktreeEntry| {
+                    (query.is_empty() || worktree_matches(w, query))
+                        && origin_filter
+                            .as_deref()
+                            .is_none_or(|orig| w.origin == orig)
+                        && wt_slice.matches(w, now_secs)
+                };
                 let mut repos: Vec<_> = wt
                     .repos
                     .iter()
                     .filter(|r| {
-                        query.is_empty()
-                            || r.name.to_lowercase().contains(query)
-                            || r.path.to_lowercase().contains(query)
-                            || r.worktrees.iter().any(|w| worktree_matches(w, query))
+                        if page.origin_filter.is_some() || page.wt_slice != WorktreeSlice::All {
+                            r.worktrees.iter().any(wt_passes)
+                        } else {
+                            query.is_empty()
+                                || r.name.to_lowercase().contains(query)
+                                || r.path.to_lowercase().contains(query)
+                                || r.worktrees.iter().any(|w| worktree_matches(w, query))
+                        }
                     })
                     .collect();
                 match page.sort_by {
@@ -1812,7 +2086,7 @@ fn show_worktrees_card(
                 }
                 for repo in repos.iter().take(MAX_VISIBLE_REPOS) {
                     hairline(ui, p);
-                    let repo_open = page.expanded_repos.contains(&repo.path) || !query.is_empty();
+                    let repo_open = page.expanded_repos.contains(&repo.path) || has_active_filter;
                     let (rrect, rslot) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), ui_row(30.0)),
                         Sense::click(),
@@ -1930,7 +2204,7 @@ fn show_worktrees_card(
                         for item in repo
                             .worktrees
                             .iter()
-                            .filter(|w| query.is_empty() || worktree_matches(w, query))
+                            .filter(|w| wt_passes(w))
                             .take(MAX_VISIBLE_WORKTREES)
                         {
                             if let Some(a) = show_worktree_row(ui, p, item, now_secs, rslot.id) {
@@ -2476,6 +2750,36 @@ pub(crate) struct GraphSeries<'a> {
     pub fill_alpha: f32,
 }
 
+/// Result of hovering over a scrubbable area graph.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrubHit {
+    /// Index into the primary series' tail slice (`0..len`).
+    pub index: usize,
+    /// Number of samples back from the latest sample (`0` = latest).
+    pub samples_ago: usize,
+    /// Whether this sample has a stall/spike marker.
+    pub marked: bool,
+}
+
+/// Formats a scrubbed sample's age relative to now (`"now"`, `"-14s"`, `"-2m10s"`).
+pub(crate) fn format_scrub_age(samples_ago: usize, window: GraphWindow) -> String {
+    if samples_ago == 0 {
+        return "now".to_owned();
+    }
+    let step_secs = match window {
+        GraphWindow::TwoMin => 2,
+        GraphWindow::FifteenMin => 16,
+    };
+    let secs = samples_ago * step_secs;
+    if secs < 60 {
+        format!("-{secs}s")
+    } else if secs % 60 == 0 {
+        format!("-{}m", secs / 60)
+    } else {
+        format!("-{}m{:02}s", secs / 60, secs % 60)
+    }
+}
+
 /// Zero-cost single-mesh translucent area + antialiased polyline graph.
 /// Pads on the left when `values.len() < capacity` so curves scroll smoothly right-to-left.
 pub(crate) fn paint_area_graph(
@@ -2486,12 +2790,13 @@ pub(crate) fn paint_area_graph(
     y_max: f32,
     series: &[GraphSeries<'_>],
 ) {
-    paint_area_graph_with_markers(painter, p, rect, capacity, y_max, series, &[]);
+    let _ = paint_area_graph_scrubbable(painter, p, rect, capacity, y_max, series, &[], None);
 }
 
-/// Same as [`paint_area_graph`], with optional per-sample stall/spike markers drawn as subtle
-/// vertical danger ticks + top pips so commit stalls, PSI spikes, and OOMs stand out immediately.
-pub(crate) fn paint_area_graph_with_markers(
+/// Same as [`paint_area_graph`], with optional per-sample stall/spike markers and interactive
+/// pointer scrubbing (vertical hairline crosshair + glowing sample dots on every series).
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn paint_area_graph_scrubbable(
     painter: &egui::Painter,
     p: &Palette,
     rect: Rect,
@@ -2499,9 +2804,10 @@ pub(crate) fn paint_area_graph_with_markers(
     y_max: f32,
     series: &[GraphSeries<'_>],
     markers: &[bool],
-) {
+    hover_pos: Option<Pos2>,
+) -> Option<ScrubHit> {
     if rect.width() < 4.0 || rect.height() < 4.0 {
-        return;
+        return None;
     }
     let cap = capacity.max(2);
     let max_val = y_max.max(1e-6);
@@ -2534,6 +2840,28 @@ pub(crate) fn paint_area_graph_with_markers(
         }
     }
 
+    // Resolve optional scrub target against the primary series' horizontal range.
+    let primary_len = series.first().map_or(0, |s| s.values.len().min(cap));
+    let scrub_idx = hover_pos.and_then(|pos| {
+        if !rect.expand2(Vec2::new(2.0, 4.0)).contains(pos) || primary_len == 0 {
+            return None;
+        }
+        let x0 = rect.right() - (primary_len.saturating_sub(1)) as f32 * step;
+        let raw = ((pos.x - x0) / step).round() as isize;
+        Some(raw.clamp(0, (primary_len - 1) as isize) as usize)
+    });
+
+    if let Some(idx) = scrub_idx {
+        let x0 = rect.right() - (primary_len.saturating_sub(1)) as f32 * step;
+        let sx = (x0 + idx as f32 * step).clamp(rect.left(), rect.right());
+        painter.vline(
+            sx,
+            (rect.top() + pad_y)..=bottom,
+            Stroke::new(1.0, p.foreground_muted.gamma_multiply(0.55)),
+        );
+    }
+
+    let mut scrub_dots: Vec<(Pos2, Color32)> = Vec::new();
     for s in series {
         if s.values.is_empty() {
             continue;
@@ -2582,10 +2910,41 @@ pub(crate) fn paint_area_graph_with_markers(
             painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.5, s.color)));
         }
 
-        if let Some(&last) = pts.last() {
+        if let Some(sidx) = scrub_idx {
+            let ago = primary_len.saturating_sub(1).saturating_sub(sidx);
+            if let Some(local_i) = n.checked_sub(1 + ago)
+                && let Some(&pt) = pts.get(local_i)
+            {
+                scrub_dots.push((pt, s.color));
+            }
+        } else if let Some(&last) = pts.last() {
             painter.circle_filled(last, 2.2, s.color);
         }
     }
+
+    for (pt, color) in scrub_dots {
+        painter.circle_filled(pt, 5.0, color.gamma_multiply(0.24));
+        painter.circle_filled(pt, 2.8, color);
+        painter.circle_stroke(pt, 2.8, Stroke::new(1.0, p.surface1));
+    }
+
+    scrub_idx.map(|idx| {
+        let samples_ago = primary_len.saturating_sub(1).saturating_sub(idx);
+        let marked = if markers.is_empty() {
+            false
+        } else {
+            let mlen = markers.len().min(cap);
+            let mtail = &markers[markers.len() - mlen..];
+            mlen.checked_sub(1 + samples_ago)
+                .and_then(|mi| mtail.get(mi).copied())
+                .unwrap_or(false)
+        };
+        ScrubHit {
+            index: idx,
+            samples_ago,
+            marked,
+        }
+    })
 }
 
 fn show_kernel_perf_graphs(
@@ -2599,9 +2958,11 @@ fn show_kernel_perf_graphs(
     let n = g.read_vals.len();
     let (peak_r, peak_w, peak_psi) = (g.peak_r, g.peak_w, g.peak_psi);
     let cols = if ui.available_width() >= ui_row(620.0) { 3 } else { 2 };
+    let pointer = ui.ctx().pointer_hover_pos();
 
     let (rect, slot) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(78.0)), Sense::hover());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(82.0)), Sense::hover());
+    crate::render_cache::record_scrub_rect(rect);
     let col_w = rect.width() / cols as f32;
     for i in 1..cols {
         let vx = rect.left() + i as f32 * col_w;
@@ -2618,36 +2979,18 @@ fn show_kernel_perf_graphs(
         Rect::from_min_max(Pos2::new(l, rect.top()), Pos2::new(r, rect.bottom()))
     };
 
-    // 1. Block I/O Read / Write (with commit/OOM stall markers)
+    // 1. Block I/O Read / Write (with commit/OOM stall markers + interactive scrub)
     {
         let b = box_at(0);
         let x = b.left() + 16.0;
         let r = b.right() - 12.0;
         let hy = b.top() + ui_row(14.0);
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            hy,
-            100.0,
-            "Block I/O",
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        let peak_lbl = format!("R {} · W {}", format_rate_compact(peak_r), format_rate_compact(peak_w));
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(r, hy),
-            Align2::RIGHT_CENTER,
-            &peak_lbl,
-            ui_mono(10.0),
-            p.foreground_extra_muted,
-        );
         let plot = Rect::from_min_max(
-            Pos2::new(x, b.top() + ui_row(24.0)),
+            Pos2::new(x, b.top() + ui_row(25.0)),
             Pos2::new(r, b.bottom() - 8.0),
         );
         let y_max = (peak_r.max(peak_w) as f32 * 1.15).max(1024.0 * 1024.0);
-        paint_area_graph_with_markers(
+        let hit = paint_area_graph_scrubbable(
             ui.painter(),
             p,
             plot,
@@ -2658,11 +3001,48 @@ fn show_kernel_perf_graphs(
                 GraphSeries { values: &g.write_vals, color: Tone::Warning.fill(p), fill_alpha: 0.16 },
             ],
             &g.stalls,
+            pointer,
+        );
+        paint_truncated_text(
+            ui.painter(),
+            x,
+            hy,
+            100.0,
+            "Block I/O",
+            ui_font(Weight::Medium, 11.0),
+            p.foreground_muted,
+        );
+        let (right_lbl, right_col) = if let Some(h) = hit {
+            let rv = g.read_vals.get(h.index).copied().unwrap_or(0.0) as u64;
+            let wv = g.write_vals.get(h.index).copied().unwrap_or(0.0) as u64;
+            let age = format_scrub_age(h.samples_ago, g.window);
+            let stall_tag = if h.marked { " · STALL" } else { "" };
+            (
+                format!(
+                    "{age} · R {} · W {}{stall_tag}",
+                    format_rate_compact(rv),
+                    format_rate_compact(wv)
+                ),
+                if h.marked { Tone::Danger.color(p) } else { p.foreground },
+            )
+        } else {
+            (
+                format!("R {} · W {}", format_rate_compact(peak_r), format_rate_compact(peak_w)),
+                p.foreground_extra_muted,
+            )
+        };
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(r, hy),
+            Align2::RIGHT_CENTER,
+            &right_lbl,
+            ui_mono(10.0),
+            right_col,
         );
         let resp = ui.interact(b, slot.id.with("io_graph"), Sense::hover());
-        if resp.hovered() {
+        if resp.hovered() && hit.is_none() {
             let tip = format!(
-                "Block I/O ({}, {n} samples, {} stall markers)\nCurrent: R {} · W {}\nPeak: R {} · W {}\nMax device busy: {:.0}%",
+                "Block I/O ({}, {n} samples, {} stall markers)\nCurrent: R {} · W {}\nPeak: R {} · W {}\nMax device busy: {:.0}%\nHover plot to scrub history",
                 g.window.label(),
                 g.stall_count,
                 format_rate_compact(last.read_bps),
@@ -2675,40 +3055,18 @@ fn show_kernel_perf_graphs(
         }
     }
 
-    // 2. IO PSI (some / full %) with stall markers
+    // 2. IO PSI (some / full %) with stall markers + interactive scrub
     {
         let b = box_at(1);
         let x = b.left() + 12.0;
         let r = b.right() - if cols == 2 { 16.0 } else { 12.0 };
         let hy = b.top() + ui_row(14.0);
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            hy,
-            110.0,
-            "IO PSI",
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        let peak_lbl = if g.stall_count > 0 {
-            format!("peak {peak_psi:.1}% · {}!", g.stall_count)
-        } else {
-            format!("peak {peak_psi:.1}%")
-        };
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(r, hy),
-            Align2::RIGHT_CENTER,
-            &peak_lbl,
-            ui_mono(10.0),
-            if g.stall_count > 0 { Tone::Danger.color(p) } else { p.foreground_extra_muted },
-        );
         let plot = Rect::from_min_max(
-            Pos2::new(x, b.top() + ui_row(24.0)),
+            Pos2::new(x, b.top() + ui_row(25.0)),
             Pos2::new(r, b.bottom() - 8.0),
         );
         let y_max = (peak_psi * 1.2).max(20.0).min(100.0);
-        paint_area_graph_with_markers(
+        let hit = paint_area_graph_scrubbable(
             ui.painter(),
             p,
             plot,
@@ -2719,11 +3077,43 @@ fn show_kernel_perf_graphs(
                 GraphSeries { values: &g.psi_full, color: Tone::Danger.fill(p), fill_alpha: 0.22 },
             ],
             &g.stalls,
+            pointer,
+        );
+        paint_truncated_text(
+            ui.painter(),
+            x,
+            hy,
+            110.0,
+            "IO PSI",
+            ui_font(Weight::Medium, 11.0),
+            p.foreground_muted,
+        );
+        let (right_lbl, right_col) = if let Some(h) = hit {
+            let sv = g.psi_some.get(h.index).copied().unwrap_or(0.0);
+            let fv = g.psi_full.get(h.index).copied().unwrap_or(0.0);
+            let age = format_scrub_age(h.samples_ago, g.window);
+            let stall_tag = if h.marked { " · STALL" } else { "" };
+            (
+                format!("{age} · {sv:.1}% / {fv:.1}%{stall_tag}"),
+                if h.marked || fv >= 5.0 { Tone::Danger.color(p) } else { p.foreground },
+            )
+        } else if g.stall_count > 0 {
+            (format!("peak {peak_psi:.1}% · {}!", g.stall_count), Tone::Danger.color(p))
+        } else {
+            (format!("peak {peak_psi:.1}%"), p.foreground_extra_muted)
+        };
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(r, hy),
+            Align2::RIGHT_CENTER,
+            &right_lbl,
+            ui_mono(10.0),
+            right_col,
         );
         let resp = ui.interact(b, slot.id.with("psi_graph"), Sense::hover());
-        if resp.hovered() {
+        if resp.hovered() && hit.is_none() {
             let tip = format!(
-                "Kernel IO PSI ({}, {n} samples)\nCurrent: IO {:.1}%/{:.1}% · CPU {:.1}% · Mem {:.1}%\nPeak IO: {peak_psi:.1}% · Stalls: {}\nDirty / WB: {} · {}",
+                "Kernel IO PSI ({}, {n} samples)\nCurrent: IO {:.1}%/{:.1}% · CPU {:.1}% · Mem {:.1}%\nPeak IO: {peak_psi:.1}% · Stalls: {}\nDirty / WB: {} · {}\nHover plot to scrub history",
                 g.window.label(),
                 last.psi_some10,
                 last.psi_full10,
@@ -2737,40 +3127,18 @@ fn show_kernel_perf_graphs(
         }
     }
 
-    // 3. Network I/O RX / TX (when 3 columns fit)
+    // 3. Network I/O RX / TX (when 3 columns fit) with interactive scrub
     if cols >= 3 {
         let b = box_at(2);
         let x = b.left() + 12.0;
         let r = b.right() - 16.0;
         let hy = b.top() + ui_row(14.0);
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            hy,
-            100.0,
-            "Network I/O",
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        let peak_lbl = format!(
-            "↓{} · ↑{}",
-            format_rate_compact(g.peak_rx),
-            format_rate_compact(g.peak_tx),
-        );
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(r, hy),
-            Align2::RIGHT_CENTER,
-            &peak_lbl,
-            ui_mono(10.0),
-            p.foreground_extra_muted,
-        );
         let plot = Rect::from_min_max(
-            Pos2::new(x, b.top() + ui_row(24.0)),
+            Pos2::new(x, b.top() + ui_row(25.0)),
             Pos2::new(r, b.bottom() - 8.0),
         );
         let y_max = (g.peak_rx.max(g.peak_tx) as f32 * 1.15).max(128.0 * 1024.0);
-        paint_area_graph(
+        let hit = paint_area_graph_scrubbable(
             ui.painter(),
             p,
             plot,
@@ -2780,9 +3148,42 @@ fn show_kernel_perf_graphs(
                 GraphSeries { values: &g.rx_vals, color: Tone::Success.fill(p), fill_alpha: 0.16 },
                 GraphSeries { values: &g.tx_vals, color: p.accent_bright, fill_alpha: 0.14 },
             ],
+            &[],
+            pointer,
+        );
+        paint_truncated_text(
+            ui.painter(),
+            x,
+            hy,
+            100.0,
+            "Network I/O",
+            ui_font(Weight::Medium, 11.0),
+            p.foreground_muted,
+        );
+        let (right_lbl, right_col) = if let Some(h) = hit {
+            let rxv = g.rx_vals.get(h.index).copied().unwrap_or(0.0) as u64;
+            let txv = g.tx_vals.get(h.index).copied().unwrap_or(0.0) as u64;
+            let age = format_scrub_age(h.samples_ago, g.window);
+            (
+                format!("{age} · ↓{} ↑{}", format_rate_compact(rxv), format_rate_compact(txv)),
+                p.foreground,
+            )
+        } else {
+            (
+                format!("↓{} · ↑{}", format_rate_compact(g.peak_rx), format_rate_compact(g.peak_tx)),
+                p.foreground_extra_muted,
+            )
+        };
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(r, hy),
+            Align2::RIGHT_CENTER,
+            &right_lbl,
+            ui_mono(10.0),
+            right_col,
         );
         let resp = ui.interact(b, slot.id.with("net_graph"), Sense::hover());
-        if resp.hovered() {
+        if resp.hovered() && hit.is_none() {
             let iface_list = net
                 .ifaces
                 .iter()

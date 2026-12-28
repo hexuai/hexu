@@ -49,11 +49,15 @@ async function type(label, text) {
 adb('reverse', 'tcp:17677', 'tcp:17677');
 try {
     shell('am', 'start', '-S', '-W', '-n', 'sh.paseo.tpui/.MainActivity');
-    await type(n => n.class === 'android.widget.EditText' && n.password === 'false', endpoint);
-    await type('Password (optional)', 'wait');
+    const address = n => n.class === 'android.widget.EditText' && n.password === 'false';
+    await type(address, 'invalid');
+    await tap('Connect');
+    await find('Enter a WebSocket URL or a valid Paseo pairing link');
+    await type(address, endpoint);
+    await type(n => n.class === 'android.widget.EditText' && n.password === 'true', 'wait');
     await tap('Connect');
     await tap('Cancel');
-    await type('Password (optional)', 'bad');
+    await type(n => n.class === 'android.widget.EditText' && n.password === 'true', 'bad');
     await tap('Connect');
     await find('Invalid password');
     await tap('Connect');

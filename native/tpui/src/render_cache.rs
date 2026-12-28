@@ -113,6 +113,7 @@ struct FrameRecorder {
     shimmers: Vec<PendingShimmer>,
     widgets: Vec<RecordedWidget>,
     tooltip_rects: Vec<Rect>,
+    scrub_rects: Vec<Rect>,
     has_unbaked_anim: bool,
 }
 
@@ -231,6 +232,20 @@ pub fn record_tooltip_rect(rect: Rect) {
             && rect.is_finite()
         {
             rec.tooltip_rects.push(rect);
+        }
+    });
+}
+
+/// Records an interactive scrubbable region (e.g. a live telemetry graph) so pointer movement
+/// inside it invalidates retained replay immediately for smooth cursor tracking.
+#[inline]
+pub fn record_scrub_rect(rect: Rect) {
+    RECORDER.with(|r| {
+        if let Some(rec) = r.borrow_mut().as_mut()
+            && rect.is_positive()
+            && rect.is_finite()
+        {
+            rec.scrub_rects.push(rect);
         }
     });
 }
@@ -720,6 +735,7 @@ struct BakedFrame {
     click_widgets: Vec<RecordedWidget>,
     hover_targets: Vec<Rect>,
     tooltip_targets: Vec<Rect>,
+    scrub_targets: Vec<Rect>,
     last_hover_hash: u64,
     last_pointer_pos: Option<Pos2>,
     last_move_time: f64,
@@ -743,6 +759,7 @@ struct RetainedPrimitives {
     hud_patch: crate::ui::frame_stats::HudPatchState,
     hover_targets: Vec<Rect>,
     tooltip_targets: Vec<Rect>,
+    scrub_targets: Vec<Rect>,
     last_hover_hash: u64,
     last_pointer_pos: Option<Pos2>,
     last_move_time: f64,
@@ -940,6 +957,7 @@ pub fn compute_frame_key(
         ActiveView::Skills => 13,
         ActiveView::Terminal => 14,
         ActiveView::Browser => 15,
+        ActiveView::Arena => 16,
     };
     h = hash_u64(h, u64::from(state.terminal_tabs.creating));
     for terminal in &state.terminal_tabs.entries {
@@ -1062,6 +1080,11 @@ pub fn compute_frame_key(
         for t in tabs {
             h = fnv_bytes(h, t.as_bytes());
         }
+    }
+    let pinned_tabs = state.tab_groups.pinned_tabs();
+    h = hash_u64(h, pinned_tabs.len() as u64);
+    for id in pinned_tabs {
+        h = hash_opt_str(h, Some(id.as_str()));
     }
     h = hash_u64(h, state.tab_groups.groups.len() as u64);
     for g in &state.tab_groups.groups {
@@ -1252,6 +1275,7 @@ pub fn check_cache_eligibility(
         || state.active_view == ActiveView::Browser
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
+        || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
@@ -1328,6 +1352,17 @@ pub fn try_replay(
     // Track pointer rest time: moving pointer cannot trigger tooltips; resting over a
     // tooltip-bearing widget invalidates before egui's tooltip delay so tooltips open on time.
     if snap.pointer_pos != baked.last_pointer_pos {
+        if snap
+            .pointer_pos
+            .is_some_and(|pos| baked.scrub_targets.iter().any(|r| r.contains(pos)))
+            || baked
+                .last_pointer_pos
+                .is_some_and(|pos| baked.scrub_targets.iter().any(|r| r.contains(pos)))
+        {
+            state.render_cache.baked = None;
+            state.render_cache.settled_key = None;
+            return None;
+        }
         baked.last_pointer_pos = snap.pointer_pos;
         baked.last_move_time = snap.now_time;
     } else if hover_hash != 0
@@ -1650,6 +1685,7 @@ pub fn finish_full_frame(
         hover_targets.push(w.rect);
     }
     let mut tooltip_targets = rec.tooltip_rects;
+    let scrub_targets = rec.scrub_rects;
     // Always include the bottom-right HUD corner so hovering the FPS counter immediately opens its popup.
     if state.frame_stats.show_hud {
         let hud_zone = Rect::from_min_max(
@@ -1684,6 +1720,7 @@ pub fn finish_full_frame(
         click_widgets,
         hover_targets,
         tooltip_targets,
+        scrub_targets,
         last_hover_hash,
         last_pointer_pos: pointer_pos,
         last_move_time: now_time,
@@ -1804,6 +1841,7 @@ fn try_retained_frame_in_place(
         || state.active_view == ActiveView::Skills
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
+        || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
@@ -1852,6 +1890,17 @@ fn try_retained_frame_in_place(
         return false;
     }
     if pointer_pos != ret.last_pointer_pos {
+        if pointer_pos
+            .is_some_and(|pos| ret.scrub_targets.iter().any(|r| r.contains(pos)))
+            || ret
+                .last_pointer_pos
+                .is_some_and(|pos| ret.scrub_targets.iter().any(|r| r.contains(pos)))
+        {
+            state.render_cache.retained = None;
+            state.render_cache.baked = None;
+            state.render_cache.settled_key = None;
+            return false;
+        }
         ret.last_pointer_pos = pointer_pos;
         ret.last_move_time = now_time;
     } else if hover_hash != 0
@@ -1997,6 +2046,7 @@ fn materialize_retained_primitives(ctx: &egui::Context, state: &mut AppState) {
         hud_patch,
         hover_targets: baked.hover_targets.clone(),
         tooltip_targets: baked.tooltip_targets.clone(),
+        scrub_targets: baked.scrub_targets.clone(),
         last_hover_hash: baked.last_hover_hash,
         last_pointer_pos: baked.last_pointer_pos,
         last_move_time: baked.last_move_time,

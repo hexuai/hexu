@@ -181,7 +181,7 @@ impl Default for View {
             selected: None,
             time: None,
             playing: false,
-            legend: true,
+            legend: false,
             archived: true,
             drawn: 0.0,
             touched: 0.0,
@@ -405,8 +405,7 @@ impl Scene<'_> {
         } else if let Some(system) = system {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if sky.clicked() {
-                let system = &self.graph.galaxy.systems[system];
-                self.graph.view.look_at(system.at, system.radius * 1.25);
+                self.focus_system(system, now);
             }
         } else if sky.clicked() {
             self.graph.view.selected = None;
@@ -418,7 +417,7 @@ impl Scene<'_> {
         self.show_title(&painter);
         self.show_controls(ui, now);
         self.show_time_line(ui);
-        if self.graph.view.legend && self.view.width() > 720.0 {
+        if self.graph.view.legend {
             self.show_legend(ui);
         }
         self.graph.view.card = Rect::NOTHING;
@@ -871,15 +870,19 @@ impl Scene<'_> {
         }
         if is_selected {
             let reach = radius * 1.3 + 9.0;
+            let tint = own.lerp_to_gamma(INK, 0.45);
             for quarter in 0..4_u16 {
-                let from = f32::from(quarter) * FRAC_PI_2 + 0.3 + t * 0.12;
-                let arc: Vec<_> = (0..=10_u16)
-                    .map(|i| {
-                        let turn = from + f32::from(i) / 10.0 * (FRAC_PI_2 - 0.6);
-                        (at + Vec2::angled(turn) * reach, 1.4, light(INK, 0.9))
-                    })
-                    .collect();
-                canvas.beam(&arc);
+                let turn = f32::from(quarter) * FRAC_PI_2 + PI * 0.25;
+                let unit = Vec2::angled(turn);
+                let corner = at + unit * reach;
+                let length = (reach * 0.38).clamp(5.0, 13.0);
+                let points = [
+                    corner - Vec2::new(unit.x.signum() * length, 0.0),
+                    corner,
+                    corner - Vec2::new(0.0, unit.y.signum() * length),
+                ];
+                canvas.beam(&points.map(|point| (point, 4.0, SKY.gamma_multiply(0.8))));
+                canvas.beam(&points.map(|point| (point, 1.5, tint)));
             }
         }
     }
@@ -1073,7 +1076,8 @@ impl Scene<'_> {
             Pos2::new(self.view.right() - 240.0, self.view.top() + MARGIN),
             Pos2::new(self.view.right() - MARGIN, self.view.top() + MARGIN + 32.0),
         );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+        let background = ui.painter().add(Shape::Noop);
+        let controls = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let look = &mut self.graph.view;
@@ -1100,8 +1104,57 @@ impl Scene<'_> {
                 if IconButton::new(Icon::Info, tip).tooltip_palette(tips).active(look.legend).show(ui, &p).clicked() {
                     look.legend = !look.legend;
                 }
+                self.show_project_atlas(ui, now);
+            })
+            .response
+            .rect
+        }).inner;
+        ui.painter().set(background, plate_shape(controls.expand(4.0), INK.gamma_multiply(0.15)));
+    }
+
+    fn focus_system(&mut self, index: usize, now: f64) {
+        let system = &self.graph.galaxy.systems[index];
+        self.graph.view.look_at(system.at, system.radius * 1.25);
+        self.graph.view.touched = now;
+    }
+
+    fn show_project_atlas(&mut self, ui: &mut Ui, now: f64) {
+        let button = IconButton::new(Icon::Globe, "Project atlas").tooltip_palette(&self.state.palette);
+        let response = button.show(ui, &self.p);
+        let mut target = None;
+        egui::Popup::menu(&response).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
+            ui.set_min_width(210.0);
+            ui.strong("Project atlas");
+            let galaxy = &self.graph.galaxy;
+            let time = self.time();
+            let mut counts = vec![0; galaxy.systems.len()];
+            for body in &galaxy.bodies {
+                if body.created <= time && (self.graph.view.archived || !body.archived) {
+                    counts[body.system] += 1;
+                }
+            }
+            let mut projects: Vec<_> = galaxy.systems.iter().enumerate()
+                .filter(|(index, _)| counts[*index] != 0)
+                .collect();
+            projects.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
+            if projects.is_empty() {
+                ui.weak("No visible projects");
+            }
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for (index, system) in projects {
+                    let count = counts[index];
+                    let suffix = if count == 1 { "agent" } else { "agents" };
+                    let label = format!("{} · {count} {suffix}", system.name);
+                    if ui.button(egui::RichText::new(label).color(system.color)).clicked() {
+                        target = Some(index);
+                        ui.close();
+                    }
+                }
             });
         });
+        if let Some(index) = target {
+            self.focus_system(index, now);
+        }
     }
 
     fn show_legend(&self, ui: &Ui) {
@@ -1116,17 +1169,27 @@ impl Scene<'_> {
         ];
         let row = ui_row(20.0);
         let tall = LINES.len() as f32 * row + 14.0;
-        let bottom = self.time_line_rect().top() - 10.0;
+        let timeline = self.time_line_rect();
         // Beside the time line if space permits, otherwise above.
-        let is_beside = self.time_line_rect().left() - self.view.left() > 236.0;
-        let bottom = if is_beside { self.view.bottom() - MARGIN } else { bottom };
-        let rect = Rect::from_min_size(Pos2::new(self.view.left() + MARGIN, bottom - tall), Vec2::new(212.0, tall));
-        plate(ui.painter(), rect);
+        let is_beside = timeline.left() - self.view.left() > 236.0;
+        let bottom = if is_beside || self.graph.galaxy.bodies.is_empty() {
+            self.view.bottom() - MARGIN
+        } else {
+            timeline.top() - 10.0
+        };
+        let width = 212.0_f32.min(self.view.width() - 2.0 * MARGIN);
+        let rect = Rect::from_min_size(Pos2::new(self.view.left() + MARGIN, bottom - tall), Vec2::new(width, tall));
+        let clip = self.view.with_min_y(self.view.top() + MARGIN + 42.0);
+        let painter = ui.painter().with_clip_rect(clip);
+        ui.interact(rect.intersect(clip), ui.scope_id().with("legend"), Sense::click_and_drag());
+        plate(&painter, rect);
         for (at, (icon, text)) in LINES.into_iter().enumerate() {
             let y = rect.top() + 7.0 + (at as f32 + 0.5) * row;
-            paint_icon(ui, icon, Pos2::new(rect.left() + 16.0, y), 12.0, SOFT_INK);
-            let font = ui_font(Weight::Regular, 12.0);
-            paint_truncated_text(ui.painter(), rect.left() + 30.0, y, rect.width() - 38.0, text, font, SOFT_INK);
+            if y >= clip.top() + row * 0.5 {
+                paint_icon(ui, icon, Pos2::new(rect.left() + 16.0, y), 12.0, WARM);
+                let font = ui_font(Weight::Regular, 12.0);
+                paint_truncated_text(&painter, rect.left() + 30.0, y, rect.width() - 38.0, text, font, INK);
+            }
         }
     }
 
@@ -1152,6 +1215,7 @@ impl Scene<'_> {
         let (icon, tip) = if playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Replay the history") };
         let button = IconButton::new(icon, tip).shortcut("Space").tooltip_palette(&self.state.palette);
         let at = Pos2::new(rect.left() + 24.0, rect.center().y);
+        painter.circle_filled(at, 16.0, WARM.gamma_multiply(if playing { 0.22 } else { 0.09 }));
         if button.show_at(ui, &p, at, ui.scope_id().with("play")).clicked() {
             self.start_replay();
         }
@@ -1182,15 +1246,29 @@ impl Scene<'_> {
         }
         let time = self.graph.view.time;
         let head = bars.left() + bars.width() * time.map_or(1.0, part_of);
-        let step = bars.width() / BUCKETS as f32;
-        for (at, share) in self.graph.galaxy.activity.iter().enumerate() {
-            let x = bars.left() + at as f32 * step;
-            let tall = 2.0 + (bars.height() - 2.0) * share.sqrt();
-            let bar = Rect::from_min_max(Pos2::new(x, bars.bottom() - tall), Pos2::new(x + (step - 1.0).max(1.0), bars.bottom()));
-            painter.rect_filled(bar, 1.0, if x <= head { WARM.gamma_multiply(0.72) } else { INK.gamma_multiply(0.2) });
+        let accent = if time.is_some() { WARM } else { self.p.dot_success };
+        let activity = &self.graph.galaxy.activity;
+        let columns = ((bars.width() / 3.5) as usize).clamp(1, BUCKETS);
+        let step = bars.width() / columns as f32;
+        for i in 0..columns {
+            // Keep short activity spikes visible when several buckets share a column.
+            let range = i * BUCKETS / columns..(i + 1) * BUCKETS / columns;
+            let peak = activity[range].iter().copied().fold(0.0, f32::max).sqrt();
+            let x = bars.left() + i as f32 * step;
+            let tall = 2.0 + (bars.height() - 2.0) * peak;
+            let bar = Rect::from_min_size(Pos2::new(x, bars.bottom() - tall), Vec2::new((step - 1.0).max(1.0), tall));
+            let color = if x >= head {
+                INK.gamma_multiply(0.16 + peak * 0.18)
+            } else {
+                WARM.gamma_multiply(0.32 + peak * 0.64)
+            };
+            painter.rect_filled(bar, 1.0, color);
         }
-        painter.vline(head, bars.top() - 3.0..=bars.bottom() + 3.0, Stroke::new(1.5, INK));
-        painter.circle_filled(Pos2::new(head, bars.top() - 3.0), 3.0, INK);
+        let knob = Pos2::new(head, bars.top() + 1.0);
+        painter.vline(head, knob.y..=bars.bottom() + 3.0, Stroke::new(5.0, accent.gamma_multiply(0.14)));
+        painter.vline(head, knob.y..=bars.bottom() + 3.0, Stroke::new(1.5, accent));
+        painter.circle_filled(knob, if resp.dragged() { 7.0 } else { 6.0 }, accent.gamma_multiply(0.22));
+        painter.circle_filled(knob, 3.5, accent);
 
         let font = ui_font(Weight::Regular, 11.0);
         let below = rect.bottom() - 10.0;
@@ -1200,27 +1278,43 @@ impl Scene<'_> {
         if let Some(at) = resp.hover_pos() {
             let x = at.x.clamp(bars.left(), bars.right());
             painter.vline(x, bars.y_range(), Stroke::new(1.0, INK.gamma_multiply(0.5)));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             let half = 44.0_f32.min(bars.width() * 0.5);
             mark(x.clamp(bars.left() + half, bars.right() - half), Align2::CENTER_CENTER, moment(time_at(x) as i64));
         } else {
-            mark(bars.left(), Align2::LEFT_CENTER, moment(first));
+            if bars.width() > 120.0 {
+                mark(bars.left(), Align2::LEFT_CENTER, moment(first));
+            }
+            if bars.width() > 460.0 {
+                for fraction in [0.25, 0.5, 0.75] {
+                    let x = bars.left() + bars.width() * fraction;
+                    let format = if last - first >= 172_800 { "%b %-d" } else { "%H:%M" };
+                    mark(x, Align2::CENTER_CENTER, local(time_at(x) as i64, format));
+                }
+            }
             mark(bars.right(), Align2::RIGHT_CENTER, "Now".to_owned());
         }
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, "Time line"));
 
         let side = Rect::from_min_max(Pos2::new(bars.right() + 8.0, rect.top()), rect.right_bottom()).shrink(6.0);
         let Some(time) = time else {
-            let at = Pos2::new(side.left() + 8.0, side.center().y);
+            let badge = Rect::from_center_size(side.center(), Vec2::new(66.0, 26.0));
+            painter.rect_filled(badge, 13.0, accent.gamma_multiply(0.11));
+            let at = side.center() - Vec2::new(18.0, 0.0);
+            painter.circle_filled(at, 6.5, accent.gamma_multiply(0.19));
             painter.circle_filled(at, 3.5, self.p.dot_success);
             paint_cached_text(painter, at + Vec2::new(11.0, 0.0), Align2::LEFT_CENTER, "Live", ui_font(Weight::Medium, 13.0), INK);
             return;
         };
         let resp = ui.interact(side, ui.scope_id().with("live"), Sense::click());
-        if resp.hovered() || resp.has_focus() {
-            painter.rect_filled(side, CornerRadius::same(6), hover_fill(&p));
+        let hot = resp.hovered() || resp.has_focus();
+        painter.rect_filled(side, 6.0, WARM.gamma_multiply(if hot { 0.16 } else { 0.07 }));
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let (day, clock) = day_and_clock(time as i64);
-        for (y, text, color) in [(-8.0, day, INK), (8.0, clock, SOFT_INK)] {
+        let label = if hot { "Go live".to_owned() } else { day };
+        for (y, text, color) in [(-8.0, label, WARM), (8.0, clock, INK)] {
             let at = Pos2::new(side.center().x, side.center().y + y);
             paint_cached_text(painter, at, Align2::CENTER_CENTER, text, ui_font(Weight::Medium, 12.0), color);
         }
@@ -1232,7 +1326,6 @@ impl Scene<'_> {
 
     /// Everything about the chosen agent. Returns the agent to open.
     fn show_card(&mut self, ui: &mut Ui, at: usize) -> Option<String> {
-        let p = self.p;
         let wide = CARD_WIDTH.min(self.view.width() - 2.0 * MARGIN);
         let min = Pos2::new(self.view.right() - MARGIN - wide, self.view.top() + MARGIN + 42.0);
         let most = self.time_line_rect().top() - 12.0 - min.y;
@@ -1261,7 +1354,9 @@ impl Scene<'_> {
             .rect;
         let card = Rect::from_min_max(min, Pos2::new(min.x + wide, (used.bottom() + 12.0).min(area.bottom())));
         ui.data_mut(|d| d.insert_temp(catch, card));
-        ui.painter().set(shape, plate_shape(card, p.border_accent));
+        let body = &self.graph.galaxy.bodies[at];
+        let tint = self.graph.galaxy.systems[body.system].color;
+        ui.painter().set(shape, plate_shape(card, tint.gamma_multiply(0.5)));
         self.graph.view.card = card;
         if let Some(at) = next {
             self.graph.view.select(&self.graph.galaxy.bodies[at]);
@@ -1811,6 +1906,23 @@ mod tests {
         app.click(archive);
         assert!(!app.state.graph.view.archived && app.state.graph.view.selected.is_none());
         has(&mut app, "3 agents · 1 message · 12.4k history entries");
+    }
+
+    #[test]
+    fn the_replay_clock_returns_to_live() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        let texts = app.settle();
+        assert!(find(&texts, "Live").is_some());
+        let start = app.state.graph.galaxy.span.0;
+        app.state.graph.view.time = Some(start as f64);
+        let texts = app.frame(Vec::new());
+        let at = find(&texts, &day_and_clock(start).1).unwrap();
+        let texts = app.frame(vec![egui::Event::PointerMoved(at)]);
+        assert!(find(&texts, "Go live").is_some());
+        app.click(at);
+        assert!(app.state.graph.view.time.is_none());
+        assert!(find(&app.frame(Vec::new()), "Live").is_some());
     }
 
     #[test]

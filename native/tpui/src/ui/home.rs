@@ -1,11 +1,9 @@
-//! The empty canvas of a new conversation: the Paseo mark in a slow orbit of dust, a greeting, and
-//! starter prompts. The pointer bends the mark and the dust like a lens.
+//! The new conversation page. Moving toward the turbine spins it up.
 
 use crate::motion;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::paseo_mark;
 use crate::ui::widgets::{
-    hover_fill, muted, paint_icon,
+    hover_fill, muted, paint_icon_at,
 };
 use crate::icons::Icon;
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
@@ -13,12 +11,12 @@ use fastframe_fonts::Weight;
 use std::f32::consts::TAU;
 use std::time::Duration;
 
-const MARK: f32 = 104.0;
+const MARK: f32 = 128.0;
 /// Room the mark and its orbit take in the layout.
 const HERO_H: f32 = 176.0;
 const LENS_RADIUS: f32 = 240.0;
-/// How far the lens may push a point of the mark.
-const MAX_BEND: f32 = 13.0;
+/// Maximum travel of the bolt over the rotor.
+const MAX_BEND: f32 = 4.0;
 const DUST: usize = 34;
 const STARS: usize = 56;
 /// Turns successive points away from each other, so they never line up.
@@ -26,6 +24,10 @@ const GOLDEN_ANGLE: f32 = 2.399_963;
 /// The dust comes to rest this long after the pointer last moved, so an idle window draws nothing.
 const REST_AFTER: f64 = 12.0;
 const FRAME: Duration = Duration::from_millis(33);
+const STARTER_GAP: f32 = 8.0;
+const STARTER_MARGIN: f32 = 12.0;
+const STARTER_WIDTH: f32 = 192.0;
+const STARTER_HEIGHT: f32 = 42.0;
 
 /// A prompt offered on the empty canvas.
 pub const STARTERS: [(Icon, &str, &str); 3] = [
@@ -47,6 +49,7 @@ struct Motion {
     lens: f32,
     /// How far the dust has travelled, in seconds.
     phase: f32,
+    angle: f32,
     speed: f32,
 }
 
@@ -55,6 +58,11 @@ impl Motion {
         // After a pause the dust goes on from where it stopped.
         let dt = (now - self.at).clamp(0.0, 0.1) as f32;
         self.at = now;
+        if !animate {
+            self.speed = 0.0;
+            self.lens = 0.0;
+            return;
+        }
         if self.moved_at == 0.0 {
             self.moved_at = now;
         }
@@ -68,17 +76,17 @@ impl Motion {
             let follow = if self.lens < 0.01 { 1.0 } else { ease(dt, 14.0) };
             self.pointer += (at - self.pointer) * follow;
         }
-        let awake = animate && now - self.moved_at < REST_AFTER;
+        let awake = now - self.moved_at < REST_AFTER;
         self.speed += (f32::from(u8::from(awake)) - self.speed) * ease(dt, 2.0);
         if !awake && self.speed < 0.01 {
             self.speed = 0.0;
         }
         self.phase += dt * self.speed;
-        let target = if animate { near } else { 0.0 };
-        self.lens += (target - self.lens) * ease(dt, 10.0);
-        if (target - self.lens).abs() < 0.002 {
-            self.lens = target;
+        self.lens += (near - self.lens) * ease(dt, 10.0);
+        if (near - self.lens).abs() < 0.002 {
+            self.lens = near;
         }
+        self.angle = (self.angle + dt * self.speed * (0.22 + self.lens * 1.8)) % TAU;
     }
 
     fn is_moving(&self, pointer: Option<Pos2>, center: Pos2, animate: bool) -> bool {
@@ -128,11 +136,15 @@ pub fn show_home(
     animate: bool,
 ) -> Option<&'static str> {
     let area = ui.available_rect_before_wrap();
-    // Reserved even without them, so nothing moves when typing hides them.
-    let chips_h = 24.0 + ui_row(32.0);
+    let starter_width = (area.width() - 2.0 * STARTER_MARGIN).max(0.0);
+    let columns = (((starter_width + STARTER_GAP) / (STARTER_WIDTH + STARTER_GAP)) as usize)
+        .clamp(1, STARTERS.len());
+    let rows = STARTERS.len().div_ceil(columns);
+    let starters_h = 24.0 + rows as f32 * ui_row(STARTER_HEIGHT)
+        + (rows - 1) as f32 * STARTER_GAP;
     let text_h = ui_row(34.0) + ui_row(20.0) + 8.0;
-    let hero_h = if area.height() > HERO_H + text_h + chips_h + 32.0 { HERO_H } else { 0.0 };
-    let block = hero_h + text_h + chips_h;
+    let hero_h = if area.height() > HERO_H + text_h + starters_h + 32.0 { HERO_H } else { 0.0 };
+    let block = hero_h + text_h + starters_h;
     let top = area.top() + ((area.height() - block) * 0.44).max(12.0);
     if hero_h > 0.0 {
         let center = Pos2::new(area.center().x, top + HERO_H * 0.5).round();
@@ -155,48 +167,50 @@ pub fn show_home(
             });
             if starters {
                 ui.add_space(24.0);
-                picked = show_starters(ui, p);
+                picked = show_starters(ui, p, columns, starter_width);
             }
         });
     });
     picked
 }
 
-fn show_starters(ui: &mut Ui, p: &Palette) -> Option<&'static str> {
-    const GAP: f32 = 8.0;
-    const PAD: f32 = 12.0;
-    let font = ui_font(Weight::Regular, 13.0);
-    let chips = STARTERS.map(|(icon, label, prompt)| {
-        let color = Color32::PLACEHOLDER;
-        (icon, label, prompt, ui.painter().layout_no_wrap(label.to_owned(), font.clone(), color))
-    });
-    let widths = chips.each_ref().map(|(.., text)| (2.0 * PAD + 20.0 + text.size().x).ceil());
-    let total = widths.iter().sum::<f32>() + GAP * 2.0;
-    let (row, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), ui_row(32.0)),
-        Sense::hover(),
-    );
-    if total > row.width() - 24.0 {
-        return None;
-    }
-    let mut left = (row.center().x - total * 0.5).round();
+fn show_starters(ui: &mut Ui, p: &Palette, columns: usize, available_width: f32) -> Option<&'static str> {
+    let width = STARTER_WIDTH.min(available_width);
+    let height = ui_row(STARTER_HEIGHT);
+    let rows = STARTERS.len().div_ceil(columns);
+    let total_height = rows as f32 * (height + STARTER_GAP) - STARTER_GAP;
+    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), total_height), Sense::hover());
     let mut picked = None;
-    for ((icon, label, prompt, text), width) in chips.into_iter().zip(widths) {
-        let rect = Rect::from_min_size(Pos2::new(left, row.top()), Vec2::new(width, row.height()));
-        left += width + GAP;
-        let resp = ui.interact(rect, ui.scope_id().with(label), Sense::click());
-        let hot = resp.hovered() || resp.has_focus();
-        let fill = p.surface1.blend(hover_fill(p).gamma_multiply(motion::hover(resp.id, hot)));
-        let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    for (index, (icon, label, prompt)) in STARTERS.into_iter().enumerate() {
+        let row = index / columns;
+        let count = columns.min(STARTERS.len() - row * columns);
+        let row_width = count as f32 * (width + STARTER_GAP) - STARTER_GAP;
+        let left = area.center().x - row_width * 0.5 + (index % columns) as f32 * (width + STARTER_GAP);
+        let top = area.top() + row as f32 * (height + STARTER_GAP);
+        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
+        let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+        let hot = response.hovered() || response.has_focus();
+        let glow = motion::hover(response.id, hot);
+        let fill = p.surface1.blend(hover_fill(p).gamma_multiply(glow));
         let border = if hot { p.border_focus } else { p.border_accent };
-        ui.painter().rect(rect, radius, fill, Stroke::new(1.0, border), StrokeKind::Inside);
-        let color = if hot { p.foreground } else { p.foreground_muted };
-        let cy = rect.center().y;
-        paint_icon(ui, icon, Pos2::new(rect.left() + PAD + 7.0, cy), 14.0, color);
-        let at = Pos2::new(rect.left() + PAD + 20.0, cy - text.size().y * 0.5);
-        ui.painter().galley_with_override_text_color(at, text, color);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        if resp.clicked() {
+        ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+        let icon_center = Pos2::new(rect.left() + 22.0, rect.center().y);
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        painter.rect_filled(
+            Rect::from_center_size(icon_center, Vec2::splat(26.0)),
+            CornerRadius::same(7),
+            p.accent.gamma_multiply(0.13 + 0.10 * glow),
+        );
+        paint_icon_at(ui.ctx(), &painter, icon, icon_center, 14.0, p.accent_bright);
+        painter.text(
+            Pos2::new(rect.left() + 43.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            ui_font(Weight::Medium, 13.0),
+            p.foreground,
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if response.on_hover_text(prompt).clicked() {
             picked = Some(prompt);
         }
     }
@@ -219,17 +233,20 @@ fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate: bool) {
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     paint_halo(&painter, p, center);
     paint_stars(&painter, p, center);
-    let (behind, before): (Vec<_>, Vec<_>) =
-        (0..DUST).map(|i| dust(i, &motion, center)).partition(|d| d.behind);
-    let paint = |grains: Vec<Grain>| {
-        for grain in grains {
-            let color = p.foreground_muted.gamma_multiply(grain.opacity);
-            painter.circle_filled(grain.at, grain.radius, color);
+    let grains: [_; DUST] = std::array::from_fn(|i| dust(i, &motion, center));
+    let paint = |behind, tint| {
+        let color = p.foreground_muted.lerp_to_gamma(tint, 0.85);
+        for grain in grains.iter().filter(|g| g.behind == behind) {
+            let distance = grain.at.distance(center);
+            let fade = ((distance - MARK * 0.41) / 22.0).clamp(0.0, 1.0);
+            if fade > 0.0 {
+                painter.circle_filled(grain.at, grain.radius, color.gamma_multiply(grain.opacity * fade));
+            }
         }
     };
-    paint(behind);
-    paint_mark(&painter, p, center, &motion);
-    paint(before);
+    paint(true, Color32::from_rgb(81, 176, 255));
+    paint_mark(&painter, center, &motion);
+    paint(false, Color32::from_rgb(255, 139, 44));
 }
 
 /// A soft glow in the accent colour behind the mark.
@@ -277,8 +294,8 @@ struct Grain {
 /// One grain on a tilted orbit. Closer ones are faster.
 fn dust(i: usize, motion: &Motion, center: Pos2) -> Grain {
     const TILT: f32 = -0.244;
-    let seed = ((i * 17) % DUST) as f32 / (DUST - 1) as f32;
-    let orbit = 70.0 + seed * 46.0;
+    let seed = ((i * 13) % DUST) as f32 / (DUST - 1) as f32;
+    let orbit = 84.0 + seed * 68.0;
     let speed = 0.42 / (orbit / 80.0).powf(1.5);
     let angle = i as f32 * GOLDEN_ANGLE + motion.phase * speed;
     let flat = Vec2::new(angle.cos() * orbit, angle.sin() * orbit * 0.32);
@@ -294,25 +311,28 @@ fn dust(i: usize, motion: &Motion, center: Pos2) -> Grain {
     }
 }
 
-fn paint_mark(painter: &egui::Painter, p: &Palette, center: Pos2, motion: &Motion) {
-    let scale = MARK / paseo_mark::VIEW;
-    let half = Vec2::splat(MARK * 0.5);
-    let points: Vec<Pos2> = paseo_mark::POINTS
-        .iter()
-        .map(|&(x, y)| center - half + Vec2::new(f32::from(x), f32::from(y)) * scale)
-        .map(|at| bend(at, motion.pointer, motion.lens))
-        .collect();
-    let (top, bottom) = (p.foreground, p.foreground.lerp_to_gamma(p.accent_bright, 0.85));
-    let shade = move |y: f32| {
-        top.lerp_to_gamma(bottom, ((y - center.y + half.y) / MARK).clamp(0.0, 1.0))
-    };
-    let width = paseo_mark::STROKE * scale;
-    // The line has square ends; the mark has round ones.
-    for end in [points[0], points[points.len() - 1]] {
-        painter.circle_filled(end, width * 0.5, shade(end.y));
-    }
-    let stroke = egui::epaint::PathStroke::new_uv(width, move |_, at| shade(at.y));
-    painter.add(Shape::line(points, stroke));
+fn paint_mark(painter: &egui::Painter, center: Pos2, motion: &Motion) {
+    let ctx = painter.ctx();
+    let id = egui::Id::unique("home_turbine");
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let png = include_bytes!("../../assets/icons/turbine.png");
+        let rgba = image::load_from_memory(png).expect("TurboPaseo turbine").into_rgba8();
+        let image = egui::ColorImage::from_rgba_unmultiplied([512, 256], rgba.as_raw());
+        let texture = ctx.load_texture("turbine", image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+
+    // Rotate just the left half of the atlas. The bolt stays upright over the blades.
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let size = Vec2::splat(MARK);
+    let rotor = Rect::from_min_max(Pos2::ZERO, Pos2::new(0.5, 1.0));
+    mesh.add_rect_with_uv(Rect::from_center_size(center, size), rotor, Color32::WHITE);
+    mesh.rotate(egui::emath::Rot2::from_angle(motion.angle), center);
+    let bolt = rotor.translate(Vec2::new(0.5, 0.0));
+    let at = bend(center, motion.pointer, motion.lens);
+    mesh.add_rect_with_uv(Rect::from_center_size(at, size), bolt, Color32::WHITE);
+    painter.add(Shape::mesh(mesh));
 }
 
 #[cfg(test)]
@@ -352,6 +372,22 @@ mod tests {
         assert!(motion.phase > 0.5);
         run(&mut motion, REST_AFTER + 6.0);
         assert!(!motion.is_moving(pointer, CENTER, true));
+    }
+
+    #[test]
+    fn approaching_the_rotor_speeds_it_up_and_disabling_motion_stops_it_immediately() {
+        let mut near = Motion::default();
+        let mut far = Motion::default();
+        for step in 1..30 {
+            let now = f64::from(step) / 30.0;
+            near.step(now, Some(CENTER), CENTER, true);
+            far.step(now, None, CENTER, true);
+        }
+        assert!(near.angle > far.angle && far.angle > 0.0);
+        let angle = near.angle;
+        near.step(1.0, Some(CENTER), CENTER, false);
+        assert_eq!(near.angle, angle);
+        assert!(!near.is_moving(Some(CENTER), CENTER, false));
     }
 
     #[test]

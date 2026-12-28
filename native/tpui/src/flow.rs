@@ -35,6 +35,8 @@ thread_local! {
 struct Flow {
     /// Counts the passes that draw everything.
     pass: u64,
+    /// The wheel turns in this pass. A scroll area takes what it has turned, so it is noted before.
+    wheeled: bool,
     values: IdMap<Value>,
     lists: IdMap<List>,
     trails: IdMap<Trail>,
@@ -209,10 +211,12 @@ impl List {
     }
 }
 
-/// Ends the frame before and starts a pass that draws everything.
-pub fn begin_pass() {
+/// Ends the frame before and starts a pass that draws everything. `wheeled` tells whether the wheel
+/// turns in it.
+pub fn begin_pass(wheeled: bool) {
     FLOW.with_borrow_mut(|f| {
         f.pass += 1;
+        f.wheeled = wheeled;
         // Now and then is enough to forget what is no longer drawn.
         if f.pass.is_multiple_of(256) {
             let recent = f.pass - 2;
@@ -326,6 +330,20 @@ pub fn go_to_end(id: Id) -> bool {
     })
 }
 
+/// Notes that rows above the view of a list are `grown` taller. The view moves along with them, so
+/// nothing glides.
+pub fn grown_above(id: Id, grown: f32) {
+    FLOW.with_borrow_mut(|f| {
+        if let Some(trail) = f.trails.get_mut(&id) {
+            (trail.content, trail.end, trail.offset) =
+                (trail.content + grown, trail.end + grown, trail.offset + grown);
+        }
+        if let Some(list) = f.lists.get_mut(&id) {
+            (list.content, list.offset) = (list.content + grown, list.offset + grown);
+        }
+    });
+}
+
 /// Notes where a list was scrolled to that `follows` its end. Returns how far it is from the end
 /// only because it is on its way there.
 pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) -> f32 {
@@ -333,7 +351,7 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
     let content = output.content_size.y;
     let end = (content - output.inner_rect.height()).max(0.0);
     let offset = output.state.clamped_offset().y;
-    let by_hand = scrolls_by_hand(ui);
+    let by_hand = scrolls_by_hand(ui, output.inner_rect);
     FLOW.with_borrow_mut(|f| {
         let pass = f.pass;
         let new = Trail { seen: pass, content, end, offset, follows: false, lag: Slack::default(), given: None };
@@ -362,8 +380,9 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
     })
 }
 
-fn scrolls_by_hand(ui: &Ui) -> bool {
-    ui.input(|i| i.smooth_scroll_delta().y != 0.0 || i.pointer.is_decidedly_dragging())
+fn scrolls_by_hand(ui: &Ui, view: Rect) -> bool {
+    FLOW.with_borrow(|f| f.wheeled) && ui.rect_contains_pointer(view)
+        || ui.input(|i| i.pointer.is_decidedly_dragging())
 }
 
 /// Moves what `output` painted since `from` when a part of it opened or closed.
@@ -371,7 +390,7 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
     let (now, on) = (motion::now(), motion::is_on());
     let (view, content) = (output.inner_rect, output.content_size.y);
     let offset = output.state.clamped_offset().y;
-    let by_hand = scrolls_by_hand(ui);
+    let by_hand = scrolls_by_hand(ui, output.inner_rect);
     FLOW.with_borrow_mut(|f| {
         let pass = f.pass;
         let fresh = |old: &List| !on || old.seen + 1 < pass || old.view.width() != view.width();

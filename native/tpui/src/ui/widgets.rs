@@ -932,6 +932,50 @@ pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color
     }
 }
 
+/// Paints an anti-aliased clockwise radial quota ring starting at 12 o'clock.
+pub fn paint_quota_ring(
+    ui: &Ui,
+    p: &Palette,
+    center: Pos2,
+    radius: f32,
+    stroke_w: f32,
+    fraction: f32,
+    color: Color32,
+) {
+    let painter = ui.painter();
+    let track = p.foreground.gamma_multiply(if p.dark { 0.16 } else { 0.14 });
+    painter.circle_stroke(center, radius, Stroke::new(stroke_w, track));
+    let id = ui.scope_id().with(("quota_ring", center.x as i32, center.y as i32));
+    let frac = flow::toward(id, fraction.clamp(0.0, 1.0), 0.01);
+    if frac <= 0.005 {
+        return;
+    }
+    if frac >= 0.995 {
+        painter.circle_stroke(center, radius, Stroke::new(stroke_w, color));
+        return;
+    }
+    const MAX_SEGMENTS: usize = 32;
+    let steps = ((frac * MAX_SEGMENTS as f32).ceil() as usize).max(4);
+    let start = -std::f32::consts::FRAC_PI_2;
+    let sweep = std::f32::consts::TAU * frac;
+    let mut points = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let angle = start + sweep * (i as f32 / steps as f32);
+        points.push(Pos2::new(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        ));
+    }
+    let cap_r = stroke_w * 0.5;
+    if let Some(&first) = points.first() {
+        painter.circle_filled(first, cap_r, color);
+    }
+    if let Some(&last) = points.last() {
+        painter.circle_filled(last, cap_r, color);
+    }
+    painter.add(egui::Shape::line(points, Stroke::new(stroke_w, color)));
+}
+
 /// Font and masking of a [`text_field`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FieldStyle {
@@ -1145,6 +1189,8 @@ pub struct SelectStyle<'a> {
     pub project: Option<ProjectMark<'a>>,
     /// A status dot in place of an icon.
     pub dot: Option<Color32>,
+    /// A radial quota ring (fraction `0.0..=1.0`, fill colour) in place of an icon.
+    pub gauge: Option<(f32, Color32)>,
     pub tooltip: &'a str,
     /// `Some` draws a bordered field that wide; `None` draws a borderless pill around its text.
     pub width: Option<f32>,
@@ -1168,7 +1214,7 @@ pub fn select(
 ) -> Response {
     let framed = style.width.is_some();
     let pad = if framed { 9.0 } else { 8.0 };
-    let icon_w = if style.icon.is_some() || style.project.is_some() {
+    let icon_w = if style.icon.is_some() || style.project.is_some() || style.gauge.is_some() {
         20.0
     } else if style.dot.is_some() {
         16.0
@@ -1220,6 +1266,8 @@ pub fn select(
     let mut x = rect.left() + pad;
     if let Some(project) = style.project {
         project.paint(ui, Pos2::new(x + 7.0, cy));
+    } else if let Some((fraction, gauge_color)) = style.gauge {
+        paint_quota_ring(ui, p, Pos2::new(x + 7.0, cy), 5.5, 1.8, fraction, gauge_color);
     } else if let Some(icon) = style.icon {
         paint_icon(ui, icon, Pos2::new(x + 7.0, cy), 14.0, color);
     } else if let Some(dot) = style.dot {
@@ -1319,6 +1367,8 @@ pub struct MenuRow<'a> {
     pub project: Option<ProjectMark<'a>>,
     /// A theme's colour disc in place of an icon.
     pub swatch: Option<[Color32; 2]>,
+    /// A radial quota ring (fraction `0.0..=1.0`, fill colour) in place of an icon.
+    pub gauge: Option<(f32, Color32)>,
     pub label: &'a str,
     pub detail: &'a str,
     /// A key cap at the right edge, for menus without check marks.
@@ -1335,7 +1385,11 @@ impl MenuRow<'_> {
             cached_no_wrap_galley(ui.painter(), text, font, Color32::PLACEHOLDER).size().x
         };
         let mut total = 16.0 + width(self.label, Weight::Regular, 13.0);
-        if self.icon.is_some() || self.project.is_some() || self.swatch.is_some() {
+        if self.icon.is_some()
+            || self.project.is_some()
+            || self.swatch.is_some()
+            || self.gauge.is_some()
+        {
             total += 22.0;
         }
         if !self.shortcut.is_empty() {
@@ -1381,7 +1435,10 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     } else {
         p.foreground_muted
     };
-    if let Some(icon) = row.icon {
+    if let Some((fraction, gauge_color)) = row.gauge {
+        paint_quota_ring(ui, p, Pos2::new(left + 7.0, cy), 5.0, 1.7, fraction, gauge_color);
+        left += 22.0;
+    } else if let Some(icon) = row.icon {
         paint_icon(ui, icon, Pos2::new(left + 7.0, cy), 14.0, icon_tint);
         left += 22.0;
     } else if let Some(project) = row.project {

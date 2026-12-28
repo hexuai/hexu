@@ -2,14 +2,17 @@ mod agent_data;
 mod agent_graph;
 mod alerts;
 mod answers;
+mod arena;
 mod ask;
 mod band;
 #[cfg(feature = "bench")]
 mod bench;
 mod browser;
+mod budgets;
 mod client;
 mod clipboard;
 mod config;
+mod cron;
 #[path = "../mobile/src/connection.rs"]
 mod connection;
 mod daemon_socket;
@@ -55,8 +58,11 @@ mod state;
 #[cfg(tpui_ghostty)]
 mod terminal;
 mod subagents;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod tabbar;
 mod tabs_layout;
 mod theme;
+mod timeline_cache;
 mod turbopaseo;
 mod ui;
 mod units;
@@ -142,6 +148,8 @@ impl eframe::egui_wgpu::CallbackTrait for WgpuDrawProbe {
 }
 
 struct PaseoApp {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    tabbar: Option<tabbar::Server>,
     state: AppState,
     ctx: egui::Context,
     /// `None` when there is no place to keep the session.
@@ -267,6 +275,14 @@ impl PaseoApp {
         perf::promote_ui_thread_realtime();
         startup_perf::mark("app_new_end");
         Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            tabbar: if bench_startup {
+                None
+            } else {
+                tabbar::Server::start(cc.egui_ctx.clone())
+                    .map_err(|err| log::warn!("could not start tab bar control: {err}"))
+                    .ok()
+            },
             state,
             ctx: cc.egui_ctx.clone(),
             session,
@@ -342,6 +358,10 @@ impl eframe::App for PaseoApp {
     /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
     /// then most of all.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(tabbar) = &self.tabbar {
+            tabbar.poll(&mut self.state);
+        }
         // The clock of the input stands still while nothing is shown.
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
@@ -999,6 +1019,14 @@ fn run_headless_bench() {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if std::env::args().nth(1).as_deref() == Some("tabbar") {
+        if let Err(err) = tabbar::cli(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            eprintln!("tpui tabbar: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     startup_perf::init_at_main();
     env_logger::init();
     perf::boost_ui_thread_priority();

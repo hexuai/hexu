@@ -28,6 +28,8 @@ pub struct PerfSample {
     pub disk_read: u64,
     /// Total disk write bytes/s.
     pub disk_write: u64,
+    /// Latest home filesystem reading in this history bucket.
+    pub disk_space: Option<(Instant, DiskSpace)>,
     /// Peak GPU utilization across GPUs (0..=100), or tracked process GPU use if available.
     pub gpu: Option<f32>,
     /// Total VRAM used across GPUs in bytes, or tracked process VRAM if available.
@@ -41,6 +43,7 @@ impl PerfSample {
             memory: self.memory.max(other.memory),
             disk_read: self.disk_read.max(other.disk_read),
             disk_write: self.disk_write.max(other.disk_write),
+            disk_space: other.disk_space,
             gpu: match (self.gpu, other.gpu) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
@@ -623,8 +626,6 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
-        // Use coarse values so writes alone don't change the snapshot.
-        const STEP: u64 = 100 << 20;
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
         let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         // SAFETY: `path` ends in a NUL byte, and `stat` is only read once it was filled in.
@@ -637,7 +638,7 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
         let free = stat.f_bavail.saturating_mul(stat.f_frsize);
         Some(DiskSpace {
             total: stat.f_blocks.saturating_mul(stat.f_frsize),
-            free: free / STEP * STEP,
+            free,
         })
     }
     #[cfg(not(target_os = "linux"))]
@@ -694,8 +695,15 @@ fn find_owners(known: &HashMap<u32, Known>) -> HashMap<u32, Option<Owner>> {
 }
 
 #[derive(Default)]
+struct SamplingState {
+    active: bool,
+    collect_history: bool,
+    refresh: bool,
+}
+
+#[derive(Default)]
 struct Signal {
-    active: Mutex<bool>,
+    state: Mutex<SamplingState>,
     changed: Condvar,
 }
 
@@ -715,6 +723,7 @@ pub struct ProcessMonitor {
     signal: Arc<Signal>,
     samples: Option<Receiver<ProcessSnapshot>>,
     active: bool,
+    collect_history: bool,
     hostname: String,
 }
 
@@ -732,6 +741,7 @@ impl Default for ProcessMonitor {
             signal: Arc::default(),
             samples: None,
             active: false,
+            collect_history: false,
             hostname: hostname.trim().to_owned(),
         }
     }
@@ -750,16 +760,21 @@ impl ProcessMonitor {
     }
 
     /// Starts or pauses sampling.
-    pub fn set_active(&mut self, active: bool, ctx: &egui::Context) {
-        if self.active == active {
+    pub fn set_active(&mut self, active: bool, collect_history: bool, ctx: &egui::Context) {
+        if self.active == active && self.collect_history == collect_history {
             return;
         }
         self.active = active;
-        *self
+        self.collect_history = collect_history;
+        let mut sampling = self
             .signal
-            .active
+            .state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = active;
+            .unwrap_or_else(PoisonError::into_inner);
+        sampling.active = active;
+        sampling.collect_history = collect_history;
+        sampling.refresh = false;
+        drop(sampling);
         self.signal.changed.notify_one();
         if active && self.samples.is_none() {
             let (tx, rx) = crossbeam_channel::unbounded();
@@ -781,6 +796,17 @@ impl ProcessMonitor {
             self.owner_cpu_history.clear();
             self.revision += 1;
         }
+    }
+
+    pub fn request_refresh(&self) {
+        let mut state = self
+            .signal
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.refresh = true;
+        drop(state);
+        self.signal.changed.notify_one();
     }
 
     /// Applies a process snapshot received from a remote daemon RPC.
@@ -813,6 +839,7 @@ impl ProcessMonitor {
             memory: latest.processes.iter().map(|p| p.memory).sum(),
             disk_read: latest.processes.iter().map(|p| p.disk.read).sum(),
             disk_write: latest.processes.iter().map(|p| p.disk.written).sum(),
+            disk_space: latest.space.map(|space| (Instant::now(), space)),
             gpu: summary_utilization(&latest.gpus).or_else(|| (proc_gpu > 0.0).then_some(proc_gpu)),
             vram: summary_vram(&latest.gpus)
                 .map(|(used, _)| used)
@@ -924,33 +951,34 @@ fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::C
     let mut sampler = Sampler::new(PathBuf::from("/proc"));
     let mut sent = ProcessSnapshot::default();
     loop {
-        let active = signal.active.lock().unwrap_or_else(PoisonError::into_inner);
-        let paused = !*active;
-        drop(
-            signal
-                .changed
-                .wait_while(active, |active| !*active)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let paused = !state.active;
+        let mut state = signal
+            .changed
+            .wait_while(state, |state| !state.active)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.refresh = false;
+        let collect_history = state.collect_history;
+        drop(state);
         if paused {
             // The window dropped its copy when it paused, so send the next sample even if equal.
             sent = ProcessSnapshot::default();
         }
         let warm = sampler.is_warm();
         let snapshot = sampler.sample();
-        if warm && snapshot != sent {
+        if warm && (collect_history || snapshot != sent) {
             if samples.send(snapshot.clone()).is_err() {
                 return;
             }
             sent = snapshot;
             ctx.request_repaint();
         }
-        let active = signal.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
         let pause = if warm { INTERVAL } else { WARM_UP };
         drop(
             signal
                 .changed
-                .wait_timeout_while(active, pause, |active| *active)
+                .wait_timeout_while(state, pause, |state| state.active && !state.refresh)
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }

@@ -31,27 +31,7 @@ use serde_json::json;
 pub const PAGE_WIDTH: f32 = 860.0;
 
 pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
-    let p = state.palette;
-    let enabled = state.yolo_mode;
-    page(ui, "paseo_yolo_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Automatically approve agent permission requests in this app.";
-        page_header(ui, &p, "YOLO mode", subtitle, |ui| {
-            let (kind, label) = if enabled {
-                (ButtonKind::Secondary, "Turn off")
-            } else {
-                (ButtonKind::Danger, "Enable YOLO mode")
-            };
-            if TextButton::new(kind, label).show(ui, &p).clicked() {
-                state.request_toggle_yolo_mode();
-            }
-        });
-        let (tone, detail) = if enabled {
-            (Tone::Warning, "YOLO mode is on. Agent permission requests are approved automatically.")
-        } else {
-            (Tone::Neutral, "YOLO mode is off.")
-        };
-        notice(ui, &p, Icon::Zap, tone, detail);
-    });
+    crate::ui::yolo::show_yolo_screen(ui, state);
 }
 
 /// A bordered list whose rows run edge to edge.
@@ -639,13 +619,13 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                     || "No usage refresh recorded".to_owned(),
                     |(_, fetched_at)| format!("Last refreshed {}", clock_time(fetched_at)),
                 );
-            ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                refresh |= TextButton::new(ButtonKind::Secondary, "Refresh usage")
-                    .icon(Icon::RefreshCw)
-                    .show(ui, &p)
-                    .clicked();
+            refresh |= TextButton::new(ButtonKind::Secondary, "Refresh usage")
+                .icon(Icon::RefreshCw)
+                .show(ui, &p)
+                .clicked();
+            if ui.available_width() >= ui_row(160.0) {
                 ui.label(muted(&p, last_refresh));
-            });
+            }
         });
         for warning in &subs.warnings {
             notice(ui, &p, Icon::TriangleAlert, Tone::Warning, warning);
@@ -660,6 +640,9 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             return;
         }
 
+        subscription_availability(ui, &p, &subs.accounts);
+        ui.add_space(16.0);
+
         let mut families: Vec<&str> = Vec::new();
         for account in &subs.accounts {
             if !families.contains(&account.family.as_str()) {
@@ -671,8 +654,17 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
         let font = ui_font(Weight::Regular, 12.0);
         let label_w = column_width(ui, labels, &font, ui_row(100.0), ui.available_width() * 0.35);
         for family in families {
-            section_title(ui, &p, &provider_label(family), None);
-            for account in subs.accounts.iter().filter(|a| a.family == family) {
+            let accounts = subs
+                .accounts
+                .iter()
+                .filter(|account| account.family == family);
+            section_title(
+                ui,
+                &p,
+                &provider_label(family),
+                Some(accounts.clone().count()),
+            );
+            for account in accounts {
                 if let Some(picked) = account_card(ui, &p, account, label_w) {
                     action = Some((account.id.clone(), picked));
                 }
@@ -693,6 +685,64 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     if let Some((account_id, action)) = action {
         apply_account_action(state, account_id, &action);
     }
+}
+
+fn subscription_availability(ui: &mut Ui, p: &Palette, accounts: &[SubscriptionAccount]) {
+    let mut available = 0;
+    let mut limited = 0;
+    let mut attention = 0;
+    let mut disabled = 0;
+    for account in accounts {
+        if account.disabled {
+            disabled += 1;
+        } else if account.problem().is_some() {
+            attention += 1;
+        } else if account.limited_until.is_some() || account.status == "limited" {
+            limited += 1;
+        } else {
+            available += 1;
+        }
+    }
+    let attention_label = if attention == 1 { "needs attention" } else { "need attention" };
+    let statuses = [
+        (available, "available", Tone::Success),
+        (limited, "limited", Tone::Warning),
+        (attention, attention_label, Tone::Danger),
+        (disabled, "disabled", Tone::Neutral),
+    ];
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            let (track, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(6.0)), Sense::hover());
+            let track_r = CornerRadius::same((track.height() * 0.5) as u8);
+            ui.painter()
+                .rect_filled(track, track_r, crate::ui::widgets::neutral_fill(p));
+            let active_groups = statuses.iter().filter(|&&(c, _, _)| c > 0).count();
+            let gap = if active_groups > 1 { 2.0 } else { 0.0 };
+            let usable_w = (track.width() - gap * active_groups.saturating_sub(1) as f32).max(0.0);
+            let mut x = track.left();
+            for (count, _, tone) in statuses {
+                if count == 0 {
+                    continue;
+                }
+                let seg_w = (usable_w * count as f32 / accounts.len() as f32).max(4.0);
+                let segment = Rect::from_min_size(Pos2::new(x, track.top()), Vec2::new(seg_w, track.height()));
+                ui.painter().rect_filled(segment, track_r, tone.fill(p));
+                x += seg_w + gap;
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (count, label, tone) in statuses {
+                    if count > 0 {
+                        badge(ui, p, tone, &format!("{count} {label}"));
+                    }
+                }
+            });
+        });
 }
 
 /// The width of a column for `texts`, at least `min` and at most `max`.
@@ -802,11 +852,20 @@ fn account_title(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) {
 
 /// A usage window: its name, a bar, the percentage, and when it resets.
 fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, label_w: f32) {
+    let width = ui.available_width();
+    let wide = width > ui_row(440.0);
+    let reset = window.resets_at.as_deref().and_then(time_until);
+    let row_height = ui_row(22.0);
+    let height = if !wide && reset.is_some() {
+        row_height + ui_row(16.0)
+    } else {
+        row_height
+    };
+    let label_w = label_w.min(width * 0.40);
     let bar_x = label_w + 16.0;
     let percent_w = ui_row(44.0);
-    let width = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(22.0)), Sense::hover());
-    let cy = row.center().y;
+    let (row, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let cy = row.top() + row_height / 2.0;
     let font = ui_font(Weight::Regular, 12.0);
     paint_truncated_text(
         ui.painter(),
@@ -817,12 +876,8 @@ fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, lab
         font.clone(),
         p.foreground_muted,
     );
-    let reset_w = if width > ui_row(440.0) {
-        ui_row(116.0)
-    } else {
-        0.0
-    };
-    let bar_w = width - bar_x - percent_w - reset_w;
+    let reset_w = if wide { ui_row(116.0) } else { 0.0 };
+    let bar_w = (width - bar_x - percent_w - reset_w).max(0.0);
     let tone = usage_tone(window.used_percent);
     let (color, text_color) = if disabled {
         (p.foreground_extra_muted, p.foreground_muted)
@@ -836,26 +891,99 @@ fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, lab
         Vec2::new(bar_w, 4.0),
     );
     paint_meter(ui, p, bar, (window.used_percent / 100.0) as f32, color);
+    let elapsed = window_elapsed_fraction(window, jiff::Timestamp::now().as_second());
+    if let Some(frac) = elapsed
+        && bar_w > 12.0
+    {
+        let tick_x = (bar.left() + bar.width() * frac).round();
+        let tick = egui::Rect::from_min_max(
+            Pos2::new(tick_x - 1.0, bar.top() - 2.0),
+            Pos2::new(tick_x + 1.0, bar.bottom() + 2.0),
+        );
+        ui.painter()
+            .rect_filled(tick.expand(0.5), CornerRadius::same(1), p.surface1);
+        ui.painter().rect_filled(
+            tick,
+            CornerRadius::same(1),
+            p.foreground.gamma_multiply(if disabled { 0.35 } else { 0.65 }),
+        );
+    }
     paint_cached_text(
         ui.painter(),
-        Pos2::new(bar.right() + percent_w, cy),
+        Pos2::new(row.right() - reset_w, cy),
         Align2::RIGHT_CENTER,
         format!("{:.0}%", window.used_percent),
         ui_font(Weight::Medium, 12.0),
         text_color,
     );
-    if reset_w > 0.0
-        && let Some(left) = window.resets_at.as_deref().and_then(time_until)
-    {
+    if let Some(left) = &reset {
+        let reset_y = if wide { cy } else { row.bottom() - ui_row(8.0) };
         paint_cached_text(
             ui.painter(),
-            Pos2::new(row.right(), cy),
+            Pos2::new(row.right(), reset_y),
             Align2::RIGHT_CENTER,
             format!("Resets in {left}"),
             font,
             p.foreground_extra_muted,
         );
     }
+    if let Some(frac) = elapsed {
+        let elapsed_pct = (frac * 100.0).round();
+        let verdict = if window.used_percent > elapsed_pct as f64 + 5.0 {
+            "ahead of pace"
+        } else if window.used_percent + 5.0 < elapsed_pct as f64 {
+            "room to spare"
+        } else {
+            "on pace"
+        };
+        let tip = match reset {
+            Some(left) => format!(
+                "{}: {:.0}% used · {elapsed_pct:.0}% elapsed ({verdict}) · resets in {left}",
+                window.label, window.used_percent
+            ),
+            None => format!(
+                "{}: {:.0}% used · {elapsed_pct:.0}% elapsed ({verdict})",
+                window.label, window.used_percent
+            ),
+        };
+        tooltip(resp, p, &tip, None);
+    }
+}
+
+/// Nominal span in seconds of a named usage window (`"5-hour"`, `"Weekly"`, `"3-day"`, etc.).
+fn window_span_secs(label: &str) -> Option<i64> {
+    let trimmed = label.trim();
+    if trimmed.eq_ignore_ascii_case("weekly")
+        || trimmed.to_ascii_lowercase().starts_with("weekly ")
+    {
+        return Some(7 * 86_400);
+    }
+    let (count, rest) = trimmed.split_once('-')?;
+    let n: i64 = count.parse().ok()?;
+    if n <= 0 {
+        return None;
+    }
+    let unit = rest.split_whitespace().next()?;
+    if unit.eq_ignore_ascii_case("hour") || unit.eq_ignore_ascii_case("hours") {
+        Some(n * 3_600)
+    } else if unit.eq_ignore_ascii_case("day") || unit.eq_ignore_ascii_case("days") {
+        Some(n * 86_400)
+    } else if unit.eq_ignore_ascii_case("minute") || unit.eq_ignore_ascii_case("minutes") {
+        Some(n * 60)
+    } else {
+        None
+    }
+}
+
+/// Fraction `0.0..=1.0` of `window`'s billing period that has elapsed at `now_secs`.
+fn window_elapsed_fraction(window: &UsageWindow, now_secs: i64) -> Option<f32> {
+    let span = window_span_secs(&window.label)?;
+    let resets = window.resets_at.as_deref()?.parse::<jiff::Timestamp>().ok()?.as_second();
+    let remaining = resets - now_secs;
+    if remaining <= 0 || remaining >= span {
+        return None;
+    }
+    Some(((span - remaining) as f64 / span as f64).clamp(0.0, 1.0) as f32)
 }
 
 fn account_buttons(
@@ -1227,7 +1355,7 @@ fn alias_row(
 // Cleanup
 // ---------------------------------------------------------------------------
 
-/// Subagents that stopped making progress, with a way to end them.
+/// Scan coverage and subagents that need attention.
 pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut scan = false;
@@ -1249,15 +1377,34 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     let cleanup = &state.cleanup;
     let scanning = cleanup.scanning || !cleanup.provider_pending.is_empty();
     let provider_candidates = state.cleanup_provider_candidates();
+    let review_count: usize = provider_candidates.iter().map(|agent| agent.subagents.len()).sum();
+    let stuck_count = cleanup.total_stuck_count();
+    let (transcript_status, transcript_tone) = if cleanup.scanning {
+        ("Checking transcripts".to_owned(), Tone::Info)
+    } else if cleanup.claude_scan_failed {
+        ("Scan failed".to_owned(), Tone::Warning)
+    } else if cleanup.unresolved > 0 {
+        (format!("{} without a transcript", plural(cleanup.unresolved as usize, "session")), Tone::Warning)
+    } else if stuck_count > 0 {
+        ("Went silent before they finished".to_owned(), Tone::Neutral)
+    } else {
+        ("None went silent".to_owned(), Tone::Neutral)
+    };
+    let checked = cleanup.provider_checked.len();
+    let finished = checked + cleanup.provider_failed;
+    let total = finished + cleanup.provider_pending.len();
+    let (provider_status, provider_tone) = if !cleanup.provider_pending.is_empty() {
+        (format!("{finished} of {total} finished"), Tone::Info)
+    } else if cleanup.provider_failed > 0 {
+        (format!("{checked} checked · {} unavailable", cleanup.provider_failed), Tone::Warning)
+    } else {
+        (format!("{} checked", plural(checked, "agent")), Tone::Neutral)
+    };
 
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Find stuck subagents across coding agents.";
+        let subtitle = "Review stalled work across coding agents.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
-            let label = if scanning {
-                "Scanning"
-            } else {
-                "Scan again"
-            };
+            let label = if scanning { "Scanning" } else { "Rescan" };
             ui.add_enabled_ui(!scanning, |ui| {
                 scan = TextButton::new(ButtonKind::Secondary, label)
                     .icon(Icon::RefreshCw)
@@ -1269,48 +1416,72 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             notice(ui, &p, Icon::CircleCheck, Tone::Success, message);
             ui.add_space(16.0);
         }
-        if cleanup.unresolved > 0 {
-            let count = plural(cleanup.unresolved as usize, "Claude session");
-            let text = format!("Missing transcripts for {count}.");
-            notice(ui, &p, Icon::Info, Tone::Info, &text);
-            ui.add_space(16.0);
+        let transcript = |ui: &mut Ui| {
+            cleanup_overview(
+                ui,
+                &p,
+                Icon::FileText,
+                "Claude transcripts",
+                stuck_count,
+                "stuck",
+                &transcript_status,
+                transcript_tone,
+                None,
+            );
+        };
+        let provider = |ui: &mut Ui| {
+            cleanup_overview(
+                ui,
+                &p,
+                Icon::Clock,
+                "Provider status",
+                review_count,
+                "to review",
+                &provider_status,
+                provider_tone,
+                (!cleanup.provider_pending.is_empty()).then(|| finished as f32 / total as f32),
+            );
+        };
+        if ui.available_width() >= 480.0 {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.columns(2, |columns| {
+                    transcript(&mut columns[0]);
+                    provider(&mut columns[1]);
+                });
+            });
+        } else {
+            transcript(ui);
+            ui.add_space(8.0);
+            provider(ui);
         }
-        if cleanup.claude_scan_failed {
-            notice(ui, &p, Icon::Info, Tone::Info, "Claude transcript scan failed.");
-            ui.add_space(16.0);
-        }
-        if cleanup.provider_failed > 0 {
-            let count = plural(cleanup.provider_failed, "agent");
-            let text = format!("Could not fetch subagent status for {count}.");
-            notice(ui, &p, Icon::Info, Tone::Info, &text);
-            ui.add_space(16.0);
-        }
+        ui.add_space(20.0);
         if cleanup.stuck_agents.is_empty() && provider_candidates.is_empty() {
             let (title, detail) = if scanning {
                 ("Scanning", "Checking transcripts and provider subagent status.")
             } else {
-                ("No stuck subagents found", "")
+                ("No stuck subagents", "Subagents that went silent show up here.")
             };
             empty_state(ui, &p, Icon::BrushCleaning, title, detail, None);
             return;
         }
-        if !cleanup.stuck_agents.is_empty() {
-            let count = plural(cleanup.total_stuck_count(), "stuck Claude subagent");
-            section_title(ui, &p, &count, None);
-            for agent in &cleanup.stuck_agents {
-                if stuck_agent_card(ui, &p, agent, false) {
-                    purge = Some(agent.agent_id.clone());
+        if !provider_candidates.is_empty() {
+            section_title(ui, &p, "Still reported running after an hour", None);
+            for agent in cleanup_oldest_first(&provider_candidates) {
+                if let Some(child_id) = stuck_agent_card(ui, &p, agent, true, None).1 {
+                    review = Some((agent.agent_id.clone(), child_id));
                 }
                 ui.add_space(8.0);
             }
         }
-        if !provider_candidates.is_empty() {
-            section_title(ui, &p, "Subagents still reported running after an hour", None);
-            for agent in &provider_candidates {
-                if stuck_agent_card(ui, &p, agent, true) {
-                    let child_id = (agent.subagents.len() == 1)
-                        .then(|| agent.subagents[0].task_id.clone());
-                    review = Some((agent.agent_id.clone(), child_id));
+        if !cleanup.stuck_agents.is_empty() {
+            if !provider_candidates.is_empty() {
+                ui.add_space(12.0);
+            }
+            section_title(ui, &p, "Stuck Claude subagents", None);
+            for agent in cleanup_oldest_first(&cleanup.stuck_agents) {
+                if stuck_agent_card(ui, &p, agent, false, cleanup.scan_deadline).0 {
+                    purge = Some(agent.agent_id.clone());
                 }
                 ui.add_space(8.0);
             }
@@ -1325,41 +1496,95 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some((parent_id, child_id)) = review {
         state.select_agent(parent_id.clone());
-        if let Some(child_id) = child_id {
-            state.open_provider_subagent(parent_id, child_id);
-        }
+        state.open_provider_subagent(parent_id, child_id);
     }
 }
 
-fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent, review: bool) -> bool {
+fn cleanup_overview(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: Icon,
+    title: &str,
+    count: usize,
+    unit: &str,
+    status: &str,
+    tone: Tone,
+    progress: Option<f32>,
+) {
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(25.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(6), p.surface3);
+                paint_icon(ui, icon, rect.center(), 14.0, p.foreground_muted);
+                ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 13.0)).color(p.foreground));
+            });
+            ui.horizontal(|ui| {
+                let color = if count > 0 { p.status_warning } else { p.foreground };
+                ui.label(RichText::new(count.to_string()).font(ui_font(Weight::SemiBold, 26.0)).color(color));
+                ui.label(muted(p, unit));
+            });
+            let (line, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(17.0)), Sense::hover());
+            let font = ui_font(Weight::Regular, 12.0);
+            let (cy, color) = (line.center().y, tone.color(p));
+            paint_truncated_text(ui.painter(), line.left(), cy, line.width(), status, font, color);
+            // In the margin, so that a card with a meter is as tall as the one beside it.
+            if let Some(progress) = progress {
+                let meter = Rect::from_x_y_ranges(line.x_range(), line.bottom() + 5.0..=line.bottom() + 8.0);
+                paint_meter(ui, p, meter, progress, p.dot_running);
+            }
+        });
+}
+
+fn cleanup_oldest_first(agents: &[StuckAgent]) -> Vec<&StuckAgent> {
+    let mut ordered: Vec<_> = agents
+        .iter()
+        .map(|agent| {
+            let longest = agent.subagents.iter().map(|child| child.idle_ms).fold(0.0, f64::max);
+            (longest, agent)
+        })
+        .collect();
+    ordered.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+    ordered.into_iter().map(|(_, agent)| agent).collect()
+}
+
+fn stuck_agent_card(
+    ui: &mut Ui,
+    p: &Palette,
+    agent: &StuckAgent,
+    review: bool,
+    scan: Option<std::time::Instant>,
+) -> (bool, Option<String>) {
     let mut purge = false;
+    let mut open_child = None;
+    let confirm_id = ui.make_persistent_id(("cleanup_confirm", &agent.agent_id, scan));
+    let mut confirming = ui.data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
     list_card(ui, p, |ui| {
         let width = ui.available_width();
         let (head, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(52.0)), Sense::hover());
         let mut right = head.right() - 16.0;
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(head.with_max_x(right))
-                .layout(Layout::right_to_left(Align::Center)),
-            |ui| {
-                let (kind, label) = if review {
-                    (ButtonKind::Secondary, "Review")
-                } else if agent.subagents.len() == 1 {
-                    (ButtonKind::Danger, "End subagent")
-                } else {
-                    (ButtonKind::Danger, "End all")
-                };
-                let button = TextButton::new(kind, label).show(ui, p);
-                purge = button.clicked();
-                right = button.rect.left() - 12.0;
-            },
-        );
+        if !review {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(&agent.agent_id)
+                    .max_rect(head.with_max_x(right))
+                    .layout(Layout::right_to_left(Align::Center)),
+                |ui| {
+                    let label = if agent.subagents.len() == 1 { "End subagent" } else { "End all" };
+                    let button = TextButton::new(ButtonKind::Danger, label).show(ui, p);
+                    confirming |= button.clicked();
+                    right = button.rect.left() - 12.0;
+                },
+            );
+        }
         let left = head.left() + 16.0;
-        let title = agent
-            .title
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&agent.agent_id);
+        let title = agent.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(&agent.agent_id);
         let line = ui_row(9.0);
         let cy = head.center().y;
         paint_truncated_text(
@@ -1380,21 +1605,37 @@ fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent, review: bool) 
             ui_font(Weight::Regular, 12.0),
             p.foreground_muted,
         );
-        for sub in &agent.subagents {
+        let mut subagents: Vec<_> = agent.subagents.iter().collect();
+        subagents.sort_by(|a, b| b.idle_ms.total_cmp(&a.idle_ms));
+        for sub in subagents {
             hairline(ui, p);
-            let (row, resp) =
-                ui.allocate_exact_size(Vec2::new(width, ui_row(36.0)), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(38.0)), Sense::hover());
+            let sense = if review { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(row, confirm_id.with(&sub.task_id), sense);
+            if review {
+                crate::render_cache::record_widget(&resp);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &sub.title)
+                });
+                paint_hover(ui, p, resp.id, row, CornerRadius::same(5), resp.hovered() || resp.has_focus());
+                if resp.clicked() {
+                    open_child = Some(sub.task_id.clone());
+                }
+                paint_icon(
+                    ui,
+                    Icon::ChevronRight,
+                    Pos2::new(row.right() - 15.0, row.center().y),
+                    13.0,
+                    p.foreground_muted,
+                );
+            }
             let cy = row.center().y;
             let icon_at = Pos2::new(row.left() + 24.0, cy);
             paint_icon(ui, Icon::Bot, icon_at, 16.0, p.foreground_muted);
             let elapsed = format_minutes((sub.idle_ms / 60_000.0) as i64);
-            let idle = if review {
-                format!("Last update {elapsed} ago")
-            } else {
-                format!("Idle for {elapsed}")
-            };
+            let idle = if review { format!("{elapsed} ago") } else { format!("Idle {elapsed}") };
             let font = ui_font(Weight::Regular, 12.0);
-            let at = Pos2::new(row.right() - 16.0, cy);
+            let at = Pos2::new(row.right() - if review { 30.0 } else { 16.0 }, cy);
             let idle_w = paint_cached_text(
                 ui.painter(),
                 at,
@@ -1403,7 +1644,7 @@ fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent, review: bool) 
                 font,
                 p.foreground_extra_muted,
             )
-                .width();
+            .width();
             let left = row.left() + 40.0;
             paint_truncated_text(
                 ui.painter(),
@@ -1414,10 +1655,27 @@ fn stuck_agent_card(ui: &mut Ui, p: &Palette, agent: &StuckAgent, review: bool) 
                 ui_font(Weight::Regular, 13.0),
                 p.foreground,
             );
-            tooltip(resp, p, &sub.task_id, None);
+            tooltip(resp, p, sub.description.as_deref().unwrap_or(&sub.title), None);
+        }
+        if confirming {
+            hairline(ui, p);
+            egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(muted(p, format!("End {}?", plural(agent.subagents.len(), "subagent"))));
+                    if let Some(end) = confirm_removal(ui, p, "End") {
+                        purge = end;
+                        confirming = false;
+                    }
+                });
+            });
         }
     });
-    purge
+    if confirming {
+        ui.data_mut(|data| data.insert_temp(confirm_id, true));
+    } else {
+        ui.data_mut(|data| data.remove::<bool>(confirm_id));
+    }
+    (purge, open_child)
 }
 
 /// Drops the agent from the list at once and asks the plugin to end its subagents.
@@ -1628,5 +1886,33 @@ mod tests {
         ] {
             assert_eq!(format_minutes(minutes), expected);
         }
+    }
+
+    #[test]
+    fn window_elapsed_fraction_tracks_billing_window_progress() {
+        use super::{window_elapsed_fraction, window_span_secs};
+        use crate::plugins::UsageWindow;
+
+        assert_eq!(window_span_secs("5-hour"), Some(5 * 3_600));
+        assert_eq!(window_span_secs("Weekly"), Some(7 * 86_400));
+        assert_eq!(window_span_secs("Weekly · Opus"), Some(7 * 86_400));
+        assert_eq!(window_span_secs("3-day"), Some(3 * 86_400));
+        assert_eq!(window_span_secs("Usage"), None);
+
+        let now = "2026-12-28T12:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        let half_5h = UsageWindow {
+            id: "five_hour".into(),
+            label: "5-hour".into(),
+            used_percent: 40.0,
+            resets_at: Some("2026-12-28T14:30:00Z".into()),
+        };
+        let frac = window_elapsed_fraction(&half_5h, now).expect("half elapsed");
+        assert!((frac - 0.5).abs() < 0.01, "expected ~0.5, got {frac}");
+
+        let expired = UsageWindow {
+            resets_at: Some("2026-12-28T11:00:00Z".into()),
+            ..half_5h
+        };
+        assert_eq!(window_elapsed_fraction(&expired, now), None);
     }
 }

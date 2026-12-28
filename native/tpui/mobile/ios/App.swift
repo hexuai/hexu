@@ -1,3 +1,5 @@
+import CoreImage
+import PhotosUI
 import AVFoundation
 import SwiftUI
 import VisionKit
@@ -131,29 +133,116 @@ private struct ConnectionForm: View {
     @State private var scanning = false
     private let cameraError = "Camera unavailable. Allow camera access or paste a pairing link."
 
+    @State private var photo: PhotosPickerItem?
+    @FocusState private var focused: Field?
+    private enum Field { case address, password }
+    private let accent = Color(red: 1, green: 0.73, blue: 0.48)
+    private let muted = Color(red: 0.72, green: 0.76, blue: 0.87)
+    private let navy = Color(red: 13/255, green: 20/255, blue: 40/255)
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("Daemon URL or pairing link", text: $endpoint)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("Password (optional)", text: $password)
-                } footer: {
-                    Text(endpoint.hasPrefix("ws://") ? "Unencrypted connection. Use wss:// outside a trusted network." : "Scan or paste a Paseo pairing link, or enter a WebSocket URL.")
-                }
-                Section {
-                    if DataScannerViewController.isSupported {
-                        Button("Scan QR code", systemImage: "qrcode.viewfinder", action: scan)
+        let supportsCamera = DataScannerViewController.isSupported
+        ScrollView {
+            VStack(spacing: 0) {
+                Image(uiImage: Self.harbor)
+                    .resizable().interpolation(.none).aspectRatio(360/168, contentMode: .fit)
+                    .accessibilityHidden(true)
+                    .overlay(alignment: .topTrailing) {
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark").font(.headline)
+                                .frame(width: 34, height: 34)
+                                .background(navy.opacity(0.84), in: Circle())
+                                .frame(width: 48, height: 48)
+                        }
+                        .padding(10)
+                        .accessibilityLabel("Cancel")
                     }
-                    Button("Connect", action: connect).disabled(endpoint.isEmpty)
-                    if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Connect to Paseo")
+                        .font(.largeTitle.bold()).fontDesign(.rounded)
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 12) {
+                        if supportsCamera {
+                            Button(action: scan) {
+                                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(PairButton())
+                        }
+                        PhotosPicker(selection: $photo, matching: .images) {
+                            if supportsCamera {
+                                Image(systemName: "photo").frame(minWidth: 26)
+                            } else {
+                                Label("Choose QR image", systemImage: "photo")
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .buttonStyle(PairButton())
+                        .accessibilityLabel("Choose QR image")
+                    }
+                    HStack(spacing: 14) {
+                        muted.opacity(0.25).frame(height: 1)
+                        Text("or enter manually").fixedSize().font(.subheadline).foregroundStyle(muted)
+                        muted.opacity(0.25).frame(height: 1)
+                    }
+                    field("Daemon URL or pairing link", icon: "link", id: .address) {
+                        TextField("Daemon URL or pairing link", text: $endpoint, prompt: Text("wss://host/ws").foregroundColor(muted))
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused($focused, equals: .address)
+                            .submitLabel(.next).onSubmit { focused = .password }
+                            .accessibilityLabel("Daemon URL or pairing link")
+                        if !endpoint.isEmpty {
+                            Button {
+                                endpoint = ""
+                                focused = .address
+                            } label: {
+                                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                            }.foregroundStyle(muted).accessibilityLabel("Clear address")
+                        }
+                    }
+                    field("Password (optional)", icon: "lock", id: .password) {
+                        SecureField("Password (optional)", text: $password, prompt: Text("Enter password").foregroundColor(muted))
+                            .focused($focused, equals: .password)
+                            .submitLabel(.go).onSubmit { if !address.isEmpty { connect() } }
+                    }
+                    if !error.isEmpty {
+                        Text(error).foregroundStyle(Color(red: 1, green: 0.65, blue: 0.62))
+                    } else if address.lowercased().hasPrefix("ws://") {
+                        Label("Unencrypted connection. Use wss:// outside a trusted network.", systemImage: "exclamationmark.shield")
+                            .font(.footnote).foregroundStyle(muted)
+                    }
+                    Button(action: connect) {
+                        Text("Connect")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
+                            .background(accent.opacity(address.isEmpty ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 15))
+                            .foregroundStyle(navy)
+                    }.disabled(address.isEmpty)
                 }
+                .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
+                .frame(maxWidth: 580)
             }
-            .navigationTitle("Connect to Paseo")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(navy.ignoresSafeArea())
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
+        .tint(accent)
+        .onChange(of: endpoint) { error = "" }
+        .onChange(of: password) { error = "" }
+        .task(id: photo) {
+            guard let selected = photo else { return }
+            let previousAddress = endpoint
+            let data = try? await selected.loadTransferable(type: Data.self)
+            let link = await Self.readCode(data)
+            guard !Task.isCancelled else { return }
+            photo = nil
+            guard endpoint == previousAddress else { return }
+            if let link {
+                endpoint = link
+                error = ""
+            } else {
+                error = "No Paseo code found. Choose a clearer image or paste the pairing link."
             }
         }
         .sheet(isPresented: $scanning) {
@@ -179,6 +268,48 @@ private struct ConnectionForm: View {
         }
     }
 
+    private static let harbor = Bundle.main.path(forResource: "harbor", ofType: "png")
+        .flatMap(UIImage.init(contentsOfFile:)) ?? UIImage()
+
+    private var address: String { endpoint.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private struct PairButton: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(.headline).foregroundStyle(.white)
+                .padding(.horizontal, 16).frame(minHeight: 54)
+                .background(.white.opacity(configuration.isPressed ? 0.22 : 0.09),
+                            in: RoundedRectangle(cornerRadius: 15))
+        }
+    }
+
+    private func field<Content: View>(_ label: String, icon: String, id: Field,
+                                     @ViewBuilder input: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(muted)
+                .accessibilityHidden(true)
+            HStack(spacing: 12) {
+                Image(systemName: icon).frame(width: 20).foregroundStyle(muted).accessibilityHidden(true)
+                input()
+            }
+            .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 54)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(focused == id ? accent : muted.opacity(0.28), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    nonisolated private static func readCode(_ data: Data?) async -> String? {
+        guard let data, let image = CIImage(data: data),
+              let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        else { return nil }
+        return detector.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+            .first { tpui_ios_connection_kind($0) != 0 }
+    }
+
     private func scan() {
         Task {
             if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
@@ -193,7 +324,7 @@ private struct ConnectionForm: View {
     }
 
     private func connect() {
-        let input = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = address
         let kind = tpui_ios_connection_kind(input)
         guard kind != 0 else {
             error = "Enter a WebSocket URL or a valid Paseo pairing link"

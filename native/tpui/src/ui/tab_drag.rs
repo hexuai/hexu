@@ -1,6 +1,7 @@
 //! Drag-and-drop state and overlays for reordering tabs and dropping tabs or panes into split view.
 
 use crate::icons::Icon;
+use crate::motion;
 use crate::protocol::AgentStatus;
 use crate::state::AppState;
 use crate::tabs_layout::{SplitDropZone, TabGroupsState};
@@ -15,6 +16,8 @@ const DRAG_THRESHOLD: f32 = 5.0;
 const BAR_TOP_SLACK: f32 = 28.0;
 /// Vertical leeway below the tab bar before a drag tears off into split view.
 const BAR_BOTTOM_SLACK: f32 = 24.0;
+/// Horizontal leeway around a vertical tab strip before a drag tears off into split view.
+const RAIL_SIDE_SLACK: f32 = 24.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragSource {
@@ -89,12 +92,19 @@ pub struct TabBarDrag {
     pub grab_offset_x: f32,
 }
 
+#[derive(Clone, Debug)]
+pub struct VerticalTabDrag {
+    pub source: DragSource,
+    pub pointer_y: f32,
+    pub grab_offset_y: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 struct DragState {
     source: DragSource,
     origin: Pos2,
     last_pointer: Pos2,
-    grab_offset_x: f32,
+    grab_offset: Vec2,
     active: bool,
     in_tab_bar: bool,
     snapshot: DragSnapshot,
@@ -113,14 +123,14 @@ pub fn begin_tab_press(
     state: &AppState,
     tab_id: String,
     origin: Pos2,
-    grab_offset_x: f32,
+    grab_offset: Vec2,
 ) {
     begin_press(
         ctx,
         state,
         DragSource::Tab { id: tab_id },
         origin,
-        grab_offset_x,
+        grab_offset,
         true,
     );
 }
@@ -131,14 +141,14 @@ pub fn begin_group_press(
     state: &AppState,
     group_id: String,
     origin: Pos2,
-    grab_offset_x: f32,
+    grab_offset: Vec2,
 ) {
     begin_press(
         ctx,
         state,
         DragSource::Group { group_id },
         origin,
-        grab_offset_x,
+        grab_offset,
         true,
     );
 }
@@ -157,7 +167,7 @@ pub fn begin_pane_press(
         state,
         DragSource::SplitPane { pane_id, agent_id },
         origin,
-        grab_offset_x,
+        Vec2::new(grab_offset_x, 0.0),
         false,
     );
 }
@@ -167,7 +177,7 @@ fn begin_press(
     state: &AppState,
     source: DragSource,
     origin: Pos2,
-    grab_offset_x: f32,
+    grab_offset: Vec2,
     in_tab_bar: bool,
 ) {
     let existing = ctx.data(|d| d.get_temp::<DragState>(state_id()));
@@ -181,7 +191,7 @@ fn begin_press(
                 source,
                 origin,
                 last_pointer: origin,
-                grab_offset_x,
+                grab_offset,
                 active: false,
                 in_tab_bar,
                 snapshot: DragSnapshot::capture(state),
@@ -269,7 +279,42 @@ pub fn tab_bar_drag(ctx: &egui::Context, state: &mut AppState, bar: Rect) -> Opt
         let info = TabBarDrag {
             source: drag.source.clone(),
             pointer_x: drag.last_pointer.x,
-            grab_offset_x: drag.grab_offset_x,
+            grab_offset_x: drag.grab_offset.x,
+        };
+        ctx.data_mut(|d| d.insert_temp(state_id(), drag));
+        Some(info)
+    } else {
+        if drag.in_tab_bar {
+            drag.in_tab_bar = false;
+            if drag.reordered_in_bar {
+                drag.snapshot.restore(state);
+                drag.reordered_in_bar = false;
+            }
+            ctx.data_mut(|d| d.insert_temp(state_id(), drag));
+        }
+        None
+    }
+}
+
+/// Evaluates whether the active drag is inside the vertical left tab strip for vertical reordering.
+/// Pulling horizontally out of the rail restores the pre-drag order and enables split-view drop.
+pub fn vertical_tab_bar_drag(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    rail: Rect,
+) -> Option<VerticalTabDrag> {
+    let mut drag = ctx.data(|d| d.get_temp::<DragState>(state_id()))?;
+    if !drag.active || matches!(drag.source, DragSource::SplitPane { .. }) {
+        return None;
+    }
+    let x = drag.last_pointer.x;
+    let in_band = x >= rail.left() - RAIL_SIDE_SLACK && x <= rail.right() + RAIL_SIDE_SLACK;
+    if in_band {
+        drag.in_tab_bar = true;
+        let info = VerticalTabDrag {
+            source: drag.source.clone(),
+            pointer_y: drag.last_pointer.y,
+            grab_offset_y: drag.grab_offset.y,
         };
         ctx.data_mut(|d| d.insert_temp(state_id(), drag));
         Some(info)
@@ -381,13 +426,26 @@ fn paint_drop_preview(
     target: SplitDropTarget,
     is_split: bool,
 ) {
-    let preview = target.zone.preview_rect(target.pane_rect).shrink(4.0);
-    if preview.width() < 8.0 || preview.height() < 8.0 {
+    let raw_preview = target.zone.preview_rect(target.pane_rect).shrink(4.0);
+    if raw_preview.width() < 8.0 || raw_preview.height() < 8.0 {
         return;
     }
+    let zone_key = (target.pane_id.unwrap_or(0) << 4) | (target.zone as u64);
+    let preview = motion::settle(Id::unique("tpui_split_drop_rect"), zone_key, raw_preview);
     let layer = LayerId::new(Order::Foreground, Id::unique("tpui_split_drop_preview"));
     let painter = ctx.layer_painter(layer);
-    let fill_alpha = if p.dark { 0.16 } else { 0.13 };
+
+    // Subtle outer boundary on the targeted pane so multi-pane targeting is unmistakable.
+    if is_split {
+        painter.rect_stroke(
+            target.pane_rect.shrink(2.0),
+            CornerRadius::same(8),
+            Stroke::new(1.0, p.accent_bright.gamma_multiply(0.32)),
+            StrokeKind::Inside,
+        );
+    }
+
+    let fill_alpha = if p.dark { 0.17 } else { 0.13 };
     painter.rect_filled(
         preview,
         CornerRadius::same(8),
@@ -396,45 +454,75 @@ fn paint_drop_preview(
     painter.rect_stroke(
         preview,
         CornerRadius::same(8),
-        Stroke::new(2.0, p.accent_bright.gamma_multiply(0.9)),
+        Stroke::new(2.0, p.accent_bright.gamma_multiply(0.92)),
         StrokeKind::Inside,
     );
 
-    let (icon, label) = match (source, target.zone, is_split) {
-        (_, SplitDropZone::Left, _) => (Icon::Columns2, "Split left"),
-        (_, SplitDropZone::Right, _) => (Icon::Columns2, "Split right"),
-        (_, SplitDropZone::Top, _) => (Icon::Rows2, "Split top"),
-        (_, SplitDropZone::Bottom, _) => (Icon::Rows2, "Split bottom"),
-        (DragSource::SplitPane { .. }, SplitDropZone::Center, _) => {
-            (Icon::ArrowLeftRight, "Swap panes")
-        }
-        (DragSource::Group { .. }, SplitDropZone::Center, _) => (Icon::Columns2, "Split group"),
-        (_, SplitDropZone::Center, true) => (Icon::ArrowLeftRight, "Replace pane"),
-        (_, SplitDropZone::Center, false) => (Icon::Maximize2, "Open tab"),
+    let label = match (source, target.zone, is_split) {
+        (_, SplitDropZone::Left, _) => "Split left",
+        (_, SplitDropZone::Right, _) => "Split right",
+        (_, SplitDropZone::Top, _) => "Split top",
+        (_, SplitDropZone::Bottom, _) => "Split bottom",
+        (DragSource::SplitPane { .. }, SplitDropZone::Center, _) => "Swap panes",
+        (DragSource::Group { .. }, SplitDropZone::Center, _) => "Split group",
+        (_, SplitDropZone::Center, true) => "Replace pane",
+        (_, SplitDropZone::Center, false) => "Open tab",
     };
 
     let font = ui_font(Weight::Medium, 12.5);
     let galley = painter.layout_no_wrap(label.to_owned(), font, p.foreground);
-    let pill_w = (12.0 + 14.0 + 6.0 + galley.size().x + 12.0).min(preview.width() - 12.0);
-    if pill_w < 36.0 {
+    const WIRE_W: f32 = 20.0;
+    const WIRE_H: f32 = 14.0;
+    let pill_w = (12.0 + WIRE_W + 8.0 + galley.size().x + 12.0).min(preview.width() - 12.0);
+    if pill_w < 44.0 {
         return;
     }
-    let pill = Rect::from_center_size(preview.center(), Vec2::new(pill_w, 28.0));
-    painter.rect_filled(pill, CornerRadius::same(8), p.surface1.gamma_multiply(0.96));
+    let pill = Rect::from_center_size(preview.center(), Vec2::new(pill_w, 30.0));
+    let shadow = pill.translate(Vec2::new(0.0, 3.0));
+    painter.rect_filled(shadow, CornerRadius::same(9), Color32::from_black_alpha(52));
+    painter.rect_filled(pill, CornerRadius::same(9), p.surface1.gamma_multiply(0.97));
     painter.rect_stroke(
         pill,
-        CornerRadius::same(8),
-        Stroke::new(1.0, p.accent_bright.gamma_multiply(0.8)),
+        CornerRadius::same(9),
+        Stroke::new(1.0, p.accent_bright.gamma_multiply(0.85)),
         StrokeKind::Inside,
     );
     let cy = pill.center().y;
-    let icon_pos = Pos2::new(pill.left() + 18.0, cy);
-    paint_icon_at(ctx, &painter, icon, icon_pos, 14.0, p.accent_bright);
+    let wire = Rect::from_min_size(
+        Pos2::new(pill.left() + 10.0, (cy - WIRE_H * 0.5).round()),
+        Vec2::new(WIRE_W, WIRE_H),
+    );
+    paint_zone_wireframe(&painter, p, wire, target.zone);
     painter.galley(
-        Pos2::new(pill.left() + 31.0, (cy - galley.size().y * 0.5).round()),
+        Pos2::new(wire.right() + 8.0, (cy - galley.size().y * 0.5).round()),
         galley,
         p.foreground,
     );
+}
+
+/// Paints a miniature split-layout diagram highlighting which region `zone` occupies.
+fn paint_zone_wireframe(
+    painter: &egui::Painter,
+    p: &Palette,
+    rect: Rect,
+    zone: SplitDropZone,
+) {
+    painter.rect_filled(rect, CornerRadius::same(3), p.surface0);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, p.border_accent),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink(2.0);
+    let active = match zone {
+        SplitDropZone::Left => inner.with_max_x(inner.center().x - 0.5),
+        SplitDropZone::Right => inner.with_min_x(inner.center().x + 0.5),
+        SplitDropZone::Top => inner.with_max_y(inner.center().y - 0.5),
+        SplitDropZone::Bottom => inner.with_min_y(inner.center().y + 0.5),
+        SplitDropZone::Center => inner,
+    };
+    painter.rect_filled(active, CornerRadius::same(2), p.accent_bright);
 }
 
 fn paint_drag_ghost(

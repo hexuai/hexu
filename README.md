@@ -100,6 +100,12 @@ another host or port, pass its WebSocket URL to `--url`.
 The workspace tab bar has buttons for a new libghostty-vt terminal or an embedded browser tab.
 The screenshots show demo data.
 
+In **Settings → Skills**, use **Install TPUI skills** to install the
+[tabbar skill](native/tpui/skills/tabbar/SKILL.md) on your computer, or **Install Paseo skills**
+to install the selected Paseo skills on the connected daemon. On Linux and macOS, you can also
+install the tabbar skill with `tpui tabbar install-skill "$HOME/.agents/skills"`. Reload your
+agent's skills after installation.
+
 [TPUI mobile](native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
 The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit shell.
 
@@ -115,6 +121,21 @@ excludes finished work. When only unread results remain, **Finished** shows thei
 - In **Changes**, click a workspace diff line to append its location and text to the draft.
   Add feedback and repeat for other lines before sending. **Turn edits** shows patches
   recorded by tools for a single turn. The arrows switch turns.
+
+Expand **Execution timeline** below a prompt to see the turn's messages, tool calls and
+failures. Select an event to jump to it in the chat. When only one timestamp is available,
+the timeline shows a milestone. Enable **Reply details** to see provider-reported metrics
+on completed turns. Select the gauge for **Turn statistics** and available session totals.
+
+In **Tools → Agent arena**, choose a workspace and models for two proposals and a judge.
+The judge receives the question and both answers. All three agents use the same workspace
+and their normal permissions. The prompts ask for written answers only. Each run can incur
+provider charges. The round stays in the current client. Its chats remain in the workspace.
+
+**Settings → Budgets** sets token and USD limits per agent session. Both default to
+unlimited. TPUI warns when reported usage reaches a limit and can request that the active
+turn stop. Monitoring requires a connected client. Providers may omit, round or delay
+totals, so spending can exceed the limit.
 
 **Resources** shows the CPU, memory and disk use of every process that agents, terminals and
 scripts started, grouped by project and agent. Other tabs list disk space per project, leftover

@@ -71,7 +71,7 @@ impl Connection {
                     if response
                         .headers()
                         .get("x-turbopaseo-protocol")
-                        .is_some_and(|v| v == "1") =>
+                        .is_some_and(|v| v == "1" || v == "3") =>
                 {
                     return Ok(socket);
                 }

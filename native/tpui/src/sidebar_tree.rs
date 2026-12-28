@@ -576,7 +576,7 @@ impl SidebarTree {
                     }
                 }
 
-                // 2. Group remaining workspaces by real project
+                // Keep each project header, even when its workspaces are all in Pinned.
                 self.build_workspace_projects(state, &matches_ws, has_filter, nested, first_section);
             }
         }
@@ -597,22 +597,23 @@ impl SidebarTree {
         let mut unowned: Vec<&String> = Vec::new();
 
         for id in &state.sorted_workspace_ids {
-            if state.workspace_is_pinned(id) || !matches_ws(id) {
+            if !matches_ws(id) {
                 continue;
             }
             let Some(ws) = state.workspaces.get(id) else {
                 continue;
             };
+            let unpinned = (!state.workspace_is_pinned(id)).then_some(id);
             let pid = ws.project_id.as_deref().filter(|p| !p.is_empty());
             let root = ws.project_root_path.as_deref().filter(|p| !p.is_empty());
             if pid.is_none() && root.is_none() {
-                unowned.push(id);
+                unowned.extend(unpinned);
                 continue;
             }
             // Fast path: borrow the project key without allocating on HashMap hits.
             if let Some(pid) = pid {
                 if let Some(&idx) = group_map.get(pid) {
-                    projects[idx].item_ids.push(id);
+                    projects[idx].item_ids.extend(unpinned);
                     continue;
                 }
             } else if let Some(raw_root) = root {
@@ -620,13 +621,13 @@ impl SidebarTree {
                 if !norm.is_empty()
                     && let Some(&idx) = group_map.get(norm.as_ref())
                 {
-                    projects[idx].item_ids.push(id);
+                    projects[idx].item_ids.extend(unpinned);
                     continue;
                 }
             }
             let (group_id, label, norm_dir, collapse_key) = workspace_project_identity(state, ws);
             if let Some(&idx) = group_map.get(&group_id) {
-                projects[idx].item_ids.push(id);
+                projects[idx].item_ids.extend(unpinned);
             } else {
                 let idx = projects.len();
                 group_map.insert(group_id, idx);
@@ -636,7 +637,7 @@ impl SidebarTree {
                     scope: OWN_HOST_SCOPE.to_owned(),
                     norm_dir,
                     collapse_key,
-                    item_ids: vec![id],
+                    item_ids: unpinned.into_iter().collect(),
                 });
             }
         }
@@ -1776,6 +1777,21 @@ mod tests {
             })
             .collect();
         assert_eq!(pinned_rows, [("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)]);
+    }
+
+    #[test]
+    fn pinning_every_workspace_keeps_the_project_and_its_create_action() {
+        let mut state = make_workspace_state();
+        state.toggle_workspace_pin("ws_main".into());
+        state.toggle_workspace_pin("ws_wt".into());
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        assert_eq!(tree.workspace_count(), 2);
+        assert!(matches!(
+            &tree.rows().last().unwrap().kind,
+            SidebarRowKind::GroupHeader { label, project_root: Some(_), .. } if label == "App"
+        ));
     }
 
     #[test]

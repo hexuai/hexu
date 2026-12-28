@@ -1,9 +1,14 @@
 use crate::{
     connection::Connection,
     relay,
-    turbopaseo::{TpInboundMessage, TurbopaseoClientSession},
+    turbopaseo::{
+        TpInboundMessage, TurbopaseoClientSession, wire_telemetry_record_decode,
+        wire_telemetry_record_rx, wire_telemetry_record_tx, wire_telemetry_reset,
+        wire_telemetry_set_version,
+    },
 };
 use futures_util::{SinkExt, StreamExt};
+use std::time::Instant;
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
 pub struct DaemonSocket {
@@ -38,12 +43,16 @@ impl DaemonSocket {
             .filter(|pw| !pw.is_empty())
             .map(str::to_owned)
             .or(link_password);
+        wire_telemetry_reset();
         Ok((Self { socket, channel, tp: None }, password))
     }
 
-    pub fn enable_turbopaseo(&mut self) {
-        if self.tp.is_none() {
-            self.tp = Some(TurbopaseoClientSession::new());
+    pub fn enable_turbopaseo(&mut self, version: u8) {
+        if version > 0 && self.tp.is_none() {
+            let session = TurbopaseoClientSession::with_version(version);
+            let actual = session.version();
+            self.tp = Some(session);
+            wire_telemetry_set_version(actual);
         }
     }
 
@@ -63,7 +72,14 @@ impl DaemonSocket {
         let Some(tp) = self.tp.as_mut() else {
             return Err("turbopaseo not enabled");
         };
-        tp.decode_frame(frame, out)
+        let before = out.len();
+        let t0 = Instant::now();
+        let res = tp.decode_frame(frame, out);
+        if res.is_ok() {
+            let count = out.len().saturating_sub(before);
+            wire_telemetry_record_decode(count, t0.elapsed().as_nanos() as u64);
+        }
+        res
     }
 
     pub async fn send_json(&mut self, text: String) -> Result<(), Error> {
@@ -100,6 +116,14 @@ impl DaemonSocket {
             }
             (_, frame) => frame,
         };
+        let wire_len = match &frame {
+            Message::Text(t) => t.len(),
+            Message::Binary(b) => b.len(),
+            _ => 0,
+        };
+        if wire_len > 0 {
+            wire_telemetry_record_tx(wire_len);
+        }
         self.socket.send(frame).await
     }
 
@@ -109,6 +133,14 @@ impl DaemonSocket {
                 Ok(frame) => frame,
                 Err(error) => return Some(Err(error)),
             };
+            let wire_len = match &frame {
+                Message::Text(t) => t.len(),
+                Message::Binary(b) => b.len(),
+                _ => 0,
+            };
+            if wire_len > 0 {
+                wire_telemetry_record_rx(wire_len);
+            }
             let Some(channel) = &mut self.channel else {
                 return Some(Ok(frame));
             };

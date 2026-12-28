@@ -6,13 +6,18 @@
 use crate::flow;
 use crate::icons::Icon;
 use crate::motion::{self, Pill};
-use crate::protocol::AgentStatus;
+use crate::protocol::{AgentStatus, AgentUsage};
 use crate::session::{kept_scroll, recall, remember};
-use crate::state::{ActiveView, AgentEntry, AppState};
-use crate::tabs_layout::{SplitAxis, StripEntry, TabGroup, TabGroupColor};
+use crate::state::{
+    ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
+    provider_name, relative_time,
+};
+use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::composer::{latest_todos, usage_tone};
 use crate::ui::paint_fade;
-use crate::ui::tab_drag::{self, DragSource, TabBarDrag};
+use crate::ui::split;
+use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu,
     has_open_menu, hover_fill, menu_row, menu_separator, paint_icon, paint_icon_at,
@@ -20,13 +25,16 @@ use crate::ui::widgets::{
 };
 use egui::emath::TSTransform;
 use egui::{
-    Color32, CornerRadius, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use fastframe_fonts::Weight;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
 const HEIGHT: f32 = 28.0;
+const LEFT_TAB_HEIGHT: f32 = 34.0;
 const GAP: f32 = 4.0;
 const WIDEST: f32 = 220.0;
 /// Tabs shrink to this before the strip scrolls.
@@ -34,6 +42,7 @@ const NARROWEST: f32 = 140.0;
 /// Room for the mark before the title and the close button after it.
 const MARK_W: f32 = 30.0;
 const CLOSE_W: f32 = 29.0;
+const PIN_W: f32 = 15.0;
 /// Width of the fade where tabs continue past an edge.
 const FADE: f32 = 24.0;
 /// How much of the next tab shows beside the selected one.
@@ -46,6 +55,7 @@ const GROUP_CHIP_MAX_W: f32 = 148.0;
 /// What a click in the strip or one of its menus asks for.
 enum Action {
     Select(String),
+    TogglePin(String),
     Close(String),
     CloseOthers(String),
     CloseRight(String),
@@ -61,7 +71,7 @@ enum Action {
     ToggleGroupCollapsed(String),
     RenameGroup(String, String),
     SetGroupColor(String, TabGroupColor),
-    SplitGroup(String, SplitAxis),
+    SplitGroupPreset(String, SplitPreset),
     BroadcastGroup(String),
     Ungroup(String),
     CloseGroup(String),
@@ -148,13 +158,20 @@ fn group_chip_label(group: &TabGroup, visible_count: usize) -> String {
 
 fn measure_group_chip(ui: &Ui, p: &Palette, group: &TabGroup, visible_count: usize) -> f32 {
     let label = group_chip_label(group, visible_count);
+    let pips_w = if group.collapsed && visible_count > 0 {
+        visible_count.min(4) as f32 * 7.0 + 4.0
+    } else {
+        0.0
+    };
     if label.is_empty() {
-        return 26.0;
+        return (26.0 + pips_w).ceil().min(ui_row(GROUP_CHIP_MAX_W));
     }
     let font = ui_font(Weight::Medium, 12.0);
     let text = cached_no_wrap_galley(ui.painter(), &label, font, p.foreground);
-    // Left pad + dot + gap + text + right pad
-    (22.0 + text.size().x + 10.0).ceil().min(ui_row(GROUP_CHIP_MAX_W))
+    // Left pad + dot + gap + text + status pips + right pad
+    (22.0 + text.size().x + pips_w + 10.0)
+        .ceil()
+        .min(ui_row(GROUP_CHIP_MAX_W + 28.0))
 }
 
 /// One flat rendered item in the horizontal strip (either a group chip or a visible tab).
@@ -175,16 +192,11 @@ enum StripSlot {
 
 pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let raw_tabs = state.displayed_workspace_tabs();
-    let entries = state.tab_groups.ordered_strip(&raw_tabs);
-    let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
-    let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
-    let selected = state
-        .selected_agent_id
-        .as_deref()
-        .filter(|_| state.active_view == ActiveView::Conversation);
-
     let mut action = None;
+    let mut hovered_tab: Option<(String, Rect)> = None;
+    let mut floating_tab: Option<(Rect, Rect, String, bool, bool, bool, Option<Color32>)> = None;
+    let mut hovered_collapsed_group: Option<String> = None;
+
     egui::Panel::left("paseo_left_tabs")
         .resizable(true)
         .default_size(240.0)
@@ -192,7 +204,39 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
         .show_separator_line(false)
         .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(8))
         .show(ui, |ui| {
-            ui.add_space(super::sidebar::BAR_HEIGHT - 8.0);
+            let panel_rect = ui.max_rect();
+            let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
+            let raw_tabs = state.displayed_workspace_tabs();
+            let entries = state.tab_groups.ordered_strip(&raw_tabs);
+            let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
+            let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
+            let selected = state
+                .selected_agent_id
+                .as_deref()
+                .filter(|_| state.active_view == ActiveView::Conversation);
+
+            let (header, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), super::sidebar::BAR_HEIGHT - 8.0),
+                Sense::hover(),
+            );
+            let painter = ui.painter();
+            let cy = header.center().y - 2.0;
+            painter.text(
+                Pos2::new(header.left() + 8.0, cy),
+                egui::Align2::LEFT_CENTER,
+                "Open tabs",
+                ui_font(Weight::Medium, 12.0),
+                p.foreground,
+            );
+            painter.text(
+                Pos2::new(header.right() - 8.0, cy),
+                egui::Align2::RIGHT_CENTER,
+                raw_tabs.len().to_string(),
+                ui_font(Weight::Regular, 12.0),
+                p.foreground_muted,
+            );
+            painter.hline(header.x_range(), header.bottom() - 1.0, Stroke::new(1.0, p.border));
+            ui.add_space(4.0);
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -202,6 +246,45 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 ui.colored_label(p.foreground_muted, label);
                 return;
             }
+
+            let mut slots: Vec<StripSlot> =
+                Vec::with_capacity(raw_tabs.len() + state.tab_groups.groups.len());
+            for entry in &entries {
+                match entry {
+                    StripEntry::Tab(id) => {
+                        slots.push(StripSlot::Tab {
+                            id: id.clone(),
+                            group_id: None,
+                            group_color: None,
+                            tab_idx: 0,
+                        });
+                    }
+                    StripEntry::Group { group_id, members } => {
+                        let Some(group) = state.tab_groups.get(group_id) else {
+                            continue;
+                        };
+                        let collapsed = group.collapsed;
+                        let gcolor = group.color.color(p.dark);
+                        slots.push(StripSlot::GroupChip {
+                            group_id: group_id.clone(),
+                            members: members.clone(),
+                            width: 0.0,
+                            collapsed,
+                        });
+                        if !collapsed {
+                            for id in members {
+                                slots.push(StripSlot::Tab {
+                                    id: id.clone(),
+                                    group_id: Some(group_id.clone()),
+                                    group_color: Some(gcolor),
+                                    tab_idx: 0,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
             let reveal_id = ui.scope_id().with("revealed_tab");
             let previous = ui.data_mut(|data| {
                 let previous = data.remove_temp::<String>(reveal_id);
@@ -210,69 +293,234 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 }
                 previous
             });
-            let reveal = previous.as_deref() != selected;
-            ui.spacing_mut().item_spacing.y = GAP;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let pill = Pill::new(ui, Id::unique("left_tabs_pill"));
-                let render_tab = |ui: &mut Ui, id: &str, group: Option<&TabGroup>| {
-                    let active = selected == Some(id);
-                    let entry = &state.agents[id];
-                    let width = ui.available_width();
-                    let title = cached_no_wrap_galley(
-                        ui.painter(),
-                        entry.snapshot.display_title(),
-                        ui_font(Weight::Regular, 13.0),
-                        p.foreground,
-                    );
-                    let tab = Tab {
-                        id,
-                        entry,
-                        width,
-                        cut: width < MARK_W + title.size().x + CLOSE_W,
-                        active,
-                        in_split: split_visible.contains(id),
-                        in_broadcast: state.broadcast.is_targeted(id),
-                        group_id: group.map(|group| group.id.as_str()),
-                        group_color: group.map(|group| group.color.color(p.dark)),
-                        reveal,
-                        is_last: visual_tabs.last().is_some_and(|last| last == id),
-                        is_only: visual_tabs.len() == 1,
-                        vertical: true,
-                    };
-                    show_tab(ui, state, &p, &pill, &tab).1
-                };
+            let reveal = previous.as_deref() != selected && rail_drag.is_none();
+            let auto_scroll_id = ui.scope_id().with("left_tabs_drag_scroll");
+            let drag_scroll: Option<f32> = ui.data_mut(|d| d.remove_temp(auto_scroll_id));
+            let mut slot_rects: Vec<Rect> = Vec::with_capacity(slots.len());
 
-                for entry in &entries {
-                    match entry {
-                        StripEntry::Tab(id) => {
-                            action = render_tab(ui, id, None).or(action.take());
-                        }
-                        StripEntry::Group { group_id, members } => {
-                            let Some(group) = state.tab_groups.get(group_id) else {
-                                continue;
-                            };
-                            let width = ui.available_width();
-                            let (rect, asked) = show_group_chip(
-                                ui, state, &p, group, members, width, false, true,
-                            );
-                            action = asked.or(action.take());
-                            if group.collapsed {
-                                if reveal && members.iter().any(|id| selected == Some(id.as_str())) {
+            ui.spacing_mut().item_spacing.y = GAP;
+            let scroll_view = ui.available_rect_before_wrap();
+            let scroll_out = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .animated(rail_drag.is_none())
+                .show(ui, |ui| {
+                    if let Some(dy) = drag_scroll {
+                        ui.scroll_with_delta(Vec2::new(0.0, -dy));
+                    }
+                    let pill = Pill::new(ui, Id::unique("left_tabs_pill"));
+                    let strip_id = Id::unique(("left_tabs", &state.selected_workspace_id));
+                    let content_top = ui.min_rect().top();
+                    let full_w = ui.available_width();
+
+                    for slot in &slots {
+                        match slot {
+                            StripSlot::GroupChip {
+                                group_id,
+                                members,
+                                collapsed,
+                                ..
+                            } => {
+                                let Some(group) = state.tab_groups.get(group_id) else {
+                                    slot_rects.push(Rect::NOTHING);
+                                    continue;
+                                };
+                                let is_dragged_group = rail_drag.as_ref().is_some_and(|rd| {
+                                    matches!(&rd.source, DragSource::Group { group_id: gid } if gid == group_id)
+                                });
+                                let y = ui.cursor().top();
+                                let drop_target_chip = *collapsed
+                                    && rail_drag.as_ref().is_some_and(|rd| {
+                                        matches!(&rd.source, DragSource::Tab { id } if !state.tab_groups.is_pinned(id))
+                                            && rd.pointer_y >= y + 5.0
+                                            && rd.pointer_y <= y + HEIGHT - 5.0
+                                    });
+                                if drop_target_chip {
+                                    hovered_collapsed_group = Some(group_id.clone());
+                                }
+                                let (rect, asked) = show_group_chip(
+                                    ui,
+                                    state,
+                                    &p,
+                                    group,
+                                    members,
+                                    full_w,
+                                    is_dragged_group || drop_target_chip,
+                                    true,
+                                );
+                                slot_rects.push(rect);
+                                action = asked.or(action.take());
+                                if group.collapsed
+                                    && reveal
+                                    && members.iter().any(|id| selected == Some(id.as_str()))
+                                {
                                     ui.scroll_to_rect(rect, None);
                                 }
-                            } else {
-                                ui.indent(group_id, |ui| {
-                                    for id in members {
-                                        action = render_tab(ui, id, Some(group)).or(action.take());
-                                    }
+                            }
+                            StripSlot::Tab {
+                                id,
+                                group_id,
+                                group_color,
+                                ..
+                            } => {
+                                let indent = if group_id.is_some() { 14.0 } else { 0.0 };
+                                let active = selected == Some(id.as_str());
+                                let in_split = state.is_split() && split_visible.contains(id);
+                                let in_broadcast = state.broadcast.is_targeted(id);
+                                let dragged_in_rail = rail_drag.as_ref().filter(|rd| {
+                                    matches!(&rd.source, DragSource::Tab { id: did } if did == id)
                                 });
+                                let entry = &state.agents[id];
+                                let row_w = (full_w - indent).max(40.0);
+                                let title = cached_no_wrap_galley(
+                                    ui.painter(),
+                                    entry.snapshot.display_title(),
+                                    ui_font(Weight::Regular, 13.0),
+                                    p.foreground,
+                                );
+                                let tab = Tab {
+                                    id,
+                                    entry,
+                                    width: row_w,
+                                    cut: row_w
+                                        < MARK_W + title.size().x + tab_trailing_width(state, id),
+                                    active,
+                                    in_split,
+                                    in_broadcast,
+                                    group_color: *group_color,
+                                    reveal,
+                                    is_last: visual_tabs.last().is_some_and(|last| last == id),
+                                    is_only: visual_tabs.len() == 1,
+                                    vertical: true,
+                                };
+                                let (from, before, top) =
+                                    (motion::mark(ui), pill.place(), ui.cursor().top());
+                                let (key, place) = (strip_id.with(id), top - content_top);
+                                let rect = ui
+                                    .horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        if indent > 0.0 {
+                                            ui.add_space(indent);
+                                        }
+                                        if let Some(rd) = dragged_in_rail {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                Vec2::new(row_w, LEFT_TAB_HEIGHT),
+                                                Sense::click_and_drag(),
+                                            );
+                                            ui.painter().rect_stroke(
+                                                rect.shrink(1.0),
+                                                CornerRadius::same(6),
+                                                Stroke::new(1.0, p.border.gamma_multiply(0.55)),
+                                                StrokeKind::Inside,
+                                            );
+                                            let drag_top = (rd.pointer_y - rd.grab_offset_y).clamp(
+                                                scroll_view.top(),
+                                                (scroll_view.bottom() - LEFT_TAB_HEIGHT)
+                                                    .max(scroll_view.top()),
+                                            );
+                                            let drag_rect = Rect::from_min_size(
+                                                Pos2::new(rect.left(), drag_top),
+                                                Vec2::new(row_w, LEFT_TAB_HEIGHT),
+                                            );
+                                            flow::pin(key, drag_top - content_top);
+                                            if active {
+                                                pill.select(ui, Id::unique(("tab", id)), drag_rect);
+                                            }
+                                            floating_tab = Some((
+                                                drag_rect,
+                                                scroll_view,
+                                                id.clone(),
+                                                active,
+                                                in_split,
+                                                in_broadcast,
+                                                *group_color,
+                                            ));
+                                            rect
+                                        } else {
+                                            let (rect, asked, preview_hover) =
+                                                show_tab(ui, state, &p, &pill, &tab);
+                                            if preview_hover {
+                                                hovered_tab = Some((id.clone(), rect));
+                                            }
+                                            action = asked.or(action.take());
+                                            let by = Vec2::new(
+                                                0.0,
+                                                flow::toward(key, place, 0.3) - place,
+                                            );
+                                            if by.y != 0.0 {
+                                                motion::shift(
+                                                    ui,
+                                                    from,
+                                                    TSTransform::from_translation(by),
+                                                    ui.clip_rect(),
+                                                );
+                                                if pill.place() != before {
+                                                    pill.carry(by, Rect::EVERYTHING);
+                                                }
+                                            }
+                                            rect
+                                        }
+                                    })
+                                    .inner;
+                                slot_rects.push(rect);
                             }
                         }
                     }
+                    pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
+                });
+
+            if let Some((drag_rect, clip_rect, drag_id, is_active, in_split, in_broadcast, group_color)) =
+                floating_tab.take()
+                && let Some(entry) = state.agents.get(&drag_id)
+            {
+                paint_floating_tab(
+                    ui.ctx(),
+                    state,
+                    &p,
+                    drag_rect,
+                    clip_rect,
+                    entry,
+                    is_active,
+                    in_split,
+                    in_broadcast,
+                    group_color,
+                );
+            }
+
+            if let Some(rd) = rail_drag {
+                tab_drag::set_hovered_collapsed_group(ui.ctx(), hovered_collapsed_group.clone());
+                let hidden_top = scroll_out.state.clamped_offset().y;
+                let hidden_bottom =
+                    scroll_out.content_size.y - scroll_out.inner_rect.height() - hidden_top;
+                const EDGE_ZONE: f32 = 28.0;
+                const SCROLL_STEP: f32 = 8.0;
+                if rd.pointer_y < scroll_out.inner_rect.top() + EDGE_ZONE && hidden_top > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(auto_scroll_id, -SCROLL_STEP));
+                    ui.ctx().request_repaint();
+                } else if rd.pointer_y > scroll_out.inner_rect.bottom() - EDGE_ZONE
+                    && hidden_bottom > 0.5
+                {
+                    ui.data_mut(|d| d.insert_temp(auto_scroll_id, SCROLL_STEP));
+                    ui.ctx().request_repaint();
                 }
-                pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
-            });
+                if (state.tab_filter_query().is_none()
+                    || raw_tabs.len() == state.workspace_tabs().len())
+                    && apply_vertical_bar_reorder(
+                        state,
+                        &rd,
+                        &entries,
+                        &visual_tabs,
+                        &slots,
+                        &slot_rects,
+                        scroll_out.inner_rect,
+                        hovered_collapsed_group.is_some(),
+                    )
+                {
+                    tab_drag::mark_reordered_in_bar(ui.ctx());
+                    ui.ctx().request_repaint();
+                }
+            }
         });
+    update_and_paint_tab_preview(ui.ctx(), state, &p, hovered_tab, true);
     apply_action(ui, state, action);
 }
 
@@ -310,7 +558,9 @@ pub fn show_tabs(
             StripEntry::Tab(id) => {
                 let title = state.agents[id].snapshot.display_title();
                 let text = cached_no_wrap_galley(ui.painter(), title, font.clone(), p.foreground);
-                let w = (MARK_W + text.size().x + CLOSE_W).ceil().min(ui_row(WIDEST));
+                let w = (MARK_W + text.size().x + tab_trailing_width(state, id))
+                    .ceil()
+                    .min(ui_row(WIDEST));
                 let tab_idx = tab_widths.len();
                 tab_widths.push(w);
                 slots.push(StripSlot::Tab {
@@ -398,6 +648,7 @@ pub fn show_tabs(
     let mut slot_rects: Vec<Rect> = Vec::with_capacity(slots.len());
     let mut floating_tab: Option<(Rect, String, bool, bool, bool, Option<Color32>)> = None;
     let mut hovered_collapsed_group: Option<String> = None;
+    let mut hovered_tab: Option<(String, Rect)> = None;
     // The scroll area takes the wheel over the tabs only, not beside them or at the screen's edge.
     let beside = scrolls && ui.rect_contains_pointer(bar) && !ui.rect_contains_pointer(row);
     let wheel = if beside {
@@ -454,7 +705,7 @@ pub fn show_tabs(
                                 });
                                 let drop_target_chip = *collapsed
                                     && bar_drag.as_ref().is_some_and(|bd| {
-                                        matches!(&bd.source, DragSource::Tab { .. })
+                                        matches!(&bd.source, DragSource::Tab { id } if !state.tab_groups.is_pinned(id))
                                             && {
                                                 let x = ui.cursor().left();
                                                 let margin = (*width * 0.2).min(12.0);
@@ -515,7 +766,6 @@ pub fn show_tabs(
                                 active: is_active,
                                 in_split,
                                 in_broadcast,
-                                group_id: group_id.as_deref(),
                                 group_color: *group_color,
                                 reveal: reveal && bar_drag.is_none(),
                                 is_last,
@@ -555,7 +805,11 @@ pub fn show_tabs(
                                 ));
                                 (rect, None)
                             } else {
-                                let (rect, asked) = show_tab(ui, state, p, &pill, &tab);
+                                let (rect, asked, preview_hover) =
+                                    show_tab(ui, state, p, &pill, &tab);
+                                if preview_hover {
+                                    hovered_tab = Some((id.clone(), rect));
+                                }
                                 let by = Vec2::new(flow::toward(key, place, 0.3) - place, 0.0);
                                 let start = if stays { 0.0 } else { tab.width };
                                 let width = flow::toward_from(key.with("width"), start, tab.width, 0.3);
@@ -749,6 +1003,7 @@ pub fn show_tabs(
         }
     }
 
+    update_and_paint_tab_preview(ui.ctx(), state, p, hovered_tab, false);
     apply_action(ui, state, action);
     if scrolls {
         right
@@ -862,6 +1117,7 @@ fn apply_bar_reorder(
             else {
                 return false;
             };
+            let pinned = state.tab_groups.is_pinned(drag_id);
             let cur_gid = match &slots[cur_idx] {
                 StripSlot::Tab { group_id, .. } => group_id.as_deref(),
                 StripSlot::GroupChip { .. } => None,
@@ -880,7 +1136,8 @@ fn apply_bar_reorder(
                         id: next_id,
                         group_id: next_gid,
                         ..
-                    } if drag_center_x > next_rect.center().x => {
+                    } if pinned == state.tab_groups.is_pinned(next_id)
+                        && drag_center_x > next_rect.center().x => {
                         let new_visual = move_in_list(visual_tabs, drag_id, next_id, true);
                         let target_group = next_gid.as_deref().map(|gid| {
                             let idx = member_pos_without(state, gid, next_id, drag_id) + 1;
@@ -894,7 +1151,7 @@ fn apply_bar_reorder(
                         members,
                         collapsed,
                         ..
-                    } => {
+                    } if !pinned => {
                         if !*collapsed && drag_center_x > next_rect.center().x {
                             let new_visual = members.first().map_or_else(
                                 || visual_tabs.to_vec(),
@@ -929,7 +1186,8 @@ fn apply_bar_reorder(
                         id: prev_id,
                         group_id: prev_gid,
                         ..
-                    } if drag_center_x < prev_rect.center().x => {
+                    } if pinned == state.tab_groups.is_pinned(prev_id)
+                        && drag_center_x < prev_rect.center().x => {
                         let new_visual = move_in_list(visual_tabs, drag_id, prev_id, false);
                         let target_group = prev_gid.as_deref().map(|gid| {
                             let idx = member_pos_without(state, gid, prev_id, drag_id);
@@ -942,7 +1200,7 @@ fn apply_bar_reorder(
                         members,
                         collapsed,
                         ..
-                    } => {
+                    } if !pinned => {
                         if !*collapsed && drag_center_x < prev_rect.center().x {
                             let anchor = members.iter().find(|m| m.as_str() != drag_id);
                             let new_visual = anchor.map_or_else(
@@ -1011,7 +1269,9 @@ fn apply_bar_reorder(
             } else {
                 None
             };
-            if let Some(other) = swap_with {
+            if let Some(other) = swap_with
+                && !matches!(&entries[other], StripEntry::Tab(id) if state.tab_groups.is_pinned(id))
+            {
                 let mut reordered = entries.to_vec();
                 reordered.swap(e_idx, other);
                 let mut flat = Vec::with_capacity(visual_tabs.len());
@@ -1030,6 +1290,755 @@ fn apply_bar_reorder(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_vertical_bar_reorder(
+    state: &mut AppState,
+    rd: &VerticalTabDrag,
+    entries: &[StripEntry],
+    visual_tabs: &[String],
+    slots: &[StripSlot],
+    slot_rects: &[Rect],
+    view: Rect,
+    hovering_collapsed: bool,
+) -> bool {
+    if slots.len() != slot_rects.len() {
+        return false;
+    }
+    match &rd.source {
+        DragSource::Tab { id: drag_id } => {
+            let Some(cur_idx) = slots
+                .iter()
+                .position(|s| matches!(s, StripSlot::Tab { id, .. } if id == drag_id))
+            else {
+                return false;
+            };
+            let pinned = state.tab_groups.is_pinned(drag_id);
+            let cur_gid = match &slots[cur_idx] {
+                StripSlot::Tab { group_id, .. } => group_id.as_deref(),
+                StripSlot::GroupChip { .. } => None,
+            };
+            let cur_rect = slot_rects[cur_idx];
+            let drag_h = cur_rect.height();
+            let raw_top = rd.pointer_y - rd.grab_offset_y;
+            let drag_top = raw_top.clamp(view.top(), (view.bottom() - drag_h).max(view.top()));
+            let drag_center_y = drag_top + drag_h * 0.5;
+
+            // Check moving down
+            if let Some(next_slot) = slots.get(cur_idx + 1) {
+                let next_rect = slot_rects[cur_idx + 1];
+                match next_slot {
+                    StripSlot::Tab {
+                        id: next_id,
+                        group_id: next_gid,
+                        ..
+                    } if pinned == state.tab_groups.is_pinned(next_id)
+                        && drag_center_y > next_rect.center().y => {
+                        let new_visual = move_in_list(visual_tabs, drag_id, next_id, true);
+                        let target_group = next_gid.as_deref().map(|gid| {
+                            let idx = member_pos_without(state, gid, next_id, drag_id) + 1;
+                            (gid, idx)
+                        });
+                        state.reorder_tab(drag_id, new_visual, target_group);
+                        return true;
+                    }
+                    StripSlot::GroupChip {
+                        group_id: next_gid,
+                        members,
+                        collapsed,
+                        ..
+                    } if !pinned => {
+                        if !*collapsed && drag_center_y > next_rect.center().y {
+                            let new_visual = members.first().map_or_else(
+                                || visual_tabs.to_vec(),
+                                |first| move_in_list(visual_tabs, drag_id, first, false),
+                            );
+                            state.reorder_tab(drag_id, new_visual, Some((next_gid.as_str(), 0)));
+                            return true;
+                        }
+                        if *collapsed
+                            && !hovering_collapsed
+                            && drag_center_y > next_rect.bottom()
+                            && let Some(last) = members.last()
+                        {
+                            let new_visual = move_in_list(visual_tabs, drag_id, last, true);
+                            state.reorder_tab(drag_id, new_visual, None);
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if cur_gid.is_some() && raw_top + drag_h > cur_rect.bottom() + 18.0 {
+                state.reorder_tab(drag_id, visual_tabs.to_vec(), None);
+                return true;
+            }
+
+            // Check moving up
+            if let Some(prev_idx) = cur_idx.checked_sub(1) {
+                let prev_rect = slot_rects[prev_idx];
+                match &slots[prev_idx] {
+                    StripSlot::Tab {
+                        id: prev_id,
+                        group_id: prev_gid,
+                        ..
+                    } if pinned == state.tab_groups.is_pinned(prev_id)
+                        && drag_center_y < prev_rect.center().y => {
+                        let new_visual = move_in_list(visual_tabs, drag_id, prev_id, false);
+                        let target_group = prev_gid.as_deref().map(|gid| {
+                            let idx = member_pos_without(state, gid, prev_id, drag_id);
+                            (gid, idx)
+                        });
+                        state.reorder_tab(drag_id, new_visual, target_group);
+                        return true;
+                    }
+                    StripSlot::GroupChip {
+                        members,
+                        collapsed,
+                        ..
+                    } if !pinned => {
+                        if !*collapsed && drag_center_y < prev_rect.center().y {
+                            let anchor = members.iter().find(|m| m.as_str() != drag_id);
+                            let new_visual = anchor.map_or_else(
+                                || visual_tabs.to_vec(),
+                                |a| move_in_list(visual_tabs, drag_id, a, false),
+                            );
+                            state.reorder_tab(drag_id, new_visual, None);
+                            return true;
+                        }
+                        if *collapsed
+                            && !hovering_collapsed
+                            && drag_center_y < prev_rect.top()
+                            && let Some(first) = members.first()
+                        {
+                            let new_visual = move_in_list(visual_tabs, drag_id, first, false);
+                            state.reorder_tab(drag_id, new_visual, None);
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        DragSource::Group { group_id: drag_gid } => {
+            let mut spans: Vec<(f32, f32)> = Vec::with_capacity(entries.len());
+            let mut slot_i = 0usize;
+            for entry in entries {
+                match entry {
+                    StripEntry::Tab(_) => {
+                        let r = slot_rects.get(slot_i).copied().unwrap_or(Rect::NOTHING);
+                        spans.push((r.top(), r.bottom()));
+                        slot_i += 1;
+                    }
+                    StripEntry::Group { group_id, members } => {
+                        let collapsed = state
+                            .tab_groups
+                            .get(group_id)
+                            .is_some_and(|g| g.collapsed);
+                        let count = if collapsed { 1 } else { 1 + members.len() };
+                        let first = slot_rects.get(slot_i).copied().unwrap_or(Rect::NOTHING);
+                        let last = slot_rects
+                            .get(slot_i + count.saturating_sub(1))
+                            .copied()
+                            .unwrap_or(first);
+                        spans.push((first.top(), last.bottom()));
+                        slot_i += count;
+                    }
+                }
+            }
+            let Some(e_idx) = entries
+                .iter()
+                .position(|e| matches!(e, StripEntry::Group { group_id, .. } if group_id == drag_gid))
+            else {
+                return false;
+            };
+            let swap_with = if e_idx + 1 < spans.len()
+                && rd.pointer_y > (spans[e_idx + 1].0 + spans[e_idx + 1].1) * 0.5
+            {
+                Some(e_idx + 1)
+            } else if e_idx > 0
+                && rd.pointer_y < (spans[e_idx - 1].0 + spans[e_idx - 1].1) * 0.5
+            {
+                Some(e_idx - 1)
+            } else {
+                None
+            };
+            if let Some(other) = swap_with
+                && !matches!(&entries[other], StripEntry::Tab(id) if state.tab_groups.is_pinned(id))
+            {
+                let mut reordered = entries.to_vec();
+                reordered.swap(e_idx, other);
+                let mut flat = Vec::with_capacity(visual_tabs.len());
+                for entry in reordered {
+                    match entry {
+                        StripEntry::Tab(id) => flat.push(id),
+                        StripEntry::Group { members, .. } => flat.extend(members),
+                    }
+                }
+                state.set_workspace_tab_order(flat);
+                return true;
+            }
+            false
+        }
+        DragSource::SplitPane { .. } => false,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct TabHoverPreviewState {
+    tab_id: Option<String>,
+    since: f64,
+    last_shown_at: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnippetTone {
+    Normal,
+    Running,
+    Warning,
+    Danger,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TabSnippet {
+    prefix: Option<String>,
+    body: String,
+    tone: SnippetTone,
+}
+
+fn clean_snippet(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars + 4));
+    let mut prev_space = true;
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        let ch = match ch {
+            '\n' | '\r' | '\t' => ' ',
+            '`' | '#' => continue,
+            other => other,
+        };
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+                count += 1;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+            count += 1;
+        }
+        if count >= max_chars {
+            let trimmed = out.trim_end();
+            out.truncate(trimmed.len());
+            out.push('…');
+            return out;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
+    if let Some(entry) = state.agents.get(id)
+        && let Some(perms) = entry.snapshot.pending_permissions.as_ref()
+        && let Some(perm) = perms.first()
+    {
+        let label = perm
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| perm.description.as_deref().filter(|s| !s.trim().is_empty()))
+            .unwrap_or(&perm.name);
+        return Some(TabSnippet {
+            prefix: Some("Needs approval".to_owned()),
+            body: clean_snippet(label, 140),
+            tone: SnippetTone::Warning,
+        });
+    }
+    let tl = state.timelines.get(id)?;
+    let mut fallback_user: Option<TabSnippet> = None;
+    for (offset, row) in tl.rows.iter().rev().take(16).enumerate() {
+        match &row.kind {
+            TimelineRowKind::ToolCall {
+                name,
+                status,
+                summary,
+                ..
+            } if matches!(status.as_str(), "running" | "in_progress" | "pending") => {
+                let body = if summary.trim().is_empty() {
+                    name.clone()
+                } else {
+                    clean_snippet(summary, 140)
+                };
+                return Some(TabSnippet {
+                    prefix: Some(format!("Running {name}")),
+                    body,
+                    tone: SnippetTone::Running,
+                });
+            }
+            TimelineRowKind::Error { message } if offset < 2 && !message.trim().is_empty() => {
+                return Some(TabSnippet {
+                    prefix: Some("Error".to_owned()),
+                    body: clean_snippet(message, 150),
+                    tone: SnippetTone::Danger,
+                });
+            }
+            TimelineRowKind::Assistant { md, .. } => {
+                let cleaned = clean_snippet(&md.source, 170);
+                if !cleaned.is_empty() {
+                    return Some(TabSnippet {
+                        prefix: None,
+                        body: cleaned,
+                        tone: SnippetTone::Normal,
+                    });
+                }
+            }
+            TimelineRowKind::User { text, .. } if fallback_user.is_none() => {
+                let cleaned = clean_snippet(text, 150);
+                if !cleaned.is_empty() {
+                    fallback_user = Some(TabSnippet {
+                        prefix: Some("You".to_owned()),
+                        body: cleaned,
+                        tone: SnippetTone::Normal,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    fallback_user
+}
+
+fn tab_context_use(usage: &AgentUsage) -> Option<(u64, u64)> {
+    let most = usage.context_window_max_tokens.filter(|m| *m > 0)?;
+    Some((usage.context_window_used_tokens?.min(most), most))
+}
+
+fn status_badge_text(status: AgentStatus) -> Option<&'static str> {
+    match status {
+        AgentStatus::Running => Some("Running"),
+        AgentStatus::NeedsInput => Some("Needs input"),
+        AgentStatus::Unread => Some("Unread"),
+        AgentStatus::Failed => Some("Failed"),
+        AgentStatus::RateLimited => Some("Rate limited"),
+        AgentStatus::Idle => None,
+    }
+}
+
+fn update_and_paint_tab_preview(
+    ctx: &egui::Context,
+    state: &AppState,
+    p: &Palette,
+    hovered: Option<(String, Rect)>,
+    vertical: bool,
+) {
+    const HOVER_DELAY: f64 = 0.28;
+    const HOVER_GRACE: f64 = 0.25;
+
+    let mem_id = Id::unique("tpui_tab_hover_preview");
+    let mut hover = ctx
+        .data(|d| d.get_temp::<TabHoverPreviewState>(mem_id))
+        .unwrap_or_default();
+
+    if tab_drag::is_active(ctx) || egui::Popup::is_any_open(ctx) {
+        hover.tab_id = None;
+        ctx.data_mut(|d| d.insert_temp(mem_id, hover));
+        return;
+    }
+
+    let Some((tab_id, anchor)) = hovered else {
+        hover.tab_id = None;
+        ctx.data_mut(|d| d.insert_temp(mem_id, hover));
+        return;
+    };
+
+    let now = ctx.input(|i| i.time);
+    if hover.tab_id.as_deref() != Some(tab_id.as_str()) {
+        hover.tab_id = Some(tab_id.clone());
+        hover.since = now;
+    }
+    let recently_shown = hover.last_shown_at > 0.0 && (now - hover.last_shown_at) <= HOVER_GRACE;
+    let elapsed = now - hover.since;
+    if recently_shown || elapsed >= HOVER_DELAY {
+        hover.last_shown_at = now;
+        ctx.data_mut(|d| d.insert_temp(mem_id, hover));
+        paint_tab_preview_card(ctx, state, p, &tab_id, anchor, vertical);
+    } else {
+        ctx.data_mut(|d| d.insert_temp(mem_id, hover));
+        let wait = (HOVER_DELAY - elapsed).clamp(0.016, HOVER_DELAY);
+        ctx.request_repaint_after(Duration::from_secs_f64(wait));
+    }
+}
+
+fn paint_tab_preview_card(
+    ctx: &egui::Context,
+    state: &AppState,
+    p: &Palette,
+    tab_id: &str,
+    anchor: Rect,
+    vertical: bool,
+) {
+    let Some(entry) = state.agents.get(tab_id) else {
+        return;
+    };
+
+    const CARD_W: f32 = 304.0;
+    const PAD: f32 = 12.0;
+    let inner_w = CARD_W - PAD * 2.0;
+    let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_tab_preview_card"));
+    let painter = ctx.layer_painter(layer);
+
+    let status = entry.snapshot.agent_status();
+    if matches!(status, AgentStatus::Running | AgentStatus::NeedsInput) {
+        crate::render_cache::mark_dynamic_animation();
+    }
+    let group_color = state
+        .tab_groups
+        .group_of(tab_id)
+        .map(|g| g.color.color(p.dark));
+    let in_split = state.is_split() && state.split_visible_agents().iter().any(|id| id == tab_id);
+    let in_broadcast = state.broadcast.is_targeted(tab_id);
+
+    // Status pill or relative time on top-right
+    let status_badge = status_badge_text(status).map(|label| (label.to_owned(), dot_color(p, status)));
+    let updated_rel = entry
+        .updated_secs
+        .map(|secs| relative_time(secs, state.frame_now_secs))
+        .filter(|s| !s.is_empty());
+    let right_tag_w = if let Some((ref label, _)) = status_badge {
+        painter
+            .layout_no_wrap(label.clone(), ui_font(Weight::Medium, 10.5), p.foreground)
+            .size()
+            .x
+            + 16.0
+    } else if let Some(ref rel) = updated_rel {
+        painter
+            .layout_no_wrap(rel.clone(), ui_font(Weight::Regular, 11.0), p.foreground_extra_muted)
+            .size()
+            .x
+            + 6.0
+    } else {
+        0.0
+    };
+
+    // Wrapped title (up to 2 lines)
+    let title_w = (inner_w - 22.0 - right_tag_w - 6.0).max(80.0);
+    let mut title_job = egui::text::LayoutJob::simple(
+        entry.snapshot.display_title().to_owned(),
+        ui_font(Weight::Medium, 13.0),
+        p.foreground,
+        title_w,
+    );
+    title_job.wrap.max_rows = 2;
+    let title_galley = painter.layout_job(title_job);
+
+    // Metadata line: provider · model · folder
+    let prov = provider_name(&state.providers, &entry.snapshot.provider);
+    let mut meta_parts: Vec<String> = vec![prov];
+    if let Some(model_id) = entry.snapshot.model.as_deref()
+        && !model_id.is_empty()
+    {
+        let m = model_name(&state.providers, &entry.snapshot.provider, model_id);
+        if !m.is_empty() {
+            meta_parts.push(m.to_owned());
+        }
+    }
+    if !entry.snapshot.cwd.is_empty()
+        && let Some(leaf) = std::path::Path::new(&entry.snapshot.cwd)
+            .file_name()
+            .and_then(|s| s.to_str())
+        && !leaf.is_empty()
+    {
+        meta_parts.push(leaf.to_owned());
+    }
+    let meta_text = meta_parts.join(" · ");
+    let mut extra_tags: Vec<(&'static str, Color32)> = Vec::new();
+    if in_split {
+        extra_tags.push(("Split", p.border_accent));
+    }
+    if in_broadcast {
+        extra_tags.push(("Multi-send", p.accent_bright));
+    }
+
+    // Context usage
+    let context = entry
+        .snapshot
+        .last_usage
+        .as_ref()
+        .and_then(tab_context_use);
+
+    // Live snippet
+    let snippet = latest_tab_snippet(state, tab_id);
+    let snippet_layout = snippet.as_ref().map(|snip| {
+        let mut body_job = egui::text::LayoutJob::simple(
+            snip.body.clone(),
+            ui_font(Weight::Regular, 11.5),
+            p.foreground_muted,
+            inner_w - 16.0,
+        );
+        body_job.wrap.max_rows = 3;
+        let body_galley = painter.layout_job(body_job);
+        let prefix_h = if snip.prefix.is_some() { 15.0 } else { 0.0 };
+        let box_h = 12.0 + prefix_h + body_galley.size().y;
+        (snip, body_galley, box_h)
+    });
+
+    // Todos summary
+    let todos_summary = latest_todos(state, tab_id).map(|items| {
+        let done = items.iter().filter(|t| t.is_done()).count();
+        (done, items.len())
+    });
+
+    // Total dynamic card height
+    let header_h = title_galley.size().y.max(18.0);
+    let mut card_h = PAD + header_h + 6.0 + 16.0;
+    if !extra_tags.is_empty() {
+        card_h += 22.0;
+    }
+    if context.is_some() {
+        card_h += 24.0;
+    }
+    if let Some((_, _, box_h)) = &snippet_layout {
+        card_h += 8.0 + *box_h;
+    }
+    if todos_summary.is_some() {
+        card_h += 20.0;
+    }
+    card_h += 22.0 + 6.0;
+
+    let screen = ctx.viewport_rect().shrink(8.0);
+    let desired = if vertical {
+        let x = (anchor.right() + 8.0).min(screen.right() - CARD_W).max(screen.left());
+        let y = anchor.top().clamp(screen.top(), (screen.bottom() - card_h).max(screen.top()));
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(CARD_W, card_h))
+    } else {
+        let x = anchor.left().clamp(screen.left(), (screen.right() - CARD_W).max(screen.left()));
+        let y = (anchor.bottom() + 6.0).min((screen.bottom() - card_h).max(screen.top()));
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(CARD_W, card_h))
+    };
+    let card = motion::settle(
+        Id::unique("tpui_tab_preview_rect"),
+        Id::unique(("tab_preview_target", tab_id)).value(),
+        desired,
+    );
+
+    // Shadow & surface
+    painter.rect_filled(
+        card.translate(Vec2::new(0.0, 5.0)),
+        CornerRadius::same(10),
+        Color32::from_black_alpha(if p.dark { 82 } else { 26 }),
+    );
+    painter.rect_filled(card, CornerRadius::same(10), p.surface1);
+    let border_color = group_color
+        .map(|c| c.gamma_multiply(0.55))
+        .unwrap_or(p.border_accent);
+    painter.rect_stroke(
+        card,
+        CornerRadius::same(10),
+        Stroke::new(1.0, border_color),
+        StrokeKind::Inside,
+    );
+    if let Some(gc) = group_color {
+        let accent_bar = Rect::from_min_max(
+            Pos2::new(card.left() + 10.0, card.top()),
+            Pos2::new(card.right() - 10.0, card.top() + 2.5),
+        );
+        painter.rect_filled(accent_bar, CornerRadius::same(2), gc.gamma_multiply(0.9));
+    }
+
+    let mut y = card.top() + PAD;
+    let x0 = card.left() + PAD;
+    let x1 = card.right() - PAD;
+
+    // 1. Header: mark + wrapped title + status pill / relative time
+    let mark_pos = Pos2::new(x0 + 7.0, y + 8.5);
+    if status != AgentStatus::Idle {
+        paint_status_indicator(&painter, mark_pos, status, p, state.anim_time());
+    } else {
+        let icon = if state.subagents.owner(tab_id).is_some() {
+            Icon::Bot
+        } else {
+            Icon::for_provider(&entry.snapshot.provider)
+        };
+        paint_icon_at(ctx, &painter, icon, mark_pos, 14.0, p.foreground_muted);
+    }
+    painter.galley(Pos2::new(x0 + 21.0, y), title_galley, p.foreground);
+    if let Some((label, color)) = status_badge {
+        let g = painter.layout_no_wrap(label, ui_font(Weight::Medium, 10.5), color);
+        let bw = g.size().x + 12.0;
+        let badge = Rect::from_min_size(Pos2::new(x1 - bw, y), Vec2::new(bw, 18.0));
+        painter.rect_filled(badge, CornerRadius::same(9), color.gamma_multiply(0.16));
+        painter.rect_stroke(
+            badge,
+            CornerRadius::same(9),
+            Stroke::new(1.0, color.gamma_multiply(0.45)),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            Pos2::new(
+                (badge.center().x - g.size().x * 0.5).round(),
+                (badge.center().y - g.size().y * 0.5).round(),
+            ),
+            g,
+            color,
+        );
+    } else if let Some(rel) = updated_rel {
+        painter.text(
+            Pos2::new(x1, y + 8.5),
+            Align2::RIGHT_CENTER,
+            rel,
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+        );
+    }
+    y += header_h + 6.0;
+
+    // 2. Metadata row
+    paint_truncated_text(
+        &painter,
+        x0,
+        y + 7.0,
+        inner_w,
+        &meta_text,
+        ui_font(Weight::Regular, 11.5),
+        p.foreground_muted,
+    );
+    y += 16.0;
+
+    // Optional Split / Multi-send pills
+    if !extra_tags.is_empty() {
+        y += 4.0;
+        let mut tx = x0;
+        for (tag, color) in extra_tags {
+            let g = painter.layout_no_wrap(tag.to_owned(), ui_font(Weight::Medium, 10.5), color);
+            let tw = g.size().x + 10.0;
+            let pill = Rect::from_min_size(Pos2::new(tx, y), Vec2::new(tw, 16.0));
+            painter.rect_filled(pill, CornerRadius::same(4), color.gamma_multiply(0.14));
+            painter.rect_stroke(
+                pill,
+                CornerRadius::same(4),
+                Stroke::new(1.0, color.gamma_multiply(0.4)),
+                StrokeKind::Inside,
+            );
+            painter.galley(
+                Pos2::new(
+                    (pill.center().x - g.size().x * 0.5).round(),
+                    (pill.center().y - g.size().y * 0.5).round(),
+                ),
+                g,
+                color,
+            );
+            tx += tw + 5.0;
+        }
+        y += 18.0;
+    }
+
+    // 3. Context window meter
+    if let Some((used, most)) = context {
+        y += 6.0;
+        let share = (used as f32 / most as f32).clamp(0.0, 1.0);
+        let fill_color = usage_tone(f64::from(share) * 100.0)
+            .map_or(p.meter(), |tone| tone.fill(p));
+        let tokens = |n: u64| format_compact_count(usize::try_from(n).unwrap_or(usize::MAX));
+        let label = format!("{}% · {} / {}", (share * 100.0).round() as u32, tokens(used), tokens(most));
+        painter.text(
+            Pos2::new(x0, y + 5.0),
+            Align2::LEFT_CENTER,
+            "Context",
+            ui_font(Weight::Medium, 10.5),
+            p.foreground_extra_muted,
+        );
+        painter.text(
+            Pos2::new(x1, y + 5.0),
+            Align2::RIGHT_CENTER,
+            label,
+            ui_font(Weight::Regular, 10.5),
+            p.foreground_muted,
+        );
+        let bar = Rect::from_min_size(Pos2::new(x0, y + 13.0), Vec2::new(inner_w, 4.0));
+        painter.rect_filled(bar, CornerRadius::same(2), p.surface0);
+        if share > 0.0 {
+            let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(4.0));
+            painter.rect_filled(filled, CornerRadius::same(2), fill_color);
+        }
+        y += 18.0;
+    }
+
+    // 4. Live conversation / tool / approval snippet
+    if let Some((snip, body_galley, box_h)) = snippet_layout {
+        y += 8.0;
+        let box_rect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(inner_w, box_h));
+        let (box_fill, box_stroke, prefix_color) = match snip.tone {
+            SnippetTone::Normal => (p.surface0, p.border, p.foreground_muted),
+            SnippetTone::Running => (
+                p.dot_running.gamma_multiply(0.10),
+                p.dot_running.gamma_multiply(0.45),
+                p.dot_running,
+            ),
+            SnippetTone::Warning => (
+                p.dot_warning.gamma_multiply(0.12),
+                p.dot_warning.gamma_multiply(0.50),
+                p.dot_warning,
+            ),
+            SnippetTone::Danger => (
+                p.dot_danger.gamma_multiply(0.12),
+                p.dot_danger.gamma_multiply(0.50),
+                p.dot_danger,
+            ),
+        };
+        painter.rect_filled(box_rect, CornerRadius::same(6), box_fill);
+        painter.rect_stroke(
+            box_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, box_stroke),
+            StrokeKind::Inside,
+        );
+        let mut sy = box_rect.top() + 6.0;
+        if let Some(ref prefix) = snip.prefix {
+            paint_truncated_text(
+                &painter,
+                box_rect.left() + 8.0,
+                sy + 6.0,
+                box_rect.width() - 16.0,
+                prefix,
+                ui_font(Weight::Medium, 10.5),
+                prefix_color,
+            );
+            sy += 15.0;
+        }
+        painter.galley(Pos2::new(box_rect.left() + 8.0, sy), body_galley, p.foreground_muted);
+        y += box_h;
+    }
+
+    // 5. Todo progress
+    if let Some((done, total)) = todos_summary {
+        y += 6.0;
+        let label = format!("Tasks: {done}/{total} done");
+        painter.text(
+            Pos2::new(x0, y + 6.0),
+            Align2::LEFT_CENTER,
+            label,
+            ui_font(Weight::Medium, 10.5),
+            p.foreground_muted,
+        );
+        y += 14.0;
+    }
+
+    // 6. Footer hint
+    y += 8.0;
+    painter.hline(x0..=x1, y, Stroke::new(1.0, p.border.gamma_multiply(0.6)));
+    let hint = if vertical {
+        "Drag right to split · Middle-click to close"
+    } else {
+        "Drag down to split · Middle-click to close"
+    };
+    painter.text(
+        Pos2::new(x0, y + 10.0),
+        Align2::LEFT_CENTER,
+        hint,
+        ui_font(Weight::Regular, 10.5),
+        p.foreground_extra_muted,
+    );
+}
+
 fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
     match action {
         Some(Action::Archive(id)) => {
@@ -1040,6 +2049,13 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         Some(Action::CloseRight(id)) => state.close_tabs_to_right(&id),
         Some(Action::Close(id)) => state.close_tab(&id),
         Some(Action::Select(id)) => state.select_agent(id),
+        Some(Action::TogglePin(id)) => {
+            state.tab_groups.toggle_pin(&id);
+            if state.tab_groups.is_pinned(&id) {
+                ui.data_mut(|data| data.insert_temp(Id::unique("reveal_pinned_tab"), id));
+            }
+            ui.ctx().request_repaint();
+        }
         Some(Action::CopyDirectory(dir)) => {
             crate::clipboard::write_clipboard_text(ui.ctx(), &dir);
             state.show_toast("Copied directory");
@@ -1084,13 +2100,13 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         Some(Action::SetGroupColor(gid, color)) => {
             state.set_tab_group_color(&gid, color);
         }
-        Some(Action::SplitGroup(gid, axis)) => {
+        Some(Action::SplitGroupPreset(gid, preset)) => {
             let members = state
                 .tab_groups
                 .get(&gid)
                 .map(|g| g.members.clone())
                 .unwrap_or_default();
-            state.split_agents(members, axis);
+            state.apply_split_preset(members, preset);
         }
         Some(Action::BroadcastGroup(gid)) => {
             state.broadcast_to_group(&gid);
@@ -1115,10 +2131,9 @@ fn show_group_chip(
     highlighted: bool,
     vertical: bool,
 ) -> (Rect, Option<Action>) {
-    let sense = if vertical { Sense::click() } else { Sense::click_and_drag() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click_and_drag());
     crate::render_cache::record_widget(&resp);
-    if !vertical && resp.is_pointer_button_down_on()
+    if resp.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
     {
@@ -1127,7 +2142,10 @@ fn show_group_chip(
             state,
             group.id.clone(),
             pos,
-            (pos.x - rect.left()).clamp(0.0, width),
+            Vec2::new(
+                (pos.x - rect.left()).clamp(0.0, width),
+                (pos.y - rect.top()).clamp(0.0, HEIGHT),
+            ),
         );
     }
     let color = group.color.color(p.dark);
@@ -1164,7 +2182,9 @@ fn show_group_chip(
     }
     let cy = pill_rect.center().y;
     let label = group_chip_label(group, visible_members.len());
-    let dot_x = if label.is_empty() {
+    let pip_count = if group.collapsed { visible_members.len().min(4) } else { 0 };
+    let pips_w = if pip_count > 0 { pip_count as f32 * 7.0 + 4.0 } else { 0.0 };
+    let dot_x = if label.is_empty() && pip_count == 0 {
         pill_rect.center().x
     } else {
         pill_rect.left() + 11.0
@@ -1175,21 +2195,29 @@ fn show_group_chip(
             ui.painter(),
             pill_rect.left() + 20.0,
             cy,
-            pill_rect.width() - 26.0,
+            (pill_rect.width() - 26.0 - pips_w).max(0.0),
             &label,
             ui_font(Weight::Medium, 12.0),
             if p.dark { color } else { p.foreground },
         );
     }
-    if group.collapsed {
-        let statuses = visible_members
+    if pip_count > 0 {
+        // Live mini status pips show the heartbeat of hidden tabs inside the collapsed group.
+        let mut statuses: Vec<AgentStatus> = visible_members
             .iter()
             .filter_map(|id| state.agents.get(id))
-            .map(|a| a.snapshot.agent_status());
-        if let Some(status) = urgent(statuses) {
-            let badge = Pos2::new(pill_rect.right() - 3.0, pill_rect.top() + 3.0);
-            ui.painter()
-                .circle(badge, 3.5, dot_color(p, status), (1.5, p.surface_sidebar));
+            .map(|a| a.snapshot.agent_status())
+            .collect();
+        statuses.sort();
+        let start_x = pill_rect.right() - 7.0 - (pip_count.saturating_sub(1) as f32) * 7.0;
+        for (idx, status) in statuses.into_iter().take(pip_count).enumerate() {
+            let px = start_x + idx as f32 * 7.0;
+            let fill = if status == AgentStatus::Idle {
+                p.foreground_extra_muted.gamma_multiply(0.55)
+            } else {
+                dot_color(p, status)
+            };
+            ui.painter().circle_filled(Pos2::new(px, cy), 2.5, fill);
         }
     }
 
@@ -1207,18 +2235,184 @@ fn show_group_chip(
     if resp.clicked() && action.is_none() && !tab_drag::is_active(ui.ctx()) {
         action = Some(Action::ToggleGroupCollapsed(group.id.clone()));
     }
-    let tip_state = if group.collapsed { "Click to expand" } else { "Click to collapse" };
-    let tip = format!(
-        "{} ({}) — {tip_state}, right-click to edit",
-        if group.name.trim().is_empty() {
-            "Tab group"
-        } else {
-            group.name.trim()
-        },
-        crate::state::plural(visible_members.len(), "tab")
-    );
-    tooltip(resp, p, &tip, None);
+    if group.collapsed
+        && resp.hovered()
+        && !has_open_menu(ui, &resp)
+        && !tab_drag::is_active(ui.ctx())
+    {
+        paint_group_hover_card(ui, state, p, group, visible_members, pill_rect, vertical);
+    } else {
+        let tip_state = if group.collapsed { "Click to expand" } else { "Click to collapse" };
+        let tip = format!(
+            "{} ({}) — {tip_state}, right-click to edit",
+            if group.name.trim().is_empty() {
+                "Tab group"
+            } else {
+                group.name.trim()
+            },
+            crate::state::plural(visible_members.len(), "tab")
+        );
+        tooltip(resp, p, &tip, None);
+    }
     (rect, action)
+}
+
+/// Floating live preview card shown when hovering a collapsed tab group chip.
+fn paint_group_hover_card(
+    ui: &Ui,
+    state: &AppState,
+    p: &Palette,
+    group: &TabGroup,
+    members: &[String],
+    anchor: Rect,
+    vertical: bool,
+) {
+    const CARD_W: f32 = 248.0;
+    const MAX_SHOWN: usize = 6;
+    const ROW_H: f32 = 22.0;
+
+    let shown = members.len().min(MAX_SHOWN);
+    let extra = members.len().saturating_sub(shown);
+    let mut running = 0usize;
+    let mut attention = 0usize;
+    for id in members {
+        if let Some(entry) = state.agents.get(id) {
+            match entry.snapshot.agent_status() {
+                AgentStatus::Running => running += 1,
+                AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited => {
+                    attention += 1;
+                }
+                AgentStatus::Unread | AgentStatus::Idle => {}
+            }
+        }
+    }
+
+    let card_h = 34.0 + shown as f32 * ROW_H + if extra > 0 { 18.0 } else { 0.0 } + 24.0;
+    let screen = ui.ctx().viewport_rect();
+    let origin = if vertical {
+        Pos2::new(
+            (anchor.right() + 8.0).min(screen.right() - CARD_W - 8.0),
+            anchor.top().min(screen.bottom() - card_h - 8.0).max(8.0),
+        )
+    } else {
+        Pos2::new(
+            anchor.left().clamp(8.0, (screen.right() - CARD_W - 8.0).max(8.0)),
+            (anchor.bottom() + 6.0).min(screen.bottom() - card_h - 8.0),
+        )
+    };
+    let card = Rect::from_min_size(origin.round(), Vec2::new(CARD_W, card_h));
+    let color = group.color.color(p.dark);
+    let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_group_hover_card"));
+    let painter = ui.ctx().layer_painter(layer);
+
+    let shadow = card.translate(Vec2::new(0.0, 4.0));
+    painter.rect_filled(shadow, CornerRadius::same(10), Color32::from_black_alpha(if p.dark { 72 } else { 22 }));
+    painter.rect(
+        card,
+        CornerRadius::same(10),
+        p.surface1,
+        Stroke::new(1.0, p.border_accent),
+        StrokeKind::Inside,
+    );
+    let stripe = Rect::from_min_size(
+        Pos2::new(card.left() + 1.0, card.top() + 8.0),
+        Vec2::new(3.0, (card_h - 16.0).max(8.0)),
+    );
+    painter.rect_filled(stripe, CornerRadius::same(2), color);
+
+    let title = if group.name.trim().is_empty() {
+        "Tab group"
+    } else {
+        group.name.trim()
+    };
+    let header_y = card.top() + 17.0;
+    paint_truncated_text(
+        &painter,
+        card.left() + 12.0,
+        header_y,
+        CARD_W - 104.0,
+        title,
+        ui_font(Weight::SemiBold, 12.5),
+        p.foreground,
+    );
+    let summary = if attention > 0 {
+        format!("{attention} waiting")
+    } else if running > 0 {
+        format!("{running} running")
+    } else {
+        crate::state::plural(members.len(), "tab")
+    };
+    let summary_color = if attention > 0 {
+        p.dot_warning
+    } else if running > 0 {
+        p.dot_running
+    } else {
+        p.foreground_muted
+    };
+    let sum_g = cached_no_wrap_galley(&painter, &summary, ui_font(Weight::Medium, 11.0), summary_color);
+    painter.galley(
+        Pos2::new(card.right() - 10.0 - sum_g.size().x, header_y - sum_g.size().y * 0.5),
+        sum_g,
+        summary_color,
+    );
+
+    painter.line_segment(
+        [Pos2::new(card.left() + 10.0, card.top() + 31.0), Pos2::new(card.right() - 10.0, card.top() + 31.0)],
+        Stroke::new(1.0, p.border),
+    );
+
+    let mut y = card.top() + 34.0;
+    for id in members.iter().take(shown) {
+        let Some(entry) = state.agents.get(id) else {
+            continue;
+        };
+        let row_cy = y + ROW_H * 0.5;
+        let status = entry.snapshot.agent_status();
+        let mark_pos = Pos2::new(card.left() + 18.0, row_cy);
+        if status != AgentStatus::Idle {
+            paint_status_indicator(&painter, mark_pos, status, p, state.anim_time());
+        } else {
+            paint_icon_at(
+                ui.ctx(),
+                &painter,
+                Icon::for_provider(&entry.snapshot.provider),
+                mark_pos,
+                13.0,
+                p.foreground_muted,
+            );
+        }
+        paint_truncated_text(
+            &painter,
+            card.left() + 30.0,
+            row_cy,
+            CARD_W - 42.0,
+            entry.snapshot.display_title(),
+            ui_font(Weight::Regular, 12.0),
+            p.foreground,
+        );
+        y += ROW_H;
+    }
+    if extra > 0 {
+        paint_truncated_text(
+            &painter,
+            card.left() + 14.0,
+            y + 9.0,
+            CARD_W - 24.0,
+            &format!("+{extra} more"),
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_muted,
+        );
+        y += 18.0;
+    }
+    paint_truncated_text(
+        &painter,
+        card.left() + 12.0,
+        y + 11.0,
+        CARD_W - 24.0,
+        "Click to expand · Right-click to edit",
+        ui_font(Weight::Regular, 10.5),
+        p.foreground_extra_muted,
+    );
 }
 
 fn show_group_menu(
@@ -1302,12 +2496,21 @@ fn show_group_menu(
         action = Some(Action::ToggleGroupCollapsed(group.id.clone()));
     }
     if visible_count >= 2 {
-        if row(ui, Icon::Columns2, "Split group horizontally", false) {
-            action = Some(Action::SplitGroup(group.id.clone(), SplitAxis::Horizontal));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Split layout")
+                    .font(ui_font(Weight::Medium, 11.5))
+                    .color(p.foreground_muted),
+            );
+        });
+        ui.add_space(4.0);
+        if let Some(preset) = split::show_preset_strip(ui, p, ("group_presets", &group.id)) {
+            action = Some(Action::SplitGroupPreset(group.id.clone(), preset));
+            ui.close();
         }
-        if row(ui, Icon::Rows2, "Split group vertically", false) {
-            action = Some(Action::SplitGroup(group.id.clone(), SplitAxis::Vertical));
-        }
+        ui.add_space(4.0);
     }
     let send_label = format!("Send to group ({visible_count})");
     if row(ui, Icon::Users, &send_label, false) {
@@ -1361,7 +2564,6 @@ struct Tab<'a> {
     in_split: bool,
     /// Whether the tab is selected for multi-tab broadcast.
     in_broadcast: bool,
-    group_id: Option<&'a str>,
     group_color: Option<Color32>,
     /// Whether to scroll to the active tab.
     reveal: bool,
@@ -1370,22 +2572,26 @@ struct Tab<'a> {
     vertical: bool,
 }
 
+fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
+    CLOSE_W + if state.tab_groups.is_pinned(id) { PIN_W } else { 0.0 }
+}
+
 fn show_tab(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     pill: &Pill,
     tab: &Tab<'_>,
-) -> (Rect, Option<Action>) {
+) -> (Rect, Option<Action>, bool) {
     let Tab { id, entry, active, .. } = *tab;
     let mut action = None;
     let title = entry.snapshot.display_title();
-    let sense = if tab.vertical { Sense::click() } else { Sense::click_and_drag() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, HEIGHT), sense);
+    let height = if tab.vertical { LEFT_TAB_HEIGHT } else { HEIGHT };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, height), Sense::click_and_drag());
     crate::render_cache::record_widget(&resp);
     let cy = rect.center().y;
     let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, cy), Vec2::splat(20.0));
-    if !tab.vertical && resp.is_pointer_button_down_on()
+    if resp.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
         && !close_rect.contains(pos)
@@ -1395,10 +2601,21 @@ fn show_tab(
             state,
             id.to_owned(),
             pos,
-            (pos.x - rect.left()).clamp(0.0, tab.width),
+            Vec2::new(
+                (pos.x - rect.left()).clamp(0.0, tab.width),
+                (pos.y - rect.top()).clamp(0.0, height),
+            ),
         );
     }
-    if active && tab.reveal {
+    let reveal_pin = ui.data_mut(|data| {
+        let key = Id::unique("reveal_pinned_tab");
+        let reveal = data.get_temp::<String>(key).as_deref() == Some(id);
+        if reveal {
+            data.remove::<String>(key);
+        }
+        reveal
+    });
+    if reveal_pin || (active && tab.reveal) {
         let peek = if tab.vertical { Vec2::new(0.0, PEEK) } else { Vec2::new(PEEK, 0.0) };
         ui.scroll_to_rect(rect.expand2(peek), None);
     }
@@ -1442,9 +2659,26 @@ fn show_tab(
             StrokeKind::Inside,
         );
     }
+    if tab.vertical {
+        let rail_color = if active { Some(p.accent_bright) } else { tab.group_color };
+        if let Some(color) = rail_color {
+            let rail = Rect::from_center_size(
+                Pos2::new(rect.left() + 3.0, cy),
+                Vec2::new(2.0, 14.0),
+            );
+            ui.painter().rect_filled(rail, CornerRadius::same(1), color);
+        }
+    }
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
-    // A clipped title extends under the close button so it stays fixed when the button appears.
-    let tail = if tab.cut { 8.0 } else { CLOSE_W };
+    // A clipped top tab title extends under the close button to keep its width stable.
+    let pinned = state.tab_groups.is_pinned(id);
+    let tail = if pinned {
+        CLOSE_W + PIN_W
+    } else if tab.cut && !tab.vertical {
+        8.0
+    } else {
+        CLOSE_W
+    };
     paint_truncated_text(
         ui.painter(),
         rect.left() + MARK_W,
@@ -1458,7 +2692,7 @@ fn show_tab(
             p.foreground_muted
         },
     );
-    if hot && tab.cut && !(active && bare) {
+    if !pinned && hot && tab.cut && !tab.vertical && !(active && bare) {
         let solid = rect.with_min_x(rect.right() - CLOSE_W + 3.0);
         let radius = CornerRadius {
             ne: 6,
@@ -1468,6 +2702,10 @@ fn show_tab(
         let fade = Rect::from_x_y_ranges(solid.left() - 14.0..=solid.left(), rect.y_range());
         paint_fade(ui, fade, fill.gamma_multiply(0.0), fill);
         ui.painter().rect_filled(solid, radius, fill);
+    }
+    if pinned {
+        let at = Pos2::new(rect.right() - 31.0, cy);
+        paint_icon(ui, Icon::Pin, at, 12.0, p.accent_bright);
     }
     if hot {
         let center = Pos2::new(rect.right() - 14.0, cy);
@@ -1501,16 +2739,33 @@ fn show_tab(
             action = Some(Action::Select(id.to_owned()));
         }
     }
-    if tab.cut || tab.in_broadcast || tab.in_split {
+    let pointer_over_tab = !active
+        && resp.hovered()
+        && !has_open_menu(ui, &resp)
+        && !tab_drag::is_active(ui.ctx())
+        && !ui.input(|i| {
+            i.pointer
+                .hover_pos()
+                .is_some_and(|pos| close_rect.contains(pos))
+        });
+    if active && (tab.cut || tab.in_broadcast || tab.in_split) {
         let mut tip = title.to_owned();
         if tab.in_broadcast {
             tip.push_str(" (in multi-send; Ctrl+Click to toggle)");
-        } else if tab.in_split && !active {
-            tip.push_str(" (visible in split pane)");
+        } else if tab.in_split {
+            tip.push_str(" (in another pane)");
         }
         tooltip(resp, p, &tip, None);
     }
-    (rect, action)
+    (rect, action, pointer_over_tab)
+}
+
+fn pin_action(state: &AppState, id: &str) -> (Icon, &'static str) {
+    if state.tab_groups.is_pinned(id) {
+        (Icon::PinOff, "Unpin tab")
+    } else {
+        (Icon::Pin, "Pin tab")
+    }
 }
 
 fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> Option<Action> {
@@ -1527,11 +2782,17 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     };
     let mut action = None;
 
+    let (icon, label) = pin_action(state, &id);
+    if row(ui, icon, label, "", false) {
+        action = Some(Action::TogglePin(id.clone()));
+    }
+    menu_separator(ui, p);
+
     // Split actions
-    if row(ui, Icon::Columns2, "Split horizontally (side-by-side)", "Ctrl+\\", false) {
+    if row(ui, Icon::Columns2, "Split right", "Ctrl+\\", false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Horizontal));
     }
-    if row(ui, Icon::Rows2, "Split vertically (stacked)", "Ctrl+Shift+\\", false) {
+    if row(ui, Icon::Rows2, "Split down", "Ctrl+Shift+\\", false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Vertical));
     }
     if state.is_split() {
@@ -1542,14 +2803,14 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
             && row(
                 ui,
                 Icon::X,
-                "Close split pane",
+                "Close pane",
                 if tab.active { "Ctrl+Shift+W" } else { "" },
                 false,
             )
         {
             action = Some(Action::CloseSplitPane(pane_id));
         }
-        if row(ui, Icon::SquareMinus, "Unsplit (exit split view)", "Ctrl+Alt+\\", false) {
+        if row(ui, Icon::SquareMinus, "Show only this pane", "Ctrl+Alt+\\", false) {
             action = Some(Action::UnsplitAll);
         }
     }
@@ -1568,8 +2829,9 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if row(ui, Icon::Blocks, "Add tab to new group", "", false) {
         action = Some(Action::NewGroup(id.clone()));
     }
+    let group_id = state.tab_groups.group_of(&id).map(|group| group.id.as_str());
     for group in &state.tab_groups.groups {
-        if tab.group_id == Some(group.id.as_str()) {
+        if group_id == Some(group.id.as_str()) {
             continue;
         }
         let gname = if group.name.trim().is_empty() {
@@ -1588,7 +2850,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
             action = Some(Action::AddToGroup(id.clone(), group.id.clone()));
         }
     }
-    if tab.group_id.is_some() && row(ui, Icon::Unlink, "Remove from group", "", false) {
+    if group_id.is_some() && row(ui, Icon::Unlink, "Remove from group", "", false) {
         action = Some(Action::RemoveFromGroup(id.clone()));
     }
 
@@ -1746,6 +3008,20 @@ fn menu_tab(
     let cy = rect.center().y;
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 15.0 + indent, cy));
     let mut action = None;
+    let pinned = state.tab_groups.is_pinned(id);
+    let pin_at = Pos2::new(rect.right() - 40.0, cy);
+    if hot {
+        let (icon, label) = pin_action(state, id);
+        if IconButton::new(icon, label)
+            .tiny()
+            .show_at(ui, p, pin_at, resp.id.with("pin"))
+            .clicked()
+        {
+            action = Some(Action::TogglePin(id.to_owned()));
+        }
+    } else if pinned {
+        paint_icon(ui, Icon::Pin, pin_at, 12.0, p.accent_bright);
+    }
     if hot {
         let at = Pos2::new(rect.right() - 14.0, cy);
         let close = IconButton::new(Icon::X, "Close tab").tiny();
@@ -1756,7 +3032,7 @@ fn menu_tab(
         ui.painter()
             .circle_filled(Pos2::new(rect.right() - 14.0, cy), 3.0, p.accent_bright);
     }
-    let width = rect.width() - 30.0 - 28.0 - indent;
+    let width = rect.width() - 30.0 - 54.0 - indent;
     let font = ui_font(Weight::Regular, 13.0);
     paint_truncated_text(
         ui.painter(),
@@ -1813,5 +3089,14 @@ mod tests {
         assert_eq!(urgent([Idle, Running].into_iter()), None);
         assert_eq!(urgent([Unread, Failed, Running].into_iter()), Some(Failed));
         assert_eq!(urgent([Unread, NeedsInput].into_iter()), Some(NeedsInput));
+    }
+
+    #[test]
+    fn clean_snippet_collapses_whitespace_and_strips_markdown_markers() {
+        assert_eq!(
+            clean_snippet("## Summary\n\nFixed `tab_drag`   handling\tin `tabs.rs`.", 120),
+            "Summary Fixed tab_drag handling in tabs.rs."
+        );
+        assert_eq!(clean_snippet("abcdefghij", 5), "abcde…");
     }
 }

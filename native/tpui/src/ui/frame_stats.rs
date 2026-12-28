@@ -22,7 +22,7 @@ const COLUMN: f32 = 172.0;
 const GAP: f32 = 16.0;
 const ROW: f32 = 16.0;
 /// Height of a window that has room for the whole popup above the counter.
-const FULL_HEIGHT: f32 = 484.0;
+const FULL_HEIGHT: f32 = 548.0;
 /// Distance from the window's right and bottom edges, which leaves the counter 6 px inside
 /// the corner of the card.
 const INSET: f32 = super::CARD_MARGIN + 6.0;
@@ -613,12 +613,118 @@ fn show_details(ui: &mut Ui, state: &AppState) {
             });
 
             hairline(ui, p);
+            show_wire_strip(ui, state, width, &seconds);
+            hairline(ui, p);
             show_percentiles(ui, p, stats, width);
             if ui.ctx().viewport_rect().height() >= ui_px(FULL_HEIGHT) {
                 hairline(ui, p);
                 show_facts(ui, state, column);
             }
         });
+}
+
+fn show_wire_strip(ui: &mut Ui, state: &AppState, width: f32, span: &str) {
+    let (p, stats) = (&state.palette, &state.frame_stats);
+    let wire = crate::turbopaseo::wire_telemetry_snapshot();
+    let tp_ver = match &state.connection {
+        ConnectionState::Connected(info) => {
+            crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo)
+                .max(wire.protocol_version)
+        }
+        _ => wire.protocol_version,
+    };
+    let is_tp = tp_ver > 0;
+
+    // Protocol pill + live decode/batching summary header
+    let header_h = ui_px(20.0);
+    let (hdr, _) = ui.allocate_exact_size(Vec2::new(width, header_h), Sense::hover());
+    let (badge_label, dot_color, badge_fg) = match &state.connection {
+        ConnectionState::Connected(_) if tp_ver >= 3 => {
+            ("TP3 binary", p.accent_bright, p.accent_bright)
+        }
+        ConnectionState::Connected(_) if is_tp => ("TP1 binary", p.accent_bright, p.accent_bright),
+        ConnectionState::Connected(_) => ("Legacy JSON", p.foreground_muted, p.foreground_muted),
+        ConnectionState::Connecting(_) => ("Connecting", p.foreground_muted, p.foreground_muted),
+        ConnectionState::Disconnected(_) => ("Offline", p.foreground_extra_muted, p.foreground_extra_muted),
+    };
+    let badge_font = ui_font(Weight::Medium, 10.5);
+    let badge_galley = ui.painter().layout_no_wrap(badge_label.to_owned(), badge_font, badge_fg);
+    let pill_w = 18.0 + badge_galley.size().x + 8.0;
+    let pill_rect = Rect::from_min_size(
+        Pos2::new(hdr.left(), hdr.center().y - header_h * 0.44),
+        Vec2::new(pill_w, header_h * 0.88),
+    );
+    let pill_fill = if is_tp && matches!(state.connection, ConnectionState::Connected(_)) {
+        p.accent_bright.gamma_multiply(if p.dark { 0.14 } else { 0.10 })
+    } else {
+        p.surface1
+    };
+    let pill_border = if is_tp && matches!(state.connection, ConnectionState::Connected(_)) {
+        p.accent_bright.gamma_multiply(0.45)
+    } else {
+        p.border
+    };
+    ui.painter().rect(
+        pill_rect,
+        CornerRadius::same((pill_rect.height() * 0.5) as u8),
+        pill_fill,
+        Stroke::new(1.0, pill_border),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .circle_filled(Pos2::new(pill_rect.left() + 9.0, pill_rect.center().y), 3.0, dot_color);
+    ui.painter().galley(
+        Pos2::new(
+            pill_rect.left() + 16.0,
+            row_galley_top(ui.painter(), pill_rect.center().y, &badge_galley),
+        ),
+        badge_galley,
+        badge_fg,
+    );
+
+    let summary = if wire.rx_messages > 0 {
+        let avg_us = (wire.rx_decode_ns as f64 / wire.rx_messages as f64) / 1000.0;
+        let dec = if avg_us < 10.0 {
+            format!("{avg_us:.1} µs/msg")
+        } else {
+            format!("{avg_us:.0} µs/msg")
+        };
+        format!(
+            "↓{} ↑{} · {}",
+            format_file_size(wire.rx_wire_bytes),
+            format_file_size(wire.tx_wire_bytes),
+            dec,
+        )
+    } else {
+        format!(
+            "↓{} ↑{}",
+            format_file_size(wire.rx_wire_bytes),
+            format_file_size(wire.tx_wire_bytes),
+        )
+    };
+    text(
+        ui,
+        hdr.right(),
+        hdr.center().y,
+        Align2::RIGHT_CENTER,
+        &summary,
+        ui_mono(10.5),
+        p.foreground_muted,
+    );
+
+    Graph {
+        title: "Wire traffic",
+        span,
+        slots: SECONDS,
+        values: stats.seconds.iter().map(|s| s.wire_bytes).collect(),
+        cut_spikes: true,
+        format: wire_rate_text,
+    }
+    .show(ui, p, width);
+}
+
+fn wire_rate_text(bytes_per_sec: f32) -> String {
+    format!("{}/s", format_file_size(bytes_per_sec.max(0.0).round() as u64))
 }
 
 /// A line of one measure over time, the newest value on the right.
@@ -823,6 +929,16 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
         (ConnectionState::Connected(_), None) => "Unknown".into(),
         _ => "Offline".into(),
     };
+    let wire = crate::turbopaseo::wire_telemetry_snapshot();
+    let tp_ver = match &state.connection {
+        ConnectionState::Connected(info) => {
+            crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo)
+                .max(wire.protocol_version)
+        }
+        _ => wire.protocol_version,
+    };
+    let is_tp = tp_ver > 0;
+    let tp_label = if tp_ver >= 3 { "TP3 messages" } else { "TP1 messages" };
     let running = state.start_instant.elapsed().as_secs();
     let facts = [
         ("Frames drawn", stats.frames_drawn.to_string()),
@@ -846,6 +962,15 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
             format!("{:.0}×{:.0} at {scale}x", window.x, window.y),
         ),
         ("Daemon ping", ping),
+        ("Wire frames", format!("↓{} ↑{}", wire.rx_frames, wire.tx_frames)),
+        (
+            tp_label,
+            if is_tp && wire.rx_messages > 0 {
+                wire.rx_messages.to_string()
+            } else {
+                "—".to_owned()
+            },
+        ),
     ];
 
     let row = ui_px(ROW);
@@ -868,6 +993,11 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
         let x = rect.left() + (column + GAP) * (i % 2) as f32;
         let y = rect.top() + row * ((i / 2) as f32 + 0.5);
         label(x, y, name);
+        let value_color = if *name == tp_label && is_tp && wire.rx_messages > 0 {
+            p.accent_bright
+        } else {
+            p.foreground
+        };
         text(
             ui,
             x + column,
@@ -875,7 +1005,7 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
             Align2::RIGHT_CENTER,
             value,
             ui_mono(11.0),
-            p.foreground,
+            value_color,
         );
     }
     if let Some(gpu) = &stats.gpu {

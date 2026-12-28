@@ -9,7 +9,7 @@ use crate::config::{
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme, find_client_entry};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
-use crate::protocol::DaemonConfig;
+use crate::protocol::{DaemonConfig, WorktreeSettings};
 use crate::session::{recall, remember};
 use crate::state::{home_relative, plural};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
@@ -51,13 +51,16 @@ enum SettingsSection {
     BetterPaseo,
     Sidebar,
     Agents,
+    Skills,
+    Budgets,
+    Git,
     Plugins,
     Connection,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::Appearance,
         Self::Typography,
         Self::Chat,
@@ -65,6 +68,9 @@ impl SettingsSection {
         Self::BetterPaseo,
         Self::Sidebar,
         Self::Agents,
+        Self::Skills,
+        Self::Budgets,
+        Self::Git,
         Self::Plugins,
         Self::Connection,
         Self::Updates,
@@ -79,6 +85,9 @@ impl SettingsSection {
             Self::BetterPaseo => "Better Paseo",
             Self::Sidebar => "Sidebar",
             Self::Agents => "Agents",
+            Self::Skills => "Skills",
+            Self::Budgets => "Budgets",
+            Self::Git => "Git",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
             Self::Updates => "Updates",
@@ -94,6 +103,9 @@ impl SettingsSection {
             Self::BetterPaseo => Icon::Sparkles,
             Self::Sidebar => Icon::PanelLeft,
             Self::Agents => Icon::Bot,
+            Self::Skills => Icon::FileText,
+            Self::Budgets => Icon::Gauge,
+            Self::Git => Icon::GitBranch,
             Self::Plugins => Icon::Blocks,
             Self::Connection => Icon::Plug,
             Self::Updates => Icon::CircleArrowUp,
@@ -136,6 +148,9 @@ pub struct SettingsAction {
     /// Settings of the daemon to change.
     pub daemon_patch: Option<Value>,
     pub test_alert: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub install_tpui_skills: bool,
+    pub install_paseo_skills: bool,
     pub plugin_action: Option<PluginAction>,
 }
 
@@ -154,6 +169,10 @@ pub fn open_connection_section() {
     remember(SECTION_KEY, SettingsSection::Connection);
 }
 
+pub fn open_budgets_section() {
+    remember(SECTION_KEY, SettingsSection::Budgets);
+}
+
 /// Full-view structured Settings screen with left section navigation. `build` says whether a new
 /// build waits, and when this one was made.
 pub fn show_settings_screen(
@@ -166,6 +185,7 @@ pub fn show_settings_screen(
     build: (bool, Option<&str>),
     daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
+    paseo_skills_supported: bool,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -195,6 +215,7 @@ pub fn show_settings_screen(
                 build,
                 daemon,
                 plugins_view,
+                paseo_skills_supported,
                 &mut action,
             );
             return;
@@ -224,6 +245,7 @@ pub fn show_settings_screen(
                 build,
                 daemon,
                 plugins_view,
+                paseo_skills_supported,
                 &mut action,
             );
         });
@@ -308,6 +330,7 @@ fn show_section_body(
     build: (bool, Option<&str>),
     daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
+    paseo_skills_supported: bool,
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -321,6 +344,11 @@ fn show_section_body(
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
+        SettingsSection::Skills => {
+            show_skills_section(ui, p, connection.0, paseo_skills_supported, action)
+        }
+        SettingsSection::Budgets => show_budgets_section(ui, config, p, action),
+        SettingsSection::Git => show_git_section(ui, p, &config.daemon_url, daemon.config, action),
         SettingsSection::Plugins => show_plugins_section(ui, config, p, plugins_view, action),
         SettingsSection::Connection => {
             show_connection_section(
@@ -330,7 +358,6 @@ fn show_section_body(
                 connection,
                 url_draft,
                 password_draft,
-                daemon.config,
                 action,
             );
         }
@@ -406,11 +433,39 @@ fn show_plugins_section(
 
     let key = egui::Id::unique("settings/open_plugin");
     let mut open = ui.data(|data| data.get_temp::<OpenPlugin>(key)).unwrap_or_default();
+    let search_key = ui.make_persistent_id("plugin_search_query");
+    let mut search = ui.data(|data| data.get_temp::<String>(search_key)).unwrap_or_default();
     card(ui, p, |ui| {
-        if plugins.is_empty() {
+        let width = ui.available_width();
+        text_field(
+            ui,
+            p,
+            "plugin_search",
+            &mut search,
+            "Search plugins by name or ID",
+            width,
+            FieldStyle::default(),
+        );
+        ui.add_space(8.0);
+
+        let query = search.trim().to_lowercase();
+        let matches = |value: &str| query.is_empty() || value.to_lowercase().contains(&query);
+        let installed = plugins.iter().filter(|(plugin, _)| {
+            matches(plugin_title(plugin)) || matches(&plugin.id)
+        });
+        let standalone = STANDALONE_UIS.into_iter().filter(|(id, title)| {
+            !plugins.iter().any(|(plugin, _)| plugin.id == *id)
+                && (matches(title) || matches(id))
+        });
+        let mut installed = installed.peekable();
+        let mut standalone = standalone.peekable();
+        if installed.peek().is_none() && standalone.peek().is_none() {
+            ui.label(muted(p, "No matching plugins."));
+        } else if plugins.is_empty() && query.is_empty() {
             ui.label(muted(p, "The daemon reports no plugins."));
         }
-        for (i, &(plugin, has_code)) in plugins.iter().enumerate() {
+        let has_installed = installed.peek().is_some();
+        for (i, &(plugin, has_code)) in installed.enumerate() {
             if i > 0 {
                 row_rule(ui, p);
             }
@@ -422,11 +477,10 @@ fn show_plugins_section(
                 }
             }
         }
-        for (id, title) in STANDALONE_UIS {
-            if plugins.iter().any(|(plugin, _)| plugin.id == id) {
-                continue;
+        for (i, (id, title)) in standalone.enumerate() {
+            if i > 0 || has_installed || query.is_empty() {
+                row_rule(ui, p);
             }
-            row_rule(ui, p);
             let summary = builtin_ui_summary(id).unwrap_or_default();
             let detail = format!("Not on this daemon. {summary}");
             setting_row(ui, p, title, &detail, |ui| {
@@ -434,7 +488,10 @@ fn show_plugins_section(
             });
         }
     });
-    ui.data_mut(|data| data.insert_temp(key, open));
+    ui.data_mut(|data| {
+        data.insert_temp(key, open);
+        data.insert_temp(search_key, search);
+    });
 
     section_gap(ui);
     section_heading(
@@ -921,7 +978,7 @@ fn show_appearance_section(
         });
         row_rule(ui, p);
         let title = "Animate the new conversation page";
-        let detail = "The dust around the mark moves until the pointer rests.";
+        let detail = "The turbine speeds up as the pointer approaches and stops after it rests.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_home, title);
         });
@@ -1312,6 +1369,125 @@ fn show_chat_section(
     action.config_changed |= changed;
 }
 
+#[derive(Clone)]
+struct BudgetDraft {
+    saved: crate::budgets::BudgetSettings,
+    tokens: String,
+    usd: String,
+    stop_running: bool,
+}
+
+impl BudgetDraft {
+    fn new(saved: crate::budgets::BudgetSettings) -> Self {
+        Self {
+            saved,
+            tokens: (saved.tokens > 0).then(|| saved.tokens.to_string()).unwrap_or_default(),
+            usd: (saved.usd > 0.0).then(|| saved.usd.to_string()).unwrap_or_default(),
+            stop_running: saved.stop_running,
+        }
+    }
+
+    fn settings(&self) -> Option<crate::budgets::BudgetSettings> {
+        let tokens = self.tokens.trim();
+        let usd = self.usd.trim();
+        let tokens = if tokens.is_empty() { 0 } else { tokens.parse().ok()? };
+        let usd = if usd.is_empty() { 0.0 } else { usd.parse::<f64>().ok()? };
+        (usd.is_finite() && usd >= 0.0).then_some(crate::budgets::BudgetSettings {
+            tokens,
+            usd,
+            stop_running: self.stop_running,
+        })
+    }
+}
+
+fn show_skills_section(
+    ui: &mut Ui,
+    p: &Palette,
+    connection: ConnectionTone,
+    paseo_skills_supported: bool,
+    action: &mut SettingsAction,
+) {
+    section_heading(ui, p, "Skills", "Install bundled skills for your agents.");
+    card(ui, p, |ui| {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            setting_row(ui, p, "TPUI", "Control tab groups on this computer.", |ui| {
+                action.install_tpui_skills |= TextButton::new(ButtonKind::Secondary, "Install TPUI skills")
+                    .show(ui, p)
+                    .clicked();
+            });
+            row_rule(ui, p);
+        }
+        let description = match connection {
+            ConnectionTone::Connecting | ConnectionTone::Offline => "Connect to a Paseo daemon to install.",
+            ConnectionTone::Connected if !paseo_skills_supported => "Requires a daemon with skill management.",
+            ConnectionTone::Connected => "Install help, plugin, and orchestration skills on the daemon.",
+        };
+        setting_row(ui, p, "Paseo", description, |ui| {
+            ui.add_enabled_ui(
+                connection == ConnectionTone::Connected && paseo_skills_supported,
+                |ui| {
+                    action.install_paseo_skills |= TextButton::new(ButtonKind::Secondary, "Install Paseo skills")
+                        .show(ui, p)
+                        .clicked();
+                },
+            );
+        });
+    });
+}
+
+fn show_budgets_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    action: &mut SettingsAction,
+) {
+    section_heading(ui, p, "Budgets", "Limits for each agent session on the connected daemon.");
+    let id = ui.make_persistent_id("budget_draft");
+    let mut draft = ui.data(|data| data.get_temp::<BudgetDraft>(id))
+        .filter(|draft| draft.saved == config.budgets)
+        .unwrap_or_else(|| BudgetDraft::new(config.budgets));
+
+    card(ui, p, |ui| {
+        let width = ui.available_width();
+        field_label(ui, p, "Session tokens");
+        text_field(
+            ui, p, "budget_tokens", &mut draft.tokens, "Unlimited", width, FieldStyle::default(),
+        );
+        ui.add_space(14.0);
+        field_label(ui, p, "Session cost (USD)");
+        text_field(
+            ui, p, "budget_usd", &mut draft.usd, "Unlimited", width, FieldStyle::default(),
+        );
+        row_rule(ui, p);
+        setting_row(ui, p, "Stop the active turn", "Request a stop in addition to showing a warning.", |ui| {
+            toggle_switch(ui, p, &mut draft.stop_running, "Stop the active turn");
+        });
+        row_rule(ui, p);
+        ui.label(muted(
+            p,
+            "Blank or zero means unlimited. Usage can be missing, rounded or reported after a turn ends. \
+             A stop requires TPUI to stay connected and may arrive after additional usage.",
+        ));
+        ui.add_space(14.0);
+        let pending = draft.settings();
+        if pending.is_none() {
+            ui.label(muted(p, "Enter a whole token count and a nonnegative cost."));
+            ui.add_space(6.0);
+        }
+        ui.add_enabled_ui(pending.is_some_and(|settings| settings != config.budgets), |ui| {
+            if TextButton::new(ButtonKind::Primary, "Apply budgets").show(ui, p).clicked()
+                && let Some(settings) = pending
+            {
+                config.budgets = settings;
+                draft = BudgetDraft::new(settings);
+                action.config_changed = true;
+            }
+        });
+    });
+    ui.data_mut(|data| data.insert_temp(id, draft));
+}
+
 fn show_notifications_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -1611,7 +1787,6 @@ fn show_sidebar_section(
     action.config_changed |= changed;
 }
 
-#[allow(clippy::too_many_arguments)]
 fn show_connection_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -1619,7 +1794,6 @@ fn show_connection_section(
     connection: (ConnectionTone, &str),
     url_draft: &mut String,
     password_draft: &mut String,
-    daemon: Option<&mut DaemonConfig>,
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Daemon", "The Paseo daemon this window talks to.");
@@ -1699,8 +1873,16 @@ fn show_connection_section(
         });
         ui.add_space(2.0);
     });
+}
 
-    section_gap(ui);
+fn show_git_section(
+    ui: &mut Ui,
+    p: &Palette,
+    daemon_url: &str,
+    daemon: Option<&mut DaemonConfig>,
+    action: &mut SettingsAction,
+) {
+    let worktrees = daemon.as_ref().and_then(|config| config.worktrees.clone());
     section_heading(ui, p, "Git", "What the daemon runs for git commands.");
     card(ui, p, |ui| {
         let connected = daemon.is_some();
@@ -1719,6 +1901,47 @@ fn show_connection_section(
                 }
             });
         });
+    });
+    section_gap(ui);
+    show_worktree_settings(ui, p, daemon_url, worktrees.as_ref(), action);
+}
+
+fn show_worktree_settings(
+    ui: &mut Ui,
+    p: &Palette,
+    daemon_url: &str,
+    worktrees: Option<&WorktreeSettings>,
+    action: &mut SettingsAction,
+) {
+    section_heading(ui, p, "Worktrees", "Where Paseo creates managed worktrees.");
+    card(ui, p, |ui| {
+        let Some(worktrees) = worktrees else {
+            ui.label(muted(p, "Requires a connected daemon that supports this setting."));
+            return;
+        };
+        let saved = worktrees.root.as_deref().unwrap_or_default();
+        let id = ui.make_persistent_id(("worktrees_root_draft", daemon_url));
+        let mut draft = ui.data(|data| data.get_temp::<(String, String)>(id))
+            .filter(|(previous, _)| previous == saved)
+            .map(|(_, draft)| draft)
+            .unwrap_or_else(|| saved.to_owned());
+        field_label(ui, p, "Worktree directory");
+        text_field(
+            ui, p, "worktrees_root", &mut draft, "Paseo home / worktrees",
+            ui.available_width(), FieldStyle::default(),
+        );
+        ui.label(muted(p, "Leave blank to use the default. Changing this directory requires a daemon restart."));
+        if worktrees.restart_required {
+            ui.label(muted(p, "Restart the daemon to use the saved directory."));
+        }
+        let value = draft.trim();
+        let root = if value.is_empty() { None } else { Some(value) };
+        ui.add_enabled_ui(root != worktrees.root.as_deref(), |ui| {
+            if TextButton::new(ButtonKind::Primary, "Save directory").show(ui, p).clicked() {
+                action.daemon_patch = Some(json!({ "worktrees": { "root": root } }));
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(id, (saved.to_owned(), draft)));
     });
 }
 

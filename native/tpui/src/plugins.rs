@@ -127,9 +127,15 @@ pub struct SubscriptionAccount {
     pub agent_count: u32,
     #[serde(default)]
     pub auth: String,
+    #[serde(default)]
+    pub spent: Option<f64>,
 }
 
 impl SubscriptionAccount {
+    pub fn is_api(&self) -> bool {
+        self.auth == "api" || self.plan.as_deref() == Some("API key")
+    }
+
     /// Why agents can't use the account, such as "Signed out". A limit has its own fields.
     pub fn problem(&self) -> Option<String> {
         if self.disabled || matches!(self.status.as_str(), "" | "ready" | "disabled" | "limited") {
@@ -141,15 +147,16 @@ impl SubscriptionAccount {
         Some(first.to_uppercase().chain(chars).collect())
     }
 
+    pub fn summary_windows(&self) -> impl Iterator<Item = &UsageWindow> {
+        self.usage.iter().flat_map(|usage| &usage.windows).filter(|window| {
+            self.family != "antigravity" || window.id.starts_with("agy-gemini-")
+        })
+    }
+
     pub fn max_used_percent(&self) -> Option<f64> {
-        self.usage
-            .as_ref()
-            .and_then(|u| {
-                u.windows
-                    .iter()
-                    .map(|w| w.used_percent)
-                    .max_by(|a, b| a.total_cmp(b))
-            })
+        self.summary_windows()
+            .map(|window| window.used_percent)
+            .max_by(f64::total_cmp)
     }
 }
 
@@ -706,5 +713,24 @@ mod daybreak_tests {
         assert!(has_db);
         assert_eq!(map.get("gpt-6-sol"), Some(&true));
         assert_eq!(map.get("gpt-6.3-astra"), Some(&false));
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_summary_uses_gemini_quota() {
+        let mut account: SubscriptionAccount = serde_json::from_value(serde_json::json!({
+            "family": "antigravity",
+            "usage": {"windows": [
+                {"id": "agy-claude-and-gpt-weekly", "usedPercent": 100},
+                {"id": "agy-gemini-models-weekly", "usedPercent": 24}
+            ]}
+        })).unwrap();
+        assert_eq!(account.max_used_percent(), Some(24.0));
+        account.usage.as_mut().unwrap().windows.pop();
+        assert_eq!(account.max_used_percent(), None);
     }
 }

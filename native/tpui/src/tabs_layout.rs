@@ -108,9 +108,45 @@ pub enum StripEntry {
 pub struct TabGroupsState {
     pub groups: Vec<TabGroup>,
     pub next_id: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pinned: Vec<String>,
 }
 
 impl TabGroupsState {
+    pub fn pinned_tabs(&self) -> &[String] {
+        &self.pinned
+    }
+
+    pub fn is_pinned(&self, tab_id: &str) -> bool {
+        self.pinned.iter().any(|id| id == tab_id)
+    }
+
+    pub fn toggle_pin(&mut self, tab_id: &str) {
+        if self.is_pinned(tab_id) {
+            self.unpin(tab_id);
+        } else {
+            self.pinned.insert(0, tab_id.to_owned());
+        }
+    }
+
+    pub fn unpin(&mut self, tab_id: &str) {
+        self.pinned.retain(|id| id != tab_id);
+    }
+
+    pub fn reorder_pins(&mut self, order: &[String]) {
+        let reordered: Vec<_> = order
+            .iter()
+            .filter(|id| self.is_pinned(id))
+            .cloned()
+            .collect();
+        let mut reordered = reordered.into_iter();
+        for id in &mut self.pinned {
+            if order.contains(id) && let Some(next) = reordered.next() {
+                *id = next;
+            }
+        }
+    }
+
     /// Creates a new tab group with a rotating color and optionally moves `initial_tab` into it.
     pub fn create_group(
         &mut self,
@@ -225,25 +261,35 @@ impl TabGroupsState {
 
     /// Removes unknown agent IDs and empty groups.
     pub fn prune(&mut self, exists: impl Fn(&str) -> bool) {
+        self.pinned.retain(|id| exists(id));
         for group in &mut self.groups {
             group.members.retain(|m| exists(m));
         }
         self.groups.retain(|g| !g.members.is_empty());
     }
 
-    /// Arranges `raw_tabs` so every group's visible members appear contiguously at the position
-    /// of that group's first visible tab.
+    /// Places pinned tabs first, then groups the remaining tabs by their first visible member.
     pub fn ordered_strip(&self, raw_tabs: &[String]) -> Vec<StripEntry> {
         let present: HashSet<&str> = raw_tabs.iter().map(String::as_str).collect();
         let mut emitted_groups: HashSet<&str> = HashSet::new();
         let mut out = Vec::with_capacity(raw_tabs.len());
+        out.extend(
+            self.pinned
+                .iter()
+                .filter(|id| present.contains(id.as_str()))
+                .cloned()
+                .map(StripEntry::Tab),
+        );
         for tab in raw_tabs {
+            if self.is_pinned(tab) {
+                continue;
+            }
             if let Some(group) = self.group_of(tab) {
                 if emitted_groups.insert(group.id.as_str()) {
                     let members: Vec<String> = group
                         .members
                         .iter()
-                        .filter(|m| present.contains(m.as_str()))
+                        .filter(|m| present.contains(m.as_str()) && !self.is_pinned(m))
                         .cloned()
                         .collect();
                     if !members.is_empty() {
@@ -555,6 +601,52 @@ impl SplitNode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SplitPreset {
+    SideBySide,
+    Stacked,
+    FocusLeft,
+    Grid2x2,
+}
+
+impl SplitPreset {
+    pub const ALL: [Self; 4] = [
+        Self::SideBySide,
+        Self::Stacked,
+        Self::FocusLeft,
+        Self::Grid2x2,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SideBySide => "Side by side",
+            Self::Stacked => "Stacked",
+            Self::FocusLeft => "Focus + stack",
+            Self::Grid2x2 => "2×2 grid",
+        }
+    }
+}
+
+fn build_chain(agents: &[String], axis: SplitAxis, next_id: &mut u64) -> SplitNode {
+    if agents.len() == 1 {
+        let pane_id = *next_id;
+        *next_id += 1;
+        return SplitNode::Leaf {
+            pane_id,
+            agent_id: Some(agents[0].clone()),
+        };
+    }
+    let ratio = (1.0 / agents.len() as f32).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+    let first = build_chain(&agents[..1], axis, next_id);
+    let second = build_chain(&agents[1..], axis, next_id);
+    SplitNode::Split {
+        axis,
+        ratio,
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitLayout {
@@ -784,8 +876,116 @@ impl SplitLayout {
         self.root.set_pane_agent(pane_id, agent_id);
     }
 
+    /// Moves the focus off a pane without an agent while another has one, since the message box
+    /// needs somebody to write to.
+    pub fn settle_focus(&mut self) {
+        if self.active_agent().is_none()
+            && let Some(first) = self.visible_agents().first()
+            && let Some(pane) = self.pane_for_agent(first)
+        {
+            self.active_pane = pane;
+        }
+    }
+
+    /// Shows `agent_id` in the pane that waits for one, or in the one with the focus.
+    pub fn show_agent(&mut self, agent_id: &str) {
+        let ids = self.pane_ids();
+        let empty = |id: &u64| self.agent_of_pane(*id).is_none();
+        let waiting = Some(self.active_pane).filter(empty);
+        let waiting = waiting.or_else(|| ids.into_iter().find(empty));
+        self.active_pane = waiting.unwrap_or(self.active_pane);
+        self.set_pane_agent(self.active_pane, Some(agent_id.to_owned()));
+    }
+
     pub fn set_ratio_at_path(&mut self, path: &[bool], ratio: f32) {
         self.root.set_ratio_at_path(path, ratio);
+    }
+
+    /// Resets every split divider proportionally to the number of panes on each side.
+    pub fn equalize_ratios(&mut self) {
+        fn equalize(node: &mut SplitNode) -> usize {
+            match node {
+                SplitNode::Leaf { .. } => 1,
+                SplitNode::Split {
+                    axis,
+                    ratio,
+                    first,
+                    second,
+                } => {
+                    let count_axis = |n: &SplitNode, target: SplitAxis| -> usize {
+                        fn inner(n: &SplitNode, target: SplitAxis) -> usize {
+                            match n {
+                                SplitNode::Leaf { .. } => 1,
+                                SplitNode::Split {
+                                    axis,
+                                    first,
+                                    second,
+                                    ..
+                                } if *axis == target => inner(first, target) + inner(second, target),
+                                SplitNode::Split { .. } => 1,
+                            }
+                        }
+                        inner(n, target)
+                    };
+                    let f_count = count_axis(first, *axis);
+                    let s_count = count_axis(second, *axis);
+                    *ratio = (f_count as f32 / (f_count + s_count) as f32)
+                        .clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                    equalize(first) + equalize(second)
+                }
+            }
+        }
+        equalize(&mut self.root);
+    }
+
+    /// Builds a structured split layout according to a visual `SplitPreset`.
+    pub fn from_preset(agents: &[String], preset: SplitPreset) -> Option<Self> {
+        if agents.len() < 2 {
+            return None;
+        }
+        match preset {
+            SplitPreset::SideBySide => Self::from_agents(agents, SplitAxis::Horizontal),
+            SplitPreset::Stacked => Self::from_agents(agents, SplitAxis::Vertical),
+            SplitPreset::FocusLeft => {
+                let mut next_id = 1u64;
+                let first = SplitNode::Leaf {
+                    pane_id: next_id,
+                    agent_id: Some(agents[0].clone()),
+                };
+                next_id += 1;
+                let rest = &agents[1..];
+                let second = build_chain(rest, SplitAxis::Vertical, &mut next_id);
+                Some(Self {
+                    root: SplitNode::Split {
+                        axis: SplitAxis::Horizontal,
+                        ratio: 0.58,
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    },
+                    active_pane: 1,
+                    next_pane_id: next_id,
+                })
+            }
+            SplitPreset::Grid2x2 => {
+                if agents.len() == 2 {
+                    return Self::from_agents(agents, SplitAxis::Horizontal);
+                }
+                let mut next_id = 1u64;
+                let mid = agents.len().div_ceil(2);
+                let top = build_chain(&agents[..mid], SplitAxis::Horizontal, &mut next_id);
+                let bottom = build_chain(&agents[mid..], SplitAxis::Horizontal, &mut next_id);
+                Some(Self {
+                    root: SplitNode::Split {
+                        axis: SplitAxis::Vertical,
+                        ratio: 0.5,
+                        first: Box::new(top),
+                        second: Box::new(bottom),
+                    },
+                    active_pane: 1,
+                    next_pane_id: next_id,
+                })
+            }
+        }
     }
 
     pub fn swap_with_next(&mut self, pane_id: u64) {
@@ -905,6 +1105,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pinned_tabs_lead_the_strip_and_keep_their_order_after_reload() {
+        let mut groups = TabGroupsState::default();
+        let group = groups.create_group(Some("b".into()), None);
+        groups.add_tab("d", &group);
+        let raw = ["a", "b", "c", "d"].map(String::from);
+
+        groups.toggle_pin("b");
+        groups.toggle_pin("c");
+        groups.toggle_pin("other-workspace");
+        assert_eq!(groups.visual_tabs(&raw), ["c", "b", "a", "d"]);
+
+        groups.reorder_pins(&["b", "c", "a", "d"].map(String::from));
+        let encoded = serde_json::to_string(&groups).unwrap();
+        let mut restored: TabGroupsState = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.visual_tabs(&raw), ["b", "c", "a", "d"]);
+        assert!(restored.is_pinned("other-workspace"));
+
+        restored.toggle_pin("b");
+        assert_eq!(restored.visual_tabs(&raw), ["c", "a", "b", "d"]);
+        assert_eq!(restored.group_of("b").unwrap().id, group);
+    }
+
+    #[test]
     fn tab_groups_order_members_contiguously_and_clean_up_when_emptied() {
         let mut groups = TabGroupsState::default();
         let g1 = groups.create_group(Some("b".into()), Some("Backend".into()));
@@ -981,6 +1204,21 @@ mod tests {
 
         // Close pane 1 -> collapses back to single pane with agent "c"
         assert_eq!(layout.close_pane(1), Some(Some("c".into())));
+    }
+
+    #[test]
+    fn an_empty_pane_waits_for_the_next_agent_without_taking_the_focus() {
+        let mut layout = SplitLayout::new_split(Some("a".into()), None, SplitAxis::Horizontal);
+        layout.settle_focus();
+        assert_eq!(layout.active_agent(), Some("a"));
+
+        layout.show_agent("b");
+        assert_eq!(layout.visible_agents(), vec!["a", "b"]);
+        assert_eq!(layout.active_agent(), Some("b"));
+
+        // With every pane taken the one with the focus changes.
+        layout.show_agent("c");
+        assert_eq!(layout.visible_agents(), vec!["a", "c"]);
     }
 
     #[test]
@@ -1076,5 +1314,39 @@ mod tests {
 
         groups.add_tab_at("d", &g1, 1);
         assert_eq!(groups.get(&g1).unwrap().members, vec!["c", "d", "a", "b"]);
+    }
+
+    #[test]
+    fn split_presets_and_equalize_build_expected_trees() {
+        let agents: Vec<String> = ["a", "b", "c", "d"].into_iter().map(Into::into).collect();
+
+        let grid = SplitLayout::from_preset(&agents, SplitPreset::Grid2x2).unwrap();
+        assert_eq!(grid.visible_agents(), agents);
+        assert_eq!(grid.pane_ids().len(), 4);
+        assert!(matches!(grid.root, SplitNode::Split { axis: SplitAxis::Vertical, .. }));
+
+        let focus = SplitLayout::from_preset(&agents[..3], SplitPreset::FocusLeft).unwrap();
+        assert_eq!(focus.visible_agents(), vec!["a", "b", "c"]);
+        if let SplitNode::Split { axis, ratio, .. } = focus.root {
+            assert_eq!(axis, SplitAxis::Horizontal);
+            assert!((ratio - 0.58).abs() < 1e-4);
+        } else {
+            panic!("expected focus-left split");
+        }
+
+        let mut uneven = SplitLayout::from_agents(&agents[..3], SplitAxis::Horizontal).unwrap();
+        uneven.set_ratio_at_path(&[], 0.75);
+        uneven.set_ratio_at_path(&[true], 0.20);
+        uneven.equalize_ratios();
+        if let SplitNode::Split { ratio, second, .. } = &uneven.root {
+            assert!((*ratio - (1.0 / 3.0)).abs() < 1e-3);
+            if let SplitNode::Split { ratio: inner, .. } = second.as_ref() {
+                assert!((*inner - 0.5).abs() < 1e-3);
+            } else {
+                panic!("expected inner split");
+            }
+        } else {
+            panic!("expected root split");
+        }
     }
 }

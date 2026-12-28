@@ -23,7 +23,8 @@ use crate::ui::timeline::{
 };
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, copy_button, elided_galley,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
+    copy_button, elided_galley,
     empty_state, hairline, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
@@ -629,13 +630,52 @@ fn show_file_details(
     let header = DetailsHeader { title: name, note: dir, ..Default::default() };
     let mut event = details_header(ui, p, header, 0.0);
 
+    let rows_for_stats = state.timelines.get(agent_id).map(|tl| &tl.rows);
+    let file_stats = rows_for_stats.map_or((0, 0), |rows| {
+        rows.iter()
+            .filter(|row| row_ids.contains(&row.id))
+            .fold((0, 0), |acc, row| match &row.kind {
+                TimelineRowKind::ToolCall { diff_stats, .. } => {
+                    (acc.0 + diff_stats.0, acc.1 + diff_stats.1)
+                }
+                _ => acc,
+            })
+    });
+
     let mut picked = None;
     let tools = details_tools(
         ui,
         p,
         zoom,
         (!full).then_some(wrap),
-        |ui| picked = segmented_control(ui, p, &[(false, "Changes"), (true, "Whole file")], full),
+        |ui| {
+            picked = segmented_control(ui, p, &[(false, "Changes"), (true, "Whole file")], full);
+            if file_stats != (0, 0) && ui.available_width() >= 72.0 {
+                ui.add_space(10.0);
+                let rect = ui.available_rect_before_wrap();
+                let cy = rect.center().y;
+                let mut x = rect.left();
+                let font = ui_font(Weight::Medium, 11.5);
+                for (count, prefix, color) in [
+                    (file_stats.0, "+", p.diff_add_text),
+                    (file_stats.1, "−", p.diff_del_text),
+                ] {
+                    if count == 0 {
+                        continue;
+                    }
+                    let text = format!("{prefix}{count}");
+                    let painted = paint_cached_text(
+                        ui.painter(),
+                        Pos2::new(x, cy),
+                        Align2::LEFT_CENTER,
+                        text,
+                        font.clone(),
+                        color,
+                    );
+                    x = painted.right() + 6.0;
+                }
+            }
+        },
         |ui| {
             copy_button(ui, p, "Copy path", path);
             None
@@ -1266,12 +1306,30 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             return;
         }
 
+        if let Some(jump_lane) = show_board_telemetry(
+            ui,
+            state,
+            &p,
+            &lanes,
+            &mut filter,
+            &mut provider_filter,
+        ) {
+            remember(&jump_lane.fold_key(), false);
+            if let Some(first_id) = lanes[jump_lane as usize].first() {
+                selected_id = Some(first_id.clone());
+                scroll_to_card = true;
+            }
+        }
+
         let fold_empty = state.config.better_paseo.auto_collapse_empty_lanes;
         let folded = KanbanLane::ALL.map(|lane| {
             let chosen = recall::<bool>(&lane.fold_key());
             chosen.unwrap_or(fold_empty && lanes[lane as usize].is_empty())
         });
         let area = ui.available_rect_before_wrap();
+        let show_shortcuts = area.width() >= 640.0 && area.height() >= 360.0;
+        let shortcuts_h = if show_shortcuts { ui_row(26.0) } else { 0.0 };
+        let lanes_height = (area.height() - shortcuts_h).max(120.0);
         let open = folded.iter().filter(|folded| !**folded).count();
         let gaps = LANE_GAP * (KanbanLane::ALL.len() - 1) as f32;
         let taken = gaps + FOLDED_LANE * (KanbanLane::ALL.len() - open) as f32;
@@ -1280,11 +1338,12 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         let total = taken + lane_w * open as f32;
         egui::ScrollArea::horizontal()
             .id_salt("bp_kanban_lanes_h")
+            .max_height(lanes_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // The scroll bar gets the space it needs below the lanes.
                 let bar = if total > area.width() { 12.0 } else { 0.0 };
-                let size = Vec2::new(total, area.height() - bar);
+                let size = Vec2::new(total, (lanes_height - bar).max(80.0));
                 let (row, _) = ui.allocate_exact_size(size, Sense::hover());
                 let mut left = row.left();
                 for lane in KanbanLane::ALL {
@@ -1317,6 +1376,9 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     }
                 }
             });
+        if show_shortcuts {
+            show_board_shortcuts(ui, &p);
+        }
     });
 
     if filter != orig_filter {
@@ -1645,6 +1707,8 @@ fn task_card(
         _ => None,
     };
 
+    let context_fill = snap.last_usage.as_ref().and_then(context_window_ratio);
+
     let line = ui_row(18.0);
     let foot = ui_row(24.0);
     let mut height = 10.0 + title.size().y + 2.0 + line + foot + 6.0;
@@ -1653,6 +1717,9 @@ fn task_card(
     }
     if request.is_some() {
         height += 6.0 + ui_row(CONTROL_HEIGHT) + 4.0;
+    }
+    if context_fill.is_some() {
+        height += 6.0;
     }
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height.ceil()), Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -1670,6 +1737,13 @@ fn task_card(
     let fill = if p.dark { p.surface2 } else { p.surface0 };
     let stroke = Stroke::new(1.0, border);
     ui.painter().rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
+    if let Some(accent) = card_accent_color(status, p, state.anim_time()) {
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+            Pos2::new(rect.left() + 4.5, rect.bottom() - 7.0),
+        );
+        ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
+    }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, snap.display_title()));
     let mut action = None;
     if resp.double_clicked() {
@@ -1763,6 +1837,16 @@ fn task_card(
     let model = model.unwrap_or(&provider);
     let color = p.foreground_extra_muted;
     paint_truncated_text(ui.painter(), left + 20.0, cy, right - left - 20.0, model, small, color);
+    if let Some(ratio) = context_fill {
+        let track = Rect::from_min_max(
+            Pos2::new(rect.left() + PAD, rect.bottom() - 6.0),
+            Pos2::new(rect.right() - PAD, rect.bottom() - 4.0),
+        );
+        ui.painter().rect_filled(track, 1.0, p.foreground.gamma_multiply(0.07));
+        let fill_w = (track.width() * ratio).clamp(2.0, track.width());
+        let bar = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
+        ui.painter().rect_filled(bar, 1.0, context_bar_color(ratio, p));
+    }
     (rect, action)
 }
 
@@ -1882,6 +1966,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                     ];
                     if facts.iter().any(|(_, value)| value.is_some()) {
                         details_heading(ui, p, "Tokens", |_| {});
+                        show_token_meters(ui, p, usage);
                         show_facts(ui, p, facts);
                     }
                 }
@@ -1957,6 +2042,280 @@ fn show_facts<const N: usize>(ui: &mut Ui, p: &Palette, facts: [(&str, Option<St
         if cut {
             tooltip(resp, p, &value, None);
         }
+    }
+}
+
+/// Context window utilization ratio clamped to `0.0..=1.0`.
+fn context_window_ratio(usage: &crate::protocol::AgentUsage) -> Option<f32> {
+    let used = usage.context_window_used_tokens?;
+    let max = usage.context_window_max_tokens.filter(|&m| m > 0)?;
+    Some((used as f64 / max as f64).clamp(0.0, 1.0) as f32)
+}
+
+/// Colour that escalates as context approaches its limit.
+fn context_bar_color(ratio: f32, p: &Palette) -> Color32 {
+    if ratio >= 0.90 {
+        p.status_danger
+    } else if ratio >= 0.70 {
+        p.status_warning
+    } else {
+        p.accent_bright.gamma_multiply(0.85)
+    }
+}
+
+/// Left-edge status accent for cards that need attention or are actively running.
+fn card_accent_color(status: AgentStatus, p: &Palette, anim_time: f64) -> Option<Color32> {
+    match status {
+        AgentStatus::NeedsInput => Some(p.dot_warning),
+        AgentStatus::Running => {
+            let pulse = 0.55 + 0.45 * ((anim_time * 2.6).sin() * 0.5 + 0.5) as f32;
+            Some(p.dot_running.gamma_multiply(pulse))
+        }
+        AgentStatus::Failed | AgentStatus::RateLimited => Some(p.status_danger),
+        AgentStatus::Unread => Some(p.dot_success.gamma_multiply(0.85)),
+        AgentStatus::Idle => None,
+    }
+}
+
+/// Paints a horizontal proportional segmented bar inside `track`.
+fn paint_segmented_bar(painter: &egui::Painter, track: Rect, segments: &[(f64, Color32)], gap: f32) {
+    let total: f64 = segments.iter().map(|(v, _)| v.max(0.0)).sum();
+    if total <= 0.0 || track.width() < 4.0 {
+        return;
+    }
+    let active = segments.iter().filter(|(v, _)| *v > 0.0).count();
+    let total_gap = gap * active.saturating_sub(1) as f32;
+    let usable = (track.width() - total_gap).max(0.0);
+    let radius = track.height() * 0.5;
+    let mut x = track.left();
+    let mut drawn = 0usize;
+    for &(value, color) in segments {
+        if value <= 0.0 {
+            continue;
+        }
+        drawn += 1;
+        let w = if drawn == active {
+            (track.right() - x).max(0.0)
+        } else {
+            let min_w = 3.0_f32.min(usable / active as f32);
+            (usable * (value / total) as f32).max(min_w).min((track.right() - x).max(0.0))
+        };
+        if w > 0.0 {
+            let seg = Rect::from_min_size(Pos2::new(x, track.top()), Vec2::new(w, track.height()));
+            painter.rect_filled(seg, radius, color);
+            x += w + gap;
+        }
+    }
+}
+
+/// Live summary strip above the Kanban lanes: clickable lane pills, active cost, and status bar.
+fn show_board_telemetry(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    lanes: &[Vec<String>; 4],
+    filter: &mut String,
+    provider_filter: &mut String,
+) -> Option<KanbanLane> {
+    let mut jump = None;
+    let total_agents: usize = lanes.iter().map(Vec::len).sum();
+    if total_agents == 0 {
+        return None;
+    }
+    let total_cost: f64 = lanes
+        .iter()
+        .flatten()
+        .filter_map(|id| state.agents.get(id)?.snapshot.last_usage.as_ref()?.total_cost_usd)
+        .filter(|&c| c > 0.0)
+        .sum();
+    let filtered = !filter.trim().is_empty() || !provider_filter.is_empty();
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let font = ui_font(Weight::Medium, 11.5);
+        for lane in KanbanLane::ALL {
+            let count = lanes[lane as usize].len();
+            if count == 0 {
+                continue;
+            }
+            let label = format!("{}  {count}", lane.title());
+            let galley = cached_no_wrap_galley(ui.painter(), &label, font.clone(), Color32::PLACEHOLDER);
+            let pill_w = (galley.size().x + 26.0).ceil();
+            let size = Vec2::new(pill_w, ui_row(22.0));
+            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+            let hot = resp.hovered() || resp.has_focus();
+            let fill = if lane == KanbanLane::Waiting {
+                p.dot_warning.gamma_multiply(if hot { 0.22 } else { 0.13 })
+            } else if hot {
+                p.surface2
+            } else {
+                p.surface1
+            };
+            let stroke = Stroke::new(
+                1.0,
+                if lane == KanbanLane::Waiting {
+                    p.dot_warning.gamma_multiply(0.35)
+                } else {
+                    p.border
+                },
+            );
+            ui.painter().rect(rect, CornerRadius::same(11), fill, stroke, StrokeKind::Inside);
+            let cy = rect.center().y;
+            ui.painter().circle_filled(Pos2::new(rect.left() + 10.0, cy), 3.0, lane.accent(p));
+            let color = if hot || lane == KanbanLane::Waiting {
+                p.foreground
+            } else {
+                p.foreground_muted
+            };
+            let top = row_galley_top(ui.painter(), cy, &galley);
+            ui.painter().galley(Pos2::new(rect.left() + 18.0, top), galley, color);
+            let tip = format!("Jump to {}", lane.title());
+            if tooltip(resp, p, &tip, None).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                jump = Some(lane);
+            }
+        }
+
+        if filtered {
+            let clear_font = ui_font(Weight::Regular, 11.5);
+            let galley = cached_no_wrap_galley(ui.painter(), "Clear filter", clear_font, p.accent_bright);
+            let size = Vec2::new((galley.size().x + 16.0).ceil(), ui_row(22.0));
+            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(11), p.surface2);
+            }
+            let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+            ui.painter().galley(Pos2::new(rect.left() + 8.0, top), galley, p.accent_bright);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                filter.clear();
+                provider_filter.clear();
+            }
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let small = ui_font(Weight::Regular, 11.5);
+            if total_cost > 0.0 && ui.available_width() >= 90.0 {
+                let text = format!("{} total", format_cost(total_cost));
+                let galley = cached_no_wrap_galley(ui.painter(), &text, small.clone(), p.foreground_extra_muted);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x, ui_row(22.0)), Sense::hover());
+                let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+                ui.painter().galley(Pos2::new(rect.left(), top), galley, p.foreground_extra_muted);
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+    let width = ui.available_width();
+    let (slot, resp) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    let track = Rect::from_center_size(slot.center(), Vec2::new(width, 4.0));
+    ui.painter().rect_filled(track, 2.0, p.foreground.gamma_multiply(0.06));
+    let segments = KanbanLane::ALL.map(|lane| (lanes[lane as usize].len() as f64, lane.accent(p)));
+    paint_segmented_bar(ui.painter(), track, &segments, 2.0);
+    let tip = KanbanLane::ALL
+        .iter()
+        .filter_map(|lane| {
+            let count = lanes[*lane as usize].len();
+            (count > 0).then(|| format!("{count} {}", lane.title().to_lowercase()))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    tooltip(resp, p, &tip, None);
+    ui.add_space(10.0);
+    jump
+}
+
+/// Compact keycap hint strip at the bottom of the Kanban board.
+fn show_board_shortcuts(ui: &mut Ui, p: &Palette) {
+    const HINTS: [(&str, &str); 7] = [
+        ("↑↓←→", "Move"),
+        ("Enter", "Open"),
+        ("Space", "Details"),
+        ("/", "Filter"),
+        ("S", "Stop"),
+        ("U", "Read"),
+        ("A", "Archive"),
+    ];
+    let size = Vec2::new(ui.available_width(), ui_row(26.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let cy = rect.center().y + 2.0;
+    let key_font = FontId::monospace(10.5);
+    let label_font = ui_font(Weight::Regular, 11.5);
+    let mut x = rect.left();
+    for (key, label) in HINTS {
+        let key_galley = cached_no_wrap_galley(ui.painter(), key, key_font.clone(), p.foreground_muted);
+        let lbl_galley = cached_no_wrap_galley(ui.painter(), label, label_font.clone(), p.foreground_extra_muted);
+        let cap_w = (key_galley.size().x + 10.0).ceil();
+        let needed = cap_w + 5.0 + lbl_galley.size().x + 14.0;
+        if x + needed > rect.right() {
+            break;
+        }
+        let cap = Rect::from_center_size(Pos2::new(x + cap_w * 0.5, cy), Vec2::new(cap_w, 17.0));
+        ui.painter().rect(cap, CornerRadius::same(4), p.surface2, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        let key_pos = Pos2::new(cap.center().x - key_galley.size().x * 0.5, row_galley_top(ui.painter(), cy, &key_galley));
+        ui.painter().galley(key_pos, key_galley, p.foreground_muted);
+        let lbl_pos = Pos2::new(cap.right() + 5.0, row_galley_top(ui.painter(), cy, &lbl_galley));
+        ui.painter().galley(lbl_pos, lbl_galley, p.foreground_extra_muted);
+        x += needed;
+    }
+}
+
+/// Visual context-window gauge and prompt-cache mix bar inside Task Details.
+fn show_token_meters(ui: &mut Ui, p: &Palette, usage: &crate::protocol::AgentUsage) {
+    let width = ui.available_width();
+    if width < 80.0 {
+        return;
+    }
+    let small = ui_font(Weight::Regular, 11.5);
+    if let (Some(used), Some(max)) = (usage.context_window_used_tokens, usage.context_window_max_tokens.filter(|&m| m > 0)) {
+        let ratio = (used as f64 / max as f64).clamp(0.0, 1.0) as f32;
+        let pct = format!("{:.0}% context", ratio * 100.0);
+        let (slot, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+        let label_y = slot.top() + 7.0;
+        paint_cached_text(ui.painter(), Pos2::new(slot.left(), label_y), Align2::LEFT_CENTER, pct, small.clone(), p.foreground_muted);
+        let right_text = format!("{} / {}", format_tokens(used), format_tokens(max));
+        paint_cached_text(ui.painter(), Pos2::new(slot.right(), label_y), Align2::RIGHT_CENTER, right_text, small.clone(), p.foreground_extra_muted);
+        let track = Rect::from_min_max(Pos2::new(slot.left(), slot.top() + 16.0), Pos2::new(slot.right(), slot.top() + 21.0));
+        ui.painter().rect_filled(track, 2.5, p.foreground.gamma_multiply(0.08));
+        if ratio > 0.0 {
+            let fill_w = (track.width() * ratio).clamp(3.0, track.width());
+            let bar = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
+            ui.painter().rect_filled(bar, 2.5, context_bar_color(ratio, p));
+        }
+        let tip = format!("Context window: {} of {} tokens", format_tokens(used), format_tokens(max));
+        tooltip(resp, p, &tip, None);
+        ui.add_space(6.0);
+    }
+
+    let cached = usage.cache_read_input_tokens.unwrap_or(0);
+    let input = usage.input_tokens.unwrap_or(0);
+    let output = usage.output_tokens.unwrap_or(0);
+    let total = cached.saturating_add(input).saturating_add(output);
+    if total > 0 && cached > 0 {
+        let input_total = cached.saturating_add(input);
+        let cache_pct = 100.0 * cached as f64 / input_total.max(1) as f64;
+        let (slot, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+        let label_y = slot.top() + 6.0;
+        let caption = format!("{cache_pct:.0}% prompt cache hit");
+        paint_cached_text(ui.painter(), Pos2::new(slot.left(), label_y), Align2::LEFT_CENTER, caption, small, p.foreground_extra_muted);
+        let track = Rect::from_min_max(Pos2::new(slot.left(), slot.top() + 15.0), Pos2::new(slot.right(), slot.top() + 19.0));
+        ui.painter().rect_filled(track, 2.0, p.foreground.gamma_multiply(0.08));
+        paint_segmented_bar(
+            ui.painter(),
+            track,
+            &[
+                (cached as f64, p.status_success),
+                (input as f64, p.accent_bright),
+                (output as f64, p.status_merged),
+            ],
+            2.0,
+        );
+        let tip = format!(
+            "Cached {} · Input {} · Output {}",
+            format_tokens(cached),
+            format_tokens(input),
+            format_tokens(output)
+        );
+        tooltip(resp, p, &tip, None);
+        ui.add_space(6.0);
     }
 }
 
@@ -2072,5 +2431,43 @@ mod tests {
         assert_eq!(format_tokens(235_370), "235k");
         assert_eq!(format_tokens(999_700), "1M");
         assert_eq!(format_tokens(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn context_bar_color_escalates_with_utilization() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        assert_eq!(context_bar_color(0.4, &p), p.accent_bright.gamma_multiply(0.85));
+        assert_eq!(context_bar_color(0.75, &p), p.status_warning);
+        assert_eq!(context_bar_color(0.95, &p), p.status_danger);
+    }
+
+    #[test]
+    fn token_meters_fit_inside_task_details_width() {
+        let (ctx, mut state) = test_ctx_and_state();
+        if let Some(entry) = state.agents.get_mut("agent-0") {
+            entry.snapshot.last_usage = Some(crate::protocol::AgentUsage {
+                input_tokens: Some(40_000),
+                cache_read_input_tokens: Some(120_000),
+                output_tokens: Some(12_000),
+                context_window_used_tokens: Some(160_000),
+                context_window_max_tokens: Some(200_000),
+                total_cost_usd: Some(0.42),
+                ..Default::default()
+            });
+        }
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(320.0);
+            show_task_details(ui, &state, &state.palette, "agent-0");
+            assert_eq!(ui.min_rect().width(), 320.0);
+        });
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|s| matches!(
+            &s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "80% context"
+        )));
+        assert!(out.shapes.iter().any(|s| matches!(
+            &s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "75% prompt cache hit"
+        )));
     }
 }

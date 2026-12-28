@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "9.5.1"
 }
 android {
+    sourceSets["main"].res.srcDir("../art")
     namespace = "sh.paseo.tpui"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
@@ -16,6 +17,6 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core:1.18.0")
+    implementation("androidx.core:core-ktx:1.18.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

@@ -4,7 +4,8 @@ use crate::session::kept_scroll;
 use crate::theme::Palette;
 use crate::ui::find;
 use crate::ui::widgets::{
-    copy_button, hairline, hover_fill, paint_edge_fade, paint_icon, titled_block, tooltip,
+    IconButton, copy_button, hairline, hover_fill, paint_edge_fade, paint_icon,
+    segmented_control, titled_block, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -530,16 +531,18 @@ pub struct MdStyle {
 }
 
 pub(crate) fn request_file_preview(ctx: &egui::Context, path: PathBuf) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("markdown_preview_request"), path));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("markdown_preview_request"), path));
     ctx.request_repaint();
 }
 
 pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle) {
-    let preview_id = egui::Id::new("markdown_file_preview");
+    let preview_id = egui::Id::unique("markdown_file_preview");
     let request = ctx.data_mut(|data| {
-        data.remove_temp::<PathBuf>(egui::Id::new("markdown_preview_request"))
+        data.remove_temp::<PathBuf>(egui::Id::unique("markdown_preview_request"))
     });
-    let previous = ctx.data_mut(|data| data.remove_temp::<Option<_>>(preview_id)).flatten();
+    let previous = ctx
+        .data_mut(|data| data.remove_temp::<Option<_>>(preview_id))
+        .flatten();
     let preview = request.map(|path| {
         let document = read_file_preview(&path).map(CachedMarkdown::from_text);
         (path, document)
@@ -548,15 +551,96 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
         return;
     };
     let mut open = true;
-    let title = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let title = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let window_id = preview_id.with(&path);
     egui::Window::new(title.as_ref())
-        .id(preview_id.with(&path))
+        .id(window_id)
         .open(&mut open)
-        .default_size(vec2(720.0, 500.0))
+        .default_size(vec2(800.0, 580.0))
+        .min_width(270.0)
         .show(ctx, |ui| match &mut document {
             Ok(document) => {
-                let cwd = path.parent().and_then(|parent| parent.to_str());
-                egui::ScrollArea::vertical().show(ui, |ui| document.render(ui, p, style, cwd));
+                let mode_id = window_id.with("source");
+                let mut source = ui
+                    .data(|data| data.get_temp::<bool>(mode_id))
+                    .unwrap_or(false);
+                let browser_error_id = window_id.with("browser_error");
+                ui.horizontal(|ui| {
+                    if let Some(picked) =
+                        segmented_control(ui, p, &[(false, "Preview"), (true, "Source")], source)
+                    {
+                        source = picked;
+                        ui.data_mut(|data| data.insert_temp(mode_id, source));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if IconButton::new(Icon::ExternalLink, "Open in browser")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            let result = crate::browser::open_link(
+                                ui.ctx(),
+                                &crate::browser::path_to_file_url(&path),
+                                None,
+                                true,
+                            );
+                            ui.data_mut(|data| {
+                                data.remove::<String>(browser_error_id);
+                                if let Err(error) = result {
+                                    data.insert_temp(browser_error_id, error);
+                                }
+                            });
+                        }
+                        copy_button(ui, p, "Copy Markdown", &document.source);
+                    });
+                });
+                if let Some(error) = ui.data(|data| data.get_temp::<String>(browser_error_id)) {
+                    ui.label(error);
+                }
+                let full_path = path.to_string_lossy();
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(full_path.as_ref()).small().color(p.foreground_muted),
+                    ).truncate().selectable(false),
+                )
+                .on_hover_text(full_path.as_ref());
+                hairline(ui, p);
+
+                let scroll = egui::ScrollArea::vertical()
+                    .id_salt(("document", source))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if source {
+                            let job = highlighted_source(
+                                ui, p, &document.source, "markdown", style.code_font_size,
+                            );
+                            code_area(ui, "source", job.as_ref().clone());
+                        } else {
+                            let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(12.0, 88.0);
+                            egui::Frame::new()
+                                .inner_margin(Margin::symmetric(gutter.round() as i8, 16))
+                                .show(ui, |ui| {
+                                    let cwd = path.parent().and_then(|parent| parent.to_str());
+                                    document.render(ui, p, style, cwd);
+                                });
+                        }
+                    });
+                let travel = scroll.content_size.y - scroll.inner_rect.height();
+                if !source && travel > 1.0 {
+                    let fraction = (scroll.state.clamped_offset().y / travel).clamp(0.0, 1.0);
+                    let track = Rect::from_min_size(
+                        scroll.inner_rect.left_top(),
+                        vec2(scroll.inner_rect.width(), 2.0),
+                    );
+                    ui.painter().rect_filled(track, 0.0, p.border);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(track.min, vec2(track.width() * fraction, track.height())),
+                        0.0,
+                        p.accent_bright,
+                    );
+                }
             }
             Err(error) => {
                 ui.label(error.as_str());
@@ -593,6 +677,10 @@ struct OpenFence {
     /// Trailing 1..=3 ASCII spaces on an incomplete final line, which `pulldown_cmark` defers
     /// until a non-space byte or newline arrives (since 0..=3 spaces may start a closing fence).
     pending_spaces: u8,
+}
+
+pub fn may_have_code_markup(text: &str) -> bool {
+    text.contains('`') || text.contains("~~~")
 }
 
 /// Pre-parsed markdown with per-block `LayoutJob` and `Galley` caching and height culling.
@@ -787,6 +875,40 @@ impl CachedMarkdown {
         }
     }
 
+    pub(crate) fn single_paragraph_galley(
+        &mut self,
+        ui: &Ui,
+        p: &Palette,
+        size: f32,
+        max_width: f32,
+    ) -> Option<Arc<Galley>> {
+        self.ensure_parsed();
+        let [block] = self.blocks.as_mut_slice() else {
+            return None;
+        };
+        if block.quoted || block.indent != 0.0 {
+            return None;
+        }
+        let BlockKind::Paragraph { spans } = &block.kind else {
+            return None;
+        };
+        Some(block.cache.get_or_build_galley(ui, p, size, max_width, || {
+            build_inline_job(spans, p, size, Weight::Regular, p.foreground)
+        }))
+    }
+
+    pub(crate) fn render_single_paragraph(
+        &self,
+        ui: &mut Ui,
+        p: &Palette,
+        galley: Arc<Galley>,
+        cwd: Option<&str>,
+    ) {
+        if let [MdBlock { kind: BlockKind::Paragraph { spans }, .. }] = self.blocks.as_slice() {
+            inline_text(ui, p, galley, spans, cwd);
+        }
+    }
+
     pub fn render(&mut self, ui: &mut Ui, p: &Palette, style: MdStyle, cwd: Option<&str>) {
         const QUOTE_INSET: f32 = 16.0;
         self.ensure_parsed();
@@ -797,8 +919,9 @@ impl CachedMarkdown {
         // The first and last blocks of a quote share one bar, drawn when the quote ends.
         let mut quote_top: Option<f32> = None;
         let mut prev_gap: Option<(BlockGapKind, f32)> = None;
+        let mut skipped_space = 0.0;
         for (idx, block) in self.blocks.iter_mut().enumerate() {
-            let bottom = ui.cursor().top();
+            let bottom = ui.cursor().top() + skipped_space;
             if !block.quoted
                 && let Some(top) = quote_top.take()
             {
@@ -806,11 +929,10 @@ impl CachedMarkdown {
             }
             let cur_gap = (BlockGapKind::of(&block.kind), block.indent);
             if let Some(prev) = prev_gap {
-                ui.add_space(gap_between_kinds(prev, cur_gap));
+                skipped_space += gap_between_kinds(prev, cur_gap);
             }
             prev_gap = Some(cur_gap);
-            let _ = idx;
-            let top = ui.cursor().top();
+            let top = ui.cursor().top() + skipped_space;
             if block.quoted && quote_top.is_none() {
                 quote_top = Some(top);
             }
@@ -819,8 +941,11 @@ impl CachedMarkdown {
             {
                 let area = Rect::from_min_size(pos2(origin_x, top), vec2(width, block.height));
                 find::skip(area, |needle| block.count_matches(needle));
-                ui.add_space(block.height);
+                skipped_space += block.height;
                 continue;
+            }
+            if skipped_space > 0.0 {
+                ui.add_space(std::mem::take(&mut skipped_space));
             }
             let mut left = (block.indent * style.font_size).round();
             if block.quoted {
@@ -846,6 +971,9 @@ impl CachedMarkdown {
             }
             block.height = (ui.cursor().top() - top).max(1.0);
         }
+        if skipped_space > 0.0 {
+            ui.add_space(skipped_space);
+        }
         if let Some(top) = quote_top {
             paint_quote_bar(ui, p, origin_x, top, ui.cursor().top());
         }
@@ -854,8 +982,9 @@ impl CachedMarkdown {
 
 fn paint_quote_bar(ui: &Ui, p: &Palette, x: f32, top: f32, bottom: f32) {
     let bar = Rect::from_min_max(pos2(x, top), pos2(x + 3.0, bottom));
-    ui.painter()
-        .rect_filled(bar, CornerRadius::same(2), p.border_accent);
+    if ui.is_rect_visible(bar) {
+        ui.painter().rect_filled(bar, CornerRadius::same(2), p.border_accent);
+    }
 }
 
 impl MdBlock {

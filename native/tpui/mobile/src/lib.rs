@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::Message;
 use turbopaseo::{
-    AgentSnapshotOrDelta, TURBOPASEO_PROTOCOL_VERSION, TpInboundMessage, TurbopaseoClientSession,
+    AgentSnapshotOrDelta, TpInboundMessage, TurbopaseoClientSession, negotiate_protocol_version,
 };
 use uuid::Uuid;
 
@@ -77,7 +77,7 @@ struct Session {
     subscription: Option<String>,
     timeline: String,
     refresh: bool,
-    turbopaseo: bool,
+    turbopaseo_version: u8,
 }
 
 enum Command {
@@ -297,8 +297,10 @@ impl Session {
         match msg["type"].as_str().unwrap_or_default() {
             "status" if p["status"] == "server_info" && !self.view.connected => {
                 self.view.connected = true;
-                self.turbopaseo =
-                    p["features"]["turbopaseo"].as_u64() == Some(TURBOPASEO_PROTOCOL_VERSION as u64);
+                self.turbopaseo_version = p["features"]["turbopaseo"]
+                    .as_u64()
+                    .and_then(|v| u8::try_from(v).ok())
+                    .map_or(0, negotiate_protocol_version);
                 out.push(build_fetch_agents(&id()));
             }
             "fetch_agents_response" => {
@@ -421,8 +423,10 @@ async fn run(
                     Some(Message::Text(text)) => {
                         let value = serde_json::from_str(&text).map_err(|_| "Invalid daemon response")?;
                         let dirty = session.receive(&value, &mut out)?;
-                        if session.turbopaseo && tp.is_none() {
-                            tp = Some(TurbopaseoClientSession::new());
+                        if session.turbopaseo_version > 0 && tp.is_none() {
+                            tp = Some(TurbopaseoClientSession::with_version(
+                                session.turbopaseo_version,
+                            ));
                         }
                         dirty
                     }

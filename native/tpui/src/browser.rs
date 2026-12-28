@@ -391,7 +391,8 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
     spawn_system_opener(&target)
 }
 
-/// Opens a link from a message or document: a web address, or a file that is relative to `cwd`.
+/// Opens a web link or a file resolved against `cwd`. Markdown files preview in the app
+/// unless the click requests an external browser.
 pub fn open_link(
     ctx: &egui::Context,
     link: &str,
@@ -431,7 +432,10 @@ pub fn open_link(
 /// percent-encoded and can end in a position such as `#L12` or `:12:3`.
 fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let link = link.trim();
-    if link.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://")) {
+    if link
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
         return url::Url::parse(link).ok()?.to_file_path().ok();
     }
     if link.is_empty() || link.starts_with('#') || is_safe_external_url(link) {
@@ -1218,6 +1222,7 @@ impl Engine {
         if self.screencast_browser_id.as_deref() == Some(browser_id) {
             self.screencast_browser_id = None;
         }
+        self.emit_tabs();
         let _ = self
             .cdp_call(
                 None,
@@ -1225,7 +1230,6 @@ impl Engine {
                 json!({ "targetId": tab.target_id }),
             )
             .await;
-        self.emit_tabs();
         Ok(())
     }
 
@@ -1254,8 +1258,8 @@ impl Engine {
             return;
         };
         let sid = tab.session_id.clone();
-        let w = tab.width.max(320);
-        let h = tab.height.max(240);
+        let w = (tab.width as f32 * tab.dpr).ceil() as u32;
+        let h = (tab.height as f32 * tab.dpr).ceil() as u32;
         tab.screencast_active = true;
         self.screencast_browser_id = Some(next_id);
         let _ = self
@@ -1263,8 +1267,7 @@ impl Engine {
                 Some(&sid),
                 "Page.startScreencast",
                 json!({
-                    "format": "jpeg",
-                    "quality": 82,
+                    "format": "png",
                     "maxWidth": w,
                     "maxHeight": h,
                     "everyNthFrame": 1,
@@ -1472,19 +1475,15 @@ impl Engine {
         let width = width.clamp(240, 3840);
         let height = height.clamp(180, 2160);
         let dpr = dpr.clamp(1.0, 2.0);
-        let (sid, restart_cast) = {
-            let tab = self
-                .tabs
-                .get_mut(browser_id)
-                .ok_or_else(|| "Browser tab not found".to_owned())?;
-            if tab.width == width && tab.height == height && (tab.dpr - dpr).abs() < 0.05 {
-                return Ok(());
-            }
-            tab.width = width;
-            tab.height = height;
-            tab.dpr = dpr;
-            (tab.session_id.clone(), tab.screencast_active)
-        };
+        let tab = self
+            .tabs
+            .get(browser_id)
+            .ok_or_else(|| "Browser tab not found".to_owned())?;
+        if tab.width == width && tab.height == height && tab.dpr == dpr {
+            return Ok(());
+        }
+        let sid = tab.session_id.clone();
+        // Scale the captured viewport while keeping page layout and input in CSS pixels.
         self.cdp_call(
             Some(&sid),
             "Emulation.setDeviceMetricsOverride",
@@ -1493,23 +1492,24 @@ impl Engine {
                 "height": height,
                 "deviceScaleFactor": dpr,
                 "mobile": false,
+                "viewport": {
+                    "x": 0,
+                    "y": 0,
+                    "width": width,
+                    "height": height,
+                    "scale": dpr,
+                },
             }),
         )
         .await?;
-        if restart_cast {
-            let _ = self
-                .cdp_call(
-                    Some(&sid),
-                    "Page.startScreencast",
-                    json!({
-                        "format": "jpeg",
-                        "quality": 82,
-                        "maxWidth": width,
-                        "maxHeight": height,
-                        "everyNthFrame": 1,
-                    }),
-                )
-                .await;
+        if let Some(tab) = self.tabs.get_mut(browser_id) {
+            tab.width = width;
+            tab.height = height;
+            tab.dpr = dpr;
+        }
+        if self.screencast_browser_id.as_deref() == Some(browser_id) {
+            self.set_screencast(None).await;
+            self.set_screencast(Some(browser_id.to_owned())).await;
         }
         self.emit_tabs();
         Ok(())

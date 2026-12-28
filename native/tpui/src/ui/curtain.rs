@@ -1,16 +1,20 @@
-//! A theme change that opens like a curtain. The new theme is live at once. The old one hangs over
-//! it as a picture of the last frame, and parts from where the pointer is.
+//! A theme change that blooms outward from the pointer like a 2D aperture. The new theme is live
+//! immediately while the previous frame lingers around the expanding viewport, edged by an accent
+//! light veil.
 
 use crate::motion;
 use crate::render_cache::picture;
 use crate::theme::Palette;
-use egui::{Color32, Direction, Id, LayerId, Order, Rect, Shape, TextureHandle, TextureId, TextureOptions};
+use egui::{
+    Color32, CornerRadius, Direction, Id, LayerId, Order, Pos2, Rect, Shape, Stroke, StrokeKind,
+    TextureHandle, TextureId, TextureOptions,
+};
 use std::cell::RefCell;
 use std::sync::Arc;
 
-const TIME: f32 = 0.32;
-/// Width of the light at the edge of the curtain.
-const GLOW: f32 = 40.0;
+const TIME: f32 = 0.34;
+/// Width of the light veil along each edge of the expanding aperture.
+const GLOW: f32 = 44.0;
 
 struct Curtain {
     /// The old frame as finished triangles.
@@ -19,7 +23,7 @@ struct Curtain {
     glyphs: Glyphs,
     /// A copy of the glyph atlas, when the new theme starts another one.
     atlas: Option<TextureHandle>,
-    from_x: f32,
+    origin: Pos2,
     /// When it began to open.
     since: f64,
 }
@@ -61,6 +65,35 @@ fn old_atlas(ctx: &egui::Context) -> Option<TextureHandle> {
     Some(ctx.load_texture("curtain_glyphs", image, TextureOptions::LINEAR))
 }
 
+/// Computes the expanding aperture window and the 4 disjoint outer strips covering `screen \ window`.
+fn aperture_strips(screen: Rect, origin: Pos2, open: f32) -> (Rect, [Rect; 4]) {
+    let left = egui::lerp(origin.x..=screen.left() - GLOW, open);
+    let right = egui::lerp(origin.x..=screen.right() + GLOW, open);
+    let top = egui::lerp(origin.y..=screen.top() - GLOW, open);
+    let bottom = egui::lerp(origin.y..=screen.bottom() + GLOW, open);
+    let window = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
+
+    let mid_top = top.clamp(screen.top(), screen.bottom());
+    let mid_bottom = bottom.clamp(mid_top, screen.bottom());
+    let strips = [
+        // Top band across full width
+        Rect::from_min_max(screen.min, Pos2::new(screen.right(), mid_top)),
+        // Bottom band across full width
+        Rect::from_min_max(Pos2::new(screen.left(), mid_bottom), screen.max),
+        // Left band between top and bottom bands
+        Rect::from_min_max(
+            Pos2::new(screen.left(), mid_top),
+            Pos2::new(left.clamp(screen.left(), screen.right()), mid_bottom),
+        ),
+        // Right band between top and bottom bands
+        Rect::from_min_max(
+            Pos2::new(right.clamp(screen.left(), screen.right()), mid_top),
+            Pos2::new(screen.right(), mid_bottom),
+        ),
+    ];
+    (window, strips)
+}
+
 /// Hangs the frame that was just drawn over the ones that follow. Runs once the new theme is applied.
 pub fn hang(ctx: &egui::Context) {
     let screen = ctx.viewport_rect();
@@ -81,7 +114,7 @@ pub fn hang(ctx: &egui::Context) {
         screen,
         glyphs: Glyphs::of(ctx),
         atlas,
-        from_x: pointer.map_or(screen.center().x, |at| at.x),
+        origin: pointer.unwrap_or_else(|| screen.center()),
         since: motion::now(),
     };
     CURTAIN.set(Some(curtain));
@@ -104,30 +137,95 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
         motion::keep_moving();
         let open = 1.0 - (1.0 - part).powi(3);
         let screen = curtain.screen;
-        let left = egui::lerp(curtain.from_x..=screen.left() - GLOW, open);
-        let right = egui::lerp(curtain.from_x..=screen.right() + GLOW, open);
-        let halves = [screen.with_max_x(left), screen.with_min_x(right)];
-        let light = p.accent_bright.gamma_multiply(0.38 * (1.0 - part));
+        let (window, strips) = aperture_strips(screen, curtain.origin, open);
+        let fade = 1.0 - part;
+        let light = p.accent_bright.gamma_multiply(0.32 * fade);
+        let frame_stroke = Stroke::new(1.0, p.accent_bright.gamma_multiply(0.65 * fade));
         let layer = LayerId::new(Order::Debug, Id::unique("paseo_curtain"));
         ctx.graphics_mut(|g| {
             let list = g.entry(layer);
             for (clip, shape) in &curtain.picture {
-                for half in halves {
-                    let clip = clip.intersect(half);
+                for strip in strips {
+                    let clip = clip.intersect(strip);
                     if clip.is_positive() {
                         list.add(clip, shape.clone());
                     }
                 }
             }
-            let glow = GLOW.min((right - left) * 0.5);
-            let edges = [
-                (screen.with_min_x(left).with_max_x(left + glow), Direction::LeftToRight),
-                (screen.with_max_x(right).with_min_x(right - glow), Direction::RightToLeft),
-            ];
-            for (edge, direction) in edges {
-                let colors = [light, Color32::TRANSPARENT];
-                list.add(screen, Shape::gradient_rect(edge, direction, colors));
+            let visible_window = window.intersect(screen);
+            if visible_window.is_positive() {
+                let gx = GLOW.min(window.width() * 0.5);
+                let gy = GLOW.min(window.height() * 0.5);
+                let edges = [
+                    (
+                        Rect::from_min_max(
+                            Pos2::new(window.left(), visible_window.top()),
+                            Pos2::new(window.left() + gx, visible_window.bottom()),
+                        ),
+                        Direction::LeftToRight,
+                    ),
+                    (
+                        Rect::from_min_max(
+                            Pos2::new(window.right() - gx, visible_window.top()),
+                            Pos2::new(window.right(), visible_window.bottom()),
+                        ),
+                        Direction::RightToLeft,
+                    ),
+                    (
+                        Rect::from_min_max(
+                            Pos2::new(visible_window.left(), window.top()),
+                            Pos2::new(visible_window.right(), window.top() + gy),
+                        ),
+                        Direction::TopDown,
+                    ),
+                    (
+                        Rect::from_min_max(
+                            Pos2::new(visible_window.left(), window.bottom() - gy),
+                            Pos2::new(visible_window.right(), window.bottom()),
+                        ),
+                        Direction::BottomUp,
+                    ),
+                ];
+                for (edge, direction) in edges {
+                    if edge.intersect(screen).is_positive() {
+                        list.add(
+                            visible_window,
+                            Shape::gradient_rect(edge, direction, [light, Color32::TRANSPARENT]),
+                        );
+                    }
+                }
+                list.add(
+                    screen,
+                    Shape::rect_stroke(window, CornerRadius::same(4), frame_stroke, StrokeKind::Inside),
+                );
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aperture_strips_are_disjoint_and_cover_outside_window() {
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 800.0));
+        let origin = Pos2::new(300.0, 200.0);
+        let (window, strips) = aperture_strips(screen, origin, 0.45);
+        for i in 0..strips.len() {
+            for j in i + 1..strips.len() {
+                assert!(
+                    !strips[i].intersect(strips[j]).is_positive(),
+                    "strips {i} and {j} overlap"
+                );
+            }
+            assert!(!strips[i].intersect(window).is_positive());
+        }
+        let strip_area: f32 = strips.iter().map(Rect::area).sum();
+        let vis_win = window.intersect(screen);
+        assert!((strip_area + vis_win.area() - screen.area()).abs() < 1.0);
+
+        let (_, closed) = aperture_strips(screen, origin, 1.0);
+        assert!(closed.iter().all(|s| !s.is_positive()));
+    }
 }

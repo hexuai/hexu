@@ -52,12 +52,36 @@ pub fn promote_ui_thread_realtime() {
 /// Resets a worker thread out of real-time scheduling (if inherited) and lowers its CPU priority
 /// so background work never preempts UI typing, clicks, or scrolling.
 pub fn lower_worker_thread_priority() {
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "linux")]
+        reset_to_sched_other();
+        unsafe {
+            let _ = setpriority(0, 0, 10);
+        }
+    }
+}
+
+/// Resets an interactive I/O thread (WebSocket client, conversation cache) out of real-time
+/// scheduling so it never preempts the UI thread, while keeping normal/slightly elevated CFS
+/// and I/O priority so it is not starved behind `nice 0` workloads during system thrashing.
+pub fn boost_io_thread_priority() {
     #[cfg(target_os = "linux")]
     reset_to_sched_other();
     #[cfg(unix)]
+    unsafe {
+        // Best-effort negative nice; silently clamps when unprivileged and never drops below 0.
+        if setpriority(0, 0, -5) != 0 {
+            let _ = setpriority(0, 0, 0);
+        }
+    }
+    #[cfg(target_os = "linux")]
     {
+        // Best-effort I/O class priority 1: just below UI (prio 0), ahead of default (prio 4).
+        const THIS_THREAD: libc::c_int = 1; // IOPRIO_WHO_PROCESS, id 0
+        const IOPRIO_BE_HIGH: libc::c_int = (2 << 13) | 1;
         unsafe {
-            let _ = setpriority(0, 0, 10);
+            libc::syscall(libc::SYS_ioprio_set, THIS_THREAD, 0, IOPRIO_BE_HIGH);
         }
     }
 }

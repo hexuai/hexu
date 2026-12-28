@@ -7,6 +7,7 @@ use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
+use crate::ui::composer::DraggedSession;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
@@ -18,12 +19,12 @@ use crate::ui::widgets::{
     paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
     select,
 };
-use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 /// Height of the bar at the top of every panel, its bottom rule included.
 pub const BAR_HEIGHT: f32 = 40.0;
-const FOOTER_HEIGHT: f32 = 40.0;
+const FOOTER_CONTROLS_HEIGHT: f32 = 44.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.
 const ROW_INSET_X: f32 = 8.0;
 /// Centre of the first icon column, shared by nav rows, projects and top-level workspaces.
@@ -71,9 +72,15 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let compact = density == DensityPreset::Compact;
         // One for the pages and the list, so that it can move from one to the other.
         let pill = Pill::new(ui, egui::Id::unique("sidebar_pill"));
-        show_header(ui, state, &p);
+        if !full_width {
+            show_header(ui, state, &p);
+        }
         ui.add_space(section_gap);
-        let nav_height = (ui.available_height() * 0.52).min(480.0);
+        let nav_height = if full_width {
+            (ui.available_height() * 0.30).min(224.0)
+        } else {
+            (ui.available_height() * 0.52).min(480.0)
+        };
         let mut actions = ListActions::default();
         egui::ScrollArea::vertical().id_salt("agent_navigation").max_height(nav_height).show(ui, |ui| {
             show_attention(ui, state, &p, &pill, &mut actions);
@@ -90,22 +97,22 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             }
             if !state.sidebar_filter.trim().is_empty() {
                 ui.add_space(4.0);
-                let response = ui.checkbox(&mut state.filter_open_tabs, "Hide non-matching tabs");
-                crate::render_cache::record_widget(&response);
+                show_tab_filter(ui, state, &p);
             }
         });
         ui.add_space(if compact { 2.0 } else { 6.0 });
         // The header shows the match count, and can change the grouping.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-        show_list_header(ui, state, tree, &p);
+        show_list_header(ui, state, tree, &p, full_width);
         ui.add_space(if compact { 0.0 } else { 2.0 });
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
+        let footer_height = ui_row(28.0) + FOOTER_CONTROLS_HEIGHT;
         let list = Rect::from_min_max(
             ui.cursor().min,
             Pos2::new(
                 ui.max_rect().right(),
-                ui.max_rect().bottom() - FOOTER_HEIGHT,
+                ui.max_rect().bottom() - footer_height,
             ),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
@@ -122,7 +129,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         apply_actions(ui.ctx(), state, tree, actions);
 
         let footer = Rect::from_min_max(
-            Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - FOOTER_HEIGHT),
+            Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - footer_height),
             ui.max_rect().max,
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
@@ -158,6 +165,66 @@ fn inset(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(ROW_INSET_X as i8, 0))
         .show(ui, content);
+}
+
+fn show_tab_filter(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let (matching, total) = state.workspace_tab_match_count();
+    let size = Vec2::new(ui.available_width(), ui_row(26.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    crate::render_cache::record_widget(&response);
+    if response.clicked() {
+        state.filter_open_tabs = !state.filter_open_tabs;
+    }
+    let active = state.filter_open_tabs;
+    let label = "Matching tabs only";
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::CheckBox,
+            ui.is_enabled(),
+            active,
+            format!("{label}, {matching} of {total} open tabs match"),
+        )
+    });
+
+    let tint = if active { p.accent_bright } else { p.foreground_muted };
+    let radius = CornerRadius::same(6);
+    if active {
+        ui.painter().rect_filled(rect, radius, tint.gamma_multiply(0.13));
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, radius, hover_fill(p));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), egui::StrokeKind::Inside);
+    }
+
+    let cy = rect.center().y;
+    let icon = if active { Icon::Check } else { Icon::ListFilter };
+    paint_icon(ui, icon, Pos2::new(rect.left() + 13.0, cy), 14.0, tint);
+
+    let count = paint_cached_text(
+        ui.painter(),
+        Pos2::new(rect.right() - 8.0, cy),
+        Align2::RIGHT_CENTER,
+        format!("{matching} / {total}"),
+        ui_font(Weight::Medium, 11.0),
+        tint,
+    );
+    let left = rect.left() + 25.0;
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        (count.left() - 8.0 - left).max(0.0),
+        label,
+        ui_font(Weight::Medium, 12.0),
+        if active { p.foreground } else { p.foreground_muted },
+    );
+    super::widgets::tooltip(
+        response,
+        p,
+        if active { "Show all open tabs" } else { "Hide tabs that don’t match this search" },
+        None,
+    );
 }
 
 fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
@@ -242,6 +309,91 @@ fn attention_fallback(state: &AppState) -> Vec<(String, AgentStatus)> {
     rows
 }
 
+fn attention_row_height(density: DensityPreset) -> f32 {
+    ui_row(if density == DensityPreset::Compact { 40.0 } else { 48.0 })
+}
+
+fn attention_row(
+    ui: &mut Ui,
+    state: &AppState,
+    pill: &Pill,
+    actions: &mut ListActions,
+    id: &str,
+    status: AgentStatus,
+) {
+    let Some(entry) = state.agents.get(id) else { return };
+    let agent = &entry.snapshot;
+    let p = &state.palette;
+    let compact = state.config.density == DensityPreset::Compact;
+    let height = attention_row_height(state.config.density);
+    let (slot, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    crate::render_cache::record_widget(&resp);
+    if !ui.is_rect_visible(slot) {
+        return;
+    }
+    let selected = state.selected_agent_id.as_deref() == Some(id);
+    let hot = resp.hovered() || resp.has_focus();
+    paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
+    let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
+    let running = status == AgentStatus::Running;
+    let (label, color, detail) = match status {
+        AgentStatus::NeedsInput => (
+            "Reply", p.dot_warning,
+            agent.pending_permissions.as_ref().and_then(|requests| requests.first())
+                .and_then(|request| request.title.as_deref().or(request.description.as_deref())),
+        ),
+        AgentStatus::Failed => ("Failed", p.dot_danger, agent.last_error.as_deref()),
+        AgentStatus::RateLimited => ("Limited", p.dot_rate_limit, agent.last_error.as_deref()),
+        AgentStatus::Unread => ("Done", p.dot_success, None),
+        AgentStatus::Running => ("Working", p.dot_running,
+            tasks.iter().find(|task| task.is_active()).map(|task| task.text.as_str())),
+        AgentStatus::Idle => return,
+    };
+    let project = agent.cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+    let subtitle = detail.and_then(|s| s.lines().map(str::trim).find(|s| !s.is_empty()))
+        .unwrap_or(project);
+    let painter = ui.painter();
+    let x = slot.left() + TEXT_COLUMN_X;
+    let right = slot.right() - TRAILING_X;
+    let top = slot.center().y - height * 0.19;
+    let bottom = slot.center().y + height * 0.19;
+    paint_status_indicator(painter, Pos2::new(slot.left() + ICON_COLUMN_X, top), status, p, state.anim_time());
+    let title = agent.display_title();
+    paint_truncated_text(painter, x, top, right - x, title, ui_font(Weight::Medium, 13.0), p.foreground);
+    let progress = running && !tasks.is_empty();
+    let count = progress.then(|| format!("{}/{}", tasks.iter().filter(|t| t.is_done()).count(), tasks.len()));
+    let tag = paint_cached_text(painter, Pos2::new(right, bottom), Align2::RIGHT_CENTER,
+        count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), color);
+    let mut end = tag.left() - 8.0;
+    if progress && tasks.len() <= 8 && end - x > 115.0 {
+        for task in tasks.iter().rev() {
+            let tint = if task.is_done() { p.dot_success } else if task.is_active() { color } else { p.surface4 };
+            let tick = Rect::from_center_size(Pos2::new(end - 2.0, bottom), Vec2::new(4.0, 8.0));
+            painter.rect_filled(tick, 1.0, tint);
+            end -= 6.0;
+        }
+        end -= 6.0;
+    }
+    paint_truncated_text(painter, x, bottom, (end - x).max(0.0), subtitle,
+        ui_font(Weight::Regular, 12.0), p.foreground_muted);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected,
+        format!("{title}, {label}, {subtitle}")));
+    let beside = hot && !selected && state.selected_agent_id.is_some()
+        && !state.split_visible_agents().iter().any(|other| other == id);
+    if resp.clicked() {
+        if beside && ui.input(|i| i.modifiers.shift) {
+            actions.beside = Some(id.to_owned());
+        } else {
+            actions.open_agent = Some(id.to_owned());
+        }
+    }
+    if resp.hovered() {
+        let tip = if beside { format!("{title}\n{subtitle}\nShift-click to open beside conversation") }
+            else { format!("{title}\n{subtitle}") };
+        super::widgets::tooltip(resp, p, &tip, None);
+    }
+}
+
 fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions: &mut ListActions) {
     let density = state.config.density;
     let fallback;
@@ -254,21 +406,16 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     let split = rows.partition_point(|(_, status)| priority(*status) < 4);
     let mut inbox = state.inbox_open;
     let mut working = state.working_open;
-    let item_step = ui_row(density.sidebar_nav_row_height()) + density.sidebar_row_spacing();
+    let item_step = attention_row_height(density) + ui.spacing().item_spacing.y;
     for (label, items, expanded) in
         [("Inbox", &rows[..split], &mut inbox), ("Working", &rows[split..], &mut working)]
     {
         if items.is_empty() {
             continue;
         }
-        // `Working` contains only `Running` (never `Unread`); `Inbox` puts `Unread` at the tail.
-        let count = if label == "Working" {
-            items.len()
-        } else {
-            items.partition_point(|(_, status)| priority(*status) < 3)
-        };
         let arrow = if *expanded { Icon::ChevronDown } else { Icon::ChevronRight };
-        let title = if count == 0 { "Finished" } else { label };
+        let finished = items.iter().all(|(_, status)| *status == AgentStatus::Unread);
+        let title = if finished { "Finished" } else { label };
         if nav_row(
             ui,
             p,
@@ -276,7 +423,7 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
             density,
             arrow,
             title,
-            NavFigure::Count(if count == 0 { items.len() } else { count }),
+            NavFigure::Count(items.len()),
             false,
         ) {
             *expanded = !*expanded;
@@ -297,27 +444,7 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
                     ui.add_space(first as f32 * item_step);
                 }
                 for (id, status) in &items[first..last] {
-                    let Some(entry) = state.agents.get(id) else { continue };
-                    let hint = match status {
-                        AgentStatus::NeedsInput => "Reply",
-                        AgentStatus::Failed => "Failed",
-                        AgentStatus::RateLimited => "Limited",
-                        AgentStatus::Unread => "Done",
-                        _ => "Running",
-                    };
-                    let name = format!("{hint} · {}", entry.snapshot.display_title());
-                    if nav_row(
-                        ui,
-                        p,
-                        pill,
-                        density,
-                        Icon::MessageSquare,
-                        &name,
-                        NavFigure::Count(0),
-                        state.selected_agent_id.as_deref() == Some(id.as_str()),
-                    ) {
-                        actions.open_agent = Some(id.clone());
-                    }
+                    ui.push_id(id, |ui| attention_row(ui, state, pill, actions, id, *status));
                 }
                 if last < total {
                     ui.add_space((total - last) as f32 * item_step);
@@ -385,6 +512,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     let active_schedules = count(state.active_schedule_count());
     row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
     row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
+    row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
     if state.sees_processes() {
         let figure = NavFigure::Cpu {
             cpu: state.busy_total,
@@ -420,7 +548,12 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         aot_row(ui, "paseo-cleanup", Icon::BrushCleaning, "Cleanup", stuck);
     }
     if state.config.builtin_plugin_uis.use_yolo() {
-        row(ui, Icon::Zap, "YOLO mode", count(0), ActiveView::Yolo);
+        let yolo_count = if state.yolo_mode {
+            state.yolo_total_approved
+        } else {
+            state.pending_approvable_permission_count()
+        };
+        row(ui, Icon::Zap, "YOLO mode", count(yolo_count), ActiveView::Yolo);
     }
     if state.config.experimental_aot_plugins {
         let aot_rows: Vec<(String, String, String, Icon, usize)> = state
@@ -570,22 +703,13 @@ fn paint_trailing_text(ui: &Ui, p: &Palette, slot: Rect, cy: f32, text: &str) ->
     .width()
 }
 
-fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p: &Palette) {
+fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p: &Palette, full_width: bool) {
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
     let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = rect.center().y;
     let left = rect.left() + 16.0;
-    let label_w = paint_truncated_text(
-        ui.painter(),
-        left,
-        cy,
-        rect.width() * 0.6,
-        "Workspaces",
-        ui_font(Weight::Medium, 12.0),
-        p.foreground_muted,
-    );
     let total = if !state.workspaces.is_empty() {
         state.sorted_workspace_ids.len()
     } else {
@@ -597,9 +721,24 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
         // Filtering opens every group, so the rows hold all matches.
         format!("{} of {total}", tree.workspace_count())
     };
+    let (count, count_left) = if full_width {
+        let noun = if total == 1 { "workspace" } else { "workspaces" };
+        (format!("{count} {noun}"), left)
+    } else {
+        let label_width = paint_truncated_text(
+            ui.painter(),
+            left,
+            cy,
+            rect.width() * 0.6,
+            "Workspaces",
+            ui_font(Weight::Medium, 12.0),
+            p.foreground_muted,
+        );
+        (count, left + label_width + 6.0)
+    };
     paint_cached_text(
         ui.painter(),
-        Pos2::new(left + label_w + 6.0, cy),
+        Pos2::new(count_left, cy),
         Align2::LEFT_CENTER,
         count,
         ui_font(Weight::Regular, 12.0),
@@ -979,7 +1118,12 @@ fn draw_row(
             let cy = slot.center().y;
             let indent = f32::from(*depth) * INDENT_STEP;
             let mut left = slot.left() + 16.0;
-            if let Some(identity) = identity {
+            let is_pinned_section = collapse_key == "Pinned" && identity.is_none();
+            if is_pinned_section {
+                let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
+                paint_icon(ui, Icon::Pin, center, 14.0, p.accent_bright);
+                left = slot.left() + TEXT_COLUMN_X + indent;
+            } else if let Some(identity) = identity {
                 let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
                 let image = state.project_icon_for_collapse_key(collapse_key);
                 let icon_size = if compact { 14.0 } else { 16.0 };
@@ -1018,7 +1162,7 @@ fn draw_row(
                 ui_font(Weight::Medium, 13.0),
                 tint,
             );
-            if *collapsed || hot {
+            if *collapsed || hot || is_pinned_section {
                 let chevron = if *collapsed {
                     Icon::ChevronRight
                 } else {
@@ -1381,14 +1525,25 @@ fn draw_agent_row(
         return;
     };
     let id = ui.scope_id().with(("agent", agent_id));
-    let resp = ui.interact(slot, id, Sense::click());
+    let current = state.selected_agent_id.as_deref();
+    let can_drag = !cfg!(any(target_os = "ios", target_os = "android"))
+        && state.active_view == ActiveView::Conversation
+        && current.is_some_and(|id| id != agent_id);
+    let sense = if can_drag {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let resp = ui.interact(slot, id, sense);
+    if can_drag && resp.drag_started_by(egui::PointerButton::Primary) {
+        resp.dnd_set_drag_payload(DraggedSession(agent_id.clone()));
+    }
     crate::render_cache::record_widget(&resp);
     // The row's own buttons cover it while hovered, so test the pointer as well.
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
     if resp.hovered() {
         actions.hovered = Some(agent_id.clone());
     }
-    let current = state.selected_agent_id.as_deref();
     let selected = current.is_some_and(|id| {
         if state.config.sidebar_show_agents {
             id == agent_id
@@ -1412,6 +1567,7 @@ fn draw_agent_row(
     let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
     let anim_time = state.anim_time();
     let status = state.agent_status(agent_id);
+    let waiting_for_quota = status == AgentStatus::RateLimited;
     if *inside_project_group {
         let shake = motion::paint_moment(ui.painter(), p, icon_center, agent_id);
         paint_status_indicator(ui.painter(), icon_center + shake, status, p, anim_time);
@@ -1493,6 +1649,20 @@ fn draw_agent_row(
     }
 
     let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    if waiting_for_quota && !two_line {
+        let text = ui.painter().layout_no_wrap(
+            "Quota limit".into(),
+            ui_font(Weight::Medium, 10.0),
+            p.dot_rate_limit,
+        );
+        let size = text.size() + Vec2::new(12.0, 4.0);
+        if right - left >= size.x + 76.0 {
+            let rect = Rect::from_center_size(Pos2::new(right - size.x * 0.5, title_y), size);
+            ui.painter().rect_filled(rect, 5, p.dot_rate_limit.gamma_multiply(0.14));
+            ui.painter().galley(rect.center() - text.size() * 0.5, text, p.dot_rate_limit);
+            right = rect.left() - 8.0;
+        }
+    }
     let unread =
         entry.snapshot.requires_attention.unwrap_or(false) || status == AgentStatus::NeedsInput;
     let weight = if unread {
@@ -1516,19 +1686,24 @@ fn draw_agent_row(
         ui_font(weight, if *is_subagent { 12.0 } else { 13.0 }),
         title_color,
     );
-    if two_line && !meta.is_empty() {
+    if two_line && (waiting_for_quota || !meta.is_empty()) {
         paint_truncated_text(
             ui.painter(),
             left,
             slot.center().y + ui_row(9.0),
             slot.right() - TRAILING_X - left,
-            meta,
+            if waiting_for_quota { "Waiting for quota" } else { meta },
             ui_font(Weight::Regular, 11.0),
-            p.foreground_extra_muted,
+            if waiting_for_quota { p.dot_rate_limit } else { p.foreground_extra_muted },
         );
     }
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, title)
+        let label = if waiting_for_quota {
+            std::borrow::Cow::Owned(format!("{title}, waiting for quota"))
+        } else {
+            std::borrow::Cow::Borrowed(title.as_str())
+        };
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label.as_ref())
     });
     let cwd = entry.snapshot.cwd.as_str();
     context_menu(&resp, |ui| {
@@ -1604,10 +1779,29 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let bar = ui.max_rect();
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
-    let cy = bar.top() + 1.0 + (FOOTER_HEIGHT - 1.0) * 0.5;
+    let host_y = bar.top() + 6.0 + ui_row(28.0) * 0.5;
+    let cy = bar.bottom() - 18.0;
     let id = ui.scope_id();
     let mut x = bar.right() - ROW_INSET_X - 12.0;
-    let button_step = 25.0;
+    let button_step = 26.0;
+    let utility_group = Rect::from_min_max(
+        Pos2::new(x - 3.0 * button_step - 14.0, cy - 14.0),
+        Pos2::new(x + 14.0, cy + 14.0),
+    );
+    ui.painter().rect(
+        utility_group,
+        CornerRadius::same(8),
+        p.surface1,
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+
+    show_footer_help(
+        ui,
+        state,
+        p,
+        Pos2::new(bar.left() + ROW_INSET_X + 12.0, cy),
+    );
 
     let gear = IconButton::new(Icon::Settings, "Settings")
         .small()
@@ -1648,13 +1842,21 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
     if state.config.builtin_plugin_uis.use_yolo() {
-        x -= button_step;
+        x -= button_step + 7.0;
         let yolo_tip = if state.yolo_mode {
-            "YOLO mode is on. Auto-approves agent approval requests. Click to turn off."
+            if state.yolo_total_approved > 0 {
+                format!(
+                    "YOLO mode is on ({} auto-approved). Click to turn off.",
+                    state.yolo_total_approved
+                )
+            } else {
+                "YOLO mode is on. Auto-approves agent approval requests. Click to turn off."
+                    .to_owned()
+            }
         } else {
-            "YOLO mode. Auto-approve agent approval requests."
+            "YOLO mode. Auto-approve agent approval requests.".to_owned()
         };
-        if IconButton::new(Icon::Zap, yolo_tip)
+        if IconButton::new(Icon::Zap, &yolo_tip)
             .small()
             .warning(state.yolo_mode)
             .pulse(state.yolo_mode)
@@ -1665,18 +1867,18 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
     }
 
+    let alert_x = bar.right() - ROW_INSET_X - 12.0;
     if crate::alerts::SUPPORTED {
-        x -= button_step;
         let enabled = state.config.desktop_alerts;
         let (icon, tooltip) = if enabled {
             (Icon::Bell, "Mute desktop notifications")
         } else {
-            (Icon::VolumeX, "Unmute desktop notifications")
+            (Icon::BellOff, "Unmute desktop notifications")
         };
         if IconButton::new(icon, tooltip)
             .small()
             .active(!enabled)
-            .show_at(ui, p, Pos2::new(x, cy), id.with("notifications"))
+            .show_at(ui, p, Pos2::new(alert_x, host_y), id.with("notifications"))
             .clicked()
         {
             state.config.desktop_alerts = !enabled;
@@ -1684,12 +1886,107 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
     }
 
+    let host_right = if crate::alerts::SUPPORTED {
+        alert_x - 16.0
+    } else {
+        bar.right() - ROW_INSET_X
+    };
     let host = Rect::from_min_max(
-        Pos2::new(bar.left() + ROW_INSET_X, cy - ui_row(28.0) * 0.5),
-        Pos2::new(x - 14.0, cy + ui_row(28.0) * 0.5),
+        Pos2::new(bar.left() + ROW_INSET_X, host_y - ui_row(28.0) * 0.5),
+        Pos2::new(host_right, host_y + ui_row(28.0) * 0.5),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(host), |ui| {
         show_host_select(ui, state, p, host.width());
+    });
+}
+
+fn show_footer_help(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
+    let id = ui.scope_id().with("help");
+    let popup_id = id.with("popup");
+    let button = IconButton::new(Icon::CircleQuestionMark, "")
+        .small()
+        .active(egui::Popup::is_id_open(ui.ctx(), popup_id))
+        .show_at(ui, p, center, id);
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Help and diagnostics")
+    });
+    crate::render_cache::record_tooltip_rect(button.interact_rect);
+
+    let popup = egui::Popup::menu(&button)
+        .id(popup_id)
+        .align(egui::RectAlign::TOP_START)
+        .gap(6.0)
+        .show(|ui| {
+            show_help_summary(ui, state, p);
+            menu_separator(ui, p);
+            let timing = MenuRow {
+                label: "Frame timing overlay",
+                selected: state.config.show_fps_hud,
+                ..Default::default()
+            };
+            if menu_row(ui, p, timing).clicked() {
+                state.config.show_fps_hud = !state.config.show_fps_hud;
+                state.frame_stats.show_hud = state.config.show_fps_hud;
+                state.config.save();
+            }
+            for (label, url) in [
+                ("Paseo documentation", "https://paseo.sh/docs"),
+                (
+                    "Report a tpui issue",
+                    "https://github.com/maci0/turbopaseo/issues",
+                ),
+            ] {
+                let row = MenuRow { label, ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+        });
+    if popup.is_none() && button.contains_pointer() {
+        button.on_hover_ui(|ui| show_help_summary(ui, state, p));
+    }
+}
+
+fn show_help_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
+    egui::Frame::new().inner_margin(8).show(ui, |ui| {
+        ui.label(
+            RichText::new("Help and diagnostics")
+                .font(ui_font(Weight::SemiBold, 13.0))
+                .color(p.foreground),
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("help_summary")
+            .spacing(Vec2::new(16.0, 4.0))
+            .show(ui, |ui| {
+                let mut row = |label: &str, value: &str| {
+                    ui.label(muted(p, label));
+                    ui.label(
+                        RichText::new(value)
+                            .font(ui_font(Weight::Regular, 12.0))
+                            .color(p.foreground),
+                    );
+                    ui.end_row();
+                };
+                row("tpui", concat!("v", env!("CARGO_PKG_VERSION")));
+                match &state.connection {
+                    ConnectionState::Connected(info) => {
+                        let host = if info.hostname.is_empty() { "local" } else { &info.hostname };
+                        let daemon = if info.version.is_empty() { "Connected" } else { &info.version };
+                        row("Host", host);
+                        row("Paseo daemon", daemon);
+                        if let Some(rtt) = state.rtt_ms {
+                            row("Latency", &format!("{rtt} ms"));
+                        }
+                    }
+                    ConnectionState::Connecting(_) => row("Paseo daemon", "Connecting"),
+                    ConnectionState::Disconnected(_) => row("Paseo daemon", "Offline"),
+                }
+                row("Workspaces", &state.workspaces.len().to_string());
+                row(
+                    "Layout time",
+                    &format!("{:.2} ms", state.frame_stats.ema_cpu_us / 1_000.0),
+                );
+            });
     });
 }
 
@@ -1721,7 +2018,8 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     let style = SelectStyle {
         dot: Some(dot),
         tooltip: &tip,
-        max_text_width: (max_width - 52.0).max(0.0),
+        width: Some(max_width),
+        opens_up: true,
         menu_width: 220.0,
         ..Default::default()
     };

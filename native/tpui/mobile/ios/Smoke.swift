@@ -13,7 +13,22 @@ final class Smoke: XCTestCase {
         let connect = app.buttons["Connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 12))
         connect.tap()
-        XCTAssertTrue(app.navigationBars["Connect to Paseo"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(connect.waitForNonExistence(timeout: 5))
+    }
+
+    func testClearAndEnterAddress() {
+        app.launchArguments = ["-endpoint", "ws://127.0.0.1:17677/ws"]
+        app.launch()
+        let clear = app.buttons["Clear address"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 12))
+        clear.tap()
+        XCTAssertFalse(app.buttons["Connect"].isEnabled)
+        let field = app.textFields.firstMatch
+        field.typeText("wss://example.org/ws\n")
+        let password = app.secureTextFields.firstMatch
+        password.typeText("test")
+        XCTAssertTrue(app.buttons["Connect"].isEnabled)
+        XCTAssertEqual(field.value as? String, "wss://example.org/ws")
     }
 
     func testInvalidPairingLinkStaysInTheForm() {

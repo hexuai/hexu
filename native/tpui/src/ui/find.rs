@@ -39,6 +39,12 @@ struct Searched {
     last: usize,
 }
 
+struct HistoryMatch {
+    agent_id: String,
+    seq: u64,
+    requested_before: Option<u64>,
+}
+
 #[derive(Default)]
 pub struct Find {
     pub open: bool,
@@ -61,6 +67,7 @@ pub struct Find {
     places: Vec<(u64, usize)>,
     /// Older messages load until one with a match is there.
     wants_older: bool,
+    history_match: Option<HistoryMatch>,
     /// Whether the conversation leaves [`BAR_ROOM`].
     has_room: bool,
 }
@@ -177,6 +184,10 @@ fn hits_in(
     let mut scratch = String::new();
     let mut visit = |idx: usize, row: &mut TimelineRow| {
         let found = match &mut row.kind {
+            TimelineRowKind::User { text, .. } if crate::markdown::may_have_code_markup(text) => {
+                crate::markdown::CachedMarkdown::from_text(text.clone())
+                    .count_matches_with(needle, &mut scratch)
+            }
             TimelineRowKind::User { text, .. } => count(text, needle),
             TimelineRowKind::Assistant { md, .. } => md.count_matches_with(needle, &mut scratch),
             _ => 0,
@@ -204,6 +215,16 @@ impl Find {
     pub fn open(&mut self) {
         self.open = true;
         self.focus = true;
+    }
+
+    pub fn open_history_match(&mut self, agent_id: String, query: String, seq: u64) {
+        *self = Self {
+            query,
+            history_match: Some(HistoryMatch { agent_id, seq, requested_before: None }),
+            has_room: self.has_room,
+            ..Self::default()
+        };
+        self.open();
     }
 
     fn close(&mut self) {
@@ -458,7 +479,9 @@ fn has_fill(galley: &Galley, index: usize) -> bool {
 /// Looks for the query before the conversation is drawn. Returns whether the view has to go to the
 /// current match.
 pub fn prepare(state: &mut AppState, agent_id: &str) {
-    if !state.find.open || state.find.query.is_empty() {
+    if !state.find.open || state.find.query.is_empty()
+        || state.selected_agent_id.as_deref() != Some(agent_id)
+    {
         return;
     }
     let find = &mut state.find;
@@ -474,6 +497,21 @@ pub fn prepare(state: &mut AppState, agent_id: &str) {
         }
     }
     let older_than = tl.older_than();
+    let mut load_history_match = false;
+    if let Some(target) = &mut find.history_match {
+        if target.agent_id != agent_id || !find.hits.is_empty() || tl.error.is_some() {
+            find.history_match = None;
+        } else if !tl.is_fetching() && !tl.is_fetching_older() {
+            if older_than.is_some_and(|before| target.seq < before)
+                && target.requested_before != older_than
+            {
+                target.requested_before = older_than;
+                load_history_match = true;
+            } else {
+                find.history_match = None;
+            }
+        }
+    }
     let wanted = (agent_id.to_owned(), find.query.clone());
     if find.asked.as_ref() != Some(&wanted)
         && older_than.is_some()
@@ -485,7 +523,9 @@ pub fn prepare(state: &mut AppState, agent_id: &str) {
             state.ask(Ask::FindInHistory { agent_id: wanted.0, query: wanted.1, cursor: None });
         }
     }
-    if state.find.wants_older {
+    if load_history_match {
+        state.fetch_older(agent_id);
+    } else if state.find.wants_older {
         if state.find.older(older_than) > 0 {
             state.fetch_older(agent_id);
         } else {
@@ -530,7 +570,7 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
         return;
     }
     let older_than = state.selected_agent_id.as_ref().and_then(|id| state.timelines.get(id)?.older_than());
-    let loading = state.find.wants_older;
+    let loading = state.find.wants_older || state.find.history_match.is_some();
     let time = state.anim_time();
     let find = &mut state.find;
     let older = find.older(older_than);
@@ -592,6 +632,7 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
         let font = ui_font(Weight::Regular, 13.0);
         let resp = put_line_edit(ui, p, text_rect, field, &mut find.query, "Find in conversation", font, false);
         if resp.changed() {
+            find.history_match = None;
             find.typed = Some(Instant::now());
             ui.ctx().request_repaint_after(SETTLE);
         }
@@ -650,7 +691,7 @@ mod tests {
     use crate::markdown::CachedMarkdown;
 
     fn row(id: u64, kind: TimelineRowKind) -> TimelineRow {
-        TimelineRow { id, time: String::new(), ts_secs: None, last_height: 0.0, kind }
+        TimelineRow { id, time: String::new(), ts_secs: None, last_height: 0.0, kind, turn_id: None, turn_metrics: Vec::new() }
     }
 
     fn user(id: u64, text: &str) -> TimelineRow {
@@ -693,6 +734,13 @@ mod tests {
         assert_eq!(hits.iter().filter(|hit| hit.row == 1).count(), 7);
         assert_eq!(hits.last(), Some(&Hit { row: 2, nth: 0 }));
         assert!(hits_in(&mut [reply(1, "a **b** c")], &fold("**"), None).0.is_empty(), "markup is not text");
+    }
+
+    #[test]
+    fn sent_code_is_searched_as_rendered() {
+        let mut rows = [user(1, "Try `hello`:\n\n```bash\nhello\n```")];
+        assert_eq!(hits_in(&mut rows, &fold("hello"), None).0.len(), 2);
+        assert!(hits_in(&mut rows, &fold("`"), None).0.is_empty());
     }
 
     #[test]

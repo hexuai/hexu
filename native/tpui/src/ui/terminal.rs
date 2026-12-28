@@ -374,7 +374,7 @@ fn paint_terminal(
     }
 }
 
-const TAB_WIDTH: f32 = 150.0;
+use super::workspace_tab::{self, Action, Tab};
 
 pub fn rail_width(state: &AppState, available: f32) -> f32 {
     if !cfg!(tpui_ghostty) || state.selected_directory().is_none() {
@@ -383,10 +383,10 @@ pub fn rail_width(state: &AppState, available: f32) -> f32 {
     let tabs = if state.terminal_tabs.entries.is_empty() {
         0.0
     } else {
-        (state.terminal_tabs.entries.len() as f32 * TAB_WIDTH)
+        (state.terminal_tabs.entries.len() as f32 * (workspace_tab::WIDTH + workspace_tab::GAP))
             .min((available * 0.5 - 64.0).max(0.0))
     };
-    tabs + 36.0
+    tabs + workspace_tab::NEW_CONTROL_WIDTH
 }
 
 pub fn show_rail(
@@ -398,10 +398,7 @@ pub fn show_rail(
     cy: f32,
 ) -> f32 {
     use crate::state::ActiveView;
-    use crate::theme::ui_font;
-    use crate::ui::widgets::{IconButton, tooltip, truncated_galley};
     use egui::{Align, Layout, Pos2, Rect, UiBuilder, Vec2};
-    use fastframe_fonts::Weight;
 
     if width < 30.0 {
         return left;
@@ -420,6 +417,7 @@ pub fn show_rail(
             .layout(Layout::left_to_right(Align::Center)),
     );
     row.set_clip_rect(row.max_rect().intersect(ui.clip_rect()));
+    row.spacing_mut().item_spacing.x = workspace_tab::GAP;
     let new = row
         .add_enabled_ui(
             !state.terminal_tabs.creating
@@ -427,48 +425,40 @@ pub fn show_rail(
                     state.connection,
                     crate::state::ConnectionState::Connected(_)
                 ),
-            |ui| IconButton::new(Icon::SquareTerminal, "New terminal").show(ui, palette),
+            |ui| workspace_tab::new_control(ui, palette, Icon::SquareTerminal, "New terminal"),
         )
         .inner;
-    if !state.terminal_tabs.entries.is_empty() {
+    let strip_width = row.available_width();
+    if strip_width > 0.0 && !state.terminal_tabs.entries.is_empty() {
         egui::ScrollArea::horizontal()
             .id_salt("workspace_terminal_tabs")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut row, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = workspace_tab::GAP;
                     for terminal in &state.terminal_tabs.entries {
-                        let active = state.active_view == ActiveView::Terminal
-                            && state.terminal_tabs.selected.as_ref() == Some(&terminal.id);
-                        let label = terminal
-                            .title
-                            .as_deref()
-                            .filter(|title| !title.is_empty())
-                            .unwrap_or(&terminal.name);
-                        let text = truncated_galley(
-                            ui.painter(),
-                            label,
-                            ui_font(Weight::Medium, 13.0),
-                            if active {
-                                palette.foreground
-                            } else {
-                                palette.foreground_muted
-                            },
-                            TAB_WIDTH - 53.0,
-                        );
-                        ui.push_id(&terminal.id, |ui| {
-                            let tab =
-                                ui.add(egui::Button::new(text).selected(active).frame(active));
-                            if tooltip(tab, palette, label, None).clicked() {
-                                selected = Some(terminal.id.clone());
-                            }
-                            if IconButton::new(Icon::X, "Close terminal")
-                                .small()
-                                .show(ui, palette)
-                                .clicked()
-                            {
-                                close = Some(terminal.id.clone());
-                            }
-                        });
+                        let entry = Tab {
+                            id: &terminal.id,
+                            title: terminal
+                                .title
+                                .as_deref()
+                                .filter(|title| !title.is_empty())
+                                .unwrap_or(&terminal.name),
+                            icon: Icon::SquareTerminal,
+                            selected: state.active_view == ActiveView::Terminal
+                                && state.terminal_tabs.selected.as_ref() == Some(&terminal.id),
+                            loading: false,
+                            close_label: "Close terminal tab",
+                        };
+                        match entry.show(
+                            ui,
+                            palette,
+                            workspace_tab::WIDTH.min(strip_width.max(82.0)),
+                        ) {
+                            Some(Action::Select) => selected = Some(terminal.id.clone()),
+                            Some(Action::Close) => close = Some(terminal.id.clone()),
+                            None => {}
+                        }
                     }
                 });
             });

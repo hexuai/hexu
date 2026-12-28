@@ -6,12 +6,13 @@ use crate::protocol::{AgentPermissionRequest, PermissionAnswer, Question};
 use crate::state::tool_label;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, paint_hover, paint_icon, row_galley_top,
-    selected_fill, text_field, wrapped_galley,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, paint_cached_text,
+    paint_hover, paint_icon, paint_meter, row_galley_top, selected_fill, text_field,
+    wrapped_galley,
 };
 use egui::{
-    Color32, CornerRadius, FontId, Id, Key, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2,
+    Align2, Color32, CornerRadius, FontId, Id, Key, Margin, Modifiers, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use fastframe_fonts::Weight;
 use serde_json::{Map, Value};
@@ -172,6 +173,35 @@ pub fn show_question(
     Some(answer)
 }
 
+const DIGIT_KEYS: [Key; 9] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+];
+
+/// Returns the 0-based option index if a plain number key `1..=9` was pressed while no text field
+/// holds keyboard focus.
+fn take_digit_shortcut(ui: &Ui, option_count: usize) -> Option<usize> {
+    if option_count == 0 || ui.ctx().egui_wants_keyboard_input() {
+        return None;
+    }
+    let limit = option_count.min(DIGIT_KEYS.len());
+    ui.input_mut(|i| {
+        for (idx, &key) in DIGIT_KEYS[..limit].iter().enumerate() {
+            if i.consume_key(Modifiers::NONE, key) {
+                return Some(idx);
+            }
+        }
+        None
+    })
+}
+
 fn show_form(
     ui: &mut Ui,
     p: &Palette,
@@ -181,6 +211,16 @@ fn show_form(
 ) -> Option<PermissionAnswer> {
     let count = form.entries.len();
     if count > 1 {
+        if !ui.ctx().egui_wants_keyboard_input() {
+            ui.input_mut(|i| {
+                if i.consume_key(Modifiers::ALT, Key::ArrowRight) && form.active + 1 < count {
+                    form.active += 1;
+                } else if i.consume_key(Modifiers::ALT, Key::ArrowLeft) && form.active > 0 {
+                    form.active -= 1;
+                }
+            });
+        }
+        let answered = form.entries.iter().filter(|e| e.is_filled()).count();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
             for (i, entry) in form.entries.iter().enumerate() {
@@ -192,18 +232,48 @@ fn show_form(
                 }
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
+        let (bar_row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
+        let label = format!("{answered}/{count} answered");
+        let label_w = cached_no_wrap_galley(
+            ui.painter(),
+            &label,
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+        )
+        .size()
+        .x;
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(bar_row.left(), bar_row.center().y - 2.0),
+            Vec2::new((bar_row.width() - label_w - 10.0).max(24.0), 4.0),
+        );
+        let share = answered as f32 / count as f32;
+        let fill = if answered == count { p.status_success } else { p.accent_bright };
+        paint_meter(ui, p, bar_rect, share, fill);
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(bar_row.right(), bar_row.center().y),
+            Align2::RIGHT_CENTER,
+            &label,
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+        );
+        ui.add_space(8.0);
     }
 
     let active = form.active;
     let entry = &mut form.entries[active];
+    let option_count = entry.question.options.len();
+    if let Some(digit_idx) = take_digit_shortcut(ui, option_count) {
+        entry.toggle(digit_idx);
+    }
     let row = ui.available_rect_before_wrap();
     let icon_at = row.min + Vec2::new(8.0, line_height(style.font_size, 1.4) * 0.5);
     paint_icon(ui, Icon::MessageCircleQuestionMark, icon_at, 16.0, p.status_warning);
     let text = UiBuilder::new().max_rect(row.with_min_x(row.left() + TEXT_X));
     ui.scope_builder(text, |ui| entry.text.render(ui, p, style, None));
     ui.add_space(8.0);
-    for i in 0..entry.question.options.len() {
+    for i in 0..option_count {
         if show_option(ui, p, entry, i, style) {
             entry.toggle(i);
         }
@@ -223,6 +293,7 @@ fn show_form(
         }
         entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
     }
+    let quick_submit = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
 
     ui.add_space(12.0);
     let last = active + 1 == count;
@@ -234,7 +305,7 @@ fn show_form(
         let next = ui
             .add_enabled_ui(ready, |ui| TextButton::new(ButtonKind::Primary, label).show(ui, p))
             .inner;
-        if ready && (next.clicked() || entered) {
+        if ready && (next.clicked() || entered || quick_submit) {
             if last {
                 answer = form.submit(input);
             } else {
@@ -246,6 +317,37 @@ fn show_form(
         if dismiss.show(ui, p).clicked() {
             answer = Some(form.dismiss(input));
         }
+        if option_count > 0 {
+            let max_key = option_count.min(9);
+            let hint = if max_key == 1 {
+                "1 to pick · Ctrl+↵ to send".to_owned()
+            } else {
+                format!("1–{max_key} to pick · Ctrl+↵ to send")
+            };
+            ui.add_space(4.0);
+            let (hrect, _) = ui.allocate_exact_size(
+                Vec2::new(
+                    cached_no_wrap_galley(
+                        ui.painter(),
+                        &hint,
+                        ui_font(Weight::Regular, 11.0),
+                        p.foreground_extra_muted,
+                    )
+                    .size()
+                    .x,
+                    ui_row(CONTROL_HEIGHT),
+                ),
+                Sense::hover(),
+            );
+            paint_cached_text(
+                ui.painter(),
+                Pos2::new(hrect.left(), hrect.center().y),
+                Align2::LEFT_CENTER,
+                &hint,
+                ui_font(Weight::Regular, 11.0),
+                p.foreground_extra_muted,
+            );
+        }
     });
     answer
 }
@@ -253,7 +355,7 @@ fn show_form(
 /// The tab of one of several questions. As wide with an answer as without, and active or not.
 fn show_tab(ui: &mut Ui, p: &Palette, label: &str, filled: bool, active: bool) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let galley = cached_no_wrap_galley(ui.painter(), label, font, Color32::PLACEHOLDER);
     let size = Vec2::new((galley.size().x + 38.0).ceil(), ui_row(CONTROL_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
@@ -285,7 +387,8 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let picked = entry.picked.contains(&index);
     let multi = entry.question.multi_select;
     let width = ui.available_width();
-    let text_w = width - TEXT_X;
+    let badge_w = if index < DIGIT_KEYS.len() { 26.0 } else { 0.0 };
+    let text_w = (width - TEXT_X - badge_w).max(40.0);
     let label = wrapped_galley(ui, &option.label, ui_font(Weight::Medium, 13.0), p.foreground, text_w);
     let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
     let description = filled(&option.description).map(|text| {
@@ -313,16 +416,61 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     }
 
     let radius = CornerRadius::same(6);
+    let hot = resp.hovered() || resp.has_focus();
     if picked {
         ui.painter().rect_filled(rect, radius, selected_fill(p));
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.left() + 1.0, rect.top() + 5.0),
+            Pos2::new(rect.left() + 3.5, rect.bottom() - 5.0),
+        );
+        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent_bright);
     }
-    paint_hover(ui, p, resp.id, rect, radius, !picked && (resp.hovered() || resp.has_focus()));
+    paint_hover(ui, p, resp.id, rect, radius, !picked && hot);
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }
     let row_h = label.rows.first().map_or(18.0, |row| row.size.y);
-    let mark = Pos2::new(row.left() + 8.0, rect.top() + OPTION_PAD.y + row_h * 0.5);
+    let mark_y = rect.top() + OPTION_PAD.y + row_h * 0.5;
+    let mark = Pos2::new(row.left() + 8.0, mark_y);
     paint_mark(ui, p, mark, picked, multi);
+    if index < DIGIT_KEYS.len() {
+        let cap_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 15.0, mark_y),
+            Vec2::new(18.0, 18.0),
+        );
+        let cap_fill = if picked {
+            p.accent_bright.gamma_multiply(0.18)
+        } else {
+            p.surface2
+        };
+        let cap_stroke = Stroke::new(
+            1.0,
+            if picked || hot {
+                p.accent_bright.gamma_multiply(0.55)
+            } else {
+                p.border
+            },
+        );
+        ui.painter()
+            .rect(cap_rect, CornerRadius::same(4), cap_fill, cap_stroke, StrokeKind::Inside);
+        let digit = (b'1' + index as u8) as char;
+        let mut buf = [0u8; 4];
+        let cap_color = if picked {
+            p.accent_bright
+        } else if hot {
+            p.foreground
+        } else {
+            p.foreground_extra_muted
+        };
+        paint_cached_text(
+            ui.painter(),
+            cap_rect.center(),
+            Align2::CENTER_CENTER,
+            digit.encode_utf8(&mut buf),
+            ui_font(Weight::Medium, 11.0),
+            cap_color,
+        );
+    }
 
     let mut at = rect.min + OPTION_PAD + Vec2::new(TEXT_X, 0.0);
     let label_h = label.size().y;
@@ -514,5 +662,51 @@ mod tests {
         assert!(tool.questions().is_some());
         tool.kind = "tool".to_owned();
         assert!(tool.questions().is_none());
+    }
+
+    #[test]
+    fn digit_keys_pick_options_and_ctrl_enter_submits() {
+        let req = request(json!([
+            {
+                "question": "Pick one",
+                "header": "Choice",
+                "options": [
+                    { "label": "Alpha" },
+                    { "label": "Beta" },
+                ],
+                "allowOther": false,
+            },
+        ]));
+        let mut f = form(&req);
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let style = MdStyle { font_size: 14.0, code_font_size: 13.0, muted: false };
+
+        let press = |key: Key, modifiers: Modifiers| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+
+        let mut ans = None;
+        let mut out = ctx.run_ui(press(Key::Num2, Modifiers::NONE), |ui| {
+            ans = show_form(ui, &p, &mut f, req.input.as_ref(), style);
+        });
+        out.textures_delta.clear();
+        assert!(ans.is_none());
+        assert_eq!(f.entries[0].answer().as_deref(), Some("Beta"));
+
+        let mut out = ctx.run_ui(press(Key::Enter, Modifiers::COMMAND), |ui| {
+            ans = show_form(ui, &p, &mut f, req.input.as_ref(), style);
+        });
+        out.textures_delta.clear();
+        let submitted = ans.expect("Ctrl+Enter should submit ready form");
+        assert_eq!(sent(submitted)["updatedInput"]["answers"]["Choice"], "Beta");
     }
 }

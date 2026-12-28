@@ -3,21 +3,27 @@
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
 use crate::state::AppState;
-use crate::tabs_layout::{MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SplitAxis, SplitNode};
+use crate::tabs_layout::{MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SplitAxis, SplitNode, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::tab_drag;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, context_menu, hover_fill,
-    menu_row, menu_separator, muted, paint_icon, paint_status_indicator, paint_truncated_text,
-    pointer_in, selected_fill,
+    ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, cached_no_wrap_galley,
+    context_menu, hover_fill, menu_row, menu_separator, muted, paint_hairline, paint_icon, paint_meter,
+    paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, tooltip,
 };
-use egui::{CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
 use fastframe_fonts::Weight;
 
 const PANE_HEADER_H: f32 = 30.0;
-const DIVIDER_HIT: f32 = 6.0;
+const DIVIDER_HIT: f32 = 8.0;
 const PICKER_WIDTH: f32 = 280.0;
+const NO_TAB: &str = "Select tab";
+/// Magnetic snap threshold around 50% when dragging a split divider.
+const SNAP_CENTER_EPS: f32 = 0.015;
 
 enum SplitAction {
     Focus(u64),
@@ -27,13 +33,111 @@ enum SplitAction {
     SwapPane(u64),
     AssignAgent(u64, String),
     ToggleBroadcast(String),
+    BroadcastAllPanes,
     StopAgent(String),
     SetRatio(Vec<bool>, f32),
-    NewAgent,
+    ApplyPreset(SplitPreset),
+    Equalize,
+    /// Starts an agent for this empty pane.
+    NewAgent(u64),
+}
+
+/// Paints a miniature wireframe blueprint of `preset` inside `rect`.
+pub fn paint_preset_blueprint(
+    painter: &egui::Painter,
+    rect: Rect,
+    preset: SplitPreset,
+    fill: Color32,
+    stroke: Color32,
+) {
+    let gap = 2.0;
+    let radius = CornerRadius::same(2);
+    let draw_cell = |r: Rect| {
+        painter.rect(r, radius, fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    };
+    let cx = rect.center().x;
+    let cy = rect.center().y;
+    match preset {
+        SplitPreset::SideBySide => {
+            draw_cell(Rect::from_min_max(rect.min, Pos2::new(cx - gap * 0.5, rect.max.y)));
+            draw_cell(Rect::from_min_max(Pos2::new(cx + gap * 0.5, rect.min.y), rect.max));
+        }
+        SplitPreset::Stacked => {
+            draw_cell(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, cy - gap * 0.5)));
+            draw_cell(Rect::from_min_max(Pos2::new(rect.min.x, cy + gap * 0.5), rect.max));
+        }
+        SplitPreset::FocusLeft => {
+            let split_x = rect.left() + rect.width() * 0.56;
+            draw_cell(Rect::from_min_max(rect.min, Pos2::new(split_x - gap * 0.5, rect.max.y)));
+            draw_cell(Rect::from_min_max(
+                Pos2::new(split_x + gap * 0.5, rect.min.y),
+                Pos2::new(rect.max.x, cy - gap * 0.5),
+            ));
+            draw_cell(Rect::from_min_max(
+                Pos2::new(split_x + gap * 0.5, cy + gap * 0.5),
+                rect.max,
+            ));
+        }
+        SplitPreset::Grid2x2 => {
+            draw_cell(Rect::from_min_max(rect.min, Pos2::new(cx - gap * 0.5, cy - gap * 0.5)));
+            draw_cell(Rect::from_min_max(
+                Pos2::new(cx + gap * 0.5, rect.min.y),
+                Pos2::new(rect.max.x, cy - gap * 0.5),
+            ));
+            draw_cell(Rect::from_min_max(
+                Pos2::new(rect.min.x, cy + gap * 0.5),
+                Pos2::new(cx - gap * 0.5, rect.max.y),
+            ));
+            draw_cell(Rect::from_min_max(Pos2::new(cx + gap * 0.5, cy + gap * 0.5), rect.max));
+        }
+    }
+}
+
+/// Renders a horizontal row of clickable visual layout preset tiles and returns the chosen preset.
+pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt) -> Option<SplitPreset> {
+    let mut chosen = None;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let tile_w = ((ui.available_width() - 18.0) * 0.25).clamp(44.0, 62.0);
+            for preset in SplitPreset::ALL {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 34.0), Sense::click());
+                let hot = resp.hovered() || resp.has_focus();
+                let bg = if hot {
+                    p.accent.gamma_multiply(0.16)
+                } else {
+                    p.surface2.gamma_multiply(0.75)
+                };
+                let border = if hot { p.accent_bright } else { p.border };
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(6),
+                    bg,
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+                let inner = rect.shrink2(Vec2::new(7.0, 6.0));
+                let cell_fill = if hot {
+                    p.accent.gamma_multiply(0.28)
+                } else {
+                    p.foreground_muted.gamma_multiply(0.12)
+                };
+                let cell_stroke = if hot { p.accent_bright } else { p.foreground_muted };
+                paint_preset_blueprint(ui.painter(), inner, preset, cell_fill, cell_stroke);
+                if tooltip(resp, p, preset.label(), None).clicked() {
+                    chosen = Some(preset);
+                }
+            }
+        });
+    });
+    chosen
 }
 
 /// Renders the active split layout inside `ui.max_rect()`.
 pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
+    if let Some(layout) = &mut state.split_layout {
+        layout.settle_focus();
+    }
     let Some(layout) = state.split_layout.clone() else {
         timeline::show_timeline(ui, state, opts);
         return;
@@ -51,6 +155,8 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         &mut path,
         &mut actions,
     );
+    // The message box below belongs to all of the panes.
+    paint_hairline(ui, &state.palette, bounds.with_min_y(bounds.bottom() - 1.0));
 
     for action in actions {
         match action {
@@ -70,6 +176,9 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
             SplitAction::ToggleBroadcast(agent_id) => {
                 state.toggle_broadcast_target(&agent_id);
             }
+            SplitAction::BroadcastAllPanes => {
+                state.broadcast_to_split_panes();
+            }
             SplitAction::StopAgent(agent_id) => {
                 state.stop_agent(agent_id);
             }
@@ -78,7 +187,30 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                     layout.set_ratio_at_path(&node_path, ratio);
                 }
             }
-            SplitAction::NewAgent => {
+            SplitAction::ApplyPreset(preset) => {
+                let mut agents = state.split_visible_agents();
+                let wanted = match preset {
+                    SplitPreset::Grid2x2 => 4,
+                    SplitPreset::FocusLeft => 3,
+                    SplitPreset::SideBySide | SplitPreset::Stacked => 2,
+                };
+                if agents.len() < wanted {
+                    for id in state.visual_workspace_tabs() {
+                        if state.agents.contains_key(&id) && !agents.contains(&id) {
+                            agents.push(id);
+                            if agents.len() >= wanted {
+                                break;
+                            }
+                        }
+                    }
+                }
+                state.apply_split_preset(agents, preset);
+            }
+            SplitAction::Equalize => state.equalize_splits(),
+            SplitAction::NewAgent(pane_id) => {
+                if let Some(layout) = &mut state.split_layout {
+                    layout.active_pane = pane_id;
+                }
                 let ws = state.selected_workspace_id.clone();
                 state.open_new_agent_in_workspace(ws);
             }
@@ -148,7 +280,7 @@ fn render_node(
             render_node(ui, state, opts, second, active_pane, second_rect, path, actions);
             path.pop();
 
-            // Interactive resize divider
+            // Interactive resize divider with magnetic 50% detent and live ratio readout
             let div_id = ui.scope_id().with(("split_divider", path.clone()));
             let resp = ui.interact(divider_hit, div_id, Sense::click_and_drag());
             let cursor = match axis {
@@ -156,12 +288,16 @@ fn render_node(
                 SplitAxis::Vertical => CursorIcon::ResizeVertical,
             };
             let resp = resp.on_hover_cursor(cursor);
+            let mut shown_ratio = *ratio;
+            let mut snapped = false;
             if resp.double_clicked() {
+                shown_ratio = 0.5;
+                snapped = true;
                 actions.push(SplitAction::SetRatio(path.clone(), 0.5));
             } else if resp.dragged()
                 && let Some(pos) = resp.interact_pointer_pos()
             {
-                let next_ratio = match axis {
+                let raw = match axis {
                     SplitAxis::Horizontal if rect.width() > 1.0 => {
                         (pos.x - rect.left()) / rect.width()
                     }
@@ -169,12 +305,19 @@ fn render_node(
                         (pos.y - rect.top()) / rect.height()
                     }
                     _ => *ratio,
-                }
-                .clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                };
+                let next_ratio = if (raw - 0.5).abs() <= SNAP_CENTER_EPS {
+                    snapped = true;
+                    0.5
+                } else {
+                    raw.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+                };
+                shown_ratio = next_ratio;
                 if (next_ratio - *ratio).abs() > 0.001 {
                     actions.push(SplitAction::SetRatio(path.clone(), next_ratio));
                 }
             }
+            let active_div = resp.dragged() || resp.hovered();
             let stroke_color = if resp.dragged() {
                 p.accent_bright
             } else if resp.hovered() {
@@ -182,9 +325,63 @@ fn render_node(
             } else {
                 p.border
             };
-            let stroke_w = if resp.dragged() || resp.hovered() { 2.0 } else { 1.0 };
+            let stroke_w = if resp.dragged() {
+                2.0
+            } else if resp.hovered() {
+                1.5
+            } else {
+                1.0
+            };
             ui.painter()
                 .line_segment([line_start, line_end], Stroke::new(stroke_w, stroke_color));
+
+            if active_div {
+                let mid = line_start.lerp(line_end, 0.5);
+                let pill_size = match axis {
+                    SplitAxis::Horizontal => Vec2::new(4.0, 28.0),
+                    SplitAxis::Vertical => Vec2::new(28.0, 4.0),
+                };
+                let handle = Rect::from_center_size(mid, pill_size);
+                let handle_color = if resp.dragged() {
+                    p.accent_bright
+                } else {
+                    p.foreground_muted
+                };
+                ui.painter()
+                    .rect_filled(handle, CornerRadius::same(2), handle_color);
+            }
+
+            if resp.dragged()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let a = (shown_ratio * 100.0).round() as i32;
+                let b = 100 - a;
+                let label = format!("{a}% · {b}%");
+                let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_split_ratio_badge"));
+                let painter = ui.ctx().layer_painter(layer);
+                let font = ui_font(Weight::Medium, 11.5);
+                let text_color = if snapped { p.accent_bright } else { p.foreground };
+                let galley = cached_no_wrap_galley(&painter, &label, font, text_color);
+                let badge_size = galley.size() + Vec2::new(14.0, 8.0);
+                let offset = match axis {
+                    SplitAxis::Horizontal => Vec2::new(0.0, -24.0),
+                    SplitAxis::Vertical => Vec2::new(0.0, -22.0),
+                };
+                let badge_rect = Rect::from_center_size(pos + offset, badge_size);
+                let border = if snapped { p.accent_bright } else { p.border_accent };
+                painter.rect(
+                    badge_rect,
+                    CornerRadius::same(6),
+                    p.surface2,
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+                painter.galley(
+                    badge_rect.center() - galley.size() * 0.5,
+                    galley,
+                    text_color,
+                );
+            }
         }
     }
 }
@@ -263,25 +460,34 @@ fn render_pane_header(
     rect: Rect,
     actions: &mut Vec<SplitAction>,
 ) {
+    let group_color = agent_id
+        .and_then(|aid| state.tab_groups.group_of(aid))
+        .map(|g| g.color.color(p.dark));
     let fill = if is_active {
         p.surface1
     } else {
-        p.surface0.blend(p.surface1.gamma_multiply(0.45))
+        p.surface0.blend(p.surface1.gamma_multiply(0.4))
     };
     ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-    if is_active {
-        let bar = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + 2.0));
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, p.accent);
+    if let Some(gc) = group_color {
+        let pip = Rect::from_min_size(
+            Pos2::new(rect.left() + 2.0, rect.center().y - 7.0),
+            Vec2::new(3.0, 14.0),
+        );
+        ui.painter().rect_filled(pip, CornerRadius::same(2), gc);
     }
-    ui.painter().line_segment(
-        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
-        Stroke::new(1.0, p.border),
-    );
+    paint_hairline(ui, p, rect.with_min_y(rect.bottom() - 1.0));
+    if is_active {
+        let accent = group_color.unwrap_or(p.accent);
+        let line = rect.with_min_y(rect.bottom() - 2.0);
+        ui.painter().rect_filled(line, CornerRadius::ZERO, accent);
+    }
 
     let cy = rect.center().y;
     let id = ui.scope_id().with(("pane_hdr", pane_id));
-
-    // Right-side pane action buttons
+    let header_hot = pointer_in(ui, rect);
+    // The free part of the header focuses and drags the pane. The controls lie on top of it.
+    let grip = ui.interact(rect, id.with("grip"), Sense::click_and_drag());
     let mut right = rect.right() - 14.0;
     let close = IconButton::new(Icon::X, "Close pane")
         .tiny()
@@ -291,30 +497,76 @@ fn render_pane_header(
     }
     right -= 24.0;
 
-    let max_btn = IconButton::new(Icon::Maximize2, "Unsplit (keep this pane)")
+    // Visual Split Layout Blueprint popover button
+    let layout_popup_id = id.with("layout_popup");
+    let layout_open = egui::Popup::is_id_open(ui.ctx(), layout_popup_id);
+    let layout_btn = IconButton::new(Icon::LayoutGrid, "Arrange panes")
         .tiny()
-        .shortcut("Ctrl+Alt+\\");
-    if max_btn.show_at(ui, p, Pos2::new(right, cy), id.with("max")).clicked() {
-        actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
-    }
-    right -= 24.0;
-
-    let split_v = IconButton::new(Icon::Rows2, "Split pane vertically (stacked)").tiny();
-    if split_v.show_at(ui, p, Pos2::new(right, cy), id.with("split_v")).clicked() {
-        actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
-    }
-    right -= 24.0;
-
-    let split_h = IconButton::new(Icon::Columns2, "Split pane horizontally (side-by-side)").tiny();
-    if split_h.show_at(ui, p, Pos2::new(right, cy), id.with("split_h")).clicked() {
-        actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
-    }
-    right -= 24.0;
-
-    let swap = IconButton::new(Icon::ArrowLeftRight, "Swap with next pane").tiny();
-    if swap.show_at(ui, p, Pos2::new(right, cy), id.with("swap")).clicked() {
-        actions.push(SplitAction::SwapPane(pane_id));
-    }
+        .active(layout_open);
+    let layout_resp = layout_btn.show_at(ui, p, Pos2::new(right, cy), id.with("layout_btn"));
+    egui::Popup::menu(&layout_resp)
+        .id(layout_popup_id)
+        .gap(4.0)
+        .align(egui::RectAlign::BOTTOM_END)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(244.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Layout")
+                        .font(ui_font(Weight::Medium, 11.5))
+                        .color(p.foreground_muted),
+                );
+            });
+            ui.add_space(4.0);
+            if let Some(preset) = show_preset_strip(ui, p, ("pane_presets", pane_id)) {
+                actions.push(SplitAction::ApplyPreset(preset));
+                ui.close();
+            }
+            ui.add_space(6.0);
+            menu_separator(ui, p);
+            let row = |ui: &mut Ui, icon: Icon, label: &str, shortcut: &str| {
+                menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(icon),
+                        label,
+                        shortcut,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+            };
+            if row(ui, Icon::Columns2, "Split right", "Ctrl+\\") {
+                actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
+                ui.close();
+            }
+            if row(ui, Icon::Rows2, "Split down", "Ctrl+Shift+\\") {
+                actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
+                ui.close();
+            }
+            if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
+                actions.push(SplitAction::SwapPane(pane_id));
+                ui.close();
+            }
+            if row(ui, Icon::SlidersHorizontal, "Make panes equal", "") {
+                actions.push(SplitAction::Equalize);
+                ui.close();
+            }
+            menu_separator(ui, p);
+            if row(ui, Icon::Users, "Multi-send to all panes", "") {
+                actions.push(SplitAction::BroadcastAllPanes);
+                ui.close();
+            }
+            if row(ui, Icon::Maximize2, "Show only this pane", "Ctrl+Alt+\\") {
+                actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
+                ui.close();
+            }
+        });
     right -= 24.0;
 
     if let Some(aid) = agent_id
@@ -328,26 +580,66 @@ fn render_pane_header(
             right -= 24.0;
         }
         let targeted = state.broadcast.is_targeted(aid);
-        let bc_tip = if targeted {
-            "Included in multi-send (click to remove)"
-        } else {
-            "Include pane in multi-send"
-        };
-        let bc = IconButton::new(Icon::Users, bc_tip).tiny().active(targeted);
-        if bc.show_at(ui, p, Pos2::new(right, cy), id.with("bc")).clicked() {
-            actions.push(SplitAction::ToggleBroadcast(aid.to_owned()));
+        if targeted || header_hot {
+            let bc_tip = if targeted {
+                "Remove from multi-send"
+            } else {
+                "Add to multi-send"
+            };
+            let bc = IconButton::new(Icon::Users, bc_tip).tiny().active(targeted);
+            if bc.show_at(ui, p, Pos2::new(right, cy), id.with("bc")).clicked() {
+                actions.push(SplitAction::ToggleBroadcast(aid.to_owned()));
+            }
+            right -= 24.0;
         }
-        right -= 22.0;
+
+        // Compact live context usage micro-meter on wider panes
+        if rect.width() >= 460.0
+            && let Some(usage) = entry.snapshot.last_usage.as_ref()
+            && let (Some(used), Some(most)) = (
+                usage.context_window_used_tokens,
+                usage.context_window_max_tokens.filter(|m| *m > 0),
+            )
+        {
+            let share = (used.min(most) as f32 / most as f32).clamp(0.0, 1.0);
+            let pct_text = format!("{:.0}%", share * 100.0);
+            let pct_font = ui_font(Weight::Medium, 10.5);
+            let pct_g = cached_no_wrap_galley(ui.painter(), &pct_text, pct_font, p.foreground_extra_muted);
+            let meter_w = 24.0;
+            let total_w = meter_w + 4.0 + pct_g.size().x;
+            let meter_left = right - total_w - 2.0;
+            if meter_left > rect.left() + 140.0 {
+                let tone = crate::ui::composer::usage_tone(f64::from(share) * 100.0);
+                let color = tone.map_or(p.meter(), |t| t.fill(p));
+                let bar = Rect::from_min_size(Pos2::new(meter_left, cy - 1.5), Vec2::new(meter_w, 3.0));
+                paint_meter(ui, p, bar, share, color);
+                ui.painter().galley(
+                    Pos2::new(meter_left + meter_w + 4.0, cy - pct_g.size().y * 0.5),
+                    pct_g,
+                    p.foreground_extra_muted,
+                );
+                right = meter_left - 8.0;
+            }
+        }
     }
 
     // Left side: clickable agent selector trigger (also draggable to move/swap/re-split pane)
+    let left_pad = if group_color.is_some() { 8.0 } else { 6.0 };
+    // The control ends after its title, so that the chevron stands beside the name it changes.
+    let shown = agent_id.and_then(|id| state.agents.get(id));
+    let title = shown.map_or(NO_TAB, |entry| entry.snapshot.display_title());
+    let weight = if is_active && shown.is_some() { Weight::Medium } else { Weight::Regular };
+    let title = cached_no_wrap_galley(ui.painter(), title, ui_font(weight, 13.0), p.foreground);
+    let picker_left = rect.left() + left_pad;
+    let room = (right - 4.0 - picker_left).max(26.0);
+    let title_w = (title.size().x.ceil() + 1.0).min(room - 24.0 - 20.0).max(0.0);
     let picker_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 6.0, rect.top() + 3.0),
-        Pos2::new((right - 4.0).max(rect.left() + 32.0), rect.bottom() - 3.0),
+        Pos2::new(picker_left, rect.top() + 3.0),
+        Pos2::new(picker_left + (24.0 + title_w + 20.0).min(room), rect.bottom() - 4.0),
     );
     let picker_resp = ui.interact(picker_rect, id.with("picker"), Sense::click_and_drag());
     let popup_id = id.with("picker_popup");
-    if picker_resp.is_pointer_button_down_on()
+    if (picker_resp.is_pointer_button_down_on() || grip.is_pointer_button_down_on())
         && ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
     {
@@ -386,45 +678,25 @@ fn render_pane_header(
             );
         }
         x += 14.0;
-        if let Some(group) = state.tab_groups.group_of(aid) {
-            ui.painter()
-                .circle_filled(Pos2::new(x, cy), 3.0, group.color.color(p.dark));
-            x += 9.0;
-        }
         let title = entry.snapshot.display_title();
-        let text_w = (picker_rect.right() - x - 16.0).max(0.0);
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            cy,
-            text_w,
-            title,
-            ui_font(if is_active { Weight::Medium } else { Weight::Regular }, 12.5),
-            if is_active { p.foreground } else { p.foreground_muted },
-        );
+        let font = ui_font(if is_active { Weight::Medium } else { Weight::Regular }, 13.0);
+        let color = if is_active { p.foreground } else { p.foreground_muted };
+        paint_truncated_text(ui.painter(), x, cy, title_w, title, font, color);
     } else {
         paint_icon(ui, Icon::Plus, Pos2::new(x, cy), 13.0, p.foreground_muted);
         x += 14.0;
-        let text_w = (picker_rect.right() - x - 16.0).max(0.0);
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            cy,
-            text_w,
-            "Select tab",
-            ui_font(Weight::Regular, 12.5),
-            p.foreground_muted,
-        );
+        let font = ui_font(Weight::Regular, 13.0);
+        paint_truncated_text(ui.painter(), x, cy, title_w, NO_TAB, font, p.foreground_muted);
     }
     paint_icon(
         ui,
         Icon::ChevronDown,
-        Pos2::new(picker_rect.right() - 8.0, cy),
+        Pos2::new(picker_rect.right() - 10.0, cy),
         12.0,
         p.foreground_muted,
     );
 
-    if picker_resp.clicked() && !is_active && !tab_drag::is_active(ui.ctx()) {
+    if (picker_resp.clicked() || grip.clicked()) && !is_active && !tab_drag::is_active(ui.ctx()) {
         actions.push(SplitAction::Focus(pane_id));
     }
 
@@ -442,7 +714,7 @@ fn render_pane_header(
             )
             .clicked()
         };
-        if row(ui, Icon::Maximize2, "Unsplit (keep this pane)", "Ctrl+Alt+\\") {
+        if row(ui, Icon::Maximize2, "Show only this pane", "Ctrl+Alt+\\") {
             actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
         }
         if row(
@@ -454,14 +726,17 @@ fn render_pane_header(
             actions.push(SplitAction::ClosePane(pane_id));
         }
         menu_separator(ui, p);
-        if row(ui, Icon::Columns2, "Split horizontally (side-by-side)", "Ctrl+\\") {
+        if row(ui, Icon::Columns2, "Split right", "Ctrl+\\") {
             actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
         }
-        if row(ui, Icon::Rows2, "Split vertically (stacked)", "Ctrl+Shift+\\") {
+        if row(ui, Icon::Rows2, "Split down", "Ctrl+Shift+\\") {
             actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
         }
         if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
             actions.push(SplitAction::SwapPane(pane_id));
+        }
+        if row(ui, Icon::SlidersHorizontal, "Make panes equal", "") {
+            actions.push(SplitAction::Equalize);
         }
     });
 
@@ -584,7 +859,23 @@ fn render_empty_pane(
 ) {
     let avail = ui.available_rect_before_wrap();
     let box_w = (avail.width() - 32.0).clamp(180.0, 320.0);
-    let top = avail.top() + (avail.height() * 0.18).min(80.0);
+    let shown = state.split_visible_agents();
+    let candidates: Vec<String> = state
+        .visual_workspace_tabs()
+        .into_iter()
+        .chain(state.listed_agent_ids.iter().cloned())
+        .filter(|id| state.agents.contains_key(id) && !shown.contains(id))
+        .fold(Vec::new(), |mut acc, id| {
+            if !acc.contains(&id) {
+                acc.push(id);
+            }
+            acc
+        });
+    // The list ends in the middle of a row where there are more.
+    let row = ui_row(MENU_ROW_HEIGHT);
+    let list = row * (candidates.len() as f32).min(6.5);
+    let block = ui_row(44.0) + if candidates.is_empty() { 0.0 } else { list + 20.0 } + ui_row(28.0);
+    let top = avail.top() + ((avail.height() - block) * 0.42).max(16.0);
     let area = Rect::from_min_size(
         Pos2::new((avail.center().x - box_w * 0.5).round(), top.round()),
         Vec2::new(box_w, (avail.bottom() - top - 16.0).max(100.0)),
@@ -600,18 +891,6 @@ fn render_empty_pane(
             ui.label(muted(p, "Choose an open agent or start a new one."));
             ui.add_space(10.0);
 
-            let candidates: Vec<String> = state
-                .visual_workspace_tabs()
-                .into_iter()
-                .chain(state.listed_agent_ids.iter().cloned())
-                .filter(|id| state.agents.contains_key(id))
-                .fold(Vec::new(), |mut acc, id| {
-                    if !acc.contains(&id) {
-                        acc.push(id);
-                    }
-                    acc
-                });
-
             if !candidates.is_empty() {
                 egui::Frame::new()
                     .fill(p.surface1)
@@ -619,7 +898,8 @@ fn render_empty_pane(
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(list).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             for id in candidates.iter().take(20) {
                                 if let Some(entry) = state.agents.get(id)
                                     && picker_agent_row(
@@ -646,7 +926,7 @@ fn render_empty_pane(
                     .show(ui, p)
                     .clicked()
                 {
-                    actions.push(SplitAction::NewAgent);
+                    actions.push(SplitAction::NewAgent(pane_id));
                 }
                 if TextButton::new(ButtonKind::Secondary, "Close pane")
                     .show(ui, p)
@@ -657,4 +937,76 @@ fn render_empty_pane(
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::protocol::{AgentSnapshot, AgentUsage};
+    use crate::state::AgentEntry;
+    use crate::theme::ThemeKind;
+    use crate::ui::render_app;
+
+    fn run_frame(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| render_app(ui, state));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn split_presets_collapsed_group_glance_and_broadcast_bar_render_cleanly() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        let statuses = ["running", "running", "idle", "failed"];
+        for (i, status) in statuses.into_iter().enumerate() {
+            let id = format!("ag-{i}");
+            let snap = AgentSnapshot {
+                id: id.clone(),
+                provider: "claude".into(),
+                status: status.into(),
+                title: Some(format!("Worker {i}")),
+                last_usage: Some(AgentUsage {
+                    context_window_used_tokens: Some(40_000),
+                    context_window_max_tokens: Some(200_000),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            state.agents.insert(id.clone(), AgentEntry::from_snapshot(snap, None));
+            state.select_agent(id);
+        }
+        state.rebuild_sorted_agents();
+
+        // Group 3 tabs and collapse the group, then hover over the top bar to render the glance card.
+        let gid = state.create_tab_group(Some("ag-0".into()), Some("Cluster".into()));
+        state.add_tab_to_group("ag-1", &gid);
+        state.add_tab_to_group("ag-3", &gid);
+        state.toggle_tab_group_collapsed(&gid);
+        state.select_agent("ag-2".into());
+
+        // Apply 2x2 grid preset and activate multi-send across all 4 tabs (2 running).
+        let ids: Vec<String> = (0..4).map(|i| format!("ag-{i}")).collect();
+        state.apply_split_preset(ids.clone(), SplitPreset::Grid2x2);
+        assert_eq!(state.split_visible_agents().len(), 4);
+        state.set_broadcast_targets(ids);
+        run_frame(&ctx, &mut state, vec![egui::Event::PointerMoved(Pos2::new(320.0, 20.0))]);
+
+        // Switch to FocusLeft preset and equalize.
+        state.apply_split_preset(state.split_visible_agents(), SplitPreset::FocusLeft);
+        state.equalize_splits();
+        run_frame(&ctx, &mut state, Vec::new());
+        assert!(state.is_split());
+    }
 }

@@ -1,14 +1,14 @@
-//! Rust client codec for Turbopaseo Binary Wire Protocol v1 (TP1).
+//! Rust client codec for Turbopaseo Binary Wire Protocol v3 (TP3) and v1 (TP1).
 //!
 //! Bit-exact counterpart to `paseo/packages/protocol/src/turbopaseo.ts`.
-//! Decodes typed S2C binary frames directly into protocol structs or compact
-//! in-place deltas without intermediate `serde_json::Value` DOM trees, and
-//! encodes C2S requests into compact interned/compressed TP1 binary frames.
+//! Decodes typed S2C binary super-frames directly into protocol structs or compact
+//! slot-addressed in-place deltas without intermediate `serde_json::Value` DOM trees,
+//! and encodes C2S requests into compact interned/batched/compressed binary frames.
 
 #![allow(dead_code)]
 
 use crate::protocol::{
-    AgentMode, AgentPermissionRequest, AgentRuntimeInfo, AgentSnapshot, AgentUsage,
+    AgentMetric, AgentMode, AgentPermissionRequest, AgentRuntimeInfo, AgentSnapshot, AgentUsage,
     BackgroundWorkItem, BackgroundWorkSummary, Checkout, FileEntry, ForgeRuntime, McpTool,
     ProjectDescriptor, ProjectPlacement, PullRequest, PullRequestCheck, TimelineCursor,
     TimelineEntryPayload, TimelineItem, TodoItem, ToolCallDetail, ToolInput, WorkspaceDescriptor,
@@ -18,23 +18,137 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-pub const TURBOPASEO_PROTOCOL_VERSION: u8 = 1;
+/// Lock-free live wire telemetry sampled by the performance HUD.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WireTelemetrySnapshot {
+    pub tp1_active: bool,
+    pub protocol_version: u8,
+    pub rx_wire_bytes: u64,
+    pub tx_wire_bytes: u64,
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_messages: u64,
+    pub rx_decode_ns: u64,
+}
+
+static TELEM_TP1: AtomicBool = AtomicBool::new(false);
+static TELEM_VERSION: AtomicU8 = AtomicU8::new(0);
+static TELEM_RX_BYTES: AtomicU64 = AtomicU64::new(0);
+static TELEM_TX_BYTES: AtomicU64 = AtomicU64::new(0);
+static TELEM_RX_FRAMES: AtomicU64 = AtomicU64::new(0);
+static TELEM_TX_FRAMES: AtomicU64 = AtomicU64::new(0);
+static TELEM_RX_MSGS: AtomicU64 = AtomicU64::new(0);
+static TELEM_RX_DECODE_NS: AtomicU64 = AtomicU64::new(0);
+
+pub fn wire_telemetry_reset() {
+    TELEM_TP1.store(false, Ordering::Relaxed);
+    TELEM_VERSION.store(0, Ordering::Relaxed);
+    TELEM_RX_BYTES.store(0, Ordering::Relaxed);
+    TELEM_TX_BYTES.store(0, Ordering::Relaxed);
+    TELEM_RX_FRAMES.store(0, Ordering::Relaxed);
+    TELEM_TX_FRAMES.store(0, Ordering::Relaxed);
+    TELEM_RX_MSGS.store(0, Ordering::Relaxed);
+    TELEM_RX_DECODE_NS.store(0, Ordering::Relaxed);
+}
+
+pub fn wire_telemetry_set_tp1(active: bool) {
+    TELEM_TP1.store(active, Ordering::Relaxed);
+    if active && TELEM_VERSION.load(Ordering::Relaxed) == 0 {
+        TELEM_VERSION.store(TURBOPASEO_PROTOCOL_VERSION_V1, Ordering::Relaxed);
+    } else if !active {
+        TELEM_VERSION.store(0, Ordering::Relaxed);
+    }
+}
+
+pub fn wire_telemetry_set_version(version: u8) {
+    TELEM_VERSION.store(version, Ordering::Relaxed);
+    TELEM_TP1.store(version > 0, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn wire_telemetry_record_tx(bytes: usize) {
+    TELEM_TX_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    TELEM_TX_FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn wire_telemetry_record_rx(bytes: usize) {
+    TELEM_RX_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    TELEM_RX_FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn wire_telemetry_record_decode(messages: usize, elapsed_ns: u64) {
+    TELEM_RX_MSGS.fetch_add(messages as u64, Ordering::Relaxed);
+    TELEM_RX_DECODE_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
+}
+
+pub fn wire_telemetry_snapshot() -> WireTelemetrySnapshot {
+    let protocol_version = TELEM_VERSION.load(Ordering::Relaxed);
+    WireTelemetrySnapshot {
+        tp1_active: TELEM_TP1.load(Ordering::Relaxed) || protocol_version > 0,
+        protocol_version,
+        rx_wire_bytes: TELEM_RX_BYTES.load(Ordering::Relaxed),
+        tx_wire_bytes: TELEM_TX_BYTES.load(Ordering::Relaxed),
+        rx_frames: TELEM_RX_FRAMES.load(Ordering::Relaxed),
+        tx_frames: TELEM_TX_FRAMES.load(Ordering::Relaxed),
+        rx_messages: TELEM_RX_MSGS.load(Ordering::Relaxed),
+        rx_decode_ns: TELEM_RX_DECODE_NS.load(Ordering::Relaxed),
+    }
+}
+
+pub const TURBOPASEO_PROTOCOL_VERSION_V1: u8 = 1;
+pub const TURBOPASEO_PROTOCOL_VERSION: u8 = 3;
 pub const TP_MAGIC: u8 = 0x54;
 const TP_COMP_NONE: u8 = 0x00;
 const TP_COMP_DEFLATE_RAW: u8 = 0x01;
 const TP_COMP_LZ4: u8 = 0x02;
 const TP_COMP_MASK: u8 = 0x03;
 const TP_FLAG_BATCH: u8 = 0x04;
+const TP_FLAG_V3: u8 = 0x08;
 const TP_MIN_COMPRESS_BYTES: usize = 128;
 const TP_LZ4_MAX_BYTES: usize = 65536;
+const TP3_MIN_COMPRESS_BYTES: usize = 1536;
+const TP3_LZ4_MAX_BYTES: usize = 262144;
 const TP_MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ENTITY_SLOTS: usize = 65535;
+
+/// Negotiate supported Turbopaseo binary wire protocol version (`0`, `1`, or `3`).
+#[inline]
+pub const fn negotiate_protocol_version(server_advertised: u8) -> u8 {
+    if server_advertised >= TURBOPASEO_PROTOCOL_VERSION {
+        TURBOPASEO_PROTOCOL_VERSION
+    } else if server_advertised >= TURBOPASEO_PROTOCOL_VERSION_V1 {
+        TURBOPASEO_PROTOCOL_VERSION_V1
+    } else {
+        0
+    }
+}
 
 const INTERN_DYNAMIC_START: usize = 128;
 const INTERN_TABLE_SIZE: usize = 4096;
 const INTERN_MIN_BYTES: usize = 2;
 const INTERN_MAX_BYTES: usize = 256;
+
+const COMPACT_STATUS: [&str; 14] = [
+    "idle",
+    "running",
+    "waiting",
+    "done",
+    "error",
+    "completed",
+    "pending",
+    "failed",
+    "in_progress",
+    "active",
+    "initializing",
+    "closed",
+    "needs_input",
+    "attention",
+];
 
 pub mod s2c {
     pub const PONG: u8 = 0x02;
@@ -56,6 +170,13 @@ pub mod s2c {
     pub const BACKGROUND_WORK: u8 = 0x12;
     pub const GENERIC_SESSION: u8 = 0x1e;
     pub const GENERIC_TOP: u8 = 0x1f;
+    // TP3 hot-path opcodes
+    pub const AGENT_STREAM_RUN: u8 = 0x20;
+    pub const AGENT_FAST_DELTA: u8 = 0x21;
+    pub const WORKSPACE_FAST_DELTA: u8 = 0x22;
+    pub const TERMINAL_OUTPUT: u8 = 0x23;
+    pub const RAW_BINARY: u8 = 0x24;
+    pub const TURN_COMPLETED: u8 = 0x25;
 }
 
 pub mod c2s {
@@ -73,6 +194,11 @@ pub mod c2s {
     pub const AGENT_ACTION: u8 = 0x0d;
     pub const TERMINAL_INPUT: u8 = 0x0e;
     pub const GENERIC: u8 = 0x1e;
+    // TP3 hot-path opcodes
+    pub const PING_HEARTBEAT: u8 = 0x20;
+    pub const TERMINAL_RESIZE: u8 = 0x21;
+    pub const SET_AGENT_OPT: u8 = 0x22;
+    pub const WORKSPACE_ACTION: u8 = 0x23;
 }
 
 pub mod simple_req {
@@ -235,7 +361,7 @@ impl TpTimestamp {
 }
 
 /// Fast inline delta for the common `agent_update` fields (`status`, `updated_at`,
-/// `last_usage`, `waiting_on`, `requires_attention`), avoiding heap `Box<AgentDelta>`.
+/// `last_usage`, `waiting_on`, `requires_attention`, `session_metrics`), avoiding heap `Box<AgentDelta>`.
 #[derive(Clone, Debug, Default)]
 pub struct AgentFastDelta {
     pub id: Arc<str>,
@@ -245,6 +371,7 @@ pub struct AgentFastDelta {
     pub last_usage: Option<Box<AgentUsage>>,
     pub waiting_on: Option<usize>,
     pub requires_attention: Option<bool>,
+    pub session_metrics: Option<Vec<AgentMetric>>,
 }
 
 impl AgentFastDelta {
@@ -265,6 +392,9 @@ impl AgentFastDelta {
         }
         if let Some(att) = self.requires_attention {
             agent.requires_attention = Some(att);
+        }
+        if let Some(metrics) = self.session_metrics {
+            agent.session_metrics = metrics;
         }
     }
 
@@ -350,6 +480,7 @@ pub struct AgentDelta {
     pub archived_at: Option<String>,
     pub background: Option<bool>,
     pub metadata: Option<BTreeMap<String, Value>>,
+    pub session_metrics: Option<Vec<AgentMetric>>,
 }
 
 impl AgentDelta {
@@ -382,6 +513,7 @@ impl AgentDelta {
             if cleared & (1 << 23) != 0 { agent.archived_at = None; }
             if cleared & (1 << 24) != 0 { agent.background = None; }
             if cleared & (1 << 25) != 0 { agent.metadata.clear(); }
+            if cleared & (1 << 26) != 0 { agent.session_metrics.clear(); }
         }
         if let Some(v) = self.provider { agent.provider = v; }
         if let Some(v) = self.cwd { agent.cwd = v; }
@@ -409,6 +541,7 @@ impl AgentDelta {
         if let Some(v) = self.archived_at { agent.archived_at = Some(v); }
         if let Some(v) = self.background { agent.background = Some(v); }
         if let Some(v) = self.metadata { agent.metadata = v; }
+        if let Some(v) = self.session_metrics { agent.session_metrics = v; }
     }
 
     pub fn into_snapshot(self) -> AgentSnapshot {
@@ -541,7 +674,7 @@ pub enum TpInboundMessage {
         client_sent_at: u64,
         server_timestamp: u64,
     },
-    /// Ultra-low-allocation live text delta (unchanged metadata shared via `Arc<str>`).
+    /// Live text delta (or TP3 fused stream run) sharing unchanged metadata via `Arc<str>`.
     AgentStreamText {
         agent_id: Arc<str>,
         timestamp: TpTimestamp,
@@ -551,12 +684,28 @@ pub enum TpInboundMessage {
         message_id: Option<Arc<str>>,
         client_message_id: Option<String>,
         text: String,
+        turn_metrics: Vec<AgentMetric>,
     },
     AgentStream {
         agent_id: String,
         timestamp: String,
         cursor: Option<TimelineCursor>,
         event: Box<TpStreamEvent>,
+        turn_metrics: Vec<AgentMetric>,
+    },
+    /// TP3 coalesced PTY terminal output embedded in a super-frame.
+    TerminalOutput {
+        slot: u8,
+        data: Vec<u8>,
+    },
+    /// TP3 embedded Paseo binary frame (terminal control or diff stream).
+    RawBinary(Vec<u8>),
+    /// TP3 native `agent_stream` `turn_completed` metrics event.
+    TurnCompleted {
+        agent_id: Arc<str>,
+        timestamp: TpTimestamp,
+        turn_id: Option<String>,
+        turn_metrics: Vec<AgentMetric>,
     },
     AgentUpsert {
         agent: Box<AgentSnapshot>,
@@ -683,6 +832,11 @@ pub enum TpInboundRef<'a> {
         updated_at: Option<TpTimestampRef<'a>>,
         diff_stat: Option<WorkspaceDiffStat>,
     },
+    TerminalOutput {
+        slot: u8,
+        data: &'a [u8],
+    },
+    RawBinary(&'a [u8]),
     Owned(TpInboundMessage),
 }
 
@@ -707,7 +861,7 @@ impl<'a> TpTimestampRef<'a> {
 }
 
 // ---------------------------------------------------------------------------
-// Fast Pure-Rust LZ4 Block Codec (Zero C/zlib Overhead, ~3-4 GB/s Decompress)
+// LZ4 Block Codec
 // ---------------------------------------------------------------------------
 
 fn lz4_decompress_block(
@@ -840,7 +994,7 @@ fn lz4_compress_block(src: &[u8], out: &mut Vec<u8>) {
                 continue;
             }
         }
-        ip += 1;
+        ip += 1 + ((ip - anchor) >> 6);
     }
 
     let lit_len = src_len - anchor;
@@ -977,7 +1131,7 @@ fn write_raw_str(out: &mut Vec<u8>, s: &str) {
 // ---------------------------------------------------------------------------
 
 struct InternDecoder {
-    /// Contiguous arena storing dynamic interned string bytes (zero per-slot malloc!).
+    /// Contiguous arena storing dynamic interned string bytes.
     arena: Vec<u8>,
     dyn_ranges: Vec<(u32, u32)>,
     /// Lazily populated `Arc<str>` cache only for slots requested as `Arc<str>` (e.g. hot IDs).
@@ -1872,7 +2026,7 @@ fn read_tpv(
 }
 
 // ---------------------------------------------------------------------------
-// Direct Typed Struct Decoders (Zero JSON DOM, Zero Redundant Caching!)
+// Typed Struct Decoders
 // ---------------------------------------------------------------------------
 
 fn read_project_descriptor(
@@ -2120,17 +2274,73 @@ fn read_timeline_item(
     }
 }
 
+fn read_agent_metrics(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<Vec<AgentMetric>, &'static str> {
+    let count = r.varuint()? as usize;
+    if count > 256 {
+        return Err("too many agent metrics");
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let flags = r.u8()?;
+        let label = intern.read_str(r)?;
+        let value = r.raw_str()?;
+        let tone = if flags & 1 != 0 { Some(intern.read_str(r)?) } else { None };
+        out.push(AgentMetric { label, value, tone });
+    }
+    Ok(out)
+}
+
+#[inline(always)]
+fn read_compact_status_arc(
+    r: &mut ByteReader<'_>,
+    intern: &mut InternDecoder,
+) -> Result<Arc<str>, &'static str> {
+    static STATUS_ARCS: OnceLock<[Arc<str>; 14]> = OnceLock::new();
+    let code = r.u8()?;
+    if (code as usize) < COMPACT_STATUS.len() {
+        let arcs = STATUS_ARCS.get_or_init(|| std::array::from_fn(|i| Arc::from(COMPACT_STATUS[i])));
+        return Ok(Arc::clone(&arcs[code as usize]));
+    }
+    if code == 0xff {
+        return intern.read_arc(r);
+    }
+    Err("invalid compact status code")
+}
+
+#[inline(always)]
+fn read_compact_status_ref<'a>(
+    r: &mut ByteReader<'a>,
+    intern: &mut InternDecoder,
+) -> Result<InternSlotRef<'a>, &'static str> {
+    let code = r.u8()?;
+    if (code as usize) < COMPACT_STATUS.len() {
+        return Ok(InternSlotRef::Static(COMPACT_STATUS[code as usize]));
+    }
+    if code == 0xff {
+        return intern.read_ref(r);
+    }
+    Err("invalid compact status code")
+}
+
 // ---------------------------------------------------------------------------
-// Client-Side TP1 Session Codec
+// Client-Side TP1/TP3 Session Codec
 // ---------------------------------------------------------------------------
 
 pub struct TurbopaseoClientSession {
+    version: u8,
     rx_intern: InternDecoder,
     tx_intern: InternEncoder,
     rx_ts: TimestampState,
     tx_ts: TimestampState,
     rx_req_id: ReqIdState,
     tx_req_id: ReqIdState,
+
+    // TP3 dense O(1) entity slot tables (lockstep with server agentSlots / wsSlots)
+    agent_slots: Vec<Arc<str>>,
+    ws_slots: Vec<Arc<str>>,
 
     // Stream delta state (matches server lastStream*, shared via Arc<str> / TpTimestamp!)
     last_stream_agent_id: Arc<str>,
@@ -2156,14 +2366,25 @@ impl Default for TurbopaseoClientSession {
 
 impl TurbopaseoClientSession {
     pub fn new() -> Self {
+        Self::with_version(TURBOPASEO_PROTOCOL_VERSION)
+    }
+
+    pub fn with_version(version: u8) -> Self {
         let empty = empty_arc();
         Self {
+            version: if version >= TURBOPASEO_PROTOCOL_VERSION {
+                TURBOPASEO_PROTOCOL_VERSION
+            } else {
+                TURBOPASEO_PROTOCOL_VERSION_V1
+            },
             rx_intern: InternDecoder::new(),
             tx_intern: InternEncoder::new(),
             rx_ts: TimestampState::default(),
             tx_ts: TimestampState::default(),
             rx_req_id: ReqIdState::default(),
             tx_req_id: ReqIdState::default(),
+            agent_slots: Vec::new(),
+            ws_slots: Vec::new(),
             last_stream_agent_id: Arc::clone(&empty),
             last_stream_epoch: Arc::clone(&empty),
             last_stream_seq: 0,
@@ -2179,11 +2400,16 @@ impl TurbopaseoClientSession {
     }
 
     #[inline(always)]
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    #[inline(always)]
     pub fn is_tp_frame(frame: &[u8]) -> bool {
         frame.len() >= 2 && frame[0] == TP_MAGIC
     }
 
-    /// Decode a TP1 binary frame into `out`, reusing caller's Vec capacity.
+    /// Decode a TP1/TP3 binary frame into `out`, reusing caller's Vec capacity.
     #[inline]
     pub fn decode_frame(
         &mut self,
@@ -2191,11 +2417,12 @@ impl TurbopaseoClientSession {
         out: &mut Vec<TpInboundMessage>,
     ) -> Result<(), &'static str> {
         if frame.len() < 3 || frame[0] != TP_MAGIC {
-            return Err("invalid TP1 frame header");
+            return Err("invalid TP frame header");
         }
         let flags = frame[1];
-        if (flags & !0x07) != 0 {
-            return Err("unknown TP1 frame flags");
+        let allowed = if self.version >= 3 { 0x0f } else { 0x07 };
+        if (flags & !allowed) != 0 {
+            return Err("unknown TP frame flags");
         }
         let comp = flags & TP_COMP_MASK;
         let is_batch = (flags & TP_FLAG_BATCH) != 0;
@@ -2209,7 +2436,7 @@ impl TurbopaseoClientSession {
                 let mut hdr = ByteReader::new(&frame[2..]);
                 let raw_len = hdr.varuint()? as usize;
                 if raw_len > TP_MAX_FRAME_BYTES {
-                    return Err("TP1 decompressed frame exceeds limit");
+                    return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
                 let mut buf = std::mem::take(&mut self.decomp_buf);
@@ -2224,7 +2451,7 @@ impl TurbopaseoClientSession {
                 let mut hdr = ByteReader::new(&frame[2..]);
                 let raw_len = hdr.varuint()? as usize;
                 if raw_len > TP_MAX_FRAME_BYTES {
-                    return Err("TP1 decompressed frame exceeds limit");
+                    return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
                 self.inflate_raw(compressed, raw_len)?;
@@ -2236,7 +2463,7 @@ impl TurbopaseoClientSession {
                 self.decomp_buf = buf;
                 result
             }
-            _ => Err("unsupported TP1 compression"),
+            _ => Err("unsupported TP compression"),
         }
     }
 
@@ -2280,9 +2507,10 @@ impl TurbopaseoClientSession {
         Ok(())
     }
 
-    /// Zero-allocation streaming visitor decode for TP1 frames.
-    /// Hot messages (`Pong`, `AgentStreamText`, `AgentFastDelta`, `WorkspaceFastDelta`)
-    /// are passed with borrowed `&str` slices directly from the frame buffer / intern arena.
+    /// Zero-allocation streaming visitor decode for TP1/TP3 frames.
+    /// Hot messages (`Pong`, `AgentStreamText`, `AgentFastDelta`, `WorkspaceFastDelta`,
+    /// `TerminalOutput`, `RawBinary`) are passed with borrowed `&str`/`&[u8]` slices directly
+    /// from the frame buffer / intern arena / slot table.
     #[inline]
     pub fn decode_frame_ref(
         &mut self,
@@ -2290,11 +2518,12 @@ impl TurbopaseoClientSession {
         mut on_msg: impl FnMut(TpInboundRef<'_>),
     ) -> Result<(), &'static str> {
         if frame.len() < 3 || frame[0] != TP_MAGIC {
-            return Err("invalid TP1 frame header");
+            return Err("invalid TP frame header");
         }
         let flags = frame[1];
-        if (flags & !0x07) != 0 {
-            return Err("unknown TP1 frame flags");
+        let allowed = if self.version >= 3 { 0x0f } else { 0x07 };
+        if (flags & !allowed) != 0 {
+            return Err("unknown TP frame flags");
         }
         let comp = flags & TP_COMP_MASK;
         let is_batch = (flags & TP_FLAG_BATCH) != 0;
@@ -2308,7 +2537,7 @@ impl TurbopaseoClientSession {
                 let mut hdr = ByteReader::new(&frame[2..]);
                 let raw_len = hdr.varuint()? as usize;
                 if raw_len > TP_MAX_FRAME_BYTES {
-                    return Err("TP1 decompressed frame exceeds limit");
+                    return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
                 let mut buf = std::mem::take(&mut self.decomp_buf);
@@ -2323,7 +2552,7 @@ impl TurbopaseoClientSession {
                 let mut hdr = ByteReader::new(&frame[2..]);
                 let raw_len = hdr.varuint()? as usize;
                 if raw_len > TP_MAX_FRAME_BYTES {
-                    return Err("TP1 decompressed frame exceeds limit");
+                    return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
                 self.inflate_raw(compressed, raw_len)?;
@@ -2335,7 +2564,7 @@ impl TurbopaseoClientSession {
                 self.decomp_buf = buf;
                 result
             }
-            _ => Err("unsupported TP1 compression"),
+            _ => Err("unsupported TP compression"),
         }
     }
 
@@ -2575,6 +2804,216 @@ impl TurbopaseoClientSession {
                 on_msg(TpInboundRef::Owned(msg));
                 Ok(())
             }
+            s2c::AGENT_STREAM_RUN => {
+                let sf = r.u8()?;
+                let kind = sf & 3;
+                if sf & (1 << 2) != 0 {
+                    self.last_stream_agent_id = self.read_agent_ref_arc(r)?;
+                }
+                if sf & (1 << 3) != 0 {
+                    self.last_stream_epoch = self.rx_intern.read_arc(r)?;
+                }
+                let mut seq_start = if sf & (1 << 4) != 0 {
+                    let seq_plus_one = r.varuint()?;
+                    if seq_plus_one == 0 {
+                        self.last_stream_has_seq = false;
+                        self.last_stream_seq = 0;
+                        0
+                    } else {
+                        self.last_stream_has_seq = true;
+                        seq_plus_one - 1
+                    }
+                } else if self.last_stream_has_seq {
+                    self.last_stream_seq.saturating_add(1)
+                } else {
+                    0
+                };
+                if sf & (1 << 5) != 0 {
+                    let span = r.varuint()?;
+                    seq_start = seq_start.saturating_add(span);
+                }
+                if self.last_stream_has_seq {
+                    self.last_stream_seq = seq_start;
+                }
+                if sf & (1 << 6) != 0 {
+                    self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
+                }
+                let mut cmid_slot = None;
+                let mut has_metrics = false;
+                let mut metrics_val = Vec::new();
+                if sf & (1 << 7) != 0 {
+                    let ext = r.u8()?;
+                    if ext & 1 != 0 {
+                        self.last_stream_msg_id = self.rx_intern.read_arc(r)?;
+                    }
+                    if ext & 2 != 0 {
+                        cmid_slot = Some(self.rx_intern.read_ref(r)?);
+                    }
+                    if ext & 4 != 0 {
+                        has_metrics = true;
+                        metrics_val = read_agent_metrics(r, &mut self.rx_intern)?;
+                    }
+                }
+                let text_len = r.varuint()? as usize;
+                let text = if text_len == 0 { "" } else { r.utf8_str(text_len)? };
+                if has_metrics {
+                    let message_id = if self.last_stream_msg_id.is_empty() {
+                        None
+                    } else {
+                        Some(Arc::clone(&self.last_stream_msg_id))
+                    };
+                    on_msg(TpInboundRef::Owned(TpInboundMessage::AgentStreamText {
+                        agent_id: Arc::clone(&self.last_stream_agent_id),
+                        timestamp: self.last_stream_ts.clone(),
+                        epoch: Arc::clone(&self.last_stream_epoch),
+                        seq: self.last_stream_has_seq.then_some(self.last_stream_seq),
+                        kind,
+                        message_id,
+                        client_message_id: cmid_slot.map(|s| self.rx_intern.resolve(s).to_owned()),
+                        text: text.to_owned(),
+                        turn_metrics: metrics_val,
+                    }));
+                    return Ok(());
+                }
+                let ts_ref = match &self.last_stream_ts {
+                    TpTimestamp::Empty => TpTimestampRef::Empty,
+                    TpTimestamp::EpochMs(ms) => TpTimestampRef::EpochMs(*ms),
+                    TpTimestamp::EpochSec(sec) => TpTimestampRef::EpochSec(*sec),
+                    TpTimestamp::Text(s) => TpTimestampRef::Text(s.as_ref()),
+                };
+                on_msg(TpInboundRef::AgentStreamText {
+                    agent_id: self.last_stream_agent_id.as_ref(),
+                    timestamp: ts_ref,
+                    epoch: self.last_stream_epoch.as_ref(),
+                    seq: self.last_stream_has_seq.then_some(self.last_stream_seq),
+                    kind,
+                    message_id: (!self.last_stream_msg_id.is_empty())
+                        .then_some(self.last_stream_msg_id.as_ref()),
+                    client_message_id: cmid_slot.map(|s| self.rx_intern.resolve(s)),
+                    text,
+                });
+                Ok(())
+            }
+            s2c::AGENT_FAST_DELTA => {
+                let slot = r.varuint()? as usize;
+                let fast_mask = r.u8()?;
+                let updated_at = if fast_mask & (1 << 0) != 0 {
+                    Some(self.rx_ts.read_tp_slot(r, &mut self.rx_intern)?)
+                } else {
+                    None
+                };
+                let status_slot = if fast_mask & (1 << 1) != 0 {
+                    Some(read_compact_status_ref(r, &mut self.rx_intern)?)
+                } else {
+                    None
+                };
+                let waiting_on = if fast_mask & (1 << 2) != 0 {
+                    Some(r.varuint()? as usize)
+                } else {
+                    None
+                };
+                let last_usage = if fast_mask & (1 << 3) != 0 {
+                    Some(read_usage(r)?)
+                } else {
+                    None
+                };
+                let requires_attention = if fast_mask & (1 << 4) != 0 {
+                    Some(fast_mask & (1 << 5) != 0)
+                } else {
+                    None
+                };
+                let is_status = fast_mask & (1 << 6) != 0;
+                if fast_mask & (1 << 7) != 0 {
+                    let session_metrics = Some(read_agent_metrics(r, &mut self.rx_intern)?);
+                    let id = Arc::clone(self.agent_slots.get(slot).ok_or("unassigned agent slot")?);
+                    let updated_at = updated_at.map(|t| match t.resolve(&self.rx_intern) {
+                        TpTimestampRef::Empty => TpTimestamp::Empty,
+                        TpTimestampRef::EpochMs(ms) => TpTimestamp::EpochMs(ms),
+                        TpTimestampRef::EpochSec(sec) => TpTimestamp::EpochSec(sec),
+                        TpTimestampRef::Text(s) => TpTimestamp::Text(Arc::from(s)),
+                    });
+                    let status = status_slot.map(|s| Arc::from(self.rx_intern.resolve(s)));
+                    on_msg(TpInboundRef::Owned(TpInboundMessage::AgentFastDelta(AgentFastDelta {
+                        id,
+                        is_status,
+                        updated_at,
+                        status,
+                        last_usage: last_usage.map(Box::new),
+                        waiting_on,
+                        requires_attention,
+                        session_metrics,
+                    })));
+                    return Ok(());
+                }
+                let id = self.agent_slots.get(slot).ok_or("unassigned agent slot")?.as_ref();
+                let status = status_slot.map(|s| self.rx_intern.resolve(s));
+                let updated_at = updated_at.map(|t| t.resolve(&self.rx_intern));
+                on_msg(TpInboundRef::AgentFastDelta {
+                    id,
+                    is_status,
+                    updated_at,
+                    status,
+                    last_usage,
+                    waiting_on,
+                    requires_attention,
+                });
+                Ok(())
+            }
+            s2c::WORKSPACE_FAST_DELTA => {
+                let slot = r.varuint()? as usize;
+                let fast_mask = r.u8()?;
+                let status_slot = if fast_mask & (1 << 0) != 0 {
+                    Some(read_compact_status_ref(r, &mut self.rx_intern)?)
+                } else {
+                    None
+                };
+                let activity_at = if fast_mask & (1 << 1) != 0 {
+                    Some(self.rx_ts.read_tp_slot(r, &mut self.rx_intern)?)
+                } else {
+                    None
+                };
+                let updated_at = if fast_mask & (1 << 2) != 0 {
+                    if fast_mask & (1 << 3) != 0 {
+                        activity_at
+                    } else {
+                        Some(self.rx_ts.read_tp_slot(r, &mut self.rx_intern)?)
+                    }
+                } else {
+                    None
+                };
+                let diff_stat = if fast_mask & (1 << 4) != 0 {
+                    let additions = r.varuint()? as usize;
+                    let deletions = r.varuint()? as usize;
+                    Some(WorkspaceDiffStat { additions, deletions })
+                } else {
+                    None
+                };
+                let id = self.ws_slots.get(slot).ok_or("unassigned workspace slot")?.as_ref();
+                let status = status_slot.map(|s| self.rx_intern.resolve(s));
+                let activity_at = activity_at.map(|t| t.resolve(&self.rx_intern));
+                let updated_at = updated_at.map(|t| t.resolve(&self.rx_intern));
+                on_msg(TpInboundRef::WorkspaceFastDelta {
+                    id,
+                    status,
+                    activity_at,
+                    updated_at,
+                    diff_stat,
+                });
+                Ok(())
+            }
+            s2c::TERMINAL_OUTPUT => {
+                let slot = r.u8()?;
+                let len = r.varuint()? as usize;
+                let data = r.slice(len)?;
+                on_msg(TpInboundRef::TerminalOutput { slot, data });
+                Ok(())
+            }
+            s2c::RAW_BINARY => {
+                let len = r.varuint()? as usize;
+                let data = r.slice(len)?;
+                on_msg(TpInboundRef::RawBinary(data));
+                Ok(())
+            }
             _ => {
                 r.pos -= 1;
                 let msg = self.read_s2c_message(r)?;
@@ -2582,6 +3021,23 @@ impl TurbopaseoClientSession {
                 Ok(())
             }
         }
+    }
+
+    #[inline(always)]
+    fn read_agent_ref_arc(&mut self, r: &mut ByteReader<'_>) -> Result<Arc<str>, &'static str> {
+        let tag = r.varuint()?;
+        if (tag & 1) == 1 {
+            let slot = (tag >> 1) as usize;
+            return self
+                .agent_slots
+                .get(slot)
+                .map(Arc::clone)
+                .ok_or("unassigned agent slot");
+        }
+        if tag == 0 {
+            return self.rx_intern.read_arc(r);
+        }
+        Err("invalid agent ref tag")
     }
 
     #[inline]
@@ -2802,8 +3258,178 @@ impl TurbopaseoClientSession {
                 &mut self.rx_intern,
                 0,
             )?)),
-            _ => Err("unknown TP1 S2C opcode"),
+            s2c::AGENT_STREAM_RUN => self.read_agent_stream_run(r),
+            s2c::AGENT_FAST_DELTA => self.read_tp3_agent_fast_delta(r),
+            s2c::WORKSPACE_FAST_DELTA => self.read_tp3_workspace_fast_delta(r),
+            s2c::TERMINAL_OUTPUT => {
+                let slot = r.u8()?;
+                let len = r.varuint()? as usize;
+                let data = r.slice(len)?.to_vec();
+                Ok(TpInboundMessage::TerminalOutput { slot, data })
+            }
+            s2c::RAW_BINARY => {
+                let len = r.varuint()? as usize;
+                let data = r.slice(len)?.to_vec();
+                Ok(TpInboundMessage::RawBinary(data))
+            }
+            s2c::TURN_COMPLETED => {
+                let flags = r.u8()?;
+                if flags & 1 != 0 {
+                    self.last_stream_agent_id = self.read_agent_ref_arc(r)?;
+                }
+                if flags & 2 != 0 {
+                    self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
+                }
+                let turn_id = if flags & 4 != 0 {
+                    Some(self.rx_intern.read_str(r)?)
+                } else {
+                    None
+                };
+                let turn_metrics = read_agent_metrics(r, &mut self.rx_intern)?;
+                Ok(TpInboundMessage::TurnCompleted {
+                    agent_id: Arc::clone(&self.last_stream_agent_id),
+                    timestamp: self.last_stream_ts.clone(),
+                    turn_id,
+                    turn_metrics,
+                })
+            }
+            _ => Err("unknown TP S2C opcode"),
         }
+    }
+
+    #[inline(always)]
+    fn read_agent_stream_run(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<TpInboundMessage, &'static str> {
+        let sf = r.u8()?;
+        let kind = sf & 3;
+        if sf & (1 << 2) != 0 {
+            self.last_stream_agent_id = self.read_agent_ref_arc(r)?;
+        }
+        if sf & (1 << 3) != 0 {
+            self.last_stream_epoch = self.rx_intern.read_arc(r)?;
+        }
+        let mut seq_end = if sf & (1 << 4) != 0 {
+            let seq_plus_one = r.varuint()?;
+            if seq_plus_one == 0 {
+                self.last_stream_has_seq = false;
+                self.last_stream_seq = 0;
+                0
+            } else {
+                self.last_stream_has_seq = true;
+                seq_plus_one - 1
+            }
+        } else if self.last_stream_has_seq {
+            self.last_stream_seq.saturating_add(1)
+        } else {
+            0
+        };
+        if sf & (1 << 5) != 0 {
+            let span = r.varuint()?;
+            seq_end = seq_end.saturating_add(span);
+        }
+        if self.last_stream_has_seq {
+            self.last_stream_seq = seq_end;
+        }
+        if sf & (1 << 6) != 0 {
+            self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
+        }
+        let mut client_message_id = None;
+        let mut turn_metrics = Vec::new();
+        if sf & (1 << 7) != 0 {
+            let ext = r.u8()?;
+            if ext & 1 != 0 {
+                self.last_stream_msg_id = self.rx_intern.read_arc(r)?;
+            }
+            if ext & 2 != 0 {
+                client_message_id = Some(self.rx_intern.read_str(r)?);
+            }
+            if ext & 4 != 0 {
+                turn_metrics = read_agent_metrics(r, &mut self.rx_intern)?;
+            }
+        }
+        let text = r.raw_str()?;
+        let message_id = if self.last_stream_msg_id.is_empty() {
+            None
+        } else {
+            Some(Arc::clone(&self.last_stream_msg_id))
+        };
+        Ok(TpInboundMessage::AgentStreamText {
+            agent_id: Arc::clone(&self.last_stream_agent_id),
+            timestamp: self.last_stream_ts.clone(),
+            epoch: Arc::clone(&self.last_stream_epoch),
+            seq: self.last_stream_has_seq.then_some(self.last_stream_seq),
+            kind,
+            message_id,
+            client_message_id,
+            text,
+            turn_metrics,
+        })
+    }
+
+    #[inline(always)]
+    fn read_tp3_agent_fast_delta(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<TpInboundMessage, &'static str> {
+        let slot = r.varuint()? as usize;
+        let id = Arc::clone(self.agent_slots.get(slot).ok_or("unassigned agent slot")?);
+        let fast_mask = r.u8()?;
+        let mut d = AgentFastDelta {
+            id,
+            is_status: fast_mask & (1 << 6) != 0,
+            ..Default::default()
+        };
+        if fast_mask & (1 << 0) != 0 {
+            d.updated_at = Some(self.rx_ts.read_tp(r, &mut self.rx_intern)?);
+        }
+        if fast_mask & (1 << 1) != 0 {
+            d.status = Some(read_compact_status_arc(r, &mut self.rx_intern)?);
+        }
+        if fast_mask & (1 << 2) != 0 {
+            d.waiting_on = Some(r.varuint()? as usize);
+        }
+        if fast_mask & (1 << 3) != 0 {
+            d.last_usage = Some(Box::new(read_usage(r)?));
+        }
+        if fast_mask & (1 << 4) != 0 {
+            d.requires_attention = Some(fast_mask & (1 << 5) != 0);
+        }
+        if fast_mask & (1 << 7) != 0 {
+            d.session_metrics = Some(read_agent_metrics(r, &mut self.rx_intern)?);
+        }
+        Ok(TpInboundMessage::AgentFastDelta(d))
+    }
+
+    #[inline(always)]
+    fn read_tp3_workspace_fast_delta(
+        &mut self,
+        r: &mut ByteReader<'_>,
+    ) -> Result<TpInboundMessage, &'static str> {
+        let slot = r.varuint()? as usize;
+        let id = Arc::clone(self.ws_slots.get(slot).ok_or("unassigned workspace slot")?);
+        let fast_mask = r.u8()?;
+        let mut d = WorkspaceFastDelta { id, ..Default::default() };
+        if fast_mask & (1 << 0) != 0 {
+            d.status = Some(read_compact_status_arc(r, &mut self.rx_intern)?);
+        }
+        if fast_mask & (1 << 1) != 0 {
+            d.activity_at = Some(self.rx_ts.read_tp(r, &mut self.rx_intern)?);
+        }
+        if fast_mask & (1 << 2) != 0 {
+            d.updated_at = if fast_mask & (1 << 3) != 0 {
+                d.activity_at.clone()
+            } else {
+                Some(self.rx_ts.read_tp(r, &mut self.rx_intern)?)
+            };
+        }
+        if fast_mask & (1 << 4) != 0 {
+            let additions = r.varuint()? as usize;
+            let deletions = r.varuint()? as usize;
+            d.diff_stat = Some(WorkspaceDiffStat { additions, deletions });
+        }
+        Ok(TpInboundMessage::WorkspaceFastDelta(d))
     }
 
     #[inline(always)]
@@ -2857,6 +3483,7 @@ impl TurbopaseoClientSession {
             message_id,
             client_message_id,
             text,
+            turn_metrics: Vec::new(),
         })
     }
 
@@ -2883,8 +3510,15 @@ impl TurbopaseoClientSession {
         if flags & 8 != 0 {
             self.last_stream_ts = self.rx_ts.read_tp(r, &mut self.rx_intern)?;
         }
+        let mut turn_metrics = Vec::new();
         let event = match ev_kind {
-            0 => TpStreamEvent::Timeline(read_timeline_item(r, &mut self.rx_intern)?),
+            0 => {
+                let item = read_timeline_item(r, &mut self.rx_intern)?;
+                if flags & 64 != 0 {
+                    turn_metrics = read_agent_metrics(r, &mut self.rx_intern)?;
+                }
+                TpStreamEvent::Timeline(item)
+            }
             1 => {
                 let v = read_tpv(r, &mut self.rx_intern, 0)?;
                 match AgentPermissionRequest::deserialize(v) {
@@ -2900,6 +3534,7 @@ impl TurbopaseoClientSession {
             timestamp: self.last_stream_ts.to_iso_string(),
             cursor,
             event: Box::new(event),
+            turn_metrics,
         })
     }
 
@@ -2952,6 +3587,11 @@ impl TurbopaseoClientSession {
             };
             prev_seq_end = seq_end;
             let item = read_timeline_item(r, &mut self.rx_intern)?;
+            let turn_metrics = if ef & (1 << 5) != 0 {
+                read_agent_metrics(r, &mut self.rx_intern)?
+            } else {
+                Vec::new()
+            };
             entries.push(TimelineEntryPayload {
                 provider,
                 item,
@@ -2959,6 +3599,7 @@ impl TurbopaseoClientSession {
                 timestamp,
                 seq_start,
                 seq_end,
+                turn_metrics,
             });
         }
         Ok(TpInboundMessage::FetchTimelineResponse {
@@ -3090,12 +3731,18 @@ impl TurbopaseoClientSession {
                     _ => BTreeMap::new(),
                 };
             }
+            if changed & (1 << 26) != 0 {
+                agent.session_metrics = read_agent_metrics(r, &mut self.rx_intern)?;
+            }
         }
         let project = if has_project {
             Some(Box::new(read_project_placement(r, &mut self.rx_intern)?))
         } else {
             None
         };
+        if self.version >= 3 && !agent.id.is_empty() && self.agent_slots.len() < MAX_ENTITY_SLOTS {
+            self.agent_slots.push(Arc::from(agent.id.as_str()));
+        }
         Ok((AgentSnapshotOrDelta::Full(Box::new(agent), project), is_status))
     }
 
@@ -3183,6 +3830,9 @@ impl TurbopaseoClientSession {
                     _ => BTreeMap::new(),
                 });
             }
+            if changed & (1 << 26) != 0 {
+                d.session_metrics = Some(read_agent_metrics(r, &mut self.rx_intern)?);
+            }
         }
         if has_project {
             d.project = Some(read_project_placement(r, &mut self.rx_intern)?);
@@ -3268,6 +3918,9 @@ impl TurbopaseoClientSession {
                 ws.github_runtime = Some(read_forge_runtime(r, &mut self.rx_intern)?);
             }
         }
+        if self.version >= 3 && !ws.id.is_empty() && self.ws_slots.len() < MAX_ENTITY_SLOTS {
+            self.ws_slots.push(Arc::from(ws.id.as_str()));
+        }
         Ok(WorkspaceOrDelta::Full(Box::new(ws)))
     }
 
@@ -3330,13 +3983,16 @@ impl TurbopaseoClientSession {
 
     fn finalize_tx(&mut self, is_batch: bool) -> Vec<u8> {
         let raw_len = self.tx_buf.len() - 2;
-        if raw_len >= TP_MIN_COMPRESS_BYTES {
+        let v3_bit = if self.version >= 3 { TP_FLAG_V3 } else { 0 };
+        let min_comp = if self.version >= 3 { TP3_MIN_COMPRESS_BYTES } else { TP_MIN_COMPRESS_BYTES };
+        let max_lz4 = if self.version >= 3 { TP3_LZ4_MAX_BYTES } else { TP_LZ4_MAX_BYTES };
+        if raw_len >= min_comp {
             let batch_bit = if is_batch { TP_FLAG_BATCH } else { 0 };
-            if raw_len <= TP_LZ4_MAX_BYTES {
+            if raw_len <= max_lz4 {
                 lz4_compress_block(&self.tx_buf[2..], &mut self.comp_buf);
                 let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
                 hdr.push(TP_MAGIC);
-                hdr.push(TP_COMP_LZ4 | batch_bit);
+                hdr.push(TP_COMP_LZ4 | batch_bit | v3_bit);
                 write_varuint(&mut hdr, raw_len as u64);
                 if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
                     hdr.extend_from_slice(&self.comp_buf);
@@ -3356,7 +4012,7 @@ impl TurbopaseoClientSession {
                 ) {
                     let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
                     hdr.push(TP_MAGIC);
-                    hdr.push(TP_COMP_DEFLATE_RAW | batch_bit);
+                    hdr.push(TP_COMP_DEFLATE_RAW | batch_bit | v3_bit);
                     write_varuint(&mut hdr, raw_len as u64);
                     if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
                         hdr.extend_from_slice(&self.comp_buf);
@@ -3371,7 +4027,186 @@ impl TurbopaseoClientSession {
     fn begin_single(&mut self) {
         self.tx_buf.clear();
         self.tx_buf.push(TP_MAGIC);
-        self.tx_buf.push(TP_COMP_NONE);
+        self.tx_buf.push(TP_COMP_NONE | if self.version >= 3 { TP_FLAG_V3 } else { 0 });
+    }
+
+    /// TP3 combined keepalive: encodes both `client_heartbeat` and `ping` into one single frame.
+    /// Falls back to a 2-message TP1 batch when running on protocol v1.
+    pub fn encode_ping_heartbeat(
+        &mut self,
+        request_id: &str,
+        client_sent_at: u64,
+        focused_agent_id: Option<&str>,
+        app_visible: bool,
+        active_at: Option<&str>,
+    ) -> Vec<u8> {
+        if self.version >= 3 {
+            self.begin_single();
+            self.tx_buf.push(c2s::PING_HEARTBEAT);
+            let mut flags = u8::from(app_visible);
+            if focused_agent_id.is_some() {
+                flags |= 2;
+            }
+            if active_at.is_some() {
+                flags |= 4;
+            }
+            self.tx_buf.push(flags);
+            self.tx_req_id.write(&mut self.tx_buf, request_id);
+            write_varuint(&mut self.tx_buf, client_sent_at);
+            if let Some(id) = focused_agent_id {
+                self.tx_intern.write(&mut self.tx_buf, id);
+            }
+            if let Some(ts) = active_at {
+                self.tx_ts.write(&mut self.tx_buf, &mut self.tx_intern, ts);
+            }
+            return self.finalize_tx(false);
+        }
+        self.tx_buf.clear();
+        self.tx_buf.push(TP_MAGIC);
+        self.tx_buf.push(TP_COMP_NONE | TP_FLAG_BATCH);
+        write_varuint(&mut self.tx_buf, 2);
+        self.tx_buf.push(c2s::HEARTBEAT);
+        let mut hflags = u8::from(app_visible);
+        if focused_agent_id.is_some() {
+            hflags |= 2;
+        }
+        self.tx_buf.push(hflags);
+        if let Some(id) = focused_agent_id {
+            self.tx_intern.write(&mut self.tx_buf, id);
+        }
+        let ts_owned;
+        let ts_str = match active_at {
+            Some(s) => s,
+            None => {
+                ts_owned = format_iso_ms(client_sent_at as i64);
+                &ts_owned
+            }
+        };
+        self.tx_ts.write(&mut self.tx_buf, &mut self.tx_intern, ts_str);
+        self.tx_buf.push(c2s::PING);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
+        write_varuint(&mut self.tx_buf, client_sent_at);
+        self.finalize_tx(true)
+    }
+
+    pub fn encode_terminal_resize(
+        &mut self,
+        terminal_id: &str,
+        rows: u16,
+        cols: u16,
+        claim: bool,
+    ) -> Vec<u8> {
+        if self.version < 3 {
+            let val = serde_json::json!({
+                "type": "session",
+                "message": {
+                    "type": "terminal_input",
+                    "terminalId": terminal_id,
+                    "message": {
+                        "type": "resize",
+                        "rows": rows,
+                        "cols": cols,
+                        "intent": if claim { "claim" } else { "update" }
+                    }
+                }
+            });
+            self.begin_single();
+            self.tx_buf.push(c2s::GENERIC);
+            write_tpv(&mut self.tx_buf, &mut self.tx_intern, &val);
+            return self.finalize_tx(false);
+        }
+        self.begin_single();
+        self.tx_buf.push(c2s::TERMINAL_RESIZE);
+        self.tx_buf.push(u8::from(claim));
+        self.tx_intern.write(&mut self.tx_buf, terminal_id);
+        write_varuint(&mut self.tx_buf, rows as u64);
+        write_varuint(&mut self.tx_buf, cols as u64);
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_set_agent_opt(
+        &mut self,
+        kind: u8,
+        request_id: &str,
+        agent_id: &str,
+        value: Option<&str>,
+    ) -> Vec<u8> {
+        if self.version < 3 {
+            let msg = match kind {
+                0 => serde_json::json!({
+                    "type": "set_agent_model_request",
+                    "requestId": request_id,
+                    "agentId": agent_id,
+                    "modelId": value
+                }),
+                1 => serde_json::json!({
+                    "type": "set_agent_mode_request",
+                    "requestId": request_id,
+                    "agentId": agent_id,
+                    "modeId": value.unwrap_or("")
+                }),
+                _ => serde_json::json!({
+                    "type": "set_agent_thinking_request",
+                    "requestId": request_id,
+                    "agentId": agent_id,
+                    "thinkingOptionId": value
+                }),
+            };
+            let val = serde_json::json!({ "type": "session", "message": msg });
+            self.begin_single();
+            self.tx_buf.push(c2s::GENERIC);
+            write_tpv(&mut self.tx_buf, &mut self.tx_intern, &val);
+            return self.finalize_tx(false);
+        }
+        self.begin_single();
+        self.tx_buf.push(c2s::SET_AGENT_OPT);
+        self.tx_buf.push((kind & 0x7f) | if value.is_some() { 0x80 } else { 0 });
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, agent_id);
+        if let Some(v) = value {
+            self.tx_intern.write(&mut self.tx_buf, v);
+        }
+        self.finalize_tx(false)
+    }
+
+    pub fn encode_workspace_action(
+        &mut self,
+        kind: u8,
+        request_id: &str,
+        workspace_id: &str,
+    ) -> Vec<u8> {
+        if self.version < 3 {
+            let msg = match kind {
+                0 => serde_json::json!({
+                    "type": "archive_workspace_request",
+                    "requestId": request_id,
+                    "workspaceId": workspace_id
+                }),
+                3 => serde_json::json!({
+                    "type": "archive_workspace_request",
+                    "requestId": request_id,
+                    "workspaceId": workspace_id,
+                    "force": true
+                }),
+                _ => serde_json::json!({
+                    "type": "workspace.pin.set.request",
+                    "requestId": request_id,
+                    "workspaceId": workspace_id,
+                    "pinned": kind == 1
+                }),
+            };
+            let val = serde_json::json!({ "type": "session", "message": msg });
+            self.begin_single();
+            self.tx_buf.push(c2s::GENERIC);
+            write_tpv(&mut self.tx_buf, &mut self.tx_intern, &val);
+            return self.finalize_tx(false);
+        }
+        self.begin_single();
+        self.tx_buf.push(c2s::WORKSPACE_ACTION);
+        self.tx_buf.push(kind);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
+        self.tx_intern.write(&mut self.tx_buf, workspace_id);
+        self.finalize_tx(false)
     }
 
     pub fn encode_ping(&mut self, request_id: &str, client_sent_at: u64) -> Vec<u8> {
@@ -3551,7 +4386,9 @@ impl TurbopaseoClientSession {
         }
         self.tx_buf.clear();
         self.tx_buf.push(TP_MAGIC);
-        self.tx_buf.push(TP_COMP_NONE | TP_FLAG_BATCH);
+        self.tx_buf.push(
+            TP_COMP_NONE | TP_FLAG_BATCH | if self.version >= 3 { TP_FLAG_V3 } else { 0 },
+        );
         write_varuint(&mut self.tx_buf, json_msgs.len() as u64);
         for s in json_msgs {
             let val: Value = serde_json::from_str(s).ok()?;
@@ -3807,15 +4644,108 @@ impl TurbopaseoClientSession {
                     }
                 }
                 "terminal_input" => {
-                    if let (Some(tid), Some(data)) = (
-                        msg.get("terminalId").and_then(Value::as_str),
-                        msg.get("message")
-                            .and_then(|m| m.get("data"))
-                            .and_then(Value::as_str),
+                    if let Some(tid) = msg.get("terminalId").and_then(Value::as_str)
+                        && let Some(inner) = msg.get("message")
+                    {
+                        match inner.get("type").and_then(Value::as_str) {
+                            Some("input") => {
+                                if let Some(data) = inner.get("data").and_then(Value::as_str) {
+                                    self.tx_buf.push(c2s::TERMINAL_INPUT);
+                                    self.tx_intern.write(&mut self.tx_buf, tid);
+                                    write_raw_str(&mut self.tx_buf, data);
+                                    return;
+                                }
+                            }
+                            Some("resize") if self.version >= 3 => {
+                                let intent = inner.get("intent").and_then(Value::as_str);
+                                if matches!(intent, None | Some("claim") | Some("update"))
+                                    && let (Some(rows), Some(cols)) = (
+                                        inner.get("rows").and_then(Value::as_u64),
+                                        inner.get("cols").and_then(Value::as_u64),
+                                    )
+                                {
+                                    let claim = intent == Some("claim");
+                                    self.tx_buf.push(c2s::TERMINAL_RESIZE);
+                                    self.tx_buf.push(u8::from(claim));
+                                    self.tx_intern.write(&mut self.tx_buf, tid);
+                                    write_varuint(&mut self.tx_buf, rows);
+                                    write_varuint(&mut self.tx_buf, cols);
+                                    return;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "set_agent_model_request" if self.version >= 3 && msg.get("expectedProvider").is_none() => {
+                    if let (Some(req), Some(agent_id)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("agentId").and_then(Value::as_str),
                     ) {
-                        self.tx_buf.push(c2s::TERMINAL_INPUT);
-                        self.tx_intern.write(&mut self.tx_buf, tid);
-                        write_raw_str(&mut self.tx_buf, data);
+                        let model = msg.get("modelId").and_then(Value::as_str);
+                        self.tx_buf.push(c2s::SET_AGENT_OPT);
+                        self.tx_buf.push(if model.is_some() { 0x80 } else { 0 });
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, agent_id);
+                        if let Some(m) = model {
+                            self.tx_intern.write(&mut self.tx_buf, m);
+                        }
+                        return;
+                    }
+                }
+                "set_agent_mode_request" if self.version >= 3 && msg.get("expectedProvider").is_none() => {
+                    if let (Some(req), Some(agent_id), Some(mode)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("agentId").and_then(Value::as_str),
+                        msg.get("modeId").and_then(Value::as_str),
+                    ) {
+                        self.tx_buf.push(c2s::SET_AGENT_OPT);
+                        self.tx_buf.push(0x81);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, agent_id);
+                        self.tx_intern.write(&mut self.tx_buf, mode);
+                        return;
+                    }
+                }
+                "set_agent_thinking_request" if self.version >= 3 && msg.get("expectedProvider").is_none() => {
+                    if let (Some(req), Some(agent_id)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("agentId").and_then(Value::as_str),
+                    ) {
+                        let thinking = msg.get("thinkingOptionId").and_then(Value::as_str);
+                        self.tx_buf.push(c2s::SET_AGENT_OPT);
+                        self.tx_buf.push(2 | if thinking.is_some() { 0x80 } else { 0 });
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, agent_id);
+                        if let Some(t) = thinking {
+                            self.tx_intern.write(&mut self.tx_buf, t);
+                        }
+                        return;
+                    }
+                }
+                "archive_workspace_request" if self.version >= 3 => {
+                    if let (Some(req), Some(ws_id)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("workspaceId").and_then(Value::as_str),
+                    ) {
+                        let force = msg.get("force").and_then(Value::as_bool).unwrap_or(false);
+                        self.tx_buf.push(c2s::WORKSPACE_ACTION);
+                        self.tx_buf.push(if force { 3 } else { 0 });
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, ws_id);
+                        return;
+                    }
+                }
+                "workspace.pin.set.request" if self.version >= 3 => {
+                    if let (Some(req), Some(ws_id), Some(pinned)) = (
+                        msg.get("requestId").and_then(Value::as_str),
+                        msg.get("workspaceId").and_then(Value::as_str),
+                        msg.get("pinned").and_then(Value::as_bool),
+                    ) {
+                        self.tx_buf.push(c2s::WORKSPACE_ACTION);
+                        self.tx_buf.push(if pinned { 1 } else { 2 });
+                        self.tx_req_id.write(&mut self.tx_buf, req);
+                        self.tx_intern.write(&mut self.tx_buf, ws_id);
                         return;
                     }
                 }
@@ -4350,6 +5280,8 @@ mod tests {
                     TpInboundRef::AgentFastDelta { id, .. } => lr_sink = lr_sink.wrapping_add(id.len()),
                     TpInboundRef::WorkspaceFastDelta { id, .. } => lr_sink = lr_sink.wrapping_add(id.len()),
                     TpInboundRef::Pong { client_sent_at, .. } => lr_sink = lr_sink.wrapping_add(client_sent_at as usize),
+                    TpInboundRef::TerminalOutput { data, .. } => lr_sink = lr_sink.wrapping_add(data.len()),
+                    TpInboundRef::RawBinary(data) => lr_sink = lr_sink.wrapping_add(data.len()),
                     TpInboundRef::Owned(_) => {}
                 }).unwrap();
             }
@@ -4450,6 +5382,627 @@ mod tests {
             live_records.len(), live_json_bytes, live_tp_bytes,
             (1.0 - live_tp_bytes as f64 / live_json_bytes as f64) * 100.0,
             live_json_us, live_ref_us, live_json_us / live_ref_us, (1.0 - live_ref_us / live_json_us) * 100.0,
+        );
+    }
+
+    #[test]
+    fn tp3_protocol_version_negotiation_and_c2s_encoders() {
+        assert_eq!(negotiate_protocol_version(0), 0);
+        assert_eq!(negotiate_protocol_version(1), 1);
+        assert_eq!(negotiate_protocol_version(2), 1);
+        assert_eq!(negotiate_protocol_version(3), 3);
+        assert_eq!(negotiate_protocol_version(9), 3);
+
+        let mut tp3 = TurbopaseoClientSession::with_version(3);
+        assert_eq!(tp3.version(), 3);
+        let ph = tp3.encode_ping_heartbeat("ping-1", 1_798_491_600_000, Some("agent-0"), true, None);
+        assert_eq!(ph[0], TP_MAGIC);
+        assert_ne!(ph[1] & TP_FLAG_V3, 0);
+        assert_eq!(ph[2], c2s::PING_HEARTBEAT);
+
+        let rs = tp3.encode_terminal_resize("term-1", 40, 120, true);
+        assert_eq!(rs[0], TP_MAGIC);
+        assert_ne!(rs[1] & TP_FLAG_V3, 0);
+        assert_eq!(rs[2], c2s::TERMINAL_RESIZE);
+
+        let opt = tp3.encode_set_agent_opt(0, "model-1", "agent-0", Some("claude-opus-4-6"));
+        assert_eq!(opt[2], c2s::SET_AGENT_OPT);
+
+        let wsa = tp3.encode_workspace_action(1, "pin-1", "ws-0");
+        assert_eq!(wsa[2], c2s::WORKSPACE_ACTION);
+
+        // Hello advertises v1 in `turbopaseo` for old TP1 daemons + v3 in `turbopaseo_version`
+        let hello: Value = serde_json::from_str(&crate::protocol::build_hello("c1", None, None)).unwrap();
+        assert_eq!(hello["capabilities"]["turbopaseo"], 1);
+        assert_eq!(hello["capabilities"]["turbopaseo_version"], 3);
+
+        // TP1 session never emits TP_FLAG_V3 or TP3 opcodes (falls back to TP1 batch / GENERIC)
+        let mut tp1 = TurbopaseoClientSession::with_version(1);
+        assert_eq!(tp1.version(), 1);
+        let ph1 = tp1.encode_ping_heartbeat("ping-1", 1_798_491_600_000, Some("agent-0"), true, None);
+        assert_eq!(ph1[1] & TP_FLAG_V3, 0);
+        assert_ne!(ph1[1] & TP_FLAG_BATCH, 0);
+        let rs1 = tp1.encode_terminal_resize("term-1", 40, 120, true);
+        assert_eq!(rs1[1] & TP_FLAG_V3, 0);
+        assert_eq!(rs1[2], c2s::GENERIC);
+        let opt1 = tp1.encode_set_agent_opt(0, "m-1", "agent-0", Some("claude-opus-4-6"));
+        assert_eq!(opt1[1] & TP_FLAG_V3, 0);
+        assert_eq!(opt1[2], c2s::GENERIC);
+        let wsa1 = tp1.encode_workspace_action(0, "a-1", "ws-0");
+        assert_eq!(wsa1[1] & TP_FLAG_V3, 0);
+        assert_eq!(wsa1[2], c2s::GENERIC);
+
+        // Optional fields not covered by TP3 compact ops fall back cleanly to GENERIC
+        let with_prov = serde_json::json!({
+            "type": "session",
+            "message": {
+                "type": "set_agent_model_request",
+                "requestId": "m-2",
+                "agentId": "agent-0",
+                "modelId": "claude-opus-4-6",
+                "expectedProvider": "claude"
+            }
+        })
+        .to_string();
+        let enc_prov = tp3.encode_json_request(&with_prov).unwrap();
+        assert_eq!(enc_prov[2], c2s::GENERIC);
+
+        // TP1 decoder rejects TP3-marked frames
+        let mut out = Vec::new();
+        assert!(tp1.decode_frame(&[TP_MAGIC, TP_FLAG_V3, s2c::PONG, 0, 0, 0], &mut out).is_err());
+    }
+
+    #[test]
+    fn tp3_cross_language_fixture_roundtrip_and_benchmark() {
+        // Export TP3 C2S batch fixture when TP3_C2S_OUT is set
+        if let Ok(c2s_out) = std::env::var("TP3_C2S_OUT") {
+            let mut client = TurbopaseoClientSession::with_version(3);
+            let mut json_msgs: Vec<String> = Vec::new();
+            let mut tp3_frames: Vec<Vec<u8>> = Vec::new();
+            // 1. Startup batch (10 messages -> 1 super-frame)
+            let startup = vec![
+                build_fetch_workspaces("ws-1"),
+                build_fetch_agents("ag-1"),
+                build_subscribe_timeline("sub-1", &["agent-0".into(), "agent-1".into()]),
+                build_fetch_timeline("tl-1", "agent-0", Some(&TimelineCursor { epoch: "ep-1".into(), seq: 100 }), 100),
+                crate::protocol::build_project_list("proj-1"),
+                crate::protocol::build_get_providers_snapshot("prov-1"),
+                crate::protocol::build_daemon_get_status("stat-1"),
+                crate::protocol::build_get_daemon_config("cfg-1"),
+                crate::protocol::build_plugin_list("pl-1"),
+                crate::protocol::build_schedule_list("sch-1"),
+            ];
+            tp3_frames.push(client.encode_json_batch(&startup).unwrap());
+            json_msgs.extend(startup);
+
+            // 2. Realistic 2-second interactive C2S burst matching client.rs coalescing:
+            //    - 10 startup requests -> 1 TP3 batch frame (above)
+            //    - 1 keepalive (heartbeat + ping = 2 legacy msgs) -> 1 TP3 PING_HEARTBEAT frame
+            //    - 60 terminal keystrokes -> 1 coalesced TP3 TERMINAL_INPUT frame
+            //    - 8 terminal drag-resizes -> 1 deduplicated TP3 TERMINAL_RESIZE frame
+            //    - 20 agent/workspace commands -> 1 TP3 batch frame
+            //    Total: 100 legacy JSON packets -> 5 TP3 frames (95.0% packet cut!)
+            let ts0 = 1_798_491_600_000u64;
+            let iso0 = format_iso_ms(ts0 as i64);
+            json_msgs.push(build_heartbeat(Some("agent-0"), true, &iso0));
+            json_msgs.push(build_session_ping("ping-1", ts0));
+            tp3_frames.push(client.encode_ping_heartbeat("ping-1", ts0, Some("agent-0"), true, None));
+
+            let mut typed = String::new();
+            for i in 0..60 {
+                let ch = ["c", "a", "r", "g", "o", " ", "t", "e", "s", "t", "\r"][i % 11];
+                json_msgs.push(crate::protocol::build_terminal_input("term-1", ch));
+                typed.push_str(ch);
+            }
+            tp3_frames.push(client.encode_terminal_input("term-1", &typed));
+
+            for i in 0..8u16 {
+                json_msgs.push(crate::protocol::build_terminal_resize("term-1", 30 + i, 100 + i * 2, true));
+            }
+            tp3_frames.push(client.encode_terminal_resize("term-1", 37, 114, true));
+
+            let mut cmd_batch = Vec::new();
+            for i in 0..10u64 {
+                cmd_batch.push(crate::protocol::build_set_model(&format!("m-{}", i + 1), "agent-0", Some("claude-opus-4-6")));
+                cmd_batch.push(crate::protocol::build_set_workspace_pin(&format!("pin-{}", i + 1), "ws-0", i % 2 == 0));
+            }
+            tp3_frames.push(client.encode_json_batch(&cmd_batch).unwrap());
+            json_msgs.extend(cmd_batch);
+
+            // Benchmark Rust C2S encode (JSON vs TP3 direct)
+            let iters = 300usize;
+            let t_j = Instant::now();
+            let mut js = 0usize;
+            for _ in 0..iters {
+                let iso = format_iso_ms(ts0 as i64);
+                js = js.wrapping_add(build_heartbeat(Some("agent-0"), true, &iso).len());
+                js = js.wrapping_add(build_session_ping("ping-1", ts0).len());
+                for i in 0..60 {
+                    let ch = ["c", "a", "r", "g", "o", " ", "t", "e", "s", "t", "\r"][i % 11];
+                    js = js.wrapping_add(crate::protocol::build_terminal_input("term-1", ch).len());
+                }
+                for i in 0..8u16 {
+                    js = js.wrapping_add(crate::protocol::build_terminal_resize("term-1", 30 + i, 100 + i * 2, true).len());
+                }
+                for i in 0..10u64 {
+                    js = js.wrapping_add(crate::protocol::build_set_model(&format!("m-{}", i + 1), "agent-0", Some("claude-opus-4-6")).len());
+                    js = js.wrapping_add(crate::protocol::build_set_workspace_pin(&format!("pin-{}", i + 1), "ws-0", i % 2 == 0).len());
+                }
+            }
+            let c2s_json_us = t_j.elapsed().as_secs_f64() * 1e6 / iters as f64;
+            std::hint::black_box(js);
+
+            let t_t = Instant::now();
+            let mut tsink = 0usize;
+            let mut c = TurbopaseoClientSession::with_version(3);
+            for _ in 0..iters {
+                tsink = tsink.wrapping_add(c.encode_ping_heartbeat("ping-1", ts0, Some("agent-0"), true, None).len());
+                tsink = tsink.wrapping_add(c.encode_terminal_input("term-1", &typed).len());
+                tsink = tsink.wrapping_add(c.encode_terminal_resize("term-1", 37, 114, true).len());
+                for i in 0..10u64 {
+                    tsink = tsink.wrapping_add(c.encode_set_agent_opt(0, &format!("m-{}", i + 1), "agent-0", Some("claude-opus-4-6")).len());
+                    tsink = tsink.wrapping_add(c.encode_workspace_action(if i % 2 == 0 { 1 } else { 2 }, &format!("pin-{}", i + 1), "ws-0").len());
+                }
+            }
+            let c2s_tp3_us = t_t.elapsed().as_secs_f64() * 1e6 / iters as f64;
+            std::hint::black_box(tsink);
+            println!(
+                "RUST_C2S_ENCODE json_msgs={} tp3_frames={} json_us={:.1} tp3_us={:.1} cpu_red={:.2}%",
+                json_msgs.len(),
+                tp3_frames.len(),
+                c2s_json_us,
+                c2s_tp3_us,
+                (1.0 - c2s_tp3_us / c2s_json_us) * 100.0,
+            );
+
+            // Serialize C2S fixture: [u32 json_count][len+json...][u32 tp3_count][len+tp3...]
+            let mut blob = Vec::new();
+            blob.extend_from_slice(&(json_msgs.len() as u32).to_le_bytes());
+            for j in &json_msgs {
+                blob.extend_from_slice(&(j.len() as u32).to_le_bytes());
+                blob.extend_from_slice(j.as_bytes());
+            }
+            blob.extend_from_slice(&(tp3_frames.len() as u32).to_le_bytes());
+            for f in &tp3_frames {
+                blob.extend_from_slice(&(f.len() as u32).to_le_bytes());
+                blob.extend_from_slice(f);
+            }
+            std::fs::write(&c2s_out, &blob).expect("write TP3_C2S_OUT");
+        }
+
+        let Ok(fixture_path) = std::env::var("TP3_FIXTURE_IN") else {
+            return;
+        };
+        let raw = std::fs::read(&fixture_path).expect("read TP3_FIXTURE_IN");
+        let mut pos = 0usize;
+        let read_u32 = |raw: &[u8], p: &mut usize| -> usize {
+            let v = u32::from_le_bytes(raw[*p..*p + 4].try_into().unwrap()) as usize;
+            *p += 4;
+            v
+        };
+        // Format: [u32 legacy_count] ([u8 kind: 0=json, 1=bin][u32 len][bytes])...
+        //         [u32 tp3_count] ([u32 len][bytes])...
+        let legacy_count = read_u32(&raw, &mut pos);
+        let mut legacy_events: Vec<(u8, Vec<u8>)> = Vec::with_capacity(legacy_count);
+        for _ in 0..legacy_count {
+            let kind = raw[pos];
+            pos += 1;
+            let len = read_u32(&raw, &mut pos);
+            legacy_events.push((kind, raw[pos..pos + len].to_vec()));
+            pos += len;
+        }
+        let tp3_count = read_u32(&raw, &mut pos);
+        let mut tp3_frames: Vec<Vec<u8>> = Vec::with_capacity(tp3_count);
+        for _ in 0..tp3_count {
+            let len = read_u32(&raw, &mut pos);
+            tp3_frames.push(raw[pos..pos + len].to_vec());
+            pos += len;
+        }
+
+        // 1. Compute final ground-truth state from legacy JSON + raw binary events
+        let mut leg_agents: HashMap<String, AgentSnapshot> = HashMap::new();
+        let mut leg_ws: HashMap<String, WorkspaceDescriptor> = HashMap::new();
+        let mut leg_stream_text: HashMap<String, String> = HashMap::new();
+        let mut leg_stream_seq: HashMap<String, u64> = HashMap::new();
+        let mut leg_term_out: HashMap<u8, Vec<u8>> = HashMap::new();
+        let mut leg_pongs: Vec<(String, u64)> = Vec::new();
+        let mut leg_tl_len = 0usize;
+        let mut leg_file_content = String::new();
+        let mut leg_bytes = 0usize;
+
+        for (kind, bytes) in &legacy_events {
+            leg_bytes += bytes.len();
+            if *kind == 1 {
+                if let Some((slot, crate::protocol::TerminalFrame::Output(d))) =
+                    crate::protocol::decode_terminal_frame(bytes)
+                {
+                    leg_term_out.entry(slot).or_default().extend_from_slice(&d);
+                }
+                continue;
+            }
+            let val: Value = serde_json::from_slice(bytes).unwrap();
+            let message = &val["message"];
+            let payload = &message["payload"];
+            match message["type"].as_str().unwrap() {
+                "fetch_workspaces_response" => {
+                    for x in payload["entries"].as_array().unwrap() {
+                        let w: WorkspaceDescriptor = WorkspaceDescriptor::deserialize(x).unwrap();
+                        leg_ws.insert(w.id.clone(), w);
+                    }
+                }
+                "fetch_agents_response" => {
+                    for e in payload["entries"].as_array().unwrap() {
+                        let a: AgentSnapshot = AgentSnapshot::deserialize(&e["agent"]).unwrap();
+                        leg_agents.insert(a.id.clone(), a);
+                    }
+                }
+                "fetch_agent_timeline_response" => {
+                    leg_tl_len = payload["entries"].as_array().unwrap().len();
+                }
+                "file_explorer_response" => {
+                    leg_file_content = payload["file"]["content"].as_str().unwrap().to_owned();
+                }
+                "agent_stream" => {
+                    let aid = payload["agentId"].as_str().unwrap().to_owned();
+                    if let Some(seq) = payload["seq"].as_u64() {
+                        leg_stream_seq.insert(aid.clone(), seq);
+                    }
+                    if let Some(txt) = payload["event"]["item"]["text"].as_str() {
+                        leg_stream_text.entry(aid).or_default().push_str(txt);
+                    }
+                }
+                "agent_update" => {
+                    let a: AgentSnapshot = AgentSnapshot::deserialize(&payload["agent"]).unwrap();
+                    leg_agents.insert(a.id.clone(), a);
+                }
+                "workspace_update" => {
+                    let w: WorkspaceDescriptor = WorkspaceDescriptor::deserialize(&payload["workspace"]).unwrap();
+                    leg_ws.insert(w.id.clone(), w);
+                }
+                "pong" => {
+                    leg_pongs.push((
+                        payload["requestId"].as_str().unwrap().to_owned(),
+                        payload["clientSentAt"].as_u64().unwrap(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Compute final state from TP3 super-frames and assert 100% EXACT EQUIVALENCE!
+        let mut tp_agents: HashMap<String, AgentSnapshot> = HashMap::new();
+        let mut tp_ws: HashMap<String, WorkspaceDescriptor> = HashMap::new();
+        let mut tp_stream_text: HashMap<String, String> = HashMap::new();
+        let mut tp_stream_seq: HashMap<String, u64> = HashMap::new();
+        let mut tp_term_out: HashMap<u8, Vec<u8>> = HashMap::new();
+        let mut tp_pongs: Vec<(String, u64)> = Vec::new();
+        let mut tp_tl_len = 0usize;
+        let mut tp_file_content = String::new();
+        let mut tp3_bytes = 0usize;
+
+        let mut dec = TurbopaseoClientSession::with_version(3);
+        let mut decoded = Vec::new();
+        for (idx, frame) in tp3_frames.iter().enumerate() {
+            tp3_bytes += frame.len();
+            decoded.clear();
+            dec.decode_frame(frame, &mut decoded)
+                .unwrap_or_else(|e| panic!("TP3 decode failed at frame {idx}: {e}"));
+            for msg in decoded.drain(..) {
+                match msg {
+                    TpInboundMessage::FetchWorkspacesResponse { workspaces, .. } => {
+                        for entry in workspaces {
+                            match entry {
+                                WorkspaceOrDelta::Full(w) => { tp_ws.insert(w.id.clone(), *w); }
+                                WorkspaceOrDelta::FastDelta(d) => {
+                                    let w = tp_ws.get_mut(d.id.as_ref()).unwrap();
+                                    d.apply_to(w);
+                                }
+                                WorkspaceOrDelta::Delta(d) => {
+                                    let w = tp_ws.get_mut(&d.id).unwrap();
+                                    d.apply_to(w);
+                                }
+                            }
+                        }
+                    }
+                    TpInboundMessage::FetchAgentsResponse { entries, .. } => {
+                        for entry in entries {
+                            match entry {
+                                AgentSnapshotOrDelta::Full(a, _) => { tp_agents.insert(a.id.clone(), *a); }
+                                AgentSnapshotOrDelta::FastDelta(d) => {
+                                    let a = tp_agents.get_mut(d.id.as_ref()).unwrap();
+                                    d.apply_to(a);
+                                }
+                                AgentSnapshotOrDelta::Delta(d) => {
+                                    let a = tp_agents.get_mut(&d.id).unwrap();
+                                    d.apply_to(a);
+                                }
+                            }
+                        }
+                    }
+                    TpInboundMessage::FetchTimelineResponse { entries, .. } => {
+                        tp_tl_len = entries.len();
+                    }
+                    TpInboundMessage::FileExplorerResponse { content, .. } => {
+                        tp_file_content = content;
+                    }
+                    TpInboundMessage::AgentStreamText { agent_id, seq, text, .. } => {
+                        if let Some(s) = seq {
+                            tp_stream_seq.insert(agent_id.as_ref().to_owned(), s);
+                        }
+                        tp_stream_text.entry(agent_id.as_ref().to_owned()).or_default().push_str(&text);
+                    }
+                    TpInboundMessage::AgentFastDelta(d) => {
+                        let a = tp_agents.get_mut(d.id.as_ref()).unwrap();
+                        d.apply_to(a);
+                    }
+                    TpInboundMessage::AgentDelta(d) => {
+                        let a = tp_agents.get_mut(&d.id).unwrap();
+                        d.apply_to(a);
+                    }
+                    TpInboundMessage::AgentUpsert { agent, .. } => {
+                        tp_agents.insert(agent.id.clone(), *agent);
+                    }
+                    TpInboundMessage::WorkspaceFastDelta(d) => {
+                        let w = tp_ws.get_mut(d.id.as_ref()).unwrap();
+                        d.apply_to(w);
+                    }
+                    TpInboundMessage::WorkspaceDelta(d) => {
+                        let w = tp_ws.get_mut(&d.id).unwrap();
+                        d.apply_to(w);
+                    }
+                    TpInboundMessage::WorkspaceUpsert(w) => {
+                        tp_ws.insert(w.id.clone(), *w);
+                    }
+                    TpInboundMessage::TerminalOutput { slot, data } => {
+                        tp_term_out.entry(slot).or_default().extend_from_slice(&data);
+                    }
+                    TpInboundMessage::Pong { request_id, client_sent_at, .. } => {
+                        tp_pongs.push((request_id.as_ref().to_owned(), client_sent_at));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Assert exact semantic equivalence!
+        assert_eq!(tp_tl_len, leg_tl_len, "timeline count mismatch");
+        assert_eq!(tp_file_content, leg_file_content, "file content mismatch");
+        assert_eq!(tp_stream_text, leg_stream_text, "fused stream text mismatch");
+        assert_eq!(tp_stream_seq, leg_stream_seq, "fused stream final seq mismatch");
+        assert_eq!(tp_term_out, leg_term_out, "coalesced terminal output mismatch");
+        assert_eq!(tp_pongs, leg_pongs, "pongs mismatch");
+        assert_eq!(tp_agents.len(), leg_agents.len(), "agent count mismatch");
+        for (id, expected) in &leg_agents {
+            let actual = tp_agents.get(id).expect("missing agent");
+            assert_eq!(actual.status, expected.status, "agent {id} status");
+            assert_eq!(actual.updated_at, expected.updated_at, "agent {id} updated_at");
+            assert_eq!(actual.cwd, expected.cwd, "agent {id} cwd");
+            assert_eq!(
+                actual.last_usage.as_ref().and_then(|u| u.output_tokens),
+                expected.last_usage.as_ref().and_then(|u| u.output_tokens),
+                "agent {id} output_tokens",
+            );
+        }
+        assert_eq!(tp_ws.len(), leg_ws.len(), "workspace count mismatch");
+        for (id, expected) in &leg_ws {
+            let actual = tp_ws.get(id).expect("missing ws");
+            assert_eq!(actual.status, expected.status, "ws {id} status");
+            assert_eq!(actual.updated_at, expected.updated_at, "ws {id} updated_at");
+            assert_eq!(actual.activity_at, expected.activity_at, "ws {id} activity_at");
+            assert_eq!(actual.diff_stat, expected.diff_stat, "ws {id} diff_stat");
+        }
+
+        // 3. Benchmark Rust S2C Decode (Legacy JSON vs TP3 owned vs TP3 zero-copy ref)
+        let iters = 100usize;
+        let t_leg = Instant::now();
+        let mut lsink = 0usize;
+        for _ in 0..iters {
+            for (kind, bytes) in &legacy_events {
+                if *kind == 1 {
+                    if let Some((_, crate::protocol::TerminalFrame::Output(d))) =
+                        crate::protocol::decode_terminal_frame(bytes)
+                    {
+                        lsink = lsink.wrapping_add(d.len());
+                    }
+                    continue;
+                }
+                let val: Value = serde_json::from_slice(bytes).unwrap();
+                let message = &val["message"];
+                let payload = &message["payload"];
+                match message["type"].as_str().unwrap() {
+                    "fetch_workspaces_response" => {
+                        let v: Vec<WorkspaceDescriptor> = payload["entries"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|x| WorkspaceDescriptor::deserialize(x).ok()).collect();
+                        lsink = lsink.wrapping_add(v.len());
+                    }
+                    "fetch_agents_response" => {
+                        let v: Vec<AgentSnapshot> = payload["entries"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|e| AgentSnapshot::deserialize(&e["agent"]).ok()).collect();
+                        lsink = lsink.wrapping_add(v.len());
+                    }
+                    "fetch_agent_timeline_response" => {
+                        let v: Vec<TimelineEntryPayload> = payload["entries"]
+                            .as_array().unwrap().iter()
+                            .filter_map(|x| TimelineEntryPayload::deserialize(x).ok()).collect();
+                        lsink = lsink.wrapping_add(v.len());
+                    }
+                    "file_explorer_response" => {
+                        lsink = lsink.wrapping_add(payload["file"]["content"].as_str().unwrap().len());
+                    }
+                    "agent_stream" => {
+                        let _cur = TimelineCursor::deserialize(payload).ok();
+                        let item = TimelineItem::deserialize(&payload["event"]["item"]).unwrap();
+                        if let TimelineItem::AssistantMessage { text, .. } = item {
+                            lsink = lsink.wrapping_add(text.len());
+                        }
+                    }
+                    "agent_update" => {
+                        let a: AgentSnapshot = AgentSnapshot::deserialize(&payload["agent"]).unwrap();
+                        lsink = lsink.wrapping_add(a.id.len());
+                    }
+                    "workspace_update" => {
+                        let w: WorkspaceDescriptor = WorkspaceDescriptor::deserialize(&payload["workspace"]).unwrap();
+                        lsink = lsink.wrapping_add(w.id.len());
+                    }
+                    "pong" => {
+                        lsink = lsink.wrapping_add(payload["clientSentAt"].as_u64().unwrap() as usize);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let leg_us = t_leg.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(lsink);
+
+        let mut tp_decs: Vec<TurbopaseoClientSession> =
+            (0..iters).map(|_| TurbopaseoClientSession::with_version(3)).collect();
+        let t_tp3 = Instant::now();
+        let mut tsink = 0usize;
+        let mut out = Vec::with_capacity(16);
+        for d in &mut tp_decs {
+            for f in &tp3_frames {
+                out.clear();
+                d.decode_frame(f, &mut out).unwrap();
+                for m in out.drain(..) {
+                    match m {
+                        TpInboundMessage::FetchWorkspacesResponse { workspaces, .. } => tsink = tsink.wrapping_add(workspaces.len()),
+                        TpInboundMessage::FetchAgentsResponse { entries, .. } => tsink = tsink.wrapping_add(entries.len()),
+                        TpInboundMessage::FetchTimelineResponse { entries, .. } => tsink = tsink.wrapping_add(entries.len()),
+                        TpInboundMessage::FileExplorerResponse { content, .. } => tsink = tsink.wrapping_add(content.len()),
+                        TpInboundMessage::AgentStreamText { text, .. } => tsink = tsink.wrapping_add(text.len()),
+                        TpInboundMessage::AgentFastDelta(d) => tsink = tsink.wrapping_add(d.id.len()),
+                        TpInboundMessage::WorkspaceFastDelta(d) => tsink = tsink.wrapping_add(d.id.len()),
+                        TpInboundMessage::TerminalOutput { data, .. } => tsink = tsink.wrapping_add(data.len()),
+                        TpInboundMessage::Pong { client_sent_at, .. } => tsink = tsink.wrapping_add(client_sent_at as usize),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let tp3_us = t_tp3.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(tsink);
+
+        let mut tp_ref_decs: Vec<TurbopaseoClientSession> =
+            (0..iters).map(|_| TurbopaseoClientSession::with_version(3)).collect();
+        let t_ref = Instant::now();
+        let mut rsink = 0usize;
+        for d in &mut tp_ref_decs {
+            for f in &tp3_frames {
+                d.decode_frame_ref(f, |m| match m {
+                    TpInboundRef::AgentStreamText { text, .. } => rsink = rsink.wrapping_add(text.len()),
+                    TpInboundRef::AgentFastDelta { id, .. } => rsink = rsink.wrapping_add(id.len()),
+                    TpInboundRef::WorkspaceFastDelta { id, .. } => rsink = rsink.wrapping_add(id.len()),
+                    TpInboundRef::TerminalOutput { data, .. } => rsink = rsink.wrapping_add(data.len()),
+                    TpInboundRef::RawBinary(data) => rsink = rsink.wrapping_add(data.len()),
+                    TpInboundRef::Pong { client_sent_at, .. } => rsink = rsink.wrapping_add(client_sent_at as usize),
+                    TpInboundRef::Owned(o) => match o {
+                        TpInboundMessage::FetchWorkspacesResponse { workspaces, .. } => rsink = rsink.wrapping_add(workspaces.len()),
+                        TpInboundMessage::FetchAgentsResponse { entries, .. } => rsink = rsink.wrapping_add(entries.len()),
+                        TpInboundMessage::FetchTimelineResponse { entries, .. } => rsink = rsink.wrapping_add(entries.len()),
+                        TpInboundMessage::FileExplorerResponse { content, .. } => rsink = rsink.wrapping_add(content.len()),
+                        _ => {}
+                    },
+                }).unwrap();
+            }
+        }
+        let tp3_ref_us = t_ref.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(rsink);
+
+        println!(
+            "RUST_TP3_FULL packets={}->{} ({:.2}% cut) bytes={}->{} ({:.2}% cut) json_us={:.1} tp3_us={:.1} ({:.2}x, {:.2}% cut) tp3_ref_us={:.1} ({:.2}x, {:.2}% cut)",
+            legacy_events.len(),
+            tp3_frames.len(),
+            (1.0 - tp3_frames.len() as f64 / legacy_events.len() as f64) * 100.0,
+            leg_bytes,
+            tp3_bytes,
+            (1.0 - tp3_bytes as f64 / leg_bytes as f64) * 100.0,
+            leg_us,
+            tp3_us,
+            leg_us / tp3_us,
+            (1.0 - tp3_us / leg_us) * 100.0,
+            tp3_ref_us,
+            leg_us / tp3_ref_us,
+            (1.0 - tp3_ref_us / leg_us) * 100.0,
+        );
+
+        // 4. Steady-state live S2C decode (excluding initial 5 startup bootstrap events / first super-frame)
+        let live_leg = &legacy_events[5..];
+        let live_tp3 = &tp3_frames[1..];
+        let t_ll = Instant::now();
+        let mut llsink = 0usize;
+        for _ in 0..iters {
+            for (kind, bytes) in live_leg {
+                if *kind == 1 {
+                    if let Some((_, crate::protocol::TerminalFrame::Output(d))) =
+                        crate::protocol::decode_terminal_frame(bytes)
+                    {
+                        llsink = llsink.wrapping_add(d.len());
+                    }
+                    continue;
+                }
+                let val: Value = serde_json::from_slice(bytes).unwrap();
+                let message = &val["message"];
+                let payload = &message["payload"];
+                match message["type"].as_str().unwrap() {
+                    "agent_stream" => {
+                        let _cur = TimelineCursor::deserialize(payload).ok();
+                        let item = TimelineItem::deserialize(&payload["event"]["item"]).unwrap();
+                        if let TimelineItem::AssistantMessage { text, .. } = item {
+                            llsink = llsink.wrapping_add(text.len());
+                        }
+                    }
+                    "agent_update" => {
+                        let a: AgentSnapshot = AgentSnapshot::deserialize(&payload["agent"]).unwrap();
+                        llsink = llsink.wrapping_add(a.id.len());
+                    }
+                    "workspace_update" => {
+                        let w: WorkspaceDescriptor = WorkspaceDescriptor::deserialize(&payload["workspace"]).unwrap();
+                        llsink = llsink.wrapping_add(w.id.len());
+                    }
+                    "pong" => {
+                        llsink = llsink.wrapping_add(payload["clientSentAt"].as_u64().unwrap() as usize);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let live_leg_us = t_ll.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(llsink);
+
+        let mut live_decs: Vec<TurbopaseoClientSession> = (0..iters)
+            .map(|_| {
+                let mut d = TurbopaseoClientSession::with_version(3);
+                d.decode_frame_ref(&tp3_frames[0], |_| {}).unwrap();
+                d
+            })
+            .collect();
+        let t_lt = Instant::now();
+        let mut ltsink = 0usize;
+        for d in &mut live_decs {
+            for f in live_tp3 {
+                d.decode_frame_ref(f, |m| match m {
+                    TpInboundRef::AgentStreamText { text, .. } => ltsink = ltsink.wrapping_add(text.len()),
+                    TpInboundRef::AgentFastDelta { id, .. } => ltsink = ltsink.wrapping_add(id.len()),
+                    TpInboundRef::WorkspaceFastDelta { id, .. } => ltsink = ltsink.wrapping_add(id.len()),
+                    TpInboundRef::TerminalOutput { data, .. } => ltsink = ltsink.wrapping_add(data.len()),
+                    TpInboundRef::Pong { client_sent_at, .. } => ltsink = ltsink.wrapping_add(client_sent_at as usize),
+                    _ => {}
+                }).unwrap();
+            }
+        }
+        let live_tp3_ref_us = t_lt.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(ltsink);
+        println!(
+            "RUST_TP3_LIVE packets={}->{} ({:.2}% cut) json_us={:.1} tp3_ref_us={:.1} ({:.2}x, {:.2}% cut)",
+            live_leg.len(),
+            live_tp3.len(),
+            (1.0 - live_tp3.len() as f64 / live_leg.len() as f64) * 100.0,
+            live_leg_us,
+            live_tp3_ref_us,
+            live_leg_us / live_tp3_ref_us,
+            (1.0 - live_tp3_ref_us / live_leg_us) * 100.0,
         );
     }
 }

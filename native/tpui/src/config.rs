@@ -689,6 +689,7 @@ pub struct AppConfig {
     pub desktop_alerts: bool,
     #[serde(default)]
     pub alerts: AlertsConfig,
+    pub budgets: crate::budgets::BudgetSettings,
     pub chat_display: ChatDisplay,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
@@ -767,6 +768,7 @@ impl Default for AppConfig {
             send_behavior: SendBehavior::Steer,
             desktop_alerts: true,
             alerts: AlertsConfig::default(),
+            budgets: crate::budgets::BudgetSettings::default(),
             chat_display: ChatDisplay::Full,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),

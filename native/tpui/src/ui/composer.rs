@@ -12,10 +12,10 @@ use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
     AppState, ExplorerTab, format_compact_count, plural, provider_name, relative_time,
 };
-use crate::tabs_layout::SplitAxis;
+use crate::tabs_layout::SplitPreset;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::{overview, pull_request, queue};
-use crate::ui::completions::Completions;
+use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
@@ -33,12 +33,47 @@ pub const DISC: f32 = 28.0;
 /// Side margin between the composer and its panel.
 pub const SIDE_MARGIN: f32 = 16.0;
 
+pub(super) struct DraggedSession(pub String);
+
+fn handle_session_drop(response: &egui::Response, ui: &Ui, state: &mut AppState, agent_id: &str) {
+    let Some(source) = response.dnd_hover_payload::<DraggedSession>() else {
+        return;
+    };
+    if source.0 == agent_id {
+        return;
+    }
+    let Some(reference) = session_reference(state, &source.0) else {
+        return;
+    };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+    ui.painter().rect_stroke(
+        response.rect,
+        CornerRadius::same(18),
+        Stroke::new(1.0, state.palette.border_focus),
+        StrokeKind::Inside,
+    );
+    if ui.input(|i| i.pointer.primary_released())
+        && response.dnd_release_payload::<DraggedSession>().is_some()
+    {
+        if state.composer_text.ends_with(|c: char| !c.is_whitespace()) {
+            state.composer_text.push(' ');
+        }
+        state.composer_text.push_str(&reference);
+        state.composer_text.push(' ');
+        state.history_cursor = None;
+        state.cursor_to_end = true;
+        state.focus_composer = true;
+        ui.ctx().request_repaint();
+    }
+}
+
 /// One toolbar select: what it shows, and what it says when there is only room for its icon.
 pub struct Pill<'a> {
     pub icon: Icon,
     pub text: std::borrow::Cow<'a, str>,
     pub tooltip: String,
     pub tint: Option<Color32>,
+    pub gauge: Option<(f32, Color32)>,
 }
 
 /// Where the message box goes in the panel: centred, at most as wide as the conversation.
@@ -138,7 +173,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             )
         })
         .unwrap_or_default();
-    let can_switch = state.supports_provider_switching() && !state.providers.is_empty();
+    let can_switch = state.supports_provider_switching()
+        && state.providers.iter().any(|entry| entry.enabled != Some(false));
     let staged_switch = state.staged_switches.get(&agent_id).cloned();
     let (provider, current_model, current_mode, current_thinking, modes) =
         if let Some(ref sw) = staged_switch {
@@ -282,15 +318,23 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 show_alias_preview(ui, &p, preview);
             }
             show_dictation_strip(ui, state, &p);
-            if state.broadcast.active && !broadcast_targets.is_empty() {
+            let broadcasting = state.broadcast.active && !broadcast_targets.is_empty();
+            if broadcasting {
                 if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {
                     broadcast_action = Some(act);
                 }
             }
-            let frame = composer_frame(&p, is_focused, pad_v)
+            let base_frame = if broadcasting {
+                let mut f = composer_frame(&p, is_focused, pad_v);
+                f.stroke = Stroke::new(1.0, p.accent_bright.gamma_multiply(if is_focused { 0.85 } else { 0.55 }));
+                f
+            } else {
+                composer_frame(&p, is_focused, pad_v)
+            };
+            let frame = base_frame
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    show_attachments(ui, &mut state.pasted_images, &p);
+                    show_attachments(ui, &mut state.pasted_images, &p, composer_id);
                     let keys = show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
                     trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
@@ -411,6 +455,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             mode: current_mode.as_deref(),
                             accounts: &accounts,
                             account: account_id,
+                            session_metrics: state.agents.get(&agent_id).map_or(&[], |agent| {
+                                agent.snapshot.session_metrics.as_slice()
+                            }),
                             follows_default: agent_route.as_ref().is_none_or(|r| !r.pinned),
                             daybreak: daybreak.as_ref(),
                             aot_selects: &aot_selects,
@@ -424,6 +471,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut aot_event,
                     );
                 });
+            handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();
                 state.dispatch_aot_event(&pid, &ev, &ctx);
@@ -445,6 +493,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.config.save();
         }
         Some(PillAction::Resources) => state.open_view(crate::state::ActiveView::Processes),
+        Some(PillAction::Budgets) => {
+            crate::ui::settings::open_budgets_section();
+            state.open_view(crate::state::ActiveView::Settings);
+        }
         Some(PillAction::Changes) => {
             state.focus_mode = false;
             state.show_right_explorer = true;
@@ -457,13 +509,28 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     }
     match broadcast_action {
         Some(BroadcastAction::Toggle(id)) => state.toggle_broadcast_target(&id),
+        Some(BroadcastAction::FocusTab(id)) => state.select_agent(id),
         Some(BroadcastAction::Remove(id)) => state.broadcast.remove_target(&id),
         Some(BroadcastAction::AllOpenTabs) => state.broadcast_to_open_tabs(),
         Some(BroadcastAction::AllSplitPanes) => state.broadcast_to_split_panes(),
         Some(BroadcastAction::Group(gid)) => state.broadcast_to_group(&gid),
-        Some(BroadcastAction::SplitTargets) => {
+        Some(BroadcastAction::SplitTargets(preset)) => {
             let targets = state.broadcast_valid_targets();
-            state.split_agents(targets, SplitAxis::Horizontal);
+            state.apply_split_preset(targets, preset);
+        }
+        Some(BroadcastAction::StopRunning) => {
+            let running_ids: Vec<String> = state
+                .broadcast_valid_targets()
+                .into_iter()
+                .filter(|id| state.agents.get(id).is_some_and(|a| a.snapshot.is_running()))
+                .collect();
+            let count = running_ids.len();
+            for id in running_ids {
+                state.stop_agent(id);
+            }
+            if count > 0 {
+                state.show_toast(format!("Stopping {}", plural(count, "agent")));
+            }
         }
         Some(BroadcastAction::Clear) => state.clear_broadcast(),
         None => {}
@@ -623,6 +690,7 @@ fn aot_select_tooltip(sel: &crate::plugin_aot::ComposerSelect<'_>) -> String {
 
 /// Where the pills above the composer lead.
 enum PillAction {
+    Budgets,
     Resources,
     Steps(AgentStepsLevel),
     Changes,
@@ -632,15 +700,17 @@ enum PillAction {
 
 enum BroadcastAction {
     Toggle(String),
+    FocusTab(String),
     Remove(String),
     AllOpenTabs,
     AllSplitPanes,
     Group(String),
-    SplitTargets,
+    SplitTargets(SplitPreset),
+    StopRunning,
     Clear,
 }
 
-/// Shows the active multi-send target strip above the composer frame.
+/// Shows the active multi-send mission-control strip above the composer frame.
 fn show_broadcast_bar(
     ui: &mut Ui,
     state: &AppState,
@@ -656,8 +726,26 @@ fn show_broadcast_bar(
     );
     row.spacing_mut().item_spacing = Vec2::splat(6.0);
 
-    // Leading status badge
-    let header_text = format!("Multi-send ({})", targets.len());
+    let mut running_count = 0usize;
+    let mut asking_count = 0usize;
+    for id in targets {
+        if let Some(entry) = state.agents.get(id) {
+            match entry.snapshot.agent_status() {
+                AgentStatus::Running => running_count += 1,
+                AgentStatus::NeedsInput => asking_count += 1,
+                _ => {}
+            }
+        }
+    }
+
+    // Leading status badge with live cohort pulse
+    let header_text = if asking_count > 0 {
+        format!("Multi-send · {} ({asking_count} waiting)", targets.len())
+    } else if running_count > 0 {
+        format!("Multi-send · {} ({running_count} running)", targets.len())
+    } else {
+        format!("Multi-send · {}", targets.len())
+    };
     let font = ui_font(Weight::Medium, 12.0);
     let galley = row
         .painter()
@@ -671,28 +759,29 @@ fn show_broadcast_bar(
         p.accent_bright,
     );
 
-    // Removable target chips
+    // Interactive target chips: click body to jump to tab, click X to remove from multi-send
     const MAX_CHIPS: usize = 6;
     for id in targets.iter().take(MAX_CHIPS) {
         let Some(entry) = state.agents.get(id) else {
             continue;
         };
+        let is_active = state.selected_agent_id.as_deref() == Some(id.as_str());
         let title = entry.snapshot.display_title();
-        let chip_font = ui_font(Weight::Regular, 12.0);
+        let chip_font = ui_font(if is_active { Weight::Medium } else { Weight::Regular }, 12.0);
         let title_w = row
             .painter()
             .layout_no_wrap(title.to_owned(), chip_font.clone(), p.foreground)
             .size()
             .x
             .min(120.0);
-        let chip_w = 12.0 + title_w + 16.0;
-        let (crect, resp, _) = pill_frame(&mut row, p, chip_w, false);
+        let chip_w = 16.0 + title_w + 18.0;
+        let (crect, resp, _) = pill_frame(&mut row, p, chip_w, is_active);
         let ccy = crect.center().y;
         let status = entry.snapshot.agent_status();
         if status != AgentStatus::Idle {
             paint_status_indicator(
                 row.painter(),
-                Pos2::new(crect.left() + 4.0, ccy),
+                Pos2::new(crect.left() + 5.0, ccy),
                 status,
                 p,
                 state.anim_time(),
@@ -703,26 +792,30 @@ fn show_broadcast_bar(
                 .group_of(id)
                 .map_or(p.accent_bright, |g| g.color.color(p.dark));
             row.painter()
-                .circle_filled(Pos2::new(crect.left() + 4.0, ccy), 3.0, dot_color);
+                .circle_filled(Pos2::new(crect.left() + 5.0, ccy), 3.0, dot_color);
         }
         paint_truncated_text(
             row.painter(),
-            crect.left() + 12.0,
+            crect.left() + 16.0,
             ccy,
             title_w + 1.0,
             title,
             chip_font,
             p.foreground,
         );
-        paint_icon(
-            &row,
-            Icon::X,
-            Pos2::new(crect.right() - 5.0, ccy),
-            11.0,
-            p.foreground_muted,
-        );
-        if tooltip(resp, p, &format!("Remove {title} from multi-send"), None).clicked() {
+        let close_center = Pos2::new(crect.right() - 5.0, ccy);
+        let close_hit = Rect::from_center_size(close_center, Vec2::splat(16.0));
+        let close_resp = row.interact(close_hit, row.scope_id().with(("bc_rm", id)), Sense::click());
+        let close_tint = if close_resp.hovered() {
+            p.foreground
+        } else {
+            p.foreground_muted
+        };
+        paint_icon(&row, Icon::X, close_center, 11.0, close_tint);
+        if tooltip(close_resp, p, &format!("Remove {title} from multi-send"), None).clicked() {
             action = Some(BroadcastAction::Remove(id.clone()));
+        } else if tooltip(resp, p, &format!("Focus {title}"), None).clicked() {
+            action = Some(BroadcastAction::FocusTab(id.clone()));
         }
     }
     if targets.len() > MAX_CHIPS {
@@ -738,21 +831,55 @@ fn show_broadcast_bar(
         );
     }
 
-    // Quick Split button for broadcast targets
+    // One-click Stop All when 2+ targeted tabs are running
+    if running_count >= 2 {
+        let stop_label = format!("Stop {running_count}");
+        let stop_g = row
+            .painter()
+            .layout_no_wrap(stop_label, font.clone(), p.status_danger);
+        let (strect, stresp, _) = pill_frame(&mut row, p, 14.0 + 4.0 + stop_g.size().x, false);
+        let stcy = strect.center().y;
+        paint_icon(&row, Icon::CircleStop, Pos2::new(strect.left() + 7.0, stcy), 12.0, p.status_danger);
+        row.painter().galley(
+            Pos2::new(strect.left() + 18.0, row_galley_top(row.painter(), stcy, &stop_g)),
+            stop_g,
+            p.status_danger,
+        );
+        if tooltip(stresp, p, "Stop all running multi-send agents", None).clicked() {
+            action = Some(BroadcastAction::StopRunning);
+        }
+    }
+
+    // Smart Split / Grid button for broadcast targets
     if targets.len() >= 2 {
+        let (preset, label, icon, tip) = if targets.len() >= 3 {
+            (
+                SplitPreset::Grid2x2,
+                "Grid",
+                Icon::Blocks,
+                "View all multi-send tabs in a 2×2 grid",
+            )
+        } else {
+            (
+                SplitPreset::SideBySide,
+                "Split",
+                Icon::Columns2,
+                "Show these tabs side by side",
+            )
+        };
         let split_g = row
             .painter()
-            .layout_no_wrap("Split".into(), font.clone(), p.foreground);
+            .layout_no_wrap(label.into(), font.clone(), p.foreground);
         let (srect, sresp, _) = pill_frame(&mut row, p, 14.0 + 4.0 + split_g.size().x, false);
         let scy = srect.center().y;
-        paint_icon(&row, Icon::Columns2, Pos2::new(srect.left() + 7.0, scy), 12.0, p.foreground_muted);
+        paint_icon(&row, icon, Pos2::new(srect.left() + 7.0, scy), 12.0, p.foreground_muted);
         row.painter().galley(
             Pos2::new(srect.left() + 18.0, row_galley_top(row.painter(), scy, &split_g)),
             split_g,
             p.foreground,
         );
-        if tooltip(sresp, p, "View all multi-send tabs side-by-side", None).clicked() {
-            action = Some(BroadcastAction::SplitTargets);
+        if tooltip(sresp, p, tip, None).clicked() {
+            action = Some(BroadcastAction::SplitTargets(preset));
         }
     }
 
@@ -878,7 +1005,7 @@ fn show_broadcast_picker(
 
             if state.is_split() {
                 let split_count = state.split_visible_agents().len();
-                let split_label = format!("All split panes ({split_count})");
+                let split_label = format!("All panes ({split_count})");
                 if menu_row(
                     ui,
                     p,
@@ -1146,6 +1273,17 @@ fn show_status_pills(
             action = Some(PillAction::Changes);
         }
     }
+    let budgets = state.config.budgets;
+    if budgets.enabled()
+        && let Some(label) = state.agents.get(agent_id)
+            .and_then(|agent| budgets.reached(&agent.snapshot).label())
+    {
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::CircleAlert), label.to_owned())], false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        if tooltip(resp, p, "Open budget settings", None).clicked() {
+            action = Some(PillAction::Budgets);
+        }
+    }
     pull_request::show_pill(ui, state, p);
     action
 }
@@ -1263,6 +1401,7 @@ struct AgentSettings<'a> {
     mode: Option<&'a str>,
     accounts: &'a [&'a SubscriptionAccount],
     account: Option<&'a str>,
+    session_metrics: &'a [crate::protocol::AgentMetric],
     follows_default: bool,
     daybreak: Option<&'a DaybreakState>,
     aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
@@ -1336,6 +1475,7 @@ fn show_agent_settings(
                 format!("Switch provider (current: {provider_name_label})")
             },
             tint: agent.staged.then_some(p.accent_bright),
+            gauge: None,
         });
         pills.len() - 1
     });
@@ -1349,6 +1489,7 @@ fn show_agent_settings(
             text: std::borrow::Cow::Borrowed(model_text),
             tooltip: format!("Model, from {provider_name_label}"),
             tint: None,
+            gauge: None,
         });
         pills.len() - 1
     };
@@ -1369,6 +1510,7 @@ fn show_agent_settings(
             tooltip: format!("Thinking: {text}"),
             text,
             tint: None,
+            gauge: None,
         });
         pills.len() - 1
     });
@@ -1384,6 +1526,7 @@ fn show_agent_settings(
             text: std::borrow::Cow::Borrowed(text),
             tooltip: format!("Mode: {text}"),
             tint: None,
+            gauge: None,
         });
         pills.len() - 1
     });
@@ -1391,24 +1534,26 @@ fn show_agent_settings(
         Some(id) => agent.accounts.iter().find(|a| a.id == id),
         None => agent.accounts.iter().find(|a| a.is_default),
     };
+    let active_api = account.filter(|a| a.is_api() && agent.account == Some(a.id.as_str()));
     let account_at = (!agent.accounts.is_empty()).then(|| {
-        let used = account.and_then(|a| a.max_used_percent());
+        let used = account.filter(|a| !a.is_api()).and_then(|a| a.max_used_percent());
         let base = account.map_or("Account", |a| a.label.as_str());
         let text = match used {
             Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}%")),
             None => std::borrow::Cow::Borrowed(base),
         };
         pills.push(Pill {
-            icon: Icon::CircleUserRound,
+            icon: if account.is_some_and(|a| a.is_api()) { Icon::KeyRound } else { Icon::CircleUserRound },
             text,
             tooltip: match account {
                 Some(acc) => {
-                    let detail = account_detail(acc);
+                    let detail = chat_account_detail(agent, acc);
                     format!("Account: {base} · {detail}")
                 }
                 None => format!("Account: {base}"),
             },
             tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
+            gauge: used.map(|pct| quota_gauge(p, pct)),
         });
         pills.len() - 1
     });
@@ -1424,18 +1569,21 @@ fn show_agent_settings(
                 } else {
                     sel.shown
                 };
+                let pct = parse_trailing_percent(label_text);
                 let tint = if icon == Icon::CircleAlert {
                     Some(p.status_warning)
                 } else {
-                    parse_trailing_percent(label_text)
-                        .and_then(usage_tone)
-                        .map(|tone| tone.color(p))
+                    pct.and_then(usage_tone).map(|tone| tone.color(p))
                 };
+                let gauge = (icon != Icon::CircleAlert)
+                    .then(|| pct.map(|used| quota_gauge(p, used)))
+                    .flatten();
                 pills.push(Pill {
                     icon,
                     text: std::borrow::Cow::Borrowed(label_text),
                     tooltip: aot_select_tooltip(&sel),
                     tint,
+                    gauge,
                 });
                 Some((pills.len() - 1, pid.as_str(), item_id.as_str(), sel))
             })
@@ -1468,12 +1616,14 @@ fn show_agent_settings(
             } else {
                 None
             },
+            gauge: None,
         });
         pills.len() - 1
     });
     let widths = fit_pills(ui, &pills);
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
+        gauge: pills[i].gauge,
         tooltip: &pills[i].tooltip,
         max_text_width: widths[i],
         menu_width: 220.0,
@@ -1486,8 +1636,12 @@ fn show_agent_settings(
         let mut provider_style = style(i);
         provider_style.menu_width = 220.0;
         select(ui, p, "composer_provider", text(i), provider_style, |ui| {
-            for entry in agent.providers {
-                let usable = entry.enabled.unwrap_or(true) && entry.error.is_none();
+            for entry in agent
+                .providers
+                .iter()
+                .filter(|entry| entry.enabled != Some(false))
+            {
+                let usable = entry.error.is_none();
                 let label = provider_name(agent.providers, &entry.provider);
                 let detail = if !usable {
                     "Unavailable"
@@ -1586,10 +1740,17 @@ fn show_agent_settings(
         };
         if need_details {
             let rows = agent.accounts.iter().zip(&details);
-            account_style.menu_width = menu_width(ui, rows.map(|(a, d)| (&*a.label, &**d)));
+            account_style.menu_width = menu_width(ui, rows.map(|(a, d)| (&*a.label, &**d))) + 22.0;
+            if active_api.is_some() {
+                account_style.menu_width = account_style.menu_width.max(280.0);
+            }
         }
         select(ui, p, "composer_account", text(i), account_style, |ui| {
+            if let Some(active) = active_api {
+                show_api_session_summary(ui, p, active, agent.session_metrics);
+            }
             let row = MenuRow {
+                icon: Some(Icon::Undo2),
                 label: "Follow the default",
                 selected: agent.follows_default,
                 ..Default::default()
@@ -1599,7 +1760,17 @@ fn show_agent_settings(
             }
             menu_separator(ui, p);
             for (account, detail) in agent.accounts.iter().zip(&details) {
+                let gauge = (!account.is_api())
+                    .then(|| account.max_used_percent())
+                    .flatten()
+                    .map(|pct| quota_gauge(p, pct));
                 let row = MenuRow {
+                    icon: gauge.is_none().then_some(if account.is_api() {
+                        Icon::KeyRound
+                    } else {
+                        Icon::CircleUserRound
+                    }),
+                    gauge,
                     label: &account.label,
                     detail,
                     selected: !agent.follows_default && agent.account == Some(account.id.as_str()),
@@ -1613,13 +1784,17 @@ fn show_agent_settings(
     }
     for (i, pid, item_id, sel) in aot_select_entries {
         let mut sel_style = style(i);
+        let has_gauges = sel
+            .options
+            .iter()
+            .any(|o| parse_max_percent(&o.detail).is_some());
         if !sel.options.is_empty() {
             sel_style.menu_width = menu_width(
                 ui,
                 sel.options
                     .iter()
                     .map(|o| (o.label.as_str(), o.detail.as_str())),
-            );
+            ) + if has_gauges { 22.0 } else { 0.0 };
         }
         ui.add_enabled_ui(!sel.disabled, |ui| {
             select(
@@ -1637,8 +1812,25 @@ fn show_agent_settings(
                         });
                         ui.add_space(6.0);
                     }
-                    for opt in sel.options {
+                    for (idx, opt) in sel.options.iter().enumerate() {
+                        if idx > 0 && opt.value == "manage" {
+                            menu_separator(ui, p);
+                        }
+                        let gauge = has_gauges
+                            .then(|| parse_max_percent(&opt.detail).map(|pct| quota_gauge(p, pct)))
+                            .flatten();
+                        let icon = if has_gauges && gauge.is_none() {
+                            Some(match opt.value.as_str() {
+                                "manage" => Icon::Users,
+                                "follow" => Icon::Undo2,
+                                _ => Icon::CircleUserRound,
+                            })
+                        } else {
+                            None
+                        };
                         let row = MenuRow {
+                            icon,
+                            gauge,
                             label: &opt.label,
                             detail: &opt.detail,
                             selected: opt.value == sel.value,
@@ -1738,25 +1930,107 @@ fn toggle_pill(
     resp
 }
 
-/// What a menu says next to an account.
+fn chat_account_detail(agent: &AgentSettings<'_>, account: &SubscriptionAccount) -> String {
+    let mut detail = account_detail(account);
+    if account.is_api() && agent.account == Some(account.id.as_str()) {
+        for (label, value) in api_session_metrics(agent.session_metrics) {
+            if let Some(value) = value {
+                detail.push_str(&format!(" · Session {label}: {value}"));
+            }
+        }
+    }
+    detail
+}
+
+fn api_session_metrics(metrics: &[crate::protocol::AgentMetric]) -> [(&'static str, Option<&str>); 2] {
+    let value = |label| {
+        metrics.iter().find(|metric| metric.label == label).map(|metric| metric.value.as_str())
+    };
+    [
+        ("Tokens", value("Total tokens").or_else(|| value("Tokens"))),
+        ("Cost", value("Cost")),
+    ]
+}
+
+fn show_api_session_summary(
+    ui: &mut Ui,
+    p: &Palette,
+    account: &SubscriptionAccount,
+    metrics: &[crate::protocol::AgentMetric],
+) {
+    let metrics = api_session_metrics(metrics);
+    let count = metrics.iter().filter(|(_, value)| value.is_some()).count();
+    let width = if ui.is_sizing_pass() { 248.0 } else { ui.available_width() };
+    let height = if count == 0 { 51.0 } else { 73.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(height)), Sense::hover());
+    let painter = ui.painter();
+    let card = rect.shrink2(Vec2::new(2.0, 3.0));
+    painter.rect_filled(card, CornerRadius::same(7), p.accent.gamma_multiply(0.09));
+    painter.rect_stroke(
+        card,
+        CornerRadius::same(7),
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    let left = card.left() + 10.0;
+    let title_y = card.top() + ui_row(12.0);
+    paint_icon(ui, Icon::KeyRound, Pos2::new(left + 6.0, title_y), 12.0, p.accent_bright);
+    paint_truncated_text(
+        painter, left + 19.0, title_y, card.width() - 39.0,
+        &format!("This chat · {}", account.label), ui_font(Weight::Medium, 11.0), p.foreground,
+    );
+    if count == 0 {
+        painter.text(
+            Pos2::new(left, card.top() + ui_row(32.0)), egui::Align2::LEFT_CENTER,
+            "No session usage reported", ui_font(Weight::Regular, 11.0), p.foreground_muted,
+        );
+        return;
+    }
+    let cell_width = (card.width() - 20.0) / count as f32;
+    for (index, (label, value)) in metrics.into_iter()
+        .filter_map(|(label, value)| value.map(|value| (label, value)))
+        .enumerate()
+    {
+        let x = left + index as f32 * cell_width;
+        painter.text(
+            Pos2::new(x, card.top() + ui_row(33.0)), egui::Align2::LEFT_CENTER,
+            label, ui_font(Weight::Regular, 11.0), p.foreground_muted,
+        );
+        paint_truncated_text(
+            painter, x, card.top() + ui_row(51.0), cell_width - 6.0, value,
+            ui_mono(14.0), p.foreground,
+        );
+    }
+}
+
+/// Account details shared by the chat and new-workspace pickers.
 pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
-    if let Some(problem) = account.problem() {
+    let problem = account.problem();
+    if account.is_api() {
+        let mut detail = String::from("API account");
+        if let Some(problem) = problem {
+            detail.push_str(&format!(" · {problem}"));
+        }
+        if let Some(spent) = account.spent {
+            let cost = super::better_paseo::format_cost(spent);
+            detail.push_str(&format!(" · {cost} est. this billing cycle"));
+        }
+        return detail;
+    }
+    if let Some(problem) = problem {
         return problem;
     }
-    if let Some(usage) = &account.usage {
-        let mut windows: Vec<_> = usage
-            .windows
-            .iter()
-            .filter(|w| w.rank() <= 1 && !w.label.is_empty())
-            .collect();
-        windows.sort_by_key(|w| w.rank());
-        if !windows.is_empty() {
-            return windows
-                .into_iter()
-                .map(|w| format!("{} {:.0}%", w.label, w.used_percent))
-                .collect::<Vec<_>>()
-                .join(" · ");
-        }
+    let mut windows: Vec<_> = account
+        .summary_windows()
+        .filter(|window| (account.family == "antigravity" || window.rank() <= 1) && !window.label.is_empty())
+        .collect();
+    windows.sort_by_key(|window| window.rank());
+    if !windows.is_empty() {
+        return windows
+            .into_iter()
+            .map(|window| format!("{} {:.0}%", window.label, window.used_percent))
+            .collect::<Vec<_>>()
+            .join(" · ");
     }
     match account.max_used_percent() {
         Some(used) => format!("{used:.0}% used"),
@@ -1772,6 +2046,34 @@ fn parse_trailing_percent(text: &str) -> Option<f64> {
         return None;
     }
     digits.parse::<f64>().ok()
+}
+
+/// Extracts the highest percentage mentioned in a usage summary (e.g. `"5-hour 42% · Weekly 80%"` -> `Some(80.0)`).
+fn parse_max_percent(text: &str) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    let bytes = text.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'%' || idx == 0 {
+            continue;
+        }
+        let mut start = idx;
+        while start > 0 && bytes[start - 1].is_ascii_digit() {
+            start -= 1;
+        }
+        if start < idx
+            && let Ok(val) = text[start..idx].parse::<f64>()
+        {
+            best = Some(best.map_or(val, |prev| prev.max(val)));
+        }
+    }
+    best
+}
+
+/// Radial quota gauge fraction (`0.0..=1.0`) and color matching `usage_tone`.
+pub(crate) fn quota_gauge(p: &Palette, used_percent: f64) -> (f32, Color32) {
+    let frac = (used_percent / 100.0).clamp(0.0, 1.0) as f32;
+    let color = usage_tone(used_percent).map_or_else(|| p.meter(), |tone| tone.fill(p));
+    (frac, color)
 }
 
 /// Amber from 75% of a limit, red from 90%.
@@ -1871,65 +2173,84 @@ pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, fiel
     }
 }
 
-pub fn show_attachments(ui: &mut Ui, images: &mut Vec<crate::clipboard::PastedImage>, p: &Palette) {
-    const SIZE: f32 = 56.0;
+pub fn show_attachments(ui: &mut Ui, images: &mut Vec<crate::clipboard::PastedImage>, p: &Palette, field: egui::Id) {
     if images.is_empty() {
         return;
     }
     let mut remove = None;
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(4, 0))
+    egui::ScrollArea::vertical()
+        .id_salt("composer_attachments")
+        .max_height(2.0 * THUMBNAIL_HEIGHT + 8.0)
+        .auto_shrink([false, true])
+        .stick_to_bottom(true)
         .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            let width = (ui.available_width() - 8.0).max(0.0);
+            let start = ui.cursor().min + Vec2::new(4.0, 0.0);
+            let bounds = Rect::from_min_size(start, Vec2::new(width, THUMBNAIL_HEIGHT));
+            let layout = egui::Layout::left_to_right(Align::Center).with_main_wrap(true);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bounds).layout(layout), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                 for (idx, img) in images.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::click());
+                    let (size, content) = thumbnail_size(img.width, img.height);
+                    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::ZoomIn);
+                    let active = resp.hovered() || resp.has_focus();
+                    let label = format!("Preview image {}  ·  {} × {}", idx + 1, img.width, img.height);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
                     let radius = CornerRadius::same(8);
+                    ui.painter().rect_filled(rect, radius, p.surface0);
                     egui::Image::from_bytes(
                         std::borrow::Cow::Owned(img.uri.clone()),
                         egui::load::Bytes::Shared(std::sync::Arc::clone(&img.png_bytes)),
                     )
-                    .uv(cover_uv(img.width as f32, img.height as f32))
                     .corner_radius(radius)
-                    .paint_at(ui, rect);
+                    .paint_at(ui, Rect::from_center_size(rect.center(), content));
                     ui.painter().rect_stroke(
                         rect,
                         radius,
-                        Stroke::new(1.0, p.border_accent),
+                        if active { Stroke::new(2.0, p.accent_bright) } else { Stroke::new(1.0, p.border_accent) },
                         StrokeKind::Inside,
                     );
-                    let center = Pos2::new(rect.right() - 11.0, rect.top() + 11.0);
-                    ui.painter()
-                        .circle_filled(center, 9.0, Color32::from_gray(24));
-                    paint_icon(ui, Icon::X, center, 12.0, Color32::WHITE);
-                    let close = Rect::from_center_size(center, Vec2::splat(18.0));
-                    let id = ui.scope_id().with(("remove_image", idx));
+                    let center = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
+                    let close = Rect::from_center_size(center, Vec2::splat(24.0));
+                    let id = ui.scope_id().with(("remove_image", img.id));
                     let close = ui
                         .interact(close, id, Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if tooltip(close, p, "Remove", None).clicked() {
+                    let fill = if close.hovered() || close.has_focus() {
+                        p.destructive
+                    } else {
+                        Color32::from_black_alpha(190)
+                    };
+                    ui.painter().circle_filled(center, 9.0, fill);
+                    paint_icon(ui, Icon::X, center, 12.0, Color32::WHITE);
+                    close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Remove image"));
+                    if tooltip(close, p, "Remove image", None).clicked() {
                         remove = Some(idx);
+                    } else if resp.clicked() {
+                        crate::media::preview_attachments(ui.ctx(), images, idx, field);
                     }
                     let copy = || crate::media::copy_image(ui.ctx(), &img.uri, Some(&img.png_bytes));
                     crate::media::image_menu(&resp, p, copy);
-                    let size = format!("{} × {}", img.width, img.height);
-                    tooltip(resp, p, &size, None);
+                    tooltip(resp, p, &label, None);
                 }
             });
         });
     ui.add_space(10.0);
     if let Some(idx) = remove {
         images.remove(idx);
+        ui.memory_mut(|m| m.request_focus(field));
     }
 }
 
-/// The centred square crop of a `w` by `h` image.
-fn cover_uv(w: f32, h: f32) -> Rect {
-    if w <= 0.0 || h <= 0.0 {
-        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    }
-    let side = w.min(h);
-    Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(side / w, side / h))
+const THUMBNAIL_HEIGHT: f32 = 68.0;
+
+/// Fit the whole image while keeping narrow thumbnails wide enough for both actions.
+fn thumbnail_size(width: u32, height: u32) -> (Vec2, Vec2) {
+    let source = Vec2::new(width.max(1) as f32, height.max(1) as f32);
+    let scale = (132.0 / source.x).min(THUMBNAIL_HEIGHT / source.y);
+    let content = (source * scale).round().max(Vec2::splat(1.0));
+    (Vec2::new(content.x.max(48.0), THUMBNAIL_HEIGHT), content)
 }
 
 /// Takes a plain key press out of `events` when `wanted` accepts the modifiers it was pressed with.
@@ -2366,10 +2687,10 @@ mod tests {
     }
 
     #[test]
-    fn cover_uv_crops_the_long_side() {
-        let uv = cover_uv(200.0, 100.0);
-        assert_eq!(uv.x_range(), egui::Rangef::new(0.25, 0.75));
-        assert_eq!(uv.y_range(), egui::Rangef::new(0.0, 1.0));
+    fn thumbnails_show_the_whole_image_even_for_extreme_aspect_ratios() {
+        assert_eq!(thumbnail_size(1600, 900), (Vec2::new(121.0, 68.0), Vec2::new(121.0, 68.0)));
+        assert_eq!(thumbnail_size(100, 1000), (Vec2::new(48.0, 68.0), Vec2::new(7.0, 68.0)));
+        assert_eq!(thumbnail_size(1000, 100), (Vec2::new(132.0, 68.0), Vec2::new(132.0, 13.0)));
     }
 
     #[test]
@@ -2466,6 +2787,11 @@ mod tests {
         assert_eq!(aot_select_tooltip(&sel), "ChatGPT account · Weekly 50% (resets 3d)");
         assert_eq!(parse_trailing_percent("Work · 85%"), Some(85.0));
         assert_eq!(parse_trailing_percent("Work"), None);
+        assert_eq!(
+            parse_max_percent("5-hour 42% (resets 2h13m) · Weekly 88% (resets 3d11h)"),
+            Some(88.0)
+        );
+        assert_eq!(parse_max_percent("No usage data"), None);
 
         // Duplicate non-select items with the same id also collapse to one pill.
         let dup_non_select: AotPluginOutput = serde_json::from_value(json!({

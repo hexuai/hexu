@@ -1,3 +1,4 @@
+use crate::ask::Ask;
 use crate::client::UiCommand;
 use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
@@ -5,14 +6,14 @@ use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, model_name, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind, model_name, relative_time};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_cap_label,
-    neutral_fill, paint_file_icon, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text,
-    put_line_edit, row_galley_top, selected_fill, truncated_galley,
+    neutral_fill, paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
+    put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -21,9 +22,10 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const PANEL_WIDTH: f32 = 660.0;
 /// Rows that Page Up and Page Down move by.
@@ -33,6 +35,11 @@ const SEARCH_HEIGHT: f32 = 44.0;
 const SCOPE_BAR_HEIGHT: f32 = 30.0;
 const FOOTER_HEIGHT: f32 = 32.0;
 const LIST_PAD: f32 = 8.0;
+const CONVERSATION_SECTION: &str = "Conversations";
+
+fn result_row_height(section: &str) -> f32 {
+    ui_row(if section == CONVERSATION_SECTION { 52.0 } else { 34.0 })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
@@ -95,6 +102,7 @@ enum Page {
     Tasks,
     Schedules,
     AgentGraph,
+    Arena,
     Processes,
     Skills,
     Subscriptions,
@@ -109,6 +117,7 @@ impl Page {
             Self::Tasks => ActiveView::BetterPaseoTasks,
             Self::Schedules => ActiveView::Schedules,
             Self::AgentGraph => ActiveView::AgentGraph,
+            Self::Arena => ActiveView::Arena,
             Self::Processes => ActiveView::Processes,
             Self::Skills => ActiveView::Skills,
             Self::Subscriptions => ActiveView::Subscriptions,
@@ -122,7 +131,7 @@ impl Page {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
-            Self::Schedules | Self::AgentGraph | Self::Skills => true,
+            Self::Schedules | Self::AgentGraph | Self::Arena | Self::Skills => true,
             Self::Processes => state.sees_processes(),
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
@@ -135,7 +144,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 62] = [
+    const ALL: [Self; 63] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -161,6 +170,7 @@ impl Command {
         Self::Open(Page::Tasks),
         Self::Open(Page::Schedules),
         Self::Open(Page::AgentGraph),
+        Self::Open(Page::Arena),
         Self::Open(Page::Processes),
         Self::Open(Page::Skills),
         Self::Open(Page::Subscriptions),
@@ -290,14 +300,14 @@ impl Command {
             Self::ReopenClosedTabs => "Reopen closed tabs",
             Self::NewTabGroup => "Add current tab to new group",
             Self::RemoveTabFromGroup => "Remove current tab from group",
-            Self::SplitHorizontal => "Split pane horizontally (side-by-side)",
-            Self::SplitVertical => "Split pane vertically (stacked)",
-            Self::CloseSplitPane => "Close current split pane",
-            Self::UnsplitAll => "Unsplit (exit split view)",
-            Self::NextSplitPane => "Focus next split pane",
-            Self::PrevSplitPane => "Focus previous split pane",
+            Self::SplitHorizontal => "Split right",
+            Self::SplitVertical => "Split down",
+            Self::CloseSplitPane => "Close pane",
+            Self::UnsplitAll => "Show only this pane",
+            Self::NextSplitPane => "Next pane",
+            Self::PrevSplitPane => "Previous pane",
             Self::ToggleBroadcastAll => "Toggle multi-send to all tabs",
-            Self::BroadcastSplitPanes => "Multi-send to all split panes",
+            Self::BroadcastSplitPanes => "Multi-send to all panes",
             Self::ClearBroadcast => "Clear multi-send targets",
             Self::CopyWorkspacePath => "Copy workspace path",
             Self::ArchiveAgent => "Archive current agent",
@@ -305,6 +315,7 @@ impl Command {
             Self::Open(Page::Tasks) => "Tasks",
             Self::Open(Page::Schedules) => "Schedules",
             Self::Open(Page::AgentGraph) => "Agent graph",
+            Self::Open(Page::Arena) => "Agent arena",
             Self::Open(Page::Processes) => "Resources",
             Self::Open(Page::Skills) => "Skills",
             Self::Open(Page::Subscriptions) => "Subscriptions",
@@ -380,6 +391,7 @@ impl Command {
             Self::Open(Page::Tasks) => "kanban board todo issues",
             Self::Open(Page::Schedules) => "cron timer automation",
             Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
+            Self::Open(Page::Arena) => "proposals judge debate verdict",
             Self::Open(Page::Processes) => "cpu memory monitor system",
             Self::Open(Page::Skills) => "installed agent skills library sources updates",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
@@ -443,6 +455,7 @@ impl Command {
             Self::Open(Page::Tasks) => Icon::SquareKanban,
             Self::Open(Page::Schedules) => Icon::Clock,
             Self::Open(Page::AgentGraph) => Icon::Waypoints,
+            Self::Open(Page::Arena) => Icon::Columns2,
             Self::Open(Page::Processes) => Icon::Cpu,
             Self::Open(Page::Skills) => Icon::Blocks,
             Self::Open(Page::Subscriptions) => Icon::Gauge,
@@ -568,10 +581,103 @@ impl Command {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ConversationSearch {
+    generation: u64,
+    revision: u64,
+    query: String,
+    ready_at: Option<Instant>,
+    remaining: VecDeque<String>,
+    pending: usize,
+    failed: bool,
+    matches: Vec<(String, u64)>,
+}
+
+impl ConversationSearch {
+    pub fn clear(&mut self) {
+        self.generation += 1;
+        self.revision += 1;
+        self.query.clear();
+        self.ready_at = None;
+        self.remaining.clear();
+        self.failed = false;
+        self.matches.clear();
+    }
+
+    pub fn reset_connection(&mut self) {
+        self.clear();
+        self.pending = 0;
+    }
+
+    pub fn answer(
+        &mut self,
+        agent_id: String,
+        generation: u64,
+        output: Result<serde_json::Value, String>,
+    ) {
+        self.pending = self.pending.saturating_sub(1);
+        if generation != self.generation {
+            return;
+        }
+        match output {
+            Ok(answer) => {
+                if let Some(seq) = answer["locations"][0]["seq"].as_u64() {
+                    self.matches.push((agent_id, seq));
+                    self.revision += 1;
+                }
+            }
+            Err(_) => self.failed = true,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.ready_at.is_some() || !self.remaining.is_empty() || self.pending > 0
+    }
+}
+
+fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: CommandScope, query: &str) {
+    let query = if matches!(scope, CommandScope::All | CommandScope::Conversations)
+        && state.features().agent_history_search
+    {
+        query.trim()
+    } else {
+        ""
+    };
+    let search = &mut state.command_center.conversation_search;
+    if search.query != query {
+        search.clear();
+        if !query.is_empty() {
+            search.query.push_str(query);
+            search.ready_at = Some(Instant::now() + Duration::from_millis(250));
+        }
+    }
+    if query.is_empty() {
+        return;
+    }
+    if let Some(delay) = search.ready_at.and_then(|at| at.checked_duration_since(Instant::now())) {
+        ctx.request_repaint_after(delay);
+        return;
+    }
+    if search.ready_at.take().is_some() {
+        search.remaining.extend(state.sorted_agent_ids.iter().cloned());
+    }
+    const PARALLEL_SEARCHES: usize = 4;
+    while state.command_center.conversation_search.pending < PARALLEL_SEARCHES {
+        let search = &mut state.command_center.conversation_search;
+        let Some(agent_id) = search.remaining.pop_front() else {
+            break;
+        };
+        search.pending += 1;
+        let generation = search.generation;
+        state.ask(Ask::SearchConversation { agent_id, query: query.to_owned(), generation });
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
     Workspace(String),
     Agent(String),
+    Conversation { agent_id: String, seq: u64 },
     DiffFile {
         path: String,
         status: String,
@@ -612,7 +718,7 @@ impl Item {
                 .workspaces
                 .get(id)
                 .map_or("", |ws| ws.title_across_projects()),
-            Self::Agent(id) => state
+            Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state
                 .agents
                 .get(id)
                 .map_or("", |agent| agent.snapshot.display_title()),
@@ -651,7 +757,7 @@ impl Item {
                     crate::state::home_relative(std::path::Path::new(dir))
                 }
             }),
-            Self::Agent(id) => state.agents.get(id).map(|entry| {
+            Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state.agents.get(id).map(|entry| {
                 let provider = crate::state::provider_name(&state.providers, &entry.snapshot.provider);
                 match entry.snapshot.model.as_deref() {
                     Some(m) if !m.is_empty() => {
@@ -793,6 +899,7 @@ struct ScoredItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PaletteStateKey {
+    conversation_revision: u64,
     agents_version: u64,
     workspaces_version: u64,
     agents_len: usize,
@@ -847,6 +954,7 @@ impl PaletteStateKey {
             .as_deref()
             .is_some_and(|id| state.tab_groups.group_of(id).is_some());
         Self {
+            conversation_revision: state.command_center.conversation_search.revision,
             agents_version: state.agents_version,
             workspaces_version: state.workspaces_version,
             agents_len: state.agents.len(),
@@ -1727,6 +1835,20 @@ fn matching_sections_with_hint(
         });
     }
 
+    let search = &state.command_center.conversation_search;
+    if matches!(scope, CommandScope::All | CommandScope::Conversations) && search.query == query.trim() {
+        let items: Vec<_> = search.matches.iter()
+            .filter(|(id, _)| state.agents.contains_key(id))
+            .map(|(id, seq)| ScoredItem {
+                row: RowRef::Owned(Item::Conversation { agent_id: id.clone(), seq: *seq }),
+                score: 0,
+            })
+            .collect();
+        if !items.is_empty() {
+            sections.push((CONVERSATION_SECTION, items));
+        }
+    }
+
     MatchBuild {
         sections,
         matched_agents: matched_agents_out,
@@ -1837,6 +1959,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     }
     state.command_center.lists_files = active_scope == CommandScope::Files;
 
+    search_conversations(ctx, state, active_scope, &clean_query);
     let sections = cached_matching_sections(state, active_scope, &clean_query);
     let total_count: usize = sections.iter().map(|(_, items)| items.len()).sum();
     let last = total_count.saturating_sub(1);
@@ -1922,16 +2045,26 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         Some(Item::Command(_)) | Some(Item::AotCommand { .. }) => "run",
         Some(Item::Theme(_) | Item::PluginTheme { .. }) => "apply",
         Some(Item::DiffFile { .. }) => "view diff",
+        Some(Item::Conversation { .. }) => "open match",
         Some(Item::ExplorerFile { is_dir: false, .. }) => "preview",
         _ => "open",
     };
-    let footer_context = selected_item.as_ref().and_then(|item| item.footer_context(state));
+    let search = &state.command_center.conversation_search;
+    let footer_context = if !search.query.is_empty() && search.busy() {
+        Some("Searching conversations…".to_owned())
+    } else if !search.query.is_empty() && search.failed {
+        Some("Some conversations could not be searched".to_owned())
+    } else {
+        selected_item.as_ref().and_then(|item| item.footer_context(state))
+    };
 
     let ppp = ctx.pixels_per_point();
     let search_h = ui_row(SEARCH_HEIGHT);
     let scope_h = ui_row(SCOPE_BAR_HEIGHT);
     let footer_h = ui_row(FOOTER_HEIGHT);
-    let row_h = ui_row(34.0);
+    let row_h = sections.iter()
+        .map(|(title, _)| result_row_height(title))
+        .fold(ui_row(34.0), f32::max);
     let (top_margin, list_max_h) = palette_vertical_budget(screen.height(), search_h, scope_h, footer_h, row_h);
     let width = ((screen.width() - 32.0).max(240.0).min(PANEL_WIDTH)).round_to_pixels(ppp);
     let pos = Pos2::new(
@@ -2065,16 +2198,18 @@ fn scope_icon(scope: CommandScope) -> Icon {
         CommandScope::Commands => Icon::Zap,
         CommandScope::Files => Icon::File,
         CommandScope::Themes => Icon::Palette,
+        CommandScope::Conversations => Icon::MessageSquare,
     }
 }
 
 fn scope_placeholder(scope: CommandScope) -> &'static str {
     match scope {
-        CommandScope::All => "Search workspaces, files, commands and themes",
+        CommandScope::All => "Search workspaces, conversations, files, commands and themes",
         CommandScope::Workspaces => "Search workspaces and agents",
         CommandScope::Commands => "Search commands",
         CommandScope::Files => "Search workspace files and changes",
         CommandScope::Themes => "Search themes",
+        CommandScope::Conversations => "Search agent conversations",
     }
 }
 
@@ -2212,6 +2347,7 @@ fn show_search(
         false,
     );
     if resp.changed() {
+        ui.ctx().request_repaint();
         state.command_center.selected_index = 0;
         state.command_center.confirming = false;
     }
@@ -2267,7 +2403,10 @@ fn show_scope_bar(
                 },
             )
         });
-        let prefix_w = prefix_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
+        let has_chat_icon = scope == CommandScope::Conversations;
+        let prefix_w = if has_chat_icon { 18.0 } else {
+            prefix_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0)
+        };
         let pill_w = (label_galley.size().x + prefix_w + 16.0).ceil();
         let pill_h = ui_row(22.0);
         let pill_rect = Rect::from_min_size(
@@ -2286,6 +2425,11 @@ fn show_scope_bar(
         let bare = !active || pill.select(ui, resp.id, pill_rect);
         paint_hover(ui, p, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
         let mut cx = pill_rect.left() + 8.0;
+        if has_chat_icon {
+            let tint = if active { p.accent_bright } else { p.foreground_muted };
+            paint_icon(ui, Icon::MessageSquare, Pos2::new(cx + 6.0, cy), 12.0, tint);
+            cx += prefix_w;
+        }
         if let Some(pg) = prefix_galley {
             let pw = pg.size().x;
             let top = row_galley_top(ui.painter(), cy, &pg);
@@ -2344,32 +2488,50 @@ fn show_sections(
         let empty_h = ui_row(64.0);
         ui.set_height(empty_h + 2.0 * LIST_PAD);
         let rect = Rect::from_min_size(Pos2::new(left_x, origin.y + LIST_PAD), Vec2::new(inner_w, empty_h));
-        let msg = if scope == CommandScope::Files && state.selected_directory().is_none() {
+        let search = &state.command_center.conversation_search;
+        let searching = !search.query.is_empty() && search.busy();
+        let msg = if scope == CommandScope::Conversations && !state.features().agent_history_search {
+            "Connect to a daemon with conversation search"
+        } else if scope == CommandScope::Conversations && clean_query.is_empty() {
+            "Search messages across your agents"
+        } else if searching {
+            "Searching conversations…"
+        } else if scope == CommandScope::Files && state.selected_directory().is_none() {
             "Open a workspace to search files"
+        } else if scope == CommandScope::Conversations {
+            "No matching conversations"
         } else {
             "No matches"
         };
-        let galley = cached_no_wrap_galley(
+        let galley = truncated_galley(
             ui.painter(),
             msg,
             ui_font(Weight::Regular, 13.0),
             p.foreground_muted,
+            (inner_w - 44.0).max(0.0),
         );
-        let x = rect.center().x - galley.size().x * 0.5;
+        let has_icon = searching || scope == CommandScope::Conversations;
+        let icon_width = if has_icon { 24.0 } else { 0.0 };
+        let x = rect.center().x - (galley.size().x + icon_width) * 0.5;
+        let center = Pos2::new(x + 7.0, rect.center().y);
+        if searching {
+            paint_spinner(ui.painter(), center, 6.0, p.accent_bright, state.anim_time());
+        } else if has_icon {
+            paint_icon(ui, Icon::MessageSquare, center, 14.0, p.foreground_muted);
+        }
         let top = row_galley_top(ui.painter(), rect.center().y, &galley);
-        ui.painter().galley(Pos2::new(x, top), galley, p.foreground_muted);
+        ui.painter().galley(Pos2::new(x + icon_width, top), galley, p.foreground_muted);
         return;
     }
 
     let header_h = ui_row(24.0);
-    let row_h = ui_row(34.0);
     let section_gap = 8.0;
     let mut inner_h = 0.0_f32;
-    for (i, (_, items)) in sections.iter().enumerate() {
+    for (i, (title, items)) in sections.iter().enumerate() {
         if i > 0 {
             inner_h += section_gap;
         }
-        inner_h += header_h + items.len() as f32 * row_h;
+        inner_h += header_h + items.len() as f32 * result_row_height(title);
     }
     ui.set_height(inner_h + 2.0 * LIST_PAD);
 
@@ -2380,6 +2542,7 @@ fn show_sections(
     let mut base_index = 0usize;
 
     for (i, (title, items)) in sections.iter().enumerate() {
+        let row_h = result_row_height(title);
         if i > 0 {
             y += section_gap;
         }
@@ -2487,7 +2650,11 @@ fn show_sections(
                     .as_mut()
                     .and_then(|m| m.score(scored.row.label(state)))
                     .map_or_else(Vec::new, |(_, idx)| idx);
-                paint_item(ui, state, p, &item, &matches, rect, asks);
+                if let Item::Conversation { agent_id, .. } = &item {
+                    paint_conversation(ui, state, p, agent_id, clean_query, rect, selected);
+                } else {
+                    paint_item(ui, state, p, &item, &matches, rect, asks);
+                }
             }
             if resp.clicked() {
                 *chosen = scored.row.to_item(state);
@@ -2643,6 +2810,98 @@ fn paint_theme_chip(ui: &Ui, p: &Palette, center: Pos2, colors: [Color32; 3]) {
 }
 
 /// `asks` marks a command that waits to be chosen again.
+fn conversation_excerpt(state: &AppState, agent_id: &str, query: &str) -> Option<[String; 3]> {
+    let needle = crate::ui::find::fold(query);
+    let timeline = state.timelines.get(agent_id)?;
+    if needle.is_empty() {
+        return None;
+    }
+    for row in timeline.rows.iter().rev().take(24) {
+        let text = match &row.kind {
+            TimelineRowKind::User { text, .. } => text,
+            TimelineRowKind::Assistant { md, .. } => &md.source,
+            _ => continue,
+        };
+        let summary = single_line_summary(text, 1600);
+        let folded = crate::ui::find::fold(&summary);
+        let Some(at) = find_contiguous(&folded, &needle) else {
+            continue;
+        };
+        let start = at.saturating_sub(14);
+        let content: Vec<_> = summary.chars().collect();
+        let end = at + needle.len();
+        let limit = (end + 70).min(content.len());
+        let mut before = if start > 0 { "…".to_owned() } else { String::new() };
+        before.extend(&content[start..at]);
+        let matched = content[at..end].iter().collect();
+        let mut after: String = content[end..limit].iter().collect();
+        if limit < content.len() {
+            after.push('…');
+        }
+        return Some([before, matched, after]);
+    }
+    None
+}
+
+fn paint_conversation(
+    ui: &Ui,
+    state: &AppState,
+    p: &Palette,
+    agent_id: &str,
+    query: &str,
+    rect: Rect,
+    selected: bool,
+) {
+    let Some(entry) = state.agents.get(agent_id) else {
+        return;
+    };
+    let cy = rect.center().y;
+    let tint = p.accent_bright;
+    let icon_at = Pos2::new(rect.left() + 21.0, cy);
+    let tile = Rect::from_center_size(icon_at, Vec2::splat(27.0));
+    ui.painter().rect_filled(tile, CornerRadius::same(8), tint.gamma_multiply(0.12));
+    paint_icon(ui, Icon::MessageSquare, icon_at, 15.0, tint);
+
+    let left = rect.left() + 44.0;
+    let mut right = rect.right() - 12.0;
+    if selected {
+        paint_icon(ui, Icon::ArrowRight, Pos2::new(right - 6.0, cy), 13.0, tint);
+        right -= 23.0;
+    }
+    let title_y = cy - ui_row(9.0);
+    let secondary_y = cy + ui_row(9.0);
+    let secondary_font = ui_font(Weight::Regular, 12.0);
+    let mut title_right = right;
+    if let Some(secs) = entry.updated_secs.filter(|_| right - left > 200.0) {
+        let age = relative_time(secs, state.frame_now_secs);
+        let label = cached_no_wrap_galley(ui.painter(), &age, secondary_font.clone(), p.foreground_muted);
+        let x = right - label.size().x;
+        let y = row_galley_top(ui.painter(), title_y, &label);
+        ui.painter().galley(Pos2::new(x, y), label, p.foreground_muted);
+        title_right = x - 12.0;
+    }
+    paint_truncated_text(
+        ui.painter(), left, title_y, title_right - left, entry.snapshot.display_title(),
+        ui_font(Weight::Medium, 14.0), p.foreground,
+    );
+
+    if let Some(excerpt) = conversation_excerpt(state, agent_id, query) {
+        let mut job = LayoutJob::default();
+        job.wrap = TextWrapping::truncate_at_width((right - left).max(0.0));
+        for (text, color) in excerpt.iter().zip([p.foreground_muted, tint, p.foreground_muted]) {
+            job.append(text, 0.0, TextFormat::simple(secondary_font.clone(), color));
+        }
+        let galley = ui.painter().layout_job(job);
+        let y = row_galley_top(ui.painter(), secondary_y, &galley);
+        ui.painter().galley(Pos2::new(left, y), galley, p.foreground_muted);
+    } else {
+        paint_truncated_text(
+            ui.painter(), left, secondary_y, right - left, &entry.project_label,
+            secondary_font, p.foreground_muted,
+        );
+    }
+}
+
 fn paint_item(
     ui: &mut Ui,
     state: &AppState,
@@ -2698,6 +2957,7 @@ fn paint_item(
                 p,
             );
         }
+        Item::Conversation { .. } => {}
         Item::Agent(id) => {
             let Some(entry) = state.agents.get(id) else {
                 return;
@@ -2967,6 +3227,13 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
     let command = match item {
         Item::Workspace(id) => return state.select_workspace(id),
         Item::Agent(id) => return state.select_agent(id),
+        Item::Conversation { agent_id, seq } => {
+            let query = state.command_center.conversation_search.query.clone();
+            state.select_agent(agent_id.clone());
+            state.focus_composer = false;
+            state.find.open_history_match(agent_id, query, seq);
+            return;
+        }
         Item::DiffFile { path, .. } => {
             state.focus_mode = false;
             state.show_right_explorer = true;
@@ -3277,6 +3544,47 @@ mod tests {
     }
 
     #[test]
+    fn conversation_matches_use_the_current_query_and_scope() {
+        assert_eq!(CommandScope::All.next(), CommandScope::Conversations);
+        assert_eq!(CommandScope::Conversations.prev(), CommandScope::All);
+        let mut state = test_state();
+        let snapshot = AgentSnapshot {
+            id: "agent".into(),
+            title: Some("Unrelated title".into()),
+            ..Default::default()
+        };
+        state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
+
+        let search = &mut state.command_center.conversation_search;
+        search.clear();
+        search.query = "login error".into();
+        let reply = || Ok(serde_json::json!({ "locations": [{ "seq": 42 }] }));
+        search.answer("agent".into(), search.generation - 1, reply());
+        assert!(search.matches.is_empty());
+        search.answer("agent".into(), search.generation, reply());
+
+        let expected = Item::Conversation { agent_id: "agent".into(), seq: 42 };
+        let contains_match = |state, query| {
+            matching_items(state, query).iter().any(|(label, items)| {
+                *label == "Conversations" && items.contains(&expected)
+            })
+        };
+        assert!(contains_match(&state, "login error"));
+        assert!(!contains_match(&state, "different query"));
+        assert!(!contains_match(&state, "@login error"));
+        state.command_center.scope = CommandScope::Conversations;
+        assert_eq!(
+            matching_items(&state, "login error"),
+            [("Conversations", vec![expected.clone()])]
+        );
+
+        run(&egui::Context::default(), &mut state, expected);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("agent"));
+        assert!(state.find.open);
+        assert_eq!(state.find.query, "login error");
+    }
+
+    #[test]
     fn fuzzy_match_scores_word_boundaries_and_returns_highlight_indices() {
         let (s_exact, idx_exact) = Matcher::new("sidebar").score("Toggle sidebar").expect("exact word");
         let (s_fuzzy, idx_fuzzy) = Matcher::new("ts").score("Toggle sidebar").expect("initials");
@@ -3363,7 +3671,7 @@ mod tests {
             let search_h = (SEARCH_HEIGHT * scale).round();
             let scope_h = (SCOPE_BAR_HEIGHT * scale).round();
             let footer_h = (FOOTER_HEIGHT * scale).round();
-            let row_h = (34.0 * scale).round();
+            let row_h = (52.0 * scale).round();
             let (top, list_h) = palette_vertical_budget(300.0, search_h, scope_h, footer_h, row_h);
             let bottom = top + search_h + scope_h + footer_h + 3.0 + list_h;
             assert!(top >= 8.0, "font {font_size}: top {top}");

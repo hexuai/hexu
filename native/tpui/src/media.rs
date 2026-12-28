@@ -7,12 +7,14 @@ use crate::session::{forget, recall, remember, remember_flag};
 use crate::state::error_text;
 use crate::theme::{Palette, ThemeKind, ui_font};
 use crate::ui::widgets::{
-    IconButton, MenuRow, context_menu, copy_button, copy_icon, mark_copied, menu_row, paint_icon, paint_spinner,
-    paint_truncated_text, segmented_control, titled_block, tooltip, tooltip_text,
+    IconButton, MenuRow, context_menu, copy_button, copy_icon, hover_fill, mark_copied, menu_row,
+    paint_icon, paint_spinner, paint_truncated_text, segmented_control, titled_block, tooltip,
+    tooltip_text,
 };
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Id, Key, Margin, Rect, Sense, Stroke, StrokeKind,
-    Ui, Vec2, emath::GuiRounding, load::{ImagePoll, SizeHint, TexturePoll}, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Id, Key, Margin, Modifiers, Pos2, Rect, Sense,
+    Stroke, StrokeKind, Ui, Vec2, emath::GuiRounding, load::{ImagePoll, SizeHint, TexturePoll},
+    pos2, vec2,
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
@@ -23,6 +25,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_INLINE_IMAGE_HEIGHT: f32 = 420.0;
 const MAX_CACHE_ENTRIES: usize = 256;
+const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
+const LIGHTBOX_MAX_ZOOM: f32 = 16.0;
 
 const LIGHTBOX_KEY: &str = "lightbox";
 
@@ -278,11 +282,101 @@ pub fn install_fast_image_loaders(ctx: &egui::Context) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LightboxBackdrop {
+    #[default]
+    Dark,
+    Checker,
+    Light,
+}
+
+impl LightboxBackdrop {
+    fn next(self) -> Self {
+        match self {
+            Self::Dark => Self::Checker,
+            Self::Checker => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Checker => "Checker",
+            Self::Light => "Light",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LightboxView {
+    zoom: f32,
+    pan: Vec2,
+    backdrop: LightboxBackdrop,
+    interacted: bool,
+}
+
+impl Default for LightboxView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            backdrop: LightboxBackdrop::Dark,
+            interacted: false,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct LightboxState {
+    images: Arc<[LightboxImage]>,
+    index: usize,
+    return_focus: Option<Id>,
+    view: LightboxView,
+}
+
+struct LightboxImage {
     uri: String,
     title: String,
     bytes: Option<Arc<[u8]>>,
+}
+
+impl LightboxState {
+    fn single(uri: String, title: String, bytes: Option<Arc<[u8]>>) -> Self {
+        Self {
+            images: Arc::from([LightboxImage { uri, title, bytes }]),
+            index: 0,
+            return_focus: None,
+            view: LightboxView::default(),
+        }
+    }
+}
+
+/// Only the PNG bytes are shared with the viewer. The draft keeps its encoded message data.
+pub fn preview_attachments(ctx: &egui::Context, images: &[crate::clipboard::PastedImage], index: usize, field: Id) {
+    if index >= images.len() {
+        return;
+    }
+    let images = images.iter().enumerate().map(|(i, image)| {
+        let label = if images.len() == 1 {
+            "Attachment".to_owned()
+        } else {
+            format!("Attachment {} of {}", i + 1, images.len())
+        };
+        LightboxImage {
+            uri: image.uri.clone(),
+            title: format!("{label}  ·  {} × {}", image.width, image.height),
+            bytes: Some(image.png_bytes.clone()),
+        }
+    }).collect();
+    let gallery = LightboxState {
+        images,
+        index,
+        return_focus: Some(field),
+        view: LightboxView::default(),
+    };
+    ctx.memory_mut(|m| m.surrender_focus(field));
+    ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
 #[derive(Clone)]
@@ -378,6 +472,171 @@ fn fit_within(size: Vec2, bounds: Vec2) -> Vec2 {
     (size * scale).round().max(Vec2::splat(1.0))
 }
 
+/// Scales `size` to fit in `bounds` while keeping aspect ratio, up or down.
+fn fit_exact(size: Vec2, bounds: Vec2) -> Vec2 {
+    if size.x <= 0.0 || size.y <= 0.0 || bounds.x <= 0.0 || bounds.y <= 0.0 {
+        return Vec2::splat(1.0);
+    }
+    let scale = (bounds.x / size.x).min(bounds.y / size.y);
+    (size * scale).round().max(Vec2::splat(1.0))
+}
+
+fn format_dimensions(size: Vec2, is_vector: bool) -> String {
+    let w = size.x.round().max(1.0) as u32;
+    let h = size.y.round().max(1.0) as u32;
+    if is_vector {
+        format!("SVG · {w} × {h}")
+    } else {
+        format!("{w} × {h}")
+    }
+}
+
+fn local_file_path(uri: &str) -> Option<PathBuf> {
+    let parsed = url::Url::parse(uri).ok()?;
+    if parsed.scheme() != "file" {
+        return None;
+    }
+    parsed.to_file_path().ok().filter(|path| path.is_file())
+}
+
+fn apply_lightbox_zoom(view: &mut LightboxView, factor: f32, anchor: Pos2, center: Pos2) {
+    let old = view.zoom;
+    let next = (old * factor).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+    if (next - old).abs() <= f32::EPSILON {
+        return;
+    }
+    let rel = anchor - center - view.pan;
+    view.pan += rel * (1.0 - next / old);
+    view.zoom = next;
+    view.interacted = true;
+}
+
+fn set_lightbox_zoom_at(view: &mut LightboxView, target: f32, anchor: Pos2, center: Pos2) {
+    if view.zoom <= f32::EPSILON {
+        return;
+    }
+    let clamped = target.clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+    if (clamped - 1.0).abs() < 0.005 {
+        view.zoom = 1.0;
+        view.pan = Vec2::ZERO;
+        view.interacted = true;
+    } else {
+        apply_lightbox_zoom(view, clamped / view.zoom, anchor, center);
+    }
+}
+
+fn clamp_lightbox_pan(view: &mut LightboxView, scaled_size: Vec2, viewport_size: Vec2) {
+    const EDGE_MARGIN: f32 = 32.0;
+    if scaled_size.x <= viewport_size.x {
+        view.pan.x = 0.0;
+    } else {
+        let max_x = (scaled_size.x - viewport_size.x) * 0.5 + EDGE_MARGIN;
+        view.pan.x = view.pan.x.clamp(-max_x, max_x);
+    }
+    if scaled_size.y <= viewport_size.y {
+        view.pan.y = 0.0;
+    } else {
+        let max_y = (scaled_size.y - viewport_size.y) * 0.5 + EDGE_MARGIN;
+        view.pan.y = view.pan.y.clamp(-max_y, max_y);
+    }
+}
+
+fn toggle_zoom_target(
+    view: &LightboxView,
+    base_size: Vec2,
+    natural_size: Vec2,
+    is_vector: bool,
+) -> f32 {
+    let native = if is_vector {
+        1.0
+    } else {
+        (natural_size.x / base_size.x.max(1.0)).max(1.0)
+    };
+    let zoomed_in = if native > 1.05 { native } else { 2.0 };
+    if (view.zoom - 1.0).abs() < 0.05 {
+        zoomed_in
+    } else {
+        1.0
+    }
+}
+
+fn display_scale_percent(
+    view: &LightboxView,
+    base_size: Vec2,
+    natural_size: Vec2,
+    is_vector: bool,
+) -> f32 {
+    if is_vector || natural_size.x <= 0.0 {
+        (view.zoom * 100.0).round()
+    } else {
+        ((base_size.x * view.zoom / natural_size.x) * 100.0).round()
+    }
+}
+
+fn minimap_viewport_rect(mini_img: Rect, image_rect: Rect, canvas: Rect) -> Rect {
+    let u0 = ((canvas.left() - image_rect.left()) / image_rect.width().max(1.0)).clamp(0.0, 1.0);
+    let u1 = ((canvas.right() - image_rect.left()) / image_rect.width().max(1.0)).clamp(0.0, 1.0);
+    let v0 = ((canvas.top() - image_rect.top()) / image_rect.height().max(1.0)).clamp(0.0, 1.0);
+    let v1 = ((canvas.bottom() - image_rect.top()) / image_rect.height().max(1.0)).clamp(0.0, 1.0);
+    Rect::from_min_max(
+        pos2(
+            egui::lerp(mini_img.left()..=mini_img.right(), u0),
+            egui::lerp(mini_img.top()..=mini_img.bottom(), v0),
+        ),
+        pos2(
+            egui::lerp(mini_img.left()..=mini_img.right(), u1),
+            egui::lerp(mini_img.top()..=mini_img.bottom(), v1),
+        ),
+    )
+}
+
+fn pan_for_minimap_pos(
+    pos: Pos2,
+    mini_img: Rect,
+    scaled_size: Vec2,
+    area_center: Pos2,
+    canvas_center: Pos2,
+) -> Vec2 {
+    let nu = ((pos.x - mini_img.left()) / mini_img.width().max(1.0)).clamp(0.0, 1.0);
+    let nv = ((pos.y - mini_img.top()) / mini_img.height().max(1.0)).clamp(0.0, 1.0);
+    vec2(
+        (canvas_center.x - area_center.x) + (0.5 - nu) * scaled_size.x,
+        (canvas_center.y - area_center.y) + (0.5 - nv) * scaled_size.y,
+    )
+}
+
+fn paint_checkerboard(painter: &egui::Painter, image_rect: Rect, clip: Rect) {
+    const TILE: f32 = 16.0;
+    let visible = image_rect.intersect(clip);
+    if !visible.is_positive() {
+        return;
+    }
+    let dark = Color32::from_rgb(38, 38, 42);
+    let light = Color32::from_rgb(54, 54, 60);
+    painter.rect_filled(visible, 0.0, dark);
+    let col0 = ((visible.left() - image_rect.left()) / TILE).floor().max(0.0) as i32;
+    let col1 = ((visible.right() - image_rect.left()) / TILE).ceil() as i32;
+    let row0 = ((visible.top() - image_rect.top()) / TILE).floor().max(0.0) as i32;
+    let row1 = ((visible.bottom() - image_rect.top()) / TILE).ceil() as i32;
+    for row in row0..row1 {
+        let y0 = (image_rect.top() + row as f32 * TILE).max(visible.top());
+        let y1 = (image_rect.top() + (row + 1) as f32 * TILE).min(visible.bottom());
+        if y1 <= y0 {
+            continue;
+        }
+        for col in col0..col1 {
+            if (row + col) & 1 != 0 {
+                continue;
+            }
+            let x0 = (image_rect.left() + col as f32 * TILE).max(visible.left());
+            let x1 = (image_rect.left() + (col + 1) as f32 * TILE).min(visible.right());
+            if x1 > x0 {
+                painter.rect_filled(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 0.0, light);
+            }
+        }
+    }
+}
+
 /// Shows an image at its own size or smaller, with `alt` as its caption unless that says no more
 /// than "image". A click opens it in the lightbox.
 pub fn show_inline_image(
@@ -419,6 +678,12 @@ fn image_source(uri: String, bytes: Option<&Arc<[u8]>>) -> egui::Image<'static> 
     }
 }
 
+#[derive(Clone, Copy)]
+enum PreviewGeometry {
+    Image(Vec2),
+    Error,
+}
+
 /// Paints an image within `bounds`, or a placeholder while it loads or when it cannot.
 fn show_image(
     ui: &mut Ui,
@@ -428,6 +693,20 @@ fn show_image(
     title: &str,
     bounds: Vec2,
 ) {
+    let size_id = Id::unique(("inline_image_size", &uri));
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let placeholder = vec2(bounds.x.min(320.0), 160.0);
+    // Reserve space without starting a decode or uploading a texture far outside the viewport.
+    if top + bounds.y < clip.top() - 80.0 || top > clip.bottom() + 80.0 {
+        let size = match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
+            Some(PreviewGeometry::Image(size)) => fit_within(size, bounds),
+            Some(PreviewGeometry::Error) => vec2(bounds.x, 44.0),
+            None => placeholder,
+        };
+        ui.allocate_space(size);
+        return;
+    }
     let radius = CornerRadius::same(8);
     let image = image_source(uri.clone(), bytes)
         .fit_to_exact_size(bounds)
@@ -436,7 +715,7 @@ fn show_image(
     let texture = match image.load_for_size(ui.ctx(), bounds) {
         Ok(TexturePoll::Ready { texture }) => texture,
         Ok(TexturePoll::Pending { size }) => {
-            let size = size.map_or(vec2(bounds.x.min(320.0), 160.0), |s| fit_within(s, bounds));
+            let size = size.map_or(placeholder, |s| fit_within(s, bounds));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             if !ui.is_rect_visible(rect) {
                 return;
@@ -448,6 +727,7 @@ fn show_image(
             return;
         }
         Err(error) => {
+            ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
             let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
             if !ui.is_rect_visible(rect) {
                 return;
@@ -475,6 +755,7 @@ fn show_image(
             return;
         }
     };
+    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(texture.size)));
     let size = fit_within(texture.size, bounds);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -493,23 +774,141 @@ fn show_image(
         StrokeKind::Inside,
     );
     image_menu(&resp, p, || copy_image(ui.ctx(), &uri, bytes));
-    if resp.clicked() {
-        let lightbox = LightboxState {
-            uri,
-            title: title.to_owned(),
-            bytes: bytes.cloned(),
-        };
-        // An image that only the page has is not there to come back to.
-        if lightbox.bytes.is_none() {
-            remember(LIGHTBOX_KEY, (&lightbox.uri, &lightbox.title));
+
+    // Floating hover overlay: quick copy/expand controls and natural resolution badge.
+    let copy_id = resp.id.with("inline_copy");
+    let now = ui.input(|i| i.time);
+    let recently_copied = ui
+        .data(|d| d.get_temp::<f64>(copy_id.with("copied_at")))
+        .is_some_and(|at| now - at < 1.5);
+    if recently_copied {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let pointer_over = ui.rect_contains_pointer(rect);
+    let overlay = if crate::motion::is_on() {
+        ui.ctx().animate_bool_with_time(
+            resp.id.with("inline_overlay"),
+            pointer_over || recently_copied,
+            0.12,
+        )
+    } else if pointer_over || recently_copied {
+        1.0
+    } else {
+        0.0
+    };
+
+    let mut copy_clicked = false;
+    let mut expand_clicked = false;
+    let mut over_overlay_button = false;
+
+    if overlay > 0.01 && rect.width() >= 96.0 && rect.height() >= 48.0 {
+        let pill_bg = Color32::from_rgba_unmultiplied(16, 16, 20, (206.0 * overlay).round() as u8);
+        let pill_border =
+            Color32::from_rgba_unmultiplied(255, 255, 255, (38.0 * overlay).round() as u8);
+        let icon_fg =
+            Color32::from_rgba_unmultiplied(244, 244, 248, (242.0 * overlay).round() as u8);
+        let hover_bg =
+            Color32::from_rgba_unmultiplied(255, 255, 255, (30.0 * overlay).round() as u8);
+
+        let pill_size = vec2(58.0, 28.0);
+        let pill_rect = Rect::from_min_size(
+            pos2(rect.right() - 8.0 - pill_size.x, rect.top() + 8.0).round(),
+            pill_size,
+        );
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(7),
+            pill_bg,
+            Stroke::new(1.0, pill_border),
+            StrokeKind::Inside,
+        );
+
+        let copy_rect =
+            Rect::from_min_size(pill_rect.min + vec2(3.0, 2.0), vec2(24.0, 24.0));
+        let expand_rect =
+            Rect::from_min_size(pos2(copy_rect.right() + 4.0, copy_rect.top()), vec2(24.0, 24.0));
+
+        let copy_resp = ui.interact(copy_rect, copy_id, Sense::click());
+        if copy_resp.hovered() {
+            over_overlay_button = true;
+            ui.painter()
+                .rect_filled(copy_rect, CornerRadius::same(5), hover_bg);
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        let (copy_glyph, copy_color, copy_tip) = if recently_copied {
+            (
+                Icon::Check,
+                Color32::from_rgba_unmultiplied(74, 222, 128, (255.0 * overlay).round() as u8),
+                "Copied",
+            )
+        } else {
+            (Icon::Copy, icon_fg, "Copy image")
+        };
+        paint_icon(ui, copy_glyph, copy_rect.center(), 13.0, copy_color);
+        if tooltip(copy_resp, p, copy_tip, None).clicked() {
+            copy_clicked = true;
+            if copy_image(ui.ctx(), &uri, bytes) {
+                mark_copied(ui, copy_id);
+            } else {
+                ui.data_mut(|d| d.insert_temp(notice_id(), "Could not copy the image"));
+            }
+        }
+
+        let expand_resp = ui.interact(expand_rect, resp.id.with("inline_expand"), Sense::click());
+        if expand_resp.hovered() {
+            over_overlay_button = true;
+            ui.painter()
+                .rect_filled(expand_rect, CornerRadius::same(5), hover_bg);
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint_icon(ui, Icon::Maximize2, expand_rect.center(), 13.0, icon_fg);
+        if tooltip(expand_resp, p, "Open full size", None).clicked() {
+            expand_clicked = true;
+        }
+
+        if rect.width() >= 150.0 && rect.height() >= 72.0 {
+            let is_vector = uri.to_ascii_lowercase().ends_with(".svg");
+            let dims = format_dimensions(texture.size, is_vector);
+            let font = ui_font(Weight::Medium, 11.0);
+            let galley = ui.painter().layout_no_wrap(dims, font, icon_fg);
+            let badge_size = vec2(galley.size().x + 14.0, 22.0).round();
+            let badge_rect = Rect::from_min_size(
+                pos2(rect.left() + 8.0, rect.bottom() - 8.0 - badge_size.y).round(),
+                badge_size,
+            );
+            ui.painter().rect(
+                badge_rect,
+                CornerRadius::same(6),
+                pill_bg,
+                Stroke::new(1.0, pill_border),
+                StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                pos2(
+                    badge_rect.left() + 7.0,
+                    (badge_rect.center().y - galley.size().y * 0.5).round(),
+                ),
+                galley,
+                icon_fg,
+            );
+        }
+    }
+
+    if !copy_clicked && (expand_clicked || resp.clicked()) {
+        if bytes.is_none() {
+            remember(LIGHTBOX_KEY, (&uri, title));
+        }
+        let lightbox = LightboxState::single(uri, title.to_owned(), bytes.cloned());
         ui.data_mut(|d| d.insert_temp(lightbox_id(), lightbox));
     }
-    let resp = resp.on_hover_cursor(CursorIcon::ZoomIn);
-    // The image can be taller than the window, so the hint follows the pointer.
-    resp.on_hover_ui_at_pointer(|ui| {
-        tooltip_text(ui, p, "Open full size", None);
-    });
+    if !over_overlay_button {
+        let resp = resp.on_hover_cursor(CursorIcon::ZoomIn);
+        // The image can be taller than the window, so the hint follows the pointer.
+        resp.on_hover_ui_at_pointer(|ui| {
+            tooltip_text(ui, p, "Open full size", None);
+        });
+    }
 }
 
 /// The right-click menu of an image. `copy` returns whether the image is on the clipboard.
@@ -538,100 +937,580 @@ pub fn is_lightbox_open(ctx: &egui::Context) -> bool {
         || recall::<(String, String)>(LIGHTBOX_KEY).is_some()
 }
 
-/// Draws the open lightbox, if any. A click outside its buttons, or Esc, closes it. `app` is the
-/// palette of the app, which the menu uses.
+/// Draws the open lightbox, if any. Supports cursor-anchored zoom, drag/keyboard pan,
+/// 1:1 inspection, backdrop switching (dark/checker/light), gallery navigation, and an interactive
+/// minimap when zoomed.
 pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     const BAR_HEIGHT: f32 = 48.0;
+    const PITCH: f32 = 34.0;
+    const GROUP_GAP: f32 = 8.0;
+
     let id = lightbox_id();
     let restored = || {
         let (uri, title) = recall(LIGHTBOX_KEY)?;
-        Some(LightboxState {
-            uri,
-            title,
-            bytes: None,
-        })
+        Some(LightboxState::single(uri, title, None))
     };
-    let lightbox = ctx.data(|d| d.get_temp::<LightboxState>(id));
-    let Some(lightbox) = lightbox.or_else(restored) else {
+    let gallery = ctx.data(|d| d.get_temp::<LightboxState>(id));
+    let Some(mut gallery) = gallery.or_else(restored) else {
         return;
     };
-    // The backdrop is dark in every theme, so the controls are too.
+    if gallery.images.is_empty() {
+        return;
+    }
+    gallery.index = gallery.index.min(gallery.images.len() - 1);
+
+    // The backdrop is dark in every theme, so the top bar controls are too.
     let p = Palette::for_theme(ThemeKind::PureBlack);
-    // An open menu closes first.
     let menu_open = egui::Popup::is_any_open(ctx);
-    let mut close = !menu_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let mut close =
+        !menu_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let count = gallery.images.len();
+    let mut step: isize = 0;
+    let mut key_zoom: Option<f32> = None;
+    let mut key_reset = false;
+    let mut key_toggle_1_1 = false;
+    let mut key_cycle_backdrop = false;
+    let mut key_copy = false;
+    let mut key_open_external = false;
+    let mut key_pan = Vec2::ZERO;
+    let is_zoomed = gallery.view.zoom > 1.01;
+
+    if !menu_open {
+        ctx.input_mut(|i| {
+            for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
+                if i.consume_key(mods, Key::Plus) || i.consume_key(mods, Key::Equals) {
+                    key_zoom = Some(1.25);
+                } else if i.consume_key(mods, Key::Minus) {
+                    key_zoom = Some(0.8);
+                } else if i.consume_key(mods, Key::Num0) {
+                    key_reset = true;
+                }
+            }
+            if i.consume_key(Modifiers::NONE, Key::Num1) {
+                key_toggle_1_1 = true;
+            }
+            if i.consume_key(Modifiers::NONE, Key::B) {
+                key_cycle_backdrop = true;
+            }
+            if i.consume_key(Modifiers::NONE, Key::C) || i.consume_key(Modifiers::COMMAND, Key::C) {
+                key_copy = true;
+            }
+            if i.consume_key(Modifiers::NONE, Key::O) {
+                key_open_external = true;
+            }
+            if count > 1 && !is_zoomed {
+                if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                    step = 1;
+                } else if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                    step = -1;
+                }
+            } else {
+                for (mods, step_px) in [(Modifiers::NONE, 64.0), (Modifiers::SHIFT, 160.0)] {
+                    if i.consume_key(mods, Key::ArrowLeft) {
+                        key_pan.x += step_px;
+                    }
+                    if i.consume_key(mods, Key::ArrowRight) {
+                        key_pan.x -= step_px;
+                    }
+                    if i.consume_key(mods, Key::ArrowUp) {
+                        key_pan.y += step_px;
+                    }
+                    if i.consume_key(mods, Key::ArrowDown) {
+                        key_pan.y -= step_px;
+                    }
+                }
+            }
+        });
+    }
+
+    if key_cycle_backdrop {
+        gallery.view.backdrop = gallery.view.backdrop.next();
+        gallery.view.interacted = true;
+    }
+
+    let uri = gallery.images[gallery.index].uri.clone();
+    let title = gallery.images[gallery.index].title.clone();
+    let bytes = gallery.images[gallery.index].bytes.clone();
+    let local_path = local_file_path(&uri);
+    if key_open_external
+        && let Some(path) = local_path.as_deref()
+        && let Err(err) = crate::browser::open_external_file(path)
+    {
+        log::warn!("failed to open image externally: {err}");
+    }
+
     let screen = ctx.viewport_rect();
+    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), BAR_HEIGHT));
+    let canvas = Rect::from_min_max(pos2(screen.left(), bar.bottom()), screen.max);
+    let area = canvas.shrink2(vec2(24.0, 20.0));
+    let is_vector = uri.to_ascii_lowercase().ends_with(".svg");
+
+    let raster_scale = if is_vector {
+        if gallery.view.zoom > 2.5 {
+            4.0
+        } else if gallery.view.zoom > 1.25 {
+            2.0
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    let image = image_source(uri.clone(), bytes.as_ref());
+    let loaded = image.load_for_size(ctx, area.size() * raster_scale);
+    let ready_texture = match &loaded {
+        Ok(TexturePoll::Ready { texture }) => Some(*texture),
+        _ => None,
+    };
+    let base_size = ready_texture.map(|texture| {
+        if is_vector {
+            fit_exact(texture.size, area.size())
+        } else {
+            fit_within(texture.size, area.size())
+        }
+    });
+
+    if let (Some(texture), Some(base)) = (ready_texture, base_size) {
+        if key_reset {
+            gallery.view.zoom = 1.0;
+            gallery.view.pan = Vec2::ZERO;
+            gallery.view.interacted = true;
+        } else if key_toggle_1_1 {
+            let target = toggle_zoom_target(&gallery.view, base, texture.size, is_vector);
+            set_lightbox_zoom_at(&mut gallery.view, target, area.center(), area.center());
+        } else if let Some(factor) = key_zoom {
+            apply_lightbox_zoom(&mut gallery.view, factor, area.center(), area.center());
+        }
+        if key_pan != Vec2::ZERO {
+            gallery.view.pan += key_pan;
+            gallery.view.interacted = true;
+        }
+    }
+
+    let copy_id = id.with("copy");
+    let mut copy_now = key_copy;
+
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
-            let backdrop = ui.allocate_rect(screen, Sense::click());
-            close |= backdrop.clicked() && !menu_open;
-            let copy = || copy_image(ctx, &lightbox.uri, lightbox.bytes.as_ref());
-            image_menu(&backdrop, app, copy);
             ui.painter()
-                .rect_filled(screen, 0.0, Color32::from_black_alpha(240));
+                .rect_filled(screen, 0.0, Color32::from_black_alpha(242));
 
-            let cy = screen.top() + BAR_HEIGHT * 0.5;
-            let close_at = pos2(screen.right() - 26.0, cy);
-            let copy_at = close_at - vec2(34.0, 0.0);
+            let canvas_resp = ui.interact(canvas, id.with("canvas"), Sense::click_and_drag());
+            let copy = || copy_image(ctx, &uri, bytes.as_ref());
+            image_menu(&canvas_resp, app, copy);
+
+            if let (Some(texture), Some(base)) = (ready_texture, base_size) {
+                let scaled_size = (base * gallery.view.zoom).round().max(Vec2::splat(1.0));
+                let overflows = scaled_size.x > canvas.width() + 2.0
+                    || scaled_size.y > canvas.height() + 2.0;
+                let minimap_layout =
+                    if overflows && canvas.width() >= 360.0 && canvas.height() >= 240.0 {
+                        let mini_size = fit_exact(texture.size, vec2(156.0, 104.0));
+                        let pad = 6.0;
+                        let frame = Rect::from_min_size(
+                            pos2(
+                                canvas.right() - 16.0 - mini_size.x - pad * 2.0,
+                                canvas.bottom() - 16.0 - mini_size.y - pad * 2.0,
+                            )
+                            .round(),
+                            mini_size + Vec2::splat(pad * 2.0),
+                        );
+                        Some((frame, frame.shrink(pad)))
+                    } else {
+                        None
+                    };
+                let pointer_in_minimap = minimap_layout.is_some_and(|(frame, _)| {
+                    ui.ctx()
+                        .pointer_hover_pos()
+                        .is_some_and(|pos| frame.contains(pos))
+                });
+
+                if canvas_resp.hovered() && !pointer_in_minimap {
+                    let zoom_factor = ui.input(|i| {
+                        let pinch = i.zoom_delta();
+                        if (pinch - 1.0).abs() > 0.001 {
+                            pinch
+                        } else {
+                            let dy = i.smooth_scroll_delta.y;
+                            if dy.abs() > 0.1 {
+                                (dy * 0.0035).exp()
+                            } else {
+                                1.0
+                            }
+                        }
+                    });
+                    if (zoom_factor - 1.0).abs() > 0.001 {
+                        let anchor = canvas_resp.hover_pos().unwrap_or(area.center());
+                        apply_lightbox_zoom(&mut gallery.view, zoom_factor, anchor, area.center());
+                    }
+                }
+
+                if canvas_resp.dragged() && !pointer_in_minimap {
+                    gallery.view.pan += canvas_resp.drag_delta();
+                    gallery.view.interacted = true;
+                }
+                if canvas_resp.double_clicked() && !pointer_in_minimap {
+                    let anchor = canvas_resp.interact_pointer_pos().unwrap_or(area.center());
+                    let target = toggle_zoom_target(&gallery.view, base, texture.size, is_vector);
+                    set_lightbox_zoom_at(&mut gallery.view, target, anchor, area.center());
+                }
+                let scaled_size = (base * gallery.view.zoom).round().max(Vec2::splat(1.0));
+                clamp_lightbox_pan(&mut gallery.view, scaled_size, canvas.size());
+
+                let image_rect =
+                    Rect::from_center_size(area.center() + gallery.view.pan, scaled_size);
+
+                // Click outside the image closes the lightbox; clicking on the image keeps it open.
+                if canvas_resp.clicked()
+                    && !menu_open
+                    && !pointer_in_minimap
+                    && canvas_resp
+                        .interact_pointer_pos()
+                        .is_some_and(|pos| !image_rect.contains(pos))
+                {
+                    close = true;
+                }
+
+                if canvas_resp.hovered() && !pointer_in_minimap {
+                    let over_image = canvas_resp
+                        .hover_pos()
+                        .is_some_and(|pos| image_rect.contains(pos));
+                    if over_image || overflows {
+                        ctx.set_cursor_icon(if canvas_resp.dragged() {
+                            CursorIcon::Grabbing
+                        } else if overflows {
+                            CursorIcon::Grab
+                        } else {
+                            CursorIcon::ZoomIn
+                        });
+                    }
+                }
+
+                let canvas_painter = ui.painter_at(canvas);
+                match gallery.view.backdrop {
+                    LightboxBackdrop::Dark => {}
+                    LightboxBackdrop::Checker => {
+                        paint_checkerboard(&canvas_painter, image_rect, canvas);
+                    }
+                    LightboxBackdrop::Light => {
+                        canvas_painter.rect_filled(
+                            image_rect.intersect(canvas),
+                            0.0,
+                            Color32::from_rgb(245, 245, 247),
+                        );
+                    }
+                }
+
+                egui::widgets::paint_texture_at(
+                    &canvas_painter,
+                    image_rect.round_to_pixels(ui.pixels_per_point()),
+                    &egui::ImageOptions::default(),
+                    &texture,
+                );
+
+                let frame_stroke = match gallery.view.backdrop {
+                    LightboxBackdrop::Light => Stroke::new(1.0, Color32::from_black_alpha(48)),
+                    LightboxBackdrop::Dark | LightboxBackdrop::Checker => {
+                        Stroke::new(1.0, Color32::from_white_alpha(32))
+                    }
+                };
+                canvas_painter.rect_stroke(image_rect, 0.0, frame_stroke, StrokeKind::Outside);
+
+                if let Some((mini_frame, mini_img)) = minimap_layout {
+                    let mini_resp =
+                        ui.interact(mini_frame, id.with("minimap"), Sense::click_and_drag());
+                    if (mini_resp.clicked() || mini_resp.dragged())
+                        && let Some(pos) = mini_resp.interact_pointer_pos()
+                    {
+                        gallery.view.pan = pan_for_minimap_pos(
+                            pos,
+                            mini_img,
+                            scaled_size,
+                            area.center(),
+                            canvas.center(),
+                        );
+                        clamp_lightbox_pan(&mut gallery.view, scaled_size, canvas.size());
+                        gallery.view.interacted = true;
+                    }
+                    if mini_resp.hovered() {
+                        ctx.set_cursor_icon(if mini_resp.dragged() {
+                            CursorIcon::Grabbing
+                        } else {
+                            CursorIcon::PointingHand
+                        });
+                    }
+
+                    let refreshed_image_rect =
+                        Rect::from_center_size(area.center() + gallery.view.pan, scaled_size);
+                    ui.painter().rect(
+                        mini_frame,
+                        CornerRadius::same(8),
+                        Color32::from_rgba_unmultiplied(12, 12, 14, 228),
+                        Stroke::new(1.0, Color32::from_white_alpha(36)),
+                        StrokeKind::Inside,
+                    );
+                    if matches!(gallery.view.backdrop, LightboxBackdrop::Light) {
+                        ui.painter()
+                            .rect_filled(mini_img, 0.0, Color32::from_rgb(245, 245, 247));
+                    }
+                    egui::widgets::paint_texture_at(
+                        ui.painter(),
+                        mini_img.round_to_pixels(ui.pixels_per_point()),
+                        &egui::ImageOptions::default(),
+                        &texture,
+                    );
+                    let vp = minimap_viewport_rect(mini_img, refreshed_image_rect, canvas);
+                    ui.painter().rect(
+                        vp,
+                        CornerRadius::same(2),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                        Stroke::new(1.5, p.accent_bright),
+                        StrokeKind::Inside,
+                    );
+                }
+
+                if !gallery.view.interacted && canvas.width() >= 480.0 {
+                    let hint = if count > 1 {
+                        "Scroll to zoom · Drag to pan · Double-click 1:1 · B backdrop · ←/→ switch · Esc close"
+                    } else {
+                        "Scroll to zoom · Drag to pan · Double-click 1:1 · B backdrop · Esc close"
+                    };
+                    let font = ui_font(Weight::Regular, 11.5);
+                    let fg = Color32::from_rgba_unmultiplied(220, 220, 228, 190);
+                    let galley = ui.painter().layout_no_wrap(hint.to_owned(), font, fg);
+                    let pill_size = vec2(galley.size().x + 22.0, 24.0).round();
+                    let pill_rect = Rect::from_center_size(
+                        pos2(canvas.center().x, canvas.bottom() - 20.0).round(),
+                        pill_size,
+                    );
+                    ui.painter().rect(
+                        pill_rect,
+                        CornerRadius::same(12),
+                        Color32::from_rgba_unmultiplied(16, 16, 20, 185),
+                        Stroke::new(1.0, Color32::from_white_alpha(24)),
+                        StrokeKind::Inside,
+                    );
+                    ui.painter().galley(
+                        pos2(
+                            pill_rect.left() + 11.0,
+                            (pill_rect.center().y - galley.size().y * 0.5).round(),
+                        ),
+                        galley,
+                        fg,
+                    );
+                }
+            } else {
+                if canvas_resp.clicked() && !menu_open {
+                    close = true;
+                }
+                match loaded {
+                    Ok(TexturePoll::Pending { .. }) => {
+                        let time = ui.input(|i| i.time);
+                        paint_spinner(ui.painter(), area.center(), 10.0, p.foreground_muted, time);
+                        ctx.request_repaint();
+                    }
+                    Err(_) => {
+                        ui.painter().text(
+                            area.center(),
+                            Align2::CENTER_CENTER,
+                            "Could not load the image",
+                            ui_font(Weight::Regular, 13.0),
+                            p.foreground_muted,
+                        );
+                    }
+                    Ok(TexturePoll::Ready { .. }) => {}
+                }
+            }
+
+            // Top bar painted over canvas so zoomed images clip cleanly underneath.
+            ui.painter()
+                .rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(10, 10, 12, 232));
+            ui.painter().hline(
+                bar.x_range(),
+                bar.bottom(),
+                Stroke::new(1.0, Color32::from_white_alpha(22)),
+            );
+
+            let cy = bar.center().y;
+            let mut x = bar.right() - 26.0;
             close |= IconButton::new(Icon::X, "Close")
                 .shortcut("Esc")
-                .show_at(ui, &p, close_at, id.with("close"))
+                .show_at(ui, &p, pos2(x, cy), id.with("close"))
                 .clicked();
-            let copy_id = id.with("copy");
-            let button = copy_icon(ui, copy_id, "Copy image");
-            if button.show_at(ui, &p, copy_at, copy_id).clicked() && copy() {
-                mark_copied(ui, copy_id);
+            x -= PITCH;
+
+            let button = copy_icon(ui, copy_id, "Copy image").shortcut("C");
+            if button.show_at(ui, &p, pos2(x, cy), copy_id).clicked() {
+                copy_now = true;
             }
+            x -= PITCH;
+
+            if let Some(path) = local_path.as_deref() {
+                if IconButton::new(Icon::ExternalLink, "Open externally")
+                    .shortcut("O")
+                    .show_at(ui, &p, pos2(x, cy), id.with("open_ext"))
+                    .clicked()
+                    && let Err(err) = crate::browser::open_external_file(path)
+                {
+                    log::warn!("failed to open image externally: {err}");
+                }
+                x -= PITCH;
+            }
+
+            if count > 1 {
+                x -= GROUP_GAP;
+                for (icon, label, key, direction) in [
+                    (Icon::ChevronRight, "Next image", "Right", 1),
+                    (Icon::ChevronLeft, "Previous image", "Left", -1),
+                ] {
+                    if IconButton::new(icon, label)
+                        .shortcut(key)
+                        .show_at(ui, &p, pos2(x, cy), id.with(label))
+                        .clicked()
+                    {
+                        step = direction;
+                    }
+                    x -= PITCH;
+                }
+            }
+
+            x -= GROUP_GAP;
+
+            let backdrop_tip = format!(
+                "Backdrop: {} · Click to cycle",
+                gallery.view.backdrop.label()
+            );
+            if IconButton::new(Icon::Palette, &backdrop_tip)
+                .shortcut("B")
+                .show_at(ui, &p, pos2(x, cy), id.with("backdrop"))
+                .clicked()
+            {
+                gallery.view.backdrop = gallery.view.backdrop.next();
+                gallery.view.interacted = true;
+            }
+            x -= PITCH + GROUP_GAP;
+
+            if let (Some(texture), Some(base)) = (ready_texture, base_size) {
+                let mut zoom_by = None;
+                let pct = display_scale_percent(&gallery.view, base, texture.size, is_vector);
+
+                let one_rect = Rect::from_center_size(pos2(x - 6.0, cy), vec2(36.0, 28.0));
+                let one_resp = ui.interact(one_rect, id.with("one_to_one"), Sense::click());
+                let is_one_to_one = (pct - 100.0).abs() <= 1.0 && !is_vector;
+                if one_resp.hovered() || is_one_to_one {
+                    let fill = if is_one_to_one {
+                        p.foreground.gamma_multiply(0.12)
+                    } else {
+                        hover_fill(&p)
+                    };
+                    ui.painter()
+                        .rect_filled(one_rect, CornerRadius::same(6), fill);
+                }
+                ui.painter().text(
+                    one_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "1:1",
+                    ui_font(Weight::Medium, 11.5),
+                    if is_one_to_one {
+                        p.foreground
+                    } else {
+                        p.foreground_muted
+                    },
+                );
+                if tooltip(one_resp, &p, "Actual size / Fit", Some("1")).clicked() {
+                    let target = toggle_zoom_target(&gallery.view, base, texture.size, is_vector);
+                    set_lightbox_zoom_at(&mut gallery.view, target, area.center(), area.center());
+                }
+                x -= 40.0;
+
+                if IconButton::new(Icon::Plus, "Zoom in")
+                    .shortcut("+")
+                    .show_at(ui, &p, pos2(x, cy), id.with("zoom_in"))
+                    .clicked()
+                {
+                    zoom_by = Some(1.25);
+                }
+                x -= 40.0;
+
+                let pct_rect = Rect::from_center_size(pos2(x, cy), vec2(48.0, 28.0));
+                let pct_resp = ui.interact(pct_rect, id.with("zoom_pct"), Sense::click());
+                if pct_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(pct_rect, CornerRadius::same(6), hover_fill(&p));
+                }
+                ui.painter().text(
+                    pct_rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{pct:.0}%"),
+                    ui_font(Weight::Medium, 12.0),
+                    p.foreground_muted,
+                );
+                if tooltip(pct_resp, &p, "Reset to fit", Some("0")).clicked() {
+                    gallery.view.zoom = 1.0;
+                    gallery.view.pan = Vec2::ZERO;
+                    gallery.view.interacted = true;
+                }
+                x -= 40.0;
+
+                if IconButton::new(Icon::Minus, "Zoom out")
+                    .shortcut("-")
+                    .show_at(ui, &p, pos2(x, cy), id.with("zoom_out"))
+                    .clicked()
+                {
+                    zoom_by = Some(0.8);
+                }
+                x -= PITCH;
+
+                if let Some(factor) = zoom_by {
+                    apply_lightbox_zoom(&mut gallery.view, factor, area.center(), area.center());
+                    let scaled_size = (base * gallery.view.zoom).round().max(Vec2::splat(1.0));
+                    clamp_lightbox_pan(&mut gallery.view, scaled_size, canvas.size());
+                }
+            }
+
+            if copy_now {
+                if copy() {
+                    mark_copied(ui, copy_id);
+                } else {
+                    ui.data_mut(|d| d.insert_temp(notice_id(), "Could not copy the image"));
+                }
+            }
+
+            let left = bar.left() + 20.0;
+            let right_limit = (x - 12.0).max(left);
+            let title_text = match ready_texture {
+                Some(texture) if !title.contains('×') => {
+                    format!("{title}  ·  {}", format_dimensions(texture.size, is_vector))
+                }
+                _ => title.clone(),
+            };
             paint_truncated_text(
                 ui.painter(),
-                screen.left() + 20.0,
+                left,
                 cy,
-                copy_at.x - screen.left() - 60.0,
-                &lightbox.title,
+                (right_limit - left).max(0.0),
+                &title_text,
                 ui_font(Weight::Medium, 13.0),
                 p.foreground,
             );
-
-            let area = Rect::from_min_max(
-                screen.min + vec2(24.0, BAR_HEIGHT),
-                screen.max - Vec2::splat(24.0),
-            );
-            let image = image_source(lightbox.uri.clone(), lightbox.bytes.as_ref());
-            match image.load_for_size(ctx, area.size()) {
-                Ok(TexturePoll::Ready { texture }) => {
-                    // Vector images have no size of their own to respect.
-                    let is_vector = lightbox.uri.to_ascii_lowercase().ends_with(".svg");
-                    let scale = (area.size() / texture.size).min_elem();
-                    let size = if is_vector {
-                        (texture.size * scale).round()
-                    } else {
-                        fit_within(texture.size, area.size())
-                    };
-                    let at = (area.center() - size * 0.5).round();
-                    image.paint_at(ui, Rect::from_min_size(at, size));
-                }
-                Ok(TexturePoll::Pending { .. }) => {
-                    let time = ui.input(|i| i.time);
-                    let center = area.center();
-                    paint_spinner(ui.painter(), center, 10.0, p.foreground_muted, time);
-                    ctx.request_repaint();
-                }
-                Err(_) => {
-                    ui.painter().text(
-                        area.center(),
-                        Align2::CENTER_CENTER,
-                        "Could not load the image",
-                        ui_font(Weight::Regular, 13.0),
-                        p.foreground_muted,
-                    );
-                }
-            }
         });
+
     if close {
         ctx.data_mut(|d| d.remove_temp::<LightboxState>(id));
         forget(LIGHTBOX_KEY);
+        if let Some(field) = gallery.return_focus {
+            ctx.memory_mut(|m| m.request_focus(field));
+        }
+    } else {
+        if step != 0 {
+            gallery.index = (gallery.index as isize + step).rem_euclid(count as isize) as usize;
+            gallery.view.zoom = 1.0;
+            gallery.view.pan = Vec2::ZERO;
+            ctx.request_repaint();
+        }
+        ctx.data_mut(|d| d.insert_temp(id, gallery));
     }
 }
 
@@ -1538,6 +2417,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn draft_preview_wraps_and_returns_focus_to_the_editor() {
+        let ctx = egui::Context::default();
+        let field = Id::unique("draft-test");
+        let images = [1, 2].map(|id| {
+            let pixel = egui::ColorImage::new([1, 1], vec![Color32::RED]);
+            crate::clipboard::pasted_image_from_color_image(id, &pixel).unwrap()
+        });
+        preview_attachments(&ctx, &images, 1, field);
+        let key = |key| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.interact(ui.max_rect(), field, Sense::focusable_noninteractive());
+                show_lightbox_if_open(ui.ctx(), &Palette::for_theme(ThemeKind::PaseoDark));
+            });
+            output.textures_delta.clear();
+        };
+        let gallery = || ctx.data(|d| d.get_temp::<LightboxState>(lightbox_id()));
+        key(Key::ArrowRight);
+        let first = gallery().unwrap();
+        assert_eq!(first.index, 0);
+        assert!(Arc::ptr_eq(first.images[0].bytes.as_ref().unwrap(), &images[0].png_bytes));
+        key(Key::ArrowLeft);
+        assert_eq!(gallery().unwrap().index, 1);
+        key(Key::Escape);
+        assert!(gallery().is_none());
+        assert!(ctx.memory(|m| m.has_focus(field)));
+    }
+
+    #[test]
     fn lazy_svg_loader_detects_text_and_renders_both_kinds() {
         assert!(svg_has_text(br#"<svg><text x="0" y="10">hi</text></svg>"#));
         assert!(svg_has_text(br#"<svg><TEXT x="0" y="10">HI</TEXT></svg>"#));
@@ -1581,6 +2498,27 @@ mod tests {
         }).expect("background raster completes");
         assert_eq!(image.resolution(), [40, 20]);
         assert_eq!(image.source_size(), vec2(12.0, 6.0));
+    }
+
+    #[test]
+    fn offscreen_png_reserves_space_without_loading() {
+        egui::__run_test_ui(|ui| {
+            install_fast_image_loaders(ui.ctx());
+            let uri = "bytes://offscreen.png";
+            let mut png = Vec::new();
+            image::RgbaImage::new(3, 2)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            let bytes = Arc::from(png);
+            let p = Palette::for_theme(ThemeKind::PureBlack);
+            ui.add_space(1000.0);
+            let top = ui.cursor().top();
+            ui.set_clip_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 420.0));
+            assert_eq!(ui.cursor().top() - top, 160.0);
+            assert!(ui.ctx().try_load_bytes(uri).is_err());
+        });
     }
 
     #[test]
@@ -1679,5 +2617,141 @@ mod tests {
         assert!(doc.iter().any(|b| matches!(b, HtmlBlock::Rule)));
         assert!(doc.iter().any(|b| matches!(b, HtmlBlock::Image { src, alt } if src == "pic.png" && alt == "Demo")));
         assert!(doc.iter().any(|b| matches!(b, HtmlBlock::Table(rows) if rows.len() == 2)));
+    }
+
+    #[test]
+    fn lightbox_zoom_keeps_anchor_stationary_and_clamps() {
+        let mut view = LightboxView::default();
+        let center = pos2(500.0, 400.0);
+        let anchor = pos2(600.0, 450.0);
+        apply_lightbox_zoom(&mut view, 2.0, anchor, center);
+        assert_eq!(view.zoom, 2.0);
+        // Point `(100, 50)` from center doubles to `(200, 100)`, so pan shifts `(-100, -50)`.
+        assert_eq!(view.pan, vec2(-100.0, -50.0));
+        assert!(view.interacted);
+
+        apply_lightbox_zoom(&mut view, 100.0, center, center);
+        assert_eq!(view.zoom, LIGHTBOX_MAX_ZOOM);
+
+        apply_lightbox_zoom(&mut view, 0.001, center, center);
+        assert_eq!(view.zoom, LIGHTBOX_MIN_ZOOM);
+
+        set_lightbox_zoom_at(&mut view, 1.0, anchor, center);
+        assert_eq!(view.zoom, 1.0);
+        assert_eq!(view.pan, Vec2::ZERO);
+    }
+
+    #[test]
+    fn lightbox_toggle_zoom_switches_between_fit_and_native_or_2x() {
+        let mut view = LightboxView::default();
+        // Large 1500x844 image fitted to 750x422: toggles between Fit (50%) and 1:1 (100%).
+        let target = toggle_zoom_target(&view, vec2(750.0, 422.0), vec2(1500.0, 844.0), false);
+        assert!((target - 2.0).abs() < 1e-4);
+        view.zoom = target;
+        assert_eq!(display_scale_percent(&view, vec2(750.0, 422.0), vec2(1500.0, 844.0), false), 100.0);
+        assert_eq!(toggle_zoom_target(&view, vec2(750.0, 422.0), vec2(1500.0, 844.0), false), 1.0);
+
+        // Small 400x300 image already at 1:1 toggles between 100% and 200%.
+        let small_view = LightboxView::default();
+        assert_eq!(toggle_zoom_target(&small_view, vec2(400.0, 300.0), vec2(400.0, 300.0), false), 2.0);
+        assert_eq!(toggle_zoom_target(&small_view, vec2(800.0, 600.0), vec2(400.0, 300.0), true), 2.0);
+    }
+
+    #[test]
+    fn lightbox_pan_clamp_centers_when_smaller_and_bounds_when_larger() {
+        let mut view = LightboxView { zoom: 2.0, pan: vec2(999.0, -999.0), ..Default::default() };
+        clamp_lightbox_pan(&mut view, vec2(500.0, 400.0), vec2(800.0, 600.0));
+        assert_eq!(view.pan, Vec2::ZERO);
+
+        view.pan = vec2(999.0, -999.0);
+        clamp_lightbox_pan(&mut view, vec2(1200.0, 900.0), vec2(800.0, 600.0));
+        assert_eq!(view.pan, vec2(232.0, -182.0));
+    }
+
+    #[test]
+    fn lightbox_minimap_roundtrips_viewport_and_navigation() {
+        let canvas = Rect::from_min_size(pos2(0.0, 48.0), vec2(800.0, 600.0));
+        let image_rect = Rect::from_center_size(canvas.center(), vec2(1600.0, 1200.0));
+        let mini_img = Rect::from_min_size(pos2(600.0, 500.0), vec2(160.0, 120.0));
+        let vp = minimap_viewport_rect(mini_img, image_rect, canvas);
+        assert_eq!(vp, Rect::from_min_size(pos2(640.0, 530.0), vec2(80.0, 60.0)));
+
+        // Clicking the top-left corner of the minimap pans toward the top-left of the image.
+        let pan = pan_for_minimap_pos(mini_img.left_top(), mini_img, image_rect.size(), canvas.center(), canvas.center());
+        assert_eq!(pan, vec2(800.0, 600.0));
+    }
+
+    #[test]
+    fn lightbox_backdrop_cycles_through_all_modes() {
+        let b = LightboxBackdrop::Dark;
+        assert_eq!(b.next(), LightboxBackdrop::Checker);
+        assert_eq!(b.next().next(), LightboxBackdrop::Light);
+        assert_eq!(b.next().next().next(), LightboxBackdrop::Dark);
+    }
+
+    #[test]
+    fn lightbox_keyboard_controls_zoom_backdrop_and_close() {
+        let ctx = egui::Context::default();
+        install_fast_image_loaders(&ctx);
+        let uri = "bytes://lightbox-test.png";
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1200, 800, image::Rgba([20, 40, 80, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let bytes: Arc<[u8]> = Arc::from(png);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                lightbox_id(),
+                LightboxState::single(uri.into(), "Shot".into(), Some(bytes)),
+            );
+        });
+        let p = Palette::for_theme(ThemeKind::PureBlack);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 648.0));
+
+        // Wait until the PNG decodes so texture-dependent zoom shortcuts apply.
+        for _ in 0..200 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            ctx.run_ui(input, |ui| show_lightbox_if_open(ui.ctx(), &p)).textures_delta.clear();
+            if matches!(
+                ctx.try_load_texture(uri, egui::TextureOptions::default(), SizeHint::default()),
+                Ok(TexturePoll::Ready { .. })
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let press = |key: Key| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| show_lightbox_if_open(ui.ctx(), &p)).textures_delta.clear();
+        };
+
+        press(Key::Plus);
+        press(Key::B);
+        let state = ctx
+            .data(|d| d.get_temp::<LightboxState>(lightbox_id()))
+            .expect("lightbox remains open");
+        assert!((state.view.zoom - 1.25).abs() < 1e-4);
+        assert_eq!(state.view.backdrop, LightboxBackdrop::Checker);
+
+        press(Key::Num0);
+        let state = ctx
+            .data(|d| d.get_temp::<LightboxState>(lightbox_id()))
+            .expect("lightbox remains open after reset");
+        assert_eq!(state.view.zoom, 1.0);
+        assert_eq!(state.view.pan, Vec2::ZERO);
+
+        press(Key::Escape);
+        assert!(!is_lightbox_open(&ctx));
     }
 }

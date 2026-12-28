@@ -3,9 +3,10 @@ use crate::client::UiCommand;
 use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
-    ChangesLayout, DiffCache, DiffLineKind, DiffTreeRow, DiffViewMode, FNV_OFFSET, FileStatusBadge,
-    FlatDiffRow, PreviewLine, SplitCell, WordHighlight, display_columns, fnv_bytes,
-    format_diff_count, format_file_size, language_of, with_explorer_state,
+    ChangesLayout, DiffCache, DiffLineKind, DiffMinimapMark, DiffStatusFilter, DiffTreeRow,
+    DiffViewMode, FNV_OFFSET, FileStatusBadge, FlatDiffRow, PreviewLine, SplitCell, WordHighlight,
+    diffstat_blocks, display_columns, fnv_bytes, format_diff_count, format_file_size, language_of,
+    with_explorer_state,
 };
 use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
@@ -19,8 +20,8 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, cached_no_wrap_galley,
     context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
     menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon,
-    paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
-    scroll_with_key, search_field, segmented_control, show_with_end_fades, tooltip,
+    paint_meter, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
+    row_galley_top, scroll_with_key, search_field, segmented_control, show_with_end_fades, tooltip,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Key, Layout, Painter, Pos2,
@@ -95,10 +96,11 @@ fn tab_scroll<R>(
     key: &str,
     area: egui::ScrollArea,
     show: impl FnOnce(&mut Ui, egui::ScrollArea) -> egui::scroll_area::ScrollAreaOutput<R>,
-) {
+) -> egui::scroll_area::ScrollAreaOutput<R> {
     let output = kept_scroll(ui, key, area, show);
     let can_scroll = output.content_size.y > output.inner_rect.height();
     ui.data_mut(|d| d.insert_temp(Id::unique(CAN_SCROLL), can_scroll));
+    output
 }
 
 enum TabAction {
@@ -805,11 +807,13 @@ const TREE_LEFT_PAD: f32 = 12.0;
 const TREE_INDENT_STEP: f32 = 16.0;
 const TREE_ICON_SLOT: f32 = 16.0;
 const TREE_ICON_GAP: f32 = 8.0;
+const MINIMAP_GUTTER: f32 = 10.0;
 
 enum ChangeTreeAction {
     ToggleFolder(String),
     CollapseSubtree(String),
     SelectFile(String),
+    ToggleReviewed(String),
     OpenFile(String),
     CopyRelative(String),
     CopyFull(String),
@@ -961,32 +965,71 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         let files = &state.explorer.diff_files;
         if view.changes_layout == ChangesLayout::Tree {
             if let Some(selected_path) = view.selected_diff_file.clone()
-                && let Some(file) = state
+                && let Some((file_idx, file)) = state
                     .explorer
                     .diff_index
                     .get(&selected_path)
-                    .and_then(|&idx| files.get(idx))
-                    .or_else(|| files.iter().find(|f| f.path == selected_path))
+                    .and_then(|&idx| files.get(idx).map(|f| (idx, f)))
+                    .or_else(|| files.iter().enumerate().find(|(_, f)| f.path == selected_path))
             {
-                let mut back = ui.memory(|m| m.focused().is_none())
-                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+                let mut back = false;
                 let mut open_file = false;
+                let mut navigate_idx: Option<usize> = None;
+                let status = FileStatusBadge::from_file(file);
+                if ui.memory(|m| m.focused().is_none()) {
+                    ui.input_mut(|i| {
+                        if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+                            back = true;
+                        } else if i.consume_key(egui::Modifiers::NONE, Key::OpenBracket)
+                            || i.consume_key(egui::Modifiers::ALT, Key::ArrowUp)
+                        {
+                            navigate_idx = file_idx.checked_sub(1);
+                        } else if i.consume_key(egui::Modifiers::NONE, Key::CloseBracket)
+                            || i.consume_key(egui::Modifiers::ALT, Key::ArrowDown)
+                        {
+                            navigate_idx = (file_idx + 1 < files.len()).then_some(file_idx + 1);
+                        } else if i.consume_key(egui::Modifiers::NONE, Key::V) {
+                            view.toggle_reviewed(&selected_path);
+                        } else if i.consume_key(egui::Modifiers::NONE, Key::U) {
+                            view.diff_mode = DiffViewMode::Unified;
+                        } else if i.consume_key(egui::Modifiers::NONE, Key::S) {
+                            view.diff_mode = DiffViewMode::Split;
+                        } else if status != FileStatusBadge::Deleted
+                            && i.consume_key(egui::Modifiers::NONE, Key::O)
+                        {
+                            open_file = true;
+                        }
+                    });
+                }
                 if file.is_loading() {
                     local_load = Some((file.path.clone(), file.old_path.clone(), file.is_new));
                 }
                 show_single_file_diff(
                     ui,
                     &p,
-                    file,
+                    files,
+                    file_idx,
                     diff_version,
                     view,
                     code_font_size,
                     &mut back,
                     &mut open_file,
+                    &mut navigate_idx,
                     &mut review,
                 );
-                if back {
+                if let Some(next_idx) = navigate_idx
+                    && let Some(target) = files.get(next_idx)
+                {
+                    view.selected_diff_file = Some(target.path.clone());
+                    view.pending_diff_scroll_y = None;
+                    if target.is_loading() {
+                        local_load =
+                            Some((target.path.clone(), target.old_path.clone(), target.is_new));
+                    }
+                    ui.ctx().request_repaint();
+                } else if back {
                     view.selected_diff_file = None;
+                    view.pending_diff_scroll_y = None;
                 }
                 if open_file {
                     tree_action = Some(ChangeTreeAction::OpenFile(selected_path));
@@ -994,17 +1037,35 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 return;
             }
             view.selected_diff_file = None;
-            view.tree_cache.ensure_fresh_versioned(
+            if ui.memory(|m| m.focused().is_none())
+                && ui.rect_contains_pointer(ui.max_rect())
+                && ui.input(|i| {
+                    !i.modifiers.any()
+                        && i.events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::Text(t) if t == "/"))
+                })
+            {
+                view.changes_filter_open = true;
+                view.focus_changes_filter = true;
+            }
+            view.tree_cache.ensure_fresh_filtered(
                 files,
                 diff_version,
                 &view.collapsed_folders,
                 view.collapsed_folders_version,
+                &view.changes_filter,
+                view.changes_status_filter,
+                &view.reviewed_files,
+                view.reviewed_version,
             );
             let added = view.tree_cache.total_additions();
             let removed = view.tree_cache.total_deletions();
             let has_folders = !view.tree_cache.folder_paths().is_empty();
             let all_folders_folded = view.tree_cache.all_folders_collapsed(&view.collapsed_folders);
-            let mut folders_mutated = false;
+            let filter_active = !view.changes_filter.trim().is_empty()
+                || view.changes_status_filter != DiffStatusFilter::All;
+            let mut tree_mutated = false;
 
             sub_bar(ui, &p, sub_bar_height(), |ui| {
                 if let Some(ref b) = branch {
@@ -1028,7 +1089,23 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                             }
                             view.collapsed_folders_version =
                                 view.collapsed_folders_version.wrapping_add(1);
-                            folders_mutated = true;
+                            tree_mutated = true;
+                        }
+                    }
+                    if IconButton::new(Icon::ListFilter, "Filter changes")
+                        .shortcut("/")
+                        .active(view.changes_filter_open || filter_active)
+                        .show(ui, &p)
+                        .clicked()
+                    {
+                        view.changes_filter_open = !view.changes_filter_open;
+                        if view.changes_filter_open {
+                            view.focus_changes_filter = true;
+                        } else if view.changes_filter.trim().is_empty()
+                            && view.changes_status_filter != DiffStatusFilter::All
+                        {
+                            view.changes_status_filter = DiffStatusFilter::All;
+                            tree_mutated = true;
                         }
                     }
                     whitespace_toggled = whitespace_button(ui, &p, hide_whitespace);
@@ -1046,15 +1123,60 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 });
             });
 
-            if folders_mutated {
-                view.tree_cache.ensure_fresh_versioned(
+            if view.changes_filter_open || filter_active {
+                if show_changes_filter_strip(
+                    ui,
+                    &p,
+                    view,
+                    view.tree_cache.matched_files(),
+                    files.len(),
+                ) {
+                    tree_mutated = true;
+                }
+            }
+
+            show_change_balance(ui, &p, state.explorer.diff_loaded, added, removed);
+            let reviewed_count = view.reviewed_files.len();
+            if reviewed_count > 0 && show_review_progress(ui, &p, reviewed_count, files.len()) {
+                view.reviewed_files.clear();
+                view.reviewed_version = view.reviewed_version.wrapping_add(1);
+                if view.changes_status_filter == DiffStatusFilter::Unreviewed {
+                    view.changes_status_filter = DiffStatusFilter::All;
+                }
+                tree_mutated = true;
+            }
+            if tree_mutated {
+                view.tree_cache.ensure_fresh_filtered(
                     files,
                     diff_version,
                     &view.collapsed_folders,
                     view.collapsed_folders_version,
+                    &view.changes_filter,
+                    view.changes_status_filter,
+                    &view.reviewed_files,
+                    view.reviewed_version,
                 );
             }
-            tree_action = show_changes_tree_rows(ui, &p, view.tree_cache.rows());
+            let now_filtering = !view.changes_filter.trim().is_empty()
+                || view.changes_status_filter != DiffStatusFilter::All;
+            if view.tree_cache.rows().is_empty() && now_filtering {
+                let clear = TextButton::new(ButtonKind::Secondary, "Clear filter");
+                if empty_state(
+                    ui,
+                    &p,
+                    Icon::Search,
+                    "No matching changes",
+                    "Adjust the path query or status filter.",
+                    Some(clear),
+                ) {
+                    view.changes_filter.clear();
+                    view.changes_status_filter = DiffStatusFilter::All;
+                    ui.ctx().request_repaint();
+                }
+                return;
+            }
+            tree_action =
+                show_changes_tree_rows(ui, &p, view.tree_cache.rows(), &view.reviewed_files);
             if let Some(action) = &tree_action {
                 match action {
                     ChangeTreeAction::ToggleFolder(dir) => {
@@ -1078,6 +1200,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                     }
                     ChangeTreeAction::SelectFile(path) => {
                         view.selected_diff_file = Some(path.clone());
+                        view.pending_diff_scroll_y = None;
                         if let Some(file) = state
                             .explorer
                             .diff_index
@@ -1089,6 +1212,10 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                             local_load =
                                 Some((file.path.clone(), file.old_path.clone(), file.is_new));
                         }
+                        ui.ctx().request_repaint();
+                    }
+                    ChangeTreeAction::ToggleReviewed(path) => {
+                        view.toggle_reviewed(path);
                         ui.ctx().request_repaint();
                     }
                     ChangeTreeAction::OpenFile(_)
@@ -1143,6 +1270,13 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 }
             });
         });
+        show_change_balance(ui, &p, state.explorer.diff_loaded, added, removed);
+        let reviewed_count = view.reviewed_files.len();
+        if reviewed_count > 0 && show_review_progress(ui, &p, reviewed_count, files.len()) {
+            view.reviewed_files.clear();
+            view.reviewed_version = view.reviewed_version.wrapping_add(1);
+            ui.ctx().request_repaint();
+        }
         if diff_mutated {
             view.diff_cache.ensure_fresh_versioned(
                 files,
@@ -1151,11 +1285,13 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 &view.collapsed,
             );
         }
-        let (folded, visible_loading) = show_diff_rows(
+        let outcome = show_diff_rows(
             ui,
             &p,
             &mut view.diff_cache,
             files,
+            &view.reviewed_files,
+            &mut view.pending_diff_scroll_y,
             &mut review,
             view.diff_mode,
             code_font_size,
@@ -1164,12 +1300,22 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 DiffViewMode::Split => "changes/split",
             },
         );
-        if let Some(file_idx) = visible_loading
+        if let Some(file_idx) = outcome.visible_loading
             && let Some(file) = files.get(file_idx)
         {
             local_load = Some((file.path.clone(), file.old_path.clone(), file.is_new));
         }
-        if let Some(file) = folded {
+        if let Some(file_idx) = outcome.reviewed_file
+            && let Some(file) = files.get(file_idx)
+        {
+            let now_reviewed = view.toggle_reviewed(&file.path);
+            if now_reviewed && !view.collapsed.is_collapsed(file_idx) {
+                view.collapsed.toggle(file_idx);
+            } else if !now_reviewed && view.collapsed.is_collapsed(file_idx) {
+                view.collapsed.toggle(file_idx);
+            }
+            ui.ctx().request_repaint();
+        } else if let Some(file) = outcome.toggled_file {
             view.collapsed.toggle(file);
             ui.ctx().request_repaint();
         }
@@ -1259,6 +1405,57 @@ fn paint_branch_pill(
     tooltip(resp, p, &tip, None);
 }
 
+fn show_change_balance(ui: &mut Ui, p: &Palette, complete: bool, added: u32, removed: u32) {
+    if !complete {
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            paint_spinner(
+                ui.painter(),
+                rect.center(),
+                5.0,
+                p.foreground_muted,
+                ui.input(|i| i.time),
+            );
+            ui.label(muted(p, "Loading diff lines"));
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        return;
+    }
+
+    let total = f64::from(added) + f64::from(removed);
+    let width = ui.available_width() - 2.0 * MARGIN;
+    if total == 0.0 || width < 8.0 {
+        return;
+    }
+
+    let (slot, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::hover());
+    let track = Rect::from_center_size(slot.center(), Vec2::new(width, 4.0));
+    let gap = if added > 0 && removed > 0 { 2.0 } else { 0.0 };
+    let available = width - gap;
+    let add_width = if gap > 0.0 {
+        (available * (f64::from(added) / total) as f32).clamp(2.0, available - 2.0)
+    } else if added > 0 {
+        available
+    } else {
+        0.0
+    };
+    for (left, width, color) in [
+        (track.left(), add_width, p.diff_add_text),
+        (track.left() + add_width + gap, available - add_width, p.diff_del_text),
+    ] {
+        if width > 0.0 {
+            let segment = Rect::from_min_size(
+                Pos2::new(left, track.top()),
+                Vec2::new(width, track.height()),
+            );
+            ui.painter().rect_filled(segment, 2.0, color);
+        }
+    }
+    tooltip(response, p, &format!("+{added} added · −{removed} removed"), None);
+}
+
 fn paint_diff_summary_labels(
     ui: &mut Ui,
     p: &Palette,
@@ -1304,10 +1501,237 @@ fn paint_compact_stat_pair(ui: &mut Ui, p: &Palette, added: u32, removed: u32) {
     }
 }
 
+fn show_changes_filter_strip(
+    ui: &mut Ui,
+    p: &Palette,
+    view: &mut crate::diff_cache::ExplorerViewState,
+    matched: usize,
+    total: usize,
+) -> bool {
+    let mut changed = false;
+    let width = (ui.available_width() - 2.0 * MARGIN).max(40.0);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        let resp = search_field(
+            ui,
+            p,
+            "changes_tree_filter",
+            &mut view.changes_filter,
+            "Filter changed files…",
+            width,
+        );
+        if view.focus_changes_filter {
+            resp.request_focus();
+            view.focus_changes_filter = false;
+        }
+        if resp.changed() {
+            changed = true;
+        }
+        if resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            if !view.changes_filter.is_empty() {
+                view.changes_filter.clear();
+                changed = true;
+            } else {
+                view.changes_filter_open = false;
+                resp.surrender_focus();
+            }
+        }
+    });
+
+    ui.add_space(5.0);
+    ui.horizontal(|ui| {
+        ui.add_space(MARGIN);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let show_unreviewed =
+            !view.reviewed_files.is_empty() || view.changes_status_filter == DiffStatusFilter::Unreviewed;
+        let font = ui_font(Weight::Medium, 11.0);
+        for filter in DiffStatusFilter::ALL {
+            if filter == DiffStatusFilter::Unreviewed && !show_unreviewed {
+                continue;
+            }
+            let active = view.changes_status_filter == filter;
+            let accent = match filter {
+                DiffStatusFilter::All => p.foreground,
+                DiffStatusFilter::Modified => p.status_warning,
+                DiffStatusFilter::Added => p.diff_add_text,
+                DiffStatusFilter::Deleted => p.diff_del_text,
+                DiffStatusFilter::Unreviewed => p.accent_bright,
+            };
+            let text_color = if active {
+                accent
+            } else {
+                p.foreground_muted
+            };
+            let galley = cached_no_wrap_galley(ui.painter(), filter.label(), font.clone(), text_color);
+            let chip_size = Vec2::new((galley.size().x + 12.0).ceil(), 20.0);
+            let (rect, resp) = ui.allocate_exact_size(chip_size, Sense::click());
+            let fill = if active {
+                accent.gamma_multiply(if p.dark { 0.18 } else { 0.13 })
+            } else if resp.hovered() {
+                neutral_fill(p)
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+            if active {
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, accent.gamma_multiply(0.35)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let text_pos = Pos2::new(
+                rect.center().x - galley.size().x * 0.5,
+                row_galley_top(ui.painter(), rect.center().y, &galley),
+            );
+            ui.painter().galley(text_pos, galley, text_color);
+            let tip = match filter {
+                DiffStatusFilter::All => "Show all changed files",
+                DiffStatusFilter::Modified => "Modified or renamed files",
+                DiffStatusFilter::Added => "Added or untracked files",
+                DiffStatusFilter::Deleted => "Deleted files",
+                DiffStatusFilter::Unreviewed => "Files not yet marked reviewed",
+            };
+            tooltip(resp.clone(), p, tip, None);
+            if resp.clicked() {
+                view.changes_status_filter = if active && filter != DiffStatusFilter::All {
+                    DiffStatusFilter::All
+                } else {
+                    filter
+                };
+                changed = true;
+            }
+        }
+
+        let filtering = !view.changes_filter.trim().is_empty()
+            || view.changes_status_filter != DiffStatusFilter::All;
+        if filtering && ui.available_width() >= 48.0 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(MARGIN);
+                let label = format!("{matched}/{total}");
+                let galley = cached_no_wrap_galley(
+                    ui.painter(),
+                    &label,
+                    ui_font(Weight::Regular, 11.0),
+                    p.foreground_extra_muted,
+                );
+                let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+                label_at(ui, Pos2::new(rect.left(), top), galley);
+            });
+        }
+    });
+    ui.add_space(4.0);
+    hairline(ui, p);
+    changed
+}
+
+/// Compact review progress row. Returns true when the user clicks Reset to clear reviewed marks.
+fn show_review_progress(ui: &mut Ui, p: &Palette, reviewed: usize, total: usize) -> bool {
+    if total == 0 {
+        return false;
+    }
+    let mut clear = false;
+    let width = ui.available_width();
+    let (slot, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+    let cy = slot.center().y;
+    let left = slot.left() + MARGIN;
+    paint_icon(ui, Icon::CircleCheck, Pos2::new(left + 6.0, cy), 12.0, p.diff_add_text);
+    let label = format!("{reviewed}/{total} reviewed");
+    let font = ui_font(Weight::Medium, 11.0);
+    let text_w = paint_cached_text(
+        ui.painter(),
+        Pos2::new(left + 16.0, cy),
+        Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        p.foreground_muted,
+    )
+    .width();
+
+    let clear_galley = cached_no_wrap_galley(
+        ui.painter(),
+        "Reset",
+        ui_font(Weight::Regular, 11.0),
+        p.foreground_extra_muted,
+    );
+    let clear_rect = Rect::from_min_size(
+        Pos2::new(slot.right() - MARGIN - clear_galley.size().x - 6.0, slot.top() + 1.0),
+        Vec2::new(clear_galley.size().x + 6.0, slot.height() - 2.0),
+    );
+    let clear_resp = ui.interact(clear_rect, ui.scope_id().with("reset_reviewed"), Sense::click());
+    let clear_color = if clear_resp.hovered() {
+        p.foreground
+    } else {
+        p.foreground_extra_muted
+    };
+    paint_cached_text(
+        ui.painter(),
+        clear_rect.center(),
+        Align2::CENTER_CENTER,
+        "Reset",
+        ui_font(Weight::Regular, 11.0),
+        clear_color,
+    );
+    if clear_resp.clicked() {
+        clear = true;
+    }
+    tooltip(clear_resp, p, "Clear all reviewed checkmarks", None);
+
+    let bar_left = left + 16.0 + text_w + 8.0;
+    let bar_right = clear_rect.left() - 8.0;
+    if bar_right - bar_left >= 24.0 {
+        let bar = Rect::from_center_size(
+            Pos2::new((bar_left + bar_right) * 0.5, cy),
+            Vec2::new(bar_right - bar_left, 4.0),
+        );
+        let frac = (reviewed as f32 / total as f32).clamp(0.0, 1.0);
+        paint_meter(ui, p, bar, frac, p.diff_add_text);
+    }
+    clear
+}
+
+/// Paints a 5-block GitHub-style proportional diffstat bar, right-aligned at `right`,
+/// and returns the left x-edge (with trailing gap).
+fn paint_diffstat_bar(
+    painter: &Painter,
+    p: &Palette,
+    right: f32,
+    cy: f32,
+    additions: u32,
+    deletions: u32,
+) -> f32 {
+    const BLOCK_W: f32 = 3.5;
+    const BLOCK_H: f32 = 8.0;
+    const GAP: f32 = 1.5;
+    const TOTAL_W: f32 = 5.0 * BLOCK_W + 4.0 * GAP;
+
+    let (add_n, del_n, _) = diffstat_blocks(additions, deletions);
+    let start_x = right - TOTAL_W;
+    let top = (cy - BLOCK_H * 0.5).round();
+    let neutral = p.foreground.gamma_multiply(0.14);
+    for idx in 0..5u8 {
+        let color = if idx < add_n {
+            p.diff_add_text
+        } else if idx < add_n + del_n {
+            p.diff_del_text
+        } else {
+            neutral
+        };
+        let x = start_x + f32::from(idx) * (BLOCK_W + GAP);
+        let rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(BLOCK_W, BLOCK_H));
+        painter.rect_filled(rect, CornerRadius::same(1), color);
+    }
+    start_x - 8.0
+}
+
 fn show_changes_tree_rows(
     ui: &mut Ui,
     p: &Palette,
     rows: &[DiffTreeRow],
+    reviewed: &std::collections::BTreeSet<String>,
 ) -> Option<ChangeTreeAction> {
     let mut action = None;
     let row_h = ui_row(FILE_ROW_HEIGHT);
@@ -1316,7 +1740,7 @@ fn show_changes_tree_rows(
     tab_scroll(ui, "changes/tree", area, |ui, area| {
         area.show_rows(ui, row_h, rows.len(), |ui, range| {
             for row in &rows[range] {
-                if let Some(picked) = show_diff_tree_row(ui, p, row, row_h) {
+                if let Some(picked) = show_diff_tree_row(ui, p, row, row_h, reviewed) {
                     action = Some(picked);
                 }
             }
@@ -1330,6 +1754,7 @@ fn show_diff_tree_row(
     p: &Palette,
     row: &DiffTreeRow,
     row_h: f32,
+    reviewed: &std::collections::BTreeSet<String>,
 ) -> Option<ChangeTreeAction> {
     let size = Vec2::new(ui.available_width(), row_h);
     let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -1362,7 +1787,11 @@ fn show_diff_tree_row(
             };
             paint_icon(ui, chevron, icon_center, 14.0, p.foreground_extra_muted);
 
-            let right = paint_trailing_diff_stats(ui.painter(), p, slot.right() - 10.0, cy, *additions, *deletions);
+            let mut right = slot.right() - 10.0;
+            if slot.width() >= 330.0 && (*additions > 0 || *deletions > 0) {
+                right = paint_diffstat_bar(ui.painter(), p, right, cy, *additions, *deletions);
+            }
+            right = paint_trailing_diff_stats(ui.painter(), p, right, cy, *additions, *deletions);
             let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
             let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
             paint_truncated_text(
@@ -1425,6 +1854,7 @@ fn show_diff_tree_row(
             depth,
             ..
         } => {
+            let is_reviewed = reviewed.contains(path);
             let id = ui.scope_id().with(("diff_tree_file", path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
@@ -1440,7 +1870,16 @@ fn show_diff_tree_row(
 
             let badge_center = Pos2::new(slot.right() - 10.0 - 7.0, cy);
             paint_change_status_icon(ui, *status, badge_center, p);
-            let stats_right = badge_center.x - 13.0;
+            let mut stats_right = badge_center.x - 13.0;
+            if is_reviewed {
+                let check_center = Pos2::new(stats_right - 5.0, cy);
+                paint_icon(ui, Icon::CircleCheck, check_center, 13.0, p.diff_add_text);
+                stats_right = check_center.x - 12.0;
+            }
+            if slot.width() >= 330.0 && (*additions > 0 || *deletions > 0) {
+                stats_right =
+                    paint_diffstat_bar(ui.painter(), p, stats_right, cy, *additions, *deletions);
+            }
             let right = paint_trailing_diff_stats(
                 ui.painter(),
                 p,
@@ -1450,7 +1889,13 @@ fn show_diff_tree_row(
                 *deletions,
             );
             let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
-            let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
+            let name_color = if is_reviewed {
+                p.foreground.gamma_multiply(if hot { 0.78 } else { 0.56 })
+            } else if hot {
+                p.foreground
+            } else {
+                p.foreground.gamma_multiply(0.86)
+            };
             paint_truncated_text(
                 ui.painter(),
                 left,
@@ -1470,6 +1915,18 @@ fn show_diff_tree_row(
                 };
                 if menu_row(ui, p, diff).clicked() {
                     action = Some(ChangeTreeAction::SelectFile(path.clone()));
+                }
+                let review_row = MenuRow {
+                    icon: Some(Icon::CircleCheck),
+                    label: if is_reviewed {
+                        "Mark as unreviewed"
+                    } else {
+                        "Mark as reviewed"
+                    },
+                    ..Default::default()
+                };
+                if menu_row(ui, p, review_row).clicked() {
+                    action = Some(ChangeTreeAction::ToggleReviewed(path.clone()));
                 }
                 if *status != FileStatusBadge::Deleted {
                     let open = MenuRow {
@@ -1567,17 +2024,24 @@ fn paint_change_status_icon(ui: &Ui, status: FileStatusBadge, center: Pos2, p: &
 fn show_single_file_diff(
     ui: &mut Ui,
     p: &Palette,
-    file: &crate::protocol::ParsedDiffFile,
+    files: &[crate::protocol::ParsedDiffFile],
+    file_idx: usize,
     diff_version: u64,
     view: &mut crate::diff_cache::ExplorerViewState,
     code_font_size: f32,
     back: &mut bool,
     open_file: &mut bool,
+    navigate_idx: &mut Option<usize>,
     review: &mut ReviewLine,
 ) {
+    let file = &files[file_idx];
     let status = FileStatusBadge::from_file(file);
+    let is_reviewed = view.reviewed_files.contains(&file.path);
+    let prev_file = file_idx.checked_sub(1).and_then(|i| files.get(i));
+    let next_file = files.get(file_idx + 1);
     sub_bar(ui, p, sub_bar_height(), |ui| {
         *back |= IconButton::new(Icon::ArrowLeft, "Back to changes")
+            .shortcut("Esc")
             .show(ui, p)
             .clicked();
         let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
@@ -1589,6 +2053,73 @@ fn show_single_file_diff(
             if let Some(mode) = segmented_control(ui, p, &modes, view.diff_mode) {
                 view.diff_mode = mode;
             }
+            let review_tip = if is_reviewed {
+                "Reviewed (click to unmark)"
+            } else {
+                "Mark file as reviewed"
+            };
+            let review_size = Vec2::splat(24.0);
+            let (check_rect, check_resp) = ui.allocate_exact_size(review_size, Sense::click());
+            if is_reviewed {
+                ui.painter().rect_filled(
+                    check_rect,
+                    CornerRadius::same(6),
+                    p.diff_add_text.gamma_multiply(if p.dark { 0.18 } else { 0.14 }),
+                );
+            } else if check_resp.hovered() || check_resp.has_focus() {
+                ui.painter()
+                    .rect_filled(check_rect, CornerRadius::same(6), neutral_fill(p));
+            }
+            let check_color = if is_reviewed {
+                p.diff_add_text
+            } else if check_resp.hovered() {
+                p.foreground
+            } else {
+                p.foreground_muted
+            };
+            paint_icon(ui, Icon::CircleCheck, check_rect.center(), 14.0, check_color);
+            tooltip(check_resp.clone(), p, review_tip, Some("V"));
+            if check_resp.clicked() {
+                view.toggle_reviewed(&file.path);
+            }
+
+            if files.len() > 1 {
+                let next_tip = next_file
+                    .map(|f| format!("Next file: {}", f.path))
+                    .unwrap_or_else(|| "Last changed file".to_owned());
+                let next_resp = IconButton::new(Icon::ChevronRight, &next_tip)
+                    .shortcut("]")
+                    .small()
+                    .show(ui, p);
+                if next_resp.clicked() && next_file.is_some() {
+                    *navigate_idx = Some(file_idx + 1);
+                }
+                if ui.available_width() >= 120.0 {
+                    let counter = format!("{}/{}", file_idx + 1, files.len());
+                    let galley = cached_no_wrap_galley(
+                        ui.painter(),
+                        &counter,
+                        ui_font(Weight::Medium, 11.0),
+                        p.foreground_extra_muted,
+                    );
+                    let (crect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                    let top = row_galley_top(ui.painter(), crect.center().y, &galley);
+                    label_at(ui, Pos2::new(crect.left(), top), galley);
+                }
+                let prev_tip = prev_file
+                    .map(|f| format!("Previous file: {}", f.path))
+                    .unwrap_or_else(|| "First changed file".to_owned());
+                let prev_resp = IconButton::new(Icon::ChevronLeft, &prev_tip)
+                    .shortcut("[")
+                    .small()
+                    .show(ui, p);
+                if prev_resp.clicked()
+                    && let Some(prev_idx) = file_idx.checked_sub(1)
+                {
+                    *navigate_idx = Some(prev_idx);
+                }
+            }
+
             let rect = ui.available_rect_before_wrap();
             let cy = rect.center().y;
             let icon_at = Pos2::new(rect.left() + 12.0, cy);
@@ -1617,6 +2148,12 @@ fn show_single_file_diff(
             }
         });
     });
+
+    if is_reviewed {
+        let (strip, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
+        ui.painter()
+            .rect_filled(strip, CornerRadius::ZERO, p.diff_add_text.gamma_multiply(0.7));
+    }
 
     if file.is_loading() {
         show_loading(ui, p);
@@ -1661,6 +2198,8 @@ fn show_single_file_diff(
         p,
         &mut view.single_diff_cache,
         std::slice::from_ref(file),
+        &view.reviewed_files,
+        &mut view.pending_diff_scroll_y,
         review,
         view.diff_mode,
         code_font_size,
@@ -1703,30 +2242,43 @@ impl ReviewLine {
     }
 }
 
-/// Draws the visible rows and returns `(toggled_file_idx, first_visible_loading_file_idx)`.
+#[derive(Default)]
+struct DiffRowsOutcome {
+    toggled_file: Option<usize>,
+    reviewed_file: Option<usize>,
+    visible_loading: Option<usize>,
+}
+
+/// Draws the visible diff rows with sticky file headers and an interactive right-edge minimap rail.
 #[allow(clippy::too_many_arguments)]
 fn show_diff_rows(
     ui: &mut Ui,
     p: &Palette,
     cache: &mut DiffCache,
     files: &[crate::protocol::ParsedDiffFile],
+    reviewed: &std::collections::BTreeSet<String>,
+    pending_scroll_y: &mut Option<f32>,
     review: &mut ReviewLine,
     mode: DiffViewMode,
     font_size: f32,
     scroll_key: &str,
-) -> (Option<usize>, Option<usize>) {
+) -> DiffRowsOutcome {
     let metrics = CodeMetrics::new(ui, font_size, 1.7);
     let line_h = metrics.row_height;
     let header_h = ui_row(DIFF_HEADER_HEIGHT);
     let left = ui.available_rect_before_wrap().left();
     let gutter = metrics.gutter(cache.max_line_number());
-    let mut toggled = None;
-    let mut visible_loading = None;
-    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-    tab_scroll(ui, scroll_key, area, |ui, area| {
+    let mut outcome = DiffRowsOutcome::default();
+    let mut layout_key = [0u32; 4];
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(target_y) = pending_scroll_y.take() {
+        area = area.vertical_scroll_offset(target_y);
+    }
+    let output = tab_scroll(ui, scroll_key, area, |ui, area| {
         show_with_end_fades(ui, area, |ui, viewport| {
             let origin = ui.max_rect().min;
-            let view = Rangef::new(left, left + viewport.width());
+            let content_right = (left + viewport.width() - MINIMAP_GUTTER).max(left + 1.0);
+            let view = Rangef::new(left, content_right);
             let (cell_width, gutters) = match mode {
                 DiffViewMode::Unified => (view.span(), 2.0),
                 DiffViewMode::Split => {
@@ -1757,29 +2309,80 @@ fn show_diff_rows(
                 );
                 galley.size().y + 2.0 * layout.text_inset(&galley)
             };
-            let (rows, offsets) = cache.wrapped_offsets(
-                [
-                    wrap_width.to_bits(),
-                    font_size.to_bits(),
-                    header_h.to_bits(),
-                    ui.pixels_per_point().to_bits(),
-                ],
-                |row| {
-                    let height = match row {
-                        FlatDiffRow::FileHeader { .. } => return header_h,
-                        FlatDiffRow::UnifiedLine { line_ref, .. } => text_height(*line_ref),
-                        FlatDiffRow::SplitLine { left, right } => left
-                            .iter()
-                            .chain(right)
-                            .map(|cell| text_height(cell.line_ref))
-                            .fold(0.0, f32::max),
-                        FlatDiffRow::HunkHeader { .. } => return line_h,
-                    };
-                    height.max(line_h)
-                },
-            );
-            ui.set_min_size(Vec2::new(view.span(), offsets[rows.len()]));
+            layout_key = [
+                wrap_width.to_bits(),
+                font_size.to_bits(),
+                header_h.to_bits(),
+                ui.pixels_per_point().to_bits(),
+            ];
+            let (rows, offsets, file_headers) = cache.wrapped_offsets(layout_key, |row| {
+                let height = match row {
+                    FlatDiffRow::FileHeader { .. } => return header_h,
+                    FlatDiffRow::UnifiedLine { line_ref, .. } => text_height(*line_ref),
+                    FlatDiffRow::SplitLine { left, right } => left
+                        .iter()
+                        .chain(right)
+                        .map(|cell| text_height(cell.line_ref))
+                        .fold(0.0, f32::max),
+                    FlatDiffRow::HunkHeader { .. } => return line_h,
+                };
+                height.max(line_h)
+            });
+            ui.set_min_size(Vec2::new(viewport.width(), offsets[rows.len()]));
             let first = offsets[1..].partition_point(|&bottom| bottom <= viewport.top());
+            let next_header = file_headers.partition_point(|&index| offsets[index] < viewport.top());
+            let pinned = next_header.checked_sub(1).and_then(|previous| {
+                let index = file_headers[previous];
+                let end = file_headers.get(next_header).copied().unwrap_or(rows.len());
+                let top = viewport.top().min(offsets[end] - header_h);
+                (top > offsets[index]).then(|| {
+                    let y = origin.y + top;
+                    (index, Rect::from_x_y_ranges(view, y..=y + header_h))
+                })
+            });
+            let over_pinned = pinned.is_some_and(|(_, rect)| ui.rect_contains_pointer(rect));
+            let mut file_header = |ui: &Ui, index: usize, rect: Rect| {
+                let row = &rows[index];
+                let FlatDiffRow::FileHeader { file_idx, hidden, .. } = row else {
+                    return;
+                };
+                let path = files.get(*file_idx).map_or("", |f| f.path.as_str());
+                let is_reviewed = reviewed.contains(path);
+                let check_center = Pos2::new(rect.right() - 10.0 - 7.0 - 20.0, rect.center().y);
+                let check_rect = Rect::from_center_size(check_center, Vec2::splat(20.0));
+                let check_id = ui.scope_id().with(("diff_file_reviewed", file_idx));
+                let check_resp = ui.interact(check_rect, check_id, Sense::click());
+                let id = ui.scope_id().with(("diff_file", file_idx));
+                let sense = if hidden.is_some() { Sense::empty() } else { Sense::click() };
+                let resp = ui.interact(rect, id, sense);
+                paint_diff_file_header(
+                    ui,
+                    p,
+                    rect,
+                    path,
+                    row,
+                    is_reviewed,
+                    &resp,
+                    &check_resp,
+                    index > 0,
+                );
+                tooltip(
+                    check_resp.clone(),
+                    p,
+                    if is_reviewed {
+                        "Reviewed (click to unmark)"
+                    } else {
+                        "Mark file as reviewed"
+                    },
+                    None,
+                );
+                flow::opens(&resp);
+                if check_resp.clicked() {
+                    outcome.reviewed_file = Some(*file_idx);
+                } else if resp.clicked() && !check_resp.hovered() {
+                    outcome.toggled_file = Some(*file_idx);
+                }
+            };
             for (index, row) in rows.iter().enumerate().skip(first) {
                 let top = offsets[index];
                 if top > viewport.bottom() {
@@ -1787,7 +2390,8 @@ fn show_diff_rows(
                 }
                 let bottom = offsets[index + 1];
                 let rect = Rect::from_x_y_ranges(view, origin.y + top..=origin.y + bottom);
-                if ui.rect_contains_pointer(rect) {
+                let row_hovered = !over_pinned && ui.rect_contains_pointer(rect);
+                if row_hovered {
                     let target = match row {
                         FlatDiffRow::UnifiedLine { old_line, new_line, line_ref, .. } =>
                             Some((new_line.is_none(), new_line.or(*old_line), *line_ref)),
@@ -1809,21 +2413,11 @@ fn show_diff_rows(
                         hidden,
                         ..
                     } => {
-                        if *hidden == Some("loading") && visible_loading.is_none() {
-                            visible_loading = Some(*file_idx);
+                        if *hidden == Some("loading") && outcome.visible_loading.is_none() {
+                            outcome.visible_loading = Some(*file_idx);
                         }
-                        let path = files.get(*file_idx).map_or("", |f| f.path.as_str());
-                        let id = ui.scope_id().with(("diff_file", file_idx));
-                        let sense = if hidden.is_some() {
-                            Sense::empty()
-                        } else {
-                            Sense::click()
-                        };
-                        let resp = ui.interact(rect, id, sense);
-                        paint_diff_file_header(ui, p, rect, path, row, &resp, index > 0);
-                        flow::opens(&resp);
-                        if resp.clicked() {
-                            toggled = Some(*file_idx);
+                        if pinned.is_none_or(|(pinned_index, _)| pinned_index != index) {
+                            file_header(ui, index, rect);
                         }
                     }
                     FlatDiffRow::HunkHeader { file_idx, hunk_idx, header_line } => {
@@ -1846,14 +2440,23 @@ fn show_diff_rows(
                         new_line,
                         line_ref,
                         pair_line,
-                    } => layout.paint_line(
-                        ui,
-                        rect,
-                        *kind,
-                        &[*old_line, *new_line],
-                        DiffCache::line_text(files, *line_ref),
-                        DiffCache::unified_highlight(files, *kind, *line_ref, *pair_line),
-                    ),
+                    } => {
+                        layout.paint_line(
+                            ui,
+                            rect,
+                            *kind,
+                            &[*old_line, *new_line],
+                            DiffCache::line_text(files, *line_ref),
+                            DiffCache::unified_highlight(files, *kind, *line_ref, *pair_line),
+                        );
+                        if row_hovered {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::ZERO,
+                                p.foreground.gamma_multiply(0.035),
+                            );
+                        }
+                    }
                     FlatDiffRow::SplitLine { left, right } => {
                         let middle = rect.center().x.floor();
                         let text = |cell: &SplitCell| DiffCache::line_text(files, cell.line_ref);
@@ -1863,22 +2466,143 @@ fn show_diff_rows(
                         };
                         layout.paint_cell(ui, rect.with_max_x(middle), left.as_ref(), files, a);
                         layout.paint_cell(ui, rect.with_min_x(middle + 1.0), right.as_ref(), files, b);
+                        if row_hovered {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::ZERO,
+                                p.foreground.gamma_multiply(0.035),
+                            );
+                        }
                         paint_vertical_rule(ui, middle, rect.y_range(), p.border);
                     }
                 }
             }
+            if let Some((index, rect)) = pinned {
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, p.surface_sidebar);
+                file_header(ui, index, rect);
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() - 0.5,
+                    Stroke::new(1.0, p.border),
+                );
+            }
         })
     });
-    (toggled, visible_loading)
+
+    let viewport_rect = output.inner_rect;
+    let total_height = output.content_size.y;
+    if total_height > viewport_rect.height() + 1.0 && viewport_rect.height() >= 36.0 {
+        paint_diff_minimap(
+            ui,
+            p,
+            cache,
+            layout_key,
+            scroll_key,
+            viewport_rect,
+            output.state.clamped_offset().y,
+            total_height,
+            pending_scroll_y,
+        );
+    }
+    outcome
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_diff_minimap(
+    ui: &Ui,
+    p: &Palette,
+    cache: &mut DiffCache,
+    layout_key: [u32; 4],
+    scroll_key: &str,
+    viewport_rect: Rect,
+    scroll_y: f32,
+    total_height: f32,
+    pending_scroll_y: &mut Option<f32>,
+) {
+    let hit_rect = Rect::from_min_max(
+        Pos2::new(viewport_rect.right() - MINIMAP_GUTTER, viewport_rect.top()),
+        viewport_rect.max,
+    );
+    let rail = Rect::from_min_max(
+        Pos2::new(viewport_rect.right() - 7.0, viewport_rect.top() + 3.0),
+        Pos2::new(viewport_rect.right() - 2.0, viewport_rect.bottom() - 3.0),
+    );
+    if rail.height() < 24.0 {
+        return;
+    }
+
+    let id = ui.scope_id().with(("diff_minimap", scroll_key));
+    let resp = ui.interact(hit_rect, id, Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    let painter = ui.painter().with_clip_rect(viewport_rect.intersect(ui.clip_rect()));
+
+    if active {
+        painter.rect_filled(hit_rect, CornerRadius::ZERO, p.foreground.gamma_multiply(0.04));
+    }
+
+    let buckets = ((rail.height() / 2.5).round() as usize).clamp(24, 160);
+    let marks = cache.cached_minimap_marks(layout_key, buckets);
+    if !marks.is_empty() {
+        let step = rail.height() / marks.len() as f32;
+        let mut idx = 0;
+        while idx < marks.len() {
+            let mark = marks[idx];
+            if mark == DiffMinimapMark::Empty {
+                idx += 1;
+                continue;
+            }
+            let start = idx;
+            while idx < marks.len() && marks[idx] == mark {
+                idx += 1;
+            }
+            let color = match mark {
+                DiffMinimapMark::Add => p.diff_add_text.gamma_multiply(0.75),
+                DiffMinimapMark::Remove => p.diff_del_text.gamma_multiply(0.75),
+                DiffMinimapMark::Mixed => p.status_warning.gamma_multiply(0.8),
+                DiffMinimapMark::Header => p.foreground.gamma_multiply(0.32),
+                DiffMinimapMark::Empty => continue,
+            };
+            let y0 = rail.top() + start as f32 * step;
+            let y1 = (rail.top() + idx as f32 * step).max(y0 + 1.5);
+            let mark_rect = Rect::from_min_max(Pos2::new(rail.left(), y0), Pos2::new(rail.right(), y1));
+            painter.rect_filled(mark_rect, CornerRadius::same(1), color);
+        }
+    }
+
+    let thumb_h = ((viewport_rect.height() / total_height) * rail.height()).clamp(16.0, rail.height());
+    let max_scroll = (total_height - viewport_rect.height()).max(1.0);
+    let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let thumb_top = rail.top() + frac * (rail.height() - thumb_h);
+    let thumb = Rect::from_min_size(
+        Pos2::new(rail.left() - 1.0, thumb_top),
+        Vec2::new(rail.width() + 2.0, thumb_h),
+    );
+    painter.rect_filled(
+        thumb,
+        CornerRadius::same(3),
+        p.foreground.gamma_multiply(if active { 0.30 } else { 0.16 }),
+    );
+
+    if (resp.clicked() || resp.dragged())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let click_frac = ((pos.y - rail.top()) / rail.height()).clamp(0.0, 1.0);
+        let target = (click_frac * total_height - viewport_rect.height() * 0.5).clamp(0.0, max_scroll);
+        *pending_scroll_y = Some(target);
+        ui.ctx().request_repaint();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_diff_file_header(
     ui: &Ui,
     p: &Palette,
     rect: Rect,
     path: &str,
     row: &FlatDiffRow,
+    is_reviewed: bool,
     resp: &Response,
+    check_resp: &Response,
     ruled: bool,
 ) {
     let FlatDiffRow::FileHeader {
@@ -1912,9 +2636,29 @@ fn paint_diff_file_header(
     let at = Pos2::new(rect.left() + 38.0, cy);
     paint_file_icon(ui, FileIcon::for_name(name), at, 16.0);
 
-    let badge_center = Pos2::new(rect.right() - 12.0 - 7.0, cy);
+    let badge_center = Pos2::new(rect.right() - 10.0 - 7.0, cy);
     paint_change_status_icon(ui, *status, badge_center, p);
-    let mut right = badge_center.x - 13.0;
+
+    let check_rect = check_resp.rect;
+    if is_reviewed {
+        painter.rect_filled(
+            check_rect,
+            CornerRadius::same(5),
+            p.diff_add_text.gamma_multiply(if p.dark { 0.18 } else { 0.14 }),
+        );
+    } else if check_resp.hovered() {
+        painter.rect_filled(check_rect, CornerRadius::same(5), neutral_fill(p));
+    }
+    let check_color = if is_reviewed {
+        p.diff_add_text
+    } else if check_resp.hovered() {
+        p.foreground
+    } else {
+        p.foreground_extra_muted.gamma_multiply(0.7)
+    };
+    paint_icon(ui, Icon::CircleCheck, check_rect.center(), 13.0, check_color);
+
+    let mut right = check_rect.left() - 6.0;
     let small = ui_font(Weight::Regular, 11.5);
     if let Some(reason) = hidden {
         let at = Pos2::new(right, cy);
@@ -1928,13 +2672,20 @@ fn paint_diff_file_header(
         )
         .width()
             + 8.0;
+    } else if rect.width() >= 340.0 && (*additions > 0 || *deletions > 0) {
+        right = paint_diffstat_bar(painter, p, right, cy, *additions, *deletions);
     }
     right = paint_trailing_diff_stats(painter, p, right, cy, *additions, *deletions);
 
     let left = rect.left() + 52.0;
     let width = (right - left).max(0.0);
     let font = ui_font(Weight::Medium, 13.0);
-    let name_w = paint_truncated_text(painter, left, cy, width, name, font, p.foreground);
+    let name_color = if is_reviewed {
+        p.foreground.gamma_multiply(0.6)
+    } else {
+        p.foreground
+    };
+    let name_w = paint_truncated_text(painter, left, cy, width, name, font, name_color);
     paint_truncated_text(
         painter,
         left + name_w + 8.0,
@@ -2015,6 +2766,13 @@ impl DiffLayout<'_> {
             DiffLineKind::Context => (Color32::TRANSPARENT, p.foreground_muted, ""),
         };
         painter.rect_filled(rect, CornerRadius::ZERO, fill);
+        if kind != DiffLineKind::Context {
+            let accent_bar = Rect::from_min_max(
+                rect.min,
+                Pos2::new((rect.left() + 2.0).min(rect.right()), rect.bottom()),
+            );
+            painter.rect_filled(accent_bar, CornerRadius::ZERO, accent.gamma_multiply(0.85));
+        }
         let cy = rect.top() + self.metrics.row_height * 0.5;
         let mut x = rect.left();
         for number in numbers {
@@ -2336,5 +3094,126 @@ mod tests {
         }
         assert_eq!(state.composer_text, "Existing draft\n\nReview .github/workflows/release.yml:2 (new)\n> on: push\n");
         assert!(state.focus_composer);
+    }
+
+    #[test]
+    fn single_file_diff_supports_keyboard_navigation_and_reviewed_toggle() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        state.show_right_explorer = true;
+        state.right_explorer_width = 420.0;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_loaded = true;
+        state.explorer.diff_files = vec![
+            serde_json::from_value(serde_json::json!({
+                "path": "src/alpha.rs",
+                "additions": 1,
+                "deletions": 0,
+                "hunks": [{
+                    "oldStart": 1,
+                    "newStart": 1,
+                    "header": "@@ -1,0 +1,1 @@",
+                    "lines": [{ "type": "add", "content": "fn alpha() {}" }]
+                }]
+            }))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "path": "src/beta.rs",
+                "additions": 1,
+                "deletions": 0,
+                "hunks": [{
+                    "oldStart": 1,
+                    "newStart": 1,
+                    "header": "@@ -1,0 +1,1 @@",
+                    "lines": [{ "type": "add", "content": "fn beta() {}" }]
+                }]
+            }))
+            .unwrap(),
+        ];
+        state.explorer.diff_version = 1;
+        // Wide enough for the place among the files.
+        state.right_explorer_width = 520.0;
+
+        with_explorer_state(view_id(), |view| {
+            view.changes_layout = ChangesLayout::Tree;
+            view.selected_diff_file = Some("src/alpha.rs".to_owned());
+            view.reviewed_files.clear();
+            view.changes_filter.clear();
+            view.changes_filter_open = false;
+            view.changes_status_filter = DiffStatusFilter::All;
+        });
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+        let mut run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let shapes = run(Vec::new());
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("fn alpha()"))));
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2")));
+
+        // Press 'v' to mark alpha.rs reviewed.
+        let _ = run(vec![egui::Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let alpha_reviewed = with_explorer_state(view_id(), |view| {
+            view.reviewed_files.contains("src/alpha.rs")
+        });
+        assert!(alpha_reviewed, "pressing V should mark the current file reviewed");
+
+        // Press ']' to advance to beta.rs.
+        let _ = run(vec![egui::Event::Key {
+            key: Key::CloseBracket,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let shapes = run(Vec::new());
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("fn beta()"))));
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "2/2")));
+
+        // Press '[' to step back to alpha.rs.
+        let _ = run(vec![egui::Event::Key {
+            key: Key::OpenBracket,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let shapes = run(Vec::new());
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("fn alpha()"))));
+
+        // Press Escape to return to the tree and verify reviewed progress displays "1/2 reviewed".
+        let _ = run(vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let shapes = run(Vec::new());
+        assert!(
+            shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2 reviewed")),
+            "tree view should show reviewed progress strip"
+        );
     }
 }

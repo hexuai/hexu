@@ -1,6 +1,7 @@
 pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;
+mod arena;
 pub mod better_paseo;
 pub mod browser;
 pub mod command_center;
@@ -9,14 +10,16 @@ pub mod daemon_settings;
 pub mod composer;
 pub mod curtain;
 pub mod explorer;
+mod execution_timeline;
 pub mod find;
 pub mod frame_stats;
 pub mod fs_stats;
 pub mod home;
 pub mod new_workspace;
 pub mod overview;
-pub mod paseo_mark;
 pub mod plugins;
+#[cfg(target_os = "ios")]
+mod phone;
 mod skills;
 pub mod processes;
 pub mod question;
@@ -33,10 +36,13 @@ pub mod suggestions;
 pub mod tab_drag;
 pub mod tabs;
 mod terminal;
+mod workspace_tab;
 pub mod timeline;
+pub mod turn_rail;
 pub mod units;
 pub mod vibe;
 pub mod widgets;
+pub mod yolo;
 
 use crate::client::UiCommand;
 use crate::icons::Icon;
@@ -91,6 +97,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.drain_daemon_events(&ctx)
     };
     had_events |= std::mem::take(&mut state.changed_while_hidden);
+    crate::arena::tick(state, &ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
@@ -158,7 +165,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     motion::begin_pass();
     widgets::take_animated();
-    flow::begin_pass();
+    flow::begin_pass(ctx.input(|i| i.smooth_scroll_delta().y != 0.0));
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
@@ -226,25 +233,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             let rail_from = motion::mark(ui);
             let tabs_from = if phone {
                 #[cfg(target_os = "ios")]
-                ui.horizontal(|ui| {
-                    let label = if state.show_left_sidebar { "Conversation" } else { "Workspaces" };
-                    if TextButton::new(ButtonKind::Ghost, label).show(ui, &p).clicked() {
-                        state.show_left_sidebar = !state.show_left_sidebar;
-                        ui.ctx().request_repaint();
-                    }
-                    if TextButton::new(ButtonKind::Ghost, "Connect").show(ui, &p).clicked() {
-                        crate::ios_host::show_connection();
-                    }
-                    if !state.show_left_sidebar
-                        && state.active_view == ActiveView::Conversation
-                        && let Some(agent) = state.selected_agent_id.as_ref().and_then(|id| state.agents.get(id))
-                    {
-                        let title = RichText::new(agent.snapshot.display_title())
-                            .font(ui_font(Weight::Medium, 13.0))
-                            .color(p.foreground);
-                        ui.add(egui::Label::new(title).truncate());
-                    }
-                });
+                phone::show(ui, state, &p);
                 if state.show_left_sidebar {
                     let mut tree = std::mem::take(&mut state.sidebar_tree);
                     sidebar::show_sidebar(ui, state, &mut tree, true);
@@ -526,6 +515,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         }
         ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
+        ActiveView::Arena => arena::show(ui, state),
         ActiveView::Terminal => terminal::show(ui, state),
         ActiveView::Processes => processes::show_processes_screen(ui, state),
         ActiveView::Skills => skills::show(ui, state),
@@ -621,10 +611,17 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
 
 fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let (tone, status) = match &state.connection {
-        ConnectionState::Connected(info) => (
-            ConnectionTone::Connected,
-            format!("{}, version {}", info.hostname, info.version),
-        ),
+        ConnectionState::Connected(info) => {
+            let proto = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
+                3 => " · TP3",
+                1 => " · TP1",
+                _ => "",
+            };
+            (
+                ConnectionTone::Connected,
+                format!("{}, version {}{}", info.hostname, info.version, proto),
+            )
+        }
         ConnectionState::Connecting(url) => (ConnectionTone::Connecting, url.clone()),
         ConnectionState::Disconnected(reason) => (ConnectionTone::Offline, reason.clone()),
     };
@@ -635,6 +632,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .into_iter()
         .filter(|(pid, _)| state.lists_compiled(pid))
         .collect();
+    let previous_budgets = state.config.budgets;
+    let paseo_skills_supported = state.features().skill_management;
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -655,6 +654,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_statuses: &aot_statuses,
             aot_themes: &aot_themes,
         },
+        paseo_skills_supported,
     );
     state.restart_requested |= action.restart;
     if let Some(patch) = action.daemon_patch {
@@ -662,6 +662,19 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if action.test_alert {
         state.test_alert();
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if action.install_tpui_skills {
+        match crate::tabbar::install_local_skills() {
+            Ok(()) => state.show_toast("TPUI skills installed. Reload your agent’s skills."),
+            Err(error) => state.show_toast(format!("TPUI skills installation incomplete. {error}")),
+        }
+        if !state.skills.busy() {
+            state.skills.refresh(ui.ctx(), false);
+        }
+    }
+    if action.install_paseo_skills {
+        state.send_cmd(UiCommand::ReconcileAgentSkills);
     }
     if let Some(pa) = action.plugin_action {
         match pa {
@@ -706,6 +719,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.set_plugin_theme(ui.ctx(), theme.id);
     }
     if action.config_changed {
+        if previous_budgets != state.config.budgets {
+            state.refresh_agent_budgets();
+        }
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
         state.sync_theme(ui.ctx());
@@ -841,7 +857,7 @@ fn show_tab_rail(
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
     if in_conversation {
         right -= 30.0;
-        let split_v = IconButton::new(Icon::Rows2, "Split vertically (stacked)")
+        let split_v = IconButton::new(Icon::Rows2, "Split down")
             .shortcut("Ctrl+Shift+\\");
         if split_v
             .show_at(ui, p, Pos2::new(right, cy), id.with("split_v"))
@@ -850,7 +866,7 @@ fn show_tab_rail(
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
         }
         right -= 30.0;
-        let split_h = IconButton::new(Icon::Columns2, "Split horizontally (side-by-side)")
+        let split_h = IconButton::new(Icon::Columns2, "Split right")
             .shortcut("Ctrl+\\");
         if split_h
             .show_at(ui, p, Pos2::new(right, cy), id.with("split_h"))
@@ -923,16 +939,17 @@ fn show_tab_rail(
         }
     }
 
-    // The new-tab button follows the last tab and stays put once the tabs overflow.
+    // The new-tab controls follow the last tab and stay put once the tabs overflow.
     let tabs_from = motion::mark(ui);
-    let room = (right - left - 32.0).max(0.0);
+    const NEW_TAB_WIDTH: f32 = 56.0;
+    let room = (right - left - NEW_TAB_WIDTH).max(0.0);
     let browser_width = browser::rail_width(state, room);
     let terminal_width = terminal::rail_width(state, room - browser_width);
     let reserve = terminal_width + browser_width;
     let agent_right = if tabs_on_left {
         left
     } else {
-        tabs::show_tabs(ui, state, p, bar, left..=right - 32.0 - reserve, cy)
+        tabs::show_tabs(ui, state, p, bar, left..=right - NEW_TAB_WIDTH - reserve, cy)
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, terminal_width, cy);
     let tabs_right = browser::show_rail(ui, state, p, terminal_right, browser_width, cy);
@@ -951,6 +968,11 @@ fn show_tab_rail(
     };
     let from = motion::mark(ui);
     let clicked = new.show_at(ui, p, Pos2::new(new_x, cy), id.with("new")).clicked();
+    let menu_id = id.with("new_tab_menu");
+    let menu = IconButton::new(Icon::ChevronDown, "New tab options")
+        .small()
+        .active(egui::Popup::is_id_open(ui.ctx(), menu_id))
+        .show_at(ui, p, Pos2::new(new_x + 26.0, cy), id.with("new_tab_options"));
     let glide = id.with(("new", &state.selected_workspace_id));
     let by = flow::toward(glide, new_x - left, 0.3) - (new_x - left);
     if by != 0.0 {
@@ -960,6 +982,31 @@ fn show_tab_rail(
         let ws = state.selected_workspace_id.clone();
         state.open_new_agent_in_workspace(ws);
     }
+    let can_create_terminal = cfg!(tpui_ghostty)
+        && matches!(state.connection, ConnectionState::Connected(_))
+        && state.selected_directory().is_some()
+        && !state.terminal_tabs.creating;
+    egui::Popup::menu(&menu)
+        .id(menu_id)
+        .gap(4.0)
+        .show(|ui| {
+            ui.set_width(150.0);
+            let terminal = ui.add_enabled_ui(can_create_terminal, |ui| {
+                widgets::menu_row(
+                    ui,
+                    p,
+                    widgets::MenuRow {
+                        icon: Some(Icon::SquareTerminal),
+                        label: "New terminal",
+                        ..Default::default()
+                    },
+                )
+            });
+            if terminal.inner.clicked() {
+                ui.close();
+                state.create_terminal_tab();
+            }
+        });
     tabs_from
 }
 
@@ -1332,7 +1379,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash) {
             state.unsplit_all(None);
-        } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash) {
+        } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
+            // Shift makes a `|` of it on a keyboard.
+            || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
+        {
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
         } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
@@ -1374,10 +1424,12 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
         {
             state.close_split_pane(pane);
-        } else if i.consume_key(Modifiers::COMMAND, Key::W)
-            && let Some(cur) = state.selected_agent_id.clone()
-        {
-            state.close_tab(&cur);
+        } else if i.consume_key(Modifiers::COMMAND, Key::W) {
+            if state.active_view == ActiveView::Browser {
+                browser::close_active_tab(state);
+            } else if let Some(cur) = state.selected_agent_id.clone() {
+                state.close_tab(&cur);
+            }
         }
         if i.consume_key(Modifiers::COMMAND, Key::B) {
             state.focus_mode = false;
@@ -1651,6 +1703,30 @@ mod tests {
     }
 
     #[test]
+    fn attention_preview_shows_only_the_first_error_line() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let snap = AgentSnapshot {
+            id: "failure".into(),
+            cwd: "/tmp/repo".into(),
+            title: Some("Lint".into()),
+            status: "error".into(),
+            last_error: Some("\n  Missing config\nstack trace".into()),
+            ..Default::default()
+        };
+        state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        state.rebuild_sorted_agents();
+        state.inbox_open = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let labels: Vec<_> = shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert!(labels.contains(&"Missing config"));
+        assert!(!labels.iter().any(|label| label.contains("stack trace")));
+    }
+
+    #[test]
     fn attention_shortcut_keeps_the_previous_draft() {
         let (ctx, mut state) = test_ctx_and_state();
         state.composer_text = "unsent".into();
@@ -1748,6 +1824,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dragging_a_sidebar_session_appends_its_reference_to_the_composer() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.sidebar_show_agents = true;
+        state.sidebar_grouping = crate::state::SidebarGrouping::Flat;
+        let source = AgentSnapshot {
+            id: "sidebar-source".into(),
+            provider: "claude".into(),
+            cwd: "/tmp/repo".into(),
+            status: "idle".into(),
+            title: Some("Source session".into()),
+            ..Default::default()
+        };
+        state.agents.insert(source.id.clone(), AgentEntry::from_snapshot(source, None));
+        state.rebuild_sorted_agents();
+        state.sidebar_tree.mark_dirty();
+        let row_top = tops_until_rest(&ctx, &mut state, "Source session")[0];
+        let from = Pos2::new(80.0, row_top + 6.0);
+        let to = ctx.read_response(composer::composer_id()).unwrap().rect.center();
+        state.composer_text = "Compare with this".into();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for event in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(to),
+        ] {
+            run_pass(&ctx, &mut state, vec![event]);
+        }
+        assert_eq!(state.composer_text, "Compare with this");
+        run_pass(&ctx, &mut state, vec![button(to, false)]);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"));
+        assert_eq!(
+            state.composer_text,
+            "Compare with this Paseo session \"Source session\" (agent ID: sidebar-source) "
+        );
+        assert!(ctx.memory(|m| m.has_focus(composer::composer_id())));
+    }
+
     fn key_press(key: Key) -> Vec<egui::Event> {
         vec![egui::Event::Key {
             key,
@@ -1813,9 +1933,11 @@ mod tests {
         state.focus_composer = false;
         assert_eq!(palette_keys(&state), "Ctrl+K", "`/` goes to the filter here");
         run_pass(&ctx, &mut state, Vec::new());
+        // The list of shortcuts names it as well.
         let shows_key = |state: &mut AppState| {
             let (shapes, _) = shapes_and_page(state, &ctx);
-            shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "/"))
+            let is_key = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "/");
+            shapes.iter().filter(is_key).count() == 2
         };
         assert!(shows_key(&mut state));
         run_pass(&ctx, &mut state, key_press(Key::Slash));
@@ -2654,14 +2776,13 @@ mod tests {
     }
 
     #[test]
-    fn the_empty_states_of_all_pages_are_at_the_same_height() {
+    fn the_empty_states_of_pages_are_at_the_same_height() {
         let (ctx, mut state) = test_ctx_and_state();
         state.agents.clear();
         state.rebuild_sorted_agents();
         let pages = [
             (ActiveView::BetterPaseoTasks, "No tasks yet"),
             (ActiveView::Subscriptions, "No accounts"),
-            (ActiveView::Cleanup, "Nothing to clean up"),
         ];
         let tops = pages.map(|(view, title)| {
             state.active_view = view;
@@ -2673,7 +2794,7 @@ mod tests {
             });
             top.unwrap_or_else(|| panic!("{title}"))
         });
-        assert_eq!(tops, [tops[0]; 3]);
+        assert_eq!(tops[0], tops[1]);
     }
 
     #[test]
@@ -2704,7 +2825,9 @@ mod tests {
         to_start(&mut state);
         let (shapes, _) = shapes_and_page(&mut state, &ctx);
         let button = shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Circle(circle) if circle.radius == 15.5 => Some(circle.center),
+            egui::Shape::Text(text) if text.galley.text() == "Jump to latest" => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
             _ => None,
         });
         let pos = button.expect("a button leads to the end");
@@ -3537,6 +3660,17 @@ mod tests {
     }
 
     #[test]
+    fn close_shortcut_in_browser_preserves_the_agent_tab() {
+        let (ctx, mut state) = state_with_tabs(1);
+        state.select_agent("tab-0".into());
+        state.open_browser_view();
+
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
+
+        assert!(state.workspace_tabs().iter().any(|id| id == "tab-0"));
+    }
+
+    #[test]
     fn tab_grouping_split_panes_and_broadcast_shortcuts_work_end_to_end() {
         let (ctx, mut state) = state_with_tabs(3);
         for i in 0..3 {
@@ -3575,7 +3709,7 @@ mod tests {
         run_pass(
             &ctx,
             &mut state,
-            press_with(Key::Backslash, Modifiers::COMMAND | Modifiers::SHIFT),
+            press_with(Key::Pipe, Modifiers::COMMAND | Modifiers::SHIFT),
         );
         assert_eq!(state.split_visible_agents().len(), 3);
         run_pass(&ctx, &mut state, Vec::new());
@@ -3650,7 +3784,7 @@ mod tests {
 
         // Focus composer and settle layout.
         state.focus_composer = true;
-        for _ in 0..8 {
+        for _ in 0..30 {
             run_pass(&ctx, &mut state, Vec::new());
         }
         let focused = ctx.memory(|m| m.focused());

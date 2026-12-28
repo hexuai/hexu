@@ -1,6 +1,8 @@
 //! The agents out for an evening stroll. Running ones walk along the promenade, the others stand or
 //! sit where their state puts them, and a click on one opens it.
 
+mod art;
+
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
 use crate::state::{AppState, relative_time};
@@ -19,15 +21,89 @@ const FRAME: Duration = Duration::from_millis(33);
 const PACE: f32 = 46.0;
 /// How far outside the view a walker turns up again on the other side.
 const OFFSTAGE: f32 = 60.0;
-const BENCH_GAP: f32 = 250.0;
 const SEATS: usize = 3;
 const MOST: usize = 60;
+const RIPPLE_LIFE: f32 = 1.6;
+const METEOR_LIFE: f32 = 0.85;
+const PURR_LIFE: f32 = 2.8;
+const MAX_RIPPLES: usize = 12;
+const MAX_METEORS: usize = 8;
 
 #[derive(Clone, Default)]
 struct Scene {
+    art: std::sync::Arc<std::sync::OnceLock<art::Art>>,
     opened: f64,
     last: f64,
     walkers: HashMap<String, Walker>,
+    /// Optional user-controlled hour of day (0..24); `None` follows local clock.
+    hour_override: Option<f32>,
+    /// Expanding water ripples from clicking the sea.
+    ripples: Vec<Ripple>,
+    /// Shooting stars from clicking the night sky.
+    meteors: Vec<Meteor>,
+    /// Last scene time the cat was petted, and total pets this visit.
+    cat_purr_at: Option<f32>,
+    cat_pets: u32,
+    /// Accumulated boat travel offset (allows gentle breeze boosts when clicked).
+    boat_phase: f32,
+    boat_boost_until: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Ripple {
+    at: Pos2,
+    born: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Meteor {
+    start: Pos2,
+    vel: Vec2,
+    born: f32,
+}
+
+impl Scene {
+    fn nudge_hour(&mut self, base_hour: f32, delta: f32) {
+        let cur = self.hour_override.unwrap_or(base_hour);
+        self.hour_override = Some((cur + delta).rem_euclid(24.0));
+    }
+
+    fn cycle_time_preset(&mut self) {
+        // Dawn -> Noon -> Sunset -> Midnight -> Live
+        const PRESETS: [f32; 4] = [6.35, 12.5, 18.65, 22.5];
+        self.hour_override = match self.hour_override {
+            None => Some(PRESETS[0]),
+            Some(h) => PRESETS.into_iter().find(|&p| p > h + 0.4),
+        };
+    }
+
+    fn add_ripple(&mut self, at: Pos2, t: f32) {
+        if self.ripples.len() >= MAX_RIPPLES {
+            self.ripples.remove(0);
+        }
+        self.ripples.push(Ripple { at, born: t });
+    }
+
+    fn add_meteor(&mut self, start: Pos2, t: f32) {
+        if self.meteors.len() >= MAX_METEORS {
+            self.meteors.remove(0);
+        }
+        let seed = ((start.x as u32).wrapping_mul(31)) ^ (start.y as u32);
+        let dir_x = if chance(seed) < 0.35 { -1.0 } else { 1.0 };
+        let speed = 260.0 + 120.0 * chance(seed ^ 19);
+        let vel = Vec2::new(dir_x * speed, 95.0 + 55.0 * chance(seed ^ 37));
+        self.meteors.push(Meteor { start, vel, born: t });
+    }
+
+    fn pet_cat(&mut self, t: f32) {
+        self.cat_purr_at = Some(t);
+        self.cat_pets = self.cat_pets.saturating_add(1);
+    }
+
+    fn prune_effects(&mut self, t: f32) {
+        self.ripples.retain(|r| t - r.born < RIPPLE_LIFE);
+        self.meteors.retain(|m| t - m.born < METEOR_LIFE);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +125,8 @@ pub fn is_open(ctx: &egui::Context) -> bool {
 
 pub fn open(ctx: &egui::Context) {
     let opened = ctx.input(|i| i.time);
-    ctx.data_mut(|d| d.insert_temp(scene_id(), Scene { opened, last: opened, ..Default::default() }));
+    let art = art::load(ctx);
+    ctx.data_mut(|d| d.insert_temp(scene_id(), Scene { art, opened, last: opened, ..Default::default() }));
     // Keys must not reach the message box behind the scene.
     ctx.memory_mut(|m| {
         if let Some(id) = m.focused() {
@@ -120,15 +197,7 @@ struct Stage {
 impl Stage {
     fn new(view: Rect, dark: f32) -> Self {
         let y = |part: f32| (view.top() + view.height() * part).round();
-        Self {
-            view,
-            horizon: y(0.5),
-            wall: y(0.64),
-            benches: y(0.72),
-            stand: y(0.86),
-            walk: y(0.95),
-            dark,
-        }
+        Self { view, horizon: y(0.47), wall: y(0.64), benches: y(0.695) + 18.0, stand: y(0.86), walk: y(0.95), dark }
     }
 
     /// `color` as it looks at this hour.
@@ -137,10 +206,21 @@ impl Stage {
     }
 
     fn benches(&self) -> impl Iterator<Item = f32> {
-        let count = (self.view.width() / BENCH_GAP).floor().max(1.0);
-        let gap = self.view.width() / count;
-        let left = self.view.left();
-        (0..count as usize).map(move |i| left + gap * (i as f32 + 0.5))
+        let gap = self.width() * 7.4 * 1.5 / (38.0 * 2.4);
+        let view = self.view;
+        (-4..=4)
+            .map(move |i| view.center().x + gap * i as f32)
+            .filter(move |x| (x - view.center().x).abs() + 50.0 < view.width() * 0.5 || *x == view.center().x)
+    }
+
+    fn width(&self) -> f32 {
+        self.view.width().max(self.view.height() * 1.65)
+    }
+
+    fn layer(&self, top: f32, bottom: f32) -> Rect {
+        let center = self.view.center().x;
+        let y = |v| self.view.top() + self.view.height() * v;
+        Rect::from_x_y_ranges(center - self.width() * 0.5..=center + self.width() * 0.5, y(top)..=y(bottom))
     }
 }
 
@@ -162,7 +242,7 @@ fn cast(state: &AppState, stage: &Stage) -> (Vec<Person>, usize) {
     let leader = |id: &str| state.subagents.owner(id).map(str::to_owned);
     let seats: Vec<Pos2> = (0..SEATS)
         .flat_map(|seat| stage.benches().map(move |x| (x, seat)))
-        .map(|(x, seat)| Pos2::new(x + (seat as f32 - (SEATS - 1) as f32 * 0.5) * 38.0, stage.benches))
+        .map(|(x, seat)| Pos2::new(x + (seat as f32 - (SEATS - 1) as f32 * 0.5) * (stage.width() * 0.021).clamp(26.0, 44.0), stage.benches))
         .collect();
     let stands = |status: AgentStatus| {
         matches!(status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread)
@@ -259,12 +339,7 @@ impl Scene {
 
 fn gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = Mesh::default();
-    for (at, color) in [
-        (rect.left_top(), top),
-        (rect.right_top(), top),
-        (rect.left_bottom(), bottom),
-        (rect.right_bottom(), bottom),
-    ] {
+    for (at, color) in [(rect.left_top(), top), (rect.right_top(), top), (rect.left_bottom(), bottom), (rect.right_bottom(), bottom)] {
         mesh.colored_vertex(at, color);
     }
     mesh.add_triangle(0, 1, 2);
@@ -293,34 +368,177 @@ fn glow(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
     painter.add(Shape::mesh(mesh));
 }
 
-/// A band through `points`, each with the width there. Its edges are smooth, which those of a mesh
-/// are not by themselves.
-fn band(painter: &Painter, points: &[(Pos2, f32)], color: Color32) {
-    let soft = 0.5 / painter.ctx().pixels_per_point();
-    let mut mesh = Mesh::default();
-    for (i, (at, width)) in points.iter().enumerate() {
-        let (before, after) = (points[i.saturating_sub(1)].0, points[(i + 1).min(points.len() - 1)].0);
-        let side = (after - before).normalized().rot90();
-        let (inner, outer) = ((width * 0.5 - soft).max(0.0), width * 0.5 + soft);
-        for (out, color) in [
-            (outer, Color32::TRANSPARENT),
-            (inner, color),
-            (-inner, color),
-            (-outer, Color32::TRANSPARENT),
-        ] {
-            mesh.colored_vertex(*at + side * out, color);
-        }
-        if i > 0 {
-            for a in (i as u32 - 1) * 4..i as u32 * 4 - 1 {
-                mesh.add_triangle(a, a + 1, a + 4);
-                mesh.add_triangle(a + 1, a + 4, a + 5);
-            }
-        }
-    }
-    painter.add(Shape::mesh(mesh));
+fn celestial_pos(stage: &Stage, hour: f32) -> (Pos2, bool) {
+    let view = stage.view;
+    let by_day = (6.0..19.0).contains(&hour);
+    let way = if by_day { (hour - 6.0) / 13.0 } else { ((hour + 5.0) % 24.0) / 11.0 };
+    let high = (stage.horizon - view.top()) * 0.74;
+    let at = Pos2::new(egui::lerp(view.left() + 90.0..=view.right() - 90.0, way), stage.horizon + 14.0 - high * (PI * way).sin());
+    (at, by_day)
 }
 
-fn paint_sky(painter: &Painter, stage: &Stage, colors: (Color32, Color32), hour: f32, t: f32) {
+fn paint_clouds(painter: &Painter, stage: &Stage, art: &art::Art, t: f32) {
+    let view = stage.view;
+    let span = view.width() + 480.0;
+    for i in 0..5_u32 {
+        let speed = 3.0 + chance(i * 11 + 3) * 4.0;
+        let x = view.left() - 240.0 + (chance(i * 13 + 7) * span + t * speed) % span;
+        let y = view.top() + view.height() * (0.08 + 0.19 * chance(i * 17 + 5));
+        let size = Vec2::new(360.0, 105.0) * (0.75 + 0.55 * chance(i * 23 + 9));
+        art.clouds.draw(
+            painter,
+            Rect::from_center_size(Pos2::new(x, y), size),
+            stage.dark,
+            i as usize % 4,
+            false,
+            Color32::from_white_alpha(185),
+        );
+    }
+}
+
+fn paint_meteors(painter: &Painter, stage: &Stage, meteors: &[Meteor], t: f32) {
+    let stars = ((stage.dark - 0.35) / 0.65).clamp(0.0, 1.0);
+    if stars <= 0.0 {
+        return;
+    }
+    let draw = |start: Pos2, vel: Vec2, age: f32| {
+        if !(0.0..1.0).contains(&age) {
+            return;
+        }
+        let fade = (PI * age).sin() * stars;
+        let head = start + vel * (age * METEOR_LIFE);
+        let tail = head - vel * 0.22;
+        let steps = 6_u32;
+        for s in 0..steps {
+            let a = s as f32 / steps as f32;
+            let b = (s + 1) as f32 / steps as f32;
+            let p0 = tail.lerp(head, a);
+            let p1 = tail.lerp(head, b);
+            let c = Color32::from_rgb(236, 244, 255).gamma_multiply(fade * b * 0.9);
+            painter.line_segment([p0, p1], Stroke::new(0.6 + 1.6 * b, c));
+        }
+        painter.circle_filled(head, 2.0, Color32::WHITE.gamma_multiply(fade));
+    };
+
+    // Occasional ambient shooting star every ~9 seconds at night.
+    let cycle = (t / 9.0).floor() as u32;
+    let phase = (t % 9.0) / METEOR_LIFE;
+    if phase < 1.0 {
+        let view = stage.view;
+        let sx = view.left() + view.width() * (0.15 + 0.7 * chance(cycle * 29 + 1));
+        let sy = view.top() + (stage.horizon - view.top()) * (0.08 + 0.35 * chance(cycle * 31 + 2));
+        let dir = if chance(cycle * 37) < 0.45 { -1.0 } else { 1.0 };
+        draw(Pos2::new(sx, sy), Vec2::new(dir * 300.0, 110.0), phase);
+    }
+
+    for meteor in meteors {
+        draw(meteor.start, meteor.vel, (t - meteor.born) / METEOR_LIFE);
+    }
+}
+
+fn paint_lighthouse(painter: &Painter, stage: &Stage, t: f32) {
+    let view = stage.view;
+    let lantern = Pos2::new(view.center().x + stage.width() * 0.209, view.top() + view.height() * 0.406);
+
+    // Sweeping golden lighthouse beam at dusk and night.
+    if stage.dark > 0.22 {
+        let sweep = (t * 0.55).sin();
+        let dir = Vec2::new(sweep * 0.92, 0.22 + (1.0 - sweep.abs()) * 0.12).normalized();
+        let perp = dir.rot90();
+        let reach = (view.width() * 0.36).clamp(160.0, 380.0);
+        let spread = 34.0;
+        let tip = lantern + dir * reach;
+        let near_c = Color32::from_rgb(255, 232, 168).gamma_multiply(0.28 * stage.dark);
+        let far_c = Color32::TRANSPARENT;
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(lantern, near_c);
+        mesh.colored_vertex(tip + perp * spread, far_c);
+        mesh.colored_vertex(tip - perp * spread, far_c);
+        mesh.add_triangle(0, 1, 2);
+        painter.add(Shape::mesh(mesh));
+    }
+
+    let pulse = 0.65 + 0.35 * (t * 1.1).cos().abs();
+    let lamp = Color32::from_rgb(255, 236, 172).gamma_multiply(0.45 + 0.55 * stage.dark * pulse);
+    if stage.dark > 0.22 {
+        glow(painter, lantern, Vec2::splat(22.0), lamp.gamma_multiply(0.45));
+    }
+    painter.circle_filled(lantern, 2.2, lamp);
+}
+
+fn paint_gulls(painter: &Painter, stage: &Stage, t: f32) {
+    let day = (1.0 - stage.dark * 1.25).clamp(0.0, 1.0);
+    if day <= 0.01 {
+        return;
+    }
+    let view = stage.view;
+    let span = view.width() + 180.0;
+    let color = stage.lit(Color32::from_rgb(244, 246, 250)).gamma_multiply(0.82 * day);
+    for i in 0..4_u32 {
+        let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let speed = 18.0 + 10.0 * chance(i * 19 + 4);
+        let raw = (chance(i * 23 + 11) * span + t * speed * dir).rem_euclid(span);
+        let x = view.left() - 90.0 + raw;
+        let y = stage.horizon - 34.0 - 90.0 * chance(i * 29 + 7) + (t * 0.9 + i as f32 * 2.1).sin() * 8.0;
+        let flap = (t * (3.6 + chance(i + 5) * 1.4) + i as f32 * 1.7).sin() * 4.2;
+        let wing = 7.5 + 2.5 * chance(i + 13);
+        let pts = [
+            Pos2::new(x - wing, y - 1.5 - flap),
+            Pos2::new(x - wing * 0.4, y - 3.0 - flap * 0.35),
+            Pos2::new(x, y),
+            Pos2::new(x + wing * 0.4, y - 3.0 - flap * 0.35),
+            Pos2::new(x + wing, y - 1.5 - flap),
+        ];
+        painter.add(Shape::line(pts.to_vec(), Stroke::new(1.4, color)));
+    }
+}
+
+fn paint_ripples(painter: &Painter, ripples: &[Ripple], light: Color32, t: f32) {
+    for ripple in ripples {
+        let age = ((t - ripple.born) / RIPPLE_LIFE).clamp(0.0, 1.0);
+        let fade = (1.0 - age).powi(2);
+        for ring in 0..2 {
+            let k = (age - ring as f32 * 0.16).clamp(0.0, 1.0);
+            if k <= 0.0 {
+                continue;
+            }
+            let rx = 6.0 + k * 54.0;
+            let ry = 2.0 + k * 14.0;
+            let color = light.gamma_multiply(fade * (1.0 - k * 0.4) * 0.72);
+            painter.add(Shape::ellipse_stroke(ripple.at, Vec2::new(rx, ry), Stroke::new(1.3 - 0.5 * k, color)));
+        }
+    }
+}
+
+fn paint_fireflies(painter: &Painter, stage: &Stage, t: f32) {
+    let night = ((stage.dark - 0.42) / 0.58).clamp(0.0, 1.0);
+    if night <= 0.01 {
+        return;
+    }
+    let view = stage.view;
+    let warm = Color32::from_rgb(255, 232, 134);
+    for i in 0..18_u32 {
+        let bx = view.left() + view.width() * (0.04 + 0.92 * chance(i * 41 + 3));
+        let by = egui::lerp(stage.wall - 24.0..=stage.benches + 18.0, chance(i * 43 + 7));
+        let x = bx + (t * (0.35 + 0.3 * chance(i + 1)) + i as f32 * 1.9).sin() * 24.0;
+        let y = by + (t * (0.55 + 0.35 * chance(i + 9)) + i as f32 * 2.7).cos() * 14.0;
+        let pulse = (0.5 + 0.5 * (t * (1.4 + 1.2 * chance(i + 17)) + i as f32 * 3.1).sin()).powi(2);
+        let alpha = night * (0.12 + 0.88 * pulse);
+        let at = Pos2::new(x, y);
+        painter.circle_filled(at, 5.5, warm.gamma_multiply(alpha * 0.24));
+        painter.circle_filled(at, 1.6, Color32::from_rgb(255, 248, 200).gamma_multiply(alpha));
+    }
+}
+
+fn paint_sky(
+    art: &art::Art,
+    painter: &Painter,
+    stage: &Stage,
+    colors: (Color32, Color32),
+    hour: f32,
+    t: f32,
+    scene: &Scene,
+) -> (Rect, Rect) {
     let view = stage.view;
     let (top, low) = colors;
     gradient(painter, view.with_max_y(stage.horizon), top, low);
@@ -334,14 +552,9 @@ fn paint_sky(painter: &Painter, stage: &Stage, colors: (Color32, Color32), hour:
             painter.circle_filled(at, 0.6 + chance(i * 3 + 2) * 0.9, Color32::from_white_alpha((shine * 230.0) as u8));
         }
     }
+    paint_meteors(painter, stage, &scene.meteors, t);
     // The sun is up from 6 to 19, the moon for the rest of the day.
-    let by_day = (6.0..19.0).contains(&hour);
-    let way = if by_day { (hour - 6.0) / 13.0 } else { ((hour + 5.0) % 24.0) / 11.0 };
-    let high = (stage.horizon - view.top()) * 0.74;
-    let at = Pos2::new(
-        egui::lerp(view.left() + 90.0..=view.right() - 90.0, way),
-        stage.horizon + 14.0 - high * (PI * way).sin(),
-    );
+    let (at, by_day) = celestial_pos(stage, hour);
     let light = if by_day { Color32::from_rgb(255, 232, 170) } else { Color32::from_rgb(236, 238, 255) };
     glow(painter, at, Vec2::splat(130.0), light.gamma_multiply(0.42));
     painter.circle_filled(at, 24.0, light);
@@ -350,164 +563,68 @@ fn paint_sky(painter: &Painter, stage: &Stage, colors: (Color32, Color32), hour:
             painter.circle_filled(at + Vec2::new(x, y), r, Color32::from_rgb(208, 212, 236));
         }
     }
-    // Hills across the bay.
-    for (height, stretch, shade) in [(46.0, 0.006, 0.28), (26.0, 0.011, 0.5)] {
-        let color = low.lerp_to_gamma(stage.lit(Color32::from_rgb(46, 62, 104)), shade + 0.3);
-        let ridge = |x: f32| height * (0.62 + 0.26 * (x * stretch + shade * 9.0).sin() + 0.12 * (x * stretch * 2.7).sin());
-        let mut mesh = Mesh::default();
-        let steps = (view.width() / 12.0).ceil() as u32;
-        let mut top = Vec::new();
-        for i in 0..=steps {
-            let x = view.left() + i as f32 * 12.0;
-            top.push((Pos2::new(x, stage.horizon - ridge(x)), 2.0));
-            mesh.colored_vertex(top[i as usize].0, color);
-            mesh.colored_vertex(Pos2::new(x, stage.horizon), color);
-            if i > 0 {
-                mesh.add_triangle(2 * i - 2, 2 * i - 1, 2 * i);
-                mesh.add_triangle(2 * i - 1, 2 * i, 2 * i + 1);
-            }
-        }
-        painter.add(Shape::mesh(mesh));
-        band(painter, &top, color);
-    }
-    // Windows in the town below them.
-    if stars > 0.0 {
-        for i in 0..70_u32 {
-            let spot = Vec2::new(chance(i + 900) * view.width(), -2.0 - chance(i + 700) * 12.0);
-            let lamp = Color32::from_rgb(255, 205, 120).gamma_multiply(stars * (0.4 + 0.6 * chance(i + 500)));
-            painter.circle_filled(Pos2::new(view.left(), stage.horizon) + spot, 1.0, lamp);
-        }
-    }
+    paint_clouds(painter, stage, art, t);
+    paint_gulls(painter, stage, t);
     let sea = Rect::from_x_y_ranges(view.x_range(), stage.horizon..=stage.wall);
     let deep = stage.lit(Color32::from_rgb(24, 92, 138));
     gradient(painter, sea, low.lerp_to_gamma(deep, 0.55), deep);
+    art.coast.draw(painter, stage.layer(0.27, 0.50), stage.dark, 0, false, Color32::WHITE);
+    paint_lighthouse(painter, stage, t);
     // Light on the water, below the sun or the moon and anywhere on the waves.
     for i in 0..110_u32 {
         let depth = chance(i + 50);
         let below = i % 2 == 0;
-        let x = if below {
-            at.x + (chance(i + 90) - 0.5) * (40.0 + 150.0 * depth)
-        } else {
-            view.left() + chance(i + 90) * view.width()
-        };
+        let x = if below { at.x + (chance(i + 90) - 0.5) * (40.0 + 150.0 * depth) } else { view.left() + chance(i + 90) * view.width() };
         let y = sea.top() + 3.0 + depth * (sea.height() - 6.0);
         let shine = (t * (0.7 + chance(i)) + i as f32 * 1.7).sin().max(0.0);
         let half = 3.0 + 9.0 * depth;
         let color = light.gamma_multiply(shine * if below { 0.6 } else { 0.16 });
         painter.hline(x - half..=x + half, y, Stroke::new(1.4, color));
     }
+    paint_ripples(painter, &scene.ripples, light, t);
+    (Rect::from_center_size(at, Vec2::splat(64.0)), sea)
 }
 
-fn paint_boat(painter: &Painter, stage: &Stage, t: f32) {
+fn paint_boat(art: &art::Art, painter: &Painter, stage: &Stage, phase: f32, boosting: bool, t: f32) -> Rect {
     let span = stage.view.width() + 200.0;
-    let x = stage.view.left() - 100.0 + (t * 5.0 + span * 0.3) % span;
-    let at = Pos2::new(x, stage.horizon + 20.0 + (t * 0.9).sin() * 1.2);
-    let tilt = (t * 0.7).sin() * 1.5;
-    let sail = stage.lit(Color32::from_rgb(250, 246, 236));
-    let hull = stage.lit(Color32::from_rgb(140, 58, 52));
-    let mast = at + Vec2::new(tilt, -34.0);
-    painter.line_segment([at, mast], Stroke::new(1.5, hull));
-    let shape = |points: Vec<Pos2>, fill| Shape::convex_polygon(points, fill, Stroke::NONE);
-    painter.add(shape(vec![mast + Vec2::new(1.5, 1.0), at + Vec2::new(17.0, -5.0), at + Vec2::new(1.5, -5.0)], sail));
-    painter.add(shape(vec![mast + Vec2::new(-1.5, 5.0), at + Vec2::new(-1.5, -5.0), at + Vec2::new(-11.0, -5.0)], sail));
-    let deck = [(-17.0, -3.0), (19.0, -3.0), (12.0, 4.0), (-11.0, 4.0)];
-    painter.add(shape(deck.map(|(x, y)| at + Vec2::new(x, y)).to_vec(), hull));
+    let x = stage.view.left() - 100.0 + (phase + span * 0.3).rem_euclid(span);
+    let at = Pos2::new(x, stage.horizon + stage.view.height() * 0.068 + (t * 0.9).sin() * 1.2);
+    let tilt = (t * 0.7).sin() * 1.5 + if boosting { 3.5 } else { 0.0 };
+    // Gentle wake trailing behind the hull.
+    let wake_len = if boosting { 44.0 } else { 24.0 };
+    let wake_alpha = if boosting { 0.45 } else { 0.24 };
+    let wake_color = Color32::WHITE.gamma_multiply(wake_alpha * (1.0 - stage.dark * 0.4));
+    for (dy, scale) in [(3.0, 1.0), (5.5, 0.7)] {
+        painter.hline(at.x - 14.0 - wake_len * scale..=at.x - 11.0, at.y + dy, Stroke::new(1.2, wake_color));
+    }
+    let rect = Rect::from_center_size(at + Vec2::new(tilt, -32.0), Vec2::new(76.0, 91.2));
+    art.boat.draw(painter, rect, stage.dark, 0, false, Color32::WHITE);
+    rect
 }
 
-fn paint_promenade(painter: &Painter, stage: &Stage) {
-    let view = stage.view;
-    let ground = Rect::from_x_y_ranges(view.x_range(), stage.wall..=view.bottom());
-    let (far, near) = (Color32::from_rgb(196, 178, 158), Color32::from_rgb(226, 208, 184));
-    gradient(painter, ground, stage.lit(far), stage.lit(near));
-    // Waves laid into the paving, wider towards the front.
-    let tile = stage.lit(Color32::from_rgb(142, 122, 110)).gamma_multiply(0.5);
-    for (part, high) in [(0.36, 3.0), (0.52, 4.5), (0.72, 6.5), (0.96, 9.0)] {
-        let y = egui::lerp(ground.y_range().min..=ground.y_range().max, part);
-        let points = (0..=(view.width() / 8.0) as usize + 1)
-            .map(|i| {
-                let x = i as f32 * 8.0;
-                Pos2::new(view.left() + x, y + (x / (high * 6.0)).sin() * high)
-            })
-            .collect();
-        painter.add(Shape::line(points, Stroke::new(high, tile)));
+fn paint_promenade(painter: &Painter, stage: &Stage, art: &art::Art, t: f32) {
+    for (i, x) in [-24.6, -11.1, 11.1, 24.6].into_iter().enumerate() {
+        let scale = stage.view.height() / 30.0;
+        let lean = if i % 2 == 0 { 0.78 } else { -0.48 };
+        let center = Pos2::new(
+            stage.view.center().x + stage.width() * x / 72.0 + scale * lean + (t * 0.6 + i as f32).sin() * 1.5,
+            stage.horizon - scale * 0.8,
+        );
+        art.palms.draw(painter, Rect::from_center_size(center, Vec2::new(13.5, 15.0) * scale), stage.dark, i % 2, false, Color32::WHITE);
     }
-    let stone = stage.lit(Color32::from_rgb(238, 226, 208));
-    let wall = Rect::from_x_y_ranges(view.x_range(), stage.wall - 12.0..=stage.wall + 6.0);
-    painter.rect_filled(wall, 0.0, stage.lit(Color32::from_rgb(204, 188, 168)));
-    painter.rect_filled(wall.with_max_y(wall.top() + 5.0), 0.0, stone);
+    art.promenade.draw(painter, stage.layer(0.42, 1.0), stage.dark, 0, false, Color32::WHITE);
 }
 
-fn paint_palm(painter: &Painter, stage: &Stage, x: f32, t: f32) {
-    let foot = Pos2::new(x, stage.wall + 14.0);
-    let lean = (chance(x as u32) - 0.5) * 36.0;
-    let sway = (t * 0.6 + x).sin() * 3.0;
-    let height = stage.view.height() * 0.3;
-    let on_trunk = |part: f32| foot + Vec2::new((lean + sway) * part * part, -height * part);
-    let bark = stage.lit(Color32::from_rgb(120, 88, 66));
-    let trunk: Vec<_> = (0..=10_u16)
-        .map(|i| f32::from(i) / 10.0)
-        .map(|part| (on_trunk(part), 8.5 - 3.5 * part))
-        .collect();
-    band(painter, &trunk, bark);
-    let crown = on_trunk(1.0);
-    for i in 0..9_u16 {
-        let turn = f32::from(i) / 8.0;
-        let reach = Vec2::new((turn - 0.5) * 150.0 + sway, -78.0 * (PI * turn).sin() - 14.0);
-        let green = if i % 2 == 0 { Color32::from_rgb(58, 122, 84) } else { Color32::from_rgb(42, 100, 72) };
-        let green = stage.lit(green);
-        let frond: Vec<_> = (0..=16_u16)
-            .map(|k| {
-                let k = f32::from(k) / 16.0;
-                let at = crown + Vec2::new(reach.x * k, reach.y * k + 66.0 * k * k);
-                (at, 1.5 + 11.5 * (0.35 + 3.0 * k).min(1.0) * (1.0 - k))
-            })
-            .collect();
-        band(painter, &frond, green);
-    }
-    for (x, y, r) in [(-4.0, 4.0, 4.0), (4.5, 3.5, 3.5), (0.5, 7.0, 4.0)] {
-        painter.circle_filled(crown + Vec2::new(x, y), r, stage.lit(Color32::from_rgb(92, 64, 48)));
-    }
-}
-
-fn paint_lamp(painter: &Painter, stage: &Stage, x: f32) {
-    let foot = Pos2::new(x, stage.benches + 8.0);
-    let head = foot - Vec2::new(0.0, stage.view.height() * 0.2);
-    let iron = stage.lit(Color32::from_rgb(48, 54, 66));
-    painter.line_segment([foot, head], Stroke::new(4.0, iron));
-    painter.line_segment([foot, foot - Vec2::new(0.0, 14.0)], Stroke::new(8.0, iron));
-    let bulb = head - Vec2::new(0.0, 8.0);
-    let warm = Color32::from_rgb(255, 214, 140);
-    if stage.dark > 0.2 {
-        glow(painter, bulb, Vec2::splat(120.0), warm.gamma_multiply(0.6 * stage.dark));
-        glow(painter, foot + Vec2::new(0.0, 14.0), Vec2::new(130.0, 34.0), warm.gamma_multiply(0.5 * stage.dark));
-    }
-    let glass = Color32::from_rgb(240, 240, 234).lerp_to_gamma(Color32::from_rgb(255, 238, 196), stage.dark);
-    painter.circle_filled(bulb, 9.0, glass);
-    painter.rect_filled(Rect::from_center_size(bulb - Vec2::new(0.0, 9.0), Vec2::new(12.0, 3.0)), 1.0, iron);
-}
-
-fn paint_bench(painter: &Painter, stage: &Stage, x: f32) {
-    let wood = stage.lit(Color32::from_rgb(150, 96, 62));
-    let iron = stage.lit(Color32::from_rgb(48, 54, 66));
-    let seat = Pos2::new(x, stage.benches - 13.0);
-    for side in [-52.0, 52.0] {
-        let leg = seat + Vec2::new(side, 0.0);
-        painter.line_segment([leg - Vec2::new(0.0, 26.0), leg + Vec2::new(0.0, 14.0)], Stroke::new(3.0, iron));
-    }
-    for up in [24.0, 15.0, 0.0] {
-        let slat = Rect::from_center_size(seat - Vec2::new(0.0, up), Vec2::new(124.0, 5.0));
-        painter.rect_filled(slat, 2.0, wood);
-    }
-}
-
-/// A cat on the sea wall. It watches the pointer.
-fn paint_cat(painter: &Painter, stage: &Stage, pointer: Option<Pos2>, t: f32) {
-    let at = Pos2::new(stage.view.left() + stage.view.width() * 0.34, stage.wall - 12.0);
+fn paint_cat(painter: &Painter, stage: &Stage, pointer: Option<Pos2>, purr_at: Option<f32>, t: f32) -> Rect {
+    let at = Pos2::new(stage.view.left() + stage.view.width() * 0.34, stage.wall - stage.view.height() * 0.025);
+    let purring = purr_at.is_some_and(|p| t - p < PURR_LIFE);
     let fur = stage.lit(Color32::from_rgb(52, 48, 60));
+    let tail_speed = if purring { 3.8 } else { 1.3 };
+    let tail_amp = if purring { 8.0 } else { 5.0 };
     let tail: Vec<Pos2> = (0..=8_u16)
         .map(|i| {
             let k = f32::from(i) / 8.0;
-            at + Vec2::new(-9.0 - 9.0 * k + (t * 1.3 + k * 2.0).sin() * 5.0 * k, -3.0 + 19.0 * k)
+            at + Vec2::new(-9.0 - 9.0 * k + (t * tail_speed + k * 2.0).sin() * tail_amp * k, -3.0 + 19.0 * k)
         })
         .collect();
     painter.add(Shape::line(tail, Stroke::new(3.5, fur)));
@@ -522,13 +639,35 @@ fn paint_cat(painter: &Painter, stage: &Stage, pointer: Option<Pos2>, t: f32) {
     let awake = (t * 0.37).sin() > -0.93;
     for side in [-3.0, 3.0] {
         let eye = head + Vec2::new(side, -0.5);
-        if awake {
+        if purring {
+            let arc = [eye + Vec2::new(-2.0, 0.8), eye + Vec2::new(0.0, -1.2), eye + Vec2::new(2.0, 0.8)];
+            painter.add(Shape::line(arc.to_vec(), Stroke::new(1.3, Color32::from_rgb(246, 224, 132))));
+        } else if awake {
             painter.circle_filled(eye, 2.2, Color32::from_rgb(236, 214, 98));
             painter.circle_filled(eye + look * 1.0, 1.1, Color32::BLACK);
         } else {
             painter.hline(eye.x - 2.0..=eye.x + 2.0, eye.y, Stroke::new(1.0, Color32::from_rgb(150, 140, 110)));
         }
     }
+    if let Some(born) = purr_at
+        && t - born < PURR_LIFE
+    {
+        let age = (t - born) / PURR_LIFE;
+        let rose = Color32::from_rgb(255, 152, 168);
+        for i in 0..3_u32 {
+            let k = (age * 1.3 - i as f32 * 0.18).clamp(0.0, 1.0);
+            if k <= 0.0 || k >= 1.0 {
+                continue;
+            }
+            let fade = (PI * k).sin();
+            let drift = (k * 5.0 + i as f32 * 1.6).sin() * 5.0;
+            let pos = head + Vec2::new(drift + (i as f32 - 1.0) * 7.0, -12.0 - k * 28.0);
+            let font = ui_font(Weight::Medium, 11.0 + k * 2.0);
+            let glyph = if i == 1 { "purr" } else { "♥" };
+            painter.text(pos, Align2::CENTER_CENTER, glyph, font, rose.gamma_multiply(fade));
+        }
+    }
+    Rect::from_min_max(head + Vec2::new(-18.0, -16.0), at + Vec2::new(16.0, 10.0))
 }
 
 struct Look {
@@ -543,71 +682,37 @@ struct Look {
 }
 
 /// Draws someone standing at `walker.at` and returns the space that takes.
-fn paint_person(ui: &Ui, stage: &Stage, walker: &Walker, look: &Look, t: f32) -> Rect {
+fn paint_person(art: &art::Art, ui: &Ui, stage: &Stage, walker: &Walker, look: &Look, t: f32) -> Rect {
     let painter = ui.painter();
     let s = look.size;
     let v = |x: f32, y: f32| Vec2::new(x, y) * s;
     let foot = walker.at;
-    let coat = stage.lit(look.color);
-    let dark = coat.lerp_to_gamma(Color32::from_rgb(18, 18, 34), 0.5);
-    let mut hip = foot - v(0.0, 13.0);
-    if look.seated {
-        for x in [-5.0, 5.0] {
-            painter.line_segment([hip + v(x, 0.0), hip + v(x, 11.0)], Stroke::new(5.0 * s, dark));
-        }
+    let flip = look.moves && walker.dir < 0.0;
+    let pose = if look.moves {
+        // The walk frames are stored in reverse stride order.
+        15 - (walker.step / TAU * 16.0) as usize % 16
     } else {
-        painter.add(Shape::ellipse_filled(foot + v(0.0, 1.0), v(15.0, 4.0), Color32::from_black_alpha(60)));
-        let swing = if look.moves { walker.step.sin() * 7.5 } else { 0.0 };
-        if look.moves {
-            hip.y -= walker.step.cos().abs() * 2.0 * s;
+        match look.status {
+            AgentStatus::NeedsInput => 16 + (t * 8.0) as usize % 6,
+            AgentStatus::Unread => 23,
+            AgentStatus::Idle => 24,
+            AgentStatus::Failed => 25,
+            _ => 22,
         }
-        for (x, way) in [(-4.5, swing), (4.5, -swing)] {
-            let lift = if look.moves { (way * walker.dir).max(0.0) * 0.35 } else { 0.0 };
-            painter.line_segment([hip + v(x, -2.0), foot + v(x + way, -2.0 - lift)], Stroke::new(5.0 * s, dark));
-        }
-    }
-    let breath = if look.moves { 0.0 } else { (t * 1.6 + look.seed as f32 % 7.0).sin() * 0.6 };
-    let body = Rect::from_min_max(hip + v(-13.0, -26.0 - breath), hip + v(13.0, 1.0));
-    let shoulder = body.top() + 9.0 * s;
-    let arm = |side: f32, hand: Vec2| {
-        let from = Pos2::new(body.center().x + side * 11.5 * s, shoulder);
-        painter.line_segment([from, from + hand * s], Stroke::new(5.0 * s, dark));
-        from + hand * s
     };
-    let swing = if look.moves { walker.step.sin() * 5.0 } else { 0.0 };
-    arm(-1.0, Vec2::new(-3.0 - swing, 13.0));
-    let hand = match look.status {
-        AgentStatus::NeedsInput if !look.moves => arm(1.0, Vec2::new(8.0 + (t * 7.0).sin() * 4.0, -19.0)),
-        AgentStatus::Unread if !look.moves => arm(1.0, Vec2::new(7.0, -8.0)),
-        _ => arm(1.0, Vec2::new(3.0 + swing, 13.0)),
-    };
-    painter.rect_filled(body, CornerRadius::same((9.0 * s) as u8), coat);
-    paint_icon(ui, look.icon, body.center() + v(0.0, 1.0), 13.0 * s, Color32::WHITE);
-
-    let nod = if look.seated { v(0.0, 2.0 + (t * 0.8 + look.seed as f32 % 5.0).sin()) } else { Vec2::ZERO };
-    let head = Pos2::new(body.center().x, body.top() - 8.0 * s) + nod;
-    // Faces catch what light there is.
-    let skin = Color32::from_rgb(250, 232, 208);
-    painter.circle_filled(head, 11.5 * s, skin.lerp_to_gamma(stage.lit(skin), 0.4));
-    let straw = stage.lit(Color32::from_rgb(232, 200, 128));
-    let hair = stage.lit([Color32::from_rgb(74, 52, 44), Color32::from_rgb(38, 34, 42), Color32::from_rgb(176, 112, 62)][(look.seed / 5 % 3) as usize]);
-    match look.seed % 3 {
-        0 => {
-            let crown = Rect::from_center_size(head - v(0.0, 11.0), v(15.0, 9.0));
-            painter.rect_filled(crown, CornerRadius::same((4.0 * s) as u8), straw);
-            painter.add(Shape::ellipse_filled(head - v(0.0, 7.0), v(15.0, 3.0), straw));
-            let band = Rect::from_center_size(head - v(0.0, 9.0), v(15.0, 2.5));
-            painter.rect_filled(band, 0.0, coat);
-        }
-        1 => {
-            painter.add(Shape::ellipse_filled(head - v(0.0, 8.5), v(9.5, 4.5), hair));
-            painter.circle_filled(head - v(0.0, 14.0), 4.0 * s, hair);
-        }
-        _ => {
-            painter.add(Shape::ellipse_filled(head - v(1.0, 8.5), v(10.0, 4.5), hair));
-        }
+    if !look.seated {
+        painter.add(Shape::ellipse_filled(foot, v(16.0, 4.0), Color32::from_black_alpha(72)));
     }
-    let turn = if look.moves { walker.dir * 3.5 } else { 0.0 };
+    let body = Rect::from_center_size(foot - v(0.0, 21.0), v(55.0, 65.0));
+    art.coats.draw(painter, body, stage.dark, pose, flip, look.color);
+    art.limbs.draw(painter, body, stage.dark, pose, flip, Color32::WHITE);
+    let turn = if look.moves { walker.dir * 4.0 } else { 0.0 };
+    let bob = if look.moves { (walker.step * 2.0).cos() } else { (t * 1.6 + chance(look.seed) * TAU).sin() * 0.6 };
+    let hand = foot + v(19.0, -40.0);
+    paint_icon(ui, look.icon, foot + v(turn, -27.0), 12.0 * s, Color32::WHITE);
+    let head = foot + v(turn * 0.6, -44.0 - bob);
+    let kind = (look.seed % 3) as usize + if look.moves { 3 } else { 0 };
+    art.heads.draw(painter, Rect::from_center_size(head - v(0.0, 4.0), v(44.0, 44.0)), stage.dark, kind, flip, Color32::WHITE);
     let ink = Color32::from_rgb(38, 32, 46);
     let blinks = (t * 0.9 + chance(look.seed) * 20.0) % 4.0 < 0.12;
     for side in [-4.0, 4.0] {
@@ -626,11 +731,11 @@ fn paint_person(ui: &Ui, stage: &Stage, walker: &Walker, look: &Look, t: f32) ->
     let mouth = [-3.0, 0.0, 3.0].map(|x: f32| head + v(x + turn, 4.5 + if x == 0.0 { curve } else { 0.0 }));
     painter.add(Shape::line(mouth.to_vec(), Stroke::new(1.3 * s, ink)));
 
-    let mut space = Rect::from_min_max(head - v(16.0, 13.0), foot + v(16.0, 3.0));
+    let mut space = Rect::from_min_max(head - v(17.0, 20.0), foot + v(16.0, 3.0));
     if look.moves {
         return space;
     }
-    let above = head - v(0.0, 13.0);
+    let above = head - v(0.0, 19.0);
     match look.status {
         AgentStatus::NeedsInput => {
             let bubble = Rect::from_center_size(above + v(-20.0, -16.0 + (t * 3.0).sin() * 1.5), v(26.0, 24.0));
@@ -703,11 +808,8 @@ fn doing(state: &AppState, id: &str) -> String {
 /// A dark label above `bottom` with lines up to `most` wide, kept inside `within`.
 fn paint_note(painter: &Painter, bottom: Pos2, within: Rect, most: f32, lines: &[(&str, f32, Color32)]) {
     let font = |i: usize, size| ui_font(if i == 0 { Weight::SemiBold } else { Weight::Regular }, size);
-    let rows: Vec<_> = lines
-        .iter()
-        .enumerate()
-        .map(|(i, (text, size, color))| truncated_galley(painter, text, font(i, *size), *color, most))
-        .collect();
+    let rows: Vec<_> =
+        lines.iter().enumerate().map(|(i, (text, size, color))| truncated_galley(painter, text, font(i, *size), *color, most)).collect();
     let width = rows.iter().map(|row| row.size().x).fold(0.0, f32::max) + 24.0;
     let height = rows.iter().map(|row| row.size().y + 2.0).sum::<f32>() + 14.0;
     let within = within.shrink(8.0);
@@ -743,6 +845,11 @@ fn hour_now() -> f32 {
     f32::from(now.hour()) + f32::from(now.minute()) / 60.0
 }
 
+fn format_clock(hour: f32) -> String {
+    let total_mins = ((hour.rem_euclid(24.0)) * 60.0).round() as u32 % (24 * 60);
+    format!("{:02}:{:02}", total_mins / 60, total_mins % 60)
+}
+
 /// Draws the promenade over the whole window while it is open.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let Some(mut scene) = ctx.data(|d| d.get_temp::<Scene>(scene_id())) else {
@@ -757,91 +864,172 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         close(ctx, state);
         return;
     }
+    let live_hour = hour_now();
+    ctx.input_mut(|i| {
+        if i.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
+            scene.nudge_hour(live_hour, 0.5);
+        }
+        if i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+            scene.nudge_hour(live_hour, -0.5);
+        }
+        if i.consume_key(egui::Modifiers::NONE, Key::T) {
+            scene.cycle_time_preset();
+        }
+        if i.consume_key(egui::Modifiers::NONE, Key::R) {
+            scene.hour_override = None;
+        }
+        let wheel = i.smooth_scroll_delta.y;
+        if wheel.abs() > 0.5 {
+            scene.nudge_hour(live_hour, -wheel * 0.008);
+        }
+    });
     let now = ctx.input(|i| i.time);
     let dt = (now - scene.last).clamp(0.0, 0.1) as f32;
     let t = (now - scene.opened) as f32;
     scene.last = now;
+    scene.prune_effects(t);
+    let boosting = t < scene.boat_boost_until;
+    scene.boat_phase += dt * if boosting { 24.0 } else { 5.0 };
+
     let screen = ctx.viewport_rect();
-    let hour = hour_now();
+    let hour = scene.hour_override.unwrap_or(live_hour);
     let (top, low, dark) = sky(hour);
     let stage = Stage::new(screen, dark);
     let (people, home) = cast(state, &stage);
     scene.advance(&people, &stage, dt);
 
     let mut chosen = None;
-    egui::Area::new(Id::unique("stroll_area"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            ui.set_opacity((t / 0.35).clamp(0.0, 1.0));
-            // Nothing behind the scene takes the focus or a click.
-            ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
-            ui.allocate_response(screen.size(), Sense::hover());
-            let painter = ui.painter().clone();
-            paint_sky(&painter, &stage, (top, low), hour, t);
-            paint_boat(&painter, &stage, t);
-            paint_promenade(&painter, &stage);
-            paint_cat(&painter, &stage, ctx.pointer_hover_pos(), t);
-            let gap = screen.width() / stage.benches().count() as f32;
-            for (i, x) in stage.benches().enumerate() {
-                if i % 2 == 0 {
-                    paint_palm(&painter, &stage, x - gap * 0.36, t);
-                }
-                if x + gap < screen.right() {
-                    paint_lamp(&painter, &stage, x + gap * 0.5);
-                }
-                paint_bench(&painter, &stage, x);
-            }
-            // Those in front cover those behind them.
-            let mut order: Vec<&Person> = people.iter().collect();
-            order.sort_by(|a, b| scene.walkers[&a.id].at.y.total_cmp(&scene.walkers[&b.id].at.y));
-            let mut note = None;
-            for person in order {
-                let walker = &scene.walkers[&person.id];
-                let entry = &state.agents[&person.id];
-                let arrived = person.place.is_some_and(|place| place.distance(walker.at) < 1.0);
-                let look = Look {
-                    status: person.status,
-                    color: entry.identity().0,
-                    icon: Icon::for_provider(&entry.snapshot.provider),
-                    size: person.size,
-                    moves: !arrived,
-                    seated: arrived && person.status == AgentStatus::Idle,
-                    seed: seed_of(&person.id),
-                };
-                let space = paint_person(ui, &stage, walker, &look, t);
-                let resp = ui.interact(space, ui.scope_id().with(&person.id), Sense::click());
-                let title = entry.snapshot.display_title();
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-                if resp.hovered() || resp.has_focus() {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    note = Some((&person.id, space));
-                }
-                if resp.clicked() {
-                    chosen = Some(person.id.clone());
-                }
-            }
-            let soft = Color32::from_rgb(196, 198, 214);
-            if let Some((id, space)) = note {
-                let entry = &state.agents[id];
-                let lines = [
-                    (entry.snapshot.display_title(), 14.0, Color32::WHITE),
-                    (&doing(state, id), 12.5, soft),
-                    (&entry.project_label, 12.0, entry.identity().0.lerp_to_gamma(Color32::WHITE, 0.45)),
-                ];
-                paint_note(&painter, space.center_top() - Vec2::new(0.0, 8.0), screen, 340.0, &lines);
-            }
-            let greeting = match hour {
-                5.0..12.0 => "A morning paseo",
-                12.0..18.0 => "An afternoon paseo",
-                _ => "An evening paseo",
+    egui::Area::new(Id::unique("stroll_area")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        ui.set_opacity((t / 0.35).clamp(0.0, 1.0));
+        // Nothing behind the scene takes the focus or a click.
+        ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+        let bg_resp = ui.allocate_response(screen.size(), Sense::click());
+        let painter = ui.painter().clone();
+        let Some(art) = scene.art.get() else {
+            gradient(&painter, screen, top, low);
+            ui.put(Rect::from_center_size(screen.center(), Vec2::splat(30.0)), egui::Spinner::new());
+            return;
+        };
+        let (orb_rect, sea_rect) = paint_sky(art, &painter, &stage, (top, low), hour, t, &scene);
+        let boat_rect = paint_boat(art, &painter, &stage, scene.boat_phase, boosting, t);
+        paint_promenade(&painter, &stage, art, t);
+        let cat_rect = paint_cat(&painter, &stage, ctx.pointer_hover_pos(), scene.cat_purr_at, t);
+        paint_fireflies(&painter, &stage, t);
+
+        // Interactive background objects registered in visual depth order (behind people):
+        // 1. Sun/moon orb: drag horizontally across the sky to scrub time of day.
+        let orb_resp = ui.interact(orb_rect, ui.scope_id().with("stroll_orb"), Sense::drag());
+        // 2. Sailboat: click for a cheerful breeze gust.
+        let boat_resp = ui.interact(boat_rect, ui.scope_id().with("stroll_boat"), Sense::click());
+        // 3. Sea-wall cat: click to pet and make it purr.
+        let cat_resp = ui.interact(cat_rect, ui.scope_id().with("stroll_cat"), Sense::click());
+
+        // Those in front cover those behind them (people always take top click priority).
+        let mut order: Vec<&Person> = people.iter().collect();
+        order.sort_by(|a, b| scene.walkers[&a.id].at.y.total_cmp(&scene.walkers[&b.id].at.y));
+        let mut note = None;
+        let mut hovered_any_person = false;
+        for person in order {
+            let walker = &scene.walkers[&person.id];
+            let entry = &state.agents[&person.id];
+            let arrived = person.place.is_some_and(|place| place.distance(walker.at) < 1.0);
+            let look = Look {
+                status: person.status,
+                color: entry.identity().0,
+                icon: Icon::for_provider(&entry.snapshot.provider),
+                size: person.size,
+                moves: !arrived,
+                seated: arrived && person.status == AgentStatus::Idle,
+                seed: seed_of(&person.id),
             };
-            let text = summary(&people, home);
-            let lines = [(greeting, 17.0, Color32::WHITE), (text.as_str(), 13.0, soft)];
-            paint_note(&painter, screen.left_top(), screen.shrink(8.0), screen.width() - 190.0, &lines);
-            let hint = [("Esc to go back", 12.0, soft)];
-            paint_note(&painter, screen.right_top(), screen.shrink(8.0), 160.0, &hint);
-        });
+            let space = paint_person(art, ui, &stage, walker, &look, t);
+            let resp = ui.interact(space, ui.scope_id().with(&person.id), Sense::click());
+            let title = entry.snapshot.display_title();
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            if resp.hovered() || resp.has_focus() {
+                hovered_any_person = true;
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                note = Some((&person.id, space));
+            }
+            if resp.clicked() {
+                chosen = Some(person.id.clone());
+            }
+        }
+
+        if !hovered_any_person && (orb_resp.hovered() || orb_resp.dragged()) {
+            ctx.set_cursor_icon(if orb_resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        if orb_resp.dragged() {
+            let dx = orb_resp.drag_delta().x;
+            let span = (screen.width() - 180.0).max(1.0);
+            scene.nudge_hour(live_hour, dx / span * 13.0);
+        }
+        if cat_resp.clicked() && chosen.is_none() {
+            scene.pet_cat(t);
+        }
+        if boat_resp.clicked() && chosen.is_none() {
+            scene.boat_boost_until = t + 2.4;
+            scene.add_ripple(boat_rect.center_bottom(), t);
+        }
+
+        // Click water for ripples, or dark sky for a shooting star.
+        if bg_resp.clicked()
+            && chosen.is_none()
+            && !cat_resp.clicked()
+            && !boat_resp.clicked()
+            && !orb_resp.dragged()
+            && let Some(pos) = bg_resp.interact_pointer_pos()
+        {
+            if sea_rect.contains(pos) {
+                scene.add_ripple(pos, t);
+            } else if pos.y < stage.horizon && stage.dark > 0.35 {
+                scene.add_meteor(pos, t);
+            }
+        }
+
+        let soft = Color32::from_rgb(196, 198, 214);
+        if let Some((id, space)) = note {
+            let entry = &state.agents[id];
+            let lines = [
+                (entry.snapshot.display_title(), 14.0, Color32::WHITE),
+                (&doing(state, id), 12.5, soft),
+                (&entry.project_label, 12.0, entry.identity().0.lerp_to_gamma(Color32::WHITE, 0.45)),
+            ];
+            paint_note(&painter, space.center_top() - Vec2::new(0.0, 8.0), screen, 340.0, &lines);
+        } else if !hovered_any_person && cat_resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            let mood = if scene.cat_pets == 0 {
+                "Watching the pointer · click to pet".to_owned()
+            } else if scene.cat_purr_at.is_some_and(|p| t - p < PURR_LIFE) {
+                format!("Purring happily (petted {})", scene.cat_pets)
+            } else {
+                format!("Content on the wall (petted {}) · click to pet", scene.cat_pets)
+            };
+            let lines = [("The sea-wall cat", 13.5, Color32::WHITE), (mood.as_str(), 12.0, soft)];
+            paint_note(&painter, cat_rect.center_top() - Vec2::new(0.0, 8.0), screen, 280.0, &lines);
+        } else if !hovered_any_person && orb_resp.hovered() && !orb_resp.dragged() {
+            let label = if (6.0..19.0).contains(&hour) { "The sun" } else { "The moon" };
+            let lines = [(label, 13.0, Color32::WHITE), ("Drag across the sky to change the hour", 12.0, soft)];
+            paint_note(&painter, orb_rect.center_top() - Vec2::new(0.0, 6.0), screen, 260.0, &lines);
+        } else if !hovered_any_person && boat_resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            let lines = [("Bay sloop", 13.0, Color32::WHITE), ("Click for a gust of wind", 12.0, soft)];
+            paint_note(&painter, boat_rect.center_top() - Vec2::new(0.0, 6.0), screen, 220.0, &lines);
+        }
+        let greeting = match hour {
+            5.0..12.0 => "A morning paseo",
+            12.0..18.0 => "An afternoon paseo",
+            _ => "An evening paseo",
+        };
+        let text = summary(&people, home);
+        let lines = [(greeting, 17.0, Color32::WHITE), (text.as_str(), 13.0, soft)];
+        paint_note(&painter, screen.left_top(), screen.shrink(8.0), screen.width() - 250.0, &lines);
+        let clock = format_clock(hour);
+        let time_line =
+            if scene.hour_override.is_some() { format!("{clock} · T cycle · R live") } else { format!("{clock} · T / ← → time") };
+        let hint = [(time_line.as_str(), 12.0, Color32::WHITE), ("Esc to go back", 11.5, soft)];
+        paint_note(&painter, screen.right_top(), screen.shrink(8.0), 210.0, &hint);
+    });
     ctx.data_mut(|d| d.insert_temp(scene_id(), scene));
     ctx.request_repaint_after(FRAME);
     if let Some(id) = chosen {
@@ -904,5 +1092,34 @@ mod tests {
         }
         scene.advance(&[], &stage, 0.05);
         assert!(scene.walkers.is_empty());
+    }
+
+    #[test]
+    fn time_scrubbing_presets_and_effects_behave_cleanly() {
+        let mut scene = Scene::default();
+        scene.nudge_hour(23.75, 0.5);
+        assert!((scene.hour_override.unwrap() - 0.25).abs() < 1e-4);
+        assert_eq!(format_clock(scene.hour_override.unwrap()), "00:15");
+
+        scene.hour_override = None;
+        scene.cycle_time_preset();
+        assert!(scene.hour_override.is_some());
+        for _ in 0..4 {
+            scene.cycle_time_preset();
+        }
+        assert!(scene.hour_override.is_none());
+
+        scene.pet_cat(1.0);
+        assert_eq!(scene.cat_pets, 1);
+        assert_eq!(scene.cat_purr_at, Some(1.0));
+
+        scene.add_ripple(Pos2::new(100.0, 200.0), 1.0);
+        scene.add_meteor(Pos2::new(300.0, 80.0), 1.0);
+        scene.prune_effects(1.5);
+        assert_eq!(scene.ripples.len(), 1);
+        assert_eq!(scene.meteors.len(), 1);
+        scene.prune_effects(3.0);
+        assert!(scene.ripples.is_empty());
+        assert!(scene.meteors.is_empty());
     }
 }

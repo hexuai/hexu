@@ -33,6 +33,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub workspace_archive_undo: bool,
     #[serde(default)]
+    pub skill_management: bool,
+    #[serde(default)]
     pub turbopaseo: u8,
 }
 
@@ -41,6 +43,7 @@ pub struct ServerFeatures {
 #[serde(default, rename_all = "camelCase")]
 pub struct DaemonConfig {
     pub git: Option<GitSettings>,
+    pub worktrees: Option<WorktreeSettings>,
     pub tools: Option<ToolSettings>,
     /// Legacy browser tools setting (`daemon.browserTools.enabled`) kept for older configs/daemons.
     pub browser_tools: Option<BrowserToolsSettings>,
@@ -74,6 +77,13 @@ pub struct BrowserToolsSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct GitSettings {
     pub use_ugit: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorktreeSettings {
+    pub root: Option<String>,
+    pub restart_required: bool,
 }
 
 /// The tools that Paseo and its plugins give to agents.
@@ -918,6 +928,14 @@ pub struct AgentUsage {
     pub context_window_max_tokens: Option<u64>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct AgentMetric {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub tone: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSnapshot {
@@ -960,6 +978,8 @@ pub struct AgentSnapshot {
     pub runtime_info: Option<AgentRuntimeInfo>,
     #[serde(default)]
     pub last_usage: Option<AgentUsage>,
+    #[serde(default)]
+    pub session_metrics: Vec<AgentMetric>,
     #[serde(default)]
     pub last_error: Option<String>,
     #[serde(skip)]
@@ -1592,6 +1612,8 @@ pub struct TimelineEntryPayload {
     pub seq_start: u64,
     #[serde(default)]
     pub seq_end: u64,
+    #[serde(default)]
+    pub turn_metrics: Vec<AgentMetric>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1881,6 +1903,7 @@ pub fn build_hello(
         "evolvable_hello_rejection": true,
         "explicit_event_subscriptions": true,
         "selective_agent_timeline": true,
+        "projected_subagent_timeline": true,
         "owned_subscriptions": true,
         "all_providers": true,
         "projectless_workspaces": true,
@@ -1892,7 +1915,10 @@ pub fn build_hello(
         "timeline_provider_switches": true,
         "custom_mode_icons": true,
         "terminal_chunked_replay": true,
-        "turbopaseo": 1
+        // Advertise v1 in `turbopaseo` so older TP1 daemons negotiate v1 instead of downgrading,
+        // while TP3 daemons read `turbopaseo_version` and upgrade to v3.
+        "turbopaseo": crate::turbopaseo::TURBOPASEO_PROTOCOL_VERSION_V1,
+        "turbopaseo_version": crate::turbopaseo::TURBOPASEO_PROTOCOL_VERSION
     });
     if let Some((label, instance_id)) = browser_host {
         capabilities["browser_host"] = json!({
@@ -2939,6 +2965,14 @@ pub fn build_schedule_run_once(request_id: &str, schedule_id: &str) -> String {
         "requestId": request_id,
         "scheduleId": schedule_id
     }))
+}
+
+/// Creates a schedule, or with a `scheduleId` in `fields`, changes that one.
+pub fn build_schedule_save(request_id: &str, mut fields: Value) -> String {
+    let kind = if fields.get("scheduleId").is_some() { "schedule/update" } else { "schedule/create" };
+    fields["type"] = json!(kind);
+    fields["requestId"] = json!(request_id);
+    wrap_session(fields)
 }
 
 pub fn build_schedule_delete(request_id: &str, schedule_id: &str) -> String {

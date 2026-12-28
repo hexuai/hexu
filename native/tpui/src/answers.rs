@@ -129,6 +129,9 @@ impl AppState {
                 Ok(answer) => self.find.take_places(&agent_id, &query, &answer),
                 Err(reason) => log::warn!("the history could not be searched: {reason}"),
             },
+            Ask::SearchConversation { agent_id, generation, .. } => {
+                self.command_center.conversation_search.answer(agent_id, generation, output);
+            }
             Ask::UndoArchive { workspace_id } => {
                 let accepted = output.as_ref().is_ok_and(|a| a.get("accepted") == Some(&Value::Bool(true)));
                 if accepted {

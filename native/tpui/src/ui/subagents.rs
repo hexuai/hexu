@@ -98,20 +98,28 @@ fn show_children(
 ) {
     let children = state.subagents.of(parent_id);
     let provider_children = state.provider_subagents_of(parent_id);
-    let popup_id = ui.make_persistent_id("subagents");
+    let popup_id = ui.make_persistent_id(("subagents", parent_id));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let total = children.len() + provider_children.len();
     let mut statuses: Vec<_> = children.iter().map(|id| state.agent_status(id)).collect();
     statuses.extend(provider_children.iter().map(ProviderSubagentDescriptor::agent_status));
-    let mut parts = vec![(Mark::Icon(Icon::Bot), String::new())];
-    let busy = busy_parts(&statuses);
-    if busy.is_empty() {
-        parts[0].1 = plural(total, "subagent");
-    }
-    parts.extend(busy.into_iter().map(|(s, text)| (Mark::Status(s), text)));
-    let resp = pill(ui, state, p, &parts, open);
+    let pending = children.iter().filter(|id| state.is_archiving_subagent(id, None)).count()
+        + provider_children.iter().filter(|desc| {
+            state.is_archiving_subagent(&desc.id, Some(parent_id))
+        }).count();
     let name = plural(total, "subagent");
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
+    let mut parts = vec![(Mark::Icon(Icon::Bot), name.clone())];
+    parts.extend(busy_parts(&statuses).into_iter().map(|(s, text)| (Mark::Status(s), text)));
+    if pending > 0 {
+        parts.push((Mark::Icon(Icon::Archive), format!("{pending} archiving")));
+    }
+    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronUp };
+    parts.push((Mark::Icon(chevron), String::new()));
+    let resp = pill(ui, state, p, &parts, open);
+    resp.widget_info(|| {
+        let label = if pending == 0 { name.clone() } else { format!("{name}, {pending} archiving") };
+        WidgetInfo::labeled(egui::Role::ComboBox, true, label)
+    });
     egui::Popup::menu(&resp)
         .id(popup_id)
         .gap(4.0)
@@ -231,6 +239,18 @@ pub fn pill_frame(ui: &mut Ui, p: &Palette, width: f32, open: bool) -> (Rect, Re
     (rect.shrink2(Vec2::new(PAD, 0.0)), resp, color)
 }
 
+fn paint_archiving(ui: &Ui, p: &Palette, at: Pos2) -> f32 {
+    let label = paint_cached_text(
+        ui.painter(),
+        at,
+        Align2::RIGHT_CENTER,
+        "Archiving…",
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_muted,
+    );
+    label.width() + 10.0
+}
+
 /// A subagent in a list, with a button that archives it.
 pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option<Link> {
     let entry = state.agents.get(id)?;
@@ -244,7 +264,9 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
     let mut right = rect.right() - 8.0;
     let mut archive = false;
-    if hovered {
+    if state.is_archiving_subagent(id, None) {
+        right -= paint_archiving(ui, p, Pos2::new(right, cy));
+    } else if hovered {
         archive = IconButton::new(Icon::Archive, "Archive")
             .small()
             .danger()
@@ -294,7 +316,9 @@ pub fn provider_child_row(
     paint_status_indicator(ui.painter(), mark_at, desc.agent_status(), p, state.anim_time());
     let mut right = rect.right() - 8.0;
     let mut archive = false;
-    if hovered {
+    if state.is_archiving_subagent(&desc.id, Some(&desc.parent_agent_id)) {
+        right -= paint_archiving(ui, p, Pos2::new(right, cy));
+    } else if hovered {
         archive = IconButton::new(Icon::Archive, "Archive")
             .small()
             .danger()
@@ -412,7 +436,7 @@ mod tests {
             }
         };
         assert!(!click(&ctx, ARCHIVE_FINISHED, &mut pills));
-        assert!(click(&ctx, "1 working", &mut pills));
+        assert!(click(&ctx, "2 subagents", &mut pills));
         assert!(click(&ctx, ARCHIVE_FINISHED, &mut pills));
         assert!(matches!(picked, Some(Link::ArchiveFinished(id)) if id == "main"));
 
@@ -432,7 +456,7 @@ mod tests {
             assert!(is_shown(&state, ui.available_width()));
             egui::Panel::bottom("test_composer").show(ui, |ui| show_composer(ui, &mut state));
         };
-        assert!(click(&ctx, "1 working", &mut composer));
+        assert!(click(&ctx, "2 subagents", &mut composer));
         assert!(click(&ctx, "busy", &mut composer));
         assert_eq!(state.selected_agent_id.as_deref(), Some("busy"));
     }

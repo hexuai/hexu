@@ -6,8 +6,10 @@ The Android Views app links the Rust client in this directory through JNI. It
 shares [TPUI's protocol module](../src/protocol.rs) for agent models, timeline
 decoding and request builders.
 
-Run `paseo daemon pair` on a daemon with relay enabled. In TPUI, select **Scan QR code**
-or paste the pairing link into the daemon field, then select **Connect**. Pairing requires protected relay support. Paste the link if the camera is unavailable. Apps keep pairing links in memory for the current launch.
+Run `paseo daemon pair` on a daemon with relay enabled. In TPUI, scan the QR code,
+tap the photo button to open a saved QR image, or paste the pairing link into the
+daemon field. Select **Connect**. Pairing requires protected relay support.
+The apps keep pairing links in memory for the current launch.
 
 For a direct connection, enter `wss://host/ws` and supply any daemon password separately.
 The apps remember direct endpoints without query parameters. Use unencrypted `ws://` only

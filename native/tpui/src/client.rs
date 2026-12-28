@@ -11,7 +11,7 @@ use crate::protocol::{
     DaemonConfig, DaemonStatus, DiffHunk, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
     ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
-    TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
+    AgentMetric, TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
     build_archive_provider_subagents, build_archive_workspace, build_branch_suggestions,
     build_browser_automation_response, build_browser_host_register,
     build_cancel_agent, build_clear_attention,
@@ -30,15 +30,15 @@ use crate::protocol::{
     build_read_history, build_release_subscription, build_reload_agent,
     build_resources_snapshot_request, build_schedule_delete, build_schedule_list,
     build_schedule_logs,
-    build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_send_message,
+    build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
     build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_input, build_workspace_create,
 };
 use crate::state::error_text;
 use crate::turbopaseo::{
-    AgentSnapshotOrDelta, TURBOPASEO_PROTOCOL_VERSION, TpInboundMessage, TpStreamEvent,
-    TurbopaseoClientSession, WorkspaceOrDelta,
+    AgentSnapshotOrDelta, TpInboundMessage, TpStreamEvent, TurbopaseoClientSession,
+    WorkspaceOrDelta, negotiate_protocol_version,
 };
 use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -76,7 +76,7 @@ fn req_session_nonce() -> u64 {
     })
 }
 
-fn next_req_id(prefix: &str) -> String {
+pub(crate) fn next_req_id(prefix: &str) -> String {
     let n = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let nonce = req_session_nonce();
     format!("{prefix}-{nonce:016x}-{n}")
@@ -169,6 +169,8 @@ pub enum UiCommand {
         agent_id: String,
     },
     CreateAgent(CreateAgentParams),
+    ArenaCreate { request_id: String, params: CreateAgentParams },
+    ArenaRead { request_id: String, agent_id: String, limit: u32 },
     SetModel {
         agent_id: String,
         model_id: Option<String>,
@@ -252,6 +254,7 @@ pub enum UiCommand {
     },
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
+    ReconcileAgentSkills,
     ListSchedules,
     FetchScheduleLogs {
         schedule_id: String,
@@ -268,6 +271,8 @@ pub enum UiCommand {
     DeleteSchedule {
         schedule_id: String,
     },
+    /// The fields of a new schedule, or the changed ones of a `scheduleId`.
+    SaveSchedule(Value),
     CreateWorkspace(CreateWorkspaceParams),
     AddProject {
         cwd: String,
@@ -327,6 +332,33 @@ pub struct LiveItem {
     pub item: TimelineItem,
     pub timestamp: String,
     pub at: Option<TimelineCursor>,
+    pub turn_id: Option<String>,
+    pub turn_metrics: Vec<AgentMetric>,
+}
+
+impl LiveItem {
+    pub fn new(item: TimelineItem, timestamp: String, at: Option<TimelineCursor>) -> Self {
+        Self { item, timestamp, at, turn_id: None, turn_metrics: Vec::new() }
+    }
+
+    fn with_event_metrics(mut self, event: &Value, field: &str) -> Self {
+        self.turn_id = event.get("turnId").and_then(Value::as_str).map(str::to_owned);
+        self.turn_metrics = event.get(field).and_then(readable).unwrap_or_default();
+        self
+    }
+}
+
+fn emit_turn_metrics(
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    agent_id: String,
+    timestamp: String,
+    event: &Value,
+) {
+    let live = LiveItem::new(TimelineItem::Other, timestamp, None).with_event_metrics(event, "metrics");
+    if !live.turn_metrics.is_empty() {
+        emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id, live });
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -334,6 +366,7 @@ enum ScheduleRequest {
     List,
     Logs(String),
     Action(String),
+    Save,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -375,7 +408,7 @@ struct Requests {
     diff: Option<DiffRead>,
     terminal: Option<TerminalObservation>,
     terminal_create: HashMap<String, String>,
-    turbopaseo_enabled: bool,
+    turbopaseo_version: u8,
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
@@ -463,12 +496,17 @@ impl Requests {
     }
 
     /// Someone who works in another window is still at the desk.
-    fn heartbeat(&self) -> String {
+    fn heartbeat_fields(&self) -> (Option<&str>, bool, u64) {
         let at_desk = crate::wayland_dnd::session_is_active() == Some(true);
         let active_at = if at_desk { now_millis() } else { self.active_at };
-        let active_at = jiff::Timestamp::from_millisecond(active_at as i64).unwrap_or_default();
         let Presence { agent_id, focused } = &self.presence;
-        build_heartbeat(agent_id.as_deref(), *focused, &active_at.to_string())
+        (agent_id.as_deref(), *focused, active_at)
+    }
+
+    fn heartbeat(&self) -> String {
+        let (agent_id, focused, active_at) = self.heartbeat_fields();
+        let active_at = jiff::Timestamp::from_millisecond(active_at as i64).unwrap_or_default();
+        build_heartbeat(agent_id, focused, &active_at.to_string())
     }
 
     /// Takes the message that `request_id` sent.
@@ -659,6 +697,8 @@ pub enum DaemonEvent {
     AgentRemove(String),
     ArchiveAnswered { target: ArchiveTarget, result: Result<(), String> },
     AgentCreated { agent: AgentSnapshot, error: Option<String> },
+    ArenaCreated { request_id: String, agent: Option<AgentSnapshot>, error: Option<String> },
+    ArenaRead { request_id: String, result: Result<TimelinePage, String> },
     WorkspacesSnapshot {
         workspaces: Vec<WorkspaceDescriptor>,
         empty_projects: Vec<ProjectDescriptor>,
@@ -797,6 +837,7 @@ pub enum DaemonEvent {
     },
     PluginNotification(PluginNotification),
     DaemonConfigLoaded(DaemonConfig),
+    AgentSkillsReconciled { installed: usize },
     /// The daemon took a message, or refused it for the reason in `error`.
     MessageAnswered {
         client_message_id: String,
@@ -813,6 +854,8 @@ pub enum DaemonEvent {
     },
     SchedulesListed(Vec<ScheduleSummary>),
     SchedulesFailed(String),
+    /// The editor's schedule was stored, or why not.
+    ScheduleSaved(Result<ScheduleSummary, String>),
     ScheduleUpdated {
         schedule: ScheduleSummary,
         runs: Option<Vec<ScheduleRun>>,
@@ -904,10 +947,10 @@ pub fn spawn_daemon_client(
     std::thread::Builder::new()
         .name("paseo-ws-client".into())
         .spawn(move || {
-            perf::lower_worker_thread_priority();
+            perf::boost_io_thread_priority();
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
-                .on_thread_start(perf::lower_worker_thread_priority)
+                .on_thread_start(perf::boost_io_thread_priority)
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
@@ -950,6 +993,12 @@ impl Replay {
     pub fn receive(&mut self, text: &str, ctx: &egui::Context) {
         handle_inbound_text(text, &self.tx, ctx, &mut self.requests);
     }
+}
+
+/// Another client, such as the `paseo-yolo` plugin, answered this permission request first.
+/// Providers word the refusal differently, and binary errors omit the request type.
+fn permission_already_answered(request_id: &str, reason: &str) -> bool {
+    reason.contains("No pending ") && reason.ends_with(&format!("permission request with id '{request_id}'"))
 }
 
 fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
@@ -1030,18 +1079,60 @@ async fn run_client_loop(
                             let Some(cmd) = maybe_cmd else {
                                 return; // UI dropped
                             };
+                            // Drain all immediately queued commands and coalesce bursts into one batch frame.
+                            let mut burst = vec![cmd];
+                            while let Ok(next) = cmd_rx.try_recv() {
+                                if let (
+                                    Some(UiCommand::SendTerminalInput { terminal_id: prev_tid, data: prev_data }),
+                                    UiCommand::SendTerminalInput { terminal_id: next_tid, data: next_data },
+                                ) = (burst.last_mut(), &next)
+                                    && prev_tid == next_tid
+                                {
+                                    prev_data.push_str(next_data);
+                                    continue;
+                                }
+                                if matches!(burst.last(), Some(UiCommand::Presence(_)))
+                                    && matches!(next, UiCommand::Presence(_))
+                                {
+                                    *burst.last_mut().unwrap() = next;
+                                    continue;
+                                }
+                                if matches!(burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
+                                    && matches!(next, UiCommand::SubscribeTimelines { .. })
+                                {
+                                    *burst.last_mut().unwrap() = next;
+                                    continue;
+                                }
+                                if let (
+                                    Some(UiCommand::ResizeTerminal { terminal_id: prev_tid, .. }),
+                                    UiCommand::ResizeTerminal { terminal_id: next_tid, .. },
+                                ) = (burst.last(), &next)
+                                    && prev_tid == next_tid
+                                {
+                                    *burst.last_mut().unwrap() = next;
+                                    continue;
+                                }
+                                burst.push(next);
+                                if burst.len() >= 128 {
+                                    break;
+                                }
+                            }
+                            let mut send_failed = false;
+                            let mut pending_batch: Vec<String> = Vec::new();
+                            for cmd in burst {
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
                                     url = new_url;
                                     password = new_pw;
                                     reconnect_requested = true;
                                     let _ = socket.close().await;
+                                    send_failed = true;
                                     break;
                                 }
                                 UiCommand::RefreshAll => {
                                     let sched_req = next_req_id("sched_list");
                                     requests.schedules.insert(sched_req.clone(), ScheduleRequest::List);
-                                    let batch = vec![
+                                    pending_batch.extend([
                                         build_fetch_workspaces(&next_req_id("workspaces")),
                                         build_fetch_agents(&next_req_id("agents")),
                                         build_project_list(&next_req_id("projlist")),
@@ -1049,29 +1140,20 @@ async fn run_client_loop(
                                         build_daemon_get_status(&next_req_id("status")),
                                         build_plugin_list(&next_req_id("plist")),
                                         build_schedule_list(&sched_req),
-                                    ];
-                                    let _ = socket.send_json_batch(&batch).await;
+                                    ]);
                                 }
                                 UiCommand::Archive(target) => {
-                                    let payload = requests.archive(target);
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(requests.archive(target));
                                 }
                                 UiCommand::Ask(ask) => {
                                     let req_id = next_req_id("ask");
                                     let payload = ask.message(&req_id);
                                     requests.asks.insert(req_id, ask);
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::SetAlerts(on) => {
                                     requests.no_alerts = !on;
-                                    let payload = build_set_event_subscriptions(&next_req_id("subev"), on);
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(build_set_event_subscriptions(&next_req_id("subev"), on));
                                 }
                                 UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
@@ -1079,9 +1161,7 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
-                                    if socket.send_json(requests.heartbeat()).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(requests.heartbeat());
                                 }
                                 UiCommand::SetActiveWorkspace(ws_id) => {
                                     requests.active_workspace_id = ws_id;
@@ -1089,155 +1169,140 @@ async fn run_client_loop(
                                 UiCommand::ListSchedules => {
                                     let req_id = next_req_id("sched_list");
                                     requests.schedules.insert(req_id.clone(), ScheduleRequest::List);
-                                    if socket.send_json(build_schedule_list(&req_id)).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(build_schedule_list(&req_id));
                                 }
                                 UiCommand::FetchScheduleLogs { schedule_id } => {
                                     let req_id = next_req_id("sched_logs");
                                     let payload = build_schedule_logs(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Logs(schedule_id));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::PauseSchedule { schedule_id } => {
                                     let req_id = next_req_id("sched_pause");
                                     let payload = build_schedule_pause(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::ResumeSchedule { schedule_id } => {
                                     let req_id = next_req_id("sched_resume");
                                     let payload = build_schedule_resume(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::RunScheduleOnce { schedule_id } => {
                                     let req_id = next_req_id("sched_run");
                                     let payload = build_schedule_run_once(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::DeleteSchedule { schedule_id } => {
                                     let req_id = next_req_id("sched_del");
                                     let payload = build_schedule_delete(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
+                                }
+                                UiCommand::SaveSchedule(fields) => {
+                                    let req_id = next_req_id("sched_save");
+                                    pending_batch.push(build_schedule_save(&req_id, fields));
+                                    requests.schedules.insert(req_id, ScheduleRequest::Save);
                                 }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
                                     requests.plugin_rpcs.insert(req_id.clone(), (plugin_id.clone(), method.clone()));
-                                    let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input));
                                 }
                                 UiCommand::PluginReloadAgent { plugin_id, agent_id, call } => {
                                     let req_id = next_req_id("preload");
                                     let payload = build_reload_agent(&req_id, &agent_id);
                                     requests.plugin_calls.insert(req_id, (plugin_id, "agents.reload".to_owned(), call));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::PluginCall { plugin_id, method, input, call } => {
                                     let req_id = next_req_id("pcall");
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
                                     requests.plugin_calls.insert(req_id, (plugin_id, method, call));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::FetchDiff { cwd, ignore_whitespace, force } => {
-                                    let payloads = requests.read_diff(cwd, ignore_whitespace, force);
-                                    let _ = socket.send_json_batch(&payloads).await;
+                                    pending_batch.extend(requests.read_diff(cwd, ignore_whitespace, force));
                                 }
                                 UiCommand::FetchTimeline { agent_id, before, limit } => {
                                     let req_id = next_req_id("tl");
                                     requests.timelines.insert(req_id.clone(), agent_id.clone());
-                                    let res = if let Some(tp) = socket.tp_mut() {
+                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
                                         let dir = if before.is_some() { 1 } else { 0 };
                                         let bytes = tp.encode_fetch_timeline(
                                             &req_id, &agent_id, dir, before.as_ref(), limit, true,
                                         );
-                                        socket.send(Message::Binary(bytes.into())).await
+                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                                            send_failed = true;
+                                            break;
+                                        }
                                     } else {
-                                        let payload = build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit);
-                                        socket.send(Message::Text(payload.into())).await
-                                    };
-                                    if res.is_err() {
-                                        break;
+                                        pending_batch.push(build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit));
+                                    }
+                                }
+                                UiCommand::ArenaRead { request_id, agent_id, limit } => {
+                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
+                                        let bytes = tp.encode_fetch_timeline(&request_id, &agent_id, 0, None, limit, true);
+                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                                            send_failed = true;
+                                            break;
+                                        }
+                                    } else {
+                                        pending_batch.push(build_fetch_timeline(&request_id, &agent_id, None, limit));
                                     }
                                 }
                                 UiCommand::ReadHistory { agent_id, after } => {
                                     let req_id = next_req_id("hist");
                                     requests.history_reads.insert(req_id.clone(), agent_id.clone());
-                                    let res = if let Some(tp) = socket.tp_mut() {
+                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
                                         let dir = if after.is_some() { 2 } else { 0 };
                                         let bytes = tp.encode_fetch_timeline(
                                             &req_id, &agent_id, dir, after.as_ref(), HISTORY_PAGE, false,
                                         );
-                                        socket.send(Message::Binary(bytes.into())).await
+                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                                            send_failed = true;
+                                            break;
+                                        }
                                     } else {
-                                        let payload = build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE);
-                                        socket.send(Message::Text(payload.into())).await
-                                    };
-                                    if res.is_err() {
-                                        break;
+                                        pending_batch.push(build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE));
                                     }
                                 }
                                 UiCommand::ListArchivedAgents => {
                                     requests.archive_pages = ARCHIVE_PAGES - 1;
                                     let req_id = next_req_id("arch");
-                                    let res = if let Some(tp) = socket.tp_mut() {
+                                    if pending_batch.is_empty() && let Some(tp) = socket.tp_mut() {
                                         let bytes = tp.encode_fetch_archived_agents(&req_id, None);
-                                        socket.send(Message::Binary(bytes.into())).await
+                                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                                            send_failed = true;
+                                            break;
+                                        }
                                     } else {
-                                        let payload = build_fetch_archived_agents(&req_id, None);
-                                        socket.send(Message::Text(payload.into())).await
-                                    };
-                                    if res.is_err() {
-                                        break;
+                                        pending_batch.push(build_fetch_archived_agents(&req_id, None));
                                     }
                                 }
                                 UiCommand::SearchGithubRepos { query } => {
                                     let req_id = next_req_id("ghrepo");
                                     let payload = build_github_search_repositories(&req_id, &query, 30);
                                     requests.github_queries.insert(req_id, query);
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::DirectorySuggestions { query } => {
                                     let req_id = next_req_id("dirsug");
                                     let payload = build_directory_suggestions(&req_id, &query);
                                     requests.dir_queries.insert(req_id, query);
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::BranchSuggestions { cwd, query } => {
                                     let req_id = next_req_id("brsug");
                                     let payload = build_branch_suggestions(&req_id, &cwd, &query);
                                     requests.branch_queries.insert(req_id, (cwd, query));
-                                    if socket.send_json(payload).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(payload);
                                 }
                                 UiCommand::ObserveTerminal { terminal_id, generation, rows, cols } => {
-                                    if let Some(release) = requests.terminal.take().and_then(|old| old.release())
-                                        && socket.send_json(release).await.is_err()
-                                    {
-                                        break;
+                                    if let Some(release) = requests.terminal.take().and_then(|old| old.release()) {
+                                        pending_batch.push(release);
                                     }
                                     if let Some(terminal_id) = terminal_id {
                                         let request_id = next_req_id("terminal");
@@ -1247,18 +1312,14 @@ async fn run_client_loop(
                                         requests.terminal = Some(TerminalObservation {
                                             terminal_id, request_id, generation, subscription: None,
                                         });
-                                        if socket.send_json(message).await.is_err() {
-                                            break;
-                                        }
+                                        pending_batch.push(message);
                                     }
                                 }
                                 UiCommand::CreateTerminal { cwd, rows, cols } => {
                                     let request_id = next_req_id("terminal_new");
                                     let message = crate::protocol::build_create_terminal(&request_id, &cwd, rows, cols);
                                     requests.terminal_create.insert(request_id, cwd);
-                                    if socket.send_json(message).await.is_err() {
-                                        break;
-                                    }
+                                    pending_batch.push(message);
                                 }
                                 other => {
                                     let sent = match &other {
@@ -1283,12 +1344,19 @@ async fn run_client_loop(
                                             is_switch,
                                         });
                                     }
-                                    if let Some(payload) = payload
-                                        && socket.send_json(payload).await.is_err()
-                                    {
-                                        break;
+                                    if let Some(payload) = payload {
+                                        pending_batch.push(payload);
                                     }
                                 }
+                            }
+                            }
+                            if send_failed {
+                                break;
+                            }
+                            if !pending_batch.is_empty()
+                                && socket.send_json_batch(&pending_batch).await.is_err()
+                            {
+                                break;
                             }
                         }
                         Some(reply_json) = browser_reply_rx.recv() => {
@@ -1300,8 +1368,8 @@ async fn run_client_loop(
                             match maybe_msg {
                                 Some(Ok(Message::Text(text))) => {
                                     let follow_ups = handle_inbound_text(&text, &event_tx, &egui_ctx, &mut requests);
-                                    if requests.turbopaseo_enabled && !socket.is_turbopaseo() {
-                                        socket.enable_turbopaseo();
+                                    if requests.turbopaseo_version > 0 && !socket.is_turbopaseo() {
+                                        socket.enable_turbopaseo(requests.turbopaseo_version);
                                     }
                                     if let Some(follow_ups) = follow_ups
                                         && socket.send_json_batch(&follow_ups).await.is_err()
@@ -1379,14 +1447,26 @@ async fn run_client_loop(
                                 });
                                 false
                             });
-                            // A failure shows up at the ping.
-                            let _ = socket.send_json(requests.heartbeat()).await;
+                            // A failure shows up at the ping; TP3/TP1 combines heartbeat + ping into 1 frame.
                             let ping_req = next_req_id("ping");
                             let sent_at = now_millis();
                             let ping_res = if let Some(tp) = socket.tp_mut() {
-                                let bytes = tp.encode_ping(&ping_req, sent_at);
+                                let (agent_id, focused, active_at) = requests.heartbeat_fields();
+                                let active_iso = (active_at != sent_at).then(|| {
+                                    jiff::Timestamp::from_millisecond(active_at as i64)
+                                        .unwrap_or_default()
+                                        .to_string()
+                                });
+                                let bytes = tp.encode_ping_heartbeat(
+                                    &ping_req,
+                                    sent_at,
+                                    agent_id,
+                                    focused,
+                                    active_iso.as_deref(),
+                                );
                                 socket.send(Message::Binary(bytes.into())).await
                             } else {
+                                let _ = socket.send_json(requests.heartbeat()).await;
                                 let ping = build_session_ping(&ping_req, sent_at);
                                 socket.send(Message::Text(ping.into())).await
                             };
@@ -1484,6 +1564,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             Some(build_delete_agent(&next_req_id("del"), &agent_id))
         }
         UiCommand::CreateAgent(params) => Some(build_create_agent(&next_req_id("create"), &params)),
+        UiCommand::ArenaCreate { request_id, params } => Some(build_create_agent(&request_id, &params)),
         UiCommand::CreateWorkspace(params) => {
             Some(build_workspace_create(&next_req_id("wscreate"), &params))
         }
@@ -1580,6 +1661,10 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &method,
             input,
         )),
+        UiCommand::ReconcileAgentSkills => Some(crate::protocol::wrap_session(json!({
+            "type": "agent.skills.reconcile.request",
+            "requestId": next_req_id("skills-install"),
+        }))),
         UiCommand::SetDaemonConfig(patch) => {
             Some(build_set_daemon_config(&next_req_id("dcfgset"), &patch))
         }
@@ -1632,6 +1717,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PluginReloadAgent { .. }
         | UiCommand::FetchDiff { .. }
         | UiCommand::FetchTimeline { .. }
+        | UiCommand::ArenaRead { .. }
         | UiCommand::ReadHistory { .. }
         | UiCommand::ListArchivedAgents
         | UiCommand::ListSchedules
@@ -1639,7 +1725,8 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PauseSchedule { .. }
         | UiCommand::ResumeSchedule { .. }
         | UiCommand::RunScheduleOnce { .. }
-        | UiCommand::DeleteSchedule { .. } => None,
+        | UiCommand::DeleteSchedule { .. }
+        | UiCommand::SaveSchedule(_) => None,
     }
 }
 
@@ -1647,6 +1734,24 @@ fn replace_subscription_id(current: &mut Option<String>, id: Option<&str>) -> Op
     let id = id?;
     let previous = current.replace(id.to_owned()).filter(|old| old != id)?;
     Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
+}
+
+fn emit_timeline_result(
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    request_id: Option<&str>,
+    agent_id: String,
+    result: Result<TimelinePage, String>,
+) {
+    let event = if let Some(request_id) = request_id.filter(|id| id.starts_with("arenaread-")) {
+        DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result }
+    } else {
+        match result {
+            Ok(page) => DaemonEvent::TimelineLoaded { agent_id, page },
+            Err(reason) => DaemonEvent::TimelineFailed { agent_id, reason },
+        }
+    };
+    emit(tx, ctx, event);
 }
 
 fn handle_inbound_tp_message(
@@ -1670,6 +1775,7 @@ fn handle_inbound_tp_message(
             message_id,
             client_message_id,
             text,
+            turn_metrics,
         } => {
             let item = match kind {
                 0 => TimelineItem::AssistantMessage {
@@ -1688,7 +1794,8 @@ fn handle_inbound_tp_message(
                 band.hear(&agent_id, &item);
             }
             let at = seq.map(|seq| TimelineCursor { epoch: epoch.as_ref().to_owned(), seq });
-            let live = LiveItem { item, timestamp: timestamp.to_iso_string(), at };
+            let mut live = LiveItem::new(item, timestamp.to_iso_string(), at);
+            live.turn_metrics = turn_metrics;
             emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id: agent_id.as_ref().to_owned(), live });
             None
         }
@@ -1697,22 +1804,70 @@ fn handle_inbound_tp_message(
             timestamp,
             cursor,
             event,
+            turn_metrics,
         } => {
             match *event {
                 TpStreamEvent::Timeline(item) => {
                     if let Some(band) = &requests.band {
                         band.hear(&agent_id, &item);
                     }
-                    let live = LiveItem { item, timestamp, at: cursor };
+                    let mut live = LiveItem::new(item, timestamp, cursor);
+                    live.turn_metrics = turn_metrics;
                     emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id, live });
                 }
                 TpStreamEvent::PermissionRequested(request) => {
+                    if let Some(band) = &requests.band {
+                        band.set_status(&agent_id, crate::protocol::AgentStatus::NeedsInput);
+                    }
                     emit(tx, ctx, DaemonEvent::PermissionRequested { agent_id, request });
                 }
                 TpStreamEvent::PermissionResolved(request_id) => {
                     emit(tx, ctx, DaemonEvent::PermissionResolved { agent_id, request_id });
                 }
-                TpStreamEvent::Other(_) => {}
+                TpStreamEvent::Other(event) => {
+                    if event.get("type").and_then(Value::as_str) == Some("turn_completed") {
+                        emit_turn_metrics(tx, ctx, agent_id, timestamp, &event);
+                    }
+                }
+            }
+            None
+        }
+        TpInboundMessage::TerminalOutput { slot, data } => {
+            if let Some(terminal) = &requests.terminal
+                && terminal.subscription.as_ref().is_some_and(|(s, _)| *s == slot)
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::TerminalFrame {
+                        generation: terminal.generation,
+                        frame: crate::protocol::TerminalFrame::Output(data),
+                    },
+                );
+            }
+            None
+        }
+        TpInboundMessage::RawBinary(bytes) => {
+            handle_inbound_frame(&bytes, tx, ctx, requests).map(|release| vec![release])
+        }
+        TpInboundMessage::TurnCompleted {
+            agent_id,
+            timestamp,
+            turn_id,
+            turn_metrics,
+        } => {
+            if !turn_metrics.is_empty() {
+                let mut live = LiveItem::new(TimelineItem::Other, timestamp.to_iso_string(), None);
+                live.turn_id = turn_id;
+                live.turn_metrics = turn_metrics;
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::TimelineStreamItem {
+                        agent_id: agent_id.as_ref().to_owned(),
+                        live,
+                    },
+                );
             }
             None
         }
@@ -1747,6 +1902,8 @@ fn handle_inbound_tp_message(
             {
                 if delta.archived_at.is_some() {
                     band.leave(&delta.id);
+                } else if delta.pending_permissions.as_ref().is_some_and(|p| !p.is_empty()) {
+                    band.set_status(&delta.id, crate::protocol::AgentStatus::NeedsInput);
                 } else if let Some(ref st) = delta.status {
                     band.set_status(&delta.id, crate::protocol::AgentStatus::from_wire(st));
                 }
@@ -1806,8 +1963,29 @@ fn handle_inbound_tp_message(
                         }
                         list.push((agent, project.map(|p| *p)));
                     }
-                    AgentSnapshotOrDelta::FastDelta(d) => fast_deltas.push(d),
-                    AgentSnapshotOrDelta::Delta(d) => deltas.push(d),
+                    AgentSnapshotOrDelta::FastDelta(d) => {
+                        if !d.is_status
+                            && let Some(band) = &requests.band
+                            && let Some(ref st) = d.status
+                        {
+                            band.set_status(&d.id, crate::protocol::AgentStatus::from_wire(st));
+                        }
+                        fast_deltas.push(d);
+                    }
+                    AgentSnapshotOrDelta::Delta(d) => {
+                        if !d.is_status
+                            && let Some(band) = &requests.band
+                        {
+                            if d.archived_at.is_some() {
+                                band.leave(&d.id);
+                            } else if d.pending_permissions.as_ref().is_some_and(|p| !p.is_empty()) {
+                                band.set_status(&d.id, crate::protocol::AgentStatus::NeedsInput);
+                            } else if let Some(ref st) = d.status {
+                                band.set_status(&d.id, crate::protocol::AgentStatus::from_wire(st));
+                            }
+                        }
+                        deltas.push(d);
+                    }
                 }
             }
             if !list.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
@@ -1888,18 +2066,17 @@ fn handle_inbound_tp_message(
                 }
                 requests.timelines.remove(req_id);
             }
-            if let Some(reason) = error {
-                emit(tx, ctx, DaemonEvent::TimelineFailed { agent_id, reason });
-                return None;
-            }
-            let page = TimelinePage {
-                entries,
-                is_older: is_before && !reset,
-                start,
-                end,
-                has_older,
+            let result = match error {
+                Some(reason) => Err(reason),
+                None => Ok(TimelinePage {
+                    entries,
+                    is_older: is_before && !reset,
+                    start,
+                    end,
+                    has_older,
+                }),
             };
-            emit(tx, ctx, DaemonEvent::TimelineLoaded { agent_id, page });
+            emit_timeline_result(tx, ctx, request_id.as_deref(), agent_id, result);
             None
         }
         TpInboundMessage::FileExplorerResponse {
@@ -2112,8 +2289,8 @@ fn handle_inbound_session_value(
             if status_kind == "server_info"
                 && let Ok(info) = serde_json::from_value::<ServerInfo>(payload.clone())
             {
-                requests.turbopaseo_enabled =
-                    info.features.turbopaseo == TURBOPASEO_PROTOCOL_VERSION;
+                requests.turbopaseo_version =
+                    negotiate_protocol_version(info.features.turbopaseo);
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 let sub_req = next_req_id("prpc");
                 requests.plugin_rpcs.insert(
@@ -2189,6 +2366,13 @@ fn handle_inbound_session_value(
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
                 emit_daemon_config(payload, tx, ctx);
+            }
+        }
+        "agent.skills.reconcile.response" => {
+            if let Some(installed) = payload.get("installed").and_then(Value::as_array) {
+                emit(tx, ctx, DaemonEvent::AgentSkillsReconciled { installed: installed.len() });
+            } else {
+                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid Paseo skills response".into()));
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
@@ -2433,11 +2617,14 @@ fn handle_inbound_session_value(
             }
         }
         "agent.create.response" => {
-            if let Some(agent_val) = payload.get("agent")
-                && !agent_val.is_null()
-                && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
-            {
-                let error = payload.get("error").and_then(Value::as_str).map(ToOwned::to_owned);
+            let agent = payload.get("agent")
+                .and_then(|agent| AgentSnapshot::deserialize(agent).ok());
+            let error = payload.get("error").and_then(Value::as_str).map(ToOwned::to_owned);
+            let req_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
+                let error = error.or_else(|| agent.is_none().then(|| response_error(payload)));
+                emit(tx, ctx, DaemonEvent::ArenaCreated { request_id: request_id.to_owned(), agent, error });
+            } else if let Some(agent) = agent {
                 emit(tx, ctx, DaemonEvent::AgentCreated { agent, error });
             } else {
                 emit(tx, ctx, DaemonEvent::CreateFailed(response_error(payload)));
@@ -2520,9 +2707,9 @@ fn handle_inbound_session_value(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let req_id = payload.get("requestId").and_then(Value::as_str);
             if let Some(reason) = payload.get("error").and_then(Value::as_str) {
-                let reason = reason.to_owned();
-                emit(tx, ctx, DaemonEvent::TimelineFailed { agent_id, reason });
+                emit_timeline_result(tx, ctx, req_id, agent_id, Err(reason.to_owned()));
                 return None;
             }
             let flag = |key: &str| payload.get(key).and_then(Value::as_bool);
@@ -2535,7 +2722,7 @@ fn handle_inbound_session_value(
                 end: cursor("endCursor"),
                 has_older: flag("hasOlder").unwrap_or(false),
             };
-            emit(tx, ctx, DaemonEvent::TimelineLoaded { agent_id, page });
+            emit_timeline_result(tx, ctx, req_id, agent_id, Ok(page));
         }
         "agent_stream" => {
             let agent_id = payload
@@ -2559,15 +2746,19 @@ fn handle_inbound_session_value(
                             if let Some(band) = &requests.band {
                                 band.hear(&agent_id, &item);
                             }
-                            let live = LiveItem { item, timestamp, at };
+                            let live = LiveItem::new(item, timestamp, at).with_event_metrics(event, "turnMetrics");
                             emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id, live });
                         }
                     }
+                    "turn_completed" => emit_turn_metrics(tx, ctx, agent_id, timestamp, event),
                     "permission_requested" => {
                         if let Some(req_val) = event.get("request")
                             && let Ok(req) =
                                 serde_json::from_value::<AgentPermissionRequest>(req_val.clone())
                         {
+                            if let Some(band) = &requests.band {
+                                band.set_status(&agent_id, crate::protocol::AgentStatus::NeedsInput);
+                            }
                             emit(
                                 tx,
                                 ctx,
@@ -2700,6 +2891,7 @@ fn handle_inbound_session_value(
                                 timestamp,
                                 seq_start,
                                 seq_end,
+                                turn_metrics: Vec::new(),
                             })
                         })
                         .collect::<Vec<_>>()
@@ -2780,7 +2972,7 @@ fn handle_inbound_session_value(
                             DaemonEvent::ProviderSubagentTimelineItem {
                                 parent_agent_id,
                                 subagent_id,
-                                live: LiveItem { item, timestamp, at },
+                                live: LiveItem::new(item, timestamp, at),
                             },
                         );
                     }
@@ -3021,10 +3213,26 @@ fn handle_inbound_session_value(
                 .unwrap_or_default();
             emit(tx, ctx, DaemonEvent::ScheduleLogsLoaded { schedule_id, runs });
         }
+        "schedule/create/response" | "schedule/update/response" => {
+            let tracked = payload
+                .get("requestId")
+                .and_then(Value::as_str)
+                .and_then(|id| requests.schedules.remove(id));
+            if matches!(tracked, Some(ScheduleRequest::Save)) {
+                let error = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let saved = match error {
+                    Some(error) => Err(error.to_owned()),
+                    None => payload
+                        .get("schedule")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .ok_or_else(|| "The daemon returned no schedule".to_owned()),
+                };
+                emit(tx, ctx, DaemonEvent::ScheduleSaved(saved));
+            }
+        }
         "schedule/pause/response"
         | "schedule/resume/response"
         | "schedule/run-once/response"
-        | "schedule/update/response"
         | "schedule/inspect/response" => {
             let tracked = payload
                 .get("requestId")
@@ -3125,7 +3333,13 @@ fn handle_inbound_session_value(
         "rpc_error" => {
             let reason = payload.get("error").and_then(Value::as_str).unwrap_or("Request failed").to_owned();
             let req_id = payload.get("requestId").and_then(Value::as_str);
-            if requests.archives.contains_key(req_id.unwrap_or_default()) {
+            if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
+                emit(tx, ctx, DaemonEvent::ArenaCreated {
+                    request_id: request_id.to_owned(), agent: None, error: Some(reason),
+                });
+            } else if let Some(request_id) = req_id.filter(|id| id.starts_with("arenaread-")) {
+                emit(tx, ctx, DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result: Err(reason) });
+            } else if requests.archives.contains_key(req_id.unwrap_or_default()) {
                 requests.answer_archive(req_id, Err(reason), tx, ctx);
             } else if let Some((client_message_id, is_switch)) = requests.answered(req_id) {
                 if is_switch {
@@ -3192,6 +3406,7 @@ fn handle_inbound_session_value(
                         ScheduleRequest::Action(schedule_id) => {
                             DaemonEvent::ScheduleActionFailed { schedule_id, reason }
                         }
+                        ScheduleRequest::Save => DaemonEvent::ScheduleSaved(Err(reason)),
                     },
                 );
             } else {
@@ -3207,6 +3422,7 @@ fn handle_inbound_session_value(
                         DaemonEvent::ProjectAddFailed(reason)
                     }
                     (Some("diff"), _) => return None,
+                    _ if req_id.is_some_and(|id| permission_already_answered(id, &reason)) => return None,
                     _ => DaemonEvent::ErrorBanner(reason),
                 };
                 emit(tx, ctx, event);
@@ -3419,6 +3635,42 @@ mod tests {
         let gone = json!({ "type": "agent_update", "payload": { "kind": "remove", "agentId": "a" } });
         receive(&mut requests, &gone);
         assert!(band.seats().is_empty());
+    }
+
+    #[test]
+    fn the_band_hears_tp_permission_deltas_and_stream_requests() {
+        let band = Arc::new(Band::default());
+        let mut requests = Requests { band: Some(Arc::clone(&band)), ..Requests::default() };
+        let (tx, _rx) = unbounded();
+        let ctx = egui::Context::default();
+        let perm: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p1",
+            "provider": "claude",
+            "name": "Bash",
+            "kind": "tool"
+        }))
+        .unwrap();
+        let delta = crate::turbopaseo::AgentDelta {
+            id: "a".into(),
+            pending_permissions: Some(vec![perm.clone()]),
+            ..Default::default()
+        };
+        handle_inbound_tp_message(TpInboundMessage::AgentDelta(Box::new(delta)), &tx, &ctx, &mut requests);
+        assert!(band.seats().iter().any(|s| s.id == "a" && s.status == crate::protocol::AgentStatus::NeedsInput));
+
+        handle_inbound_tp_message(
+            TpInboundMessage::AgentStream {
+                agent_id: "b".into(),
+                timestamp: String::new(),
+                cursor: None,
+                event: Box::new(TpStreamEvent::PermissionRequested(perm)),
+                turn_metrics: Vec::new(),
+            },
+            &tx,
+            &ctx,
+            &mut requests,
+        );
+        assert!(band.seats().iter().any(|s| s.id == "b" && s.status == crate::protocol::AgentStatus::NeedsInput));
     }
 
     #[test]
@@ -3939,6 +4191,27 @@ mod tests {
         assert!(matches!(refuse("branches-1"),
             DaemonEvent::BranchSuggestionsLoaded { cwd, query, found: Err(_) } if cwd == "/w" && query == "ma"));
         assert!(matches!(refuse("status-1"), DaemonEvent::ErrorBanner(_)));
+    }
+
+    #[test]
+    fn a_permission_answered_elsewhere_shows_no_error() {
+        let mut requests = Requests::default();
+        let mut refuse = |error: &str| {
+            let payload = json!({ "requestId": "permission-1", "error": error });
+            receive(&mut requests, &json!({ "type": "rpc_error", "payload": payload })).0
+        };
+        for error in [
+            "Request failed: No pending permission request with id 'permission-1'",
+            "Request failed: No pending Codex app-server permission request with id 'permission-1'",
+        ] {
+            assert!(refuse(error).is_empty(), "{error}");
+        }
+        for error in [
+            "Request failed: Unknown agent 'a'",
+            "Request failed: No pending permission request with id 'permission-2'",
+        ] {
+            assert!(matches!(refuse(error).as_slice(), [DaemonEvent::ErrorBanner(_)]), "{error}");
+        }
     }
 
     #[test]

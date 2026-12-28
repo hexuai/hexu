@@ -56,6 +56,7 @@ enum Row {
 #[derive(Clone, Debug, Default)]
 pub struct ScratchPage {
     groups: Vec<Group>,
+    grouped_bytes: u128,
     rows: Vec<Row>,
     built_from: Option<u64>,
 }
@@ -169,6 +170,7 @@ impl ScratchPage {
         };
         let query = filter.trim().to_lowercase();
         self.groups = build_groups(state, listing, &query);
+        self.grouped_bytes = self.groups.iter().map(|g| u128::from(g.bytes)).sum();
         self.rows.clear();
         for (at, group) in self.groups.iter().enumerate() {
             let open = !query.is_empty() ^ toggled.contains(&group.key);
@@ -255,7 +257,10 @@ pub fn show_scratch(
             let corners = (if at == 0 { 7 } else { 0 }, if at + 1 == count { 7 } else { 0 });
             let picked = match page.rows[at] {
                 Row::Group { at, open } => {
-                    show_group(ui, state, p, rect, corners, &page.groups[at], open, slot.id)
+                    show_group(
+                        ui, state, p, rect, corners, &page.groups[at], page.grouped_bytes, open,
+                        slot.id,
+                    )
                 }
                 Row::Entry(at) => {
                     let entry = &listing.entries[at];
@@ -280,6 +285,7 @@ fn show_group(
     rect: Rect,
     corners: (u8, u8),
     group: &Group,
+    grouped_bytes: u128,
     open: bool,
     list: egui::Id,
 ) -> Option<Action> {
@@ -343,6 +349,37 @@ fn show_group(
             color,
         );
         right -= ui_row(COUNT_W);
+    }
+    if rect.width() >= ui_row(660.0) && grouped_bytes > 0 {
+        let share = group.bytes as f32 / grouped_bytes as f32;
+        let label = if share > 0.0 && share < 0.01 {
+            "<1%".to_owned()
+        } else {
+            format!("{:.0}%", share * 100.0)
+        };
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(right, cy),
+            Align2::RIGHT_CENTER,
+            label,
+            ui_font(Weight::Medium, 12.0),
+            p.foreground_muted,
+        );
+        let width = ui_row(88.0);
+        let start = Pos2::new(right - ui_row(44.0) - width, cy - 2.5);
+        let track = Rect::from_min_size(start, Vec2::new(width, 5.0));
+        ui.painter().rect_filled(track, 3, p.border);
+        if share > 0.0 {
+            let fill = Rect::from_min_size(start, Vec2::new((width * share).max(1.0), 5.0));
+            ui.painter().rect_filled(fill, 3, p.accent);
+        }
+        if ui.rect_contains_pointer(Rect::from_min_max(
+            Pos2::new(start.x, rect.top()),
+            Pos2::new(right, rect.bottom()),
+        )) {
+            resp.clone().on_hover_text("Share of measured bytes across matching groups");
+        }
+        right = start.x - ui_row(16.0);
     }
     let names = (group.title.as_str(), group.detail.as_str());
     paint_name(ui, p, left + 38.0, cy, right, names, Weight::Medium);
@@ -581,9 +618,13 @@ mod tests {
         page.ensure_fresh(&state, "", &HashSet::from(["scratch w9".to_owned()]));
         let open = |page: &ScratchPage| page.rows.iter().filter(|r| matches!(r, Row::Entry(_))).count();
         assert_eq!((page.rows.len(), open(&page)), (6, 1));
+        assert_eq!(page.grouped_bytes, 968);
         page.invalidate();
         page.ensure_fresh(&state, "make", &HashSet::new());
         assert_eq!((page.rows.len(), open(&page)), (7, 4));
+        page.invalidate();
+        page.ensure_fresh(&state, "make b", &HashSet::new());
+        assert_eq!(page.grouped_bytes, 30);
     }
 
     #[test]

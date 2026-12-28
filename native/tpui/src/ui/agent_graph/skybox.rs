@@ -23,6 +23,9 @@ pub(super) fn image(limit: u32) -> Option<ColorImage> {
 
 pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &TextureHandle) {
     const STEPS: usize = 32;
+    if !view.is_positive() {
+        return;
+    }
     let (yaw, pitch) = camera.angles();
     let (yaw_sin, yaw_cos) = yaw.sin_cos();
     let (pitch_sin, pitch_cos) = pitch.sin_cos();
@@ -48,10 +51,14 @@ pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Tex
         let longitude = (0.65 + sky_x.atan2(sky_z) / TAU).rem_euclid(1.0);
         let latitude = sky_y.atan2(sky_x.hypot(sky_z));
         let v = (0.5 - latitude / PI).clamp(half_texel, 1.0 - half_texel);
+        // Dim the edges so the graph controls stay readable over bright star fields.
+        let across = (x - view.center().x) / (view.width() * 0.5);
+        let down = (y - view.center().y) / (view.height() * 0.5);
+        let shade = 1.0 - 0.18 * across.powi(2) - 0.30 * down.powi(4);
         Vertex {
             pos,
             uv: Pos2::new(longitude, v),
-            color: Color32::WHITE,
+            color: Color32::WHITE.gamma_multiply(shade),
         }
     };
 

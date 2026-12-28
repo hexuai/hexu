@@ -26,6 +26,81 @@ pub enum ChangesLayout {
     Diff,
 }
 
+/// Status filter chip for the Changes tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DiffStatusFilter {
+    #[default]
+    All,
+    Modified,
+    Added,
+    Deleted,
+    Unreviewed,
+}
+
+impl DiffStatusFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Modified,
+        Self::Added,
+        Self::Deleted,
+        Self::Unreviewed,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Modified => "M",
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Unreviewed => "Unread",
+        }
+    }
+
+    pub const fn matches(self, badge: FileStatusBadge, reviewed: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Modified => matches!(badge, FileStatusBadge::Modified | FileStatusBadge::Renamed),
+            Self::Added => matches!(badge, FileStatusBadge::Added | FileStatusBadge::Untracked),
+            Self::Deleted => matches!(badge, FileStatusBadge::Deleted),
+            Self::Unreviewed => !reviewed,
+        }
+    }
+}
+
+/// Computes GitHub-style 5-block diffstat counts `(added_blocks, deleted_blocks, neutral_blocks)`.
+pub fn diffstat_blocks(additions: u32, deletions: u32) -> (u8, u8, u8) {
+    const SLOTS: u32 = 5;
+    let total = additions.saturating_add(deletions);
+    if total == 0 {
+        return (0, 0, SLOTS as u8);
+    }
+    let filled = if total < SLOTS { total } else { SLOTS };
+    let mut add = ((u64::from(additions) * u64::from(filled) + u64::from(total) / 2)
+        / u64::from(total)) as u32;
+    let mut del = filled.saturating_sub(add);
+    if additions > 0 && add == 0 && filled > 0 {
+        add = 1;
+        del = filled.saturating_sub(1);
+    }
+    if deletions > 0 && del == 0 && filled > 1 {
+        del = 1;
+        add = filled.saturating_sub(1);
+    }
+    let neutral = SLOTS.saturating_sub(add + del);
+    (add as u8, del as u8, neutral as u8)
+}
+
+/// Compact mark kind stored per bucket in the diff minimap rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DiffMinimapMark {
+    Empty = 0,
+    Add = 1,
+    Remove = 2,
+    Mixed = 3,
+    Header = 4,
+}
+
 /// Compact diff line count matching Paseo (`0`, `141`, `1k`, `67.3k`, `1.2m`).
 pub fn format_diff_count(value: u32) -> String {
     if value < 1_000 {
@@ -256,6 +331,8 @@ pub struct DiffCache {
     version_key: Option<DiffVersionKey>,
     rows: Vec<FlatDiffRow>,
     wrapped_offsets: Option<([u32; 4], Vec<f32>)>,
+    minimap_cache: Option<([u32; 4], usize, Vec<DiffMinimapMark>)>,
+    file_headers: Vec<usize>,
     max_line_number: usize,
     total_additions: u32,
     total_deletions: u32,
@@ -397,6 +474,8 @@ impl DiffCache {
         self.total_deletions = total_del;
         self.rows.clear();
         self.wrapped_offsets = None;
+        self.minimap_cache = None;
+        self.file_headers.clear();
         self.rows.reserve(est_rows.saturating_sub(self.rows.capacity()));
 
         let mut max_line_number = 0u32;
@@ -411,6 +490,7 @@ impl DiffCache {
                 _ => None,
             };
             if include_headers {
+                self.file_headers.push(self.rows.len());
                 self.rows.push(FlatDiffRow::FileHeader {
                     file_idx,
                     status: FileStatusBadge::from_file(file),
@@ -523,7 +603,7 @@ impl DiffCache {
         &mut self,
         layout_key: [u32; 4],
         mut row_height: impl FnMut(&FlatDiffRow) -> f32,
-    ) -> (&[FlatDiffRow], &[f32]) {
+    ) -> (&[FlatDiffRow], &[f32], &[usize]) {
         let (key, offsets) = self.wrapped_offsets.get_or_insert_with(Default::default);
         if *key != layout_key || offsets.is_empty() {
             *key = layout_key;
@@ -535,12 +615,91 @@ impl DiffCache {
                 top += row_height(row);
                 offsets.push(top);
             }
+            self.minimap_cache = None;
         }
-        (&self.rows, offsets)
+        (&self.rows, offsets, &self.file_headers)
     }
 
     pub const fn max_line_number(&self) -> usize {
         self.max_line_number
+    }
+
+    /// Cached minimap buckets for the current `wrapped_offsets`.
+    pub fn cached_minimap_marks(
+        &mut self,
+        layout_key: [u32; 4],
+        buckets: usize,
+    ) -> &[DiffMinimapMark] {
+        let hit = self
+            .minimap_cache
+            .as_ref()
+            .is_some_and(|(k, b, _)| *k == layout_key && *b == buckets);
+        if !hit {
+            let marks = match &self.wrapped_offsets {
+                Some((k, offsets)) if *k == layout_key => {
+                    Self::minimap_marks(&self.rows, offsets, buckets)
+                }
+                _ => Vec::new(),
+            };
+            self.minimap_cache = Some((layout_key, buckets, marks));
+        }
+        self.minimap_cache
+            .as_ref()
+            .map_or(&[], |(_, _, marks)| marks.as_slice())
+    }
+
+    /// Quantizes row change kinds into `buckets` vertical slots proportional to wrapped offsets.
+    pub fn minimap_marks(rows: &[FlatDiffRow], offsets: &[f32], buckets: usize) -> Vec<DiffMinimapMark> {
+        if buckets == 0 || rows.is_empty() || offsets.len() <= rows.len() {
+            return Vec::new();
+        }
+        let total = offsets[rows.len()];
+        if total <= 0.0 {
+            return vec![DiffMinimapMark::Empty; buckets];
+        }
+        let mut out = vec![DiffMinimapMark::Empty; buckets];
+        let bucket = |y: f32| f64::from(y) * buckets as f64 / f64::from(total);
+        for (i, row) in rows.iter().enumerate() {
+            let mark = match row {
+                FlatDiffRow::FileHeader { .. } => DiffMinimapMark::Header,
+                FlatDiffRow::UnifiedLine { kind: DiffLineKind::Add, .. } => DiffMinimapMark::Add,
+                FlatDiffRow::UnifiedLine { kind: DiffLineKind::Remove, .. } => {
+                    DiffMinimapMark::Remove
+                }
+                FlatDiffRow::SplitLine { left, right } => {
+                    let has_del = left.is_some_and(|c| c.kind == DiffLineKind::Remove);
+                    let has_add = right.is_some_and(|c| c.kind == DiffLineKind::Add);
+                    match (has_add, has_del) {
+                        (true, true) => DiffMinimapMark::Mixed,
+                        (true, false) => DiffMinimapMark::Add,
+                        (false, true) => DiffMinimapMark::Remove,
+                        (false, false) => continue,
+                    }
+                }
+                FlatDiffRow::HunkHeader { .. }
+                | FlatDiffRow::UnifiedLine {
+                    kind: DiffLineKind::Context,
+                    ..
+                } => continue,
+            };
+            // A row ending exactly at a bucket boundary leaves the next bucket untouched.
+            let start = bucket(offsets[i]) as usize;
+            let end = bucket(offsets[i + 1]).ceil() as usize;
+            for slot in &mut out[start..end] {
+                *slot = match (*slot, mark) {
+                    (DiffMinimapMark::Empty, m) => m,
+                    (DiffMinimapMark::Header, _) | (_, DiffMinimapMark::Header) => {
+                        DiffMinimapMark::Header
+                    }
+                    (DiffMinimapMark::Add, DiffMinimapMark::Remove)
+                    | (DiffMinimapMark::Remove, DiffMinimapMark::Add)
+                    | (DiffMinimapMark::Mixed, _)
+                    | (_, DiffMinimapMark::Mixed) => DiffMinimapMark::Mixed,
+                    (existing, _) => existing,
+                };
+            }
+        }
+        out
     }
 
     #[inline]
@@ -1327,13 +1486,25 @@ fn collect_folder_paths(node: &TreeNode, out: &mut Vec<String>) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiffTreeVersionKey {
+    version: u64,
+    collapsed_version: u64,
+    reviewed_version: u64,
+    file_count: usize,
+    status_filter: DiffStatusFilter,
+    query_hash: u64,
+    query_len: usize,
+}
+
 /// Virtualized directory-tree cache for changed files.
 #[derive(Clone, Debug, Default)]
 pub struct DiffTreeCache {
     fingerprint: Option<DiffTreeFingerprint>,
-    version_key: Option<(u64, u64, usize)>,
+    version_key: Option<DiffTreeVersionKey>,
     rows: Vec<DiffTreeRow>,
     folder_paths: Vec<String>,
+    matched_files: usize,
     total_additions: u32,
     total_deletions: u32,
 }
@@ -1344,7 +1515,16 @@ impl DiffTreeCache {
         files: &[ParsedDiffFile],
         collapsed_folders: &BTreeSet<String>,
     ) {
-        self.ensure_fresh_inner(files, 0, collapsed_folders, 0);
+        self.ensure_fresh_inner(
+            files,
+            0,
+            collapsed_folders,
+            0,
+            "",
+            DiffStatusFilter::All,
+            &BTreeSet::new(),
+            0,
+        );
     }
 
     /// O(1) steady-state check keyed on `ExplorerState::diff_version` and `collapsed_version`.
@@ -1355,18 +1535,73 @@ impl DiffTreeCache {
         collapsed_folders: &BTreeSet<String>,
         collapsed_version: u64,
     ) {
-        self.ensure_fresh_inner(files, version, collapsed_folders, collapsed_version);
+        self.ensure_fresh_inner(
+            files,
+            version,
+            collapsed_folders,
+            collapsed_version,
+            "",
+            DiffStatusFilter::All,
+            &BTreeSet::new(),
+            0,
+        );
     }
 
+    /// O(1) steady-state filtered tree build supporting fuzzy path query, status chip, and
+    /// unreviewed filtering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_fresh_filtered(
+        &mut self,
+        files: &[ParsedDiffFile],
+        version: u64,
+        collapsed_folders: &BTreeSet<String>,
+        collapsed_version: u64,
+        query: &str,
+        status_filter: DiffStatusFilter,
+        reviewed: &BTreeSet<String>,
+        reviewed_version: u64,
+    ) {
+        self.ensure_fresh_inner(
+            files,
+            version,
+            collapsed_folders,
+            collapsed_version,
+            query,
+            status_filter,
+            reviewed,
+            reviewed_version,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn ensure_fresh_inner(
         &mut self,
         files: &[ParsedDiffFile],
         version: u64,
         collapsed_folders: &BTreeSet<String>,
         collapsed_version: u64,
+        query: &str,
+        status_filter: DiffStatusFilter,
+        reviewed: &BTreeSet<String>,
+        reviewed_version: u64,
     ) {
+        let trimmed = query.trim();
+        let query_hash = fnv_bytes(FNV_OFFSET, trimmed.as_bytes());
+        let review_key = if status_filter == DiffStatusFilter::Unreviewed {
+            reviewed_version
+        } else {
+            0
+        };
         if version != 0 {
-            let vkey = (version, collapsed_version, files.len());
+            let vkey = DiffTreeVersionKey {
+                version,
+                collapsed_version,
+                reviewed_version: review_key,
+                file_count: files.len(),
+                status_filter,
+                query_hash,
+                query_len: trimmed.len(),
+            };
             if self.version_key == Some(vkey) {
                 return;
             }
@@ -1376,7 +1611,9 @@ impl DiffTreeCache {
             self.version_key = None;
             let mut total_add: u32 = 0;
             let mut total_del: u32 = 0;
-            let mut files_hash = FNV_OFFSET;
+            let mut files_hash = fnv_u64(FNV_OFFSET, status_filter as u64);
+            files_hash = fnv_u64(files_hash, query_hash);
+            files_hash = fnv_u64(files_hash, review_key);
             for f in files {
                 total_add = total_add.saturating_add(f.additions);
                 total_del = total_del.saturating_add(f.deletions);
@@ -1403,23 +1640,37 @@ impl DiffTreeCache {
             self.fingerprint = Some(fp);
         }
 
+        let needle: Vec<u8> = trimmed.bytes().map(|b| b.to_ascii_lowercase()).collect();
+        let filtering = !needle.is_empty() || status_filter != DiffStatusFilter::All;
+
         let mut total_add: u32 = 0;
         let mut total_del: u32 = 0;
-        for f in files {
-            total_add = total_add.saturating_add(f.additions);
-            total_del = total_del.saturating_add(f.deletions);
-        }
-        self.total_additions = total_add;
-        self.total_deletions = total_del;
-        self.rows.clear();
-        self.folder_paths.clear();
-
+        let mut matched = 0usize;
         let mut root_children = Vec::new();
         let mut root_index = HashMap::new();
         for (idx, file) in files.iter().enumerate() {
-            let trimmed = file.path.trim_start_matches('/');
-            insert_tree_file(&mut root_children, &mut root_index, "", trimmed, idx, file);
+            total_add = total_add.saturating_add(file.additions);
+            total_del = total_del.saturating_add(file.deletions);
+            if filtering {
+                let badge = FileStatusBadge::from_file(file);
+                let is_reviewed = reviewed.contains(&file.path);
+                if !status_filter.matches(badge, is_reviewed) {
+                    continue;
+                }
+                if !needle.is_empty() && fuzzy_score(&file.path, &needle).is_none() {
+                    continue;
+                }
+            }
+            matched += 1;
+            let trimmed_path = file.path.trim_start_matches('/');
+            insert_tree_file(&mut root_children, &mut root_index, "", trimmed_path, idx, file);
         }
+        self.total_additions = total_add;
+        self.total_deletions = total_del;
+        self.matched_files = matched;
+        self.rows.clear();
+        self.folder_paths.clear();
+
         let mut root = TreeNode::Dir {
             dir_path: String::new(),
             name: String::new(),
@@ -1430,13 +1681,25 @@ impl DiffTreeCache {
         };
         root.sort_and_sum();
         let root = root.compress_chains(true);
+        // When filtering, expand folders so every matched file is immediately visible.
+        let empty_collapsed = BTreeSet::new();
+        let effective_collapsed = if filtering {
+            &empty_collapsed
+        } else {
+            collapsed_folders
+        };
         collect_tree_rows(
             &root,
             0,
-            collapsed_folders,
+            effective_collapsed,
             &mut self.folder_paths,
             &mut self.rows,
         );
+    }
+
+    #[inline]
+    pub const fn matched_files(&self) -> usize {
+        self.matched_files
     }
 
     #[inline]
@@ -1488,6 +1751,19 @@ pub struct ExplorerViewState {
     pub selected_diff_file: Option<String>,
     /// Files to fold once the changes have loaded.
     pub folded_later: BTreeSet<String>,
+    /// Live path filter for the Changes tree.
+    pub changes_filter: String,
+    /// Whether the Changes tree filter bar is toggled open.
+    pub changes_filter_open: bool,
+    /// Focus the Changes filter input on the next frame (e.g. after pressing `/`).
+    pub focus_changes_filter: bool,
+    /// Active status filter chip in the Changes tree.
+    pub changes_status_filter: DiffStatusFilter,
+    /// Paths marked as reviewed during this session; auto-cleared if a file's diff stats change.
+    pub reviewed_files: BTreeSet<String>,
+    pub reviewed_version: u64,
+    /// Pending vertical scroll jump target (px) for the active diff view (e.g. minimap click).
+    pub pending_diff_scroll_y: Option<f32>,
     pub diff_cache: DiffCache,
     pub single_diff_cache: DiffCache,
     pub tree_cache: DiffTreeCache,
@@ -1497,6 +1773,18 @@ pub struct ExplorerViewState {
 }
 
 impl ExplorerViewState {
+    /// Toggles `path` in `reviewed_files`, returning whether it is now reviewed.
+    pub fn toggle_reviewed(&mut self, path: &str) -> bool {
+        let now_reviewed = if self.reviewed_files.remove(path) {
+            false
+        } else {
+            self.reviewed_files.insert(path.to_owned());
+            true
+        };
+        self.reviewed_version = self.reviewed_version.wrapping_add(1);
+        now_reviewed
+    }
+
     /// The folded ones among `files`, and those that are still to be folded.
     pub fn folded_paths(&self, files: &[ParsedDiffFile]) -> BTreeSet<String> {
         let folded = files
@@ -1507,15 +1795,34 @@ impl ExplorerViewState {
         self.folded_later.iter().cloned().chain(folded).collect()
     }
 
-    /// Keeps files folded when `new` takes the place of `old`.
+    /// Keeps files folded when `new` takes the place of `old`, and automatically un-reviews any
+    /// file whose line counts changed since it was reviewed.
     pub fn replace_files(&mut self, old: &[ParsedDiffFile], new: &[ParsedDiffFile]) {
         let folded = self.folded_paths(old);
         self.folded_later.clear();
         self.collapsed.expand_all();
+        let old_stats: HashMap<&str, (u32, u32)> = old
+            .iter()
+            .map(|f| (f.path.as_str(), (f.additions, f.deletions)))
+            .collect();
+        let mut new_paths = HashMap::with_capacity(new.len());
         for (i, file) in new.iter().enumerate() {
             if folded.contains(&file.path) {
                 self.collapsed.toggle(i);
             }
+            new_paths.insert(file.path.as_str(), (file.additions, file.deletions));
+        }
+        let before_reviewed = self.reviewed_files.len();
+        self.reviewed_files.retain(|path| {
+            let Some(&new_stat) = new_paths.get(path.as_str()) else {
+                return false;
+            };
+            old_stats
+                .get(path.as_str())
+                .is_none_or(|&old_stat| old_stat == new_stat)
+        });
+        if self.reviewed_files.len() != before_reviewed {
+            self.reviewed_version = self.reviewed_version.wrapping_add(1);
         }
         if let Some(selected) = &self.selected_diff_file
             && !new.iter().any(|f| &f.path == selected)
@@ -1790,7 +2097,7 @@ mod tests {
             cache.ensure_fresh(&files, mode, &CollapsedBitset::default());
             assert_eq!(cache.rows().len(), rows);
             assert_eq!(cache.max_line_number(), 100);
-            let (_, offsets) = cache.wrapped_offsets([1; 4], |row| match row {
+            let (_, offsets, _) = cache.wrapped_offsets([1; 4], |row| match row {
                 FlatDiffRow::FileHeader { .. } => 30.0,
                 FlatDiffRow::HunkHeader { .. } => 20.0,
                 _ => 40.0,
@@ -1800,7 +2107,7 @@ mod tests {
                 &[0.0, 30.0, 50.0, 90.0, 130.0, 170.0, 200.0, 220.0, 260.0]
             );
             cache.wrapped_offsets([1; 4], |_| panic!("unchanged layout was measured again"));
-            let (_, offsets) = cache.wrapped_offsets([2; 4], |_| 20.0);
+            let (_, offsets, _) = cache.wrapped_offsets([2; 4], |_| 20.0);
             assert_eq!(offsets.last(), Some(&160.0));
         }
     }
@@ -2135,5 +2442,140 @@ mod tests {
         let huge_a = format!("prefix_{}_suffix", "a".repeat(10_000));
         let huge_b = format!("prefix_{}_suffix", "b".repeat(10_000));
         assert_eq!(compute_word_diff(&huge_a, &huge_b), (None, None));
+    }
+
+    #[test]
+    fn diffstat_blocks_allocates_five_proportional_slots() {
+        assert_eq!(diffstat_blocks(0, 0), (0, 0, 5));
+        assert_eq!(diffstat_blocks(1, 0), (1, 0, 4));
+        assert_eq!(diffstat_blocks(0, 2), (0, 2, 3));
+        assert_eq!(diffstat_blocks(10, 0), (5, 0, 0));
+        assert_eq!(diffstat_blocks(0, 10), (0, 5, 0));
+        assert_eq!(diffstat_blocks(100, 1), (4, 1, 0));
+        assert_eq!(diffstat_blocks(1, 100), (1, 4, 0));
+        assert_eq!(diffstat_blocks(50, 50), (3, 2, 0));
+    }
+
+    #[test]
+    fn diff_tree_filtered_supports_fuzzy_query_status_chips_and_unreviewed() {
+        let mut added = file("src/new_feature.rs", &[("add", "fn hi() {}")]);
+        added.is_new = true;
+        let mut deleted = file("src/legacy.rs", &[("remove", "fn old() {}")]);
+        deleted.is_deleted = true;
+        let modified = file("src/ui/explorer.rs", &[("remove", "a"), ("add", "b")]);
+        let files = vec![added, deleted, modified];
+
+        let mut tree = DiffTreeCache::default();
+        let mut collapsed = BTreeSet::from(["src".to_owned()]);
+        let mut reviewed = BTreeSet::from(["src/ui/explorer.rs".to_owned()]);
+
+        // Fuzzy query auto-expands collapsed folders and matches explorer.rs.
+        tree.ensure_fresh_filtered(
+            &files,
+            1,
+            &collapsed,
+            1,
+            "explr",
+            DiffStatusFilter::All,
+            &reviewed,
+            1,
+        );
+        assert_eq!(tree.matched_files(), 1);
+        assert!(tree.rows().iter().any(|r| matches!(r, DiffTreeRow::File { path, .. } if path == "src/ui/explorer.rs")));
+
+        // Status filter chips.
+        tree.ensure_fresh_filtered(
+            &files,
+            1,
+            &collapsed,
+            1,
+            "",
+            DiffStatusFilter::Added,
+            &reviewed,
+            1,
+        );
+        assert_eq!(tree.matched_files(), 1);
+        assert!(tree.rows().iter().any(|r| matches!(r, DiffTreeRow::File { path, .. } if path == "src/new_feature.rs")));
+
+        tree.ensure_fresh_filtered(
+            &files,
+            1,
+            &collapsed,
+            1,
+            "",
+            DiffStatusFilter::Deleted,
+            &reviewed,
+            1,
+        );
+        assert_eq!(tree.matched_files(), 1);
+        assert!(tree.rows().iter().any(|r| matches!(r, DiffTreeRow::File { path, .. } if path == "src/legacy.rs")));
+
+        // Unreviewed excludes already-reviewed explorer.rs.
+        tree.ensure_fresh_filtered(
+            &files,
+            1,
+            &collapsed,
+            1,
+            "",
+            DiffStatusFilter::Unreviewed,
+            &reviewed,
+            1,
+        );
+        assert_eq!(tree.matched_files(), 2);
+        assert!(!tree.rows().iter().any(|r| matches!(r, DiffTreeRow::File { path, .. } if path == "src/ui/explorer.rs")));
+
+        // Clearing filters restores collapsed state.
+        collapsed.insert("src".to_owned());
+        reviewed.clear();
+        tree.ensure_fresh_filtered(
+            &files,
+            1,
+            &collapsed,
+            2,
+            "",
+            DiffStatusFilter::All,
+            &reviewed,
+            2,
+        );
+        assert_eq!(tree.matched_files(), 3);
+        assert_eq!(tree.rows().len(), 1);
+    }
+
+    #[test]
+    fn reviewed_files_persist_when_unchanged_and_reset_when_edited() {
+        let mut view = ExplorerViewState::default();
+        let f1 = file("src/a.rs", &[("add", "x")]);
+        let f2 = file("src/b.rs", &[("remove", "y")]);
+        let first = [f1.clone(), f2.clone()];
+        view.replace_files(&[], &first);
+        assert!(view.toggle_reviewed("src/a.rs"));
+        assert!(view.toggle_reviewed("src/b.rs"));
+
+        // Reload where a.rs is unchanged and b.rs has new additions.
+        let mut f2_edited = f2;
+        f2_edited.additions += 3;
+        view.replace_files(&first, &[f1, f2_edited]);
+        assert!(view.reviewed_files.contains("src/a.rs"));
+        assert!(!view.reviewed_files.contains("src/b.rs"));
+    }
+
+    #[test]
+    fn diff_minimap_marks_maps_headers_adds_removes_and_mixed() {
+        let f = file(
+            "src/a.rs",
+            &[
+                ("context", "ctx"),
+                ("add", "added"),
+                ("remove", "removed"),
+            ],
+        );
+        let files = vec![f];
+        let mut cache = DiffCache::default();
+        cache.ensure_fresh(&files, DiffViewMode::Unified, &CollapsedBitset::default());
+        let key = [1, 2, 3, 4];
+        let _ = cache.wrapped_offsets(key, |_| 20.0);
+        use DiffMinimapMark::{Add, Empty, Header, Mixed, Remove};
+        assert_eq!(cache.cached_minimap_marks(key, 5), &[Header, Empty, Empty, Add, Remove]);
+        assert_eq!(cache.cached_minimap_marks(key, 2), &[Header, Mixed]);
     }
 }

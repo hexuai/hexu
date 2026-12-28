@@ -11,6 +11,10 @@
 | iOS | 1024 px RGB `TPUI.png` in `AppIcon.appiconset` |
 | Android | 432 px RGBA `drawable-xxxhdpi/tpui_foreground.png` |
 
+For the new conversation page, set the Android camera's orthographic scale to 9.6.
+Render the rotor and the bolt separately at 256 px with transparent backgrounds.
+Place the rotor on the left and the bolt with its glints on the right in `turbine.png`.
+
 ## Interface icons
 
 | Directory | Source | Licence | Changes |

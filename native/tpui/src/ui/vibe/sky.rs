@@ -305,17 +305,18 @@ impl Scene {
         let color = flare.color.lerp_to_gamma(self.near, 0.4);
         let reach = radius + 2.0 + 9.0 * power;
         let scale = (radius / 300.0).min(1.3);
+        let core = if self.record.dark { Color32::WHITE } else { color };
         for sign in [-1.0, 1.0] {
             let angle = sign * PI * (1.0 - (1.0 - t).powf(1.5));
             let at = around(center, reach, angle);
             for j in 0..=24 {
                 let u = j as f32 / 24.0;
                 let dir = Vec2::angled(angle - PI * 0.5 - sign * (1.0 - u) * angle.abs().min(1.0));
-                self.strip(j == 0, center + dir * reach, dir * (1.0 + 7.0 * u), 0.0, light(color, u * u * power));
+                self.strip(j == 0, center + dir * reach, dir * (1.0 + 7.0 * u), 0.0, self.ink(color, u * u * power));
             }
-            self.glow(at, Vec2::splat(76.0 * scale), light(color, power * 0.68));
-            self.glow(at, vec2(160.0 * scale, 3.0), light(color, power));
-            self.glow(at, Vec2::splat(12.0 * scale), light(Color32::WHITE, power));
+            self.glow(at, Vec2::splat(76.0 * scale), self.ink(color, power * 0.68));
+            self.glow(at, vec2(160.0 * scale, 3.0), self.ink(color, power));
+            self.glow(at, Vec2::splat(12.0 * scale), self.ink(core, power));
         }
     }
 
@@ -362,7 +363,7 @@ impl Scene {
             }
         }
         let needle = around(center, radius + if large { 12.0 } else { 6.0 }, 0.0);
-        self.glow(needle, Vec2::splat(24.0 + self.energy * 40.0), light(edge, 0.8));
+        self.glow(needle, Vec2::splat(24.0 + self.energy * 40.0), self.ink(edge, 0.8));
         self.glow(center, Vec2::splat(label * 2.8), light(edge, 0.5 + self.energy * 0.45));
     }
 }
@@ -485,5 +486,31 @@ mod tests {
         assert_eq!(a.texture_id, b.texture_id);
         assert!(a.vertices != b.vertices);
         assert!(frame(0.2, false) == frame(2.0, false));
+    }
+
+    #[test]
+    fn light_theme_flares_use_visible_alpha_ink() {
+        let mut scene = Scene {
+            lens: Lens::default(),
+            mesh: Mesh::default(),
+            time: 1.0,
+            travel: 0.0,
+            energy: 0.5,
+            warp: 0.0,
+            burst: 1.0,
+            near: Color32::from_rgb(43, 243, 193),
+            far: Color32::from_rgb(112, 96, 255),
+            record: Record {
+                center: pos2(640.0, 352.0),
+                radius: 260.0,
+                label: 52.0,
+                large: true,
+                edge: Color32::from_rgb(92, 205, 168),
+                mood: Mood::Aurora,
+                dark: false,
+            },
+        };
+        scene.flare(Flare { age: 0.3, power: 1.0, color: Color32::from_rgb(43, 243, 193) });
+        assert!(scene.mesh.vertices.iter().any(|v| v.color.a() > 0), "light theme flares must not be additive-only");
     }
 }

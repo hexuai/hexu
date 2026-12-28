@@ -1,21 +1,20 @@
 //! The list above a message box: aliases and slash commands while its text is one slash word, and
-//! files after an `@`.
+//! files and sessions after an `@`.
 
 use crate::answers::{FileHit, SlashCommand};
 use crate::icons::{FileIcon, Icon};
-use crate::state::AppState;
+use crate::state::{AgentEntry, AppState, provider_name_cow};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::{cursor_char_index, take_key};
 use crate::ui::widgets::{
-    MENU_ROW_HEIGHT, cached_no_wrap_galley, paint_file_icon, paint_hover, paint_icon, paint_truncated_text,
-    selected_fill, text_tooltip,
+    cached_no_wrap_galley, key_cap, key_cap_label, paint_file_icon, paint_hover, paint_icon,
+    paint_truncated_text, selected_fill, text_tooltip,
 };
 use egui::{Align, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
-const MAX_WIDTH: f32 = 560.0;
-const MAX_HEIGHT: f32 = 252.0;
+const MAX_WIDTH: f32 = 620.0;
 
 /// The part of a message that the list completes, as bytes of the text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,23 +22,28 @@ struct Token {
     range: Range<usize>,
     /// What stands after the `/` or `@`.
     query: String,
-    file: bool,
+    mention: bool,
 }
 
 /// One row of the list.
 struct Offer {
     label: String,
-    /// What a command takes, or the folder of a file.
+    /// A command's arguments, a file's folder, or a session's project and ID.
     after: String,
     detail: String,
-    icon: Option<OfferIcon>,
+    kind: OfferKind,
     /// What takes the place of the token.
     insert: String,
 }
 
-enum OfferIcon {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OfferKind {
+    Alias,
+    Plugin,
+    Provider,
     Folder,
     File(FileIcon),
+    Session,
 }
 
 #[derive(Clone, Default)]
@@ -47,12 +51,19 @@ struct View {
     field: Option<Id>,
     /// The token that `selected` belongs to.
     token: Token,
-    selected: usize,
+    selected: Option<String>,
     /// Escape closes the list until another token starts.
     closed: bool,
     /// The pass that last drew the list.
     shown: u64,
+    shown_selection: usize,
     scroll: bool,
+}
+
+impl View {
+    fn selected_index(&self, offers: &[Offer]) -> usize {
+        offers.iter().position(|offer| self.selected.as_ref() == Some(&offer.insert)).unwrap_or(0)
+    }
 }
 
 fn view_id() -> Id {
@@ -66,12 +77,13 @@ fn load(ctx: &egui::Context, field: Id, token: Option<&Token>) -> View {
     match token {
         Some(token) if view.token == *token => view,
         Some(token) => {
-            let same = token.range.start == view.token.range.start && token.file == view.token.file;
+            let same = token.range.start == view.token.range.start && token.mention == view.token.mention;
             View {
                 field: Some(field),
                 token: token.clone(),
                 closed: view.closed && same,
                 shown: view.shown,
+                scroll: true,
                 ..Default::default()
             }
         }
@@ -94,7 +106,7 @@ fn token_at(draft: &str, cursor: Option<usize>) -> Option<Token> {
     if let Some(word) = draft.strip_prefix('/')
         && !word.contains(char::is_whitespace)
     {
-        return Some(Token { range: 0..draft.len(), query: word.to_owned(), file: false });
+        return Some(Token { range: 0..draft.len(), query: word.to_owned(), mention: false });
     }
     if !draft.as_bytes().contains(&b'@') {
         return None;
@@ -106,9 +118,9 @@ fn token_at(draft: &str, cursor: Option<usize>) -> Option<Token> {
     let start = before.rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'));
     let word_at = start.map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
     let at = word_at + before[word_at..].find('@')?;
-    // An address like `name@example.org` names no file.
+    // Skip an address like `name@example.org`.
     let in_word = before[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'));
-    (!in_word).then(|| Token { range: at..end, query: before[at + 1..].to_owned(), file: true })
+    (!in_word).then(|| Token { range: at..end, query: before[at + 1..].to_owned(), mention: true })
 }
 
 /// How well `name` fits what was typed, smaller being better.
@@ -123,13 +135,13 @@ fn rank(name: &str, query: &str) -> Option<u8> {
     })
 }
 
-fn command_offer(name: &str, after: &str, detail: &str) -> Offer {
+fn command_offer(kind: OfferKind, name: &str, after: &str, detail: &str) -> Offer {
     let detail = detail.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
     Offer {
         label: format!("/{name}"),
         after: after.to_owned(),
         detail: detail.to_owned(),
-        icon: None,
+        kind,
         insert: format!("/{name} "),
     }
 }
@@ -141,20 +153,53 @@ fn file_offer(hit: &FileHit) -> Offer {
         label: name.to_owned(),
         after: folder.to_owned(),
         detail: String::new(),
-        icon: Some(if hit.is_folder() { OfferIcon::Folder } else { OfferIcon::File(FileIcon::for_name(name)) }),
+        kind: if hit.is_folder() { OfferKind::Folder } else { OfferKind::File(FileIcon::for_name(name)) },
         insert: format!("\"{}\" ", path.replace('"', "\\\"")),
     }
 }
 
-/// The commands that match, each name once, those that start with the query first.
-fn command_offers(query: &str, all: impl Iterator<Item = SlashCommand>) -> Vec<Offer> {
-    let mut seen = std::collections::HashSet::new();
-    let mut found: Vec<(u8, SlashCommand)> = all
-        .filter_map(|command| Some((rank(&command.name, query)?, command)))
-        .filter(|(_, command)| seen.insert(command.name.clone()))
+fn format_session_reference(entry: &AgentEntry, agent_id: &str) -> String {
+    format!("Paseo session {:?} (agent ID: {agent_id})", entry.snapshot.display_title())
+}
+
+pub(crate) fn session_reference(state: &AppState, agent_id: &str) -> Option<String> {
+    let entry = state.agents.get(agent_id)?;
+    Some(format_session_reference(entry, agent_id))
+}
+
+fn session_offers<'a>(
+    query: &str,
+    current: Option<&str>,
+    agents: impl Iterator<Item = (&'a String, &'a AgentEntry)>,
+    limit: usize,
+) -> Vec<Offer> {
+    let mut matches: Vec<_> = agents
+        .filter(|(id, _)| Some(id.as_str()) != current)
+        .filter_map(|(id, entry)| {
+            let title = entry.snapshot.display_title();
+            let score = rank(title, query).into_iter().chain(rank(id, query)).min()?;
+            Some((score, Reverse(entry.updated_secs), title, id, entry))
+        })
         .collect();
-    found.sort_by_key(|(rank, command)| (*rank, command.name != query));
-    found.iter().map(|(_, c)| command_offer(&c.name, &c.argument_hint, &c.description)).collect()
+    matches.sort_unstable_by_key(|&(score, updated, title, id, _)| (score, updated, title, id));
+    matches.into_iter().take(limit).map(|(_, _, title, id, entry)| Offer {
+        label: title.to_owned(),
+        after: format!("{} · {id}", entry.project_label),
+        detail: String::new(),
+        kind: OfferKind::Session,
+        insert: format!("{} ", format_session_reference(entry, id)),
+    }).collect()
+}
+
+/// The commands that match, each name once, those that start with the query first.
+fn command_offers(query: &str, all: impl Iterator<Item = (OfferKind, SlashCommand)>) -> Vec<Offer> {
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<_> = all
+        .filter_map(|(kind, command)| Some((rank(&command.name, query)?, kind, command)))
+        .filter(|(_, _, command)| seen.insert(command.name.clone()))
+        .collect();
+    found.sort_by_key(|(rank, _, command)| (*rank, command.name != query));
+    found.iter().map(|(_, kind, c)| command_offer(*kind, &c.name, &c.argument_hint, &c.description)).collect()
 }
 
 /// What the message box completes for the agent on screen, or for a new one in `cwd`.
@@ -165,9 +210,16 @@ pub struct Completions<'a> {
 
 impl Completions<'_> {
     fn offers(&self, state: &mut AppState, token: &Token) -> Vec<Offer> {
-        if token.file {
+        if token.mention {
+            if let Some(query) = token.query.strip_prefix("session:") {
+                return session_offers(query, self.agent_id, state.agents.iter(), usize::MAX);
+            }
+            let sessions = session_offers(&token.query, self.agent_id, state.agents.iter(), 3);
             let hits = self.cwd.map(|cwd| state.files_for(cwd, &token.query)).unwrap_or_default();
-            return hits.iter().map(file_offer).collect();
+            let mut offers: Vec<_> = hits.iter().map(file_offer).collect();
+            let at = offers.len().min(3);
+            offers.splice(at..at, sessions);
+            return offers;
         }
         let from_provider = state.slash_commands_for(self.agent_id);
         let from_plugins = state.plugin_slash_commands();
@@ -180,7 +232,9 @@ impl Completions<'_> {
             description: text.clone(),
             argument_hint: String::new(),
         });
-        let all = aliases.chain(from_plugins).chain(from_provider.iter().cloned());
+        let all = aliases.map(|c| (OfferKind::Alias, c))
+            .chain(from_plugins.into_iter().map(|c| (OfferKind::Plugin, c)))
+            .chain(from_provider.iter().cloned().map(|c| (OfferKind::Provider, c)));
         let offers = command_offers(&token.query, all);
         match offers.as_slice() {
             // Nothing is left to complete.
@@ -204,7 +258,7 @@ impl Completions<'_> {
             return false;
         }
         let count = offers.len();
-        let at = view.selected.min(count - 1);
+        let mut at = view.selected_index(&offers);
         let plain = |m: Modifiers| m.is_none();
         // The whole command is there already, so Enter sends it.
         let complete = offers[at].insert.trim_end() == &draft(state)[token.range.clone()];
@@ -212,10 +266,10 @@ impl Completions<'_> {
         ui.input_mut(|i| {
             let mut pressed = |key| take_key(&mut i.events, key, plain);
             if pressed(Key::ArrowDown) {
-                view.selected = (at + 1) % count;
+                at = (at + 1) % count;
                 view.scroll = true;
             } else if pressed(Key::ArrowUp) {
-                view.selected = (at + count - 1) % count;
+                at = (at + count - 1) % count;
                 view.scroll = true;
             } else if pressed(Key::Tab) || (!complete && pressed(Key::Enter)) {
                 pick = true;
@@ -223,6 +277,7 @@ impl Completions<'_> {
                 view.closed = true;
             }
         });
+        view.selected = Some(offers[at].insert.clone());
         store(ui.ctx(), view);
         if pick {
             complete_with(ui.ctx(), field, draft(state), &token, &offers[at].insert);
@@ -250,16 +305,22 @@ impl Completions<'_> {
         if offers.is_empty() {
             return false;
         }
-        let selected = view.selected.min(offers.len() - 1);
-        let scroll = std::mem::take(&mut view.scroll);
+        let selected = view.selected_index(&offers);
+        view.selected = Some(offers[selected].insert.clone());
+        let scroll = std::mem::take(&mut view.scroll) || view.shown_selection != selected;
+        view.shown_selection = selected;
         view.shown = ui.ctx().cumulative_pass_nr();
         store(ui.ctx(), view);
         // The keys above would move the focus otherwise.
         let keys = EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true };
         ui.memory_mut(|m| m.set_focus_lock_filter(field, keys));
 
-        let width = anchor.width().min(MAX_WIDTH) - 10.0;
-        let picked = show_list(ui, p, &offers, selected, scroll, width, anchor);
+        let provider = match self.agent_id {
+            Some(id) => state.agents.get(id).map_or("", |a| a.snapshot.provider.as_str()),
+            None => &state.new_workspace.provider,
+        };
+        let name = provider_name_cow(&state.providers, provider);
+        let picked = show_list(ui, p, &offers, selected, scroll, anchor, provider, &name);
         if let Some(at) = picked {
             complete_with(ui.ctx(), field, draft(state), &token, &offers[at].insert);
         }
@@ -270,10 +331,10 @@ impl Completions<'_> {
 /// Puts `insert` in the place of the token, with the cursor after it.
 fn complete_with(ctx: &egui::Context, field: Id, draft: &mut String, token: &Token, insert: &str) {
     // The space after the token is already there.
-    let spaced = draft[token.range.end..].starts_with(char::is_whitespace);
-    let insert = if spaced { insert.trim_end() } else { insert };
+    let separator = draft[token.range.end..].chars().next().filter(|c| c.is_whitespace());
+    let insert = if separator.is_some() { insert.trim_end() } else { insert };
     draft.replace_range(token.range.clone(), insert);
-    let end = token.range.start + insert.len() + usize::from(spaced);
+    let end = token.range.start + insert.len() + separator.map_or(0, char::len_utf8);
     crate::ui::composer::set_cursor(ctx, field, draft[..end].chars().count());
 }
 
@@ -283,19 +344,22 @@ fn show_list(
     offers: &[Offer],
     selected: usize,
     scroll: bool,
-    width: f32,
     anchor: Rect,
+    provider: &str,
+    provider_name: &str,
 ) -> Option<usize> {
-    const PAD: f32 = 8.0;
-    const ICON_W: f32 = 24.0;
-    let name_font = |offer: &Offer| {
-        if offer.icon.is_some() { ui_font(Weight::Regular, 13.0) } else { ui_mono(12.0) }
-    };
+    const PAD: f32 = 10.0;
+    const ICON_W: f32 = 25.0;
+    let width = anchor.width().min(MAX_WIDTH) - 10.0;
+    let compact = width < ui_row(450.0);
+    let mentions = matches!(offers[selected].kind, OfferKind::Folder | OfferKind::File(_) | OfferKind::Session);
+    let name_font = if mentions { ui_font(Weight::Medium, 13.0) } else { ui_mono(13.0) };
+    let mark = Icon::for_provider(provider);
     let names = offers
         .iter()
-        .map(|o| cached_no_wrap_galley(ui.painter(), &o.label, name_font(o), Color32::PLACEHOLDER).size().x)
+        .map(|o| cached_no_wrap_galley(ui.painter(), &o.label, name_font.clone(), Color32::PLACEHOLDER).size().x)
         .fold(0.0, f32::max)
-        .min(width * 0.45)
+        .min(width * 0.42)
         .ceil();
     let small = ui_font(Weight::Regular, 12.0);
     let mut picked = None;
@@ -304,15 +368,20 @@ fn show_list(
         .layout(Layout::top_down_justified(Align::Min))
         .style(egui::containers::menu::menu_style)
         .align(egui::RectAlign::TOP_START)
-        .gap(4.0)
+        .gap(6.0)
         .show(|ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
-            // The popup keeps the height it had, also when more rows arrive.
-            let height = (offers.len() as f32 * ui_row(MENU_ROW_HEIGHT)).min(MAX_HEIGHT);
+            let row_h = ui_row(if compact { 48.0 } else { 34.0 });
+            let room = anchor.top() - ui.ctx().viewport_rect().top();
+            let footer_h = ui_row(34.0);
+            let footer = room > row_h + footer_h + 32.0;
+            let available = room - 28.0 - if footer { footer_h } else { 0.0 };
+            let rows = (available / row_h).floor().clamp(1.0, if compact { 5.0 } else { 7.0 });
+            let height = (offers.len() as f32).min(rows) * row_h;
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
                 for (i, offer) in offers.iter().enumerate() {
-                    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+                    let size = Vec2::new(ui.available_width(), row_h);
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     if i == selected && scroll {
                         ui.scroll_to_rect(rect, None);
@@ -320,42 +389,96 @@ fn show_list(
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
+                    let radius = CornerRadius::same(7);
                     if i == selected {
-                        ui.painter().rect_filled(rect, CornerRadius::same(5), selected_fill(p));
+                        let tint = p.accent_bright.gamma_multiply(0.09);
+                        ui.painter().rect_filled(rect, radius, selected_fill(p).blend(tint));
                     }
-                    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), i != selected && resp.hovered());
-                    let (mut left, cy, right) = (rect.left() + PAD, rect.center().y, rect.right() - PAD);
-                    let icon_at = Pos2::new(left + 8.0, cy);
-                    match offer.icon {
-                        Some(OfferIcon::Folder) => paint_icon(ui, Icon::Folder, icon_at, 16.0, p.foreground_muted),
-                        Some(OfferIcon::File(icon)) => paint_file_icon(ui, icon, icon_at, 16.0),
-                        None => {}
+                    paint_hover(ui, p, resp.id, rect, radius, i != selected && resp.hovered());
+                    let (left, cy, right) = (rect.left() + PAD + ICON_W, rect.center().y, rect.right() - PAD);
+                    let icon_at = Pos2::new(rect.left() + PAD + 8.0, cy);
+                    let ink = if i == selected { p.accent_bright } else { p.foreground_muted };
+                    match offer.kind {
+                        OfferKind::Alias => paint_icon(ui, Icon::SquareSlash, icon_at, 16.0, ink),
+                        OfferKind::Plugin => paint_icon(ui, Icon::Blocks, icon_at, 16.0, ink),
+                        OfferKind::Provider => paint_icon(ui, mark, icon_at, 16.0, ink),
+                        OfferKind::Folder => paint_icon(ui, Icon::Folder, icon_at, 16.0, ink),
+                        OfferKind::File(icon) => paint_file_icon(ui, icon, icon_at, 16.0),
+                        OfferKind::Session => paint_icon(ui, Icon::MessageSquare, icon_at, 16.0, ink),
                     }
-                    if offer.icon.is_some() {
-                        left += ICON_W;
-                    }
+                    let two_lines = compact && (!offer.detail.is_empty() || (mentions && !offer.after.is_empty()));
+                    let dy = if two_lines { ui_row(9.0) } else { 0.0 };
                     let painter = ui.painter();
-                    paint_truncated_text(painter, left, cy, names + 1.0, &offer.label, name_font(offer), p.foreground);
-                    left += names + 12.0;
-                    if !offer.after.is_empty() {
-                        let room = if offer.detail.is_empty() { right - left } else { (right - left) * 0.4 };
-                        let color = p.foreground_extra_muted;
-                        left += paint_truncated_text(painter, left, cy, room, &offer.after, small.clone(), color) + 12.0;
+                    let name_w = if compact { right - left } else { names + 1.0 };
+                    let used = paint_truncated_text(painter, left, cy - dy, name_w, &offer.label, name_font.clone(), p.foreground);
+                    let mut x = left + if compact { used } else { names } + 14.0;
+                    if !mentions && !offer.after.is_empty() {
+                        let room = if compact || offer.detail.is_empty() { right - x } else { (right - x) * 0.4 };
+                        x += paint_truncated_text(painter, x, cy - dy, room, &offer.after, small.clone(), p.foreground_muted) + 12.0;
                     }
-                    let shown = paint_truncated_text(painter, left, cy, right - left, &offer.detail, small.clone(), p.foreground_muted);
+                    let detail = if mentions { &offer.after } else { &offer.detail };
+                    if two_lines {
+                        x = left;
+                    }
+                    let shown = paint_truncated_text(painter, x, cy + dy, right - x, detail, small.clone(), p.foreground_muted);
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::Role::Button, true, i == selected, &offer.label)
                     });
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() {
                         picked = Some(i);
                     }
-                    if shown > right - left - 12.0 {
-                        text_tooltip(resp, p, &offer.detail, small.clone());
+                    if resp.hovered() && (used >= name_w - 1.0 || (!detail.is_empty() && shown >= right - x - 10.0)) {
+                        let full = if mentions {
+                            offer.insert.trim().to_owned()
+                        } else {
+                            format!("{} {}\n{detail}", offer.label, offer.after)
+                        };
+                        text_tooltip(resp, p, full.trim(), small.clone());
                     }
                 }
             });
+            if footer {
+                let source = match offers[selected].kind {
+                    OfferKind::Alias => "Alias",
+                    OfferKind::Plugin => "Plugin",
+                    OfferKind::Provider => provider_name,
+                    OfferKind::File(_) => "File",
+                    OfferKind::Folder => "Folder",
+                    OfferKind::Session => "Session",
+                };
+                let status = if offers.len() > 1 {
+                    format!("{source}  ·  {} of {}", selected + 1, offers.len())
+                } else {
+                    source.to_owned()
+                };
+                let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), footer_h), Sense::hover());
+                show_footer(ui, p, bar.shrink2(Vec2::new(PAD, 0.0)), &status);
+            }
         });
     picked
+}
+
+fn show_footer(ui: &mut Ui, p: &Palette, bar: Rect, status: &str) {
+    let y = bar.top() + 3.0;
+    ui.painter().hline(bar.x_range(), y, egui::Stroke::new(1.0, p.border));
+    let bar = bar.with_min_y(y + 2.0);
+    let layout = Layout::right_to_left(Align::Center);
+    let mut hints = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(layout));
+    hints.spacing_mut().item_spacing.x = 5.0;
+    if bar.width() > ui_row(330.0) {
+        key_cap_label(&mut hints, "Close", p.foreground_muted);
+        key_cap(&mut hints, p, "Esc");
+        hints.add_space(10.0);
+    }
+    if bar.width() > ui_row(210.0) {
+        key_cap_label(&mut hints, "Insert", p.foreground_muted);
+        key_cap(&mut hints, p, "Tab");
+    }
+    paint_truncated_text(
+        ui.painter(), bar.left(), bar.center().y, hints.available_width(),
+        status, ui_font(Weight::Regular, 12.0), p.foreground_muted,
+    );
 }
 
 #[cfg(test)]
@@ -364,7 +487,7 @@ mod tests {
 
     fn names(query: &str, all: &[&str]) -> Vec<String> {
         let all = all.iter().map(|name| SlashCommand { name: (*name).to_owned(), ..Default::default() });
-        command_offers(query, all).into_iter().map(|o| o.label).collect()
+        command_offers(query, all.map(|c| (OfferKind::Provider, c))).into_iter().map(|o| o.label).collect()
     }
 
     #[test]
@@ -375,6 +498,25 @@ mod tests {
         assert_eq!(names("FIX", &all).len(), 3);
         assert_eq!(names("", &all), ["/review", "/fix", "/docs:fix", "/prefix"]);
         assert!(names("none", &all).is_empty());
+    }
+
+    #[test]
+    fn the_source_and_description_follow_the_winning_command() {
+        let cmd = |name: &str, description: &str| SlashCommand {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            ..Default::default()
+        };
+        let commands = [
+            (OfferKind::Alias, cmd("review-all", "My alias")),
+            (OfferKind::Plugin, cmd("review", "Plugin action")),
+            (OfferKind::Provider, cmd("review", "Built-in action")),
+        ];
+        let offers = command_offers("review", commands.into_iter());
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].kind, OfferKind::Plugin);
+        assert_eq!(offers[0].detail, "Plugin action");
+        assert_eq!(offers[1].kind, OfferKind::Alias);
     }
 
     #[test]
@@ -391,7 +533,7 @@ mod tests {
 
     #[test]
     fn a_token_is_one_slash_word_or_an_at_word_at_the_cursor() {
-        let at = |draft: &str, cursor| token_at(draft, cursor).map(|t| (t.range, t.query, t.file));
+        let at = |draft: &str, cursor| token_at(draft, cursor).map(|t| (t.range, t.query, t.mention));
         assert_eq!(at("/fi", None), Some((0..3, "fi".into(), false)));
         assert_eq!(at("/", Some(1)), Some((0..1, String::new(), false)));
         assert_eq!(at("/fix it", None), None);
@@ -417,6 +559,10 @@ mod tests {
         };
         assert_eq!(complete("see @ma", 7, "\"src/main.rs\" "), ("see \"src/main.rs\" ".into(), 18));
         assert_eq!(complete("see @ma now", 7, "\"src/main.rs\" "), ("see \"src/main.rs\" now".into(), 18));
+        assert_eq!(
+            complete("see @ma\u{a0}now", 7, "Paseo session \"Main\" (agent ID: main-id) "),
+            ("see Paseo session \"Main\" (agent ID: main-id)\u{a0}now".into(), 45),
+        );
         assert_eq!(complete("/fi", 3, "/fix "), ("/fix ".into(), 5));
     }
 
@@ -426,5 +572,48 @@ mod tests {
         let offer = file_offer(&hit);
         assert_eq!((offer.label.as_str(), offer.after.as_str()), ("a \"b\".rs", "src/ui"));
         assert_eq!(offer.insert, "\"src/ui/a \\\"b\\\".rs\" ");
+    }
+
+    #[test]
+    fn sessions_match_titles_and_ids_but_exclude_the_current_session() {
+        let entry = |title: &str, updated| {
+            let mut entry = AgentEntry::from_snapshot(crate::protocol::AgentSnapshot {
+                title: Some(title.to_owned()),
+                cwd: "/projects/tpui".to_owned(),
+                ..Default::default()
+            }, None);
+            entry.updated_secs = Some(updated);
+            entry
+        };
+        let agents = [
+            ("old-id".to_owned(), entry("Fix \"tabs\"", 1)),
+            ("new-id".to_owned(), entry("Fix \"tabs\"", 2)),
+            ("current-id".to_owned(), entry("Fix columns", 3)),
+        ];
+        let offers = session_offers("fix", Some("current-id"), agents.iter().map(|(id, entry)| (id, entry)), usize::MAX);
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].kind, OfferKind::Session);
+        assert_eq!(offers[0].label, "Fix \"tabs\"");
+        assert_eq!(offers[0].after, "tpui · new-id");
+        assert_eq!(offers[0].insert, "Paseo session \"Fix \\\"tabs\\\"\" (agent ID: new-id) ");
+        let by_id = session_offers("old-id", None, agents.iter().map(|(id, entry)| (id, entry)), 1);
+        assert_eq!(by_id.len(), 1);
+        assert!(by_id[0].insert.ends_with("(agent ID: old-id) "));
+    }
+
+    #[test]
+    fn selection_follows_the_reference_when_async_file_results_arrive() {
+        let id = "session-id".to_owned();
+        let entry = AgentEntry::from_snapshot(crate::protocol::AgentSnapshot {
+            title: Some("Main work".to_owned()),
+            ..Default::default()
+        }, None);
+        let mut offers = session_offers("main", None, std::iter::once((&id, &entry)), 3);
+        let view = View { selected: Some(offers[0].insert.clone()), ..Default::default() };
+        assert_eq!(view.selected_index(&offers), 0);
+
+        let hit = serde_json::from_value(serde_json::json!({"path": "src/main.rs", "kind": "file"})).unwrap();
+        offers.insert(0, file_offer(&hit));
+        assert_eq!(view.selected_index(&offers), 1);
     }
 }

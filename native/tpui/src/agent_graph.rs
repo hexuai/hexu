@@ -24,6 +24,8 @@ pub const CORE_RADIUS: f32 = 46.0;
 pub const BUCKETS: usize = 160;
 /// Below this the layout rests.
 const REST: f32 = 0.02;
+/// At most this many steps push overlapping agents apart after a change.
+const SPREAD_STEPS: u16 = 200;
 
 /// The tool calls that the daemon writes when a watched agent changes. They name it by title.
 const REPORTS: [&str; 4] =
@@ -605,8 +607,10 @@ pub struct Galaxy {
     pub span: (i64, i64),
     mark: Option<u64>,
     pub hide_archived: bool,
-    /// How much the layout still moves.
+    /// How strongly the layout still draws everything together.
     energy: f32,
+    /// Steps left to push apart what overlaps, once `energy` is spent.
+    crowded: u16,
     pending_steps: f32,
     last_time: Option<i64>,
 }
@@ -669,7 +673,11 @@ impl Galaxy {
             let key = |e: &AgentEntry| (e.snapshot.created_at.clone(), e.snapshot.id.clone());
             key(a).cmp(&key(b))
         });
-        let (count, size) = (self.bodies.len(), self.layout_size());
+        let count = self.bodies.len();
+        // One agent more or a longer history must not move the others, so only many arrange all anew.
+        let many = (count / 10).max(4);
+        let is_loading = self.bodies.iter().filter(|b| b.entries.is_none()).count() > many;
+        let is_filling = count == 0 || listed.len() > count + many;
         for entry in listed {
             let snap = &entry.snapshot;
             let system = *systems.entry(entry.project_label.clone()).or_insert_with(|| {
@@ -697,7 +705,14 @@ impl Galaxy {
             if at == self.bodies.len() {
                 let seed = seed_of(&snap.id);
                 let turn = chance(seed) * std::f32::consts::TAU;
-                let out = 12.0 + 40.0 * chance(seed ^ 0x51);
+                let place = if is_filling {
+                    let out = 12.0 + 40.0 * chance(seed ^ 0x51);
+                    Vec3::new(turn.cos() * out, 0.0, turn.sin() * out)
+                } else {
+                    let parent = crate::subagents::parent_id(snap).and_then(|id| self.index.get(id));
+                    let parent = parent.and_then(|at| self.bodies.get(*at)).filter(|b| b.system == system);
+                    self.free_place(system, parent.map_or(Vec3::default(), |b| b.place), turn)
+                };
                 self.bodies.push(Body {
                     id: snap.id.clone(),
                     title: String::new(),
@@ -714,7 +729,7 @@ impl Galaxy {
                     tasks: 0,
                     seed,
                     depth: 0,
-                    place: Vec3::new(turn.cos() * out, 0.0, turn.sin() * out),
+                    place,
                     // They all fly out from the user.
                     at: Vec3::default(),
                     radius: 0.0,
@@ -741,15 +756,33 @@ impl Galaxy {
         }
         self.connect(agents, archived, histories);
         self.measure_activity();
-        if self.bodies.len() != count {
+        if is_filling {
             self.energy = 1.0;
-        } else if (self.layout_size() - size).abs() > 0.5 {
+        } else if is_loading {
             self.energy = self.energy.max(0.4);
         }
+        self.crowded = SPREAD_STEPS;
     }
 
-    fn layout_size(&self) -> f32 {
-        self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)).sum()
+    /// The place closest to `near` where a new agent of `system` overlaps none, searched from `turn` on.
+    fn free_place(&self, system: usize, near: Vec3, turn: f32) -> Vec3 {
+        // Leaves room for a history to start with.
+        let own = radius_of(1000.0) + 9.0;
+        let taken: Vec<(Vec3, f32)> = self.bodies.iter()
+            .filter(|b| b.system == system)
+            .map(|b| (b.place, radius_of(b.entries.unwrap_or(0) as f32) + own))
+            .collect();
+        let mut out = 0.0;
+        loop {
+            for step in 0..16_u8 {
+                let turn = turn + f32::from(step) * std::f32::consts::TAU / 16.0;
+                let at = flat(near) + Vec3::new(turn.cos() * out, 0.0, turn.sin() * out);
+                if taken.iter().all(|(place, gap)| flat(*place - at).length() >= *gap) {
+                    return at;
+                }
+            }
+            out += 6.0;
+        }
     }
 
     fn connect(
@@ -956,15 +989,21 @@ impl Galaxy {
 
     /// Whether bodies still look for their places.
     pub fn is_settling(&self) -> bool {
-        self.energy > REST
+        self.energy > REST || self.crowded > 0
     }
 
-    /// One step of the layout: everything is drawn to its middle, and nothing may overlap.
+    /// One step of the layout: while there is energy everything is drawn to its middle, and nothing
+    /// may overlap.
     fn settle(&mut self) {
         if !self.is_settling() {
             return;
         }
+        if self.energy <= REST {
+            self.energy = 0.0;
+            self.crowded -= 1;
+        }
         let pull = self.energy * 0.05;
+        let mut overlap = 0.0_f32;
         let mut sizes = std::mem::take(&mut self.settle_sizes);
         sizes.clear();
         sizes.extend(self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)));
@@ -998,6 +1037,7 @@ impl Galaxy {
                     let far_sq = way.x * way.x + way.z * way.z;
                     if far_sq < gap * gap {
                         let far = far_sq.sqrt();
+                        overlap = overlap.max(gap - far);
                         let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
                         // The larger one gives way less.
                         let share = sizes[b] / (sizes[a] + sizes[b]);
@@ -1027,6 +1067,7 @@ impl Galaxy {
                     let far_sq = way.x * way.x + way.z * way.z;
                     if far_sq < gap * gap {
                         let far = far_sq.sqrt();
+                        overlap = overlap.max(gap - far);
                         let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
                         let push = way * ((gap - far) * 0.5);
                         self.systems[a].at = self.systems[a].at - push;
@@ -1042,6 +1083,9 @@ impl Galaxy {
             }
         }
         self.energy *= 0.988;
+        if self.energy == 0.0 && overlap < 0.05 {
+            self.crowded = 0;
+        }
     }
 
     /// The bodies that `at` started, was started by, wrote to or heard from, and itself.
@@ -1526,5 +1570,79 @@ mod tests {
         let galaxy = &graph.galaxy;
         assert_eq!((galaxy.bodies.len(), galaxy.links.len(), galaxy.flights.len()), (2, 0, 0));
         assert_eq!(galaxy.bodies[galaxy.find("c").unwrap()].place, place);
+    }
+
+    /// Forty families of an agent and its five subagents in eight projects, all read and at rest.
+    fn families() -> (HashMap<String, AgentEntry>, AgentGraph) {
+        let ids: Vec<(String, String, Option<String>)> = (0..240)
+            .map(|i| {
+                let first = i / 6 * 6;
+                (format!("agent-{i}"), format!("project-{}", i / 6 % 8), (i != first).then(|| format!("agent-{first}")))
+            })
+            .collect();
+        let list: Vec<_> = ids.iter().map(|(id, project, up)| (id.as_str(), project.as_str(), up.as_deref())).collect();
+        let (agents, mut graph) = (agents(&list), AgentGraph::default());
+        for (at, (id, ..)) in ids.iter().enumerate() {
+            let entries = (at as u64 * 37 % 90).pow(2);
+            graph.learn(id.clone(), Some(HistoryRead { entries, ..Default::default() }));
+        }
+        graph.sync(&agents);
+        for _ in 0..600 {
+            graph.galaxy.advance(1.0 / 60.0, None);
+        }
+        assert!(!graph.galaxy.is_settling());
+        (agents, graph)
+    }
+
+    /// How far each of the first `count` agents travels in five seconds.
+    fn travelled(galaxy: &mut Galaxy, count: usize) -> Vec<f32> {
+        let mut ways = vec![0.0; count];
+        for _ in 0..300 {
+            let before: Vec<Vec3> = galaxy.bodies.iter().map(|b| b.at).collect();
+            galaxy.advance(1.0 / 60.0, None);
+            for (way, (body, before)) in ways.iter_mut().zip(galaxy.bodies.iter().zip(before)) {
+                *way += (body.at - before).length();
+            }
+        }
+        ways
+    }
+
+    #[test]
+    fn a_growing_history_moves_only_what_is_in_its_way() {
+        let (agents, mut graph) = families();
+        let at = graph.galaxy.find("agent-1").unwrap();
+        let system = graph.galaxy.bodies[at].system;
+        graph.learn("agent-1".into(), Some(HistoryRead { entries: 12_000, ..Default::default() }));
+        graph.sync(&agents);
+        let ways = travelled(&mut graph.galaxy, 240);
+        let galaxy = &graph.galaxy;
+        assert!(!galaxy.is_settling());
+        assert!(ways.iter().sum::<f32>() / 240.0 < 3.0, "{ways:?}");
+        for (a, body) in galaxy.bodies.iter().enumerate().filter(|(a, b)| *a != at && b.system == system) {
+            let far = flat(body.at - galaxy.bodies[at].at).length();
+            assert!(far > body.radius + galaxy.bodies[at].radius, "it overlaps {a}");
+        }
+    }
+
+    #[test]
+    fn a_new_agent_takes_a_free_place_near_its_parent() {
+        let (mut all, mut graph) = families();
+        all.extend(agents(&[("new", "project-1", Some("agent-6"))]));
+        graph.sync(&all);
+        let galaxy = &mut graph.galaxy;
+        let (new, parent) = (galaxy.find("new").unwrap(), galaxy.find("agent-6").unwrap());
+        let place = galaxy.bodies[new].place;
+        for body in galaxy.bodies.iter().filter(|b| b.id != "new" && b.system == galaxy.bodies[new].system) {
+            let gap = radius_of(body.entries.unwrap_or(0) as f32) + radius_of(0.0) + 9.0;
+            assert!(flat(body.place - place).length() >= gap, "{} is in the way", body.id);
+        }
+        assert!(flat(galaxy.bodies[parent].place - place).length() < 120.0);
+        let before: Vec<(Vec3, Vec3)> = galaxy.bodies.iter().map(|b| (flat(b.place), b.at)).collect();
+        // Its project may need more room, so whole projects slide, straight to where they stay.
+        for (at, way) in travelled(galaxy, 240).into_iter().enumerate() {
+            let body = &galaxy.bodies[at];
+            assert!((flat(body.place) - before[at].0).length() < 0.1, "{} lost its place", body.id);
+            assert!(way < (body.at - before[at].1).length() + 0.5, "{} took a detour of {way}", body.id);
+        }
     }
 }

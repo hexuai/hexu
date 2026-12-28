@@ -31,6 +31,7 @@ pub enum Ask {
     Files { cwd: String, query: String },
     /// Where the history of an agent has `query`, from `cursor` on.
     FindInHistory { agent_id: String, query: String, cursor: Option<u64> },
+    SearchConversation { agent_id: String, query: String, generation: u64 },
     UndoArchive { workspace_id: String },
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
@@ -78,6 +79,12 @@ impl Ask {
                 "agentId": agent_id,
                 "query": query,
                 "cursor": cursor,
+            }),
+            Self::SearchConversation { agent_id, query, .. } => json!({
+                "type": "agent.timeline.search.request",
+                "agentId": agent_id,
+                "query": query,
+                "pageSize": 1,
             }),
             Self::UndoArchive { workspace_id } => json!({
                 "type": "workspace.archive.undo.request",

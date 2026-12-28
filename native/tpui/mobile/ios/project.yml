@@ -4,7 +4,7 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
-    sources: [App.swift, Bridge.h, PairingScanner.swift, Assets.xcassets]
+    sources: [App.swift, Bridge.h, PairingScanner.swift, Assets.xcassets, ../art/drawable-nodpi/harbor.png]
     info:
       path: build/Host-Info.plist
       properties:

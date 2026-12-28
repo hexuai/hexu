@@ -5,23 +5,29 @@ use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
 use crate::icons::Icon;
-use crate::processes::{DiskUse, Owner, PERF_HISTORY_LEN, ProcessInfo, ROW_SPARKLINE_LEN};
+use crate::processes::{
+    DiskSpace, DiskUse, Owner, PERF_HISTORY_LEN, PerfSample, ProcessInfo, ROW_SPARKLINE_LEN,
+};
 use crate::sidebar_tree::{identity_initial, project_location};
 use crate::state::{
     AgentEntry, AppState, ConnectionState, error_text, home_relative, plural, provider_name,
 };
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
-use crate::ui::fs_stats::{FsPage, GraphSeries, GraphWindow, paint_area_graph, show_filesystem};
+use crate::ui::fs_stats::{
+    FsPage, GraphSeries, GraphWindow, format_scrub_age, paint_area_graph,
+    paint_area_graph_scrubbable, show_filesystem,
+};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
-    IconButton, Tone, empty_state, first_baseline, hairline, hover_fill, muted, neutral_fill, page,
-    page_header, paint_cached_text, paint_hover, paint_icon, paint_meter, paint_project_icon,
-    paint_spinner, paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in,
-    row_galley_top, search_field, segmented_control, text_tooltip, tooltip, truncated_galley,
+    ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
+    muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
+    paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
+    tooltip, truncated_galley,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -29,11 +35,13 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 pub const ROW_HEIGHT: f32 = 30.0;
 const INDENT: f32 = 20.0;
 pub const FIRST_CHEVRON_X: f32 = 18.0;
 const ACTION_W: f32 = 36.0;
+const FOLD_HOLD_SECONDS: f64 = 0.45;
 const PID_W: f32 = 76.0;
 /// The memory and the disk column.
 const FIGURE_W: f32 = 84.0;
@@ -77,11 +85,14 @@ pub enum ProcessView {
 #[serde(rename_all = "camelCase", default)]
 pub struct ProcessPage {
     view: ProcessView,
+    #[serde(skip)]
+    summary_selection: Option<&'static str>,
     filter: String,
     column: SortColumn,
     /// Against the column's natural order: names from A, numbers from the largest.
     reversed: bool,
     agents_open: bool,
+    fold_depth: Option<u8>,
     /// Rows folded the other way than their default.
     toggled: HashSet<String>,
     /// The process whose end button waits for a second click.
@@ -89,6 +100,8 @@ pub struct ProcessPage {
     confirming: Option<(u32, u64)>,
     #[serde(skip)]
     rows: Vec<Row>,
+    #[serde(skip)]
+    max_depth: u8,
     #[serde(skip)]
     built_from: Option<u64>,
     #[serde(skip)]
@@ -110,6 +123,9 @@ pub struct ProcessPage {
     /// Cached zero-walk build/cache directory names detected inside each workspace folder.
     #[serde(skip)]
     cache_dir_hints: HashMap<String, Vec<String>>,
+    /// Key of the leaf process row whose inline inspector drawer is open.
+    #[serde(skip)]
+    inspected: Option<String>,
 }
 
 impl ProcessPage {
@@ -128,12 +144,15 @@ impl ProcessPage {
         let mut h = crate::ui::widgets::FxHasher::default();
         (self.view as u8).hash(&mut h);
         self.filter.hash(&mut h);
+        self.summary_selection.hash(&mut h);
         (self.column as u8).hash(&mut h);
         self.reversed.hash(&mut h);
         self.agents_open.hash(&mut h);
+        self.fold_depth.hash(&mut h);
         self.toggled.len().hash(&mut h);
         self.ui_rev.hash(&mut h);
         self.confirming.hash(&mut h);
+        self.inspected.hash(&mut h);
         self.pending_prompt.is_some().hash(&mut h);
         self.fs.ui_revision().hash(&mut h);
         self.agent_data.kind().hash(&mut h);
@@ -250,15 +269,17 @@ impl Node {
         (!self.children.is_empty()).then_some(self)
     }
 
-    fn sort(&mut self, order: &impl Fn(&Self, &Self) -> Ordering) {
+    fn sort(&mut self, order: &impl Fn(&Self, &Self) -> Ordering) -> u8 {
         self.children.sort_by(order);
-        for child in &mut self.children {
-            child.sort(order);
-        }
+        self.children
+            .iter_mut()
+            .map(|child| child.sort(order).saturating_add(1))
+            .max()
+            .unwrap_or(0)
     }
 
-    fn push_rows(self, depth: u8, is_open: &impl Fn(&Self) -> bool, rows: &mut Vec<Row>) {
-        let open = (!self.children.is_empty()).then(|| is_open(&self));
+    fn push_rows(self, depth: u8, is_open: &impl Fn(&Self, u8) -> bool, rows: &mut Vec<Row>) {
+        let open = (!self.children.is_empty()).then(|| is_open(&self, depth));
         // An open process shows its own use, since the rows below it show theirs.
         let (cpu, memory, gpu, vram, disk, listening_ports) = match &self.kind {
             RowKind::Process { info, .. } if open == Some(true) => (
@@ -467,15 +488,20 @@ impl ProcessPage {
         }
         let order = |a: &Node, b: &Node| self.compare(a, b);
         roots.sort_by(order);
-        for root in &mut roots {
-            root.sort(&order);
-        }
-        let is_open = |node: &Node| {
-            let by_default = match node.kind {
-                RowKind::Agent { .. } | RowKind::LeftoverAgent { .. } | RowKind::Paseo => {
-                    self.agents_open || !query.is_empty()
-                }
-                _ => true,
+        self.max_depth = roots
+            .iter_mut()
+            .map(|root| root.sort(&order))
+            .max()
+            .unwrap_or(0);
+        let is_open = |node: &Node, depth| {
+            let by_default = match self.fold_depth {
+                Some(limit) => depth < limit,
+                None => match node.kind {
+                    RowKind::Agent { .. } | RowKind::LeftoverAgent { .. } | RowKind::Paseo => {
+                        self.agents_open || !query.is_empty()
+                    }
+                    _ => true,
+                },
             };
             by_default ^ self.toggled.contains(&node.key)
         };
@@ -491,6 +517,22 @@ impl ProcessPage {
             self.rebuild(state);
             self.built_from = Some(state.processes.revision);
         }
+    }
+
+    fn deepest_open_level(&self) -> Option<u8> {
+        self.rows
+            .iter()
+            .filter(|row| row.open == Some(true))
+            .map(|row| row.depth)
+            .max()
+    }
+
+    fn fold_to(&mut self, depth: Option<u8>) {
+        self.fold_depth = depth;
+        self.agents_open = depth.is_none();
+        self.toggled.clear();
+        self.built_from = None;
+        self.ui_rev = self.ui_rev.wrapping_add(1);
     }
 }
 
@@ -563,6 +605,8 @@ pub fn paint_cpu_use(ui: &Ui, p: &Palette, right: f32, cy: f32, cpu: f32, cores:
 
 pub enum Action {
     Toggle(String),
+    Inspect(String),
+    CopyToast(String, String),
     /// Shows an agent.
     Open(String),
     OpenWorkspace(String),
@@ -580,6 +624,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut view = std::mem::take(&mut state.process_page);
     let mut action = None;
+    let mut refresh = false;
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
         let here = state.sees_processes();
@@ -604,48 +649,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         };
         page_header(ui, &p, "Resources", &subtitle, |ui| {
             if available {
-                if snapshot.cores > 0 {
-                    let win_label = view.fs.graph_window().label();
-                    let (wrect, wresp) = ui.allocate_exact_size(Vec2::new(36.0, 26.0), Sense::click());
-                    let wresp = wresp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.painter().rect(
-                        wrect,
-                        CornerRadius::same(6),
-                        if wresp.hovered() { hover_fill(&p) } else { neutral_fill(&p) },
-                        Stroke::new(1.0, p.border),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_cached_text(
-                        ui.painter(),
-                        wrect.center(),
-                        Align2::CENTER_CENTER,
-                        win_label,
-                        ui_mono(11.0),
-                        p.foreground_muted,
-                    );
-                    if wresp.clicked() {
-                        view.fs.toggle_graph_window();
-                        view.ui_rev = view.ui_rev.wrapping_add(1);
-                    }
-                    tooltip(wresp, &p, "Toggle performance graph history (2m / 15m)", None);
-                    ui.add_space(6.0);
-                }
-                let width = ui.available_width().min(220.0);
-                let hint = match view.view {
-                    ProcessView::Running => "Filter processes or :port",
-                    ProcessView::Folders => "Filter folders",
-                    ProcessView::Filesystem => "Filter filesystems or worktrees",
-                    ProcessView::Units => "Filter units",
-                    ProcessView::Scratch => "Filter files",
-                    ProcessView::AgentData => "Filter sessions and memories",
-                    ProcessView::Suggestions => "Filter suggestions",
-                };
-                let filter = &mut view.filter;
-                if search_field(ui, &p, "process_filter", filter, hint, width).changed() {
-                    view.built_from = None;
-                    view.scratch.invalidate();
-                    view.agent_data.invalidate();
-                }
+                refresh = TextButton::new(ButtonKind::Secondary, "Refresh")
+                    .icon(Icon::RefreshCw)
+                    .show(ui, &p)
+                    .clicked();
             }
         });
         if !available {
@@ -684,8 +691,25 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             ui.ctx().request_repaint();
             return;
         }
-        view.ensure_fresh(state);
-        show_summary(ui, state, &p, view.fs.graph_window());
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Performance")
+                    .font(ui_font(Weight::SemiBold, 14.0))
+                    .color(p.foreground),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ranges = [
+                    (GraphWindow::TwoMin, "2 min"),
+                    (GraphWindow::FifteenMin, "15 min"),
+                ];
+                if segmented_control(ui, &p, &ranges, view.fs.graph_window()).is_some() {
+                    view.fs.toggle_graph_window();
+                    view.ui_rev = view.ui_rev.wrapping_add(1);
+                }
+            });
+        });
+        ui.add_space(6.0);
+        show_summary(ui, state, &p, view.fs.graph_window(), &mut view.summary_selection);
         ui.add_space(10.0);
         let mut looking = false;
         let tabs = ui.horizontal(|ui| {
@@ -719,6 +743,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 view.view = picked;
                 if view.jump_filter.take().is_some_and(|filter| filter == view.filter) {
                     view.filter.clear();
+                    view.fold_depth = None;
                     view.built_from = None;
                     view.scratch.invalidate();
                     view.agent_data.invalidate();
@@ -758,6 +783,24 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
         });
         ui.add_space(10.0);
+        let hint = match view.view {
+            ProcessView::Running => "Filter processes or :port",
+            ProcessView::Folders => "Filter folders",
+            ProcessView::Filesystem => "Filter filesystems or worktrees",
+            ProcessView::Units => "Filter units",
+            ProcessView::Scratch => "Filter files",
+            ProcessView::AgentData => "Filter sessions and memories",
+            ProcessView::Suggestions => "Filter suggestions",
+        };
+        let width = ui.available_width().min(ui_row(320.0));
+        if search_field(ui, &p, "process_filter", &mut view.filter, hint, width).changed() {
+            view.fold_depth = None;
+            view.built_from = None;
+            view.scratch.invalidate();
+            view.agent_data.invalidate();
+        }
+        view.ensure_fresh(state);
+        ui.add_space(6.0);
         if !remote && view.view != ProcessView::Scratch && tabs.response.contains_pointer() {
             let ProcessPage { scratch, filter, toggled, .. } = &mut view;
             prepare_scratch(ui, state, &p, scratch, filter, toggled);
@@ -796,6 +839,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         if let Some(port_action) = show_listening_ports_bar(ui, state, &p, &mut view) {
             action = Some(port_action);
         }
+        show_footprint_bar(ui, &p, &mut view);
         if view.rows.is_empty() {
             let (title, detail) = if view.filter.trim().is_empty() {
                 ("Nothing is running", "Processes show up here once an agent starts one.")
@@ -822,9 +866,17 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 if row.depth == 0 {
                     hairline(ui, &p);
                 }
-                let last = i + 1 == view.rows.len();
-                if let Some(picked) = show_row(ui, &list, row, last, &mut still_asking) {
+                let inspected = view.inspected.as_deref() == Some(row.key.as_str());
+                let last = i + 1 == view.rows.len() && !inspected;
+                if let Some(picked) = show_row(ui, &list, row, last, inspected, &mut still_asking) {
                     action = Some(picked);
+                }
+                if inspected
+                    && let RowKind::Process { info, .. } = &row.kind
+                    && let Some(insp_action) =
+                        show_process_inspector(ui, &p, info, row.depth, i + 1 == view.rows.len())
+                {
+                    action = Some(insp_action);
                 }
             }
         });
@@ -847,12 +899,25 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             view.scratch.invalidate();
             view.agent_data.invalidate();
         }
+        Some(Action::Inspect(key)) => {
+            if view.inspected.as_deref() == Some(key.as_str()) {
+                view.inspected = None;
+            } else {
+                view.inspected = Some(key);
+            }
+            view.ui_rev = view.ui_rev.wrapping_add(1);
+        }
+        Some(Action::CopyToast(text, msg)) => {
+            write_clipboard_text(ui.ctx(), &text);
+            state.show_toast(msg);
+        }
         Some(Action::Open(id)) => state.select_agent(id),
         Some(Action::OpenWorkspace(id)) => state.select_workspace(id),
         Some(Action::SwitchView(target, filter)) => {
             view.view = target;
             view.jump_filter = Some(filter.clone());
             view.filter = filter;
+            view.fold_depth = None;
             view.confirming = None;
             view.built_from = None;
             view.scratch.invalidate();
@@ -877,6 +942,9 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         None => {}
     }
     state.process_page = view;
+    if refresh {
+        state.refresh_resources(ui.ctx());
+    }
 }
 
 /// Well-known build and cache directories checked in O(1) without walking a workspace tree.
@@ -982,7 +1050,7 @@ fn show_folders(
     if cache_hints.len() > 256 {
         cache_hints.clear();
     }
-    let mut action = None;
+    let mut action = show_folder_footprint_bar(ui, &folders, p, cache_hints);
     list_card(ui, p, |ui| {
         let count = folders.len();
         for (i, row) in folders.iter().enumerate() {
@@ -1069,12 +1137,42 @@ fn show_folders(
     action
 }
 
+/// How a scrubbed value on a summary tile graph is formatted.
+#[derive(Clone, Copy)]
+enum TileScrubKind {
+    Cpu,
+    Memory,
+    DiskRate,
+    NetRate,
+    DiskUsedBase(u64),
+}
+
 /// Inline live sparkline inside a summary tile.
 struct TileGraph {
     primary: Vec<f32>,
     primary_color: Color32,
     secondary: Option<(Vec<f32>, Color32)>,
     y_max: f32,
+    window: GraphWindow,
+    scrub: TileScrubKind,
+}
+
+impl TileGraph {
+    fn series(&self) -> Vec<GraphSeries<'_>> {
+        let mut series = vec![GraphSeries {
+            values: &self.primary,
+            color: self.primary_color,
+            fill_alpha: 0.18,
+        }];
+        if let Some((values, color)) = &self.secondary {
+            series.push(GraphSeries {
+                values,
+                color: *color,
+                fill_alpha: 0.16,
+            });
+        }
+        series
+    }
 }
 
 /// One figure of the summary.
@@ -1139,7 +1237,13 @@ fn count_text(processes: &[ProcessInfo], remote_host: Option<&str>) -> String {
 }
 
 /// Totals over every process on the page, filtered out or not.
-fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow) {
+fn show_summary(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    window: GraphWindow,
+    selection: &mut Option<&'static str>,
+) {
     const GAP: f32 = 12.0;
     let snapshot = &state.processes.snapshot;
     let cpu: f32 = snapshot.processes.iter().map(|p| p.cpu).sum();
@@ -1147,10 +1251,10 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
     let disk: DiskUse = snapshot.processes.iter().map(|p| p.disk).sum();
     let proc_gpu: f32 = snapshot.processes.iter().map(|p| p.gpu).sum();
     let proc_vram: u64 = snapshot.processes.iter().map(|p| p.vram).sum();
-    let gpu_util = summary_utilization(&snapshot.gpus)
-        .or_else(|| (proc_gpu > 0.0).then_some(proc_gpu));
-    let vram_pair = summary_vram(&snapshot.gpus)
-        .or_else(|| (proc_vram > 0).then_some((proc_vram, 0)));
+    let gpu_util =
+        summary_utilization(&snapshot.gpus).or_else(|| (proc_gpu > 0.0).then_some(proc_gpu));
+    let vram_pair =
+        summary_vram(&snapshot.gpus).or_else(|| (proc_vram > 0).then_some((proc_vram, 0)));
     let cores = snapshot.cores;
     let share_color = |share: f32| match share {
         0.95.. => Tone::Danger.fill(p),
@@ -1209,6 +1313,8 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
                 primary_color: share_color(cpu_share),
                 secondary: None,
                 y_max: cpu_y_max,
+                window,
+                scrub: TileScrubKind::Cpu,
             }),
             Some(format!(
                 "CPU history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {}",
@@ -1228,6 +1334,8 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
                 primary_color: share_color(memory_share),
                 secondary: None,
                 y_max: mem_y_max,
+                window,
+                scrub: TileScrubKind::Memory,
             }),
             Some(format!(
                 "Memory history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {}",
@@ -1247,6 +1355,8 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
                 primary_color: Tone::Info.fill(p),
                 secondary: Some((write_vals, Tone::Warning.fill(p))),
                 y_max: disk_y_max,
+                window,
+                scrub: TileScrubKind::DiskRate,
             }),
             Some(format!(
                 "Disk I/O history ({win_tag}, {n} samples)\nCurrent: {}\nPeak: {} read, {} written",
@@ -1304,7 +1414,11 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
         let mut tip_lines = if has_graph {
             vec![
                 format!("GPU history ({n} samples)"),
-                format!("Current: {}\nPeak: {}", format_cpu(util), format_cpu(peak_gpu)),
+                format!(
+                    "Current: {}\nPeak: {}",
+                    format_cpu(util),
+                    format_cpu(peak_gpu)
+                ),
             ]
         } else {
             vec![format!("GPU: {}", format_cpu(util))]
@@ -1320,6 +1434,8 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
             primary_color: share_color(gpu_share),
             secondary: None,
             y_max: (peak_gpu * 1.15).max(100.0),
+            window,
+            scrub: TileScrubKind::Cpu,
         });
         tiles.push(Tile {
             label: "GPU",
@@ -1340,7 +1456,11 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
         };
         let mut tip_lines = if has_graph {
             let cur = if vram_total > 0 {
-                format!("{} of {}", format_memory(vram_used), format_memory(vram_total))
+                format!(
+                    "{} of {}",
+                    format_memory(vram_used),
+                    format_memory(vram_total)
+                )
             } else {
                 format_memory(vram_used)
             };
@@ -1364,6 +1484,8 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
             primary_color: share_color(vram_share),
             secondary: None,
             y_max: (peak_vram as f32 * 1.15).max(64.0 * 1_048_576.0),
+            window,
+            scrub: TileScrubKind::Memory,
         });
         let foot = if vram_total > 0 {
             Foot::Meter(vram_share, share_color(vram_share))
@@ -1383,37 +1505,663 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette, window: GraphWindow)
     if let Some(space) = snapshot.space {
         let used = space.total.saturating_sub(space.free);
         let used_share = share(used, space.total);
+        let samples = disk_samples(history, space);
+        let min_used = samples
+            .iter()
+            .map(|(_, sample)| sample.total.saturating_sub(sample.free))
+            .min();
+        let graph = min_used.filter(|_| samples.len() >= 2).map(|min_used| {
+            let baseline = min_used.saturating_sub(1024);
+            let values: Vec<f32> = samples
+                .iter()
+                .map(|(_, sample)| (sample.total.saturating_sub(sample.free) - baseline) as f32)
+                .collect();
+            let peak = values.iter().copied().fold(0.0, f32::max);
+            TileGraph {
+                primary: values,
+                primary_color: share_color(used_share),
+                secondary: None,
+                y_max: (peak * 1.15).max(1024.0),
+                window,
+                scrub: TileScrubKind::DiskUsedBase(baseline),
+            }
+        });
         tiles.push(Tile {
             label: "Disk used",
             value: format_memory(used),
             detail: format!("{} free", format_memory(space.free)),
             foot: Foot::Meter(used_share, share_color(used_share)),
-            graph: None,
-            tooltip: None,
+            graph,
+            tooltip: Some(format!(
+                "{} free on the home filesystem",
+                format_memory(space.free)
+            )),
         });
     }
-    let in_row = if ui.available_width() >= ui_row(640.0) {
-        if tiles.len() <= 4 { tiles.len() } else { 3 }
-    } else {
-        2
+
+    let net = &state.fs_stats.snapshot.kernel.net;
+    let net_history = match window {
+        GraphWindow::FifteenMin if state.fs_stats.history_15m.len() >= 2 => {
+            &state.fs_stats.history_15m
+        }
+        _ => &state.fs_stats.history,
     };
-    let height = ui_row(if has_graph { 110.0 } else { 84.0 });
-    for (i, tiles) in tiles.chunks(in_row).enumerate() {
+    let net_graph = (net_history.len() >= 2 && !net.ifaces.is_empty()).then(|| {
+        let peak = net_history
+            .iter()
+            .map(|s| s.rx_bps.max(s.tx_bps))
+            .max()
+            .unwrap_or(0);
+        TileGraph {
+            primary: net_history.iter().map(|s| s.rx_bps as f32).collect(),
+            primary_color: Tone::Info.fill(p),
+            secondary: Some((
+                net_history.iter().map(|s| s.tx_bps as f32).collect(),
+                Tone::Warning.fill(p),
+            )),
+            y_max: (peak as f32 * 1.15).max(1024.0),
+            window,
+            scrub: TileScrubKind::NetRate,
+        }
+    });
+    tiles.push(Tile {
+        label: "Network",
+        value: if net.ifaces.is_empty() {
+            "—".to_owned()
+        } else {
+            format_rate(net.rx_bps.saturating_add(net.tx_bps))
+        },
+        detail: String::new(),
+        foot: Foot::Text(if net.ifaces.is_empty() {
+            String::new()
+        } else {
+            let (unit, size) = rate_unit(net.rx_bps.max(net.tx_bps));
+            let rx = rate_figure(net.rx_bps, size);
+            let tx = rate_figure(net.tx_bps, size);
+            format!("↓ {rx}  ↑ {tx} {unit}")
+        }),
+        graph: net_graph,
+        tooltip: None,
+    });
+
+    if selection.is_some_and(|label| !tiles.iter().any(|tile| tile.label == label)) {
+        *selection = None;
+    }
+    let in_row = match ui.available_width() {
+        width if width >= ui_row(800.0) && tiles.len() <= 5 => tiles.len(),
+        width if width >= ui_row(640.0) && tiles.len() == 6 => 3,
+        width if width >= ui_row(640.0) => tiles.len().min(4),
+        _ => 2,
+    };
+    let height = ui_row(if tiles.iter().any(|tile| tile.graph.is_some()) {
+        110.0
+    } else {
+        84.0
+    });
+    let mut cards = Vec::with_capacity(tiles.len());
+    for (i, row_tiles) in tiles.chunks(in_row).enumerate() {
         if i > 0 {
             ui.add_space(GAP - ui.spacing().item_spacing.y);
         }
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        let width = ((row.width() + GAP) / tiles.len() as f32 - GAP).floor();
-        for (i, tile) in tiles.iter().enumerate() {
+        let width = ((row.width() + GAP) / row_tiles.len() as f32 - GAP).floor();
+        for (i, tile) in row_tiles.iter().enumerate() {
             let left = row.left() + i as f32 * (width + GAP);
-            // The last tile takes the pixels that rounding left over.
-            let right = if i + 1 == tiles.len() { row.right() } else { left + width };
+            let right = if i + 1 == row_tiles.len() {
+                row.right()
+            } else {
+                left + width
+            };
             let rect =
                 Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(right, row.bottom()));
-            paint_tile(ui, p, rect, tile);
+            let response = ui.interact(
+                rect,
+                ui.scope_id().with(("summary", tile.label)),
+                Sense::click(),
+            );
+            if response.clicked() {
+                *selection = (*selection != Some(tile.label)).then_some(tile.label);
+            }
+            cards.push((tile, response));
         }
     }
+
+    for (tile, response) in cards {
+        let selected = *selection == Some(tile.label);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, tile.label)
+        });
+        let border = if selected {
+            Stroke::new(2.0, p.accent)
+        } else if response.hovered() || response.has_focus() {
+            Stroke::new(1.0, p.border_accent)
+        } else {
+            Stroke::new(1.0, p.border)
+        };
+        let fill = if selected {
+            p.surface_selected
+        } else if response.hovered() {
+            p.surface_hover
+        } else {
+            p.surface1
+        };
+        let scrubbing = paint_tile(ui, p, response.rect, tile, fill, border);
+        let disclosure = if selected {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        paint_icon(
+            ui,
+            disclosure,
+            Pos2::new(
+                response.rect.right() - 18.0,
+                response.rect.top() + ui_row(20.0),
+            ),
+            14.0,
+            if selected {
+                p.accent
+            } else {
+                p.foreground_muted
+            },
+        );
+        if !scrubbing
+            && let Some(tip) = &tile.tooltip
+            && response.hovered()
+        {
+            text_tooltip(response, p, tip, ui_mono(11.0));
+        }
+    }
+
+    if let Some(tile) = tiles.iter().find(|tile| *selection == Some(tile.label)) {
+        ui.add_space(8.0);
+        if show_summary_detail(ui, state, p, tile, history) {
+            *selection = None;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+fn disk_samples(
+    history: &std::collections::VecDeque<PerfSample>,
+    space: DiskSpace,
+) -> Vec<(std::time::Instant, DiskSpace)> {
+    let mut samples: Vec<_> = history
+        .iter()
+        .rev()
+        .map_while(|sample| {
+            sample
+                .disk_space
+                .filter(|(_, disk)| disk.total == space.total)
+        })
+        .collect();
+    samples.reverse();
+    samples
+}
+
+fn disk_growth(samples: &[(std::time::Instant, DiskSpace)]) -> Option<(f64, f64)> {
+    let (start, initial) = samples.first()?;
+    let elapsed = samples.last()?.0.duration_since(*start).as_secs_f64();
+    if elapsed < 60.0 || samples.len() < 4 {
+        return None;
+    }
+
+    let n = samples.len() as f64;
+    let (mut sum_t, mut sum_y, mut sum_tt, mut sum_ty) = (0.0, 0.0, 0.0, 0.0);
+    for (time, space) in samples {
+        let t = time.duration_since(*start).as_secs_f64();
+        let y = (i128::from(initial.free) - i128::from(space.free)) as f64;
+        sum_t += t;
+        sum_y += y;
+        sum_tt += t * t;
+        sum_ty += t * y;
+    }
+    let slope = (sum_ty - sum_t * sum_y / n) / (sum_tt - sum_t * sum_t / n);
+    Some((slope, elapsed))
+}
+
+fn disk_forecast(free: u64, growth: Option<(f64, f64)>) -> String {
+    if free == 0 {
+        return "Full".to_owned();
+    }
+    let Some((rate, _)) = growth else {
+        return "Collecting at least one minute of history".to_owned();
+    };
+    if rate <= 0.0 {
+        return "No fill time at the current trend".to_owned();
+    }
+    let seconds = free as f64 / rate;
+    if seconds < 60.0 {
+        "Under 1 min".to_owned()
+    } else if seconds < 3600.0 {
+        format!("About {} min", (seconds / 60.0).round() as u64)
+    } else if seconds < 86400.0 {
+        format!("About {:.1} hours", seconds / 3600.0)
+    } else {
+        format!("About {:.1} days", seconds / 86400.0)
+    }
+}
+
+fn summary_stat(ui: &mut Ui, p: &Palette, name: &str, value: impl Into<String>) {
+    ui.label(egui::RichText::new(name).color(p.foreground_muted));
+    ui.label(value.into());
+    ui.end_row();
+}
+
+fn show_summary_history(ui: &mut Ui, p: &Palette, tile: &Tile) {
+    let Some(graph) = &tile.graph else {
+        if tile.value != "—" {
+            ui.label(egui::RichText::new("Collecting history…").color(p.foreground_muted));
+        }
+        return;
+    };
+
+    let (primary, secondary, format): (_, _, fn(f32) -> String) = match tile.label {
+        "CPU" => ("Tracked CPU", "", format_cpu),
+        "Memory" => ("Resident memory", "", |n| format_memory(n as u64)),
+        "GPU" => ("GPU utilization", "", format_cpu),
+        "VRAM" => ("VRAM used", "", |n| format_memory(n as u64)),
+        "Disk activity" => ("Read", "Write", |n| format_rate(n as u64)),
+        "Network" => ("Receive", "Transmit", |n| format_rate(n as u64)),
+        _ => ("Change in used space", "", |n| {
+            let sign = if n < 0.0 {
+                "−"
+            } else if n > 0.0 {
+                "+"
+            } else {
+                ""
+            };
+            format!("{sign}{}", format_memory(n.abs() as u64))
+        }),
+    };
+
+    let n = graph.primary.len();
+    let (_, chart_rect) = ui.allocate_space(Vec2::new(ui.available_width(), ui_row(138.0)));
+    let plot = Rect::from_min_max(
+        chart_rect.min + Vec2::new(12.0, ui_row(34.0)),
+        chart_rect.max - Vec2::new(12.0, ui_row(25.0)),
+    );
+    let painter = ui.painter_at(chart_rect);
+    painter.rect(
+        chart_rect,
+        CornerRadius::same(6),
+        p.surface0,
+        Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
+    crate::render_cache::record_scrub_rect(plot);
+    let hit = paint_area_graph_scrubbable(
+        &painter,
+        p,
+        plot,
+        n,
+        graph.y_max,
+        &graph.series(),
+        &[],
+        ui.ctx().pointer_hover_pos(),
+    );
+    let index = hit.map_or(n - 1, |hit| hit.index);
+
+    let primary_value = if tile.label == "Disk used" {
+        graph.primary[index] - graph.primary[0]
+    } else {
+        graph.primary[index]
+    };
+    let mut legend = egui::text::LayoutJob::default();
+    for (name, value, color) in std::iter::once((primary, primary_value, graph.primary_color))
+        .chain(
+            graph
+                .secondary
+                .iter()
+                .map(|(values, color)| (secondary, values[index], *color)),
+        )
+    {
+        let font = ui_font(Weight::Medium, 12.0);
+        legend.append("● ", 0.0, egui::TextFormat::simple(font.clone(), color));
+        legend.append(
+            &format!("{name}  {}    ", format(value)),
+            0.0,
+            egui::TextFormat::simple(font, p.foreground),
+        );
+    }
+    legend.wrap.max_width = plot.width();
+    legend.wrap.max_rows = 1;
+    let legend = painter.layout_job(legend);
+    painter.galley(
+        chart_rect.min + Vec2::new(12.0, ui_row(9.0)),
+        legend,
+        p.foreground,
+    );
+    let context = if let Some(hit) = hit {
+        let age = format_scrub_age(hit.samples_ago, graph.window);
+        format!("Sample {} of {n} · {age}", index + 1)
+    } else {
+        format!("{} window · {n} samples", graph.window.label())
+    };
+    paint_cached_text(
+        &painter,
+        Pos2::new(plot.left(), chart_rect.bottom() - ui_row(8.0)),
+        Align2::LEFT_BOTTOM,
+        &context,
+        ui_mono(11.0),
+        p.foreground_muted,
+    );
+    paint_cached_text(
+        &painter,
+        Pos2::new(plot.right(), chart_rect.bottom() - ui_row(8.0)),
+        Align2::RIGHT_BOTTOM,
+        "Now",
+        ui_mono(11.0),
+        p.foreground_muted,
+    );
+}
+
+fn show_summary_detail(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    tile: &Tile,
+    history: &std::collections::VecDeque<PerfSample>,
+) -> bool {
+    let label = tile.label;
+    let snapshot = &state.processes.snapshot;
+    let fs = &state.fs_stats.snapshot;
+    let kernel = &fs.kernel;
+    let peak = |get: fn(&PerfSample) -> u64| history.iter().map(get).max().unwrap_or(0);
+
+    let mut close = false;
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(14)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.heading(format!("{label} details"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = IconButton::new(Icon::X, "Close resource details")
+                        .small()
+                        .show(ui, p)
+                        .clicked();
+                });
+            });
+            ui.add_space(8.0);
+            show_summary_history(ui, p, tile);
+            ui.add_space(10.0);
+            egui::Grid::new(("summary_details", label))
+                .num_columns(2)
+                .max_col_width((ui.available_width() * 0.48).max(1.0))
+                .spacing([16.0, 5.0])
+                .show(ui, |ui| {
+                    let stat = |ui: &mut Ui, name, value: String| summary_stat(ui, p, name, value);
+                    let bytes = |ui: &mut Ui, name, value| stat(ui, name, format_memory(value));
+                    let rate = |ui: &mut Ui, name, value| stat(ui, name, format_rate(value));
+                    let pressure = |ui: &mut Ui, psi: Option<crate::fs_stats::PsiIo>| {
+                        if let Some(psi) = psi {
+                            stat(
+                                ui,
+                                "Host stall time (10s / 1m / 5m)",
+                                format!(
+                                    "{:.2}% / {:.2}% / {:.2}%",
+                                    psi.some_avg10, psi.some_avg60, psi.some_avg300,
+                                ),
+                            );
+                        }
+                    };
+                    match label {
+                        "CPU" => {
+                            let cpu: f32 = snapshot.processes.iter().map(|p| p.cpu).sum();
+                            let peak_cpu =
+                                history.iter().map(|sample| sample.cpu).fold(0.0, f32::max);
+                            stat(ui, "Tracked CPU", format_cpu(cpu));
+                            stat(ui, "Peak tracked CPU", format_cpu(peak_cpu));
+                            stat(ui, "Logical cores", snapshot.cores.to_string());
+                            stat(
+                                ui,
+                                "Tracked processes",
+                                snapshot.processes.len().to_string(),
+                            );
+                            pressure(ui, kernel.psi_cpu);
+                        }
+                        "Memory" => {
+                            bytes(
+                                ui,
+                                "Tracked resident memory",
+                                snapshot.processes.iter().map(|p| p.memory).sum(),
+                            );
+                            bytes(ui, "Peak tracked resident memory", peak(|s| s.memory));
+                            bytes(ui, "Installed memory", snapshot.total_memory);
+                            if fs.sampled_secs != 0 {
+                                bytes(ui, "Host swap used", kernel.mem.swap_used_bytes);
+                                bytes(ui, "Host swap capacity", kernel.mem.swap_total_bytes);
+                                bytes(ui, "Host dirty pages", kernel.mem.dirty_bytes);
+                                bytes(ui, "Host writeback", kernel.mem.writeback_bytes);
+                                stat(
+                                    ui,
+                                    "Host OOM kills since last sample",
+                                    kernel.swap.oom_kills_delta.to_string(),
+                                );
+                                pressure(ui, kernel.psi_mem);
+                            }
+                        }
+                        "Disk activity" => {
+                            let disk: DiskUse = snapshot.processes.iter().map(|p| p.disk).sum();
+                            rate(ui, "Tracked reads", disk.read);
+                            rate(ui, "Tracked writes", disk.written);
+                            rate(ui, "Peak tracked reads", peak(|s| s.disk_read));
+                            rate(ui, "Peak tracked writes", peak(|s| s.disk_write));
+                            pressure(ui, kernel.psi_io);
+                            for device in &kernel.devices {
+                                let busy = device
+                                    .busy_pct
+                                    .map_or(String::new(), |busy| format!(" · {busy:.1}% busy"));
+                                summary_stat(
+                                    ui,
+                                    p,
+                                    &device.name,
+                                    format!(
+                                        "{} read · {} written · queue {}{}",
+                                        format_rate(device.read_bps),
+                                        format_rate(device.write_bps),
+                                        device.queue_depth,
+                                        busy,
+                                    ),
+                                );
+                            }
+                        }
+                        "Disk used" => {
+                            if let Some(space) = snapshot.space {
+                                let used = space.total.saturating_sub(space.free);
+                                bytes(ui, "Home filesystem capacity", space.total);
+                                bytes(ui, "Home filesystem used or reserved", used);
+                                stat(
+                                    ui,
+                                    "Available to the user",
+                                    format!("{} ({} bytes)", format_memory(space.free), space.free),
+                                );
+                                stat(
+                                    ui,
+                                    "Used or reserved",
+                                    format!("{:.2}%", share(used, space.total) * 100.0),
+                                );
+                                let fine = disk_samples(&state.processes.history, space);
+                                let coarse = disk_samples(&state.processes.history_15m, space);
+                                let mut samples = coarse;
+                                if let Some(&(start, _)) = fine.first() {
+                                    samples.retain(|(time, _)| *time < start);
+                                    samples.extend(fine);
+                                }
+                                let growth = disk_growth(&samples);
+                                stat(
+                                    ui,
+                                    "Estimated time until full",
+                                    disk_forecast(space.free, growth),
+                                );
+                                if let Some((slope, span)) = growth {
+                                    let direction = if slope > 0.0 { "added" } else { "freed" };
+                                    stat(
+                                        ui,
+                                        "Recent trend",
+                                        format!(
+                                            "{} {direction} per hour over {:.1} min",
+                                            format_memory((slope.abs() * 3600.0) as u64),
+                                            span / 60.0,
+                                        ),
+                                    );
+                                }
+                            }
+                            for mount in &fs.filesystems {
+                                if let Some(space) = mount.space {
+                                    let inodes = space.inode_pct().map_or(String::new(), |used| {
+                                        format!(" · {used:.1}% inodes used")
+                                    });
+                                    summary_stat(
+                                        ui,
+                                        p,
+                                        &mount.mount_point,
+                                        format!(
+                                            "{} · {} available of {}{}",
+                                            mount.fstype,
+                                            format_memory(space.avail_bytes),
+                                            format_memory(space.total_bytes),
+                                            inodes,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        "Network" => {
+                            let net = &kernel.net;
+                            if net.ifaces.is_empty() {
+                                stat(
+                                    ui,
+                                    "Host network",
+                                    if fs.sampled_secs == 0 {
+                                        "Waiting for telemetry".to_owned()
+                                    } else {
+                                        "No interface telemetry available".to_owned()
+                                    },
+                                );
+                            } else {
+                                rate(ui, "Host receive", net.rx_bps);
+                                rate(ui, "Host transmit", net.tx_bps);
+                                let network_history = &state.fs_stats.history;
+                                rate(
+                                    ui,
+                                    "Peak host receive",
+                                    network_history.iter().map(|s| s.rx_bps).max().unwrap_or(0),
+                                );
+                                rate(
+                                    ui,
+                                    "Peak host transmit",
+                                    network_history.iter().map(|s| s.tx_bps).max().unwrap_or(0),
+                                );
+                                for iface in &net.ifaces {
+                                    let errors = if state.sees_processes() {
+                                        format!(
+                                            " · {} RX errors · {} TX errors",
+                                            iface.rx_errs, iface.tx_errs
+                                        )
+                                    } else {
+                                        String::new()
+                                    };
+                                    summary_stat(
+                                        ui,
+                                        p,
+                                        &iface.name,
+                                        format!(
+                                            "{} received · {} sent{errors}",
+                                            format_rate(iface.rx_bps),
+                                            format_rate(iface.tx_bps),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        "GPU" | "VRAM" => {
+                            for gpu in &snapshot.gpus {
+                                let slot = gpu.pci_slot.as_deref().unwrap_or(&gpu.id);
+                                summary_stat(
+                                    ui,
+                                    p,
+                                    &gpu.name,
+                                    format!(
+                                        "{} · {slot} · {} GPU · {} / {} VRAM",
+                                        gpu.driver,
+                                        gpu.utilization.map_or("—".to_owned(), format_cpu),
+                                        gpu.vram_used.map_or("—".to_owned(), format_memory),
+                                        gpu.vram_total.map_or("—".to_owned(), format_memory),
+                                    ),
+                                );
+                            }
+                            if label == "GPU" {
+                                stat(
+                                    ui,
+                                    "Peak GPU utilization",
+                                    format_cpu(
+                                        history.iter().filter_map(|s| s.gpu).fold(0.0, f32::max),
+                                    ),
+                                );
+                            } else {
+                                bytes(ui, "Peak VRAM used", peak(|s| s.vram.unwrap_or(0)));
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+
+            let process_metric: Option<fn(&ProcessInfo) -> (f64, String)> = match label {
+                "CPU" => Some(|p| (f64::from(p.cpu), format_cpu(p.cpu))),
+                "Memory" => Some(|p| (p.memory as f64, format_memory(p.memory))),
+                "Disk activity" => Some(|p| {
+                    (
+                        p.disk.total() as f64,
+                        format!(
+                            "{} read · {} written",
+                            format_rate(p.disk.read),
+                            format_rate(p.disk.written),
+                        ),
+                    )
+                }),
+                "GPU" => Some(|p| (f64::from(p.gpu), format_cpu(p.gpu))),
+                "VRAM" => Some(|p| (p.vram as f64, format_memory(p.vram))),
+                _ => None,
+            };
+            if let Some(metric) = process_metric {
+                let mut top: Vec<_> = snapshot
+                    .processes
+                    .iter()
+                    .filter_map(|process| {
+                        let (value, text) = metric(process);
+                        (value > 0.0).then_some((process, value, text))
+                    })
+                    .collect();
+                top.sort_unstable_by(|a, b| {
+                    b.1.total_cmp(&a.1).then_with(|| a.0.pid.cmp(&b.0.pid))
+                });
+                if !top.is_empty() {
+                    ui.add_space(8.0);
+                    ui.strong("Top tracked processes");
+                    egui::Grid::new(("summary_processes", label))
+                        .num_columns(2)
+                        .max_col_width((ui.available_width() * 0.48).max(1.0))
+                        .spacing([16.0, 5.0])
+                        .show(ui, |ui| {
+                            for (process, _, text) in top.into_iter().take(5) {
+                                summary_stat(
+                                    ui,
+                                    p,
+                                    &format!("{} · PID {}", process.name, process.pid),
+                                    text,
+                                );
+                            }
+                        });
+                }
+            }
+        });
+    close
 }
 
 fn share(part: u64, whole: u64) -> f32 {
@@ -1436,21 +2184,28 @@ fn disk_split(disk: DiskUse) -> String {
     format!("{read} read, {written} written")
 }
 
-fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
+fn paint_tile(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    tile: &Tile,
+    fill: Color32,
+    border: Stroke,
+) -> bool {
     let painter = ui.painter();
     painter.rect(
         rect,
         CornerRadius::same(8),
-        p.surface1,
-        Stroke::new(1.0, p.border),
+        fill,
+        border,
         egui::StrokeKind::Inside,
     );
     let x = rect.left() + 16.0;
     let max = rect.width() - 32.0;
     let muted = p.foreground_muted;
     let small = ui_font(Weight::Medium, 12.0);
-    let y = rect.top() + ui_row(20.0);
-    paint_truncated_text(painter, x, y, max, tile.label, small, muted);
+    let label_y = rect.top() + ui_row(20.0);
+    let label_w = paint_truncated_text(painter, x, label_y, max - 16.0, tile.label, small, muted);
     let y = rect.top() + ui_row(44.0);
     let large = ui_font(Weight::SemiBold, 18.0);
     let value = truncated_galley(painter, &tile.value, large, p.foreground, max);
@@ -1464,7 +2219,13 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
         let detail = if full.size().x <= detail_max {
             Some(full)
         } else if detail_max >= 72.0 {
-            Some(truncated_galley(painter, &tile.detail, regular.clone(), muted, detail_max))
+            Some(truncated_galley(
+                painter,
+                &tile.detail,
+                regular.clone(),
+                muted,
+                detail_max,
+            ))
         } else {
             None
         };
@@ -1474,6 +2235,7 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
         }
     }
     painter.galley(Pos2::new(x, value_top), value, p.foreground);
+    let mut scrubbing = false;
     if let Some(graph) = &tile.graph {
         let foot_top = match &tile.foot {
             Foot::Meter(_, _) => (rect.bottom() - 22.0).round(),
@@ -1485,25 +2247,66 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
                 Pos2::new(x, graph_top),
                 Pos2::new(rect.right() - 16.0, foot_top),
             );
-            let mut series = vec![GraphSeries {
-                values: &graph.primary,
-                color: graph.primary_color,
-                fill_alpha: 0.18,
-            }];
-            if let Some((sec_vals, sec_col)) = &graph.secondary {
-                series.push(GraphSeries {
-                    values: sec_vals,
-                    color: *sec_col,
-                    fill_alpha: 0.16,
-                });
+            crate::render_cache::record_scrub_rect(graph_rect);
+            let pointer = ui.ctx().pointer_hover_pos();
+            if let Some(hit) = paint_area_graph_scrubbable(
+                painter,
+                p,
+                graph_rect,
+                PERF_HISTORY_LEN,
+                graph.y_max,
+                &graph.series(),
+                &[],
+                pointer,
+            ) {
+                scrubbing = true;
+                let pv = graph.primary.get(hit.index).copied().unwrap_or(0.0);
+                let sv = graph
+                    .secondary
+                    .as_ref()
+                    .and_then(|(v, _)| v.get(hit.index).copied())
+                    .unwrap_or(0.0);
+                let age = format_scrub_age(hit.samples_ago, graph.window);
+                let readout = match graph.scrub {
+                    TileScrubKind::Cpu => format!("{age} · {}", format_cpu(pv)),
+                    TileScrubKind::Memory => format!("{age} · {}", format_memory(pv as u64)),
+                    TileScrubKind::DiskRate => {
+                        format!(
+                            "{age} · R {} W {}",
+                            crate::fs_stats::format_rate_compact(pv as u64),
+                            crate::fs_stats::format_rate_compact(sv as u64)
+                        )
+                    }
+                    TileScrubKind::NetRate => {
+                        format!(
+                            "{age} · ↓{} ↑{}",
+                            crate::fs_stats::format_rate_compact(pv as u64),
+                            crate::fs_stats::format_rate_compact(sv as u64)
+                        )
+                    }
+                    TileScrubKind::DiskUsedBase(base) => {
+                        format!("{age} · {}", format_memory(base.saturating_add(pv as u64)))
+                    }
+                };
+                let pill_right = rect.right() - 28.0;
+                let pill_max = (pill_right - (x + label_w + 8.0)).max(0.0);
+                if pill_max >= 48.0 {
+                    let galley = truncated_galley(
+                        painter,
+                        &readout,
+                        ui_mono(10.0),
+                        p.foreground,
+                        pill_max - 8.0,
+                    );
+                    let pw = (galley.size().x + 8.0).ceil();
+                    let prect = Rect::from_min_size(
+                        Pos2::new(pill_right - pw, (label_y - 8.0).round()),
+                        Vec2::new(pw, 16.0),
+                    );
+                    painter.rect_filled(prect, CornerRadius::same(4), hover_fill(p));
+                    painter.galley(prect.center() - galley.size() * 0.5, galley, p.foreground);
+                }
             }
-            paint_area_graph(painter, p, graph_rect, PERF_HISTORY_LEN, graph.y_max, &series);
-        }
-    }
-    if let Some(tip) = &tile.tooltip {
-        let resp = ui.interact(rect, ui.scope_id().with(("tile_graph", tile.label)), Sense::hover());
-        if resp.hovered() {
-            text_tooltip(resp, p, tip, ui_mono(11.0));
         }
     }
     match &tile.foot {
@@ -1519,6 +2322,7 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
             paint_truncated_text(painter, x, y, max, text, regular, muted);
         }
     }
+    scrubbing
 }
 
 /// Right edges of the columns in a row, and whether the CPU column has room for its bar.
@@ -1713,6 +2517,7 @@ fn show_listening_ports_bar(
                     } else {
                         view.filter = next;
                     }
+                    view.fold_depth = None;
                     view.built_from = None;
                     view.ui_rev = view.ui_rev.wrapping_add(1);
                 }
@@ -1729,6 +2534,519 @@ fn show_listening_ports_bar(
         }
     });
     ui.add_space(10.0);
+    action
+}
+
+struct FootprintSlice {
+    label: String,
+    filter_key: String,
+    value: f64,
+    formatted: String,
+    detail: String,
+    color: Color32,
+}
+
+/// Sleek proportional allocation strip showing which projects consume the active resource.
+fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
+    let metric = match view.column {
+        SortColumn::Cpu => SortColumn::Cpu,
+        SortColumn::Gpu => SortColumn::Gpu,
+        SortColumn::Vram => SortColumn::Vram,
+        SortColumn::Disk => SortColumn::Disk,
+        SortColumn::Memory | SortColumn::Name | SortColumn::Pid => SortColumn::Memory,
+    };
+    let (metric_label, total_fmt): (&'static str, fn(f64) -> String) = match metric {
+        SortColumn::Cpu => ("CPU share", |v| format_cpu(v as f32)),
+        SortColumn::Gpu => ("GPU share", |v| format_cpu(v as f32)),
+        SortColumn::Vram => ("VRAM share", |v| format_memory(v as u64)),
+        SortColumn::Disk => ("Disk share", |v| format_rate(v as u64)),
+        _ => ("RAM share", |v| format_memory(v as u64)),
+    };
+
+    let mut slices: Vec<FootprintSlice> = Vec::new();
+    for row in &view.rows {
+        if row.depth != 0 {
+            continue;
+        }
+        let val = match metric {
+            SortColumn::Cpu => f64::from(row.cpu),
+            SortColumn::Gpu => f64::from(row.gpu),
+            SortColumn::Vram => row.vram as f64,
+            SortColumn::Disk => row.disk.total() as f64,
+            _ => row.memory as f64,
+        };
+        if val <= 0.0 {
+            continue;
+        }
+        let (label, filter_key, color) = match &row.kind {
+            RowKind::Project { label, .. } => (label.clone(), label.clone(), identity_color(label)),
+            RowKind::Paseo => ("Paseo".to_owned(), "paseo".to_owned(), p.accent_bright),
+            RowKind::Leftover => (
+                "Not in sidebar".to_owned(),
+                "not in the sidebar".to_owned(),
+                p.foreground_muted,
+            ),
+            _ => continue,
+        };
+        slices.push(FootprintSlice {
+            label,
+            filter_key,
+            value: val,
+            formatted: total_fmt(val),
+            detail: format!("{} CPU · {}", format_cpu(row.cpu), format_memory(row.memory)),
+            color,
+        });
+    }
+    if slices.len() < 2 {
+        return;
+    }
+    slices.sort_by(|a, b| b.value.total_cmp(&a.value));
+    let total: f64 = slices.iter().map(|s| s.value).sum();
+    if total <= 0.0 {
+        return;
+    }
+
+    list_card(ui, p, |ui| {
+        let (rect, slot) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(34.0)), Sense::hover());
+        let cy = rect.center().y;
+        let x = rect.left() + 16.0;
+        let lw = paint_cached_text(
+            ui.painter(),
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            metric_label,
+            ui_font(Weight::Medium, 11.5),
+            p.foreground_muted,
+        )
+        .width();
+
+        let bar_left = x + lw + 12.0;
+        let bar_right = rect.right() - 16.0;
+        let bar_w = (bar_right - bar_left).max(1.0);
+        let bar_h = 18.0;
+        let bar_top = (cy - bar_h * 0.5).round();
+        let bar_bg = Rect::from_min_size(Pos2::new(bar_left, bar_top), Vec2::new(bar_w, bar_h));
+        ui.painter()
+            .rect_filled(bar_bg, CornerRadius::same(4), neutral_fill(p));
+
+        let mut cur_x = bar_left;
+        let count = slices.len();
+        for (i, slice) in slices.iter().enumerate() {
+            let frac = (slice.value / total) as f32;
+            let raw_w = if i + 1 == count {
+                (bar_right - cur_x).max(0.0)
+            } else {
+                (bar_w * frac).max(4.0).min((bar_right - cur_x).max(0.0))
+            };
+            if raw_w < 2.0 {
+                continue;
+            }
+            let gap = if i + 1 == count { 0.0 } else { 1.5 };
+            let seg = Rect::from_min_size(
+                Pos2::new(cur_x, bar_top),
+                Vec2::new((raw_w - gap).max(2.0), bar_h),
+            );
+            let resp = ui
+                .interact(seg, slot.id.with(("fp", &slice.filter_key)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let active = view.filter.trim().eq_ignore_ascii_case(&slice.filter_key);
+            let alpha = if active || resp.hovered() { 0.88 } else { 0.68 };
+            let cr = CornerRadius {
+                nw: if i == 0 { 4 } else { 2 },
+                sw: if i == 0 { 4 } else { 2 },
+                ne: if i + 1 == count { 4 } else { 2 },
+                se: if i + 1 == count { 4 } else { 2 },
+            };
+            ui.painter()
+                .rect_filled(seg, cr, slice.color.gamma_multiply(alpha));
+            if active || resp.hovered() {
+                ui.painter()
+                    .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
+            }
+            if seg.width() >= 68.0 {
+                let pct = (frac * 100.0).round() as u32;
+                let inner = format!("{} {pct}%", slice.label);
+                let text_col = if p.dark { Color32::WHITE } else { p.foreground };
+                paint_truncated_text(
+                    ui.painter(),
+                    seg.left() + 6.0,
+                    seg.center().y,
+                    (seg.width() - 12.0).max(0.0),
+                    &inner,
+                    ui_font(Weight::Medium, 10.5),
+                    text_col,
+                );
+            }
+            if resp.clicked() {
+                if active {
+                    view.filter.clear();
+                } else {
+                    view.filter = slice.filter_key.clone();
+                }
+                view.fold_depth = None;
+                view.built_from = None;
+                view.ui_rev = view.ui_rev.wrapping_add(1);
+            }
+            let pct = frac * 100.0;
+            let tip = format!(
+                "{} · {pct:.1}% of {metric_label}\n{} ({})\nClick to filter",
+                slice.label, slice.formatted, slice.detail
+            );
+            text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
+            cur_x += raw_w;
+        }
+    });
+    ui.add_space(10.0);
+}
+
+/// Sleek proportional disk-share bar shown above the Disk space folder list.
+fn show_folder_footprint_bar(
+    ui: &mut Ui,
+    folders: &[FolderRow<'_>],
+    p: &Palette,
+    cache_hints: &HashMap<String, Vec<String>>,
+) -> Option<Action> {
+    let known: Vec<&FolderRow<'_>> = folders.iter().filter(|f| f.bytes() > 0).collect();
+    if known.len() < 2 {
+        return None;
+    }
+    let total: u64 = known.iter().map(|f| f.bytes()).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut action = None;
+    list_card(ui, p, |ui| {
+        let (rect, slot) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(34.0)), Sense::hover());
+        let cy = rect.center().y;
+        let x = rect.left() + 16.0;
+        let head = format!("Total {}", format_memory(total));
+        let lw = paint_cached_text(
+            ui.painter(),
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            &head,
+            ui_font(Weight::Medium, 11.5),
+            p.foreground_muted,
+        )
+        .width();
+
+        let bar_left = x + lw + 12.0;
+        let bar_right = rect.right() - 16.0;
+        let bar_w = (bar_right - bar_left).max(1.0);
+        let bar_h = 18.0;
+        let bar_top = (cy - bar_h * 0.5).round();
+        let bar_bg = Rect::from_min_size(Pos2::new(bar_left, bar_top), Vec2::new(bar_w, bar_h));
+        ui.painter()
+            .rect_filled(bar_bg, CornerRadius::same(4), neutral_fill(p));
+
+        let shown = known.len().min(8);
+        let mut cur_x = bar_left;
+        for (i, row) in known.iter().take(shown).enumerate() {
+            let frac = (row.bytes() as f64 / total as f64) as f32;
+            let raw_w = if i + 1 == shown && known.len() <= shown {
+                (bar_right - cur_x).max(0.0)
+            } else {
+                (bar_w * frac).max(4.0).min((bar_right - cur_x).max(0.0))
+            };
+            if raw_w < 2.0 {
+                continue;
+            }
+            let gap = if i + 1 == shown && known.len() <= shown { 0.0 } else { 1.5 };
+            let seg = Rect::from_min_size(
+                Pos2::new(cur_x, bar_top),
+                Vec2::new((raw_w - gap).max(2.0), bar_h),
+            );
+            let color = identity_color(&row.agent.project_label);
+            let resp = ui
+                .interact(seg, slot.id.with(("dfp", &row.folder)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let cr = CornerRadius {
+                nw: if i == 0 { 4 } else { 2 },
+                sw: if i == 0 { 4 } else { 2 },
+                ne: if i + 1 == shown && known.len() <= shown { 4 } else { 2 },
+                se: if i + 1 == shown && known.len() <= shown { 4 } else { 2 },
+            };
+            let alpha = if resp.hovered() { 0.88 } else { 0.68 };
+            ui.painter()
+                .rect_filled(seg, cr, color.gamma_multiply(alpha));
+            if resp.hovered() {
+                ui.painter()
+                    .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
+            }
+            if seg.width() >= 76.0 {
+                let inner = format!("{} {}", row.agent.project_label, format_memory(row.bytes()));
+                let text_col = if p.dark { Color32::WHITE } else { p.foreground };
+                paint_truncated_text(
+                    ui.painter(),
+                    seg.left() + 6.0,
+                    seg.center().y,
+                    (seg.width() - 12.0).max(0.0),
+                    &inner,
+                    ui_font(Weight::Medium, 10.5),
+                    text_col,
+                );
+            }
+            if resp.clicked() {
+                action = Some(Action::Open(row.agent.snapshot.id.clone()));
+            }
+            let pct = frac * 100.0;
+            let caches = cache_hints.get(&row.folder).map(Vec::as_slice).unwrap_or(&[]);
+            let tip = if caches.is_empty() {
+                format!(
+                    "{} · {} ({pct:.1}%)\n{}\nClick to open workspace",
+                    row.agent.project_label,
+                    format_memory(row.bytes()),
+                    row.path
+                )
+            } else {
+                format!(
+                    "{} · {} ({pct:.1}%)\n{}\nCaches: {}\nClick to open workspace",
+                    row.agent.project_label,
+                    format_memory(row.bytes()),
+                    row.path,
+                    caches.join(", ")
+                )
+            };
+            text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
+            cur_x += raw_w;
+        }
+    });
+    ui.add_space(10.0);
+    action
+}
+
+/// Recessed inline inspector drawer rendered beneath a clicked leaf process row.
+fn show_process_inspector(
+    ui: &mut Ui,
+    p: &Palette,
+    info: &ProcessInfo,
+    depth: u8,
+    last: bool,
+) -> Option<Action> {
+    let mut lines = 1usize; // Command line
+    let has_cwd = info.live_cwd.as_deref().is_some_and(|c| !c.is_empty());
+    let has_ports = !info.listening_ports.is_empty();
+    let has_scratch = !info.open_scratch_paths.is_empty();
+    if has_cwd {
+        lines += 1;
+    }
+    if has_ports || has_scratch {
+        lines += 1;
+    }
+    let row_h = ui_row(22.0);
+    let total_h = lines as f32 * row_h + 12.0;
+    let (rect, slot) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+    let bottom = if last { 7 } else { 0 };
+    let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
+    ui.painter()
+        .rect_filled(rect, radius, neutral_fill(p).gamma_multiply(0.65));
+    for level in 0..depth {
+        let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
+        paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
+    }
+    let x = rect.left() + FIRST_CHEVRON_X + f32::from(depth) * INDENT + 14.0;
+    let right = rect.right() - 16.0;
+    // Left accent rule tying the inspector visually to its process row.
+    ui.painter().vline(
+        x - 8.0,
+        (rect.top() + 5.0)..=(rect.bottom() - 5.0),
+        Stroke::new(2.0, p.accent.gamma_multiply(0.65)),
+    );
+
+    let mut action = None;
+    let mut y = rect.top() + 6.0 + row_h * 0.5;
+    let full_cmd = if info.args.trim().is_empty() {
+        info.name.clone()
+    } else {
+        format!("{} {}", info.name, info.args.trim())
+    };
+
+    // Row 1: Full command + Copy cmd / Copy PID quick pills
+    let mut btn_right = right;
+    let mut draw_pill = |label: &str, id_salt: &str| -> egui::Response {
+        let g = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), ui_mono(10.5), p.foreground_muted);
+        let pw = (g.size().x + 12.0).ceil();
+        let prect = Rect::from_min_size(
+            Pos2::new(btn_right - pw, (y - 9.0).round()),
+            Vec2::new(pw, 18.0),
+        );
+        let resp = ui
+            .interact(prect, slot.id.with((id_salt, info.pid)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().rect(
+            prect,
+            CornerRadius::same(4),
+            if resp.hovered() { hover_fill(p) } else { p.surface1 },
+            Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter()
+            .galley(prect.center() - g.size() * 0.5, g, p.foreground_muted);
+        btn_right -= pw + 6.0;
+        resp
+    };
+
+    if draw_pill("Copy PID", "cp_pid").clicked() {
+        action = Some(Action::CopyToast(
+            info.pid.to_string(),
+            format!("Copied PID {}", info.pid),
+        ));
+    }
+    if draw_pill("Copy cmd", "cp_cmd").clicked() {
+        action = Some(Action::CopyToast(
+            full_cmd.clone(),
+            "Copied command line".to_owned(),
+        ));
+    }
+
+    let lbl_w = paint_cached_text(
+        ui.painter(),
+        Pos2::new(x, y),
+        Align2::LEFT_CENTER,
+        "cmd",
+        ui_mono(10.5),
+        p.foreground_extra_muted,
+    )
+    .width();
+    paint_truncated_text(
+        ui.painter(),
+        x + lbl_w + 8.0,
+        y,
+        (btn_right - (x + lbl_w + 14.0)).max(0.0),
+        &full_cmd,
+        ui_mono(11.0),
+        p.foreground,
+    );
+    y += row_h;
+
+    // Row 2: Live cwd (if available)
+    if let Some(cwd) = info.live_cwd.as_deref().filter(|c| !c.is_empty()) {
+        let mut cwd_right = right;
+        let g = ui
+            .painter()
+            .layout_no_wrap("Copy cwd".to_owned(), ui_mono(10.5), p.foreground_muted);
+        let pw = (g.size().x + 12.0).ceil();
+        let prect = Rect::from_min_size(
+            Pos2::new(cwd_right - pw, (y - 9.0).round()),
+            Vec2::new(pw, 18.0),
+        );
+        let resp = ui
+            .interact(prect, slot.id.with(("cp_cwd", info.pid)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().rect(
+            prect,
+            CornerRadius::same(4),
+            if resp.hovered() { hover_fill(p) } else { p.surface1 },
+            Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter()
+            .galley(prect.center() - g.size() * 0.5, g, p.foreground_muted);
+        if resp.clicked() {
+            action = Some(Action::CopyToast(
+                cwd.to_owned(),
+                "Copied working directory".to_owned(),
+            ));
+        }
+        cwd_right -= pw + 8.0;
+
+        let cw = paint_cached_text(
+            ui.painter(),
+            Pos2::new(x, y),
+            Align2::LEFT_CENTER,
+            "cwd",
+            ui_mono(10.5),
+            p.foreground_extra_muted,
+        )
+        .width();
+        let rel = home_relative(Path::new(cwd));
+        paint_truncated_text(
+            ui.painter(),
+            x + cw + 8.0,
+            y,
+            (cwd_right - (x + cw + 12.0)).max(0.0),
+            &rel,
+            ui_mono(11.0),
+            p.foreground_muted,
+        );
+        y += row_h;
+    }
+
+    // Row 3: Listening port URL chips & open scratch paths
+    if has_ports || has_scratch {
+        let mut cx = x;
+        if has_ports {
+            let pw = paint_cached_text(
+                ui.painter(),
+                Pos2::new(cx, y),
+                Align2::LEFT_CENTER,
+                "ports",
+                ui_mono(10.5),
+                p.foreground_extra_muted,
+            )
+            .width();
+            cx += pw + 8.0;
+            for &port in info.listening_ports.iter().take(6) {
+                let url = format!("http://localhost:{port}");
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(format!(":{port}"), ui_mono(10.5), Tone::Info.color(p));
+                let w = (g.size().x + 10.0).ceil();
+                if cx + w > right {
+                    break;
+                }
+                let prect = Rect::from_min_size(Pos2::new(cx, (y - 8.5).round()), Vec2::new(w, 17.0));
+                let resp = ui
+                    .interact(prect, slot.id.with(("insp_port", info.pid, port)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    prect,
+                    CornerRadius::same(4),
+                    Tone::Info.fill(p).gamma_multiply(if resp.hovered() { 0.24 } else { 0.14 }),
+                );
+                ui.painter()
+                    .galley(prect.center() - g.size() * 0.5, g, Tone::Info.color(p));
+                if resp.clicked() {
+                    action = Some(Action::CopyToast(url.clone(), format!("Copied {url}")));
+                }
+                tooltip(resp, p, &format!("Copy {url}"), None);
+                cx += w + 6.0;
+            }
+            cx += 6.0;
+        }
+        if has_scratch && cx < right - 60.0 {
+            let shown: Vec<String> = info
+                .open_scratch_paths
+                .iter()
+                .take(2)
+                .map(|s| home_relative(Path::new(s)))
+                .collect();
+            let extra = info.open_scratch_paths.len().saturating_sub(2);
+            let txt = if extra > 0 {
+                format!("open: {} +{extra}", shown.join(", "))
+            } else {
+                format!("open: {}", shown.join(", "))
+            };
+            paint_truncated_text(
+                ui.painter(),
+                cx,
+                y,
+                (right - cx).max(0.0),
+                &txt,
+                ui_mono(10.5),
+                p.foreground_muted,
+            );
+        }
+    }
+
     action
 }
 
@@ -1794,18 +3112,68 @@ fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu
             view.built_from = None;
         }
     }
-    let (icon, tip) = if view.agents_open {
-        (Icon::ListChevronsDownUp, "Collapse all")
+    let depth = view.deepest_open_level();
+    let (icon, tip) = if depth.is_some() {
+        (
+            Icon::ListChevronsDownUp,
+            "Collapse one level. Hold to set depth.",
+        )
     } else {
-        (Icon::ListChevronsUpDown, "Expand all")
+        (Icon::ListChevronsUpDown, "Expand all. Hold to set depth.")
     };
     let center = Pos2::new(row.right() - ACTION_W * 0.5, cy);
-    let fold = IconButton::new(icon, tip).small();
-    if fold.show_at(ui, p, center, slot.id.with("fold")).clicked() {
-        view.agents_open = !view.agents_open;
-        view.toggled.clear();
-        view.built_from = None;
+    let button = IconButton::new(icon, tip)
+        .small()
+        .show_at(ui, p, center, slot.id.with("fold"));
+    let hold_id = button.id.with("held");
+    let held = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(hold_id))
+        .unwrap_or(false);
+    let remaining = ui.input(|input| {
+        if button.is_pointer_button_down_on() && input.pointer.primary_down() {
+            input
+                .pointer
+                .press_start_time()
+                .map(|start| FOLD_HOLD_SECONDS - (input.time - start))
+        } else {
+            None
+        }
+    });
+    let mut open = None;
+    if let Some(remaining) = remaining {
+        if !held {
+            if remaining > 0.0 {
+                ui.ctx().request_repaint_after(Duration::from_secs_f64(remaining));
+            } else {
+                ui.ctx().data_mut(|data| data.insert_temp(hold_id, true));
+                open = Some(egui::SetOpenCommand::Bool(true));
+            }
+        }
+    } else {
+        if held {
+            ui.ctx().data_mut(|data| data.remove::<bool>(hold_id));
+        } else if button.clicked() {
+            view.fold_to(depth);
+            open = Some(egui::SetOpenCommand::Bool(false));
+        }
     }
+
+    egui::Popup::from_response(&button)
+        .open_memory(open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(4.0)
+        .show(|ui| {
+            ui.label("Tree depth");
+            let mut selected = depth.map_or(0, |depth| depth.saturating_add(1));
+            if ui
+                .add(egui::Slider::new(&mut selected, 0..=view.max_depth))
+                .changed()
+            {
+                view.fold_to(Some(selected));
+                ui.ctx().request_repaint();
+            }
+        });
 }
 
 /// What every row needs to draw itself.
@@ -1825,6 +3193,7 @@ fn show_row(
     list: &ListContext<'_>,
     row: &Row,
     last: bool,
+    inspected: bool,
     still_asking: &mut bool,
 ) -> Option<Action> {
     let (state, p) = (list.state, list.p);
@@ -1833,7 +3202,8 @@ fn show_row(
     if !ui.is_rect_visible(rect) {
         return None;
     }
-    let sense = if row.open.is_some() {
+    let is_leaf_process = row.open.is_none() && matches!(row.kind, RowKind::Process { .. });
+    let sense = if row.open.is_some() || is_leaf_process {
         Sense::click()
     } else {
         Sense::hover()
@@ -1842,6 +3212,10 @@ fn show_row(
     let hovered = resp.has_focus() || pointer_in(ui, rect);
     let bottom = if last { 7 } else { 0 };
     let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
+    if inspected {
+        ui.painter()
+            .rect_filled(rect, radius, p.accent.gamma_multiply(0.08));
+    }
     paint_hover(ui, p, resp.id, rect, radius, hovered);
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu);
@@ -1863,11 +3237,23 @@ fn show_row(
             p.foreground_muted
         };
         paint_icon(ui, chevron, Pos2::new(left, cy), 14.0, tint);
+    } else if is_leaf_process && (hovered || inspected) {
+        let dot_col = if inspected { p.accent_bright } else { p.foreground_extra_muted };
+        ui.painter().circle_filled(Pos2::new(left, cy), 2.2, dot_col);
     }
     left += 14.0;
 
-    let mut action = (resp.clicked() && row.open.is_some())
-        .then(|| Action::Toggle(row.key.clone()));
+    let mut action = if resp.clicked() {
+        if row.open.is_some() {
+            Some(Action::Toggle(row.key.clone()))
+        } else if is_leaf_process {
+            Some(Action::Inspect(row.key.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut right = columns.name;
     if !row.listening_ports.is_empty() && right - left >= 150.0 {
         let port_text = match row.listening_ports.as_slice() {
@@ -2236,6 +3622,119 @@ mod tests {
     }
 
     #[test]
+    fn resource_cards_switch_and_close_the_detail_panel() {
+        let mut state = state();
+        state.processes.snapshot.space = Some(DiskSpace { total: 1024, free: 512 });
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let p = state.palette;
+        let mut selected = None;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                show_summary(ui, &state, &p, GraphWindow::TwoMin, &mut selected);
+            });
+            if let Some(label) = selected {
+                let heading = format!("{label} details");
+                assert!(output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == heading)
+                }));
+                assert!(output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke == Stroke::new(2.0, p.accent))
+                }));
+            }
+            output.drop_without_applying_deltas();
+            selected
+        };
+        frame(Vec::new());
+        for (x, expected) in [(70.0, Some("CPU")), (820.0, Some("Network")), (820.0, None)] {
+            let pos = Pos2::new(x, 30.0);
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let selected = frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                if !pressed {
+                    assert_eq!(selected, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resource_history_shows_the_sample_under_the_pointer() {
+        let p = Palette::for_theme(ThemeKind::Light);
+        let tile = Tile {
+            label: "Disk used",
+            value: "4 TB".into(),
+            detail: String::new(),
+            foot: Foot::Meter(0.8, p.meter()),
+            graph: Some(TileGraph {
+                primary: vec![4096.0, 2048.0, 1024.0],
+                primary_color: p.meter(),
+                secondary: None,
+                y_max: 8192.0,
+                window: GraphWindow::TwoMin,
+                scrub: TileScrubKind::DiskUsedBase(0),
+            }),
+            tooltip: None,
+        };
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let draw = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| show_summary_history(ui, &p, &tile))
+        };
+        draw(Vec::new()).drop_without_applying_deltas();
+        let output = draw(vec![egui::Event::PointerMoved(Pos2::new(200.0, 70.0))]);
+        let has_text = |needle: &str| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(needle))
+            })
+        };
+        assert!(has_text("Sample 2 of 3"));
+        assert!(has_text("−2 KB"));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn disk_forecast_uses_elapsed_time_and_ignores_a_falling_trend() {
+        let start = std::time::Instant::now();
+        let samples = [0, 10, 25, 80].map(|seconds| {
+            (
+                start + std::time::Duration::from_secs(seconds),
+                DiskSpace {
+                    total: 100_000,
+                    free: 20_000 - seconds * 100,
+                },
+            )
+        });
+        let (rate, elapsed) = disk_growth(&samples).unwrap();
+        assert!((rate - 100.0).abs() < 0.001);
+        assert_eq!(elapsed, 80.0);
+        assert_eq!(disk_forecast(12_000, Some((rate, elapsed))), "About 2 min");
+        assert_eq!(disk_growth(&samples[..3]), None);
+        assert_eq!(
+            disk_forecast(12_000, Some((-rate, elapsed))),
+            "No fill time at the current trend"
+        );
+        assert_eq!(disk_forecast(0, None), "Full");
+    }
+
+    #[test]
     fn the_detail_of_a_tile_stands_on_the_baseline_of_its_figure() {
         let p = Palette::for_theme(ThemeKind::Light);
         let tile = Tile {
@@ -2249,7 +3748,9 @@ mod tests {
         for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
             for top in [40.0, 131.2] {
                 let rect = Rect::from_min_size(Pos2::new(20.0, top), Vec2::new(220.0, 84.0));
-                let baselines = text_baselines(ppp, |ui| paint_tile(ui, &p, rect, &tile));
+                let baselines = text_baselines(ppp, |ui| {
+                    paint_tile(ui, &p, rect, &tile, p.surface1, Stroke::new(1.0, p.border));
+                });
                 assert_eq!(baselines.len(), 3);
                 assert_eq!(baselines[1], baselines[2], "at {ppp}, {top}");
             }
@@ -2331,6 +3832,35 @@ mod tests {
         ];
         let expected: Vec<_> = expected.map(|(d, n, c)| (d, n.to_owned(), c)).into();
         assert_eq!(summary(&page)[..4], expected);
+    }
+
+    #[test]
+    fn folding_steps_through_visible_levels_and_expands_from_the_top() {
+        let state = state();
+        let mut page = ProcessPage {
+            agents_open: true,
+            ..Default::default()
+        };
+        for depth in (0..=3).rev() {
+            page.ensure_fresh(&state);
+            assert_eq!(page.max_depth, 4);
+            assert_eq!(page.deepest_open_level(), Some(depth));
+            page.fold_to(page.deepest_open_level());
+            page.ensure_fresh(&state);
+            assert_eq!(page.rows.iter().map(|row| row.depth).max(), Some(depth));
+        }
+
+        assert_eq!(page.deepest_open_level(), None);
+        page.fold_to(page.deepest_open_level());
+        page.ensure_fresh(&state);
+        assert_eq!(page.rows.iter().map(|row| row.depth).max(), Some(4));
+
+        page.fold_to(Some(1));
+        page.ensure_fresh(&state);
+        assert_eq!(page.rows.iter().map(|row| row.depth).max(), Some(1));
+        page.fold_to(Some(3));
+        page.ensure_fresh(&state);
+        assert_eq!(page.rows.iter().map(|row| row.depth).max(), Some(3));
     }
 
     #[test]

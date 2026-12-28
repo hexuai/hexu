@@ -180,6 +180,53 @@ fn show_loading(ui: &mut Ui, state: &AppState, p: &Palette) {
     ui.ctx().request_repaint();
 }
 
+fn storage_overview(ui: &mut Ui, state: &AppState, p: &Palette, listing: &Listing) {
+    let total: u64 = listing.totals.iter().map(|(_, bytes)| bytes).sum();
+    if total == 0 {
+        return;
+    }
+
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(format_memory(total)).color(p.foreground).strong());
+                ui.label(muted(p, "Measured on this computer"));
+            });
+            ui.add_space(4.0);
+            let (track, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
+            let mut counted = 0;
+            for (provider, bytes) in &listing.totals {
+                let x = |bytes: u64| track.left() + track.width() * (bytes as f64 / total as f64) as f32;
+                let left = x(counted);
+                counted += bytes;
+                let right = x(counted);
+                let segment = Rect::from_min_max(
+                    Pos2::new(left, track.top()),
+                    Pos2::new(right, track.bottom()),
+                );
+                ui.painter().rect_filled(segment, 2.0, identity_color(provider));
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for (provider, bytes) in &listing.totals {
+                    ui.horizontal(|ui| {
+                        let (swatch, _) =
+                            ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                        ui.painter().circle_filled(swatch.center(), 3.5, identity_color(provider));
+                        let name = provider_name(&state.providers, provider);
+                        ui.label(muted(p, format!("{name} {}", format_memory(*bytes))));
+                    });
+                }
+            });
+        });
+    ui.add_space(10.0);
+}
+
 pub fn show_agent_data(
     ui: &mut Ui,
     state: &AppState,
@@ -192,6 +239,7 @@ pub fn show_agent_data(
         show_loading(ui, state, p);
         return None;
     };
+    storage_overview(ui, state, p, listing);
     ui.horizontal(|ui| {
         let kinds = [
             (None, "All"),
@@ -202,14 +250,6 @@ pub fn show_agent_data(
         if let Some(kind) = segmented_control(ui, p, &kinds, page.kind()) {
             page.kind = kind;
             page.invalidate();
-        }
-        let total = |(provider, bytes): &(&'static str, u64)| {
-            format!("{} {}", provider_name(&state.providers, provider), format_memory(*bytes))
-        };
-        let totals: Vec<_> = listing.totals.iter().map(total).collect();
-        ui.add_space(4.0);
-        if ui.available_width() >= 160.0 {
-            ui.add(egui::Label::new(muted(p, totals.join(", "))).truncate());
         }
     });
     ui.add_space(10.0);

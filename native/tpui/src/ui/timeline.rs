@@ -4,7 +4,7 @@ use crate::motion;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
 use crate::protocol::{
-    AgentPermissionRequest, AgentStatus, AgentUsage, PermissionAction, PermissionAnswer, TodoItem, ToolCallDetail,
+    AgentMetric, AgentPermissionRequest, AgentStatus, AgentUsage, PermissionAction, PermissionAnswer, TodoItem, ToolCallDetail,
     WorkspaceDescriptor,
 };
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
@@ -18,6 +18,7 @@ use crate::ui::better_paseo::{
     resolve_tool_icon, thinking_name, tool_copy_text,
 };
 use crate::ui::composer::SIDE_MARGIN;
+use crate::ui::execution_timeline;
 use crate::ui::find;
 use crate::ui::question::{show_question, title};
 use crate::ui::settings;
@@ -82,10 +83,148 @@ enum TimelineAction {
     Toast(String),
 }
 
+#[derive(Clone, Default)]
+struct AssistantQuote {
+    row: Option<egui::Id>,
+    text: Option<Arc<str>>,
+    press: Option<Pos2>,
+    made_selection: bool,
+    pointer_row: Option<egui::Id>,
+    row_rendered: bool,
+    quote_held: bool,
+}
+
+impl AssistantQuote {
+    fn id(ctx: &egui::Context) -> egui::Id {
+        egui::Id::new(("assistant_quote", ctx.viewport_id()))
+    }
+
+    fn observe_row(ui: &Ui, row: egui::Id, body: Rect) {
+        let ctx = ui.ctx();
+        let id = Self::id(ctx);
+        let under_pointer = ui.rect_contains_pointer(body);
+        let active = ui.data_mut(|data| {
+            let selection = data.get_temp_mut_or_default::<Self>(id);
+            if under_pointer {
+                selection.pointer_row = Some(row);
+            }
+            let active = selection.row == Some(row);
+            selection.row_rendered |= active;
+            active
+        });
+        if active {
+            crate::render_cache::mark_dynamic_animation();
+        }
+    }
+
+    fn show_button(ui: &mut Ui, p: &Palette, row: egui::Id, source: &str) -> (Response, Option<String>) {
+        let id = Self::id(ui.ctx());
+        let selected = ui.data(|data| {
+            data.get_temp::<Self>(id)
+                .filter(|selection| selection.row == Some(row))
+                .and_then(|selection| selection.text)
+        });
+        let label = if selected.is_some() {
+            "Quote selection in the message box"
+        } else {
+            "Quote in the message box"
+        };
+        let quote = IconButton::new(Icon::Quote, label).small().show(ui, p);
+        if selected.is_some() && quote.is_pointer_button_down_on() {
+            ui.data_mut(|data| {
+                data.get_temp_mut_or_default::<Self>(id).quote_held = true;
+            });
+        }
+        let text = quote.clicked().then(|| selected.as_deref().unwrap_or(source).to_owned());
+        (quote, text)
+    }
+}
+
+#[derive(Default)]
+struct AssistantQuoteSelection;
+
+impl egui::Plugin for AssistantQuoteSelection {
+    fn debug_name(&self) -> &'static str {
+        "AssistantQuoteSelection"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx();
+        let id = AssistantQuote::id(ctx);
+        let (pressed, released, down, shift, pos, multi_click) = ui.input(|input| {
+            let pointer = &input.pointer;
+            let primary = egui::PointerButton::Primary;
+            (
+                pointer.any_pressed(),
+                pointer.button_released(primary),
+                pointer.primary_down(),
+                input.modifiers.shift,
+                pointer.interact_pos(),
+                pointer.button_double_clicked(primary) || pointer.button_triple_clicked(primary),
+            )
+        });
+        let has_selection = ctx
+            .with_plugin(|state: &mut egui::text_selection::LabelSelectionState| {
+                state.has_selection()
+            })
+            .unwrap_or(false);
+        // The label selection plugin runs first and publishes the rendered selection here.
+        let settled = if has_selection {
+            ctx.output(|output| {
+                output.commands.iter().rev().find_map(|command| match command {
+                    egui::OutputCommand::TextSelectionSettled(text) => Some(Arc::<str>::from(text.as_str())),
+                    _ => None,
+                })
+            })
+        } else {
+            None
+        };
+        let waiting_for_selection = ui.data_mut(|data| {
+            let selection = data.get_temp_mut_or_default::<AssistantQuote>(id);
+            let pointer_row = selection.pointer_row.take();
+            let row_rendered = std::mem::take(&mut selection.row_rendered);
+            // A press on the quote button deselects the label before the button's release.
+            if std::mem::take(&mut selection.quote_held) {
+                return false;
+            }
+            if pressed {
+                selection.text = None;
+                selection.row = if shift && selection.row != pointer_row {
+                    None
+                } else {
+                    pointer_row
+                };
+                selection.press = pos.filter(|_| down);
+                selection.made_selection = shift && down;
+            } else if !row_rendered {
+                selection.row = None;
+            }
+            if released {
+                // egui publishes the entire label when the caret has an empty range after a click.
+                selection.made_selection |= multi_click
+                    || selection.press.take().zip(pos).is_some_and(|(start, end)| start != end);
+            }
+            if released && selection.row != pointer_row {
+                selection.row = None;
+            }
+            if selection.row.is_none() || (!has_selection && !down) {
+                selection.row = None;
+                selection.text = None;
+            } else if selection.made_selection && let Some(text) = settled {
+                selection.text = (!text.trim().is_empty()).then_some(text);
+            }
+            released && selection.row.is_some() && selection.made_selection && selection.text.is_none()
+        });
+        if waiting_for_selection {
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// What rows need to draw themselves.
 #[derive(Clone)]
-struct RowContext<'a> {
-    p: &'a Palette,
+pub(super) struct RowContext<'a> {
+    pub(super) p: &'a Palette,
     agent_id: &'a str,
     agents: &'a HashMap<String, AgentEntry>,
     cwd: Option<&'a str>,
@@ -93,6 +232,7 @@ struct RowContext<'a> {
     model: Option<String>,
     thinking: Option<String>,
     usage: Option<&'a AgentUsage>,
+    session_metrics: &'a [AgentMetric],
     anim_time: f64,
     opts: TimelineOpts,
     /// The last turn has not ended: the agent works or waits for an answer.
@@ -104,10 +244,84 @@ struct RowContext<'a> {
     wanted_top: &'a Cell<Option<f32>>,
     /// The first row in view and its top.
     first: &'a Cell<Option<(u64, f32)>>,
+    anchor: &'a Anchor,
     /// Side-effect emitted by a Better Paseo control (open details, quote, copy toast).
     action: &'a RefCell<Option<TimelineAction>>,
     /// True only when the active Find bar has a non-empty query.
     find_active: bool,
+    execution_selection: &'a Cell<Option<u64>>,
+    execution_jump: &'a Cell<Option<u64>>,
+}
+
+/// Keeps what is in view in place. Rows out of sight get their real height when they come near the
+/// view, or change while nobody sees them.
+struct Anchor {
+    /// The row that was first in view, and how far its top was from the start of the rows.
+    before: Option<(u64, f32)>,
+    /// Where its top is now.
+    top: Cell<Option<f32>>,
+    rows_top: Cell<f32>,
+    /// Where the scrolled content starts.
+    content_top: Cell<f32>,
+}
+
+impl Anchor {
+    fn of(ui: &Ui, list: egui::Id) -> Self {
+        let before = ui.data(|d| d.get_temp(list.with("anchor")));
+        Self { before, top: Cell::new(None), rows_top: Cell::new(0.0), content_top: Cell::new(0.0) }
+    }
+
+    fn note(&self, row: u64, top: f32) {
+        if self.before.is_some_and(|(id, _)| id == row) {
+            self.top.set(Some(top));
+        }
+    }
+
+    /// Scrolls back to where a click opened or closed a row. The end that the view followed is
+    /// somewhere else since.
+    fn stay(&self, ui: &Ui, list: egui::Id, scroll: &egui::scroll_area::ScrollAreaOutput<()>) {
+        let offset = scroll.inner_rect.top() - self.content_top.get();
+        if (scroll.state.clamped_offset().y - offset).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(list.with("offset"), offset.max(0.0)));
+            ui.ctx().request_discard("a row opened at the end");
+        }
+    }
+
+    /// Scrolls by what the rows above the view have grown, unless it is not `steady`. A view that
+    /// `follows` the end is there already.
+    fn hold(
+        &self,
+        ui: &Ui,
+        list: egui::Id,
+        scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+        first: Option<(u64, f32)>,
+        steady: bool,
+        follows: bool,
+    ) {
+        if let Some(((_, before), top)) = self.before.zip(self.top.get()).filter(|_| steady) {
+            let grown = top - self.rows_top.get() - before;
+            if grown.abs() > 0.5 {
+                flow::grown_above(list, grown);
+                if !follows {
+                    let offset = (scroll.state.clamped_offset().y + grown).max(0.0);
+                    ui.data_mut(|d| d.insert_temp(list.with("offset"), offset));
+                }
+                ui.ctx().request_discard("rows above the view changed their height");
+            }
+        }
+        let id = list.with("anchor");
+        ui.data_mut(|d| match first {
+            Some((row, top)) => {
+                d.insert_temp(id, (row, top - self.rows_top.get()));
+            }
+            None => d.remove::<(u64, f32)>(id),
+        });
+    }
+}
+
+/// Where a list was told to scroll to in the last pass.
+fn given_offset(ui: &Ui, list: egui::Id) -> Option<f32> {
+    ui.data_mut(|d| d.remove_temp(list.with("offset")))
 }
 
 impl<'a> RowContext<'a> {
@@ -147,6 +361,56 @@ impl<'a> RowContext<'a> {
 /// The id of a permission request and its answer.
 type PermissionDecision = (String, PermissionAnswer);
 
+fn recent_agents(ui: &mut Ui, state: &mut AppState, p: &Palette, workspace: &str) {
+    let mut ids = state.workspace_agents(workspace);
+    let count = ids.len();
+    ids.sort_by_key(|id| std::cmp::Reverse(state.agents[id].updated_secs));
+    ids.truncate(4);
+    let width = (ui.available_width() - 40.0).min(420.0);
+    let height = ui_row(108.0 + 38.0 * ids.len() as f32);
+    ui.add_space(((ui.available_height() - height) * 0.45).max(0.0));
+    ui.vertical_centered(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new(width, height), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(egui::RichText::new("Recent agents")
+                .font(ui_font(Weight::Medium, 16.0)).color(p.foreground));
+            ui.add_space(10.0);
+            for id in ids {
+                let title = state.agents[&id].snapshot.display_title();
+                let (rect, response) = ui.allocate_exact_size(
+                    Vec2::new(width, ui_row(38.0)), Sense::click(),
+                );
+                let hot = response.hovered() || response.has_focus();
+                paint_hover(ui, p, response.id, rect, CornerRadius::same(6), hot);
+                let cy = rect.center().y;
+                paint_status_indicator(ui.painter(), Pos2::new(rect.left() + 14.0, cy),
+                    state.agent_status(&id), p, ui.input(|i| i.time));
+                paint_truncated_text(ui.painter(), rect.left() + 30.0, cy, width - 62.0,
+                    title, ui_font(Weight::Medium, 13.0), p.foreground);
+                paint_icon(ui, Icon::ChevronRight, Pos2::new(rect.right() - 15.0, cy),
+                    14.0, if hot { p.foreground } else { p.foreground_muted });
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+                if response.on_hover_text(title).clicked() {
+                    state.select_agent(id);
+                    return;
+                }
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let label = format!("Reopen all {count} tabs");
+                if TextButton::new(ButtonKind::Secondary, &label).show(ui, p).clicked() {
+                    state.reopen_tabs(workspace.to_owned());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(egui::RichText::new("/  Search").color(p.foreground_muted));
+                });
+            });
+        });
+    });
+}
+
 /// Fills the conversation area when there is no conversation to show.
 fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     match &state.connection {
@@ -156,7 +420,11 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     .workspaces
                     .get(&ws_id)
                     .map_or("this workspace", WorkspaceDescriptor::title_across_projects);
-                let agents = state.workspace_agents(&ws_id).len();
+                let agents = state.agents_in(&ws_id).len();
+                if agents > 1 && ui.available_width() >= 340.0 && ui.available_height() >= ui_row(300.0) {
+                    recent_agents(ui, state, p, &ws_id);
+                    return;
+                }
                 if agents > 0 {
                     let hint = format!("{ws_name} still has {}. Press / to search.", plural(agents, "agent"));
                     let label = if agents == 1 { "Reopen tab" } else { "Reopen tabs" };
@@ -227,6 +495,9 @@ pub fn show_timeline_for(
     pane_id: Option<u64>,
     is_active_pane: bool,
 ) {
+    if opts.quote_actions {
+        ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
+    }
     if is_active_pane
         && let Some((parent_id, subagent_id)) = state.viewing_provider_subagent.clone()
         && parent_id == agent_id
@@ -243,6 +514,8 @@ pub fn show_timeline_for(
         .unwrap_or_default();
     // An agent that waits for an answer is not working.
     let running = agent.is_some_and(|a| a.is_running()) && permissions.is_empty();
+    let overview_shown =
+        pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
     let timeline = state.timelines.get_mut(&agent_id);
     if let Some(tl) = &timeline
         && tl.rows.is_empty()
@@ -278,6 +551,12 @@ pub fn show_timeline_for(
         .floor();
     let side_pad = ((avail_w - content_w) * 0.5).floor();
     let (toggled, wanted_top, first) = (Cell::new(false), Cell::new(None), Cell::new(None));
+    let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
+    let anchor = Anchor::of(ui, list);
+    let profile_id = ui.make_persistent_id(("execution_selection", pane_id, &agent_id));
+    let selected_execution_row = ui.data(|data| data.get_temp(profile_id));
+    let execution_selection = Cell::new(selected_execution_row);
+    let execution_jump = Cell::new(None);
     let timeline_action = RefCell::new(None);
     let ctx = RowContext {
         p: &p,
@@ -290,6 +569,7 @@ pub fn show_timeline_for(
         }),
         thinking: agent.and_then(|a| thinking_name(&state.providers, a)),
         usage: agent.and_then(|a| a.last_usage.as_ref()),
+        session_metrics: agent.map_or(&[], |a| &a.session_metrics),
         anim_time,
         opts,
         live: running || !permissions.is_empty(),
@@ -297,8 +577,11 @@ pub fn show_timeline_for(
         wanted: tl.restoring.as_ref().map(|r| r.reading.row),
         wanted_top: &wanted_top,
         first: &first,
+        anchor: &anchor,
         action: &timeline_action,
         find_active: is_active_pane && state.find.open && !state.find.query.trim().is_empty(),
+        execution_selection: &execution_selection,
+        execution_jump: &execution_jump,
     };
     let mut decision = None;
     let now = ui.input(|i| i.time);
@@ -337,23 +620,36 @@ pub fn show_timeline_for(
         (tl.stick_to_bottom, tl.to_end_seq, std::mem::take(&mut tl.to_end))
     };
 
-    let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
+    let was_visible = flow::stays(list.with("visible"));
     if jump_to_end && flow::go_to_end(list) {
         jump_to_end = false;
     }
     if jump_to_end && is_active_pane {
         ScrollKey::End(1.0).set(ui.ctx());
     }
+    let can_restore = pane_id.is_none() || is_active_pane;
+    let restored = can_restore.then(|| tl.restoring.as_mut().and_then(|r| r.offset.take())).flatten();
+    let given = given_offset(ui, list);
+    // Output may have grown while the pane was hidden, even if egui stopped sticking mid-scroll.
+    let resume_at_end = !was_visible
+        && pane_stick
+        && !(can_restore && tl.restoring.is_some())
+        && given.is_none();
+    let offset = restored.or(given).or_else(|| {
+        if pane_stick && !resume_at_end {
+            flow::trail(ui, list)
+        } else {
+            None
+        }
+    });
     let mut area = match pane_id {
         Some(pid) => egui::ScrollArea::vertical().id_salt(("timeline_scroll", pid, &agent_id)),
         None => egui::ScrollArea::vertical().id_salt(("timeline_scroll", &agent_id)),
     }
-    .stick_to_bottom(pane_stick)
-    .animated(!ScrollKey::jumps(ui.ctx()))
+    .stick_to_bottom(pane_stick && offset.is_none())
+    .animated(!resume_at_end && !ScrollKey::jumps(ui.ctx()))
     .auto_shrink([false, false]);
-    let can_restore = pane_id.is_none() || is_active_pane;
-    let restored = can_restore.then(|| tl.restoring.as_mut().and_then(|r| r.offset.take())).flatten();
-    if let Some(offset) = restored.or_else(|| flow::trail(ui, list).filter(|_| pane_stick)) {
+    if let Some(offset) = offset {
         area = area.vertical_scroll_offset(offset);
     }
     let from = motion::mark(ui);
@@ -361,11 +657,13 @@ pub fn show_timeline_for(
         && tl.restoring.is_some()
         && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
     let scroll = area.show(ui, |ui| {
-            if jump_to_end && !is_active_pane {
+            if resume_at_end || (jump_to_end && !is_active_pane) {
                 ui.scroll_with_delta(Vec2::new(0.0, -1e6));
             }
             let room = if is_active_pane { find::make_room(ui, &mut state.find) } else { 0.0 };
             let top = ui.max_rect().min + Vec2::new(side_pad, 20.0 + room);
+            anchor.rows_top.set(top.y);
+            anchor.content_top.set(ui.max_rect().top());
             let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -397,10 +695,18 @@ pub fn show_timeline_for(
             }
         });
 
+    let steady = tl.restoring.is_none() && !toggled.get();
+    anchor.hold(ui, list, &scroll, first.get(), steady, pane_stick);
+    if toggled.get() && pane_stick {
+        anchor.stay(ui, list, &scroll);
+    }
     let view = scroll.inner_rect;
     let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     let offset = scroll.state.clamped_offset().y;
+    if resume_at_end && offset > 0.0 {
+        ui.ctx().request_discard("resuming at the timeline end");
+    }
     let end = scroll.content_size.y - view.height();
     flow::list(ui, list, from, &scroll);
     // What is still to go to the end counts as gone.
@@ -408,6 +714,9 @@ pub fn show_timeline_for(
     let wanted_top = wanted_top.get().map(|top| top - view.top());
     let wheeled = wheel_before && ui.rect_contains_pointer(view);
     let mut wants_older = false;
+    if execution_jump.get().is_some() {
+        tl.restoring = None;
+    }
     let restoring = can_restore && tl.restore_reading(ui, wanted_top, offset, end, wheeled);
     if !restoring {
         // Prefetch so scrolling up seldom waits.
@@ -434,7 +743,8 @@ pub fn show_timeline_for(
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
-    if scroll_to_bottom_button(ui, &p, button_at, below > 80.0) {
+    let range = scroll.content_size.y - view.height();
+    if scroll_to_bottom_button(ui, &p, list, button_at, below, range, &tl.rows) {
         if pane_state_id.is_some() {
             pane_stick = true;
             jump_to_end = true;
@@ -443,8 +753,39 @@ pub fn show_timeline_for(
         }
         ui.ctx().request_repaint();
     }
+    let rail_side = if overview_shown {
+        crate::ui::turn_rail::RailSide::Left
+    } else {
+        crate::ui::turn_rail::RailSide::Right
+    };
+    // The rail stands in the margin, so a conversation without one goes without the rail.
+    if side_pad >= crate::ui::turn_rail::MARGIN
+        && let Some(new_offset) = crate::ui::turn_rail::show_turn_rail(
+            ui,
+            &p,
+            scroll.id,
+            &tl.rows,
+            view,
+            scroll.content_size.y,
+            offset,
+            running,
+            rail_side,
+            anim_time,
+        )
+    {
+        tl.restoring = None;
+        ui.data_mut(|d| d.insert_temp(list.with("offset"), new_offset));
+        ui.ctx().request_repaint();
+        pane_stick = (scroll.content_size.y - view.height() - new_offset) <= 40.0;
+        if can_restore {
+            tl.stick_to_bottom = pane_stick;
+        }
+    }
     if let Some(id) = pane_state_id {
         ui.data_mut(|d| d.insert_temp(id, (pane_stick, seen_end_seq, jump_to_end)));
+    }
+    if execution_selection.get() != selected_execution_row {
+        save_execution_selection(ui, profile_id, execution_selection.get());
     }
 
     if tl.is_fetching_older() && offset < 24.0 {
@@ -588,6 +929,12 @@ fn show_provider_subagent_timeline(
     }
 
     let (toggled, wanted_top, first) = (Cell::new(false), Cell::new(None), Cell::new(None));
+    let list = egui::Id::unique(("timeline_flow", parent_id, subagent_id));
+    let anchor = Anchor::of(ui, list);
+    let profile_id = ui.make_persistent_id(("execution_selection", parent_id, subagent_id));
+    let selected_execution_row = ui.data(|data| data.get_temp(profile_id));
+    let execution_selection = Cell::new(selected_execution_row);
+    let execution_jump = Cell::new(None);
     let timeline_action = RefCell::new(None);
     let ctx = RowContext {
         p: &p,
@@ -598,6 +945,7 @@ fn show_provider_subagent_timeline(
         model: None,
         thinking: None,
         usage: None,
+        session_metrics: &[],
         anim_time,
         opts,
         live: running,
@@ -605,10 +953,12 @@ fn show_provider_subagent_timeline(
         wanted: None,
         wanted_top: &wanted_top,
         first: &first,
+        anchor: &anchor,
         action: &timeline_action,
         find_active: false,
+        execution_selection: &execution_selection,
+        execution_jump: &execution_jump,
     };
-    let list = egui::Id::unique(("timeline_flow", parent_id, subagent_id));
     if std::mem::take(&mut tl.to_end) && !flow::go_to_end(list) {
         ScrollKey::End(1.0).set(ui.ctx());
     }
@@ -617,12 +967,15 @@ fn show_provider_subagent_timeline(
         .stick_to_bottom(tl.stick_to_bottom)
         .animated(!ScrollKey::jumps(ui.ctx()))
         .auto_shrink([false, false]);
-    if let Some(offset) = flow::trail(ui, list).filter(|_| tl.stick_to_bottom) {
+    let trail = || flow::trail(ui, list).filter(|_| tl.stick_to_bottom);
+    if let Some(offset) = given_offset(ui, list).or_else(trail) {
         area = area.vertical_scroll_offset(offset);
     }
     let from = motion::mark(ui);
     let scroll = area.show(ui, |ui| {
         let top = ui.max_rect().min + Vec2::new(side_pad, 16.0);
+        anchor.rows_top.set(top.y);
+        anchor.content_top.set(ui.max_rect().top());
         let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -639,19 +992,27 @@ fn show_provider_subagent_timeline(
         let height = ui.clip_rect().height();
         scroll_with_key(ui, height, ui.min_rect().height() > height);
     });
+    anchor.hold(ui, list, &scroll, first.get(), !toggled.get(), tl.stick_to_bottom);
+    if toggled.get() && tl.stick_to_bottom {
+        anchor.stay(ui, list, &scroll);
+    }
     let view = scroll.inner_rect;
     let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     flow::list(ui, list, from, &scroll);
     let below = below - flow::trailed(ui, list, &scroll, tl.stick_to_bottom && !toggled.get());
     tl.stick_to_bottom = below <= 40.0 && !toggled.get();
+    if execution_selection.get() != selected_execution_row {
+        save_execution_selection(ui, profile_id, execution_selection.get());
+    }
     let fade_left = view.left() + side_pad - ROW_OUTSET;
     let fade_right = (view.left() + side_pad + content_w + ROW_OUTSET)
         .min(view.right() - SCROLL_BAR_SPACE);
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
-    if scroll_to_bottom_button(ui, &p, button_at, below > 80.0) {
+    let range = scroll.content_size.y - view.height();
+    if scroll_to_bottom_button(ui, &p, list, button_at, below, range, &tl.rows) {
         tl.go_to_end();
         ui.ctx().request_repaint();
     }
@@ -673,6 +1034,16 @@ fn show_provider_subagent_timeline(
     }
 }
 
+fn save_execution_selection(ui: &Ui, id: egui::Id, row: Option<u64>) {
+    ui.data_mut(|data| {
+        if let Some(row) = row {
+            data.insert_temp(id, row);
+        } else {
+            data.remove_temp::<u64>(id);
+        }
+    });
+}
+
 /// Fades rows out above the composer, which they would otherwise be cut off at.
 fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
     const HEIGHT: f32 = 16.0;
@@ -688,31 +1059,96 @@ fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
     ui.painter().add(Shape::mesh(mesh));
 }
 
-fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2, shown: bool) -> bool {
-    let id = ui.scope_id().with("scroll_to_bottom");
+#[derive(Clone, Copy, Default)]
+struct LatestReply {
+    tail: Option<u64>,
+    reply: Option<u64>,
+    unseen: bool,
+}
+
+impl LatestReply {
+    fn observe(&mut self, rows: &[TimelineRow], at_latest: bool) {
+        let tail = rows.last().map(|row| row.id);
+        if self.tail != tail {
+            let reply = rows.iter().rev().find_map(|row| {
+                if Some(row.id) == self.tail {
+                    Some(self.reply)
+                } else if matches!(row.kind, TimelineRowKind::Assistant { .. }) {
+                    Some(Some(row.id))
+                } else {
+                    None
+                }
+            }).flatten();
+            self.unseen |= self.tail.is_some() && reply.is_some() && self.reply != reply;
+            self.tail = tail;
+            self.reply = reply;
+        }
+        if at_latest {
+            self.unseen = false;
+        }
+    }
+}
+
+fn scroll_to_bottom_button(
+    ui: &Ui,
+    p: &Palette,
+    list: egui::Id,
+    center: Pos2,
+    below: f32,
+    scroll_range: f32,
+    rows: &[TimelineRow],
+) -> bool {
+    let id = list.with("scroll_to_bottom");
+    let unseen = ui.data_mut(|data| {
+        let latest = data.get_temp_mut_or_default::<LatestReply>(id);
+        latest.observe(rows, below <= 40.0);
+        latest.unseen
+    });
+    let shown = below > 80.0 || (unseen && below > 40.0);
     let opacity = flow::presence(id.with("shown"), shown);
     if opacity == 0.0 {
         return false;
     }
     let from = motion::mark(ui);
-    let rect = Rect::from_center_size(center, Vec2::splat(32.0));
-    let resp = ui.interact(rect, id, if shown { Sense::click() } else { Sense::empty() });
     let painter = ui.painter();
-    painter.circle(
-        center,
-        15.5,
-        p.surface2,
-        Stroke::new(1.0, p.border_accent),
-    );
+    let label = if unseen { "New reply" } else { "Jump to latest" };
+    let tint = if unseen { p.accent_foreground } else { p.foreground };
+    let galley = cached_no_wrap_galley(painter, label, ui_font(Weight::Medium, 12.0), tint);
+    let rect = Rect::from_center_size(center, Vec2::new(galley.size().x + 48.0, 32.0));
+    let resp = ui
+        .interact(rect, id, if shown { Sense::click() } else { Sense::empty() })
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if unseen { p.accent } else { p.surface2 };
+    let stroke = if resp.has_focus() { p.border_focus } else { p.border_accent };
+    let radius = CornerRadius::same(16);
+    painter.rect(rect, radius, fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
     let glow = motion::hover(id, resp.hovered());
-    painter.circle_filled(center, 15.0, hover_fill(p).gamma_multiply(glow));
-    let tint = p.foreground_muted.lerp_to_gamma(p.foreground, glow);
-    paint_icon(ui, Icon::ArrowDown, center, 16.0, tint);
+    painter.rect_filled(rect.shrink(1.0), radius, hover_fill(p).gamma_multiply(glow));
+    let arrow = Pos2::new(rect.left() + 17.0, center.y);
+    let progress = (1.0 - below / scroll_range.max(1.0)).clamp(0.0, 1.0);
+    let ring = if unseen { tint } else { p.accent };
+    painter.circle_stroke(arrow, 9.5, Stroke::new(1.5, ring.gamma_multiply(0.22)));
+    if progress > 0.0 {
+        let steps = (32.0 * progress).ceil() as usize;
+        let arc = (0..=steps)
+            .map(|i| {
+                let turns = progress * i as f32 / steps as f32 - 0.25;
+                arrow + Vec2::angled(turns * std::f32::consts::TAU) * 9.5
+            })
+            .collect();
+        painter.add(egui::Shape::line(arc, Stroke::new(1.5, ring)));
+    }
+    paint_icon(ui, Icon::ArrowDown, arrow, 13.0, tint);
+    let text_top = center.y - galley.size().y * 0.5;
+    painter.galley(Pos2::new(rect.left() + 34.0, text_top), galley, tint);
     flow::fade_since(ui, from, opacity);
     let clicked = resp.clicked();
-    let tip = "Scroll to the latest message";
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    tooltip(resp, p, tip, None);
+    let tip = if unseen { "New reply. Jump to latest" } else { "Jump to latest" };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, shown, tip));
+    if shown {
+        let percent = (progress * 100.0).floor();
+        tooltip(resp, p, &format!("{tip} · {percent:.0}% through conversation"), None);
+    }
     clicked
 }
 
@@ -797,12 +1233,26 @@ fn show_rows(
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
     let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
+    let latest_footer = if ctx.opts.rich_turn_footer {
+        let start = last_user.unwrap_or(0);
+        rows[start..]
+            .iter()
+            .rposition(|row| matches!(row.kind, TimelineRowKind::Assistant { .. }) || !row.turn_metrics.is_empty())
+            .map(|index| start + index)
+    } else {
+        None
+    };
     let clip = ui.clip_rect();
     let origin_x = ui.cursor().left();
     let avail_w = ui.available_width();
     let mut cur_y = ui.cursor().top();
     let mut skipped_space = 0.0_f32;
     let turn_header_h = ui_row(TOOL_ROW_HEIGHT);
+    const COLD_ROWS_PER_FRAME: usize = if cfg!(test) { 16 } else { 8 };
+    const COLD_ROW_BUDGET: std::time::Duration = std::time::Duration::from_micros(1500);
+    let cold_start = std::time::Instant::now();
+    let mut cold_measured = 0usize;
+    let mut cold_skipped = false;
 
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
@@ -868,7 +1318,10 @@ fn show_rows(
                 continue;
             }
         }
-        if hidden_by_steps(&rows[i].kind, ctx.opts.agent_steps) {
+        let jumping = ctx.execution_jump.get() == Some(rows[i].id);
+        let selected = ctx.execution_selection.get() == Some(rows[i].id);
+        let measured = ctx.opts.rich_turn_footer && !rows[i].turn_metrics.is_empty();
+        if !selected && !measured && hidden_by_steps(&rows[i].kind, ctx.opts.agent_steps) {
             i += 1;
             continue;
         }
@@ -878,25 +1331,49 @@ fn show_rows(
         let nested = i < nested_until;
         let last_h = rows[i].last_height;
         let row_top = cur_y + gap;
-        if !nested
-            && sent != Some(i)
-            && last_h > 4.0
-            && (row_top + last_h < clip.top() - 160.0 || row_top > clip.bottom() + 160.0)
-        {
+        let can_cull_cold = !nested && !jumping && sent != Some(i) && !ctx.find_active;
+        let cold_offscreen = last_h == 0.0
+            && can_cull_cold
+            && (row_top > clip.bottom() + 160.0 || row_top < clip.top() - 160.0);
+        let cold_budget_left = if cfg!(test) {
+            cold_measured < COLD_ROWS_PER_FRAME
+        } else {
+            cold_measured < COLD_ROWS_PER_FRAME && cold_start.elapsed() < COLD_ROW_BUDGET
+        };
+        let (cull_h, precomputed_shown, is_cold_skip) = if last_h > 4.0 {
+            (last_h, None, false)
+        } else if cold_offscreen && !cold_budget_left {
             let shown = grouped_row_count(rows, i, ctx);
+            (estimated_row_height(rows, i, shown, avail_w, &ctx.opts), Some(shown), true)
+        } else {
+            if cold_offscreen {
+                cold_measured += 1;
+            }
+            (0.0, None, false)
+        };
+        if !nested && !jumping
+            && sent != Some(i)
+            && cull_h > 4.0
+            && (row_top + cull_h < clip.top() - 160.0 || row_top > clip.bottom() + 160.0)
+        {
+            if is_cold_skip {
+                cold_skipped = true;
+            }
+            let shown = precomputed_shown.unwrap_or_else(|| grouped_row_count(rows, i, ctx));
             if ctx.find_active && shown == 1 {
-                let area = Rect::from_min_size(Pos2::new(origin_x, row_top), Vec2::new(avail_w, last_h));
+                let area = Rect::from_min_size(Pos2::new(origin_x, row_top), Vec2::new(avail_w, cull_h));
                 find::skip_row(rows[i].id, area);
             }
             last = Some((rows[i].id, row_top));
-            if ctx.first.get().is_none() && row_top + last_h > clip.top() {
+            if ctx.first.get().is_none() && row_top + cull_h > clip.top() {
                 ctx.first.set(last);
             }
             if ctx.wanted.is_some_and(|id| rows[i..i + shown].iter().any(|row| row.id == id)) {
                 ctx.wanted_top.set(Some(row_top));
             }
-            skipped_space += gap + last_h;
-            cur_y = row_top + last_h;
+            ctx.anchor.note(rows[i].id, row_top);
+            skipped_space += gap + cull_h;
+            cur_y = row_top + cull_h;
             i += shown;
             continue;
         }
@@ -906,10 +1383,18 @@ fn show_rows(
             skipped_space = 0.0;
         }
         let top = ui.cursor().top();
+        if jumping {
+            let row = &mut rows[i];
+            if let TimelineRowKind::ToolCall { expanded, .. } | TimelineRowKind::Reasoning { expanded, .. } = &mut row.kind {
+                *expanded = true;
+                remember_flag(&open_key(row.id), true);
+            }
+            ui.scroll_to_rect(Rect::from_min_size(Pos2::new(origin_x, top), Vec2::splat(1.0)), Some(Align::Center));
+        }
         let flying = (sent == Some(i)).then(|| motion::mark(ui));
         let turn = Turn {
             start_secs: turn_start_secs,
-            is_latest: last_user.is_none_or(|user| i >= user),
+            is_latest: latest_footer == Some(i),
         };
         let shown = if nested {
             let area = ui.available_rect_before_wrap();
@@ -935,6 +1420,7 @@ fn show_rows(
         if ctx.wanted.is_some_and(|id| rows[i..i + shown].iter().any(|row| row.id == id)) {
             ctx.wanted_top.set(Some(top));
         }
+        ctx.anchor.note(rows[i].id, top);
         i += shown;
         if nested && i >= nested_until {
             let x = (ui.max_rect().left() + ICON_X).floor() + 0.5;
@@ -944,6 +1430,10 @@ fn show_rows(
     }
     if skipped_space > 0.0 {
         ui.add_space(skipped_space);
+    }
+    if cold_skipped {
+        crate::render_cache::mark_dynamic_animation();
+        ui.ctx().request_repaint();
     }
     // With all rows above the view, someone reads the request below them.
     if ctx.first.get().is_none() {
@@ -961,31 +1451,86 @@ fn show_rows(
     }
 }
 
+/// Fast O(1) height estimate for an unmeasured offscreen row so first-frame switches to large
+/// cached conversations only shape the visible viewport instead of every row in history.
+fn estimated_row_height(
+    rows: &[TimelineRow],
+    i: usize,
+    shown: usize,
+    avail_w: f32,
+    opts: &TimelineOpts,
+) -> f32 {
+    let row_h = ui_row(TOOL_ROW_HEIGHT);
+    if shown > 1 {
+        let expanded = rows[i..i + shown]
+            .iter()
+            .filter(|r| matches!(r.kind, TimelineRowKind::ToolCall { expanded: true, .. }))
+            .count();
+        return row_h + expanded as f32 * 96.0;
+    }
+    let line_h = (opts.content_font_size * 1.45).max(16.0);
+    let chars_per_line = (avail_w / (opts.content_font_size * 0.56).max(6.0)).max(20.0);
+    let estimate_text = |text: &str, width_ratio: f32| -> f32 {
+        let cpl = (chars_per_line * width_ratio).max(16.0);
+        let mut lines = 0usize;
+        for line in text.split('\n') {
+            lines += (line.len() as f32 / cpl).ceil().max(1.0) as usize;
+            if lines >= 120 {
+                break;
+            }
+        }
+        lines.max(1) as f32 * line_h
+    };
+    match &rows[i].kind {
+        TimelineRowKind::User { text, image_count, .. } => {
+            let imgs = if *image_count > 0 { 22.0 } else { 0.0 };
+            (estimate_text(text, 0.80) + 20.0 + imgs).max(38.0)
+        }
+        TimelineRowKind::Assistant { md, .. } => {
+            (estimate_text(&md.source, 1.0) + FOOTER_HEIGHT + 8.0).max(44.0)
+        }
+        TimelineRowKind::Reasoning { md, expanded } => {
+            if *expanded || opts.auto_expand_reasoning {
+                row_h + estimate_text(&md.source, 0.95) + 12.0
+            } else {
+                row_h
+            }
+        }
+        TimelineRowKind::ToolCall { expanded, .. } => {
+            if *expanded { row_h + 120.0 } else { row_h }
+        }
+        TimelineRowKind::Todo { items } => (36.0 + items.len() as f32 * 24.0).max(48.0),
+        TimelineRowKind::Error { message } | TimelineRowKind::Notification { message, .. } => {
+            (estimate_text(message, 0.9) + 24.0).max(40.0)
+        }
+        TimelineRowKind::Marker { .. } => 28.0,
+    }
+}
+
 /// Number of consecutive rows consumed by a non-nested row at `i` (matches `show_next_row`).
 fn grouped_row_count(rows: &[TimelineRow], i: usize, ctx: &RowContext<'_>) -> usize {
-    match ctx.opts.agent_steps {
-        Some(AgentStepsLevel::Simple) => 1,
+    let selected = ctx.execution_selection.get();
+    let groupable = |row: &&TimelineRow| {
+        selected != Some(row.id) && (!ctx.opts.rich_turn_footer || row.turn_metrics.is_empty())
+    };
+    let count = match ctx.opts.agent_steps {
+        Some(AgentStepsLevel::Simple) => return 1,
         Some(AgentStepsLevel::Standard) => {
-            if is_work_card_tool(&rows[i]) {
-                rows[i..].iter().take_while(|r| is_work_card_tool(r)).count().max(1)
-            } else {
-                1
-            }
+            rows[i..].iter().take_while(groupable).take_while(|r| is_work_card_tool(r)).count()
         }
         Some(AgentStepsLevel::Detailed) | None => {
-            if ctx.opts.display != ChatDisplay::Full
-                && matches!(rows[i].kind, TimelineRowKind::ToolCall { .. })
-            {
+            if ctx.opts.display != ChatDisplay::Full {
                 rows[i..]
                     .iter()
+                    .take_while(groupable)
                     .take_while(|row| matches!(row.kind, TimelineRowKind::ToolCall { .. }))
                     .count()
-                    .max(1)
             } else {
                 1
             }
         }
-    }
+    };
+    count.max(1)
 }
 
 /// Whether the agent steps level leaves a row out of the conversation.
@@ -1006,7 +1551,7 @@ fn hidden_by_steps(kind: &TimelineRowKind, level: Option<AgentStepsLevel>) -> bo
 #[derive(Clone, Copy)]
 struct Turn {
     start_secs: Option<i64>,
-    /// No message from the user comes after it.
+    /// This row hosts the latest reply details.
     is_latest: bool,
 }
 
@@ -1025,7 +1570,7 @@ fn show_next_row(
         Some(AgentStepsLevel::Simple) => {}
         Some(AgentStepsLevel::Standard) => {
             if !nested && is_work_card_tool(&rows[i]) {
-                let count = rows[i..].iter().take_while(|r| is_work_card_tool(r)).count();
+                let count = grouped_row_count(rows, i, ctx);
                 if count > 1 {
                     let top = ui.cursor().top();
                     let clip = ui.clip_rect();
@@ -1036,7 +1581,7 @@ fn show_next_row(
                         ui.add_space(last_h);
                     } else {
                         show_work_card(ui, &mut rows[i..i + count], ctx);
-                        rows[i].last_height = (ui.cursor().top() - top).max(0.0);
+                        rows[i].last_height = (ui.cursor().top() - top).max(0.5);
                     }
                     return count;
                 }
@@ -1044,9 +1589,7 @@ fn show_next_row(
         }
         Some(AgentStepsLevel::Detailed) | None => {
             if ctx.opts.display != ChatDisplay::Full && !nested {
-                let is_tool =
-                    |row: &&TimelineRow| matches!(row.kind, TimelineRowKind::ToolCall { .. });
-                let count = rows[i..].iter().take_while(is_tool).count();
+                let count = grouped_row_count(rows, i, ctx);
                 if count > 1 {
                     let top = ui.cursor().top();
                     let clip = ui.clip_rect();
@@ -1057,14 +1600,15 @@ fn show_next_row(
                         ui.add_space(last_h);
                     } else {
                         show_tool_group(ui, &mut rows[i..i + count], ctx);
-                        rows[i].last_height = (ui.cursor().top() - top).max(0.0);
+                        rows[i].last_height = (ui.cursor().top() - top).max(0.5);
                     }
                     return count;
                 }
             }
         }
     }
-    let ends_turn = !rows.get(i + 1).is_some_and(|next| {
+    let measured = ctx.opts.rich_turn_footer && !rows[i].turn_metrics.is_empty();
+    let ends_turn = measured || !rows.get(i + 1).is_some_and(|next| {
         matches!(
             next.kind,
             TimelineRowKind::Assistant { .. }
@@ -1077,7 +1621,8 @@ fn show_next_row(
     let row = &mut rows[i];
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
-    if row.last_height > 4.0
+    if ctx.execution_jump.get() != Some(row.id)
+        && row.last_height > 4.0
         && (top + row.last_height < clip.top() - 160.0 || top > clip.bottom() + 160.0)
     {
         if ctx.find_active {
@@ -1090,8 +1635,30 @@ fn show_next_row(
             (Some(start), Some(end)) if end > start => Some(end - start),
             _ => None,
         };
-        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, turn.is_latest);
-        row.last_height = (ui.cursor().top() - top).max(0.0);
+        show_row(ui, row, ctx, measured || (ends_turn && !(last && running)), worked_secs, turn.is_latest);
+        if matches!(row.kind, TimelineRowKind::User { .. }) {
+            let downstream = &rows[i + 1..];
+            let end = downstream.iter().position(|row| matches!(row.kind, TimelineRowKind::User { .. }));
+            let turn_rows = &downstream[..end.unwrap_or(downstream.len())];
+            let active = end.is_none() && ctx.live;
+            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active) {
+                execution_timeline::Action::Jump(row) => {
+                    remember(&turn_key(rows[i].id), true);
+                    ctx.execution_selection.set(Some(row));
+                    ctx.execution_jump.set(Some(row));
+                    ctx.toggled.set(true);
+                }
+                execution_timeline::Action::Close => {
+                    if ctx.execution_selection.get().is_some_and(|id| turn_rows.iter().any(|row| row.id == id)) {
+                        ctx.execution_selection.set(None);
+                    }
+                    ctx.toggled.set(true);
+                }
+                execution_timeline::Action::Open => ctx.toggled.set(true),
+                execution_timeline::Action::None => {}
+            }
+        }
+        rows[i].last_height = (ui.cursor().top() - top).max(0.5);
     }
     1
 }
@@ -1186,22 +1753,33 @@ fn show_row(
     match &mut row.kind {
         TimelineRowKind::User { text, image_count, .. } => {
             find::enter_row(Some(row.id));
-            show_user_message(ui, text, *image_count, &row.time, ctx);
+            show_user_message(ui, row.id, text, *image_count, &row.time, ctx);
             find::enter_row(None);
         }
         TimelineRowKind::Assistant { md, .. } => {
+            let top = ui.cursor().left_top();
+            let width = ui.available_width();
             find::enter_row(Some(row.id));
             md.render(ui, p, ctx.md_style(), ctx.cwd);
             find::enter_row(None);
+            let quote_row = ui.make_persistent_id(("assistant_quote", ctx.agent_id, row.id));
+            if ctx.opts.quote_actions {
+                let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
+                AssistantQuote::observe_row(ui, quote_row, body);
+            }
             if with_footer {
                 ui.add_space(6.0);
-                show_message_footer(ui, ctx, &md.source, &row.time, worked_secs, latest);
+                show_message_footer(ui, ctx, row.id, quote_row, &md.source, &row.time, worked_secs, latest, &row.turn_metrics);
             }
         }
         TimelineRowKind::Reasoning { md, expanded } => {
             show_reasoning(ui, row.id, md, expanded, ctx);
         }
-        TimelineRowKind::ToolCall { .. } => show_tool_call(ui, row, ctx),
+        TimelineRowKind::ToolCall { .. } => {
+            if ctx.execution_selection.get() == Some(row.id) || !hidden_by_steps(&row.kind, ctx.opts.agent_steps) {
+                show_tool_call(ui, row, ctx);
+            }
+        }
         TimelineRowKind::Todo { items } => show_todo(ui, items, ctx),
         TimelineRowKind::Error { message } => {
             notice(ui, p, Icon::CircleAlert, Tone::Danger, message);
@@ -1217,69 +1795,109 @@ fn show_row(
         }
         TimelineRowKind::Marker { icon, text } => show_marker(ui, p, *icon, text),
     }
+    if ctx.opts.rich_turn_footer && !row.turn_metrics.is_empty()
+        && !matches!(row.kind, TimelineRowKind::Assistant { .. })
+    {
+        ui.horizontal(|ui| {
+            show_metrics_button(ui, ctx, row.id, &row.turn_metrics, latest && !ctx.live);
+            ui.label(time_text(ctx.p, &metric_summary(&row.turn_metrics)));
+        });
+    }
 }
 
-/// A bubble on the right, no wider than its text needs.
 fn show_user_message(
     ui: &mut Ui,
+    row_id: u64,
     text: &str,
     image_count: usize,
     time: &str,
     ctx: &RowContext<'_>,
 ) {
-    const PAD_X: f32 = 14.0;
-    const PAD_Y: f32 = 10.0;
+    const PAD_X: i8 = 14;
+    const PAD_Y: i8 = 10;
     let p = ctx.p;
     let column = ui.available_width();
-    let max_text = (column * 0.82).clamp(120.0, 640.0) - 2.0 * PAD_X;
-    let body = Weight::Regular.font_id(ctx.opts.content_font_size);
-    let galley = wrapped_galley(ui, text, body, p.foreground, max_text);
+    let markdown = crate::markdown::may_have_code_markup(text);
+    let frame = egui::Frame::new()
+        .inner_margin(Margin::symmetric(PAD_X, PAD_Y))
+        .corner_radius(CornerRadius {
+            nw: 16,
+            ne: 5,
+            sw: 16,
+            se: 16,
+        })
+        .fill(if markdown { p.surface1 } else { p.surface2 })
+        .stroke(Stroke::new(1.0, p.border));
+    let margins = frame.total_margin().sum().x;
+    let max_text = ((column * 0.82).clamp(120.0, 640.0).min(column) - margins).max(1.0);
+    let style = ctx.md_style();
+    let parsed = markdown.then(|| cached_markdown(ui, ui.scope_id().with(row_id), text));
+    let mut parsed = parsed
+        .as_ref()
+        .map(|parsed| parsed.lock().unwrap_or_else(PoisonError::into_inner));
+    let paragraph = parsed
+        .as_mut()
+        .and_then(|md| md.single_paragraph_galley(ui, p, style.font_size, max_text));
+    let galley = (!markdown && !text.is_empty()).then(|| {
+        let body = Weight::Regular.font_id(ctx.opts.content_font_size);
+        wrapped_galley(ui, text, body, p.foreground, max_text)
+    });
     let images = (image_count > 0).then(|| {
         let label = plural(image_count, "image");
         ui.painter()
             .layout_no_wrap(label, ui_font(Weight::Regular, 12.0), p.foreground_muted)
     });
-    let text_h = if text.is_empty() { 0.0 } else { galley.size().y };
-    let images_h = match (&images, text.is_empty()) {
-        (None, _) => 0.0,
-        (Some(_), true) => 18.0,
-        (Some(_), false) => 24.0,
+    let text_width = match (&paragraph, &galley) {
+        (Some(g), _) | (_, Some(g)) => g.size().x,
+        _ if markdown => max_text,
+        _ => 0.0,
     };
-    let inner_w = images
-        .as_ref()
-        .map_or(0.0, |g| g.size().x + 20.0)
-        .max(galley.size().x);
-    let size = Vec2::new(inner_w + 2.0 * PAD_X, text_h + images_h + 2.0 * PAD_Y).ceil();
-
-    let row_h = size.y + 4.0 + FOOTER_HEIGHT;
-    let (row, _) = ui.allocate_exact_size(Vec2::new(column, row_h), Sense::hover());
-    let bubble = Rect::from_min_size(Pos2::new(row.right() - size.x, row.top()), size);
-    ui.painter().rect(
-        bubble,
-        CornerRadius {
-            nw: 16,
-            ne: 5,
-            sw: 16,
-            se: 16,
-        },
-        p.surface2,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
+    let inner_w = text_width.max(images.as_ref().map_or(0.0, |g| g.size().x + 34.0));
+    let top = ui.cursor().top();
+    let right = ui.cursor().left() + column;
+    let bubble_left = right - inner_w - margins;
+    let mut bubble = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("user_message", row_id))
+            .max_rect(Rect::from_min_max(
+                Pos2::new(bubble_left, top),
+                Pos2::new(right, f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
     );
-    let inner = bubble.shrink2(Vec2::new(PAD_X, PAD_Y));
-    if !text.is_empty() {
-        let slot = find::slot(ui);
-        label_at(ui, inner.min, Arc::clone(&galley));
-        find::mark(ui, slot, inner.min, &galley);
-    }
-    if let Some(label) = images {
-        let cy = inner.bottom() - 9.0;
-        let icon_at = Pos2::new(inner.left() + 7.0, cy);
-        paint_icon(ui, Icon::Image, icon_at, 14.0, p.foreground_muted);
-        let at = Pos2::new(inner.left() + 20.0, row_galley_top(ui.painter(), cy, &label));
-        ui.painter().galley(at, label, p.foreground_muted);
-    }
+    let shown = frame.show(&mut bubble, |ui| {
+        ui.set_min_width(inner_w);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if let Some(md) = parsed.as_mut() {
+            if let Some(galley) = paragraph {
+                md.render_single_paragraph(ui, p, galley, ctx.cwd);
+            } else {
+                md.render(ui, p, style, ctx.cwd);
+            }
+        } else if let Some(galley) = galley {
+            let slot = find::slot(ui);
+            let label = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
+            find::mark(ui, slot, label.rect.min, &galley);
+        }
+        if let Some(label) = images {
+            if !text.is_empty() {
+                ui.add_space(8.0);
+            }
+            let (rect, _) = ui.allocate_exact_size(
+                Vec2::new(label.size().x + 34.0, 24.0),
+                Sense::hover(),
+            );
+            ui.painter().rect_filled(rect, CornerRadius::same(12), p.surface3);
+            let cy = rect.center().y;
+            let icon_at = Pos2::new(rect.left() + 13.0, cy);
+            paint_icon(ui, Icon::Image, icon_at, 14.0, p.foreground_muted);
+            let at = Pos2::new(rect.left() + 25.0, row_galley_top(ui.painter(), cy, &label));
+            ui.painter().galley(at, label, p.foreground_muted);
+        }
+    });
 
+    let row_h = shown.response.rect.bottom() - top + 4.0 + FOOTER_HEIGHT;
+    let (row, _) = ui.allocate_exact_size(Vec2::new(column, row_h), Sense::hover());
     if pointer_in(ui, row) {
         let footer = Rect::from_min_max(
             Pos2::new(row.left(), row.bottom() - FOOTER_HEIGHT),
@@ -1292,7 +1910,21 @@ fn show_user_message(
         );
         child.spacing_mut().item_spacing.x = 4.0;
         copy_button(&mut child, p, "Copy message", text);
+        if !text.is_empty() {
+            quote_button(&mut child, ctx, text);
+        }
         child.label(time_text(p, time));
+    }
+}
+
+fn quote_button(ui: &mut Ui, ctx: &RowContext<'_>, source: &str) {
+    if ctx.opts.quote_actions
+        && IconButton::new(Icon::Quote, "Quote in the message box")
+            .small()
+            .show(ui, ctx.p)
+            .clicked()
+    {
+        *ctx.action.borrow_mut() = Some(TimelineAction::Quote(source.to_owned()));
     }
 }
 
@@ -1305,10 +1937,13 @@ fn time_text(p: &Palette, time: &str) -> egui::RichText {
 fn show_message_footer(
     ui: &mut Ui,
     ctx: &RowContext<'_>,
+    row_id: u64,
+    quote_row: egui::Id,
     source: &str,
     time: &str,
     worked_secs: Option<i64>,
     latest: bool,
+    metrics: &[AgentMetric],
 ) {
     let p = ctx.p;
     let size = Vec2::new(ui.available_width(), FOOTER_HEIGHT);
@@ -1324,31 +1959,37 @@ fn show_message_footer(
     child.spacing_mut().item_spacing.x = 2.0;
     copy_button(&mut child, p, "Copy message", source);
     if ctx.opts.quote_actions
-        && IconButton::new(Icon::Quote, "Quote in the message box")
-            .small()
-            .show(&mut child, p)
-            .clicked()
+        && let (_, Some(text)) = AssistantQuote::show_button(&mut child, p, quote_row, source)
     {
-        *ctx.action.borrow_mut() = Some(TimelineAction::Quote(source.to_owned()));
+        *ctx.action.borrow_mut() = Some(TimelineAction::Quote(text));
+    }
+    let measured = ctx.opts.rich_turn_footer && !metrics.is_empty();
+    if measured {
+        show_metrics_button(&mut child, ctx, row_id, metrics, latest && !ctx.live);
     }
     child.add_space(4.0);
 
     let mut parts = vec![(None, time.to_owned())];
-    if let Some(secs) = worked_secs.filter(|secs| *secs > 0) {
+    if let Some(secs) = worked_secs.filter(|secs| *secs > 0)
+        && !(measured && metrics.iter().any(|metric| metric.label.eq_ignore_ascii_case("Elapsed")))
+    {
         parts.push((None, format!("Worked for {}", format_duration_secs(secs))));
     }
-    // The daemon only tells the model and usage an agent has now.
-    let details = ctx.opts.rich_turn_footer && latest;
-    if details && let Some(model) = &ctx.model {
+    if measured {
+        parts.extend(summary_metrics(metrics).filter(|(_, text)| !text.is_empty()));
+    }
+    let details = ctx.opts.rich_turn_footer && latest && !ctx.live
+        && (!measured || metrics.iter().all(|m| m.label.eq_ignore_ascii_case("Model")));
+    if details && !measured && let Some(model) = &ctx.model {
         parts.push((ctx.provider.map(Icon::for_provider), model.clone()));
         parts.extend(ctx.thinking.clone().map(|thinking| (None, thinking)));
     }
-    let tokens = ctx.usage.map_or(0, |u| u.input_tokens.unwrap_or(0) + u.output_tokens.unwrap_or(0));
+    let tokens = ctx.usage.map_or(0, |u| u.input_tokens.unwrap_or(0).saturating_add(u.output_tokens.unwrap_or(0)));
     if details && tokens > 0 {
-        parts.push((None, format!("{} tokens", format_tokens(tokens))));
+        parts.push((None, format!("{} tokens reported", format_tokens(tokens))));
     }
     if details && let Some(cost) = ctx.usage.and_then(|u| u.total_cost_usd).filter(|c| *c > 0.0) {
-        parts.push((None, format_cost(cost)));
+        parts.push((None, format!("{} reported", format_cost(cost))));
     }
     let color = p.foreground_extra_muted;
     let mut x = child.cursor().left();
@@ -1386,9 +2027,77 @@ fn show_message_footer(
         if !tip.is_empty() {
             let id = ui.scope_id().with(("footer_usage", row.top() as i64));
             let resp = ui.interact(line.with_max_x(x), id, Sense::hover());
-            tooltip(resp, p, &format!("Tokens: {}", tip.join(", ")), None);
+            tooltip(resp, p, &format!("Latest reported usage · {}", tip.join(", ")), None);
         }
     }
+}
+
+fn summary_metrics(metrics: &[AgentMetric]) -> impl Iterator<Item = (Option<Icon>, String)> + '_ {
+    ["Elapsed", "Tokens", "Speed", "Cache", "Cost", "Model"]
+        .into_iter()
+        .filter_map(|label| {
+            let metric = metrics.iter().find(|m| m.label.eq_ignore_ascii_case(label))?;
+            let value = match label {
+                "Cache" => format!("{} cached", metric.value),
+                _ => metric.value.clone(),
+            };
+            Some((None, value))
+        })
+}
+
+fn metric_summary(metrics: &[AgentMetric]) -> String {
+    summary_metrics(metrics).map(|(_, value)| value).collect::<Vec<_>>().join(" · ")
+}
+
+fn show_metrics_button(
+    ui: &mut Ui,
+    ctx: &RowContext<'_>,
+    row_id: u64,
+    metrics: &[AgentMetric],
+    show_last_usage: bool,
+) {
+    let response = IconButton::new(Icon::Gauge, "Turn statistics").small().show(ui, ctx.p);
+    egui::Popup::menu(&response).id(ui.make_persistent_id(("turn_metrics", row_id))).show(|ui| {
+        ui.label(egui::RichText::new("Turn statistics").strong());
+        show_metric_table(ui, ctx.p, "turn", metrics);
+        if show_last_usage && let Some(usage) = ctx.usage {
+            let context = match (usage.context_window_used_tokens, usage.context_window_max_tokens) {
+                (Some(used), Some(max)) => Some(format!("{} / {} tokens", format_tokens(used), format_tokens(max))),
+                (Some(used), None) => Some(format!("{} tokens", format_tokens(used))),
+                _ => None,
+            };
+            if let Some(context) = context {
+                ui.separator();
+                ui.label(egui::RichText::new("Latest context window").strong());
+                ui.label(context);
+            }
+        }
+        if !ctx.session_metrics.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new("Current session totals").strong());
+            show_metric_table(ui, ctx.p, "session", ctx.session_metrics);
+        }
+    });
+}
+
+fn show_metric_table(ui: &mut Ui, p: &Palette, id: &str, metrics: &[AgentMetric]) {
+    egui::Grid::new(("metric_table", id)).show(ui, |ui| {
+        for metric in metrics {
+            ui.label(&metric.label);
+            let tone = match metric.tone.as_deref() {
+                Some("ok") => Some(Tone::Success),
+                Some("warning") => Some(Tone::Warning),
+                Some("danger") => Some(Tone::Danger),
+                _ => None,
+            };
+            let mut value = egui::RichText::new(&metric.value);
+            if let Some(tone) = tone {
+                value = value.color(tone.color(p));
+            }
+            ui.label(value);
+            ui.end_row();
+        }
+    });
 }
 
 /// Whether a row joins its neighbours in a work card.
@@ -1683,18 +2392,18 @@ fn work_card_row(
 }
 
 /// The parts of a [`row_header`].
-struct RowHeader<'a> {
-    icon: Icon,
-    label: &'a str,
+pub(super) struct RowHeader<'a> {
+    pub(super) icon: Icon,
+    pub(super) label: &'a str,
     /// Monospaced text after the label, such as a command or a path.
-    summary: &'a str,
+    pub(super) summary: &'a str,
     /// The summary is a path, which keeps its end when it is too long.
-    is_path: bool,
+    pub(super) is_path: bool,
     /// Plain text after the label.
-    note: &'a str,
-    diff_stats: (usize, usize),
-    running: bool,
-    failed: bool,
+    pub(super) note: &'a str,
+    pub(super) diff_stats: (usize, usize),
+    pub(super) running: bool,
+    pub(super) failed: bool,
 }
 
 /// A row that opens a bordered card under itself.
@@ -1816,7 +2525,7 @@ fn expandable_with_menu(
 
 /// A row that shows or hides something on click. `in_card` makes it the top of an open card. With
 /// `has_button` a hovered row leaves its right end to a button.
-fn row_header(
+pub(super) fn row_header(
     ui: &mut Ui,
     ctx: &RowContext<'_>,
     header: &RowHeader<'_>,
@@ -2312,11 +3021,14 @@ impl DetailStyle<'_> {
     }
 }
 
-/// Shows `text` as markdown, which is parsed the first time.
-fn show_markdown(ui: &mut Ui, p: &Palette, text: &str, style: MdStyle, cwd: Option<&str>) {
-    let id = ui.scope_id().with(("markdown", text));
+fn cached_markdown(ui: &Ui, scope: egui::Id, text: &str) -> Arc<Mutex<CachedMarkdown>> {
+    let id = scope.with(("markdown", text));
     let parse = || Arc::new(Mutex::new(CachedMarkdown::from_text(text.to_owned())));
-    let parsed = ui.data_mut(|data| data.get_temp_mut_or_insert_with(id, parse).clone());
+    ui.data_mut(|data| data.get_temp_mut_or_insert_with(id, parse).clone())
+}
+
+pub(super) fn show_markdown(ui: &mut Ui, p: &Palette, text: &str, style: MdStyle, cwd: Option<&str>) {
+    let parsed = cached_markdown(ui, ui.scope_id(), text);
     let mut parsed = parsed.lock().unwrap_or_else(PoisonError::into_inner);
     ui.scope(|ui| parsed.render(ui, p, style, cwd));
 }
@@ -2810,12 +3522,67 @@ mod tests {
     use crate::ui::widgets::show_with_end_fades;
     use serde_json::json;
 
+    #[test]
+    fn recent_agents_show_the_four_latest_in_order() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for i in 1..=5 {
+            let snapshot = crate::protocol::AgentSnapshot {
+                id: format!("recent-{i}"),
+                title: Some(format!("Task {i}")),
+                workspace_id: Some("recent".into()),
+                ..Default::default()
+            };
+            let mut entry = AgentEntry::from_snapshot(snapshot, None);
+            entry.updated_secs = Some(i);
+            state.agents.insert(entry.snapshot.id.clone(), entry);
+        }
+        state.rebuild_sorted_agents();
+        for theme in [crate::theme::ThemeKind::Light, crate::theme::ThemeKind::PaseoDark] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 320.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                recent_agents(ui, &mut state, &Palette::for_theme(theme), "recent");
+            });
+            output.textures_delta.clear();
+            let titles = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text().starts_with("Task ") => Some(t.galley.text()),
+                _ => None,
+            });
+            assert_eq!(titles.collect::<Vec<_>>(), ["Task 5", "Task 4", "Task 3", "Task 2"]);
+        }
+    }
+
     fn action(behavior: &str, variant: Option<&str>) -> PermissionAction {
         PermissionAction {
             behavior: behavior.to_owned(),
             variant: variant.map(ToOwned::to_owned),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn latest_button_marks_only_replies_that_arrive_while_reading_history() {
+        let mut timeline = crate::state::AgentTimeline::new("agent");
+        let mut push = |item: serde_json::Value| {
+            timeline.push_item(serde_json::from_value(item).expect("item"), "", None);
+            timeline.rows.clone()
+        };
+        let mut latest = LatestReply::default();
+        let first = push(json!({"type": "assistant_message", "text": "First", "messageId": "a"}));
+        latest.observe(&first, false);
+        assert!(!latest.unseen);
+
+        let tool = push(json!({"type": "tool_call", "callId": "c", "name": "Bash", "status": "completed"}));
+        latest.observe(&tool, false);
+        assert!(!latest.unseen);
+
+        let second = push(json!({"type": "assistant_message", "text": "Second", "messageId": "b"}));
+        latest.observe(&second, false);
+        assert!(latest.unseen);
+        latest.observe(&second, true);
+        assert!(!latest.unseen);
     }
 
     #[test]
@@ -2914,6 +3681,8 @@ mod tests {
             id: 0,
             time: String::new(),
             ts_secs: None,
+            turn_id: None,
+            turn_metrics: Vec::new(),
             last_height: 0.0,
             kind: TimelineRowKind::ToolCall {
                 call_id: String::new(),
@@ -2922,6 +3691,7 @@ mod tests {
                 summary: String::new(),
                 detail: Some(ToolCallDetail { kind: kind.to_owned(), ..Default::default() }),
                 error: None,
+                timing: Default::default(),
                 diff_stats: (0, 0),
                 expanded: false,
             },
@@ -3004,6 +3774,8 @@ mod tests {
             id: 0,
             time: String::new(),
             ts_secs: None,
+            turn_id: None,
+            turn_metrics: Vec::new(),
             last_height: 0.0,
             kind: TimelineRowKind::ToolCall {
                 call_id: call_id.to_owned(),
@@ -3012,6 +3784,7 @@ mod tests {
                 summary: String::new(),
                 detail: None,
                 error: None,
+                timing: Default::default(),
                 diff_stats: (0, 0),
                 expanded: false,
             },

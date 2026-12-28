@@ -634,6 +634,7 @@ impl Session {
         state.composer_text = composer.text;
         state.pasted_images = composer.images;
         state.on_agents = OnAgents::RestoreView;
+        state.warm_restored_timelines();
     }
 }
 

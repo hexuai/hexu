@@ -4,7 +4,19 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
+import androidx.core.widget.doAfterTextChanged
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -22,6 +34,7 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     companion object {
         private const val SCAN_REQUEST = 2
+        private const val PHOTO_REQUEST = 3
         init { System.loadLibrary("tpui_mobile") }
     }
     private external fun exchange(action: String, arg: String = "", extra: String = ""): String?
@@ -37,6 +50,7 @@ class MainActivity : Activity() {
     private var query = ""
     private var afterPermission: (() -> Unit)? = null
     private var endpointInput: EditText? = null
+    private lateinit var addressError: TextView
     private var lastEndpoint: String? = null
     private lateinit var list: ListView
     private lateinit var composer: EditText
@@ -67,12 +81,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        root.setBackgroundColor(Color.rgb(17, 22, 30))
+        root.setBackgroundColor(navy)
         root.setOnApplyWindowInsetsListener { _, insets ->
+            val side = if (endpointInput == null) dp(18) else 0
+            val top = if (endpointInput == null) dp(12) else 0
             if (Build.VERSION.SDK_INT >= 30) {
                 val edges = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
-                root.setPadding(edges.left + dp(18), edges.top + dp(12), edges.right + dp(18), edges.bottom + dp(10))
-            } else root.setPadding(dp(18), dp(12), dp(18), dp(10))
+                root.setPadding(edges.left + side, edges.top + top, edges.right + side, edges.bottom + dp(10))
+            } else root.setPadding(side, top, side, dp(10))
             insets
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -105,56 +121,175 @@ class MainActivity : Activity() {
     override fun onStop() { root.removeCallbacks(poll); super.onStop() }
     override fun onDestroy() { exchange("disconnect"); super.onDestroy() }
 
+    private val navy = Color.rgb(13, 20, 40)
+    private val peach = Color.rgb(255, 186, 122)
+    private val caption = Color.rgb(184, 194, 222)
+
+    private fun surface(color: Int, border: Int? = null) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(14).toFloat()
+        if (border != null) setStroke(dp(1), border)
+    }
+
+    private fun EditText.styleInput(icon: Int) {
+        setTextColor(Color.WHITE)
+        setHintTextColor(caption)
+        setSingleLine()
+        setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+        compoundDrawablePadding = dp(12)
+        minHeight = dp(54)
+        textSize = 16f
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), surface(0xff192035.toInt(), peach))
+            addState(intArrayOf(), surface(0xff192035.toInt(), 0xff475067.toInt()))
+        }
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+    }
+
+    private fun pairAction(title: String, icon: Int, primary: Boolean = false, click: () -> Unit) =
+        button(title, click).apply {
+            textSize = 16f
+            setTextColor(if (primary) navy else Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            compoundDrawablePadding = dp(8)
+            minWidth = 0
+            minHeight = dp(54)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            val base = surface(if (primary) peach else 0xff232a3d.toInt())
+            background = RippleDrawable(ColorStateList.valueOf(0x40ffffff), base, null)
+        }
+
+    private fun LinearLayout.space(height: Int) = addView(Space(this@MainActivity), -1, dp(height))
+
     private fun login(error: String = "") {
         root.removeAllViews()
         selected = ""
         sending = ""
         snapshot = JSONObject()
         val url = EditText(this).apply {
-            hint = "Daemon URL or pairing link"
+            hint = "wss://host/ws"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_NEXT
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            setText(lastEndpoint ?: prefs.getString("endpoint", "ws://10.0.2.2:6767/ws"))
+            setText(lastEndpoint ?: prefs.getString("endpoint", ""))
+            id = View.generateViewId()
+            styleInput(R.drawable.address)
         }
         endpointInput = url
+        addressError = label("", 15f, Color.rgb(255, 166, 158)).apply {
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        root.requestApplyInsets()
         val password = EditText(this).apply {
-            hint = "Password (optional)"
+            hint = "Enter password"
+            id = View.generateViewId()
+            styleInput(R.drawable.password)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_ACTION_GO
+            typeface = Typeface.DEFAULT
         }
-        val form = column().apply {
-            addView(label("TPUI", 34f))
-            addView(label("Paseo daemon", 18f, accent))
-            addView(url)
-            addView(password)
-            addView(label("Scan or paste a pairing link. Use wss:// for remote direct connections.", 14f, muted))
-            if (packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-                addView(button("Scan QR code") { scan() })
+        val warning = label("Unencrypted connection. Use wss:// outside a trusted network.", 14f, caption)
+        val failure = label(error, 16f, Color.rgb(255, 166, 158)).apply {
+            visibility = if (error.isEmpty()) View.GONE else View.VISIBLE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val submit = pairAction("Connect", 0, primary = true) {
+            val endpoint = url.text.toString().trim()
+            val details = exchange("connection_info", endpoint)
+            if (details == null) {
+                showAddressError("Enter a WebSocket URL or a valid Paseo pairing link")
+                return@pairAction
             }
-            addView(button("Connect") {
-                val endpoint = url.text.toString().trim()
-                val details = exchange("connection_info", endpoint)
-                if (details == null) {
-                    url.error = "Enter a WebSocket URL or a valid Paseo pairing link"
-                    return@button
-                }
-                val info = JSONObject(details)
-                val connect = {
-                    if (endpoint != lastEndpoint) drafts.clear()
-                    lastEndpoint = endpoint
-                    if (info.getBoolean("remember")) prefs.edit().putString("endpoint", endpoint).apply()
-                    exchange("connect", endpoint, password.text.toString())
-                    loginPending()
-                }
-                if (Build.VERSION.SDK_INT >= 37 && isLocal(info.getString("host")) &&
-                    checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
-                    afterPermission = connect
-                    requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), 1)
-                } else connect()
-            })
-            if (error.isNotEmpty()) addView(label(error, 16f, Color.rgb(255, 155, 145)))
+            val info = JSONObject(details)
+            val connect = {
+                if (endpoint != lastEndpoint) drafts.clear()
+                lastEndpoint = endpoint
+                if (info.getBoolean("remember")) prefs.edit().putString("endpoint", endpoint).apply()
+                exchange("connect", endpoint, password.text.toString())
+                loginPending()
+            }
+            if (Build.VERSION.SDK_INT >= 37 && isLocal(info.getString("host")) &&
+                checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+                afterPermission = connect
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), 1)
+            } else connect()
         }
-        root.addView(ScrollView(this).apply { addView(form) })
+        fun validate() {
+            val input = url.text.toString().trim()
+            warning.visibility = if (input.startsWith("ws://", true)) View.VISIBLE else View.GONE
+            submit.isEnabled = input.isNotEmpty()
+            submit.alpha = if (submit.isEnabled) 1f else 0.55f
+        }
+        validate()
+        url.doAfterTextChanged {
+            addressError.visibility = View.GONE
+            failure.visibility = View.GONE
+            validate()
+        }
+        password.doAfterTextChanged { failure.visibility = View.GONE }
+        password.setOnEditorActionListener { _, action, _ ->
+            action == EditorInfo.IME_ACTION_GO && submit.isEnabled && submit.performClick()
+        }
+
+        val camera = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        val form = column().apply {
+            setPadding(dp(24), dp(12), dp(24), dp(18))
+            addView(label("Connect to Paseo", 33f).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                letterSpacing = -0.025f
+                isAccessibilityHeading = true
+            })
+            space(14)
+            addView(row().apply {
+                if (camera) {
+                    fill(pairAction("Scan QR code", R.drawable.qr) { scan() })
+                    addView(Space(this@MainActivity), dp(12), 1)
+                }
+                val photo = pairAction(if (camera) "" else "Choose QR image", R.drawable.photo) {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        type = "image/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                    }, PHOTO_REQUEST)
+                }
+                photo.contentDescription = "Choose QR image"
+                if (camera) addView(photo, dp(54), dp(54)) else fill(photo)
+            })
+            space(14)
+            addView(row().apply {
+                fun rule() = addView(View(this@MainActivity).apply { setBackgroundColor(0xff39405b.toInt()) },
+                    LinearLayout.LayoutParams(0, dp(1), 1f))
+                rule()
+                addView(label("or enter manually", 14f, caption).apply {
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                })
+                rule()
+            })
+            space(12)
+            addView(label("Daemon URL or pairing link", 15f, caption).apply { labelFor = url.id })
+            addView(url)
+            addView(addressError)
+            space(12)
+            addView(label("Password (optional)", 15f, caption).apply { labelFor = password.id })
+            addView(password)
+            space(10)
+            addView(warning)
+            addView(failure)
+            space(10)
+            addView(submit)
+        }
+        val content = column().apply {
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.harbor)
+                (drawable as BitmapDrawable).isFilterBitmap = false
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, -1, -2)
+            addView(form)
+        }
+        root.addView(ScrollView(this).apply { addView(content) })
     }
 
     @Suppress("DEPRECATION")
@@ -167,18 +302,50 @@ class MainActivity : Activity() {
         startActivityForResult(options.createScanIntent(this), SCAN_REQUEST)
     }
 
-    @Deprecated("Used by the embedded QR scanner")
+    @Deprecated("Used by the QR scanner and image picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PHOTO_REQUEST) {
+            if (resultCode == RESULT_OK) data?.data?.let(::readPhoto)
+            return
+        }
         if (requestCode != SCAN_REQUEST) {
             super.onActivityResult(requestCode, resultCode, data)
             return
         }
         if (resultCode != RESULT_OK || data == null) return
         val link = ScanIntentResult.parseActivityResult(resultCode, data).contents ?: return
-        endpointInput?.apply {
-            setText(link)
-            error = null
-        }
+        endpointInput?.setText(link)
+    }
+
+    private fun showAddressError(message: String) {
+        addressError.visibility = View.VISIBLE
+        addressError.text = message
+    }
+
+    private fun readPhoto(uri: android.net.Uri) {
+        val field = endpointInput ?: return
+        val previousAddress = field.text.toString()
+        Thread {
+            val link = runCatching {
+                val source = ImageDecoder.createSource(contentResolver, uri)
+                val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetSampleSize((maxOf(info.size.width, info.size.height) / 1600).coerceAtLeast(1))
+                }
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                val gray = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+                QRCodeReader().decode(BinaryBitmap(HybridBinarizer(gray))).text
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || endpointInput !== field || field.text.toString() != previousAddress) return@runOnUiThread
+                if (link == null || exchange("connection_info", link) == null) {
+                    showAddressError("No Paseo code found. Choose a clearer image or paste the pairing link.")
+                } else {
+                    field.setText(link)
+                }
+            }
+        }.start()
     }
 
     private fun isLocal(host: String): Boolean {
@@ -200,6 +367,7 @@ class MainActivity : Activity() {
 
     private fun loginPending() {
         endpointInput = null
+        root.requestApplyInsets()
         root.removeAllViews()
         root.addView(label("Connecting…", 24f))
         root.addView(button("Cancel") { exchange("disconnect"); login() })

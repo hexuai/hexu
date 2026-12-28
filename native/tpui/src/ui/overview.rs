@@ -238,11 +238,13 @@ fn more(ui: &mut Ui, p: &Palette, count: usize) {
 }
 
 fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, usize)) -> bool {
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let has_changes = stats != (0, 0);
+    let strip_space = if has_changes { 10.0 } else { 0.0 };
+    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT) + strip_space);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
-    let cy = rect.center().y;
+    let cy = rect.center().y - strip_space * 0.5;
     let color = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, color);
     let right = rect.right() - 8.0;
@@ -250,8 +252,40 @@ fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, us
     let left = rect.left() + 30.0;
     let font = ui_font(Weight::Regular, 13.0);
     paint_truncated_text(ui.painter(), left, cy, right - taken - left, label, font, p.foreground);
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label));
+    if has_changes {
+        let strip = Rect::from_min_max(
+            Pos2::new(rect.left() + 8.0, rect.bottom() - 10.0),
+            Pos2::new(right, rect.bottom() - 6.0),
+        );
+        paint_change_strip(ui, p, strip, stats);
+    }
+    resp.widget_info(|| {
+        let label = if has_changes {
+            format!("{label}, {} lines added, {} lines removed", stats.0, stats.1)
+        } else {
+            label.to_owned()
+        };
+        WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
     resp.clicked()
+}
+
+fn paint_change_strip(ui: &Ui, p: &Palette, rect: Rect, (added, removed): (usize, usize)) {
+    let painter = ui.painter();
+    if added == 0 || removed == 0 {
+        let color = if removed == 0 { p.diff_add_text } else { p.diff_del_text };
+        painter.rect_filled(rect, 2, color);
+        return;
+    }
+
+    let share = added as f32 / (added as f32 + removed as f32);
+    let gap = 2.0;
+    let width = rect.width() - gap;
+    let split = rect.left() + (width * share).clamp(2.0, width - 2.0);
+    let additions = Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom()));
+    let deletions = Rect::from_min_max(Pos2::new(split + gap, rect.top()), rect.max);
+    painter.rect_filled(additions, 2, p.diff_add_text);
+    painter.rect_filled(deletions, 2, p.diff_del_text);
 }
 
 #[cfg(test)]

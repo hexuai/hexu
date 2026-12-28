@@ -10,7 +10,7 @@ use crate::ui::widgets::{
     MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, hover_fill, menu_row, menu_separator, paint_icon,
     paint_truncated_text, row_galley_top, text_tooltip, tooltip, truncated_galley, wrapped_galley,
 };
-use egui::{Color32, CornerRadius, Pos2, Sense, Ui, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 const MENU_WIDTH: f32 = 360.0;
@@ -45,13 +45,111 @@ fn tally_mark(pull: &PullRequest, p: &Palette) -> Option<(Icon, Color32, String)
     }
 }
 
-fn check_mark(check: &PullRequestCheck, p: &Palette) -> (Icon, Color32) {
-    match check.status.as_str() {
-        "success" => (Icon::CircleCheck, p.status_success),
-        "failure" => (Icon::CircleX, p.status_danger),
-        "skipped" | "cancelled" => (Icon::SquareSlash, p.foreground_muted),
-        _ => (Icon::Clock, p.status_warning),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckGroup {
+    Failed,
+    Running,
+    Passed,
+    Skipped,
+}
+
+impl CheckGroup {
+    const ALL: [Self; 4] = [Self::Failed, Self::Running, Self::Passed, Self::Skipped];
+
+    fn of(check: &PullRequestCheck) -> Self {
+        match check.status.as_str() {
+            "failure" => Self::Failed,
+            "success" => Self::Passed,
+            "skipped" | "cancelled" => Self::Skipped,
+            _ => Self::Running,
+        }
     }
+
+    fn appearance(self, p: &Palette) -> (&'static str, Icon, Color32) {
+        match self {
+            Self::Failed => ("Failed", Icon::CircleX, p.status_danger),
+            Self::Running => ("Running", Icon::Clock, p.status_warning),
+            Self::Passed => ("Passed", Icon::CircleCheck, p.status_success),
+            Self::Skipped => ("Skipped / cancelled", Icon::SquareSlash, p.foreground_muted),
+        }
+    }
+}
+
+fn show_check_summary(
+    ui: &mut Ui,
+    p: &Palette,
+    checks: &[&PullRequestCheck],
+    id: egui::Id,
+) -> Option<CheckGroup> {
+    let groups = CheckGroup::ALL.map(|group| {
+        let count = checks
+            .iter()
+            .filter(|check| CheckGroup::of(check) == group)
+            .count();
+        (group, count)
+    });
+    let mut selected = ui.ctx().data(|data| data.get_temp::<CheckGroup>(id));
+    selected = selected.filter(|selected| {
+        groups
+            .iter()
+            .any(|&(group, count)| group == *selected && count > 0)
+    });
+
+    let (track, _) =
+        ui.allocate_exact_size(Vec2::new((ui.available_width() - 16.0).max(0.0), 5.0), Sense::hover());
+    let track = track.translate(Vec2::new(8.0, 0.0));
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(3), p.surface1);
+    let mut seen = 0;
+    for (group, count) in groups {
+        if count > 0 {
+            let left = track.left() + track.width() * seen as f32 / checks.len() as f32;
+            seen += count;
+            let right = track.left() + track.width() * seen as f32 / checks.len() as f32;
+            let segment = Rect::from_min_max(
+                Pos2::new(left, track.top()),
+                Pos2::new(right, track.bottom()),
+            );
+            let radius = CornerRadius {
+                nw: if left == track.left() { 3 } else { 0 },
+                sw: if left == track.left() { 3 } else { 0 },
+                ne: if seen == checks.len() { 3 } else { 0 },
+                se: if seen == checks.len() { 3 } else { 0 },
+            };
+            let (_, _, tint) = group.appearance(p);
+            ui.painter().rect_filled(segment, radius, tint);
+        }
+    }
+
+    ui.add_space(5.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        if ui
+            .selectable_label(selected.is_none(), format!("All {}", checks.len()))
+            .clicked()
+        {
+            selected = None;
+        }
+        for (group, count) in groups {
+            if count > 0 {
+                let (label, _, tint) = group.appearance(p);
+                let text = egui::RichText::new(format!("{count} {label}")).color(tint);
+                if ui.selectable_label(selected == Some(group), text).clicked() {
+                    selected = if selected == Some(group) {
+                        None
+                    } else {
+                        Some(group)
+                    };
+                }
+            }
+        }
+    });
+    if let Some(group) = selected {
+        ui.ctx().data_mut(|data| data.insert_temp(id, group));
+    } else {
+        ui.ctx().data_mut(|data| data.remove::<CheckGroup>(id));
+    }
+    selected
 }
 
 /// Shows the pull request of the selected workspace, with its checks in a menu.
@@ -80,10 +178,12 @@ pub fn show_pill(ui: &mut Ui, state: &AppState, p: &Palette) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &spoken));
     egui::Popup::menu(&resp)
         .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(4.0)
         .align(egui::RectAlign::TOP_START)
         .show(|ui| {
-            ui.set_width(MENU_WIDTH);
+            let available = (ui.ctx().content_rect().width() - 24.0).max(1.0);
+            ui.set_width(MENU_WIDTH.min(available));
             ui.spacing_mut().item_spacing.y = 0.0;
             show_menu(ui, p, pull, workspace.forge_name());
         });
@@ -112,27 +212,43 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
     let checks = pull.sorted_checks();
     if !checks.is_empty() {
         menu_separator(ui, p);
+        ui.add_space(6.0);
+        let filter_id = ui.make_persistent_id((&pull.url, "check_filter"));
+        let selected = show_check_summary(ui, p, &checks, filter_id);
+        ui.add_space(6.0);
         let height = (checks.len() as f32 * ui_row(MENU_ROW_HEIGHT)).min(ui_row(CHECKS_HEIGHT));
-        // The popup keeps the height of its first content otherwise.
-        egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
-            for check in checks {
-                let (icon, tint) = check_mark(check, p);
-                let url = check.url.as_deref().filter(|url| is_web_link(url));
-                let note = match check.status.as_str() {
-                    "skipped" => "Skipped",
-                    "cancelled" => "Cancelled",
-                    _ => check.duration.as_deref().unwrap_or_default(),
-                };
-                if show_line(ui, p, icon, tint, &check.name, note, url.is_some())
-                    && let Some(url) = url
+        egui::ScrollArea::vertical()
+            .id_salt((filter_id, selected.map(|group| group as u8)))
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, |ui| {
+                for check in checks
+                    .into_iter()
+                    .filter(|check| selected.is_none_or(|group| group == CheckGroup::of(check)))
                 {
-                    if let Err(err) = crate::browser::open_external_url(url) {
-                        log::warn!("failed to open check link: {err}");
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    let (_, icon, tint) = CheckGroup::of(check).appearance(p);
+                    let url = check.url.as_deref().filter(|url| is_web_link(url));
+                    let note = match check.status.as_str() {
+                        "skipped" => "Skipped",
+                        "cancelled" => "Cancelled",
+                        _ => check.duration.as_deref().unwrap_or_default(),
+                    };
+                    if show_line(ui, p, icon, tint, &check.name, note, url.is_some())
+                        && let Some(url) = url
+                    {
+                        ui.close();
+                        if let Err(err) = crate::browser::open_external_url(url) {
+                            log::warn!("failed to open check link: {err}");
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
                     }
                 }
-            }
-        });
+            });
+    } else if pull_state.is_unfinished()
+        && let Some((icon, tint, label)) = tally_mark(pull, p)
+    {
+        menu_separator(ui, p);
+        show_line(ui, p, icon, tint, &label, "", false);
     }
     if !is_web_link(&pull.url) {
         return;
@@ -141,6 +257,7 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
     let label = format!("Open on {forge}");
     let open_row = MenuRow { icon: Some(Icon::ExternalLink), label: &label, ..Default::default() };
     if menu_row(ui, p, open_row).clicked() {
+        ui.close();
         if let Err(err) = crate::browser::open_external_url(&pull.url) {
             log::warn!("failed to open pull request link: {err}");
             ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
@@ -149,6 +266,7 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
     let copy_row = MenuRow { icon: Some(Icon::Copy), label: "Copy link", ..Default::default() };
     if menu_row(ui, p, copy_row).clicked() {
         ui.ctx().copy_text(pull.url.clone());
+        ui.close();
     }
 }
 
@@ -201,13 +319,23 @@ fn show_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str, no
     if hot {
         ui.painter().rect_filled(rect, CornerRadius::same(5), hover_fill(p));
     }
+    if link && resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            5,
+            egui::Stroke::new(1.0, p.border_focus),
+            egui::StrokeKind::Inside,
+        );
+    }
     let cy = rect.center().y;
     paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, tint);
     let mut right = rect.right() - 8.0;
-    if hot {
-        paint_icon(ui, Icon::ExternalLink, Pos2::new(right - 7.0, cy), 14.0, p.foreground_muted);
-        right -= 24.0;
-    } else if !note.is_empty() {
+    if link {
+        let color = if hot { p.foreground } else { p.foreground_muted };
+        paint_icon(ui, Icon::ExternalLink, Pos2::new(right - 7.0, cy), 14.0, color);
+        right -= 23.0;
+    }
+    if !note.is_empty() {
         let galley = cached_no_wrap_galley(ui.painter(), note, ui_font(Weight::Regular, 12.0), p.foreground_extra_muted);
         right -= galley.size().x;
         let at = Pos2::new(right, row_galley_top(ui.painter(), cy, &galley));
@@ -218,7 +346,11 @@ fn show_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str, no
     let font = ui_font(Weight::Regular, 13.0);
     let room = right - left;
     let shown = paint_truncated_text(ui.painter(), left, cy, room, text, font.clone(), p.foreground);
-    resp.widget_info(|| egui::WidgetInfo::labeled(if link { egui::Role::Link } else { egui::Role::Label }, true, text));
+    resp.widget_info(|| {
+        let role = if link { egui::Role::Link } else { egui::Role::Label };
+        let label = if note.is_empty() { text.to_owned() } else { format!("{text}, {note}") };
+        egui::WidgetInfo::labeled(role, true, label)
+    });
     let clicked = resp.clicked();
     if shown > room - 12.0 {
         text_tooltip(resp, p, text, font);

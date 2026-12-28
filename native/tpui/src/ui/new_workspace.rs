@@ -11,8 +11,8 @@ use crate::theme::{Palette, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, account_detail, attach_button, composer_column, composer_frame, dictation_disc,
-    fit_pills, send_disc, set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
-    space_below_composer, take_send_key, usage_tone,
+    fit_pills, quota_gauge, send_disc, set_cursor_to_end, show_alias_preview, show_attachments,
+    show_dictation_strip, space_below_composer, take_send_key, usage_tone,
 };
 use crate::ui::home::show_home;
 use crate::ui::widgets::{
@@ -205,7 +205,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         let frame = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(!creating, |ui| {
-                show_attachments(ui, &mut state.new_workspace_images, p);
+                show_attachments(ui, &mut state.new_workspace_images, p, id);
                 show_message(ui, state, p, id);
             });
             ui.add_space(8.0);
@@ -286,7 +286,7 @@ fn show_setup(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let mut pills = Vec::new();
     let mut add = |part, icon, text: &str, tooltip: String| {
         let text = single_line_summary(text, LONGEST_TEXT).into();
-        pills.push((part, Pill { icon, text, tooltip, tint: None }));
+        pills.push((part, Pill { icon, text, tooltip, tint: None, gauge: None }));
     };
     if draft.placement == WorkspacePlacement::NoProject {
         let tip = "The workspace gets a folder of its own".to_owned();
@@ -680,6 +680,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         text: text.into(),
         tooltip,
         tint: None,
+        gauge: None,
     };
     let provider = provider_name(providers, &draft.provider);
     let mut pills = vec![
@@ -717,12 +718,14 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             text: text.into(),
             tooltip,
             tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
+            gauge: used.map(|pct| quota_gauge(p, pct)),
         });
         pills.len() - 1
     });
     let widths = fit_pills(ui, &pills);
     let style = |i: usize, menu_width: f32| SelectStyle {
         icon: Some(pills[i].icon),
+        gauge: pills[i].gauge,
         tooltip: &pills[i].tooltip,
         max_text_width: widths[i],
         menu_width,
@@ -736,7 +739,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
     let mut picked_account: Option<Option<String>> = None;
-    select(ui, p, "new_ws_provider", text(0), style(0, 220.0), |ui| {
+    select(ui, p, "new_ws_provider", text(0), style(0, 260.0), |ui| {
         let mut provider_row = |ui: &mut Ui, id: &str, label: &str, usable: bool| {
             let row = MenuRow {
                 icon: Some(Icon::for_provider(id)),
@@ -754,10 +757,31 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             for id in FALLBACK_PROVIDERS {
                 provider_row(ui, id, &provider_label(id), true);
             }
+            return;
         }
-        for entry in providers.iter() {
-            let usable = entry.enabled.unwrap_or(true) && entry.error.is_none();
-            provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), usable);
+        let (cloud, other): (Vec<_>, Vec<_>) = providers
+            .iter()
+            .filter(|entry| entry.enabled != Some(false))
+            .partition(|entry| entry.provider.ends_with("-cloud"));
+        if cloud.is_empty() && other.is_empty() {
+            menu_message(ui, p, "No enabled providers");
+            return;
+        }
+        let grouped = !cloud.is_empty();
+        for (heading, entries) in [("Cloud agents", cloud), ("Other providers", other)] {
+            if entries.is_empty() {
+                continue;
+            }
+            if grouped {
+                if heading == "Other providers" {
+                    menu_separator(ui, p);
+                }
+                menu_message(ui, p, heading);
+            }
+            for entry in entries {
+                let usable = entry.error.is_none();
+                provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), usable);
+            }
         }
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
@@ -798,10 +822,11 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     if let Some(i) = account_at {
         let details: Vec<_> = accounts.iter().map(|a| account_detail(a)).collect();
         let rows = accounts.iter().zip(&details);
-        let width = menu_width(ui, rows.clone().map(|(a, d)| (&*a.label, &**d)));
+        let width = menu_width(ui, rows.clone().map(|(a, d)| (&*a.label, &**d))) + 22.0;
         select(ui, p, "new_ws_account", text(i), style(i, width), |ui| {
             let follows_default = draft.subscription_account_id.is_none();
             let row = MenuRow {
+                icon: Some(Icon::Undo2),
                 label: "Follow the default",
                 selected: follows_default,
                 ..Default::default()
@@ -811,7 +836,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             }
             menu_separator(ui, p);
             for (account, detail) in rows {
+                let gauge = account.max_used_percent().map(|pct| quota_gauge(p, pct));
                 let row = MenuRow {
+                    icon: gauge.is_none().then_some(Icon::CircleUserRound),
+                    gauge,
                     label: &account.label,
                     detail,
                     selected: draft.subscription_account_id.as_deref() == Some(account.id.as_str()),

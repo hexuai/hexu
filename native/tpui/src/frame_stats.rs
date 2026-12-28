@@ -30,6 +30,8 @@ pub struct Second {
     pub frames: u32,
     /// CPU use of the whole process, in percent of one core.
     pub cpu: Option<f32>,
+    /// Network wire bytes (RX + TX) observed in this second.
+    pub wire_bytes: f32,
 }
 
 /// The second in progress.
@@ -37,6 +39,7 @@ pub struct Second {
 struct Current {
     started: f64,
     cpu_time: Option<f64>,
+    wire_total: u64,
     frames: u32,
 }
 
@@ -101,9 +104,12 @@ impl FrameStats {
             self.hud_frame = self.frames_drawn;
         }
 
+        let wire = crate::turbopaseo::wire_telemetry_snapshot();
+        let wire_total = wire.rx_wire_bytes.saturating_add(wire.tx_wire_bytes);
         let started = Current {
             started: now,
             cpu_time,
+            wire_total,
             frames: 1,
         };
         let Some(current) = &mut self.current else {
@@ -117,13 +123,17 @@ impl FrameStats {
         }
         // Nothing is drawn while the app sleeps, so one frame can end many seconds. They share the
         // CPU time that was used since.
+        let elapsed_s = (now - current.started).max(0.001);
         let cpu = cpu_time
             .zip(current.cpu_time)
-            .map(|(now_used, used)| ((now_used - used) / (now - current.started) * 100.0) as f32);
+            .map(|(now_used, used)| ((now_used - used) / elapsed_s * 100.0) as f32);
+        let wire_rate = (wire_total.saturating_sub(current.wire_total) as f64 / elapsed_s) as f32;
         let mut frames = current.frames;
+        let mut wire_bytes = wire_rate;
         for _ in 0..(passed as usize).min(SECONDS) {
-            push_capped(&mut self.seconds, Second { frames, cpu }, SECONDS);
+            push_capped(&mut self.seconds, Second { frames, cpu, wire_bytes }, SECONDS);
             frames = 0;
+            wire_bytes = wire_rate;
         }
         self.current = Some(started);
     }
@@ -229,5 +239,18 @@ mod tests {
         assert_eq!(percentiles(values), [100.0, 190.0, 198.0, 200.0]);
         assert_eq!(percentiles([7.0].into_iter()), [7.0; 4]);
         assert_eq!(percentiles(std::iter::empty()), [0.0; 4]);
+    }
+
+    #[test]
+    fn wire_rate_samples_bytes_per_second_across_ticks() {
+        crate::turbopaseo::wire_telemetry_reset();
+        let mut stats = FrameStats::new(true);
+        stats.begin_frame(10.0, None, None);
+        crate::turbopaseo::wire_telemetry_record_rx(2048);
+        crate::turbopaseo::wire_telemetry_record_tx(1024);
+        stats.begin_frame(11.0, None, None);
+        assert_eq!(stats.seconds.len(), 1);
+        assert!((stats.seconds[0].wire_bytes - 3072.0).abs() < 1.0);
+        crate::turbopaseo::wire_telemetry_reset();
     }
 }

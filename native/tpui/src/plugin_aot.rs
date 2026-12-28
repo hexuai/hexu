@@ -215,9 +215,13 @@ pub struct PluginStyle {
     pub border_color: Option<String>,
     pub border_top_color: Option<String>,
     pub border_bottom_color: Option<String>,
+    pub border_left_color: Option<String>,
+    pub border_right_color: Option<String>,
     pub border_width: Option<f32>,
     pub border_top_width: Option<f32>,
     pub border_bottom_width: Option<f32>,
+    pub border_left_width: Option<f32>,
+    pub border_right_width: Option<f32>,
     pub border_radius: Option<f32>,
     pub border_top_left_radius: Option<f32>,
     pub border_top_right_radius: Option<f32>,
@@ -240,6 +244,8 @@ impl PluginStyle {
             || self.border_width.unwrap_or(0.0) > 0.0
             || self.border_top_width.unwrap_or(0.0) > 0.0
             || self.border_bottom_width.unwrap_or(0.0) > 0.0
+            || self.border_left_width.unwrap_or(0.0) > 0.0
+            || self.border_right_width.unwrap_or(0.0) > 0.0
     }
 
     fn has_padding(&self) -> bool {
@@ -1800,16 +1806,36 @@ fn render_opaque_node(
             });
         }
         PluginUiNode::Badge {
-            text, action_id, ..
+            text,
+            action_id,
+            style,
         } => {
-            let resp = badge(ui, p, Tone::Info, text);
-            if !action_id.is_empty()
-                && resp
+            let tone = badge_tone(p, style.as_ref());
+            let resp = badge(ui, p, tone, text);
+            if !action_id.is_empty() {
+                let click_resp = resp
                     .interact(Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-            {
-                event = press_event(action_id);
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let hot = click_resp.hovered() || click_resp.has_focus();
+                let glow = crate::motion::hover(click_resp.id, hot);
+                if glow > 0.0 {
+                    ui.painter().rect_filled(
+                        click_resp.rect,
+                        CornerRadius::same(4),
+                        hover_fill(p).gamma_multiply(glow),
+                    );
+                }
+                if click_resp.has_focus() {
+                    ui.painter().rect_stroke(
+                        click_resp.rect,
+                        CornerRadius::same(4),
+                        Stroke::new(1.5, p.border_focus),
+                        StrokeKind::Inside,
+                    );
+                }
+                if click_resp.clicked() {
+                    event = press_event(action_id);
+                }
             }
         }
         PluginUiNode::Switch {
@@ -1937,29 +1963,45 @@ fn paint_composer_pill(
     } else {
         Sense::click()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
-    let hot = !disabled && !action_id.is_empty() && (resp.hovered() || resp.has_focus());
-    let fill = p
-        .surface1
-        .blend(hover_fill(p).gamma_multiply(crate::motion::hover(resp.id, hot)));
-    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
-    ui.painter().rect(
-        rect,
-        radius,
-        fill,
-        Stroke::new(1.0, p.border_accent),
-        StrokeKind::Inside,
-    );
-    let fg = if hot { p.foreground } else { p.foreground_muted };
-    let cy = rect.center().y;
-    let mut x = rect.left() + PAD;
-    if let Some(ic) = icon {
-        paint_icon(ui, ic, Pos2::new(x + 7.0, cy), 14.0, fg);
-        x += 14.0 + gap;
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let interactive = !disabled && !action_id.is_empty();
+    if interactive {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    if let Some(galley) = galley {
-        let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
-        ui.painter().galley_with_override_text_color(pos, galley, fg);
+    let hot = interactive && (resp.hovered() || resp.has_focus());
+    let glow = crate::motion::hover(resp.id, hot);
+    let fill = p.surface1.blend(hover_fill(p).gamma_multiply(glow));
+    let border_color = if resp.has_focus() {
+        p.border_focus
+    } else {
+        p.border_accent
+    };
+    let stroke_w = if resp.has_focus() { 1.5 } else { 1.0 };
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    let fg = if hot { p.foreground } else { p.foreground_muted };
+    let paint_pill = || {
+        ui.painter().rect(
+            rect,
+            radius,
+            fill,
+            Stroke::new(stroke_w, border_color),
+            StrokeKind::Inside,
+        );
+        let cy = rect.center().y;
+        let mut x = rect.left() + PAD;
+        if let Some(ic) = icon {
+            paint_icon(ui, ic, Pos2::new(x + 7.0, cy), 14.0, fg);
+            x += 14.0 + gap;
+        }
+        if let Some(galley) = galley {
+            let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
+            ui.painter().galley_with_override_text_color(pos, galley, fg);
+        }
+    };
+    if interactive {
+        crate::motion::pressable(ui, &resp, paint_pill);
+    } else {
+        paint_pill();
     }
     let clicked = !disabled && resp.clicked();
     if !tip.is_empty() && tip != label {
@@ -2011,6 +2053,30 @@ fn show_search_input(ui: &mut Ui, p: &Palette, input: &PluginUiNode) -> Option<P
     input_event(&resp, input_id, text)
 }
 
+/// Maps explicit badge style colors to the closest semantic `Tone`.
+fn badge_tone(p: &Palette, style: Option<&PluginStyle>) -> Tone {
+    let Some(s) = style else {
+        return Tone::Info;
+    };
+    let color = css(s.background_color.as_deref())
+        .filter(|c| c.a() > 0)
+        .or_else(|| css(s.color.as_deref()));
+    let Some(c) = color else {
+        return Tone::Info;
+    };
+    if c == opaque(p, p.status_danger) || c == p.status_danger {
+        Tone::Danger
+    } else if c == opaque(p, p.status_warning) || c == p.status_warning {
+        Tone::Warning
+    } else if c == opaque(p, p.status_success) || c == p.status_success {
+        Tone::Success
+    } else if [p.surface0, p.surface1, p.surface2, p.foreground_muted].contains(&c) {
+        Tone::Neutral
+    } else {
+        Tone::Info
+    }
+}
+
 /// Paints a box without content, such as the fill of a usage bar.
 fn paint_bar(ui: &mut Ui, style: Option<&PluginStyle>) {
     let Some(s) = style else {
@@ -2023,10 +2089,15 @@ fn paint_bar(ui: &mut Ui, style: Option<&PluginStyle>) {
     };
     let height = s.height.unwrap_or(6.0).max(1.0);
     let radius = s.border_radius.unwrap_or(0.0).clamp(0.0, height * 0.5).round() as u8;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(0.0), height), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(0.0), height), Sense::hover());
     let fill = css(s.background_color.as_deref()).unwrap_or(Color32::TRANSPARENT);
+    let drawn = if let Some(pct) = s.width_percent {
+        crate::motion::settle(resp.id.with("bar"), u64::from(pct.to_bits()), rect)
+    } else {
+        rect
+    };
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(radius), fill);
+        .rect_filled(drawn, CornerRadius::same(radius), fill);
 }
 
 /// Shows `position: "absolute"` children over `container_rect`.
@@ -2043,7 +2114,7 @@ fn show_absolute_children(
             continue;
         }
         if child.is_only_boxes() {
-            paint_absolute_box(ui, p, container_rect, child);
+            paint_absolute_box(ui, p, container_rect, child, ui.scope_id().with(("abs", index)));
         } else if let Some(mut rect) = absolute_rect(ui, p, container_rect, child) {
             if child.style().is_some_and(|s| s.left.is_some() && s.right.is_none()) {
                 rect = rect.translate(Vec2::new(shift, 0.0));
@@ -2104,7 +2175,13 @@ fn absolute_rect(ui: &Ui, p: &Palette, parent: Rect, node: &PluginUiNode) -> Opt
     Some(Rect::from_min_size(Pos2::new(x.round(), y.round()), size))
 }
 
-fn paint_absolute_box(ui: &mut Ui, p: &Palette, parent: Rect, node: &PluginUiNode) {
+fn paint_absolute_box(
+    ui: &mut Ui,
+    p: &Palette,
+    parent: Rect,
+    node: &PluginUiNode,
+    motion_id: egui::Id,
+) {
     let Some(s) = node.style() else {
         return;
     };
@@ -2146,6 +2223,13 @@ fn paint_absolute_box(ui: &mut Ui, p: &Palette, parent: Rect, node: &PluginUiNod
         Pos2::new(x.round(), y.round()),
         Vec2::new(width.max(0.0).round(), height.max(0.0).round()),
     );
+    let drawn = if s.width_percent.is_some() || s.left_percent.is_some() {
+        let key = (u64::from(s.width_percent.unwrap_or(-1.0).to_bits()) << 32)
+            | u64::from(s.left_percent.unwrap_or(-1.0).to_bits());
+        crate::motion::settle(motion_id, key, rect)
+    } else {
+        rect
+    };
     let opacity = s.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
     let fill = css(s.background_color.as_deref())
         .map(|c| c.gamma_multiply(opacity))
@@ -2160,13 +2244,17 @@ fn paint_absolute_box(ui: &mut Ui, p: &Palette, parent: Rect, node: &PluginUiNod
         Stroke::NONE
     };
     if fill.a() > 0 || border_w > 0.0 {
-        let radius = s.corners(rect.width().min(rect.height()) * 0.5);
+        let radius = s.corners(drawn.width().min(drawn.height()) * 0.5);
         ui.painter()
-            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+            .rect(drawn, radius, fill, stroke, StrokeKind::Inside);
     }
     if let PluginUiNode::Vstack { children, .. } | PluginUiNode::Hstack { children, .. } = node {
-        for child in children.iter().filter(|c| !c.is_hidden() && c.is_absolute()) {
-            paint_absolute_box(ui, p, rect, child);
+        for (idx, child) in children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.is_hidden() && c.is_absolute())
+        {
+            paint_absolute_box(ui, p, drawn, child, motion_id.with(idx));
         }
     }
 }
@@ -2212,6 +2300,20 @@ fn in_box(
                 ui.set_width((least_width - edges.x).clamp(1.0, inner_max_w).floor());
             }
             ui.set_min_height(height.ceil());
+            if s.overflow_hidden {
+                let clip_w = width
+                    .map(|_| inner_max_w)
+                    .or((least_width > 0.0).then(|| (least_width - edges.x).clamp(1.0, inner_max_w)))
+                    .unwrap_or(inner_max_w);
+                let origin = ui.cursor().min;
+                let clip_h = if height > 0.0 {
+                    height.ceil()
+                } else {
+                    ui.available_height().max(1.0)
+                };
+                let inner_clip = Rect::from_min_size(origin, Vec2::new(clip_w, clip_h));
+                ui.set_clip_rect(ui.clip_rect().intersect(inner_clip));
+            }
             content(ui);
         })
         .response
@@ -2222,7 +2324,7 @@ fn in_box(
         ui.painter().hline(
             rect.x_range(),
             rect.top() + 0.5,
-            Stroke::new(1.0, color),
+            Stroke::new(s.border_top_width.unwrap_or(1.0).clamp(1.0, 4.0), color),
         );
     }
     if s.border_bottom_width.unwrap_or(0.0) > 0.0 {
@@ -2234,8 +2336,23 @@ fn in_box(
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
-            Stroke::new(1.0, color),
+            Stroke::new(s.border_bottom_width.unwrap_or(1.0).clamp(1.0, 4.0), color),
         );
+    }
+    if s.border_left_width.unwrap_or(0.0) > 0.0 {
+        let w = s.border_left_width.unwrap_or(1.0).clamp(1.0, 4.0);
+        let color = css(s.border_left_color.as_deref().or(s.border_color.as_deref()))
+            .unwrap_or(p.border);
+        ui.painter().vline(rect.left() + w * 0.5, rect.y_range(), Stroke::new(w, color));
+    }
+    if s.border_right_width.unwrap_or(0.0) > 0.0 {
+        let w = s.border_right_width.unwrap_or(1.0).clamp(1.0, 4.0);
+        let color = css(s
+            .border_right_color
+            .as_deref()
+            .or(s.border_color.as_deref()))
+            .unwrap_or(p.border);
+        ui.painter().vline(rect.right() - w * 0.5, rect.y_range(), Stroke::new(w, color));
     }
     rect
 }
@@ -2485,7 +2602,9 @@ fn render_row(
     let spread = push.is_some() || lead > 0.0 || between > 0.0;
     let layout = Layout::left_to_right(align);
     let width = if spread { avail } else { content.min(avail) };
+    let seg = segmented_active(p, &flow, style);
     ui.allocate_ui_with_layout(Vec2::new(width, height), layout, |ui| {
+        let seg_pill = seg.map(|_| crate::motion::Pill::new(ui, ui.scope_id().with("aot_seg")));
         ui.add_space(lead);
         for (index, (child, size)) in flow.iter().zip(&sizes).enumerate() {
             if index > 0 {
@@ -2494,12 +2613,86 @@ fn render_row(
             if push == Some(index) {
                 ui.add_space(free);
             }
-            let shown = render_row_item(ui, p, child, *size, least(child, height));
+            let shown = if let (Some((active_idx, _, _)), Some(pill)) = (seg, &seg_pill)
+                && index == active_idx
+                && let PluginUiNode::Pressable {
+                    children,
+                    style: btn_style,
+                    tooltip: tip,
+                    disabled,
+                    action_id,
+                } = child
+            {
+                let mut ev = None;
+                let min_w = if child.flex_weight() > 0.0 { size.x } else { 0.0 };
+                ui.add_enabled_ui(!disabled, |ui| {
+                    let resp =
+                        paint_own_button_styled(ui, p, children, btn_style.as_ref(), true, min_w);
+                    pill.select(ui, egui::Id::new(("aot_seg_tab", index)), resp.rect);
+                    let clicked = resp.clicked();
+                    if !tip.is_empty() && !tip.eq_ignore_ascii_case(plain_text_of(children).trim())
+                    {
+                        tooltip(resp, p, tip, None);
+                    }
+                    ev = clicked.then(|| press_event(action_id)).flatten();
+                });
+                ev
+            } else {
+                render_row_item(ui, p, child, *size, least(child, height))
+            };
             if shown.is_some() {
                 *event = shown;
             }
         }
+        if let (Some((_, active_fill, radius)), Some(pill)) = (seg, seg_pill) {
+            pill.paint(ui, radius, active_fill);
+        }
     });
+}
+
+/// Detects a horizontal segmented tab strip (2+ pressables where exactly one carries an active fill)
+/// so the active pill can glide between tabs with `crate::motion::Pill`.
+fn segmented_active(
+    p: &Palette,
+    flow: &[&PluginUiNode],
+    container_style: Option<&PluginStyle>,
+) -> Option<(usize, Color32, u8)> {
+    let boxed_track = container_style.is_some_and(PluginStyle::has_box);
+    if flow.len() < 2 || flow.len() > 12 || (!boxed_track && flow.len() < 3) {
+        return None;
+    }
+    let container_fill = css(container_style.and_then(|s| s.background_color.as_deref()));
+    let mut active: Option<(usize, Color32, u8)> = None;
+    for (idx, node) in flow.iter().enumerate() {
+        let PluginUiNode::Pressable {
+            children,
+            style,
+            action_id,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if action_id.is_empty()
+            || icon_button(children, "").is_some()
+            || is_row_button(p, children, style.as_ref())
+        {
+            return None;
+        }
+        let fill = css(style.as_ref().and_then(|s| s.background_color.as_deref()))
+            .filter(|c| c.a() > 0 && Some(*c) != container_fill);
+        if let Some(fill) = fill {
+            if active.is_some() {
+                return None;
+            }
+            let radius = style
+                .as_ref()
+                .and_then(|s| s.border_radius)
+                .map_or(CONTROL_RADIUS.nw, |r| r.clamp(0.0, 12.0).round() as u8);
+            active = Some((idx, fill, radius));
+        }
+    }
+    active
 }
 
 fn render_pressable(
@@ -2576,17 +2769,37 @@ fn render_row_button(
                     })
                     .response
                     .rect;
-                if ui.is_enabled() && (resp.contains_pointer() || resp.has_focus()) {
+                let hot = ui.is_enabled() && (resp.contains_pointer() || resp.has_focus());
+                let glow = crate::motion::hover(resp.id, hot);
+                if glow > 0.0 {
                     // Clear of the border and corners of the card around it.
                     let rect = rect.shrink(4.0);
                     ui.painter().set(
                         fill,
-                        egui::Shape::rect_filled(rect, CornerRadius::same(6), hover_fill(p)),
+                        egui::Shape::rect_filled(
+                            rect,
+                            CornerRadius::same(6),
+                            hover_fill(p).gamma_multiply(glow),
+                        ),
+                    );
+                }
+                if ui.is_enabled() && resp.has_focus() {
+                    let rect = rect.shrink(4.0);
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.5, p.border_focus),
+                        StrokeKind::Inside,
                     );
                 }
             },
         )
         .response;
+    let resp = if ui.is_enabled() {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     let label = if label.is_empty() {
         plain_text_of(children)
     } else {
@@ -2611,14 +2824,29 @@ fn paint_own_button(
     children: &[PluginUiNode],
     style: Option<&PluginStyle>,
 ) -> egui::Response {
+    paint_own_button_styled(ui, p, children, style, false, 0.0)
+}
+
+fn paint_own_button_styled(
+    ui: &mut Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+    gliding_bg: bool,
+    min_width: f32,
+) -> egui::Response {
     let pad = own_button_padding(style);
     let gap = row_gap(style);
     let content = row_content_width(ui, p, children, gap);
     let height = style
         .and_then(|s| s.height.or(s.min_height))
         .map_or_else(|| ui_row(CONTROL_HEIGHT), |h| ui_row(h.clamp(24.0, CONTROL_HEIGHT)));
-    let size = Vec2::new((content + 2.0 * pad).ceil(), height);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let width = (content + 2.0 * pad).ceil().max(min_width);
+    let size = Vec2::new(width, height);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_enabled() {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
     let radius = CornerRadius::same(
         style
             .and_then(|s| s.border_radius)
@@ -2626,28 +2854,51 @@ fn paint_own_button(
             .filter(|r| *r <= 12.0 || height < ui_row(CONTROL_HEIGHT))
             .map_or(CONTROL_RADIUS.nw, |r| r.clamp(0.0, 12.0).round() as u8),
     );
-    let base = css(style.and_then(|s| s.background_color.as_deref()))
-        .unwrap_or(Color32::TRANSPARENT);
-    let border = style
-        .filter(|s| box_stroke_width(s) > 0.0)
-        .map_or(Stroke::NONE, |s| {
-            Stroke::new(1.0, css(s.border_color.as_deref()).unwrap_or(p.border))
-        });
-    ui.painter()
-        .rect(rect, radius, base, border, StrokeKind::Inside);
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
-    }
+    let base = if gliding_bg {
+        Color32::TRANSPARENT
+    } else {
+        css(style.and_then(|s| s.background_color.as_deref())).unwrap_or(Color32::TRANSPARENT)
+    };
+    let hot = ui.is_enabled() && (resp.hovered() || resp.has_focus());
+    let glow = crate::motion::hover(resp.id, hot);
+    let border = if ui.is_enabled() && resp.has_focus() {
+        Stroke::new(1.5, p.border_focus)
+    } else {
+        style
+            .filter(|s| box_stroke_width(s) > 0.0)
+            .map_or(Stroke::NONE, |s| {
+                let raw = css(s.border_color.as_deref()).unwrap_or(p.border);
+                let tinted = if glow > 0.0 {
+                    raw.blend(p.border_accent.gamma_multiply(glow * 0.5))
+                } else {
+                    raw
+                };
+                Stroke::new(1.0, tinted)
+            })
+    };
     let mut row = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(pad, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    for (index, child) in children.iter().enumerate() {
-        if index > 0 {
-            row.add_space(gap);
+    let mut paint_btn = || {
+        ui.painter()
+            .rect(rect, radius, base, border, StrokeKind::Inside);
+        if glow > 0.0 {
+            ui.painter()
+                .rect_filled(rect, radius, hover_fill(p).gamma_multiply(glow));
         }
-        render_node(&mut row, p, child, 0.0, Vec2::ZERO);
+        for (index, child) in children.iter().enumerate() {
+            if index > 0 {
+                row.add_space(gap);
+            }
+            render_node(&mut row, p, child, 0.0, Vec2::ZERO);
+        }
+    };
+    if ui.is_enabled() && !gliding_bg {
+        crate::motion::pressable(ui, &resp, paint_btn);
+    } else {
+        paint_btn();
     }
     resp.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, plain_text_of(children))
@@ -3277,7 +3528,7 @@ impl AotPluginHost {
         let tx = self.compile_tx.clone();
         let id = plugin_id.clone();
 
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name(format!("aot-build-{plugin_id}"))
             .spawn(move || {
                 crate::perf::lower_worker_thread_priority();
@@ -3291,13 +3542,16 @@ impl AotPluginHost {
                     Ok(out) => {
                         let stderr = String::from_utf8_lossy(&out.stderr);
                         let stdout = String::from_utf8_lossy(&out.stdout);
-                        let detail = stderr
-                            .lines()
-                            .chain(stdout.lines())
-                            .find(|l| !l.trim().is_empty() && !l.starts_with("(node:"))
-                            .unwrap_or("the compiler gave no reason")
-                            .trim()
-                            .to_owned();
+                        let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
+                        let detail = lines()
+                            .find(|line| {
+                                line.contains("[ERROR]")
+                                    || line.contains("error:")
+                                    || line.contains("Error:")
+                            })
+                            .or_else(|| lines().find(|line| line.starts_with("Plugin build failed:")))
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("compiler finished with {}", out.status));
                         let _ = std::fs::remove_file(&out_path);
                         Err(detail)
                     }
@@ -3308,10 +3562,15 @@ impl AotPluginHost {
                     result,
                 });
                 ctx.request_repaint();
-            })
-            .map_err(|e| format!("the build thread did not start: {e}"))?;
-
-        Ok(())
+            });
+        match worker {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let error = format!("the build thread did not start: {error}");
+                entry.status = AotLoadStatus::Failed(error.clone());
+                Err(error)
+            }
+        }
     }
 
     /// Drains finished background compilations and `dlopen`s any newly built `.so`.
@@ -4031,6 +4290,57 @@ mod tests {
                 assert_eq!(sz.y, lh, "{short} wrapped unexpectedly");
             }
         });
+    }
+
+    #[test]
+    fn segmented_tab_strips_and_badge_tones_are_recognized() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let hex = |c: Color32| {
+            let c = opaque(&p, c);
+            format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+        };
+        let danger = PluginStyle {
+            background_color: Some(hex(p.status_danger)),
+            ..Default::default()
+        };
+        let success = PluginStyle {
+            color: Some(hex(p.status_success)),
+            ..Default::default()
+        };
+        let warning = PluginStyle {
+            background_color: Some(hex(p.status_warning)),
+            ..Default::default()
+        };
+        let neutral = PluginStyle {
+            background_color: Some(hex(p.surface2)),
+            ..Default::default()
+        };
+        assert_eq!(badge_tone(&p, Some(&danger)), Tone::Danger);
+        assert_eq!(badge_tone(&p, Some(&success)), Tone::Success);
+        assert_eq!(badge_tone(&p, Some(&warning)), Tone::Warning);
+        assert_eq!(badge_tone(&p, Some(&neutral)), Tone::Neutral);
+        assert_eq!(badge_tone(&p, None), Tone::Info);
+
+        let track_style = PluginStyle {
+            background_color: Some(hex(p.surface1)),
+            border_width: Some(1.0),
+            ..Default::default()
+        };
+        let tab_a = node(serde_json::json!({
+            "kind": "pressable",
+            "actionId": "p_1",
+            "style": { "backgroundColor": hex(p.surface2), "borderRadius": 6.0 },
+            "children": [{ "kind": "text", "text": "Limits" }]
+        }));
+        let tab_b = node(serde_json::json!({
+            "kind": "pressable",
+            "actionId": "p_2",
+            "children": [{ "kind": "text", "text": "Resume" }]
+        }));
+        let tabs = [&tab_a, &tab_b];
+        assert!(segmented_active(&p, &tabs, Some(&track_style)).is_some());
+        // A bare 2-button form footer (e.g. Save + Cancel) is not a segmented strip.
+        assert!(segmented_active(&p, &tabs, None).is_none());
     }
 
     #[cfg(target_os = "linux")]

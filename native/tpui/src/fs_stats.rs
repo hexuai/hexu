@@ -806,6 +806,8 @@ pub enum SampleMode {
     Idle,
     /// Slow background cadence for Suggestions health checks.
     Slow,
+    /// Live sampling for the Resources summary.
+    Summary,
     /// Live 2s cadence while the Filesystem tab is visible.
     Live,
 }
@@ -899,7 +901,8 @@ impl FsMonitor {
     /// Updates sampling mode. Spawns the worker lazily only when first activated.
     pub fn set_mode(&mut self, mode: SampleMode, state: &AppState, ctx: &egui::Context) {
         let mode_changed = self.mode != mode;
-        let refresh_ctx = mode != SampleMode::Idle
+        let tracks_worktrees = matches!(mode, SampleMode::Slow | SampleMode::Live);
+        let refresh_ctx = tracks_worktrees
             && self
                 .last_ctx_push
                 .is_none_or(|at| at.elapsed() >= WORKTREE_INTERVAL);
@@ -910,7 +913,9 @@ impl FsMonitor {
         {
             let mut guard = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
             guard.mode = mode;
-            if mode != SampleMode::Idle && (mode_changed || refresh_ctx) {
+            if !tracks_worktrees {
+                guard.worktree_ctx = None;
+            } else if mode_changed || refresh_ctx {
                 guard.worktree_ctx = Some(WorktreeContext::from_state(state));
                 self.last_ctx_push = Some(Instant::now());
             }
@@ -1252,7 +1257,7 @@ fn run_fs_sampler(
         let pause = if !warm {
             warm = true;
             WARM_UP
-        } else if mode == SampleMode::Live {
+        } else if matches!(mode, SampleMode::Live | SampleMode::Summary) {
             FAST_INTERVAL
         } else {
             SLOW_INTERVAL

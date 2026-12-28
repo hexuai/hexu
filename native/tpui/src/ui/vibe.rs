@@ -512,7 +512,10 @@ fn follow_working(state: &mut AppState) {
     let mut working: Vec<String> = state
         .agents
         .iter()
-        .filter(|(id, agent)| agent.snapshot.is_running() && !state.open_tabs.contains(id))
+        .filter(|(id, agent)| {
+            (agent.snapshot.is_running() || agent.snapshot.has_pending_permissions())
+                && !state.open_tabs.contains(id)
+        })
         .map(|(id, _)| id.clone())
         .collect();
     working.sort_unstable();
@@ -872,8 +875,10 @@ fn grooves(state: &AppState) -> Vec<Groove> {
     let seats = state.vibe.band.seats();
     let mut all: Vec<Groove> =
         seats.into_iter().filter_map(|seat| groove(state, seat.id, Some(seat.status), seat.notes)).collect();
-    // The chosen agent has a groove even when it is idle.
-    if let Some(id) = &state.selected_agent_id
+    // Show the chosen idle agent when it fits on the first bank; avoid stranding a full bank of
+    // busy agents behind a sparse or single-groove idle tail bank.
+    if all.len() < BANK_SIZE
+        && let Some(id) = &state.selected_agent_id
         && !all.iter().any(|groove| groove.id == *id)
         && let Some(groove) = groove(state, id.clone(), None, VecDeque::new())
     {
@@ -957,6 +962,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     let has_names = is_large && gap >= GROOVE_GAP.1 * 0.8;
     let scale = if is_large { (gap / 26.0).clamp(0.65, 1.15) } else { 0.42 };
     let mut chosen = None;
+    let mut cue = None;
     for (i, groove) in grooves.iter().enumerate() {
         let at = outer - gap * i as f32;
         let is_selected = state.selected_agent_id.as_ref() == Some(&groove.id);
@@ -967,16 +973,27 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
         );
         let is_hovered = is_large && {
             let resp = ui.interact(row, Id::unique(("vibe_groove", &groove.id)), Sense::click());
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, &groove.title)
+            });
             if resp.clicked() {
                 chosen = Some(groove.id.clone());
             }
-            resp.on_hover_cursor(CursorIcon::PointingHand).hovered()
+            let highlighted = resp.hovered() || resp.has_focus();
+            resp.on_hover_cursor(CursorIcon::PointingHand);
+            highlighted
         };
         let strength = match (is_selected || is_hovered, is_busy) {
             (true, _) => 0.55,
             (_, true) => 0.32,
             _ => 0.14,
         };
+        if is_selected {
+            cue = Some((lens.pull(around(center, at, 0.0)), groove.color));
+            let points = arc(center, at, 0.0, 0.62 * TAU, lens);
+            let glow_width = if is_large { 8.0 } else { 5.0 };
+            painter.add(Shape::line(points, Stroke::new(glow_width, groove.color.gamma_multiply(0.16))));
+        }
         // The line fades out before it reaches the names.
         for (from, to, part) in [(0.0, 0.62, 1.0), (0.62, 0.70, 0.7), (0.70, 0.77, 0.4), (0.77, 0.83, 0.15)] {
             let color = groove.color.gamma_multiply(strength * part);
@@ -1000,7 +1017,15 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
             paint_status_indicator(&painter, dot, groove.status, &p, state.anim_time());
             let font = groove.font(12.5, is_selected);
             let name = truncated_galley(&painter, &groove.title, font, color, (dot.x - 12.0 - row.left()).max(20.0));
-            painter.galley(Pos2::new(dot.x - 10.0 - name.size().x, dot.y - name.size().y * 0.5), name, color);
+            let text_at = Pos2::new(dot.x - 10.0 - name.size().x, dot.y - name.size().y * 0.5);
+            if is_selected || is_hovered {
+                let pill = Rect::from_min_max(
+                    text_at - Vec2::new(8.0, 2.0),
+                    Pos2::new(dot.x - 7.0, dot.y + name.size().y * 0.5 + 2.0),
+                );
+                painter.rect_filled(pill, 5.0, groove.color.gamma_multiply(if is_selected { 0.24 } else { 0.13 }));
+            }
+            painter.galley(text_at, name, color);
         }
     }
 
@@ -1009,6 +1034,12 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     let end = Pos2::new(center.x, center.y - label - if is_large { 12.0 } else { 5.0 });
     painter.line_segment([top, end], Stroke::new(1.4, c.label.gamma_multiply(0.55 + 0.45 * level)));
     painter.circle_filled(top, if is_large { 3.5 } else { 2.0 }, c.label);
+
+    if let Some((at, tint)) = cue {
+        let size = if is_large { 4.5 } else { 3.0 };
+        painter.circle_filled(at, size + 3.0, tint.gamma_multiply(0.25));
+        painter.circle(at, size, c.bg, Stroke::new(1.5, tint));
+    }
 
     show_label(ui, state, center, label, is_large, c);
     if is_large && all.len() > BANK_SIZE {
@@ -1140,7 +1171,25 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
         _ => c.label,
     };
     let keycap = state.vibe.potato && state.vibe.panel.is_some() && !is_recording;
+    let pressed = resp.is_pointer_button_down_on();
+    let depth = if motion::is_on() {
+        ui.ctx().animate_bool_with_time(resp.id.with("press"), pressed, 0.10)
+    } else {
+        f32::from(pressed)
+    };
+    if !keycap {
+        painter.circle_filled(center, radius + 2.0, c.on_label);
+        painter.circle_stroke(center, radius + 2.0, Stroke::new(1.0, fill.gamma_multiply(0.55)));
+    }
+    if resp.has_focus() {
+        painter.circle_stroke(center, radius + 5.0, Stroke::new(1.5, c.label));
+    }
+    let center = center + Vec2::new(0.0, 1.5 * depth);
+    let radius = radius - 2.0 * depth;
     painter.circle_filled(center, radius, if keycap { fill.gamma_multiply(0.42) } else { fill });
+    if !keycap {
+        painter.circle_stroke(center, radius - 1.0, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.38)));
+    }
     painter.circle_stroke(center, radius - 5.0, Stroke::new(1.0, c.on_label.gamma_multiply(0.18)));
     if motion::is_on() && !state.vibe.potato {
         let turned = state.vibe.turned * TAU;
@@ -1166,7 +1215,14 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
         let font = ui_font(Weight::SemiBold, 11.5);
         ui.painter().text(center + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, word, font, c.on_label);
     }
-    if tooltip(resp, &state.palette, tip, Some("Space")).clicked() {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
+    let shortcut = match phase {
+        DictationPhase::Recording => Some("Enter"),
+        DictationPhase::Transcribing => None,
+        _ => Some("Space"),
+    };
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if tooltip(resp, &state.palette, tip, shortcut).clicked() {
         let ctx = ui.ctx().clone();
         talk(&ctx, state);
     }
@@ -2139,5 +2195,44 @@ mod tests {
         frame(&ctx, &mut state, 5.0, &[Key::Escape]);
         assert!(!state.yolo_confirm_open);
         assert!(state.vibe.active);
+    }
+
+    #[test]
+    fn idle_selection_does_not_strand_busy_banks_and_recent_agents_come_first() {
+        let ctx = egui::Context::default();
+        let (mut state, mut sent) = window();
+        state.agents.clear();
+        set_agent(&mut state, json!({"id": "idle", "title": "Idle", "status": "idle", "updatedAt": "2026-12-28T16:20:00Z"}));
+        let ask = json!({"id": "p1", "provider": "claude", "name": "Ask", "kind": "question"});
+        set_agent(&mut state, json!({
+            "id": "asking",
+            "title": "Asking",
+            "status": "idle",
+            "updatedAt": "2026-12-28T15:00:00Z",
+            "pendingPermissions": [ask],
+        }));
+        for n in 0..19 {
+            set_agent(&mut state, json!({
+                "id": format!("r{n:02}"),
+                "title": format!("Run {n}"),
+                "status": "running",
+                "updatedAt": format!("2026-12-28T16:{n:02}:00Z"),
+            }));
+        }
+        state.open_tabs = vec!["idle".into()];
+        state.selected_agent_id = Some("idle".into());
+
+        state.enter_vibe_mode(&ctx);
+        let all = grooves(&state);
+        assert_eq!(all.len(), 20, "idle selected agent must not create a 21st single-groove tail bank");
+        assert_eq!(bank_start(&all, state.selected_agent_id.as_deref()), 0);
+        assert_eq!(all[0].id, "asking", "agents waiting on input come first");
+        assert_eq!(all[1].id, "r18", "most recently updated running agents fill the first bank");
+        assert_eq!(all[2].id, "r17");
+
+        frame(&ctx, &mut state, 1.0, &[]);
+        let subs = subscribed(&mut sent).expect("vibe mode should subscribe to active agents");
+        assert!(subs.contains(&"asking".to_owned()));
+        assert!(subs.contains(&"r18".to_owned()));
     }
 }
