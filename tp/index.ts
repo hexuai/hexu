@@ -66,9 +66,9 @@ async function latestTag(): Promise<string> {
   return tag;
 }
 
-/** The release's Paseo tarball. `v0.22.4-12` is the twelfth build of Paseo 0.22.4. */
+/** The release's Paseo tarball. `v0.23.0-tp-1` and `v0.22.4-12` map to Paseo `0.23.0` and `0.22.4`. */
 function tarballName(tag: string): string {
-  return `paseo-${tag.replace(/^v/, "").replace(/-\d+$/, "")}-porffor-${HOST}.tar.gz`;
+  return `paseo-${tag.replace(/^v/, "").replace(/-\d+$/, "").replace(/-tp$/, "")}-porffor-${HOST}.tar.gz`;
 }
 
 function sha256(bytes: Uint8Array): string {

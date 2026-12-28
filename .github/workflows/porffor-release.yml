@@ -66,8 +66,8 @@ jobs:
         shell: bash
         run: |
           version=$(node -p 'require("./paseo/packages/server/package.json").version')
-          # A -N suffix marks a rebuild of the same Paseo version.
-          [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-[1-9][0-9]*)?$ ]]
+          # Optional -tp and -N suffixes mark TurboPaseo builds of the same Paseo version.
+          [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-tp)?(-[1-9][0-9]*)?$ ]]
       - name: Install native build dependencies (Linux)
         if: runner.os == 'Linux'
         shell: bash
