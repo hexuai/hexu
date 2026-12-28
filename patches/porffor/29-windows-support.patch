@@ -843,7 +843,7 @@ index 234cd71..2ff4774 100644
    { EFTYPE, "EFTYPE", "inappropriate file type or format" },
  #endif
 diff --git a/runtime/node/child_process.js b/runtime/node/child_process.js
-index 2fb0c41..19e891e 100644
+index 2fb0c41..9094236 100644
 --- a/runtime/node/child_process.js
 +++ b/runtime/node/child_process.js
 @@ -34,8 +34,13 @@ const normalizeSpawnArguments = (file, args, options) => {
@@ -861,6 +861,15 @@ index 2fb0c41..19e891e 100644
 +    }
    }
    args.unshift(typeof options.argv0 === 'string' ? options.argv0 : file);
+ 
+@@ -290,7 +295,7 @@ export const spawnSync = (file, args, options) => {
+     status: pid && !signal ? status : null,
+     signal: signal ? signalName(signal) : null
+   };
+-  if (error) result.error = spawnError('spawnSync', options.file, errnoError(-error, '').code, error, options.args.slice(1));
++  if (error) result.error = spawnError('spawnSync', options.file, uv.errName(error), error, options.args.slice(1));
+   return result;
+ };
  
 diff --git a/runtime/node/ffi.js b/runtime/node/ffi.js
 index 8730ce7..2a057fb 100644
@@ -1109,9 +1118,18 @@ index 14e8614..4e30595 100644
 +  return out;
  };
 diff --git a/runtime/node/internal/fs/binding.js b/runtime/node/internal/fs/binding.js
-index 32417a1..9b4866a 100644
+index 32417a1..0af82fc 100644
 --- a/runtime/node/internal/fs/binding.js
 +++ b/runtime/node/internal/fs/binding.js
+@@ -2,7 +2,7 @@
+ import '../../c-helpers.js';
+ import { Buffer } from '../../buffer.js';
+ import { nextTick } from '../loop.js';
+-import { register, release } from '../uv.js';
++import { register, release, errName as uvErrName, errMessage as uvErrMessage } from '../uv.js';
+ import { adoptBytes, adoptString, errnoError } from '../bytes.js';
+ import { errInvalidArgType, errOutOfRange, systemError } from '../errors.js';
+ import { parseFileMode, validateBuffer, validateInteger } from '../validators.js';
 @@ -102,8 +102,14 @@ static i32 porf_fs_mkdirp(porf_fs_op *o) {
    const i32 dir = porf_fs_is_dir(r, path);
    if (dir >= 0) return dir ? 0 : UV_EEXIST;
@@ -1129,6 +1147,65 @@ index 32417a1..9b4866a 100644
      const char c = *p;
      *p = 0;
      const i32 err = uv_fs_mkdir(NULL, r, path, o->mode, NULL);
+@@ -457,7 +463,21 @@ const opEntries = (op, encoding) => {
+ };
+ 
+ const pathString = path => path instanceof Uint8Array ? Buffer.from(path).toString() : path;
+-export const uvException = (err, syscall, path, dest) => errnoError(err, syscall, pathString(path), pathString(dest));
++export const uvException = (err, syscall, path, dest) => {
++  const p = pathString(path), d = pathString(dest);
++  const code = uvErrName(-err);
++  const msg = uvErrMessage(-err);
++  let text = `${code}: ${msg}, ${syscall}`;
++  if (p !== undefined) text += ` '${p}'`;
++  if (d !== undefined) text += ` -> '${d}'`;
++  const error = new Error(text);
++  error.errno = -err;
++  error.code = code;
++  error.syscall = syscall;
++  if (p !== undefined) error.path = p;
++  if (d !== undefined) error.dest = d;
++  return error;
++};
+ 
+ // finish(op) gives the value, errors throw unless undone(err) says to ignore them
+ const settle = (op, syscall, path, dest, finish, undone) => {
+@@ -469,7 +489,7 @@ const settle = (op, syscall, path, dest, finish, undone) => {
+     if (!opOpened(op)) throw uvException(err, 'open', path);
+     throw uvException(err, syscall === 'readFile' ? 'read' : 'write');
+   }
+-  if (syscall === 'rm' && err === EISDIR) throw systemError('ERR_FS_EISDIR', 'Path is a directory', { code: 'EISDIR', message: 'is a directory', path, syscall, errno: err });
++  if (syscall === 'rm' && uvErrName(-err) === 'EISDIR') throw systemError('ERR_FS_EISDIR', 'Path is a directory', { code: 'EISDIR', message: 'is a directory', path, syscall, errno: -err });
+   throw uvException(err, syscall, path, dest);
+ };
+ 
+@@ -581,7 +601,7 @@ export const writev = (fd, buffers, pos, cb) => {
+ };
+ 
+ const statOp = (kind, syscall, path, fd, options, cb) => call(newOp(kind, path, undefined, fd), cb, syscall, path, undefined,
+-  op => opStats(op, options?.bigint), options?.throwIfNoEntry === false ? err => err === ENOENT || err === ENOTDIR : undefined);
++  op => opStats(op, options?.bigint), options?.throwIfNoEntry === false ? err => { const c = uvErrName(-err); return c === 'ENOENT' || c === 'ENOTDIR'; } : undefined);
+ 
+ export const stat = (path, options, cb) => statOp(STAT, 'stat', getValidatedPath(path), -1, options, cb);
+ export const lstat = (path, options, cb) => statOp(LSTAT, 'lstat', getValidatedPath(path), -1, options, cb);
+@@ -616,7 +636,7 @@ export const rmdir = (path, cb) => pathOp(RMDIR, 'rmdir', getValidatedPath(path)
+ 
+ export const rm = (path, recursive, force, cb) => {
+   path = getValidatedPath(path);
+-  return call(newOp(RM, path, undefined, -1, recursive ? 1 : 0), cb, 'rm', path, undefined, none, force ? err => err === ENOENT : undefined);
++  return call(newOp(RM, path, undefined, -1, recursive ? 1 : 0), cb, 'rm', path, undefined, none, force ? err => uvErrName(-err) === 'ENOENT' : undefined);
+ };
+ 
+ export const rename = (from, to, cb) => {
+@@ -643,7 +663,7 @@ export const readlink = (path, encoding, cb) => {
+ };
+ 
+ // a symlink's target, undefined for anything else
+-export const linkTarget = (path, cb) => call(newOp(READLINK, path), cb, 'readlink', path, undefined, op => opPath(op), err => err === EINVAL);
++export const linkTarget = (path, cb) => call(newOp(READLINK, path), cb, 'readlink', path, undefined, op => opPath(op), err => uvErrName(-err) === 'EINVAL');
+ 
+ export const realpath = (path, encoding, cb) => {
+   path = getValidatedPath(path);
 diff --git a/runtime/node/internal/fs/utils.js b/runtime/node/internal/fs/utils.js
 index 1bfaeb1..1399127 100644
 --- a/runtime/node/internal/fs/utils.js
