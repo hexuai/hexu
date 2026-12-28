@@ -117,7 +117,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     {
         state.frame_stats.record_pass(frame_start.elapsed(), true);
         if has_any_running {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint_after(spinner_pace(&ctx));
         }
         return;
     }
@@ -304,10 +304,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let first_pass = ctx.current_pass_index() == 0;
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
-    // ZERO WASTED CPU: sleep completely when idle; throttle spinner/pulse cadence to 60Hz when active.
+    // Sleeps when idle.
     if state.has_any_running_agent() || state.dictation.is_active() {
-        ctx.request_repaint_after(Duration::from_millis(16));
+        ctx.request_repaint_after(spinner_pace(&ctx));
     }
+}
+
+/// The time between two frames while only the spinners move: 60 frames a second, and half of that
+/// in a window that the user is not at.
+pub fn spinner_pace(ctx: &egui::Context) -> Duration {
+    let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
+    Duration::from_millis(if at_it { 16 } else { 33 })
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -992,6 +999,9 @@ fn palette_keys(state: &AppState) -> &'static str {
 }
 
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
+    let editing = ctx.text_edit_focused();
+    // egui has taken the focus by the time that Escape gets here.
+    let was_editing = std::mem::replace(&mut state.was_editing, editing);
     let has_shortcut_or_nav_key = ctx.input(|i| {
         i.events.iter().any(|ev| {
             matches!(
@@ -1043,7 +1053,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
     let on_board = on_board(state);
-    let slash_searches = !on_board && !ctx.text_edit_focused();
+    let slash_searches = !on_board && !editing;
 
     ctx.input_mut(|i| {
         // Match most-specific modifier combos FIRST (Ctrl+Alt+T before Ctrl+T; Ctrl+Shift+Tab before Ctrl+Tab)
@@ -1153,7 +1163,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
                 // Back from the past, or from the chosen agent.
             } else if state.active_view != ActiveView::Conversation {
-                state.active_view = ActiveView::Conversation;
+                if !was_editing {
+                    state.active_view = ActiveView::Conversation;
+                }
             } else if let Some(id) = state.selected_agent_id.clone()
                 && state.agents.get(&id).is_some_and(|a| a.snapshot.is_running())
             {
@@ -1493,6 +1505,34 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Slash));
         assert!(ctx.text_edit_focused());
         assert!(!shows_key(&mut state));
+    }
+
+    #[test]
+    fn escape_leaves_a_text_field_before_it_leaves_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());
+        state.active_view = ActiveView::Schedules;
+        state.focus_composer = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let hint = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Filter") => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        });
+        let pos = hint.expect("a filter");
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = Modifiers::NONE;
+            let click = egui::Event::PointerButton { pos, button, pressed, modifiers };
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos), click]);
+        }
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(ctx.text_edit_focused());
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!ctx.text_edit_focused());
+        assert_eq!(state.active_view, ActiveView::Schedules);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub fn show_queue(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let left = head.left() + PAD_X + 22.0;
             let font = ui_font(Weight::Medium, 12.0);
             paint_truncated_text(ui.painter(), left, cy, head.right() - PAD_X - left, &text, font, p.foreground_muted);
-            egui::ScrollArea::vertical().max_height(MAX_HEIGHT).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(MAX_HEIGHT.min(ui.ctx().content_rect().height() * 0.3)).show(ui, |ui| {
                 for item in &state.queue.items {
                     let act = show_message(ui, state, p, item);
                     action = action.take().or(act);

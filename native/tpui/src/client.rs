@@ -25,7 +25,8 @@ use crate::protocol::{
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_read_history, build_release_subscription, build_schedule_delete, build_schedule_list, build_schedule_logs,
+    build_read_history, build_release_subscription, build_reload_agent, build_schedule_delete, build_schedule_list,
+    build_schedule_logs,
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
@@ -206,6 +207,12 @@ pub enum UiCommand {
         input: Value,
     },
     /// A request of a compiled plugin, whose answer goes back to it under the number `call`.
+    /// Reloads an agent for a compiled plugin, which gets the answer as that of a [`Self::PluginCall`].
+    PluginReloadAgent {
+        plugin_id: String,
+        agent_id: String,
+        call: u64,
+    },
     PluginCall {
         plugin_id: String,
         method: String,
@@ -944,6 +951,14 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
+                                UiCommand::PluginReloadAgent { plugin_id, agent_id, call } => {
+                                    let req_id = next_req_id("preload");
+                                    let payload = build_reload_agent(&req_id, &agent_id);
+                                    requests.plugin_calls.insert(req_id, (plugin_id, "agents.reload".to_owned(), call));
+                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
                                 UiCommand::PluginCall { plugin_id, method, input, call } => {
                                     let req_id = next_req_id("pcall");
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
@@ -1323,6 +1338,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::RefreshAll
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
+        | UiCommand::PluginReloadAgent { .. }
         | UiCommand::FetchDiff { .. }
         | UiCommand::FetchTimeline { .. }
         | UiCommand::ReadHistory { .. }
@@ -1457,6 +1473,12 @@ fn handle_inbound_text(
                         settings_id,
                     },
                 );
+            } else if status_kind == "agent_refreshed" {
+                let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
+                if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
+                    let output = Ok(Value::Null);
+                    emit(tx, ctx, DaemonEvent::PluginCallAnswered { plugin_id, method, call, output });
+                }
             } else if status_kind == "plugin_catalog_changed" {
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
@@ -2670,6 +2692,19 @@ mod tests {
         let (events, reply) = receive_frame(&mut requests, &samples::failed());
         assert_eq!(reason(&events).as_deref(), Some("no"));
         assert!(reply.is_some() && requests.diff.is_none());
+    }
+
+    #[test]
+    fn a_plugin_hears_when_its_agent_has_reloaded() {
+        let mut requests = Requests::default();
+        requests.plugin_calls.insert("preload-1".into(), ("p".into(), "agents.reload".into(), 7));
+        let reloaded = |id: &str| {
+            json!({ "type": "status", "payload": { "status": "agent_refreshed", "agentId": "a", "requestId": id } })
+        };
+        assert!(receive(&mut requests, &reloaded("other")).0.is_empty());
+        let (events, _) = receive(&mut requests, &reloaded("preload-1"));
+        assert!(matches!(events.as_slice(), [DaemonEvent::PluginCallAnswered { call: 7, output: Ok(_), .. }]));
+        assert!(requests.plugin_calls.is_empty());
     }
 
     #[test]

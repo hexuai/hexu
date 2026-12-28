@@ -23,6 +23,7 @@ mod motion;
 mod perf;
 mod places;
 mod plugin_aot;
+mod plugin_facts;
 mod plugins;
 mod processes;
 mod protocol;

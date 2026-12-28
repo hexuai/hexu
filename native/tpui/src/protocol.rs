@@ -198,6 +198,9 @@ pub struct WorkspaceDescriptor {
     pub diff_stat: Option<WorkspaceDiffStat>,
     #[serde(default)]
     pub project: Option<ProjectPlacement>,
+    /// Passed on to plugins as it came.
+    #[serde(default)]
+    pub git_runtime: Option<Value>,
     /// The forge that has the pull request. Daemons that leave it out only know GitHub.
     #[serde(default)]
     pub forge: Option<String>,
@@ -2044,6 +2047,15 @@ pub fn build_set_daemon_config(request_id: &str, patch: &Value) -> String {
 pub fn build_cancel_agent(request_id: &str, agent_id: &str) -> String {
     wrap_session(json!({
         "type": "cancel_agent_request",
+        "requestId": request_id,
+        "agentId": agent_id
+    }))
+}
+
+/// Starts the agent's process anew, which reads its transcript again.
+pub fn build_reload_agent(request_id: &str, agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "refresh_agent_request",
         "requestId": request_id,
         "agentId": agent_id
     }))

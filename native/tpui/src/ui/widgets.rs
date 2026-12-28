@@ -16,9 +16,11 @@ use std::sync::Arc;
 
 /// Height of buttons, fields, selects and segmented controls.
 pub const CONTROL_HEIGHT: f32 = 28.0;
-const CONTROL_RADIUS: CornerRadius = CornerRadius::same(6);
+pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(6);
 pub const MENU_ROW_HEIGHT: f32 = 28.0;
 pub const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
+/// Between the border of a field and its text.
+pub const FIELD_PADDING: f32 = 9.0;
 const MAX_MENU_WIDTH: f32 = 400.0;
 /// More models than this get a filter.
 const PLAIN_MODELS: usize = 15;
@@ -377,6 +379,12 @@ impl<'a> IconButton<'a> {
         self
     }
 
+    /// A 14 pt icon in a button of the usual size.
+    pub const fn small_icon(mut self) -> Self {
+        self.icon_size = 14.0;
+        self
+    }
+
     /// Tints the icon red on hover.
     pub const fn danger(mut self) -> Self {
         self.danger = true;
@@ -667,6 +675,7 @@ pub enum ButtonKind {
 pub struct TextButton<'a> {
     kind: ButtonKind,
     icon: Option<Icon>,
+    busy: bool,
     label: &'a str,
 }
 
@@ -675,12 +684,19 @@ impl<'a> TextButton<'a> {
         Self {
             kind,
             icon: None,
+            busy: false,
             label,
         }
     }
 
     pub const fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Puts a spinner in the place of the icon while what the button started goes on.
+    pub const fn busy(mut self) -> Self {
+        self.busy = true;
         self
     }
 
@@ -691,7 +707,7 @@ impl<'a> TextButton<'a> {
             ui_font(Weight::Medium, 13.0),
             Color32::PLACEHOLDER,
         );
-        let icon_w = if self.icon.is_some() { 20.0 } else { 0.0 };
+        let icon_w = if self.busy || self.icon.is_some() { 20.0 } else { 0.0 };
         let pad = if self.kind == ButtonKind::Ghost {
             8.0
         } else {
@@ -751,10 +767,14 @@ impl<'a> TextButton<'a> {
         );
         paint_focus_ring(ui, p, rect, &resp);
         let mut x = rect.left() + pad;
-        if let Some(icon) = self.icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, rect.center().y), 14.0, text);
-            x += icon_w;
+        let mark = Pos2::new(x + 7.0, rect.center().y);
+        if self.busy {
+            paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
+            ui.ctx().request_repaint_after(super::spinner_pace(ui.ctx()));
+        } else if let Some(icon) = self.icon {
+            paint_icon(ui, icon, mark, 14.0, text);
         }
+        x += icon_w;
         let y = row_galley_top(ui.painter(), rect.center().y, &galley);
         ui.painter()
             .galley_with_override_text_color(Pos2::new(x, y), galley, text);
@@ -856,8 +876,8 @@ pub fn text_field(
     } else {
         ui_font(Weight::Regular, 13.0)
     };
-    let left = rect.left() + 9.0 + style.inset;
-    let inner = Rect::from_x_y_ranges(left..=rect.right() - 9.0, rect.y_range());
+    let left = rect.left() + FIELD_PADDING + style.inset;
+    let inner = Rect::from_x_y_ranges(left..=rect.right() - FIELD_PADDING, rect.y_range());
     put_line_edit(ui, p, inner, id, text, hint, font, style.password)
 }
 
@@ -870,7 +890,7 @@ pub fn growing_field(
     hint: &str,
     width: f32,
 ) -> Response {
-    const PAD_X: f32 = 9.0;
+    const PAD_X: f32 = FIELD_PADDING;
     let id = ui.make_persistent_id(id_salt);
     let font = ui_font(Weight::Regular, 13.0);
     let line = message_line(ui, font.size);
@@ -962,13 +982,10 @@ pub fn search_field_with_key(
 }
 
 fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
-    ui.painter().rect(
-        rect,
-        CONTROL_RADIUS,
-        field_fill(p),
-        field_stroke(ui, p, rect, id),
-        StrokeKind::Inside,
-    );
+    // One after the other, or the translucent border would mix with what is behind the field.
+    ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
+    let stroke = field_stroke(ui, p, rect, id);
+    ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
 }
 
 fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {

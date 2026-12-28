@@ -7,9 +7,9 @@ use crate::config::AppConfig;
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
+    ButtonKind, CONTROL_HEIGHT, CONTROL_RADIUS, FIELD_PADDING, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
     badge, cached_no_wrap_galley, growing_field, hairline, hover_fill, menu_row, paint_icon,
-    paint_truncated_text, put_line_edit, search_field, select, text_field, toggle_switch, tooltip,
+    paint_spinner, paint_truncated_text, put_line_edit, search_field, select, text_field, toggle_switch, tooltip,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
@@ -103,7 +103,11 @@ pub enum PluginEffect {
         #[serde(default, rename = "workspaceId")]
         workspace_id: String,
     },
-    Refresh,
+    ReloadAgent {
+        #[serde(default, rename = "agentId")]
+        agent_id: String,
+        call: u64,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -177,6 +181,8 @@ pub struct PluginStyle {
     pub flex_shrink: Option<f32>,
     pub flex_wrap: Option<String>,
     pub align_items: Option<String>,
+    #[serde(default)]
+    pub align_self: Option<String>,
     pub justify_content: Option<String>,
     pub hidden: bool,
     pub absolute: bool,
@@ -478,6 +484,12 @@ pub enum PluginUiNode {
         #[serde(default)]
         color: Option<String>,
     },
+    Spinner {
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        color: Option<String>,
+    },
     Input {
         #[serde(default, rename = "inputId")]
         input_id: String,
@@ -489,6 +501,8 @@ pub enum PluginUiNode {
         multiline: bool,
         #[serde(default = "default_editable")]
         editable: bool,
+        #[serde(default, rename = "autoFocus")]
+        auto_focus: bool,
         #[serde(default)]
         style: Option<PluginStyle>,
     },
@@ -616,6 +630,7 @@ impl PluginUiNode {
             | Self::Button { style, .. }
             | Self::Badge { style, .. } => style.as_ref(),
             Self::Icon { .. }
+            | Self::Spinner { .. }
             | Self::Switch { .. }
             | Self::Select { .. }
             | Self::Pill { .. }
@@ -658,6 +673,15 @@ impl PluginUiNode {
             _ => s.margin_left.unwrap_or(0.0).ceil(),
         };
         (left, s.margin_right.unwrap_or(0.0).ceil())
+    }
+
+    /// How wide a box gets in a stack that leaves it `room`. 0 is as wide as what it holds.
+    fn stretched(&self, room: f32) -> f32 {
+        let style = self.style().filter(|s| self.is_stack() && s.has_box());
+        style.map_or(0.0, |s| match s.align_self.as_deref() {
+            None | Some("auto" | "stretch") => room.min(s.max_width.unwrap_or(f32::INFINITY)),
+            _ => 0.0,
+        })
     }
 
     /// The share of the free height that the node takes in a stack.
@@ -939,6 +963,15 @@ fn unwrap_icon(node: &PluginUiNode) -> Option<(&str, Option<&str>)> {
     }
 }
 
+/// The button of the app for one that shows only an icon, and the colour the plugin gave it. The
+/// icon is 14 pt high where the plugin asks for a small one.
+fn icon_button<'a>(children: &[PluginUiNode], tip: &'a str) -> Option<(IconButton<'a>, Option<Color32>)> {
+    let (icon, color) = lone_icon(children)?;
+    let small = matches!(children, [PluginUiNode::Icon { size: Some(size), .. }] if *size <= 14.0);
+    let button = IconButton::new(icon, tip);
+    Some((if small { button.small_icon() } else { button }, color))
+}
+
 /// The icon and colour of a button that shows nothing else.
 fn lone_icon(children: &[PluginUiNode]) -> Option<(Icon, Option<Color32>)> {
     match children {
@@ -977,18 +1010,28 @@ fn plain_text_of(children: &[PluginUiNode]) -> String {
     out
 }
 
-/// How the app would draw a button that a plugin made of an optional icon and a text.
+/// What a button has in front of its text.
+#[derive(Debug, PartialEq)]
+enum Lead {
+    Icon(Icon),
+    Spinner,
+}
+
+/// How the app would draw a button that a plugin made of an optional icon or spinner and a text.
 /// `None` when it has colours of its own.
 fn app_button<'a>(
     p: &Palette,
     children: &'a [PluginUiNode],
     style: Option<&PluginStyle>,
-) -> Option<(ButtonKind, Option<Icon>, &'a str)> {
-    let (icon, text, ink) = match children {
+) -> Option<(ButtonKind, Option<Lead>, &'a str)> {
+    let (lead, text, ink) = match children {
         [PluginUiNode::Text { text, style, .. }] => (None, text, style),
+        [PluginUiNode::Spinner { .. }, PluginUiNode::Text { text, style, .. }] => {
+            (Some(Lead::Spinner), text, style)
+        }
         [first, PluginUiNode::Text { text, style, .. }] => {
             let (name, _) = unwrap_icon(first)?;
-            (resolve_icon(name), text, style)
+            (resolve_icon(name).map(Lead::Icon), text, style)
         }
         _ => return None,
     };
@@ -1012,7 +1055,7 @@ fn app_button<'a>(
         }
         Some(_) => return None,
     };
-    Some((kind, icon, text))
+    Some((kind, lead, text))
 }
 
 /// The input of a row that a plugin made to look like a search field. Its clear button is part of
@@ -1035,15 +1078,34 @@ fn search_input<'a>(
     (search && line && style.is_some_and(PluginStyle::has_box)).then_some(input)
 }
 
+/// The single-line input that is all a node holds.
+fn only_input(node: &PluginUiNode) -> Option<&PluginUiNode> {
+    match node {
+        PluginUiNode::Input { multiline: false, .. } => Some(node),
+        PluginUiNode::Vstack { children, .. } if children.len() == 1 => only_input(&children[0]),
+        _ => None,
+    }
+}
+
+/// The room that a field keeps on its left for what the plugin lays over it, such as a slash.
+fn field_inset(style: Option<&PluginStyle>) -> f32 {
+    let Some(style) = style else { return 0.0 };
+    let (left, right) = (style.padding_left.unwrap_or(0.0), style.padding_right.unwrap_or(0.0));
+    (left - right).max(0.0)
+}
+
+/// How far what lies over the start of a plugin's field moves, as the app's fields have a padding
+/// of their own.
+fn field_shift(children: &[PluginUiNode]) -> f32 {
+    let mut flow = children.iter().filter(|c| !c.is_hidden() && !c.is_absolute());
+    let style = flow.next().and_then(only_input).and_then(PluginUiNode::style);
+    style.filter(|s| field_inset(Some(s)) > 0.0).map_or(0.0, |s| {
+        FIELD_PADDING - s.padding_right.unwrap_or(0.0) - s.border_width.unwrap_or(0.0)
+    })
+}
+
 /// The input of a search field that has its icon laid over it.
 fn overlaid_search_input(children: &[PluginUiNode]) -> Option<&PluginUiNode> {
-    fn only_input(node: &PluginUiNode) -> Option<&PluginUiNode> {
-        match node {
-            PluginUiNode::Input { multiline: false, .. } => Some(node),
-            PluginUiNode::Vstack { children, .. } if children.len() == 1 => only_input(&children[0]),
-            _ => None,
-        }
-    }
     let is_search = |node: &PluginUiNode| {
         node.is_absolute()
             && matches!(node, PluginUiNode::Vstack { children, .. }
@@ -1167,15 +1229,13 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
                 Vec2::splat(CONTROL_HEIGHT)
             } else if is_row_button(p, children, style) {
                 stack_size(ui, p, children, style, row_gap(style), is_row(style), avail)
-            } else if let Some((kind, icon, label)) = app_button(p, children, style) {
-                let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
+            } else if let Some((kind, lead, label)) = app_button(p, children, style) {
+                let icon_w = if lead.is_some() { 20.0 } else { 0.0 };
                 let pad = if kind == ButtonKind::Ghost { 16.0 } else { 24.0 };
                 let text = text_size(ui, label, ui_font(Weight::Medium, 13.0));
                 Vec2::new((text.x + icon_w + pad).ceil(), ui_row(CONTROL_HEIGHT))
             } else {
-                let pad = style
-                    .and_then(|s| s.padding_left.or(s.padding_right))
-                    .map_or(12.0, |v| v.clamp(6.0, 16.0));
+                let pad = own_button_padding(style);
                 let height = style
                     .and_then(|s| s.height.or(s.min_height))
                     .map_or_else(|| ui_row(CONTROL_HEIGHT), |h| ui_row(h.clamp(24.0, CONTROL_HEIGHT)));
@@ -1221,6 +1281,7 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
             }
         }
         PluginUiNode::Icon { size, .. } => Vec2::splat(icon_size(*size)),
+        PluginUiNode::Spinner { size, .. } => Vec2::splat(spinner_size(*size)),
         PluginUiNode::Input {
             multiline, style, ..
         } => {
@@ -1302,6 +1363,10 @@ fn select_display_text<'a>(
 
 fn icon_size(asked: Option<f32>) -> f32 {
     asked.unwrap_or(16.0).clamp(12.0, 22.0)
+}
+
+fn spinner_size(asked: Option<f32>) -> f32 {
+    asked.unwrap_or(16.0).clamp(10.0, 36.0)
 }
 
 fn line_height(ui: &Ui, font: &FontId) -> f32 {
@@ -1463,19 +1528,19 @@ pub fn render_plugin_ui_tree(
         // The smallest height of an egui row, which would set small texts apart.
         ui.spacing_mut().interact_size.y = 0.0;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        event = render_node(ui, p, node, 0.0, 0.0);
+        event = render_node(ui, p, node, 0.0, Vec2::ZERO);
     });
     SIZES.set(None);
     event
 }
 
-/// Shows a node. A stack is at least `least` high.
+/// Shows a node. A stack is at least `least` in size.
 fn render_node(
     ui: &mut Ui,
     p: &Palette,
     node: &PluginUiNode,
     fragment_gap: f32,
-    least: f32,
+    least: Vec2,
 ) -> Option<PluginUiEvent> {
     if node.is_hidden() || node.is_absolute() {
         return None;
@@ -1498,10 +1563,13 @@ fn render_node(
     if let Some(opacity) = style.and_then(|s| s.opacity)
         && opacity < 1.0
         && !disabled
+        && ui.is_enabled()
     {
         let mut event = None;
         ui.scope(|ui| {
             ui.multiply_opacity(opacity.max(0.0));
+            // What is disabled in here is faded already.
+            ui.visuals_mut().disabled_alpha = 1.0;
             event = render_opaque_node(ui, p, node, fragment_gap, least);
         });
         return event;
@@ -1514,7 +1582,7 @@ fn render_opaque_node(
     p: &Palette,
     node: &PluginUiNode,
     fragment_gap: f32,
-    least: f32,
+    least: Vec2,
 ) -> Option<PluginUiEvent> {
     let style = node.style();
     if let Some(space) = style.and_then(|s| s.margin_top)
@@ -1533,8 +1601,8 @@ fn render_opaque_node(
                 event = show_search_input(ui, p, input);
             } else {
                 let gap = stack_gap(style, fragment_gap);
-                let height = box_inner_height(style, children, least);
-                let rect = in_box(ui, p, style, height, |ui| {
+                let height = box_inner_height(style, children, least.y);
+                let rect = in_box(ui, p, style, least.x, height, |ui| {
                     render_stack(ui, p, children, style, gap, height, &mut event);
                 });
                 show_absolute_children(ui, p, rect, children, &mut event);
@@ -1545,8 +1613,8 @@ fn render_opaque_node(
             if let Some(input) = search_input(children, style) {
                 event = show_search_input(ui, p, input);
             } else {
-                let height = box_inner_height(style, children, least);
-                let rect = in_box(ui, p, style, height, |ui| {
+                let height = box_inner_height(style, children, least.y);
+                let rect = in_box(ui, p, style, least.x, height, |ui| {
                     render_row(ui, p, children, style, row_gap(style), height, &mut event);
                 });
                 show_absolute_children(ui, p, rect, children, &mut event);
@@ -1657,41 +1725,56 @@ fn render_opaque_node(
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
             paint_icon(ui, icon, rect.center(), size, tint);
         }
+        PluginUiNode::Spinner { size, color } => {
+            let size = spinner_size(*size);
+            let tint = css(color.as_deref()).unwrap_or(p.foreground_muted);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                let time = ui.input(|i| i.time);
+                paint_spinner(ui.painter(), rect.center(), size * 0.5 - 1.5, tint, time);
+                let pace = crate::ui::spinner_pace(ui.ctx());
+                ui.ctx().request_repaint_after(pace);
+            }
+        }
         PluginUiNode::Input {
             input_id,
             value,
             placeholder,
             multiline,
             editable,
+            auto_focus,
             style,
         } => {
             let mut text = value.clone();
             let width = ui.available_width();
             let id = ("aot_input", input_id);
-            let resp = ui
-                .add_enabled_ui(*editable, |ui| {
-                    if *multiline {
-                        growing_field(ui, p, id, &mut text, placeholder, width)
-                    } else if style.as_ref().is_some_and(PluginStyle::has_box) {
-                        /// The padding of a field that keeps no room on its left.
-                        const PLAIN: f32 = 16.0;
-                        let pad = style.as_ref().and_then(|s| s.padding_left).unwrap_or(0.0);
-                        let style = FieldStyle {
-                            mono: style.as_ref().is_some_and(|s| s.mono),
-                            inset: if pad > PLAIN { pad - 9.0 } else { 0.0 },
-                            ..Default::default()
-                        };
-                        text_field(ui, p, id, &mut text, placeholder, width, style)
-                    } else {
-                        let font = ui_font(Weight::Regular, 13.0);
-                        let size = Vec2::new(width, line_height(ui, &font));
-                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        let id = ui.make_persistent_id(id);
-                        put_line_edit(ui, p, rect, id, &mut text, placeholder, font, false)
-                    }
-                })
-                .inner;
-            event = input_event(&resp, input_id, text);
+            let field = ui.add_enabled_ui(*editable, |ui| {
+                if *auto_focus {
+                    focus_when_new(ui, ui.make_persistent_id(id));
+                }
+                if *multiline {
+                    growing_field(ui, p, id, &mut text, placeholder, width)
+                } else if style.as_ref().is_some_and(PluginStyle::has_box) {
+                    let style = FieldStyle {
+                        mono: style.as_ref().is_some_and(|s| s.mono),
+                        inset: field_inset(style.as_ref()),
+                        ..Default::default()
+                    };
+                    text_field(ui, p, id, &mut text, placeholder, width, style)
+                } else {
+                    let font = ui_font(Weight::Regular, 13.0);
+                    let size = Vec2::new(width, line_height(ui, &font));
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let id = ui.make_persistent_id(id);
+                    put_line_edit(ui, p, rect, id, &mut text, placeholder, font, false)
+                }
+            });
+            let border = css(style.as_ref().and_then(|s| s.border_color.as_deref()));
+            if border == Some(opaque(p, p.status_danger)) {
+                let stroke = Stroke::new(1.0, p.status_danger);
+                ui.painter().rect_stroke(field.response.rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+            }
+            event = input_event(&field.inner, input_id, text);
         }
         PluginUiNode::Button {
             label,
@@ -1876,6 +1959,20 @@ fn paint_composer_pill(
     clicked.then(|| press_event(action_id)).flatten()
 }
 
+/// Gives a field the focus in the first frame that shows it.
+fn focus_when_new(ui: &Ui, id: egui::Id) {
+    let now = ui.ctx().cumulative_pass_nr();
+    let key = id.with("shown");
+    let before = ui.data_mut(|d| {
+        let before = d.get_temp::<u64>(key);
+        d.insert_temp(key, now);
+        before
+    });
+    if before.is_none_or(|pass| pass + 1 < now) {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
 fn input_event(resp: &egui::Response, input_id: &str, value: String) -> Option<PluginUiEvent> {
     resp.changed().then(|| PluginUiEvent::InputChanged {
         id: input_id.to_owned(),
@@ -1931,18 +2028,22 @@ fn show_absolute_children(
     children: &[PluginUiNode],
     event: &mut Option<PluginUiEvent>,
 ) {
+    let shift = field_shift(children);
     for (index, child) in children.iter().enumerate() {
         if child.is_hidden() || !child.is_absolute() {
             continue;
         }
         if child.is_only_boxes() {
             paint_absolute_box(ui, p, container_rect, child);
-        } else if let Some(rect) = absolute_rect(ui, p, container_rect, child) {
+        } else if let Some(mut rect) = absolute_rect(ui, p, container_rect, child) {
+            if child.style().is_some_and(|s| s.left.is_some() && s.right.is_none()) {
+                rect = rect.translate(Vec2::new(shift, 0.0));
+            }
             let area = UiBuilder::new()
                 .id_salt(("aot_over", index))
                 .max_rect(rect)
                 .layout(Layout::top_down(Align::Center));
-            let shown = render_opaque_node(&mut ui.new_child(area), p, child, 0.0, rect.height());
+            let shown = render_opaque_node(&mut ui.new_child(area), p, child, 0.0, rect.size() * Vec2::Y);
             if shown.is_some() {
                 *event = shown;
             }
@@ -2067,6 +2168,7 @@ fn in_box(
     ui: &mut Ui,
     p: &Palette,
     style: Option<&PluginStyle>,
+    least_width: f32,
     height: f32,
     content: impl FnOnce(&mut Ui),
 ) -> Rect {
@@ -2097,6 +2199,8 @@ fn in_box(
             ui.set_max_width(inner_max_w);
             if width.is_some() {
                 ui.set_width(inner_max_w);
+            } else if least_width > 0.0 {
+                ui.set_width((least_width - edges.x).clamp(1.0, inner_max_w).floor());
             }
             ui.set_min_height(height.ceil());
             content(ui);
@@ -2181,11 +2285,16 @@ fn render_stack(
             } else {
                 0.0
             };
-            let least = if share > 0.0 && child.is_stack() {
+            let least_height = if share > 0.0 && child.is_stack() {
                 node_size(ui, p, child, width, gap).y + share
             } else {
                 0.0
             };
+            let (left, right) = child.side_margins();
+            let least = Vec2::new(
+                if align == Align::Min { child.stretched(width - left - right) } else { 0.0 },
+                least_height,
+            );
             let shown = match child.side_margins() {
                 (0.0, 0.0) => render_node(ui, p, child, gap, least),
                 (left, right) => {
@@ -2206,7 +2315,7 @@ fn render_stack(
             if shown.is_some() {
                 *event = shown;
             }
-            if least == 0.0 && share > 0.0 {
+            if least_height == 0.0 && share > 0.0 {
                 ui.add_space(share);
             }
         }
@@ -2219,9 +2328,11 @@ fn render_row_item(
     p: &Palette,
     child: &PluginUiNode,
     size: Vec2,
-    least: f32,
+    least_height: f32,
 ) -> Option<PluginUiEvent> {
     let (left, right) = child.side_margins();
+    let share = if child.flex_weight() > 0.0 { size.x - left - right } else { 0.0 };
+    let least = Vec2::new(child.stretched(share), least_height);
     if left < 0.0 || right < 0.0 {
         // What hangs over the edge must not widen the row.
         let (_, area) = ui.allocate_space(size);
@@ -2390,8 +2501,7 @@ fn render_pressable(
     tip: &str,
     action_id: &str,
 ) -> Option<PluginUiEvent> {
-    if let Some((icon, color)) = lone_icon(children) {
-        let button = IconButton::new(icon, tip);
+    if let Some((button, color)) = icon_button(children, tip) {
         let button = if color == Some(opaque(p, p.status_danger)) {
             button.danger()
         } else {
@@ -2406,10 +2516,11 @@ fn render_pressable(
     if is_row_button(p, children, style) {
         return render_row_button(ui, p, children, style, tip, action_id);
     }
-    let resp = if let Some((kind, icon, label)) = app_button(p, children, style) {
+    let resp = if let Some((kind, lead, label)) = app_button(p, children, style) {
         let button = TextButton::new(kind, label);
-        match icon {
-            Some(icon) => button.icon(icon),
+        match lead {
+            Some(Lead::Icon(icon)) => button.icon(icon),
+            Some(Lead::Spinner) => button.busy(),
             None => button,
         }
         .show(ui, p)
@@ -2479,6 +2590,11 @@ fn render_row_button(
     resp.clicked().then(|| press_event(action_id)).flatten()
 }
 
+/// Between the edge of a button in the plugin's own colours and what it shows.
+fn own_button_padding(style: Option<&PluginStyle>) -> f32 {
+    style.and_then(|s| s.padding_left.or(s.padding_right)).map_or(12.0, |v| v.clamp(6.0, 12.0))
+}
+
 /// A button in colours that the app has no button for.
 fn paint_own_button(
     ui: &mut Ui,
@@ -2486,9 +2602,7 @@ fn paint_own_button(
     children: &[PluginUiNode],
     style: Option<&PluginStyle>,
 ) -> egui::Response {
-    let pad = style
-        .and_then(|s| s.padding_left.or(s.padding_right))
-        .map_or(12.0, |v| v.clamp(6.0, 16.0));
+    let pad = own_button_padding(style);
     let gap = row_gap(style);
     let content = row_content_width(ui, p, children, gap);
     let height = style
@@ -2499,7 +2613,9 @@ fn paint_own_button(
     let radius = CornerRadius::same(
         style
             .and_then(|s| s.border_radius)
-            .map_or(6, |r| r.clamp(0.0, 12.0).round() as u8),
+            // A pill of the height of the app's buttons gets their corners.
+            .filter(|r| *r <= 12.0 || height < ui_row(CONTROL_HEIGHT))
+            .map_or(CONTROL_RADIUS.nw, |r| r.clamp(0.0, 12.0).round() as u8),
     );
     let base = css(style.and_then(|s| s.background_color.as_deref()))
         .unwrap_or(Color32::TRANSPARENT);
@@ -2522,7 +2638,7 @@ fn paint_own_button(
         if index > 0 {
             row.add_space(gap);
         }
-        render_node(&mut row, p, child, 0.0, 0.0);
+        render_node(&mut row, p, child, 0.0, Vec2::ZERO);
     }
     resp.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, plain_text_of(children))
@@ -2927,9 +3043,8 @@ fn newest_cached_so(cache_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
 
 /// The input of a plugin run as JSON. `versions` tells the plugin which parts are as they were.
 pub fn input_with_versions(root: &serde_json::Value) -> String {
-    const PARTS: [&str; 8] = [
-        "agents", "hosts", "projects", "queries", "settings", "settingsRevisions", "theme", "workspaces",
-    ];
+    const PARTS: [&str; 7] =
+        ["agents", "hosts", "projects", "settings", "settingsRevisions", "theme", "workspaces"];
     let mut versions = serde_json::Map::new();
     let mut text = String::from("{");
     for (key, value) in root.as_object().into_iter().flatten() {
@@ -3829,8 +3944,14 @@ mod tests {
         ];
         assert_eq!(
             app_button(&p, &wrapped_btn, None),
-            Some((ButtonKind::Ghost, Some(Icon::CalendarDays), "Plan"))
+            Some((ButtonKind::Ghost, Some(Lead::Icon(Icon::CalendarDays)), "Plan"))
         );
+        // A spinner takes the icon's place, so the button keeps its width.
+        let busy = [
+            node(serde_json::json!({ "kind": "spinner", "size": 14 })),
+            node(serde_json::json!({ "kind": "text", "text": "Plan" })),
+        ];
+        assert_eq!(app_button(&p, &busy, None), Some((ButtonKind::Ghost, Some(Lead::Spinner), "Plan")));
 
         let track = node(serde_json::json!({
             "kind": "vstack",

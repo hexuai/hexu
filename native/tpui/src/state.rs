@@ -8,6 +8,7 @@ use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, first_text};
+use crate::plugin_facts;
 use crate::plugins::{
     AliasesState, CleanupState, PluginCatalogEntry, PluginListItem, PluginLogEntry, ScanAgent,
     StuckAgent, SubscriptionsStateView, expand_draft_alias,
@@ -1392,6 +1393,8 @@ pub struct AppState {
     plugin_events: Vec<(String, crate::plugin_aot::PluginUiEvent)>,
     /// The workspace whose archiving the toast on screen can undo.
     pub toast_undo: Option<String>,
+    /// What was archived last, when, and how many of them in a row.
+    last_archived: Option<(&'static str, Instant, usize)>,
     /// A restored workspace, which opens once the daemon lists it again.
     pub open_when_back: Option<String>,
     /// Per-agent provider switches staged in the composer until the next send.
@@ -1447,6 +1450,8 @@ pub struct AppState {
     pub yolo_confirm_open: bool,
     /// An answer from the keyboard, until the card of the request takes it.
     pub approval_key: Option<ApprovalKey>,
+    /// Whether a text field had the focus in the last frame.
+    pub was_editing: bool,
     /// `(agent_id, request_id)` pairs already auto-approved and awaiting daemon resolution.
     yolo_approved: HashSet<(String, String)>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
@@ -1579,6 +1584,7 @@ impl AppState {
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
             toast_undo: None,
+            last_archived: None,
             open_when_back: None,
             staged_switches: HashMap::new(),
             plugins: Vec::new(),
@@ -1614,6 +1620,7 @@ impl AppState {
             yolo_mode: false,
             yolo_confirm_open: false,
             approval_key: None,
+            was_editing: false,
             yolo_approved: HashSet::new(),
             dictation: crate::dictation::DictationController::new(),
             vibe: crate::ui::vibe::VibeState::new(),
@@ -1799,53 +1806,12 @@ impl AppState {
                 AgentStatus::Unread => "unread",
                 AgentStatus::Idle => "idle",
             };
-            workspaces_map.insert(
-                id.clone(),
-                json!({
-                    "id": ws.id,
-                    "name": ws.name,
-                    "directory": ws.directory(),
-                    "status": status,
-                }),
-            );
+            workspaces_map.insert(id.clone(), plugin_facts::workspace(ws, status));
         }
         let mut agents_map = serde_json::Map::new();
         for (id, entry) in &self.agents {
-            let snap = &entry.snapshot;
-            agents_map.insert(
-                id.clone(),
-                json!({
-                    "id": snap.id,
-                    "title": snap.title,
-                    "status": snap.status,
-                    "provider": snap.provider,
-                    "model": snap.model,
-                    "cwd": snap.cwd,
-                    "workspaceId": snap.workspace_id,
-                    "metadata": snap.metadata,
-                }),
-            );
+            agents_map.insert(id.clone(), plugin_facts::agent(&entry.snapshot));
         }
-        let stuck_agents: Vec<serde_json::Value> = self
-            .cleanup
-            .stuck_agents
-            .iter()
-            .map(|a| {
-                json!({
-                    "agentId": a.agent_id,
-                    "sessionId": a.session_id,
-                    "title": a.title,
-                    "cwd": a.cwd,
-                    "running": a.running,
-                    "subagents": a.subagents.iter().map(|s| json!({
-                        "taskId": s.task_id,
-                        "title": s.title,
-                        "description": s.description,
-                        "idleMs": s.idle_ms,
-                    })).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
         let mut settings_map = serde_json::Map::new();
         let mut revisions_map = serde_json::Map::new();
         for (sid, (rev, vals)) in &self.plugin_settings_cache {
@@ -1858,78 +1824,9 @@ impl AppState {
         revisions_map
             .entry("aliases".to_owned())
             .or_insert_with(|| json!(self.aliases.revision));
-        let projects_list: Vec<serde_json::Value> = self
-            .projects
-            .values()
-            .map(|prj| {
-                json!({
-                    "projectId": prj.project_id,
-                    "projectKey": prj.project_id,
-                    "projectRootPath": prj.project_root_path,
-                    "displayName": prj.effective_name(),
-                })
-            })
-            .collect();
+        let empty = self.empty_projects.iter().filter(|prj| !self.projects.contains_key(&prj.project_id));
+        let projects_list: Vec<_> = self.projects.values().chain(empty).map(plugin_facts::project).collect();
         let now_secs = self.frame_now_secs;
-        let stale_cutoff = now_secs - 7 * 86_400;
-        let stale_agents: Vec<serde_json::Value> = self
-            .agents
-            .values()
-            .filter(|e| {
-                !e.snapshot.is_running()
-                    && e.updated_secs.is_some_and(|t| t > 0 && t < stale_cutoff)
-            })
-            .map(|e| {
-                let name = e.snapshot.display_title();
-                json!({
-                    "id": e.snapshot.id,
-                    "label": name,
-                    "title": name,
-                    "detail": e.snapshot.cwd,
-                    "reason": "inactive 7+ days",
-                })
-            })
-            .collect();
-        let stale_workspaces: Vec<serde_json::Value> = self
-            .workspaces
-            .values()
-            .filter(|ws| {
-                self.workspace_updated_secs(&ws.id)
-                    .is_some_and(|t| t > 0 && t < stale_cutoff)
-            })
-            .map(|ws| {
-                json!({
-                    "id": ws.id,
-                    "label": ws.name,
-                    "title": ws.name,
-                    "detail": ws.directory(),
-                    "reason": "inactive 7+ days",
-                })
-            })
-            .collect();
-        let stale_projects: Vec<serde_json::Value> = self
-            .empty_projects
-            .iter()
-            .map(|prj| {
-                let raw = prj.effective_name().trim();
-                let name = if !raw.is_empty() {
-                    raw
-                } else {
-                    std::path::Path::new(&prj.project_root_path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&prj.project_root_path)
-                };
-                json!({
-                    "id": prj.project_id,
-                    "label": name,
-                    "title": name,
-                    "detail": prj.project_root_path,
-                    "reason": "no workspaces",
-                })
-            })
-            .collect();
         let hosts_list: Vec<serde_json::Value> = self
             .config
             .hosts
@@ -1989,18 +1886,6 @@ impl AppState {
             "settingsRevisions": revisions_map,
             "openScreen": self.open_aot_screen_id().map(|(_, screen_id)| screen_id),
             "answers": answers,
-            "queries": {
-                "stuck-subagents": {
-                    "agents": stuck_agents,
-                    "unresolved": self.cleanup.unresolved,
-                },
-                "stale-items": {
-                    "agents": stale_agents,
-                    "workspaces": stale_workspaces,
-                    "keptWorkspaces": [],
-                    "projects": stale_projects,
-                },
-            },
         });
         if let Some(ev) = event
             && let Some(obj) = root.as_object_mut()
@@ -2035,15 +1920,10 @@ impl AppState {
     }
 
     /// Sends a compiled plugin's request, or refuses it when no daemon can answer.
-    fn call_for_plugin(&mut self, plugin_id: &str, method: String, input: serde_json::Value, call: u64) {
+    fn ask_for_plugin(&mut self, plugin_id: &str, call: u64, request: UiCommand) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.aot_calls.insert(call, plugin_id.to_owned());
-            self.send_cmd(UiCommand::PluginCall {
-                plugin_id: plugin_id.to_owned(),
-                method,
-                input,
-                call,
-            });
+            self.send_cmd(request);
         } else {
             self.answer_plugin(plugin_id.to_owned(), call, Err("Paseo is not connected".to_owned()));
         }
@@ -2076,7 +1956,11 @@ impl AppState {
                     method,
                     input,
                     call: Some(call),
-                } => self.call_for_plugin(plugin_id, method, input, call),
+                } => {
+                    let plugin_id = plugin_id.to_owned();
+                    let request = UiCommand::PluginCall { plugin_id: plugin_id.clone(), method, input, call };
+                    self.ask_for_plugin(&plugin_id, call, request);
+                }
                 crate::plugin_aot::PluginEffect::Rpc { method, input, .. } => {
                     self.send_cmd(UiCommand::PluginRpc {
                         plugin_id: plugin_id.to_owned(),
@@ -2103,22 +1987,10 @@ impl AppState {
                 crate::plugin_aot::PluginEffect::ArchiveWorkspace { workspace_id } => {
                     self.archive_workspace(workspace_id);
                 }
-                crate::plugin_aot::PluginEffect::Refresh => {
-                    if plugin_id == "paseo-cleanup" {
-                        self.trigger_cleanup_scan();
-                    } else if plugin_id == "paseo-alias" {
-                        self.send_cmd(UiCommand::PluginRpc {
-                            plugin_id: "paseo-alias".into(),
-                            method: "settings.aliases.read".into(),
-                            input: json!({}),
-                        });
-                    } else if plugin_id == "paseo-subscriptions" {
-                        self.send_cmd(UiCommand::PluginRpc {
-                            plugin_id: "paseo-subscriptions".into(),
-                            method: "subscriptions.state".into(),
-                            input: json!({ "refreshUsage": true }),
-                        });
-                    }
+                crate::plugin_aot::PluginEffect::ReloadAgent { agent_id, call } => {
+                    let plugin_id = plugin_id.to_owned();
+                    let request = UiCommand::PluginReloadAgent { plugin_id: plugin_id.clone(), agent_id, call };
+                    self.ask_for_plugin(&plugin_id, call, request);
                 }
             }
         }
@@ -3748,6 +3620,7 @@ impl AppState {
     /// Archives an agent. The daemon does the same to its subagents in that workspace, and the ones
     /// in other workspaces stand on their own from then on.
     pub fn archive_agent(&mut self, agent_id: String) {
+        let page = self.active_view;
         let is_subagent = self.subagents.owner(&agent_id).is_some();
         let parent_for_redirect = self
             .agents
@@ -3780,12 +3653,29 @@ impl AppState {
                 self.select_agent(next);
             }
         }
+        self.stay_on(page);
         self.send_cmd(UiCommand::ArchiveAgent { agent_id });
-        self.show_toast(if is_subagent {
-            "Subagent archived"
-        } else {
-            "Agent archived"
+        self.tell_archived(if is_subagent { "Subagent" } else { "Agent" });
+    }
+
+    /// Says that something was archived, and counts what was archived right before it. Returns the number.
+    fn tell_archived(&mut self, what: &'static str) -> usize {
+        const TOGETHER: Duration = Duration::from_secs(1);
+        let before = self.last_archived.take().filter(|last| last.0 == what && last.1.elapsed() < TOGETHER);
+        let count = before.map_or(0, |last| last.2) + 1;
+        self.last_archived = Some((what, Instant::now(), count));
+        self.show_toast(match count {
+            1 => format!("{what} archived"),
+            _ => format!("{count} {}s archived", what.to_lowercase()),
         });
+        count
+    }
+
+    /// Returns to the page on which something was archived, once what was selected gave way to another.
+    fn stay_on(&mut self, page: ActiveView) {
+        if page != ActiveView::Conversation {
+            self.active_view = page;
+        }
     }
 
     /// Whether subagent `id` and all that it started are done, so that archiving it stops no work.
@@ -3992,6 +3882,7 @@ impl AppState {
     }
 
     pub fn archive_workspace(&mut self, workspace_id: String) {
+        let page = self.active_view;
         self.workspaces.remove(&workspace_id);
         self.pinned_ids.remove(&workspace_id);
         self.active_agent_by_workspace.remove(&workspace_id);
@@ -4016,9 +3907,11 @@ impl AppState {
         {
             self.select_workspace(next_ws);
         }
+        self.new_workspace.workspace_id.take_if(|id| *id == workspace_id);
+        self.stay_on(page);
         self.send_cmd(UiCommand::ArchiveWorkspace { workspace_id: workspace_id.clone() });
-        self.show_toast("Workspace archived");
-        let can_undo = self.features().workspace_archive_undo;
+        let several = self.tell_archived("Workspace") > 1;
+        let can_undo = self.features().workspace_archive_undo && !several;
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
     }
 
@@ -5577,6 +5470,27 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0]["call"], 3);
         assert!(failed[0]["error"].is_string());
+    }
+
+    #[test]
+    fn archiving_from_another_page_stays_on_it() {
+        use crate::plugin_aot::PluginEffect;
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        for id in ["w1", "w2", "w3"] {
+            let ws = serde_json::from_value(json!({ "id": id, "name": id, "projectId": "p" })).expect("workspace");
+            state.workspaces.insert(id.into(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        let archive = |id: &str| PluginEffect::ArchiveWorkspace { workspace_id: id.into() };
+        state.select_workspace("w1".into());
+        state.active_view = ActiveView::AotPlugin;
+        state.apply_aot_effects("p", vec![archive("w1"), archive("w2")], &egui::Context::default());
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w3"));
+        assert_eq!(state.active_view, ActiveView::AotPlugin);
+        assert_eq!(state.toast.as_ref().map(|toast| toast.0.as_str()), Some("2 workspaces archived"));
+        assert_eq!(state.toast_undo, None);
     }
 
     #[test]
