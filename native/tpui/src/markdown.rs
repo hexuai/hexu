@@ -613,8 +613,17 @@ impl CachedMarkdown {
 
     /// How often `needle`, folded by [`find::fold`], is in the text as it reads.
     pub fn count_matches(&mut self, needle: &[char]) -> usize {
+        let mut scratch = String::new();
+        self.count_matches_with(needle, &mut scratch)
+    }
+
+    /// Like [`Self::count_matches`], reusing `scratch` across blocks and rows to avoid allocations.
+    pub fn count_matches_with(&mut self, needle: &[char], scratch: &mut String) -> usize {
         self.ensure_parsed();
-        self.blocks.iter().map(|block| block.count_matches(needle)).sum()
+        self.blocks
+            .iter()
+            .map(|block| block.count_matches_with(needle, scratch))
+            .sum()
     }
 
     fn ensure_parsed(&mut self) {
@@ -807,16 +816,30 @@ impl MdBlock {
 
     /// The matches that [`find::mark`] gets to see when the block is drawn.
     fn count_matches(&self, needle: &[char]) -> usize {
-        let in_spans = |spans: &[InlineSpan]| match spans {
+        let mut scratch = String::new();
+        self.count_matches_with(needle, &mut scratch)
+    }
+
+    fn count_matches_with(&self, needle: &[char], scratch: &mut String) -> usize {
+        let mut in_spans = |spans: &[InlineSpan]| match spans {
+            [] => 0,
             [span] => find::count(span.text(), needle),
-            _ => find::count(&spans.iter().map(InlineSpan::text).collect::<String>(), needle),
+            _ => {
+                scratch.clear();
+                for span in spans {
+                    scratch.push_str(span.text());
+                }
+                find::count(scratch, needle)
+            }
         };
         match &self.kind {
-            BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => {
-                in_spans(spans)
-            }
+            BlockKind::Heading { spans, .. }
+            | BlockKind::Paragraph { spans }
+            | BlockKind::ListItem { spans, .. } => in_spans(spans),
             BlockKind::CodeBlock { lang, code } if !is_drawn(lang) => find::count(code, needle),
-            BlockKind::Table { rows, .. } => rows.iter().flatten().map(|cell| in_spans(&cell.spans)).sum(),
+            BlockKind::Table { rows, .. } => {
+                rows.iter().flatten().map(|cell| in_spans(&cell.spans)).sum()
+            }
             BlockKind::CodeBlock { .. } | BlockKind::Image { .. } | BlockKind::Rule => 0,
         }
     }

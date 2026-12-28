@@ -96,6 +96,9 @@ fn token_at(draft: &str, cursor: Option<usize>) -> Option<Token> {
     {
         return Some(Token { range: 0..draft.len(), query: word.to_owned(), file: false });
     }
+    if !draft.as_bytes().contains(&b'@') {
+        return None;
+    }
     let end = cursor
         .and_then(|at| draft.char_indices().nth(at))
         .map_or(draft.len(), |(byte, _)| byte);

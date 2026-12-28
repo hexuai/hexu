@@ -1482,7 +1482,8 @@ fn show_lane_cards(
                     pending_space = 0.0;
                 }
                 let is_selected = selected == Some(id.as_str());
-                let (rect, picked) = task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
+                let (rect, picked) =
+                    task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
                 if wanted {
                     // Not past the top, where the area would show a fade for a moment.
                     let top = (rect.top() - CARD_GAP).max(ui.min_rect().top());
