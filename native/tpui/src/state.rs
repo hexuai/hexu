@@ -2499,7 +2499,7 @@ pub struct AppState {
     /// The workspace whose archiving the toast on screen can undo.
     pub toast_undo: Option<String>,
     pub detach_confirm_agent: Option<String>,
-    pub archive_question: Option<crate::archive::ArchiveQuestion>,
+    pub loss_question: Option<crate::loss::LossQuestion>,
     pending_detaches: HashSet<String>,
     /// What was archived last, when, and how many of them in a row.
     pending_archives: HashSet<ArchiveTarget>,
@@ -2764,7 +2764,7 @@ impl AppState {
             plugin_events: Vec::new(),
             toast_undo: None,
             detach_confirm_agent: None,
-            archive_question: None,
+            loss_question: None,
             pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
             archive_confirmed: 0,
@@ -6345,7 +6345,8 @@ impl AppState {
         }
     }
 
-    /// Agents shown in the top tab bar for the active workspace (plus the active subagent if open).
+    /// The agents with a tab in the active workspace. A subagent has one while it is selected, and
+    /// for as long as it is grouped, pinned or shown in a pane.
     pub fn workspace_tabs(&self) -> Vec<String> {
         if let Some(ws_id) = self.selected_workspace_id.as_deref() {
             let mut default_tabs: Vec<String> = self
@@ -6353,12 +6354,16 @@ impl AppState {
                 .into_iter()
                 .filter(|id| !self.closed_tabs.contains(id))
                 .collect();
-            if let Some(sel) = self.selected_agent_id.as_ref()
-                && self.agents.contains_key(sel)
-                && !self.closed_tabs.contains(sel)
-                && !default_tabs.contains(sel)
-            {
-                default_tabs.push(sel.clone());
+            let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
+            let panes = self.split_visible_agents();
+            let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(&panes).filter(|id| {
+                let agent = self.agents.get(*id);
+                agent.is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id))
+            });
+            for id in placed.chain(self.selected_agent_id.iter().filter(|id| self.agents.contains_key(*id))) {
+                if !self.closed_tabs.contains(id) && !default_tabs.contains(id) {
+                    default_tabs.push(id.clone());
+                }
             }
             if let Some(custom) = self.tab_order.get(ws_id) {
                 let present: HashSet<&str> = default_tabs.iter().map(String::as_str).collect();
@@ -7653,6 +7658,7 @@ impl AppState {
     }
 
     /// Drops `agent_id` into a split drop `zone` of `target_pane` (or the active view when `None`).
+    /// An agent that has a pane moves, and what it leaves behind shows the next open tab.
     pub fn drop_tab_into_split(
         &mut self,
         agent_id: String,
@@ -7665,13 +7671,25 @@ impl AppState {
         if let Some(pane_id) = target_pane
             && self.split_layout.is_some()
         {
+            self.active_view = ActiveView::Conversation;
+            let shown_in = self.split_layout.as_ref().and_then(|layout| layout.pane_for_agent(&agent_id));
+            if let Some(source) = shown_in.filter(|source| *source != pane_id) {
+                self.drop_pane_into_split(source, pane_id, zone);
+                return;
+            }
             if zone == SplitDropZone::Center {
                 self.set_split_pane_agent(pane_id, agent_id);
                 return;
             }
-            self.active_view = ActiveView::Conversation;
+            let left_behind = shown_in.and_then(|_| self.next_unshown_tab());
             if let Some(layout) = &mut self.split_layout {
                 layout.split_pane_at(pane_id, zone, Some(agent_id.clone()));
+                if left_behind.is_some() {
+                    layout.set_pane_agent(pane_id, left_behind.clone());
+                }
+            }
+            if let Some(id) = left_behind {
+                self.ensure_agent_loaded_for_pane(&id);
             }
             self.ensure_agent_loaded_for_pane(&agent_id);
             self.sync_selection_to_active_pane();
@@ -7682,10 +7700,13 @@ impl AppState {
             self.select_agent(agent_id);
             return;
         }
-        let existing = self.selected_agent_id.clone().filter(|id| self.agents.contains_key(id));
+        let mut existing = self.selected_agent_id.clone().filter(|id| self.agents.contains_key(id));
         if existing.is_none() {
             self.select_agent(agent_id);
             return;
+        }
+        if existing.as_ref() == Some(&agent_id) {
+            existing = self.next_unshown_tab().or(existing);
         }
         self.active_view = ActiveView::Conversation;
         self.split_layout = Some(SplitLayout::new_split_at(
@@ -11258,6 +11279,29 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_keeps_its_tab_where_the_user_put_it() {
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        for (id, labels) in [("parent", json!({})), ("child", json!({"paseo.parent-agent-id": "parent"}))] {
+            let snapshot = json!({ "id": id, "cwd": "/w", "status": "idle", "workspaceId": "w1", "labels": labels });
+            let snapshot = serde_json::from_value(snapshot).expect("snapshot");
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("child".into());
+        state.select_agent("parent".into());
+        assert_eq!(state.workspace_tabs(), ["parent"]);
+
+        state.tab_groups.toggle_pin("child");
+        assert_eq!(state.workspace_tabs(), ["parent", "child"]);
+        state.tab_groups.toggle_pin("child");
+        state.tab_groups.create_group(Some("child".into()), None);
+        assert_eq!(state.workspace_tabs(), ["parent", "child"]);
+        state.close_tab("child");
+        assert_eq!(state.workspace_tabs(), ["parent"]);
+    }
+
+    #[test]
     fn only_finished_subagents_are_archived_together() {
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
@@ -12696,6 +12740,39 @@ mod tests {
         state.unsplit_all(None);
         assert!(!state.is_split());
         assert!(state.selected_agent_id.is_some());
+    }
+
+    #[test]
+    fn a_dropped_tab_is_on_screen_once() {
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        for id in ["a1", "a2", "a3"] {
+            let snap = AgentSnapshot { id: id.into(), workspace_id: Some("ws1".into()), ..Default::default() };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("a1".into());
+        let shown = |state: &AppState| {
+            let mut agents = state.split_visible_agents();
+            agents.sort();
+            agents
+        };
+
+        // The tab in view leaves room for the next one.
+        state.drop_tab_into_split("a1".into(), None, SplitDropZone::Bottom);
+        assert_eq!(shown(&state), ["a1", "a2"]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a1"));
+        let layout = state.split_layout.as_ref().expect("a split");
+        let (first, second) = (layout.pane_for_agent("a1").unwrap(), layout.pane_for_agent("a2").unwrap());
+
+        // One from another pane moves here.
+        state.drop_tab_into_split("a1".into(), Some(second), SplitDropZone::Left);
+        assert_eq!(shown(&state), ["a1", "a2"]);
+
+        // One from this pane splits it.
+        let here = state.split_layout.as_ref().and_then(|layout| layout.pane_for_agent("a1")).unwrap_or(first);
+        state.drop_tab_into_split("a1".into(), Some(here), SplitDropZone::Right);
+        assert_eq!(shown(&state), ["a1", "a2", "a3"]);
     }
 
     #[test]

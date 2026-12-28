@@ -21,7 +21,7 @@ use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu,
-    has_open_menu, hover_fill, menu_row, menu_separator, paint_icon, paint_icon_at,
+    has_open_menu, hover_fill, menu_row, menu_caption, menu_separator, paint_icon, paint_icon_at,
     paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
 };
 use egui::emath::TSTransform;
@@ -53,6 +53,8 @@ const PEEK: f32 = 36.0;
 const CONTROL: f32 = 26.0;
 const MENU_WIDTH: f32 = 320.0;
 const GROUP_CHIP_MAX_W: f32 = 148.0;
+/// From one state in a closed group to the next.
+const PIP_STEP: f32 = 7.0;
 
 /// What a click in the strip or one of its menus asks for.
 enum Action {
@@ -158,13 +160,14 @@ fn group_chip_label(group: &TabGroup, visible_count: usize) -> String {
     }
 }
 
+/// The room for the states of the tabs in a closed group.
+fn pips_width(count: usize) -> f32 {
+    if count == 0 { 0.0 } else { count as f32 * PIP_STEP + 2.0 }
+}
+
 fn measure_group_chip(ui: &Ui, p: &Palette, group: &TabGroup, visible_count: usize) -> f32 {
     let label = group_chip_label(group, visible_count);
-    let pips_w = if group.collapsed && visible_count > 0 {
-        visible_count.min(4) as f32 * 7.0 + 4.0
-    } else {
-        0.0
-    };
+    let pips_w = pips_width(if group.collapsed { visible_count.min(4) } else { 0 });
     if label.is_empty() {
         return (26.0 + pips_w).ceil().min(ui_row(GROUP_CHIP_MAX_W));
     }
@@ -1031,8 +1034,7 @@ fn paint_floating_tab(
 ) {
     let layer = LayerId::new(Order::Foreground, Id::unique("tpui_dragged_tab"));
     let painter = ctx.layer_painter(layer).with_clip_rect(clip_row.expand2(Vec2::new(2.0, 2.0)));
-    let shadow = rect.translate(Vec2::new(0.0, 2.0));
-    painter.rect_filled(shadow, CornerRadius::same(6), Color32::from_black_alpha(40));
+    painter.add(ctx.global_style().visuals.popup_shadow.as_shape(rect, CornerRadius::same(6)));
     let fill = p.surface_sidebar.blend(p.surface_sidebar_selected);
     painter.rect_filled(rect, CornerRadius::same(6), fill);
     let border = if in_broadcast {
@@ -2201,7 +2203,7 @@ fn show_group_chip(
     let cy = pill_rect.center().y;
     let label = group_chip_label(group, visible_members.len());
     let pip_count = if group.collapsed { visible_members.len().min(4) } else { 0 };
-    let pips_w = if pip_count > 0 { pip_count as f32 * 7.0 + 4.0 } else { 0.0 };
+    let pips_w = pips_width(pip_count);
     let dot_x = if label.is_empty() && pip_count == 0 {
         pill_rect.center().x
     } else {
@@ -2227,9 +2229,9 @@ fn show_group_chip(
             .map(|a| a.snapshot.agent_status())
             .collect();
         statuses.sort();
-        let start_x = pill_rect.right() - 7.0 - (pip_count.saturating_sub(1) as f32) * 7.0;
+        let start_x = pill_rect.right() - 10.0 - (pip_count.saturating_sub(1) as f32) * PIP_STEP;
         for (idx, status) in statuses.into_iter().take(pip_count).enumerate() {
-            let px = start_x + idx as f32 * 7.0;
+            let px = start_x + idx as f32 * PIP_STEP;
             let fill = if status == AgentStatus::Idle {
                 p.foreground_extra_muted.gamma_multiply(0.55)
             } else {
@@ -2287,25 +2289,18 @@ fn paint_group_hover_card(
 ) {
     const CARD_W: f32 = 248.0;
     const MAX_SHOWN: usize = 6;
-    const ROW_H: f32 = 22.0;
+    const MARK_X: f32 = 18.0;
+    const TEXT_X: f32 = 32.0;
+    let row_h = ui_row(22.0);
+    let head_h = ui_row(32.0);
 
     let shown = members.len().min(MAX_SHOWN);
     let extra = members.len().saturating_sub(shown);
-    let mut running = 0usize;
-    let mut attention = 0usize;
-    for id in members {
-        if let Some(entry) = state.agents.get(id) {
-            match entry.snapshot.agent_status() {
-                AgentStatus::Running => running += 1,
-                AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited => {
-                    attention += 1;
-                }
-                AgentStatus::Unread | AgentStatus::Idle => {}
-            }
-        }
-    }
+    let statuses: Vec<_> =
+        members.iter().filter_map(|id| Some(state.agents.get(id)?.snapshot.agent_status())).collect();
 
-    let card_h = 34.0 + shown as f32 * ROW_H + if extra > 0 { 18.0 } else { 0.0 } + 24.0;
+    let rows = shown + usize::from(extra > 0);
+    let card_h = (head_h + 4.0 + (rows + 1) as f32 * row_h + 4.0).ceil();
     let screen = ui.ctx().viewport_rect();
     let origin = if vertical {
         Pos2::new(
@@ -2323,8 +2318,7 @@ fn paint_group_hover_card(
     let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_group_hover_card"));
     let painter = ui.ctx().layer_painter(layer);
 
-    let shadow = card.translate(Vec2::new(0.0, 4.0));
-    painter.rect_filled(shadow, CornerRadius::same(10), Color32::from_black_alpha(if p.dark { 72 } else { 22 }));
+    painter.add(ui.visuals().popup_shadow.as_shape(card, CornerRadius::same(10)));
     painter.rect(
         card,
         CornerRadius::same(10),
@@ -2332,61 +2326,43 @@ fn paint_group_hover_card(
         Stroke::new(1.0, p.border_accent),
         StrokeKind::Inside,
     );
-    let stripe = Rect::from_min_size(
-        Pos2::new(card.left() + 1.0, card.top() + 8.0),
-        Vec2::new(3.0, (card_h - 16.0).max(8.0)),
-    );
-    painter.rect_filled(stripe, CornerRadius::same(2), color);
-
     let title = if group.name.trim().is_empty() {
         "Tab group"
     } else {
         group.name.trim()
     };
-    let header_y = card.top() + 17.0;
+    let header_y = card.top() + head_h * 0.5;
+    painter.circle_filled(Pos2::new(card.left() + MARK_X, header_y), 3.5, color);
     paint_truncated_text(
         &painter,
-        card.left() + 12.0,
+        card.left() + TEXT_X,
         header_y,
-        CARD_W - 104.0,
+        CARD_W - TEXT_X - 100.0,
         title,
         ui_font(Weight::SemiBold, 12.5),
         p.foreground,
     );
-    let summary = if attention > 0 {
-        format!("{attention} waiting")
-    } else if running > 0 {
-        format!("{running} running")
-    } else {
-        crate::state::plural(members.len(), "tab")
-    };
-    let summary_color = if attention > 0 {
-        p.dot_warning
-    } else if running > 0 {
-        p.dot_running
-    } else {
-        p.foreground_muted
-    };
+    let most_urgent = super::subagents::busy_parts(&statuses).into_iter().next();
+    let summary = most_urgent.map_or_else(|| crate::state::plural(members.len(), "tab"), |(_, text)| text);
+    let summary_color = p.foreground_muted;
     let sum_g = cached_no_wrap_galley(&painter, &summary, ui_font(Weight::Medium, 11.0), summary_color);
     painter.galley(
-        Pos2::new(card.right() - 10.0 - sum_g.size().x, header_y - sum_g.size().y * 0.5),
+        Pos2::new(card.right() - 12.0 - sum_g.size().x, header_y - sum_g.size().y * 0.5),
         sum_g,
         summary_color,
     );
 
-    painter.line_segment(
-        [Pos2::new(card.left() + 10.0, card.top() + 31.0), Pos2::new(card.right() - 10.0, card.top() + 31.0)],
-        Stroke::new(1.0, p.border),
-    );
+    let line = Rect::from_min_size(card.left_top() + Vec2::new(1.0, head_h), Vec2::new(CARD_W - 2.0, 1.0));
+    painter.rect_filled(line, CornerRadius::ZERO, p.border);
 
-    let mut y = card.top() + 34.0;
+    let mut y = card.top() + head_h + 4.0;
     for id in members.iter().take(shown) {
         let Some(entry) = state.agents.get(id) else {
             continue;
         };
-        let row_cy = y + ROW_H * 0.5;
+        let row_cy = y + row_h * 0.5;
         let status = entry.snapshot.agent_status();
-        let mark_pos = Pos2::new(card.left() + 18.0, row_cy);
+        let mark_pos = Pos2::new(card.left() + MARK_X, row_cy);
         if status != AgentStatus::Idle {
             paint_status_indicator(&painter, mark_pos, status, p, state.anim_time());
         } else {
@@ -2401,34 +2377,34 @@ fn paint_group_hover_card(
         }
         paint_truncated_text(
             &painter,
-            card.left() + 30.0,
+            card.left() + TEXT_X,
             row_cy,
-            CARD_W - 42.0,
+            CARD_W - TEXT_X - 12.0,
             entry.snapshot.display_title(),
             ui_font(Weight::Regular, 12.0),
             p.foreground,
         );
-        y += ROW_H;
+        y += row_h;
     }
     if extra > 0 {
         paint_truncated_text(
             &painter,
-            card.left() + 14.0,
-            y + 9.0,
-            CARD_W - 24.0,
+            card.left() + TEXT_X,
+            y + row_h * 0.5,
+            CARD_W - TEXT_X - 12.0,
             &format!("+{extra} more"),
-            ui_font(Weight::Regular, 11.0),
+            ui_font(Weight::Regular, 12.0),
             p.foreground_muted,
         );
-        y += 18.0;
+        y += row_h;
     }
     paint_truncated_text(
         &painter,
-        card.left() + 12.0,
-        y + 11.0,
-        CARD_W - 24.0,
+        card.left() + TEXT_X,
+        y + row_h * 0.5,
+        CARD_W - TEXT_X - 12.0,
         "Click to expand · Right-click to edit",
-        ui_font(Weight::Regular, 10.5),
+        ui_font(Weight::Regular, 11.0),
         p.foreground_extra_muted,
     );
 }
@@ -2441,7 +2417,7 @@ fn show_group_menu(
 ) -> Option<Action> {
     let mut action = None;
     // The name field takes all the width it is offered.
-    ui.set_width(220.0);
+    ui.set_width(218.0);
 
     // Inline group rename input
     let mut draft = group.name.clone();
@@ -2465,7 +2441,7 @@ fn show_group_menu(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         for color in TabGroupColor::ALL {
             let selected = group.color == color;
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
@@ -2515,16 +2491,8 @@ fn show_group_menu(
         action = Some(Action::ToggleGroupCollapsed(group.id.clone()));
     }
     if visible_count >= 2 {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new("Layout")
-                    .font(ui_font(Weight::Medium, 11.5))
-                    .color(p.foreground_muted),
-            );
-        });
-        ui.add_space(4.0);
+        menu_separator(ui, p);
+        menu_caption(ui, p, "Layout");
         if let Some(preset) = split::show_preset_strip(ui, p, ("group_presets", &group.id)) {
             action = Some(Action::SplitGroupPreset(group.id.clone(), preset));
             ui.close();

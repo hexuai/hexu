@@ -1,18 +1,29 @@
-//! The questions before an archive that stops work or deletes files.
+//! The questions before an action that stops work or deletes files.
 
 use crate::ask::Ask;
+use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::state::{AppState, ConnectionState, plural};
 use serde_json::Value;
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Archived {
+pub enum Removal {
     Agent(String),
     Workspace(String),
+    Terminal(String),
 }
 
-/// What an archive takes away.
+impl Removal {
+    pub const fn verb(&self) -> &'static str {
+        match self {
+            Self::Agent(_) | Self::Workspace(_) => "Archive",
+            Self::Terminal(_) => "Close",
+        }
+    }
+}
+
+/// What a removal takes away.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loss {
     pub icon: Icon,
@@ -92,8 +103,8 @@ fn read_losses(answer: &Value, workspace_id: &str) -> Vec<Loss> {
 }
 
 /// A question that waits for the user, or for the daemon to say whether it has to be asked.
-pub struct ArchiveQuestion {
-    pub target: Archived,
+pub struct LossQuestion {
+    pub removal: Removal,
     pub name: String,
     pub losses: Vec<Loss>,
     /// When the daemon was asked what would be lost, until it answers.
@@ -109,8 +120,8 @@ impl AppState {
             return;
         }
         let name = self.agents.get(&agent_id).map(|a| a.snapshot.display_title().to_owned());
-        self.archive_question = Some(ArchiveQuestion {
-            target: Archived::Agent(agent_id),
+        self.loss_question = Some(LossQuestion {
+            removal: Removal::Agent(agent_id),
             name: name.unwrap_or_default(),
             losses,
             checking: None,
@@ -127,10 +138,10 @@ impl AppState {
             return;
         };
         let name = workspace.title_across_projects().to_owned();
-        let target = Archived::Workspace(workspace_id.clone());
+        let removal = Removal::Workspace(workspace_id.clone());
         if self.features().workspace_archive_warnings {
             let checking = Some(Instant::now());
-            self.archive_question = Some(ArchiveQuestion { target, name, losses: Vec::new(), checking });
+            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), checking });
             self.ask(Ask::InspectArchive { workspace_id });
             return;
         }
@@ -138,15 +149,25 @@ impl AppState {
         if losses.is_empty() {
             self.archive_workspace(workspace_id, false);
         } else {
-            self.archive_question = Some(ArchiveQuestion { target, name, losses, checking: None });
+            self.loss_question = Some(LossQuestion { removal, name, losses, checking: None });
         }
     }
 
+    /// Closes a terminal after a question. The daemon does not say whether anything runs in it.
+    pub fn ask_to_close_terminal(&mut self, terminal_id: String, name: String) {
+        self.loss_question = Some(LossQuestion {
+            removal: Removal::Terminal(terminal_id),
+            name,
+            losses: vec![Loss::work("What runs in this terminal will be stopped".to_owned())],
+            checking: None,
+        });
+    }
+
     pub(crate) fn take_inspection(&mut self, workspace_id: String, output: Result<Value, String>) {
-        let waits = |question: &&mut ArchiveQuestion| {
-            question.checking.is_some() && question.target == Archived::Workspace(workspace_id.clone())
+        let waits = |question: &&mut LossQuestion| {
+            question.checking.is_some() && question.removal == Removal::Workspace(workspace_id.clone())
         };
-        let Some(question) = self.archive_question.as_mut().filter(waits) else {
+        let Some(question) = self.loss_question.as_mut().filter(waits) else {
             return;
         };
         question.checking = None;
@@ -155,20 +176,21 @@ impl AppState {
             Err(reason) => vec![Loss::unchecked(&reason)],
         };
         if question.losses.is_empty() {
-            self.archive_question = None;
+            self.loss_question = None;
             self.archive_workspace(workspace_id, false);
         }
     }
 
-    pub fn answer_archive_question(&mut self, archive: bool) {
+    pub fn answer_loss_question(&mut self, yes: bool) {
         // Until the daemon has said what would be lost, there is nothing to agree to.
-        let undecided = |question: &mut ArchiveQuestion| !archive || question.checking.is_none();
-        let Some(question) = self.archive_question.take_if(undecided).filter(|_| archive) else {
+        let undecided = |question: &mut LossQuestion| !yes || question.checking.is_none();
+        let Some(question) = self.loss_question.take_if(undecided).filter(|_| yes) else {
             return;
         };
-        match question.target {
-            Archived::Agent(agent_id) => self.archive_agent(agent_id),
-            Archived::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
+        match question.removal {
+            Removal::Agent(agent_id) => self.archive_agent(agent_id),
+            Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
+            Removal::Terminal(terminal_id) => self.send_cmd(UiCommand::CloseTerminal { terminal_id }),
         }
         self.sidebar_tree.mark_dirty();
     }
@@ -232,7 +254,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{ArchiveTarget, DaemonClientHandle, UiCommand};
+    use crate::client::{ArchiveTarget, DaemonClientHandle};
     use crate::protocol::{ServerFeatures, ServerInfo};
     use crate::state::AgentEntry;
     use serde_json::json;
@@ -268,7 +290,7 @@ mod tests {
     }
 
     fn texts(state: &AppState) -> Vec<&str> {
-        let question = state.archive_question.as_ref().expect("a question");
+        let question = state.loss_question.as_ref().expect("a question");
         question.losses.iter().map(|loss| loss.text.as_str()).collect()
     }
 
@@ -280,16 +302,16 @@ mod tests {
     fn only_an_agent_that_works_is_asked_about() {
         let (mut state, mut sent) = state(true);
         state.ask_to_archive_agent("idle".into());
-        assert!(state.archive_question.is_none());
+        assert!(state.loss_question.is_none());
         assert!(matches!(sent.try_recv(), Ok(UiCommand::Archive(ArchiveTarget::Agent(id))) if id == "idle"));
 
         state.ask_to_archive_agent("busy".into());
         assert_eq!(texts(&state), ["The agent still works and will be stopped"]);
-        state.answer_archive_question(false);
-        assert!(state.archive_question.is_none() && sent.try_recv().is_err());
+        state.answer_loss_question(false);
+        assert!(state.loss_question.is_none() && sent.try_recv().is_err());
 
         state.ask_to_archive_agent("busy".into());
-        state.answer_archive_question(true);
+        state.answer_loss_question(true);
         assert!(matches!(sent.try_recv(), Ok(UiCommand::Archive(ArchiveTarget::Agent(id))) if id == "busy"));
     }
 
@@ -299,8 +321,8 @@ mod tests {
         state.ask_to_archive_workspace("ws".into());
         let ask = Ask::InspectArchive { workspace_id: "ws".into() };
         assert!(matches!(sent.try_recv(), Ok(UiCommand::Ask(sent)) if sent == ask));
-        state.answer_archive_question(true);
-        assert!(state.archive_question.is_some(), "nothing is known yet");
+        state.answer_loss_question(true);
+        assert!(state.loss_question.is_some(), "nothing is known yet");
 
         let warnings = json!([
             { "code": "agents.running", "message": "x", "params": { "count": 1 } },
@@ -320,7 +342,7 @@ mod tests {
         assert_eq!(texts(&state), expected);
         assert!(state.workspaces.contains_key("ws") && sent.try_recv().is_err());
 
-        state.answer_archive_question(true);
+        state.answer_loss_question(true);
         assert!(!state.workspaces.contains_key("ws"));
         let forced = Ask::ArchiveWorkspace { workspace_id: "ws".into(), force: true };
         assert!(all(&mut sent).iter().any(|command| matches!(command, UiCommand::Ask(ask) if *ask == forced)));
@@ -331,14 +353,24 @@ mod tests {
         let (mut state, _sent) = state(true);
         state.ask_to_archive_workspace("ws".into());
         state.take_answer(Ask::InspectArchive { workspace_id: "ws".into() }, inspected(json!([])));
-        assert!(state.archive_question.is_none() && !state.workspaces.contains_key("ws"));
+        assert!(state.loss_question.is_none() && !state.workspaces.contains_key("ws"));
+    }
+
+    #[test]
+    fn a_terminal_closes_after_a_yes() {
+        let (mut state, mut sent) = state(true);
+        for (yes, closed) in [(false, 0), (true, 1)] {
+            state.ask_to_close_terminal("t1".into(), "zsh".into());
+            state.answer_loss_question(yes);
+            assert_eq!(all(&mut sent).len(), closed);
+        }
     }
 
     #[test]
     fn an_answer_after_a_no_archives_nothing() {
         let (mut state, _sent) = state(true);
         state.ask_to_archive_workspace("ws".into());
-        state.answer_archive_question(false);
+        state.answer_loss_question(false);
         state.take_answer(Ask::InspectArchive { workspace_id: "ws".into() }, inspected(json!([])));
         assert!(state.workspaces.contains_key("ws"));
     }

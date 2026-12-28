@@ -176,7 +176,7 @@ impl AppState {
         self.file_hits = FileHits::default();
         self.slash_commands.clear();
         self.stopping_work.clear();
-        self.archive_question = None;
+        self.loss_question = None;
     }
 
     /// Follows the messages that wait for the agent on screen.

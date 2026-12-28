@@ -2,7 +2,6 @@ mod agent_data;
 mod agent_graph;
 mod alerts;
 mod answers;
-mod archive;
 mod arena;
 mod ask;
 mod band;
@@ -31,6 +30,7 @@ mod icon_atlas;
 mod icon_data;
 mod icons;
 mod local_diff;
+mod loss;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 mod markdown;

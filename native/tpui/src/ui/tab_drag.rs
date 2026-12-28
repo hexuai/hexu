@@ -478,9 +478,8 @@ fn paint_drop_preview(
         return;
     }
     let pill = Rect::from_center_size(preview.center(), Vec2::new(pill_w, 30.0));
-    let shadow = pill.translate(Vec2::new(0.0, 3.0));
-    painter.rect_filled(shadow, CornerRadius::same(9), Color32::from_black_alpha(52));
-    painter.rect_filled(pill, CornerRadius::same(9), p.surface1.gamma_multiply(0.97));
+    painter.add(ctx.global_style().visuals.popup_shadow.as_shape(pill, CornerRadius::same(9)));
+    painter.rect_filled(pill, CornerRadius::same(9), p.surface1);
     painter.rect_stroke(
         pill,
         CornerRadius::same(9),
@@ -578,10 +577,11 @@ fn paint_drag_ghost(
         .min(180.0);
     let pill_w = (32.0 + text_w + 14.0).clamp(90.0, 226.0);
     let pill_h = 28.0;
-    let rect = Rect::from_min_size(pointer + Vec2::new(12.0, 10.0), Vec2::new(pill_w, pill_h));
-    let shadow = rect.translate(Vec2::new(0.0, 3.0));
-    painter.rect_filled(shadow, CornerRadius::same(7), Color32::from_black_alpha(48));
-    painter.rect_filled(rect, CornerRadius::same(7), p.surface1.gamma_multiply(0.97));
+    let size = Vec2::new(pill_w, pill_h);
+    let corner = ctx.viewport_rect().max - size - Vec2::splat(8.0);
+    let rect = Rect::from_min_size((pointer + Vec2::new(12.0, 10.0)).min(corner), size);
+    painter.add(ctx.global_style().visuals.popup_shadow.as_shape(rect, CornerRadius::same(7)));
+    painter.rect_filled(rect, CornerRadius::same(7), p.surface1);
     let border = group_color.unwrap_or(p.accent_bright).gamma_multiply(0.85);
     painter.rect_stroke(
         rect,

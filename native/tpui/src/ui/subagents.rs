@@ -163,8 +163,8 @@ fn show_children(
     }
 }
 
-/// How many subagents wait, failed or work. Empty when all of them are done.
-fn busy_parts(statuses: &[AgentStatus]) -> Vec<(AgentStatus, String)> {
+/// How many agents wait, failed or work, the most urgent first. Empty when all of them are done.
+pub fn busy_parts(statuses: &[AgentStatus]) -> Vec<(AgentStatus, String)> {
     [
         (AgentStatus::NeedsInput, "needs input", "need input"),
         (AgentStatus::Failed, "failed", "failed"),

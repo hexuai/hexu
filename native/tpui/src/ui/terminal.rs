@@ -1053,8 +1053,10 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
     let clicked = rail.show(ui, p, "workspace_terminal_tabs", (left, cy), entries);
     let clicked = clicked.and_then(|(i, action)| Some((visible_tabs(state).nth(i)?.id.clone(), action)));
     match clicked {
-        Some((terminal_id, Action::Close)) => {
-            state.send_cmd(crate::client::UiCommand::CloseTerminal { terminal_id });
+        Some((id, Action::Close)) => {
+            let terminal = state.terminal_tabs.entries.iter().find(|terminal| terminal.id == id);
+            let name = terminal.map(|terminal| short_title(full_title(terminal)).to_owned());
+            state.ask_to_close_terminal(id, name.unwrap_or_default());
         }
         Some((id, Action::Select)) => {
             state.quick_terminal.hide();

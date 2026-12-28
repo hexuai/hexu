@@ -1342,7 +1342,7 @@ pub fn check_cache_eligibility(
         || state.add_project.open
         || state.yolo_mode
         || state.yolo_confirm_open
-        || state.archive_question.is_some()
+        || state.loss_question.is_some()
         || state.vibe.active
         || state.vibe.is_exiting()
         || state.dictation.is_active()
@@ -1932,7 +1932,7 @@ fn try_retained_frame_in_place(
         || state.add_project.open
         || state.yolo_mode
         || state.yolo_confirm_open
-        || state.archive_question.is_some()
+        || state.loss_question.is_some()
         || state.vibe.active
         || state.vibe.is_exiting()
         || state.dictation.is_active()

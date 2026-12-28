@@ -10,7 +10,7 @@ use crate::ui::tab_drag;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, hover_fill, menu_row, menu_separator, muted, paint_hairline, paint_icon, paint_meter,
+    context_menu, hover_fill, menu_row, menu_caption, menu_separator, muted, paint_hairline, paint_icon, paint_meter,
     paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, tooltip,
 };
 use egui::{
@@ -68,7 +68,7 @@ pub fn paint_preset_blueprint(
             draw_cell(Rect::from_min_max(Pos2::new(rect.min.x, cy + gap * 0.5), rect.max));
         }
         SplitPreset::FocusLeft => {
-            let split_x = rect.left() + rect.width() * 0.56;
+            let split_x = rect.left() + (rect.width() * 0.56).round();
             draw_cell(Rect::from_min_max(rect.min, Pos2::new(split_x - gap * 0.5, rect.max.y)));
             draw_cell(Rect::from_min_max(
                 Pos2::new(split_x + gap * 0.5, rect.min.y),
@@ -100,7 +100,8 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
     ui.push_id(id_salt, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let tile_w = ((ui.available_width() - 18.0) * 0.25).clamp(44.0, 62.0);
+            // An even width splits into equal halves on whole pixels.
+            let tile_w = (((ui.available_width() - 18.0) * 0.125).floor() * 2.0).clamp(44.0, 62.0);
             for preset in SplitPreset::ALL {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 34.0), Sense::click());
                 let hot = resp.hovered() || resp.has_focus();
@@ -513,18 +514,9 @@ fn render_pane_header(
         .align(egui::RectAlign::BOTTOM_END)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(244.0);
+            ui.set_width(242.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("Layout")
-                        .font(ui_font(Weight::Medium, 11.5))
-                        .color(p.foreground_muted),
-                );
-            });
-            ui.add_space(4.0);
+            menu_caption(ui, p, "Layout");
             if let Some(preset) = show_preset_strip(ui, p, ("pane_presets", pane_id)) {
                 actions.push(SplitAction::ApplyPreset(preset));
                 ui.close();

@@ -334,7 +334,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
-    show_archive_question(&ctx, state);
+    show_loss_question(&ctx, state);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -1108,13 +1108,15 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let p = state.palette;
-    let about = "The subagent leaves its parent and goes on in its own tab.";
+    let name = state.agents.get(&agent_id).map_or("", |agent| agent.snapshot.display_title());
+    let title = format!("Detach “{name}”?");
+    let about = "It leaves its parent and goes on in its own tab.";
     let answer = confirm_dialog(
         ctx,
         &p,
         "detach_subagent",
-        380.0,
-        "Detach subagent?",
+        420.0,
+        &title,
         |ui| {
             ui.add(egui::Label::new(muted(&p, about)).wrap());
         },
@@ -1128,11 +1130,11 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-/// Asks before an archive that stops work or deletes files.
-fn show_archive_question(ctx: &egui::Context, state: &mut AppState) {
+/// Asks before something that stops work or deletes files.
+fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
     /// Most checks are over sooner, and a dialog that goes at once would only flash.
     const PATIENCE: Duration = Duration::from_millis(300);
-    let Some(question) = &state.archive_question else {
+    let Some(question) = &state.loss_question else {
         return;
     };
     let checking = question.checking.is_some();
@@ -1141,7 +1143,8 @@ fn show_archive_question(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let p = state.palette;
-    let title = format!("Archive “{}”?", question.name);
+    let verb = question.removal.verb();
+    let title = format!("{verb} “{}”?", question.name);
     let content = |ui: &mut egui::Ui| {
         if checking {
             ui.label(muted(&p, "Checking what would be lost"));
@@ -1151,10 +1154,10 @@ fn show_archive_question(ctx: &egui::Context, state: &mut AppState) {
             widgets::icon_line(ui, &p, loss.icon, p.status_warning, &loss.text);
         }
     };
-    let archive = TextButton::new(ButtonKind::Danger, "Archive");
-    let archive = if checking { archive.busy() } else { archive.icon(Icon::Archive) };
-    if let Some(answer) = confirm_dialog(ctx, &p, "archive_question", 420.0, &title, content, archive) {
-        state.answer_archive_question(answer);
+    let confirm = TextButton::new(ButtonKind::Danger, verb);
+    let confirm = if checking { confirm.busy() } else { confirm };
+    if let Some(answer) = confirm_dialog(ctx, &p, "loss_question", 420.0, &title, content, confirm) {
+        state.answer_loss_question(answer);
     }
 }
 
@@ -1217,7 +1220,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
-        || state.archive_question.is_some()
+        || state.loss_question.is_some()
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
@@ -1408,7 +1411,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let covered = state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
-        || state.archive_question.is_some()
+        || state.loss_question.is_some()
         || (state.active_view == ActiveView::Skills && state.skills.pending.is_some())
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)

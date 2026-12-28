@@ -113,7 +113,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
     if !usable
         || state.command_center.open
         || state.yolo_confirm_open
-        || state.archive_question.is_some()
+        || state.loss_question.is_some()
         || egui::Popup::is_any_open(ctx)
     {
         return;
