@@ -1664,7 +1664,7 @@ mod tests {
         state.agents.get_mut("agent-0").unwrap().snapshot.cwd = "/tmp/other".into();
         state.sync_explorer_for_selected();
         assert!(state.explorer.preview_path.is_none());
-        state.explorer.active_tab = crate::state::ExplorerTab::Files;
+        state.explorer.active_tab = crate::state::ExplorerTab::Changes;
         state.agents.get_mut("agent-0").unwrap().snapshot.cwd = "/tmp/repo".into();
         state.sync_explorer_for_selected();
         assert_eq!(state.explorer.active_tab, crate::state::ExplorerTab::Files);
