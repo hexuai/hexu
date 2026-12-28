@@ -36,6 +36,10 @@ use crate::protocol::{
     build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_input, build_workspace_create,
 };
 use crate::state::error_text;
+use crate::turbopaseo::{
+    AgentSnapshotOrDelta, TURBOPASEO_PROTOCOL_VERSION, TpInboundMessage, TpStreamEvent,
+    TurbopaseoClientSession, WorkspaceOrDelta,
+};
 use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -371,6 +375,7 @@ struct Requests {
     diff: Option<DiffRead>,
     terminal: Option<TerminalObservation>,
     terminal_create: HashMap<String, String>,
+    turbopaseo_enabled: bool,
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
@@ -1011,10 +1016,11 @@ async fn run_client_loop(
                 ping_interval.tick().await; // skip immediate first tick
 
                 let mut reconnect_requested = false;
+                let mut tp_out: Vec<TpInboundMessage> = Vec::with_capacity(16);
                 requests.forget_requests();
                 for message in &requests.messages {
                     // A failure shows up as the end of the stream below.
-                    let _ = socket.send(Message::Text(message.payload.clone().into())).await;
+                    let _ = socket.send_json(message.payload.clone()).await;
                 }
 
                 loop {
@@ -1033,19 +1039,22 @@ async fn run_client_loop(
                                     break;
                                 }
                                 UiCommand::RefreshAll => {
-                                    let _ = socket.send(Message::Text(build_fetch_workspaces(&next_req_id("workspaces")).into())).await;
-                                    let _ = socket.send(Message::Text(build_fetch_agents(&next_req_id("agents")).into())).await;
-                                    let _ = socket.send(Message::Text(build_project_list(&next_req_id("projlist")).into())).await;
-                                    let _ = socket.send(Message::Text(build_get_providers_snapshot(&next_req_id("prov")).into())).await;
-                                    let _ = socket.send(Message::Text(build_daemon_get_status(&next_req_id("status")).into())).await;
-                                    let _ = socket.send(Message::Text(build_plugin_list(&next_req_id("plist")).into())).await;
                                     let sched_req = next_req_id("sched_list");
                                     requests.schedules.insert(sched_req.clone(), ScheduleRequest::List);
-                                    let _ = socket.send(Message::Text(build_schedule_list(&sched_req).into())).await;
+                                    let batch = vec![
+                                        build_fetch_workspaces(&next_req_id("workspaces")),
+                                        build_fetch_agents(&next_req_id("agents")),
+                                        build_project_list(&next_req_id("projlist")),
+                                        build_get_providers_snapshot(&next_req_id("prov")),
+                                        build_daemon_get_status(&next_req_id("status")),
+                                        build_plugin_list(&next_req_id("plist")),
+                                        build_schedule_list(&sched_req),
+                                    ];
+                                    let _ = socket.send_json_batch(&batch).await;
                                 }
                                 UiCommand::Archive(target) => {
                                     let payload = requests.archive(target);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1053,14 +1062,14 @@ async fn run_client_loop(
                                     let req_id = next_req_id("ask");
                                     let payload = ask.message(&req_id);
                                     requests.asks.insert(req_id, ask);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::SetAlerts(on) => {
                                     requests.no_alerts = !on;
                                     let payload = build_set_event_subscriptions(&next_req_id("subev"), on);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1070,7 +1079,7 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
-                                    if socket.send(Message::Text(requests.heartbeat().into())).await.is_err() {
+                                    if socket.send_json(requests.heartbeat()).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1080,7 +1089,7 @@ async fn run_client_loop(
                                 UiCommand::ListSchedules => {
                                     let req_id = next_req_id("sched_list");
                                     requests.schedules.insert(req_id.clone(), ScheduleRequest::List);
-                                    if socket.send(Message::Text(build_schedule_list(&req_id).into())).await.is_err() {
+                                    if socket.send_json(build_schedule_list(&req_id)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1088,7 +1097,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_logs");
                                     let payload = build_schedule_logs(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Logs(schedule_id));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1096,7 +1105,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_pause");
                                     let payload = build_schedule_pause(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1104,7 +1113,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_resume");
                                     let payload = build_schedule_resume(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1112,7 +1121,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_run");
                                     let payload = build_schedule_run_once(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1120,7 +1129,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_del");
                                     let payload = build_schedule_delete(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1128,7 +1137,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("prpc");
                                     requests.plugin_rpcs.insert(req_id.clone(), (plugin_id.clone(), method.clone()));
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1136,7 +1145,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("preload");
                                     let payload = build_reload_agent(&req_id, &agent_id);
                                     requests.plugin_calls.insert(req_id, (plugin_id, "agents.reload".to_owned(), call));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1144,36 +1153,59 @@ async fn run_client_loop(
                                     let req_id = next_req_id("pcall");
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
                                     requests.plugin_calls.insert(req_id, (plugin_id, method, call));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::FetchDiff { cwd, ignore_whitespace, force } => {
-                                    for payload in requests.read_diff(cwd, ignore_whitespace, force) {
-                                        // A failure shows up as the end of the stream.
-                                        let _ = socket.send(Message::Text(payload.into())).await;
-                                    }
+                                    let payloads = requests.read_diff(cwd, ignore_whitespace, force);
+                                    let _ = socket.send_json_batch(&payloads).await;
                                 }
                                 UiCommand::FetchTimeline { agent_id, before, limit } => {
                                     let req_id = next_req_id("tl");
-                                    let payload = build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit);
-                                    requests.timelines.insert(req_id, agent_id);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    requests.timelines.insert(req_id.clone(), agent_id.clone());
+                                    let res = if let Some(tp) = socket.tp_mut() {
+                                        let dir = if before.is_some() { 1 } else { 0 };
+                                        let bytes = tp.encode_fetch_timeline(
+                                            &req_id, &agent_id, dir, before.as_ref(), limit, true,
+                                        );
+                                        socket.send(Message::Binary(bytes.into())).await
+                                    } else {
+                                        let payload = build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit);
+                                        socket.send(Message::Text(payload.into())).await
+                                    };
+                                    if res.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::ReadHistory { agent_id, after } => {
                                     let req_id = next_req_id("hist");
-                                    let payload = build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE);
-                                    requests.history_reads.insert(req_id, agent_id);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    requests.history_reads.insert(req_id.clone(), agent_id.clone());
+                                    let res = if let Some(tp) = socket.tp_mut() {
+                                        let dir = if after.is_some() { 2 } else { 0 };
+                                        let bytes = tp.encode_fetch_timeline(
+                                            &req_id, &agent_id, dir, after.as_ref(), HISTORY_PAGE, false,
+                                        );
+                                        socket.send(Message::Binary(bytes.into())).await
+                                    } else {
+                                        let payload = build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE);
+                                        socket.send(Message::Text(payload.into())).await
+                                    };
+                                    if res.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::ListArchivedAgents => {
                                     requests.archive_pages = ARCHIVE_PAGES - 1;
-                                    let payload = build_fetch_archived_agents(&next_req_id("arch"), None);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    let req_id = next_req_id("arch");
+                                    let res = if let Some(tp) = socket.tp_mut() {
+                                        let bytes = tp.encode_fetch_archived_agents(&req_id, None);
+                                        socket.send(Message::Binary(bytes.into())).await
+                                    } else {
+                                        let payload = build_fetch_archived_agents(&req_id, None);
+                                        socket.send(Message::Text(payload.into())).await
+                                    };
+                                    if res.is_err() {
                                         break;
                                     }
                                 }
@@ -1181,7 +1213,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("ghrepo");
                                     let payload = build_github_search_repositories(&req_id, &query, 30);
                                     requests.github_queries.insert(req_id, query);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1189,7 +1221,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("dirsug");
                                     let payload = build_directory_suggestions(&req_id, &query);
                                     requests.dir_queries.insert(req_id, query);
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1197,13 +1229,13 @@ async fn run_client_loop(
                                     let req_id = next_req_id("brsug");
                                     let payload = build_branch_suggestions(&req_id, &cwd, &query);
                                     requests.branch_queries.insert(req_id, (cwd, query));
-                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send_json(payload).await.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::ObserveTerminal { terminal_id, generation, rows, cols } => {
                                     if let Some(release) = requests.terminal.take().and_then(|old| old.release())
-                                        && socket.send(Message::Text(release.into())).await.is_err()
+                                        && socket.send_json(release).await.is_err()
                                     {
                                         break;
                                     }
@@ -1215,7 +1247,7 @@ async fn run_client_loop(
                                         requests.terminal = Some(TerminalObservation {
                                             terminal_id, request_id, generation, subscription: None,
                                         });
-                                        if socket.send(Message::Text(message.into())).await.is_err() {
+                                        if socket.send_json(message).await.is_err() {
                                             break;
                                         }
                                     }
@@ -1224,7 +1256,7 @@ async fn run_client_loop(
                                     let request_id = next_req_id("terminal_new");
                                     let message = crate::protocol::build_create_terminal(&request_id, &cwd, rows, cols);
                                     requests.terminal_create.insert(request_id, cwd);
-                                    if socket.send(Message::Text(message.into())).await.is_err() {
+                                    if socket.send_json(message).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1252,7 +1284,7 @@ async fn run_client_loop(
                                         });
                                     }
                                     if let Some(payload) = payload
-                                        && socket.send(Message::Text(payload.into())).await.is_err()
+                                        && socket.send_json(payload).await.is_err()
                                     {
                                         break;
                                     }
@@ -1260,24 +1292,52 @@ async fn run_client_loop(
                             }
                         }
                         Some(reply_json) = browser_reply_rx.recv() => {
-                            if socket.send(Message::Text(reply_json.into())).await.is_err() {
+                            if socket.send_json(reply_json).await.is_err() {
                                 break;
                             }
                         }
                         maybe_msg = socket.next() => {
                             match maybe_msg {
                                 Some(Ok(Message::Text(text))) => {
-                                    if let Some(follow_ups) = handle_inbound_text(&text, &event_tx, &egui_ctx, &mut requests) {
-                                        for msg in follow_ups {
-                                            if socket.send(Message::Text(msg.into())).await.is_err() {
-                                                break;
-                                            }
-                                        }
+                                    let follow_ups = handle_inbound_text(&text, &event_tx, &egui_ctx, &mut requests);
+                                    if requests.turbopaseo_enabled && !socket.is_turbopaseo() {
+                                        socket.enable_turbopaseo();
+                                    }
+                                    if let Some(follow_ups) = follow_ups
+                                        && socket.send_json_batch(&follow_ups).await.is_err()
+                                    {
+                                        break;
                                     }
                                 }
                                 Some(Ok(Message::Binary(frame))) => {
-                                    if let Some(release) = handle_inbound_frame(&frame, &event_tx, &egui_ctx, &mut requests) {
-                                        let _ = socket.send(Message::Text(release.into())).await;
+                                    if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(&frame) {
+                                        tp_out.clear();
+                                        match socket.decode_tp_frame(&frame, &mut tp_out) {
+                                            Ok(()) => {
+                                                let mut follow_ups = Vec::new();
+                                                for msg in tp_out.drain(..) {
+                                                    if let Some(mut more) = handle_inbound_tp_message(
+                                                        msg, &event_tx, &egui_ctx, &mut requests,
+                                                    ) {
+                                                        follow_ups.append(&mut more);
+                                                    }
+                                                }
+                                                if !follow_ups.is_empty()
+                                                    && socket.send_json_batch(&follow_ups).await.is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                log::warn!("turbopaseo decode failed: {err}");
+                                                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
+                                                    reason: format!("Turbopaseo protocol error: {err}"),
+                                                });
+                                                break;
+                                            }
+                                        }
+                                    } else if let Some(release) = handle_inbound_frame(&frame, &event_tx, &egui_ctx, &mut requests) {
+                                        let _ = socket.send_json(release).await;
                                     }
                                 }
                                 Some(Ok(Message::Ping(data))) => {
@@ -1320,9 +1380,17 @@ async fn run_client_loop(
                                 false
                             });
                             // A failure shows up at the ping.
-                            let _ = socket.send(Message::Text(requests.heartbeat().into())).await;
-                            let ping = build_session_ping(&next_req_id("ping"), now_millis());
-                            if let Err(err) = socket.send(Message::Text(ping.into())).await {
+                            let _ = socket.send_json(requests.heartbeat()).await;
+                            let ping_req = next_req_id("ping");
+                            let sent_at = now_millis();
+                            let ping_res = if let Some(tp) = socket.tp_mut() {
+                                let bytes = tp.encode_ping(&ping_req, sent_at);
+                                socket.send(Message::Binary(bytes.into())).await
+                            } else {
+                                let ping = build_session_ping(&ping_req, sent_at);
+                                socket.send(Message::Text(ping.into())).await
+                            };
+                            if let Err(err) = ping_res {
                                 let reason = error_text(&err);
                                 log::warn!("daemon ws ping failed: {reason}");
                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
@@ -1575,6 +1643,344 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     }
 }
 
+fn replace_subscription_id(current: &mut Option<String>, id: Option<&str>) -> Option<Vec<String>> {
+    let id = id?;
+    let previous = current.replace(id.to_owned()).filter(|old| old != id)?;
+    Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
+}
+
+fn handle_inbound_tp_message(
+    msg: TpInboundMessage,
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    requests: &mut Requests,
+) -> Option<Vec<String>> {
+    match msg {
+        TpInboundMessage::Pong { client_sent_at, .. } => {
+            let rtt = now_millis().saturating_sub(client_sent_at) as u32;
+            emit(tx, ctx, DaemonEvent::RttMs(rtt));
+            None
+        }
+        TpInboundMessage::AgentStreamText {
+            agent_id,
+            timestamp,
+            epoch,
+            seq,
+            kind,
+            message_id,
+            client_message_id,
+            text,
+        } => {
+            let item = match kind {
+                0 => TimelineItem::AssistantMessage {
+                    text,
+                    message_id: message_id.map(|m| m.as_ref().to_owned()),
+                },
+                1 => TimelineItem::Reasoning { text },
+                _ => TimelineItem::UserMessage {
+                    text,
+                    message_id: message_id.map(|m| m.as_ref().to_owned()),
+                    client_message_id,
+                    images: Vec::new(),
+                },
+            };
+            if let Some(band) = &requests.band {
+                band.hear(&agent_id, &item);
+            }
+            let at = seq.map(|seq| TimelineCursor { epoch: epoch.as_ref().to_owned(), seq });
+            let live = LiveItem { item, timestamp: timestamp.to_iso_string(), at };
+            emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id: agent_id.as_ref().to_owned(), live });
+            None
+        }
+        TpInboundMessage::AgentStream {
+            agent_id,
+            timestamp,
+            cursor,
+            event,
+        } => {
+            match *event {
+                TpStreamEvent::Timeline(item) => {
+                    if let Some(band) = &requests.band {
+                        band.hear(&agent_id, &item);
+                    }
+                    let live = LiveItem { item, timestamp, at: cursor };
+                    emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id, live });
+                }
+                TpStreamEvent::PermissionRequested(request) => {
+                    emit(tx, ctx, DaemonEvent::PermissionRequested { agent_id, request });
+                }
+                TpStreamEvent::PermissionResolved(request_id) => {
+                    emit(tx, ctx, DaemonEvent::PermissionResolved { agent_id, request_id });
+                }
+                TpStreamEvent::Other(_) => {}
+            }
+            None
+        }
+        TpInboundMessage::AgentUpsert { agent, project, is_status } => {
+            let agent = *agent;
+            let project = project.map(|p| *p);
+            if !is_status
+                && let Some(band) = &requests.band
+            {
+                if agent.archived_at.is_some() {
+                    band.leave(&agent.id);
+                } else {
+                    band.set_status(&agent.id, agent.agent_status());
+                }
+            }
+            emit(tx, ctx, DaemonEvent::AgentUpsert(agent, project));
+            None
+        }
+        TpInboundMessage::AgentFastDelta(delta) => {
+            if !delta.is_status
+                && let Some(band) = &requests.band
+                && let Some(ref st) = delta.status
+            {
+                band.set_status(&delta.id, crate::protocol::AgentStatus::from_wire(st));
+            }
+            emit(tx, ctx, DaemonEvent::AgentFastDelta(delta));
+            None
+        }
+        TpInboundMessage::AgentDelta(delta) => {
+            if !delta.is_status
+                && let Some(band) = &requests.band
+            {
+                if delta.archived_at.is_some() {
+                    band.leave(&delta.id);
+                } else if let Some(ref st) = delta.status {
+                    band.set_status(&delta.id, crate::protocol::AgentStatus::from_wire(st));
+                }
+            }
+            emit(tx, ctx, DaemonEvent::AgentDelta(delta));
+            None
+        }
+        TpInboundMessage::AgentRemove(id) => {
+            if let Some(band) = &requests.band {
+                band.leave(&id);
+            }
+            emit(tx, ctx, DaemonEvent::AgentRemove(id));
+            None
+        }
+        TpInboundMessage::WorkspaceUpsert(ws) => {
+            emit(tx, ctx, DaemonEvent::WorkspaceUpsert(*ws));
+            None
+        }
+        TpInboundMessage::WorkspaceFastDelta(delta) => {
+            emit(tx, ctx, DaemonEvent::WorkspaceFastDelta(delta));
+            None
+        }
+        TpInboundMessage::WorkspaceDelta(delta) => {
+            emit(tx, ctx, DaemonEvent::WorkspaceDelta(delta));
+            None
+        }
+        TpInboundMessage::WorkspaceRemove {
+            id,
+            empty_project,
+            removed_project_id,
+        } => {
+            emit(
+                tx,
+                ctx,
+                DaemonEvent::WorkspaceRemove {
+                    id,
+                    empty_project: empty_project.map(|p| *p),
+                    removed_project_id,
+                },
+            );
+            None
+        }
+        TpInboundMessage::FetchAgentsResponse {
+            subscription_id,
+            entries,
+            ..
+        } => {
+            let mut list = Vec::with_capacity(entries.len());
+            let mut deltas = Vec::new();
+            let mut fast_deltas = Vec::new();
+            for entry in entries {
+                match entry {
+                    AgentSnapshotOrDelta::Full(agent, project) => {
+                        let agent = *agent;
+                        if let Some(band) = &requests.band {
+                            band.set_status(&agent.id, agent.agent_status());
+                        }
+                        list.push((agent, project.map(|p| *p)));
+                    }
+                    AgentSnapshotOrDelta::FastDelta(d) => fast_deltas.push(d),
+                    AgentSnapshotOrDelta::Delta(d) => deltas.push(d),
+                }
+            }
+            if !list.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
+                emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
+            }
+            for d in fast_deltas {
+                emit(tx, ctx, DaemonEvent::AgentFastDelta(d));
+            }
+            for d in deltas {
+                emit(tx, ctx, DaemonEvent::AgentDelta(d));
+            }
+            replace_subscription_id(&mut requests.agent_subscription, subscription_id.as_deref())
+        }
+        TpInboundMessage::FetchWorkspacesResponse {
+            subscription_id,
+            workspaces,
+            empty_projects,
+            ..
+        } => {
+            let mut full = Vec::with_capacity(workspaces.len());
+            let mut deltas = Vec::new();
+            let mut fast_deltas = Vec::new();
+            for entry in workspaces {
+                match entry {
+                    WorkspaceOrDelta::Full(ws) => full.push(*ws),
+                    WorkspaceOrDelta::FastDelta(d) => fast_deltas.push(d),
+                    WorkspaceOrDelta::Delta(d) => deltas.push(d),
+                }
+            }
+            if !full.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::WorkspacesSnapshot {
+                        workspaces: full,
+                        empty_projects,
+                    },
+                );
+            }
+            for d in fast_deltas {
+                emit(tx, ctx, DaemonEvent::WorkspaceFastDelta(d));
+            }
+            for d in deltas {
+                emit(tx, ctx, DaemonEvent::WorkspaceDelta(d));
+            }
+            replace_subscription_id(&mut requests.workspace_subscription, subscription_id.as_deref())
+        }
+        TpInboundMessage::FetchTimelineResponse {
+            request_id,
+            agent_id,
+            is_before,
+            is_after: _,
+            reset,
+            has_older,
+            has_newer,
+            window_max_seq,
+            error,
+            start,
+            end,
+            entries,
+        } => {
+            if let Some(req_id) = request_id.as_deref() {
+                if let Some(hist_agent_id) = requests.history_reads.remove(req_id) {
+                    let read = if error.is_some() {
+                        None
+                    } else {
+                        HistoryRead::from_tp_page(&entries, end, has_newer, window_max_seq)
+                    };
+                    emit(tx, ctx, DaemonEvent::HistoryRead { agent_id: hist_agent_id, read });
+                    return None;
+                }
+                requests.timelines.remove(req_id);
+            }
+            if let Some(reason) = error {
+                emit(tx, ctx, DaemonEvent::TimelineFailed { agent_id, reason });
+                return None;
+            }
+            let page = TimelinePage {
+                entries,
+                is_older: is_before && !reset,
+                start,
+                end,
+                has_older,
+            };
+            emit(tx, ctx, DaemonEvent::TimelineLoaded { agent_id, page });
+            None
+        }
+        TpInboundMessage::FileExplorerResponse {
+            cwd,
+            path,
+            is_file,
+            error,
+            content,
+            entries,
+            ..
+        } => {
+            if is_file {
+                emit(tx, ctx, DaemonEvent::FileContentLoaded { cwd, path, content, error });
+            } else {
+                emit(tx, ctx, DaemonEvent::FileListLoaded { cwd, path, entries, error });
+            }
+            None
+        }
+        TpInboundMessage::ProjectsList { projects, .. } => {
+            let mut follow_ups = Vec::new();
+            for prj in &projects {
+                if prj.has_icon() && !prj.project_id.is_empty() {
+                    follow_ups.push(build_project_icon_get(&next_req_id("picon"), &prj.project_id));
+                }
+            }
+            emit(tx, ctx, DaemonEvent::ProjectsListed(projects));
+            (!follow_ups.is_empty()).then_some(follow_ups)
+        }
+        TpInboundMessage::SendMessageResponse {
+            request_id,
+            refused,
+            delivery_status,
+            error,
+            ..
+        } => {
+            if let Some((client_message_id, _)) = requests.answered(Some(&request_id)) {
+                let err = refused.then(|| error.unwrap_or_else(|| "no reason given".to_owned()));
+                let queued = delivery_status.as_deref() == Some("queued");
+                emit(tx, ctx, DaemonEvent::MessageAnswered { client_message_id, queued, error: err });
+            }
+            None
+        }
+        TpInboundMessage::SubscriptionResponse {
+            kind,
+            subscription_id,
+            ..
+        } => match kind {
+            0 => replace_subscription_id(&mut requests.timeline_subscription, subscription_id.as_deref()),
+            1 => replace_subscription_id(&mut requests.event_subscription, subscription_id.as_deref()),
+            2 => {
+                if let Some(ref host) = requests.browser_host {
+                    emit(
+                        tx,
+                        ctx,
+                        DaemonEvent::BrowserHostRegistered {
+                            label: host.identity.label.clone(),
+                        },
+                    );
+                }
+                replace_subscription_id(
+                    &mut requests.browser_host_subscription,
+                    subscription_id.as_deref(),
+                )
+            }
+            _ => None,
+        },
+        TpInboundMessage::TimelineInvalidate { agent_id, .. } => {
+            emit(tx, ctx, DaemonEvent::TimelineReplacement { agent_id });
+            None
+        }
+        TpInboundMessage::RpcError { request_id, error, .. } => {
+            let synth = json!({
+                "requestId": request_id,
+                "error": error,
+            });
+            handle_inbound_session_value("rpc_error", &synth, tx, ctx, requests)
+        }
+        TpInboundMessage::BackgroundWork { agent_id, items } => {
+            emit(tx, ctx, DaemonEvent::BackgroundWork { agent_id, items });
+            None
+        }
+        TpInboundMessage::GenericSession { msg_type, payload } => {
+            handle_inbound_session_value(&msg_type, &payload, tx, ctx, requests)
+        }
+        TpInboundMessage::GenericTop(val) => handle_inbound_value(&val, tx, ctx, requests),
+    }
+}
+
 fn handle_inbound_text(
     text: &str,
     tx: &Sender<DaemonEvent>,
@@ -1582,6 +1988,15 @@ fn handle_inbound_text(
     requests: &mut Requests,
 ) -> Option<Vec<String>> {
     let val: Value = serde_json::from_str(text).ok()?;
+    handle_inbound_value(&val, tx, ctx, requests)
+}
+
+fn handle_inbound_value(
+    val: &Value,
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    requests: &mut Requests,
+) -> Option<Vec<String>> {
     let top_type = val.get("type")?.as_str()?;
 
     if top_type == "hello.rejected" {
@@ -1602,7 +2017,31 @@ fn handle_inbound_text(
     let message = val.get("message")?;
     let msg_type = message.get("type")?.as_str()?;
     let payload = message.get("payload").unwrap_or(&Value::Null);
+    if msg_type == "browser.automation.execute.request" {
+        if let (Some(host), Some(reply_tx)) =
+            (requests.browser_host.clone(), requests.browser_reply_tx.clone())
+        {
+            let req = message.clone();
+            let fallback_ws = requests.active_workspace_id.clone();
+            tokio::spawn(async move {
+                let rx = host.execute_automation(req, fallback_ws);
+                if let Ok(payload) = rx.await {
+                    let _ = reply_tx.send(build_browser_automation_response(payload));
+                }
+            });
+        }
+        return None;
+    }
+    handle_inbound_session_value(msg_type, payload, tx, ctx, requests)
+}
 
+fn handle_inbound_session_value(
+    msg_type: &str,
+    payload: &Value,
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    requests: &mut Requests,
+) -> Option<Vec<String>> {
     let answered = payload.get("requestId").and_then(Value::as_str);
     if let Some(ask) = answered.and_then(|id| requests.asks.remove(id)) {
         let release = matches!(ask, Ask::Queue { .. })
@@ -1632,7 +2071,7 @@ fn handle_inbound_text(
             if let (Some(host), Some(reply_tx)) =
                 (requests.browser_host.clone(), requests.browser_reply_tx.clone())
             {
-                let req = message.clone();
+                let req = json!({ "type": msg_type, "payload": payload });
                 let fallback_ws = requests.active_workspace_id.clone();
                 tokio::spawn(async move {
                     let rx = host.execute_automation(req, fallback_ws);
@@ -1666,6 +2105,8 @@ fn handle_inbound_text(
             if status_kind == "server_info"
                 && let Ok(info) = serde_json::from_value::<ServerInfo>(payload.clone())
             {
+                requests.turbopaseo_enabled =
+                    info.features.turbopaseo == TURBOPASEO_PROTOCOL_VERSION;
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 let sub_req = next_req_id("prpc");
                 requests.plugin_rpcs.insert(

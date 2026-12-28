@@ -1,5 +1,4 @@
 use crate::icons::Icon;
-use egui::emath::GuiRounding;
 use crate::markdown::{
     BlockKind, CachedMarkdown, InlineSpan, ListMarker, MdStyle, TableCell, code_area,
     highlighted_source,
@@ -13,7 +12,7 @@ use crate::ui::widgets::{
 };
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, Key, Margin, Rect, Sense, Stroke, StrokeKind,
-    Ui, Vec2, load::{ImagePoll, SizeHint, TexturePoll}, pos2, vec2,
+    Ui, Vec2, emath::GuiRounding, load::{ImagePoll, SizeHint, TexturePoll}, pos2, vec2,
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
@@ -1580,7 +1579,7 @@ mod tests {
                 None
             }
         }).expect("background raster completes");
-        assert_eq!(image.size(), [40, 20]);
+        assert_eq!(image.resolution(), [40, 20]);
         assert_eq!(image.source_size(), vec2(12.0, 6.0));
     }
 

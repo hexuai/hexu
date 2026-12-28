@@ -2019,10 +2019,6 @@ pub fn should_record_next(state: &AppState, key: u64) -> bool {
 static REPLAY: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("TPUI_REPLAY").is_some());
 
-pub fn is_replay_enabled() -> bool {
-    *REPLAY
-}
-
 fn ordered_layers(ctx: &egui::Context) -> Vec<LayerId> {
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
     // Ensure background layer is included even if not in areas order

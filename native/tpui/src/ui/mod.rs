@@ -316,6 +316,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     command_center::show_command_center(&ctx, state);
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
+    crate::markdown::show_file_preview(
+        &ctx,
+        &p,
+        crate::markdown::MdStyle {
+            font_size: state.config.ui_font_size,
+            code_font_size: state.config.code_font_size,
+            muted: false,
+        },
+    );
     media::show_lightbox_if_open(&ctx, &p);
     mermaid::show_fullscreen_if_open(&ctx, &p);
     handle_file_drag_drop(&ctx, state);

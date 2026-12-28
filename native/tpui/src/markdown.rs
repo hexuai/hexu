@@ -16,6 +16,7 @@ use egui::{
 use fastframe_fonts::Weight;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The finished lines of a code block shaped incrementally as `PlacedRow`s.
@@ -526,6 +527,61 @@ pub struct MdStyle {
     pub font_size: f32,
     pub code_font_size: f32,
     pub muted: bool,
+}
+
+pub(crate) fn request_file_preview(ctx: &egui::Context, path: PathBuf) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("markdown_preview_request"), path));
+    ctx.request_repaint();
+}
+
+pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle) {
+    let preview_id = egui::Id::new("markdown_file_preview");
+    let request = ctx.data_mut(|data| {
+        data.remove_temp::<PathBuf>(egui::Id::new("markdown_preview_request"))
+    });
+    let previous = ctx.data_mut(|data| data.remove_temp::<Option<_>>(preview_id)).flatten();
+    let preview = request.map(|path| {
+        let document = read_file_preview(&path).map(CachedMarkdown::from_text);
+        (path, document)
+    });
+    let Some((path, mut document)) = preview.or(previous) else {
+        return;
+    };
+    let mut open = true;
+    let title = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    egui::Window::new(title.as_ref())
+        .id(preview_id.with(&path))
+        .open(&mut open)
+        .default_size(vec2(720.0, 500.0))
+        .show(ctx, |ui| match &mut document {
+            Ok(document) => {
+                let cwd = path.parent().and_then(|parent| parent.to_str());
+                egui::ScrollArea::vertical().show(ui, |ui| document.render(ui, p, style, cwd));
+            }
+            Err(error) => {
+                ui.label(error.as_str());
+            }
+        });
+    if open {
+        ctx.data_mut(|data| data.insert_temp(preview_id, Some((path, document))));
+    }
+}
+
+fn read_file_preview(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read as _;
+    const MAX_BYTES: u64 = 2 * 1024 * 1024;
+    let metadata = std::fs::metadata(path).map_err(|err| err.to_string())?;
+    if !metadata.is_file() {
+        return Err("The link does not point to a regular file.".into());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut text))
+        .map_err(|err| err.to_string())?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err("This Markdown file exceeds the 2 MiB preview limit.".into());
+    }
+    Ok(text)
 }
 
 /// Tracks a top-level column-0 unclosed fenced code block at the end of `source` so streamed
@@ -1079,7 +1135,8 @@ fn inline_text(
     };
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     if resp.clicked() {
-        if let Err(err) = crate::browser::open_link(url, cwd) {
+        let external = ui.input(|input| input.modifiers.ctrl || input.modifiers.mac_cmd);
+        if let Err(err) = crate::browser::open_link(ui.ctx(), url, cwd, external) {
             log::warn!("failed to open markdown link {url}: {err}");
             // Anything else would open relative to the folder tpui was started in.
             if crate::browser::is_safe_external_url(url) {

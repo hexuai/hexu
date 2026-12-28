@@ -391,8 +391,36 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
 }
 
 /// Opens a link from a message or document: a web address, or a file that is relative to `cwd`.
-pub fn open_link(link: &str, cwd: Option<&str>) -> Result<(), String> {
+pub fn open_link(
+    ctx: &egui::Context,
+    link: &str,
+    cwd: Option<&str>,
+    external: bool,
+) -> Result<(), String> {
     match linked_file(link, cwd) {
+        Some(path) if external => {
+            let url = path_to_file_url(&path);
+            if let Some(browser) = find_browser_binary() {
+                std::process::Command::new(browser)
+                    .arg(&url)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map(|_| ())
+                    .or_else(|_| open_external_url(&url))
+            } else {
+                open_external_url(&url)
+            }
+        }
+        Some(path)
+            if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+            }) =>
+        {
+            crate::markdown::request_file_preview(ctx, path);
+            Ok(())
+        }
         Some(path) => open_external_file(&path),
         None => open_external_url(link),
     }
@@ -402,6 +430,9 @@ pub fn open_link(link: &str, cwd: Option<&str>) -> Result<(), String> {
 /// percent-encoded and can end in a position such as `#L12` or `:12:3`.
 fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let link = link.trim();
+    if link.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://")) {
+        return url::Url::parse(link).ok()?.to_file_path().ok();
+    }
     if link.is_empty() || link.starts_with('#') || is_safe_external_url(link) {
         return None;
     }
@@ -3302,7 +3333,8 @@ mod tests {
             assert_eq!(file(link), Some(root.join("README.md")), "{link}");
         }
         assert_eq!(file("dist/gone.m4a"), Some(root.join("dist/gone.m4a")));
-        assert!(open_link("dist/gone.m4a", Some(cwd)).is_err());
+        assert!(open_link(&egui::Context::default(), "dist/gone.m4a", Some(cwd), false).is_err());
+        assert_eq!(file(&path_to_file_url(&song)), Some(song));
         for link in [
             "https://paseo.sh/docs",
             "mailto:a@example.com",
