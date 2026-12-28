@@ -18,7 +18,6 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::explorer::show_source;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::question::asked;
-use crate::ui::sidebar::menu_caption;
 use crate::ui::timeline::{
     DetailStyle, has_known_detail, linked_subagent_description, linked_subagents, paint_call_icon,
     paint_diff_stats, relative_path, shorten_path, show_diff, show_known_detail, show_linked_subagents,
@@ -31,7 +30,7 @@ use crate::ui::widgets::{
     empty_state, hairline, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
-    single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley,
+    single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense,
@@ -1699,7 +1698,7 @@ fn task_place(state: &AppState, entry: &AgentEntry) -> String {
     if ws.is_main() || ws.display_name() == entry.snapshot.display_title() {
         project.to_owned()
     } else {
-        format!("{project}  ·  {}", ws.display_name())
+        format!("{project} · {}", ws.display_name())
     }
 }
 

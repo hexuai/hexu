@@ -1213,7 +1213,7 @@ fn show_status_pills(
             Some(status) => {
                 let compact: String = status.chars().take(28).collect();
                 if status.chars().count() > 28 {
-                    format!("{}% · {compact}…", progress.percent)
+                    format!("{}% · {}…", progress.percent, compact.trim_end())
                 } else {
                     format!("{}% · {compact}", progress.percent)
                 }
@@ -1535,7 +1535,9 @@ fn show_agent_settings(
                 .model
                 .and_then(|id| BrandIcon::for_model(id, model_text, agent.provider))
         })
-        .or_else(|| BrandIcon::for_provider(agent.provider));
+        .or_else(|| BrandIcon::for_provider(agent.provider))
+        // The provider has its own pill then, so the same mark twice says nothing.
+        .filter(|brand| !agent.can_switch || Some(*brand) != BrandIcon::for_provider(agent.provider));
     let provider_name_label = agent
         .entry
         .and_then(|e| e.label.as_deref())
@@ -2355,7 +2357,7 @@ pub(crate) fn show_subscription_usage_card(
     refresh
 }
 
-/// Footer row (`View Usage >`) inside a model menu that opens a side popover with quota rings.
+/// Footer row (`View usage >`) inside a model menu that opens a side popover with quota rings.
 /// Returns whether refresh was clicked.
 pub(crate) fn show_model_usage_submenu(
     ui: &mut Ui,
@@ -2370,7 +2372,7 @@ pub(crate) fn show_model_usage_submenu(
         p,
         MenuRow {
             icon: Some(Icon::Gauge),
-            label: "View Usage",
+            label: "View usage",
             submenu: true,
             ..Default::default()
         },
@@ -2482,7 +2484,8 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
             .into_iter()
             .map(|window| format!("{} {:.0}%", window.label, window.used_percent))
             .collect::<Vec<_>>()
-            .join(" · ");
+            .join(" · ")
+            + " used";
     }
     match account.max_used_percent() {
         Some(used) => format!("{used:.0}% used"),
@@ -2647,7 +2650,7 @@ pub fn show_attachments(ui: &mut Ui, images: &mut Vec<crate::clipboard::PastedIm
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::ZoomIn);
                     let active = resp.hovered() || resp.has_focus();
-                    let label = format!("Preview image {}  ·  {} × {}", idx + 1, img.width, img.height);
+                    let label = format!("Preview image {} · {} × {}", idx + 1, img.width, img.height);
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
                     let radius = CornerRadius::same(8);
                     ui.painter().rect_filled(rect, radius, p.surface0);

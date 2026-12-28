@@ -3,6 +3,7 @@
 use super::{ACTIVITIES, AMBER, Groove};
 use crate::band::{Note, Touch};
 use crate::state::AppState;
+use crate::ui::widgets::tooltip;
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::fmt::Write;
 
@@ -58,7 +59,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, rect: Rect, channels: &[Gr
             *hold = if hold.is_some() { None } else { Some((source.clone(), now)) };
         }
         let tip = if hold.is_some() { "Click to resume" } else { "Click to hold" };
-        response.on_hover_text(format!("{tip} · Time (ms), frequency (Hz), velocity, pan, activity"));
+        let tip = format!("{tip} · Time (ms), frequency (Hz), velocity, pan, activity");
+        tooltip(response, &state.palette, &tip, None);
     }
     let (source, clock) = hold.as_ref().map_or((live, now), |(g, at)| (Some(g), *at));
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));

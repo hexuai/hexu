@@ -3349,7 +3349,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             if let Some(id) = state.selected_agent_id.clone() {
                 let gid = state.create_tab_group(Some(id), None);
                 if let Some(g) = state.tab_groups.get(&gid) {
-                    state.show_toast(format!("Added to {} (right-click group to rename)", g.name));
+                    state.show_toast(format!("Added to {}. Right-click the group to rename it.", g.name));
                 }
             }
         }

@@ -16,7 +16,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
-    ScrollKey, confirm_removal, copy_button, empty_state, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
@@ -820,6 +820,7 @@ impl Page<'_> {
                 let title = egui::RichText::new(format!("Worker {}", at + 1)).font(ui_font(Weight::Regular, 13.0));
                 egui::CollapsingHeader::new(title)
                     .id_salt(("spydr_candidate", id, at))
+                    .icon(fold_icon(&self.p))
                     .show(ui, |ui| self.markdown(ui, "candidate", text));
             }
         }

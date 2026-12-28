@@ -140,12 +140,12 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
 }
 
 /// Height of the bar under the tabs, its rule excluded.
-fn sub_bar_height() -> f32 {
+pub(crate) fn sub_bar_height() -> f32 {
     ui_row(CONTROL_HEIGHT) + 12.0
 }
 
 /// A toolbar with a rule under it.
-fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnce(&mut Ui)) {
+pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnce(&mut Ui)) {
     let control_h = ui_row(CONTROL_HEIGHT);
     let size = Vec2::new(ui.available_width(), height);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());

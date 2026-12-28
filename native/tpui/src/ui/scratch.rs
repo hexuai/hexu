@@ -15,7 +15,7 @@ use crate::ui::units::project_label;
 use crate::ui::widgets::{
     IconButton, Tone, copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text,
     paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_truncated_text,
-    paint_vertical_rule, truncated_galley,
+    paint_vertical_rule, truncated_galley, tooltip,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -373,7 +373,7 @@ fn show_group(
             Pos2::new(start.x, rect.top()),
             Pos2::new(right, rect.bottom()),
         )) {
-            resp.clone().on_hover_text("Share of measured bytes across matching groups");
+            tooltip(resp.clone(), p, "Share of measured bytes across matching groups", None);
         }
         right = start.x - ui_row(16.0);
     }

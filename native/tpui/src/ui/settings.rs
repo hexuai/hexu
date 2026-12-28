@@ -20,7 +20,7 @@ use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, SelectStyle, TextButton, Tone, card, hairline, menu_row,
     muted, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
-    segmented_control, select, text_field, toggle_switch, selected_fill,
+    segmented_control, select, text_field, toggle_switch, selected_fill, tooltip,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -747,7 +747,7 @@ fn font_size_row(
 }
 
 /// A thin stepped slider that is filled up to its value.
-fn slider(
+pub(super) fn slider(
     ui: &mut Ui,
     p: &Palette,
     value: &mut f32,
@@ -1021,8 +1021,8 @@ fn skill_card_footer(ui: &mut Ui, p: &Palette, destination: &str, color: Color32
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(8.0)), Sense::hover());
         ui.painter()
             .circle_filled(rect.center(), ui_row(2.5), color);
-        ui.add(egui::Label::new(muted(p, destination)).truncate())
-            .on_hover_text(destination);
+        let label = ui.add(egui::Label::new(muted(p, destination)).truncate());
+        tooltip(label, p, destination, None);
     });
     ui.add_space(9.0);
 }

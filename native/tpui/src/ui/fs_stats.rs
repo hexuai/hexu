@@ -714,7 +714,7 @@ fn show_kernel_card(
             let total_r: u64 = kernel.devices.iter().map(|d| d.read_bps).sum();
             let total_w: u64 = kernel.devices.iter().map(|d| d.write_bps).sum();
             let summary = format!(
-                "{}  ·  R {}  W {}  ·  fd {} / {}",
+                "{} · R {}  W {} · fd {} / {}",
                 plural(kernel.devices.len(), "block device"),
                 format_rate_compact(total_r),
                 format_rate_compact(total_w),
@@ -723,9 +723,9 @@ fn show_kernel_card(
             );
             paint_truncated_text(
                 ui.painter(),
-                x + 4.0,
+                x + 6.0,
                 cy,
-                (rect.right() - x - 36.0).max(0.0),
+                (rect.right() - x - 38.0).max(0.0),
                 &summary,
                 ui_mono(11.0),
                 p.foreground_muted,
@@ -780,7 +780,7 @@ fn show_nvme_ribbon(ui: &mut Ui, p: &Palette, drives: &[crate::fs_stats::NvmeHea
             p.foreground,
             210.0,
         );
-        let pw = (galley.size().x + 20.0).ceil();
+        let pw = (galley.size().x + 22.0).ceil();
         if x + pw > right_limit {
             break;
         }
@@ -808,14 +808,14 @@ fn show_nvme_ribbon(ui: &mut Ui, p: &Palette, drives: &[crate::fs_stats::NvmeHea
             egui::StrokeKind::Inside,
         );
         ui.painter()
-            .circle_filled(Pos2::new(prect.left() + 8.0, cy), 3.0, tone.fill(p));
+            .circle_filled(Pos2::new(prect.left() + 9.0, cy), 3.0, tone.fill(p));
         let txt_col = if drive.is_crit() || drive.is_warn() {
             tone.color(p)
         } else {
             p.foreground
         };
         ui.painter().galley(
-            Pos2::new(prect.left() + 14.0, prect.center().y - galley.size().y * 0.5),
+            Pos2::new(prect.left() + 16.0, prect.center().y - galley.size().y * 0.5),
             galley,
             txt_col,
         );
@@ -865,7 +865,7 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
         );
         let pct_str = match dev.busy_pct {
             Some(v) => format!("{v:.0}%"),
-            None => "--".to_owned(),
+            None => "—".to_owned(),
         };
         let pct_color = if busy >= 70.0 { Tone::Warning.color(p) } else { p.foreground_muted };
         paint_cached_text(
@@ -1256,7 +1256,7 @@ fn show_btrfs_body(ui: &mut Ui, p: &Palette, fs_id: &str, b: &BtrfsStats, page: 
         let sc = b.data_size_classes;
         if sc.small + sc.medium + sc.large > 0 {
             let text = format!(
-                "data block groups   S {}  ·  M {}  ·  L {}",
+                "data block groups   S {} · M {} · L {}",
                 sc.small, sc.medium, sc.large
             );
             paint_detail_line(ui, p, &text);
@@ -1519,13 +1519,14 @@ fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
         format_rate_compact(n.write_bps),
     );
     let ops = format!("{:.1} ops/s", n.ops_per_sec);
+    let ms = |time: Option<f32>| time.map_or_else(|| "—".to_owned(), |ms| format!("{ms:.1}"));
     let rtt = format!(
-        "R {} · W {} · C {}",
-        n.avg_read_rtt_ms.map_or_else(|| "--".into(), |v| format!("{v:.1}ms")),
-        n.avg_write_rtt_ms.map_or_else(|| "--".into(), |v| format!("{v:.1}ms")),
-        n.avg_commit_rtt_ms.map_or_else(|| "--".into(), |v| format!("{v:.1}ms")),
+        "R {} · W {} · C {} ms",
+        ms(n.avg_read_rtt_ms),
+        ms(n.avg_write_rtt_ms),
+        ms(n.avg_commit_rtt_ms),
     );
-    let errs = format!("{} retx · {} to", n.retransmits, n.timeouts);
+    let errs = format!("{} retries · {} timeouts", n.retransmits, n.timeouts);
     let err_color = if n.timeouts > 0 {
         Tone::Danger.color(p)
     } else if n.retransmits > 0 {
@@ -2379,14 +2380,15 @@ fn show_worktree_row(
 // Shared painting primitives for FS cards
 // ---------------------------------------------------------------------------
 
-struct KpiCell<'a> {
-    label: &'a str,
-    value: &'a str,
-    color: Color32,
-    tip: Option<&'a str>,
+/// One figure of a strip: a small label over its value.
+pub(super) struct KpiCell<'a> {
+    pub(super) label: &'a str,
+    pub(super) value: &'a str,
+    pub(super) color: Color32,
+    pub(super) tip: Option<&'a str>,
 }
 
-fn paint_kpi_strip(ui: &mut Ui, p: &Palette, cells: &[KpiCell<'_>]) {
+pub(super) fn paint_kpi_strip(ui: &mut Ui, p: &Palette, cells: &[KpiCell<'_>]) {
     if cells.is_empty() {
         return;
     }
@@ -3033,6 +3035,8 @@ fn show_kernel_perf_graphs(
             Pos2::new(r, b.bottom() - 8.0),
         );
         let y_max = (peak_psi * 1.2).max(20.0).min(100.0);
+        let waited = peak_psi > 0.0;
+        let full_color = if waited { Tone::Danger.fill(p) } else { Tone::Success.fill(p) };
         let hit = paint_area_graph_scrubbable(
             ui.painter(),
             p,
@@ -3041,7 +3045,7 @@ fn show_kernel_perf_graphs(
             y_max,
             &[
                 GraphSeries { values: &g.psi_some, color: Tone::Warning.fill(p), fill_alpha: 0.18 },
-                GraphSeries { values: &g.psi_full, color: Tone::Danger.fill(p), fill_alpha: 0.22 },
+                GraphSeries { values: &g.psi_full, color: full_color, fill_alpha: 0.22 },
             ],
             &g.stalls,
             pointer,

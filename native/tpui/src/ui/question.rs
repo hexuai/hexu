@@ -435,7 +435,7 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     paint_mark(ui, p, mark, picked, multi);
     if index < DIGIT_KEYS.len() {
         let cap_rect = Rect::from_center_size(
-            Pos2::new(rect.right() - 15.0, mark_y),
+            Pos2::new(row.right() - 9.0, mark_y),
             Vec2::new(18.0, 18.0),
         );
         let cap_fill = if picked {

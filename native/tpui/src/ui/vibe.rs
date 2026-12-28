@@ -20,8 +20,8 @@ use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, paint_icon, paint_status_indicator, pulse_phase, tooltip,
-    truncated_galley,
+    ButtonKind, IconButton, TextButton, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
+    toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Margin, Mesh, Modifiers, Painter, Pos2, Rect,
@@ -1306,7 +1306,7 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
     }
     if is_record && state.vibe.potato && now - state.vibe.entered < INTRO {
         line("Each column follows an agent. Flip its numbered switch to select it.", Weight::Medium, 15.0, c.text);
-        line("Space to talk   ·   P to switch back to the record", Weight::Regular, 13.0, c.muted);
+        line("Space to talk  ·  P to switch back to the record", Weight::Regular, 13.0, c.muted);
         return;
     }
     if is_record && now - state.vibe.entered < INTRO {
@@ -1725,7 +1725,8 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
     paint_icon(ui, Icon::ChevronDown, right - Vec2::new(9.0, 0.0), 13.0, ink);
     let resp = tooltip(resp, &state.palette, "Sound style", Some("S"));
     egui::Popup::menu(&resp).id(Id::unique("vibe_styles")).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-        ui.set_width(245.0);
+        ui.set_width(250.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
         let room = (ui.ctx().viewport_rect().height() - 160.0).max(96.0);
         egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
             for style in SoundStyle::ALL {
@@ -1753,7 +1754,7 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
                     p.foreground_muted,
                 );
                 if selected {
-                    paint_icon(ui, Icon::Check, rect.right_center() - Vec2::new(15.0, 8.0), 14.0, p.foreground);
+                    paint_icon(ui, Icon::Check, rect.right_center() - Vec2::new(15.0, 0.0), 14.0, p.accent_bright);
                 }
                 if resp.clicked() {
                     choose_style(state, style, ui.input(|i| i.time));
@@ -1761,10 +1762,21 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
                 }
             }
         });
-        ui.separator();
+        let p = state.palette;
+        menu_separator(ui, &p);
         let enabled = state.vibe.band.style() != SoundStyle::Classic;
-        let sync = ui.add_enabled(enabled, egui::Checkbox::new(&mut state.vibe.sync_resources, "Sync to Resources"));
-        if sync.changed() {
+        let mut changed = false;
+        egui::Frame::new().inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Sync to Resources").font(ui_font(Weight::SemiBold, 13.5)).color(p.foreground));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        changed = toggle_switch(ui, &p, &mut state.vibe.sync_resources, "Sync to Resources");
+                    });
+                });
+            });
+        });
+        if changed {
             state.vibe.next_sample = 0.0;
             keep_taste(state);
         }
@@ -1775,7 +1787,12 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
         } else {
             "CPU adds accents, memory widens the stereo field and disk activity adds echo."
         };
-        ui.label(RichText::new(detail).size(12.0).color(state.palette.foreground_muted));
+        egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 7 }).show(ui, |ui| {
+            // The menu would stretch the words of a plain label to its width.
+            let font = ui_font(Weight::Regular, 12.0);
+            let galley = wrapped_galley(ui, detail, font, p.foreground_muted, ui.available_width());
+            ui.label(galley);
+        });
     });
 }
 

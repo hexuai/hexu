@@ -197,6 +197,15 @@ pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
     icon.image(tint, size).paint_at(ui, rect);
 }
 
+/// The chevron of an [`egui::CollapsingHeader`], as on all other rows that fold.
+pub fn fold_icon(p: &Palette) -> impl FnOnce(&mut Ui, f32, &Response) + 'static {
+    let tint = p.foreground_muted;
+    move |ui, openness, response| {
+        let icon = if openness < 0.5 { Icon::ChevronRight } else { Icon::ChevronDown };
+        paint_icon(ui, icon, response.rect.center(), 14.0, tint);
+    }
+}
+
 /// Paints an icon directly onto `painter` (for overlay layers without an [`Ui`]).
 pub fn paint_icon_at(
     ctx: &egui::Context,
@@ -1393,6 +1402,8 @@ pub struct MenuRow<'a> {
     pub gauge: Option<(f32, Color32)>,
     pub label: &'a str,
     pub detail: &'a str,
+    /// Puts the detail at the right edge, for menus without check marks.
+    pub detail_at_edge: bool,
     /// A key cap at the right edge, for menus without check marks.
     pub shortcut: &'a str,
     pub selected: bool,
@@ -1423,7 +1434,7 @@ impl MenuRow<'_> {
         if !self.detail.is_empty() {
             total += 20.0 + width(self.detail, Weight::Regular, 12.0);
         }
-        if self.selected || self.submenu || !self.detail.is_empty() {
+        if self.selected || self.submenu || !(self.detail.is_empty() || self.detail_at_edge) {
             total += 22.0;
         }
         total.ceil() + 1.0
@@ -1437,6 +1448,38 @@ pub fn context_menu(resp: &Response, rows: impl FnOnce(&mut Ui)) {
         ui.set_min_width(NARROWEST);
         ui.spacing_mut().item_spacing.y = 0.0;
         rows(ui);
+    });
+}
+
+/// A menu row that opens more rows beside the menu.
+pub fn submenu_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, rows: impl FnOnce(&mut Ui)) {
+    let row = menu_row(ui, p, MenuRow { icon: Some(icon), label, submenu: true, ..Default::default() });
+    egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+        ui.set_min_width(180.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        rows(ui);
+    });
+}
+
+/// A small heading above the rows of a menu.
+pub fn menu_caption(ui: &mut Ui, p: &Palette, text: &str) {
+    let size = Vec2::new(ui.available_width(), ui_row(24.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        ui_font(Weight::Medium, 11.0),
+        p.foreground_extra_muted,
+    );
+}
+
+/// A remark between the rows of a menu, in line with their text.
+pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        let font = ui_font(Weight::Regular, 12.0);
+        let galley = wrapped_galley(ui, text, font, p.foreground_muted, 220.0);
+        ui.label(galley);
     });
 }
 
@@ -1501,7 +1544,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         right = slot.min_rect().left() - 10.0;
     }
     // Details line up whether or not their row has the check mark.
-    if row.selected || row.submenu || !row.detail.is_empty() {
+    if row.selected || row.submenu || !(row.detail.is_empty() || row.detail_at_edge) {
         right -= 22.0;
     }
     if !row.detail.is_empty() {
@@ -2491,6 +2534,53 @@ pub fn dialog_backdrop(ctx: &egui::Context, p: &Palette, panel: egui::Id) -> boo
     // A click raises the backdrop. Without this it would cover the dialog that opens next.
     ctx.set_sublayer(shown.response.layer_id, egui::LayerId::new(order, panel));
     shown.inner
+}
+
+/// A dialog with a question, `width` wide where the window allows it. Returns the answer once there
+/// is one. Escape and a click beside the dialog mean no.
+pub fn confirm_dialog(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: &'static str,
+    width: f32,
+    title: &str,
+    content: impl FnOnce(&mut Ui),
+    confirm: TextButton,
+) -> Option<bool> {
+    const PAD: f32 = 20.0;
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        return Some(false);
+    }
+    let panel = Id::unique(id);
+    let mut cancel = dialog_backdrop(ctx, p, panel);
+    let mut confirmed = false;
+    let width = (ctx.viewport_rect().width() - 32.0).min(width).floor() - 2.0 * PAD;
+    let dialog = |ui: &mut Ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 15.0)).color(p.foreground));
+        ui.add_space(8.0);
+        content(ui);
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            confirmed = confirm.show(ui, p).clicked();
+            cancel |= TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
+        });
+    };
+    egui::Area::new(panel)
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(egui::Margin::same(PAD as i8))
+                .show(ui, dialog);
+        });
+    (confirmed || cancel).then_some(confirmed)
 }
 
 /// A tinted message with an icon.

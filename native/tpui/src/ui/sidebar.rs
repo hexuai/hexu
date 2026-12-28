@@ -22,7 +22,7 @@ use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu, hairline,
     has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
     paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
-    select,
+    select, menu_caption,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -872,19 +872,6 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 tree.mark_dirty();
             }
         });
-}
-
-/// A small heading above the rows of a menu.
-pub fn menu_caption(ui: &mut Ui, p: &Palette, text: &str) {
-    let size = Vec2::new(ui.available_width(), ui_row(24.0));
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().text(
-        Pos2::new(rect.left() + 8.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        ui_font(Weight::Medium, 11.0),
-        p.foreground_extra_muted,
-    );
 }
 
 fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {

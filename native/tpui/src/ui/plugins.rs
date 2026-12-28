@@ -419,9 +419,9 @@ fn board_workspace_row(
         if agent_in_row.is_some() && expandable {
             parts.push(plural(below.len(), "subagent"));
         }
-        let mut detail = parts.join("  ·  ");
+        let mut detail = parts.join(" · ");
         if status == AgentStatus::NeedsInput {
-            detail = format!("Waiting for permission  ·  {detail}");
+            detail = format!("Waiting for permission · {detail}");
         }
         paint_truncated_text(
             ui.painter(),
@@ -545,15 +545,15 @@ fn board_agent_row(
         }
         let provider = provider_name(&state.providers, &snap.provider);
         let mut detail = if show_project {
-            format!("{}  ·  {provider}", entry.project_label)
+            format!("{} · {provider}", entry.project_label)
         } else {
             provider
         };
         if !children.is_empty() {
-            detail = format!("{detail}  ·  {}", plural(children.len(), "subagent"));
+            detail = format!("{detail} · {}", plural(children.len(), "subagent"));
         }
         if status == AgentStatus::NeedsInput {
-            detail = format!("Waiting for permission  ·  {detail}");
+            detail = format!("Waiting for permission · {detail}");
         }
         paint_truncated_text(
             ui.painter(),
@@ -807,7 +807,7 @@ fn account_card(
                 facts.push(plural(account.agent_count as usize, "agent"));
             }
             if !facts.is_empty() {
-                ui.label(muted(p, facts.join("  ·  ")));
+                ui.label(muted(p, facts.join(" · ")));
             }
             if let Some(usage) = &account.usage {
                 ui.add_space(8.0);

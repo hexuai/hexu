@@ -1,11 +1,13 @@
 use crate::highlight::{LineHighlighter, append_line, is_ready, prepare};
-use crate::icons::Icon;
+use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::theme::Palette;
+use crate::state::{error_text, home_relative};
+use crate::theme::{Palette, ui_font};
+use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;
 use crate::ui::widgets::{
-    IconButton, copy_button, hairline, hover_fill, paint_edge_fade, paint_icon,
-    segmented_control, titled_block, tooltip,
+    IconButton, ScrollKey, Tone, copy_button, dialog_backdrop, empty_state, hairline, hover_fill, notice, paint_edge_fade,
+    paint_file_icon, paint_icon, paint_truncated_text, scroll_with_key, segmented_control, titled_block, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -535,13 +537,26 @@ pub(crate) fn request_file_preview(ctx: &egui::Context, path: PathBuf) {
     ctx.request_repaint();
 }
 
+type FilePreview = (PathBuf, Result<CachedMarkdown, String>);
+
+fn file_preview_id() -> egui::Id {
+    egui::Id::unique("markdown_file_preview")
+}
+
+pub(crate) fn is_file_preview_open(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<FilePreview>>(file_preview_id()).is_some())
+}
+
+/// Shows the document a link led to over the window, until it is closed.
 pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle) {
-    let preview_id = egui::Id::unique("markdown_file_preview");
+    const MAX_WIDTH: f32 = 960.0;
+    /// Keeps the last row clear of the rounded corners.
+    const BOTTOM: f32 = 12.0;
     let request = ctx.data_mut(|data| {
         data.remove_temp::<PathBuf>(egui::Id::unique("markdown_preview_request"))
     });
     let previous = ctx
-        .data_mut(|data| data.remove_temp::<Option<_>>(preview_id))
+        .data_mut(|data| data.remove_temp::<Option<FilePreview>>(file_preview_id()))
         .flatten();
     let preview = request.map(|path| {
         let document = read_file_preview(&path).map(CachedMarkdown::from_text);
@@ -550,37 +565,51 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
     let Some((path, mut document)) = preview.or(previous) else {
         return;
     };
-    let is_markdown = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
-    let lang = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mut open = true;
-    let title = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let window_id = preview_id.with(&path);
-    egui::Window::new(title.as_ref())
-        .id(window_id)
-        .open(&mut open)
-        .default_size(vec2(800.0, 580.0))
-        .min_width(270.0)
-        .show(ctx, |ui| match &mut document {
-            Ok(document) => {
-                let mode_id = window_id.with("source");
-                let mut source = if is_markdown {
-                    ui.data(|data| data.get_temp::<bool>(mode_id))
-                        .unwrap_or(false)
-                } else {
-                    true
-                };
-                let browser_error_id = window_id.with("browser_error");
-                ui.horizontal(|ui| {
+    // Keys would still go to a text field behind the document.
+    if ctx.text_edit_focused() {
+        ctx.memory_mut(|m| m.stop_text_input());
+    }
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+    let is_markdown = matches!(extension.as_str(), "md" | "markdown");
+    let panel = file_preview_id().with(&path);
+    let mode_id = panel.with("source");
+    let error_id = panel.with("browser_error");
+    let mut source = !is_markdown || ctx.data(|data| data.get_temp::<bool>(mode_id)).unwrap_or(false);
+    let mut close = dialog_backdrop(ctx, p, panel);
+    close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if let Some(key) = ScrollKey::take(ctx) {
+        key.set(ctx);
+    }
+
+    let screen = ctx.viewport_rect();
+    let margin = (screen.size().min_elem() * 0.05).clamp(12.0, 48.0);
+    let size = vec2((screen.width() - 2.0 * margin).min(MAX_WIDTH), screen.height() - 2.0 * margin);
+    let content = |ui: &mut Ui| {
+        // The frame adds its border of one point on each side.
+        ui.set_width((size.x - 2.0).floor());
+        ui.set_height((size.y - 2.0 - BOTTOM).floor());
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        sub_bar(ui, p, sub_bar_height(), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close |= IconButton::new(Icon::X, "Close").shortcut("Esc").show(ui, p).clicked();
+                let tip = if is_markdown { "Open in browser" } else { "Open externally" };
+                if IconButton::new(Icon::ExternalLink, tip).show(ui, p).clicked() {
+                    let opened = if is_markdown {
+                        let url = crate::browser::path_to_file_url(&path);
+                        crate::browser::open_link(ui.ctx(), &url, None, true)
+                    } else {
+                        crate::browser::open_external_file(&path)
+                    };
+                    ui.data_mut(|data| {
+                        data.remove::<String>(error_id);
+                        if let Err(error) = opened {
+                            data.insert_temp(error_id, error);
+                        }
+                    });
+                }
+                if let Ok(document) = &document {
+                    let tip = if is_markdown { "Copy Markdown" } else { "Copy file" };
+                    copy_button(ui, p, tip, &document.source);
                     if is_markdown
                         && let Some(picked) =
                             segmented_control(ui, p, &[(false, "Preview"), (true, "Source")], source)
@@ -588,110 +617,93 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                         source = picked;
                         ui.data_mut(|data| data.insert_temp(mode_id, source));
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ext_tip = if is_markdown {
-                            "Open in browser"
-                        } else {
-                            "Open externally"
-                        };
-                        if IconButton::new(Icon::ExternalLink, ext_tip)
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            let result = if is_markdown {
-                                crate::browser::open_link(
-                                    ui.ctx(),
-                                    &crate::browser::path_to_file_url(&path),
-                                    None,
-                                    true,
-                                )
-                            } else {
-                                crate::browser::open_external_file(&path)
-                            };
-                            ui.data_mut(|data| {
-                                data.remove::<String>(browser_error_id);
-                                if let Err(error) = result {
-                                    data.insert_temp(browser_error_id, error);
-                                }
-                            });
-                        }
-                        let copy_tip = if is_markdown { "Copy Markdown" } else { "Copy file" };
-                        copy_button(ui, p, copy_tip, &document.source);
-                    });
-                });
-                if let Some(error) = ui.data(|data| data.get_temp::<String>(browser_error_id)) {
-                    ui.label(error);
                 }
-                let full_path = path.to_string_lossy();
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(full_path.as_ref()).small().color(p.foreground_muted),
-                    ).truncate().selectable(false),
-                )
-                .on_hover_text(full_path.as_ref());
-                hairline(ui, p);
-
-                let scroll = egui::ScrollArea::vertical()
-                    .id_salt(("document", source))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if source {
-                            let syntax = if is_markdown { "markdown" } else { lang.as_str() };
-                            let job = highlighted_source(
-                                ui, p, &document.source, syntax, style.code_font_size,
-                            );
-                            code_area(ui, "source", job.as_ref().clone());
-                        } else {
-                            let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(12.0, 88.0);
-                            egui::Frame::new()
-                                .inner_margin(Margin::symmetric(gutter.round() as i8, 16))
-                                .show(ui, |ui| {
-                                    let cwd = path.parent().and_then(|parent| parent.to_str());
-                                    document.render(ui, p, style, cwd);
-                                });
-                        }
-                    });
-                let travel = scroll.content_size.y - scroll.inner_rect.height();
-                if !source && travel > 1.0 {
-                    let fraction = (scroll.state.clamped_offset().y / travel).clamp(0.0, 1.0);
-                    let track = Rect::from_min_size(
-                        scroll.inner_rect.left_top(),
-                        vec2(scroll.inner_rect.width(), 2.0),
-                    );
-                    ui.painter().rect_filled(track, 0.0, p.border);
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(track.min, vec2(track.width() * fraction, track.height())),
-                        0.0,
-                        p.accent_bright,
-                    );
-                }
-            }
+                show_file_name(ui, p, &path);
+            });
+        });
+        if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
+            egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 0 }).show(ui, |ui| {
+                notice(ui, p, Icon::CircleAlert, Tone::Danger, &error);
+            });
+        }
+        let document = match &mut document {
+            Ok(document) => document,
             Err(error) => {
-                ui.label(error.as_str());
-                ui.add_space(6.0);
-                if ui.button("Open externally").clicked() {
-                    let _ = crate::browser::open_external_file(&path);
-                }
+                empty_state(ui, p, Icon::CircleAlert, "Cannot show this file", error, None);
+                return;
+            }
+        };
+        scroll_with_key(ui, ui.available_height(), true);
+        let scroll = egui::ScrollArea::vertical().id_salt(("document", source)).auto_shrink(false).show(ui, |ui| {
+            if source {
+                let syntax = if is_markdown { "markdown" } else { extension.as_str() };
+                let job = highlighted_source(ui, p, &document.source, syntax, style.code_font_size);
+                code_area(ui, "source", job.as_ref().clone());
+            } else {
+                let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(16.0, 120.0);
+                egui::Frame::new().inner_margin(Margin::symmetric(gutter.round() as i8, 20)).show(ui, |ui| {
+                    let cwd = path.parent().and_then(|parent| parent.to_str());
+                    document.render(ui, p, style, cwd);
+                });
             }
         });
-    if open {
-        ctx.data_mut(|data| data.insert_temp(preview_id, Some((path, document))));
+        // How far the reader is, on the rule under the bar.
+        let travel = scroll.content_size.y - scroll.inner_rect.height();
+        if !source && travel > 1.0 {
+            let fraction = (scroll.state.clamped_offset().y / travel).clamp(0.0, 1.0);
+            let view = scroll.inner_rect;
+            let done = Rect::from_min_size(view.left_top() - vec2(0.0, 1.0), vec2(view.width() * fraction, 2.0));
+            ui.painter().with_clip_rect(ui.max_rect()).rect_filled(done, 0.0, p.accent_bright);
+        }
+    };
+    egui::Area::new(panel)
+        .order(egui::Order::Foreground)
+        .fixed_pos((screen.center() - size * 0.5).floor())
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                .corner_radius(egui::CornerRadius::same(12))
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(Margin { bottom: BOTTOM as i8, ..Margin::ZERO })
+                .show(ui, content);
+        });
+    if !close {
+        ctx.data_mut(|data| data.insert_temp(file_preview_id(), Some((path, document))));
+    }
+}
+
+/// Paints the name of a file with its folder behind it, in what is left of a bar.
+fn show_file_name(ui: &Ui, p: &Palette, path: &std::path::Path) {
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let folder = path.parent().map(home_relative).unwrap_or_default();
+    let rect = ui.available_rect_before_wrap();
+    let cy = rect.center().y;
+    paint_file_icon(ui, FileIcon::for_name(&name), pos2(rect.left() + 12.0, cy), 16.0);
+    let left = rect.left() + 28.0;
+    let width = (rect.right() - left - 12.0).max(0.0);
+    let font = ui_font(Weight::Medium, 13.0);
+    let shown = paint_truncated_text(ui.painter(), left, cy, width, &name, font, p.foreground);
+    if width > shown + 40.0 {
+        let room = width - shown - 8.0;
+        let font = ui_font(Weight::Regular, 12.0);
+        paint_truncated_text(ui.painter(), left + shown + 8.0, cy, room, &folder, font, p.foreground_extra_muted);
     }
 }
 
 fn read_file_preview(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read as _;
     const MAX_BYTES: u64 = 2 * 1024 * 1024;
-    let metadata = std::fs::metadata(path).map_err(|err| err.to_string())?;
+    let metadata = std::fs::metadata(path).map_err(|err| error_text(&err))?;
     if !metadata.is_file() {
-        return Err("The link does not point to a regular file.".into());
+        return Err("The link does not lead to a file".into());
     }
     let mut text = String::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut text))
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| error_text(&err))?;
     if text.len() as u64 > MAX_BYTES {
-        return Err("This Markdown file exceeds the 2 MiB preview limit.".into());
+        return Err("It is larger than 2 MiB".into());
     }
     Ok(text)
 }

@@ -5,9 +5,9 @@ use crate::state::{AppState, home_relative};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, cached_no_wrap_galley, empty_state,
-    first_baseline, hairline, muted, notice, page, page_header, paint_hover, paint_icon,
-    paint_truncated_text, search_field, segmented_control, selected_fill,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, cached_no_wrap_galley, confirm_dialog, empty_state,
+    first_baseline, fold_icon, hairline, muted, notice, page, page_header, paint_hover, paint_icon,
+    paint_truncated_text, search_field, segmented_control, selected_fill, tooltip,
 };
 use egui::{Align, Color32, Layout, RichText, Stroke, TextWrapMode, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -218,40 +218,32 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
     });
     if let Some(action) = library.pending.clone() {
-        let response = egui::Modal::new(egui::Id::unique("skills_confirm")).show(ui.ctx(), |ui| {
-            let (title, detail, button) = match &action {
-                Action::Update(update) => (
-                    "Update skill", format!(
-                        "Update {} from {} in {} scope? The skills manager may replace local edits. If the CLI is missing, this runs skills {CLI_VERSION} via npm.",
-                        update.name, update.source(), update.scope(),
-                    ), "Update",
-                ),
-                Action::Consolidate(copy) => (
-                    "Replace copy with symlink", format!(
-                        "Replace {} with a directory symlink to {}? Edits through either path will affect the same files.",
-                        home_relative(&copy.path), home_relative(&copy.target),
-                    ), "Create symlink",
-                ),
-                Action::Unlink(link) => (
-                    "Remove broken link", format!("Remove the link at {}?", home_relative(&link.path)), "Remove link",
-                ),
-            };
-            ui.set_max_width(380.0);
-            ui.heading(title);
-            ui.label(detail);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, &p).clicked();
-                let kind = if matches!(action, Action::Unlink(_)) { ButtonKind::Danger } else { ButtonKind::Primary };
-                let apply = TextButton::new(kind, button).show(ui, &p).clicked();
-                (cancel, apply)
-            }).inner
-        });
-        let (cancel, apply) = response.inner;
-        if cancel || apply || response.should_close() {
+        let (title, detail, button) = match &action {
+            Action::Update(update) => (
+                "Update skill", format!(
+                    "Update {} from {} in {} scope? The skills manager may replace local edits. If the CLI is missing, this runs skills {CLI_VERSION} via npm.",
+                    update.name, update.source(), update.scope(),
+                ), "Update",
+            ),
+            Action::Consolidate(copy) => (
+                "Replace copy with symlink", format!(
+                    "Replace {} with a directory symlink to {}? Edits through either path will affect the same files.",
+                    home_relative(&copy.path), home_relative(&copy.target),
+                ), "Create symlink",
+            ),
+            Action::Unlink(link) => (
+                "Remove broken link", format!("Remove the link at {}?", home_relative(&link.path)), "Remove link",
+            ),
+        };
+        let kind = if matches!(action, Action::Unlink(_)) { ButtonKind::Danger } else { ButtonKind::Primary };
+        let text = |ui: &mut Ui| {
+            ui.add(egui::Label::new(muted(&p, detail)).wrap());
+        };
+        let answer = confirm_dialog(ui.ctx(), &p, "skills_confirm", 420.0, title, text, TextButton::new(kind, button));
+        if answer.is_some() {
             library.pending = None;
         }
-        if apply {
+        if answer == Some(true) {
             library.apply(ui.ctx(), action);
         }
     }
@@ -662,7 +654,7 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         ui_font(Weight::Regular, 12.0),
         status_tone(skill.status).color(p),
     );
-    response.on_hover_text(&skill.name).clicked()
+    tooltip(response, p, &skill.name, None).clicked()
 }
 
 fn origin(skill: &Skill) -> &str {
@@ -697,8 +689,8 @@ fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str
             ui.label(muted(p, &skill.version));
         }
         if let Some(day) = last_used.and_then(|value| value.get(..10)) {
-            ui.label(muted(p, format!("Used {day}")))
-                .on_hover_text("Based on successful SKILL.md reads in local agent history.");
+            let label = ui.label(muted(p, format!("Used {day}")));
+            tooltip(label, p, "Based on successful SKILL.md reads in local agent history", None);
         }
     });
 }
@@ -794,10 +786,12 @@ fn show_group_details<'a>(
     if !others.is_empty() {
         egui::CollapsingHeader::new("Other installations")
             .id_salt(&skill.directory)
+            .icon(fold_icon(p))
             .show(ui, |ui| {
                 for &other in others {
                     egui::CollapsingHeader::new(home_relative(&other.directory))
                         .id_salt(&other.directory)
+                        .icon(fold_icon(p))
                         .wrap_mode(TextWrapMode::Truncate)
                         .show(ui, |ui| {
                             show_metadata(ui, p, other, None);
@@ -837,6 +831,7 @@ fn show_skill<'a>(
                     .color(p.foreground),
             )
             .id_salt(&skill.directory)
+            .icon(fold_icon(p))
             .wrap_mode(TextWrapMode::Truncate)
             .show(ui, |ui| {
                 ui.add_space(4.0);

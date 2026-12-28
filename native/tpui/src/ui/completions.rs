@@ -495,7 +495,7 @@ fn show_list(
                     OfferKind::Session => "Session",
                 };
                 let status = if offers.len() > 1 {
-                    format!("{source}  ·  {} of {}", selected + 1, offers.len())
+                    format!("{source} · {} of {}", selected + 1, offers.len())
                 } else {
                     source.to_owned()
                 };

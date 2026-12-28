@@ -22,6 +22,7 @@ use crate::ui::fs_stats::{
 };
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
+use crate::ui::settings::slider;
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
@@ -29,7 +30,8 @@ use crate::ui::widgets::{
     CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
-    tooltip, truncated_galley,
+    tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
+    submenu_row,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -176,6 +178,11 @@ impl ProcessPage {
 
     pub const fn has_prompt(&self) -> bool {
         self.pending_prompt.is_some()
+    }
+
+    /// Closes the details of a figure. False if none were open.
+    pub fn step_back(&mut self) -> bool {
+        self.summary_selection.take().is_some()
     }
 
     pub fn is_database_open(&self) -> bool {
@@ -720,75 +727,73 @@ fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPr
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn priority_menu(resp: &egui::Response, row: &Row) -> Option<Action> {
+fn priority_menu(p: &Palette, resp: &egui::Response, row: &Row) -> Option<Action> {
     let mut selected = None;
-    resp.context_menu(|ui| {
-        if !matches!(row.kind, RowKind::Process { .. }) {
-            ui.label("Applies to all running processes in this group");
+    let mut choose = |ui: &mut egui::Ui, choices: &[(&str, &str, ProcessPriority)]| {
+        for (label, detail, priority) in choices {
+            if menu_row(ui, p, MenuRow { label, detail, detail_at_edge: true, ..Default::default() }).clicked() {
+                selected = Some(*priority);
+                ui.close();
+            }
         }
-        ui.menu_button("CPU priority", |ui| {
+    };
+    context_menu(resp, |ui| {
+        if !matches!(row.kind, RowKind::Process { .. }) {
+            menu_note(ui, p, "For all running processes in this group");
+            menu_separator(ui, p);
+        }
+        submenu_row(ui, p, Icon::Cpu, "CPU priority", |ui| {
             #[cfg(unix)]
-            ui.label("The operating system may prevent raising CPU priority again.");
-            #[cfg(unix)]
-            let options = [
-                ("Normal (+0)", ProcessPriority::CpuNice(0)),
-                ("Low (+5)", ProcessPriority::CpuNice(5)),
-                ("Very low (+10)", ProcessPriority::CpuNice(10)),
-                ("Lowest (+19)", ProcessPriority::CpuNice(19)),
-            ];
+            {
+                choose(ui, &[
+                    ("Normal", "+0", ProcessPriority::CpuNice(0)),
+                    ("Low", "+5", ProcessPriority::CpuNice(5)),
+                    ("Very low", "+10", ProcessPriority::CpuNice(10)),
+                    ("Lowest", "+19", ProcessPriority::CpuNice(19)),
+                ]);
+                menu_separator(ui, p);
+                menu_note(ui, p, "The system may not let you raise it again.");
+            }
             #[cfg(windows)]
-            let options = {
+            {
                 use windows_sys::Win32::System::Threading::{
                     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
                     NORMAL_PRIORITY_CLASS,
                 };
-                [
-                    ("Above normal", ProcessPriority::CpuClass(ABOVE_NORMAL_PRIORITY_CLASS)),
-                    ("Normal", ProcessPriority::CpuClass(NORMAL_PRIORITY_CLASS)),
-                    ("Below normal", ProcessPriority::CpuClass(BELOW_NORMAL_PRIORITY_CLASS)),
-                    ("Idle", ProcessPriority::CpuClass(IDLE_PRIORITY_CLASS)),
-                ]
-            };
-            for (label, priority) in options {
-                if ui.button(label).clicked() {
-                    selected = Some(priority);
-                    ui.close();
-                }
+                choose(ui, &[
+                    ("Above normal", "", ProcessPriority::CpuClass(ABOVE_NORMAL_PRIORITY_CLASS)),
+                    ("Normal", "", ProcessPriority::CpuClass(NORMAL_PRIORITY_CLASS)),
+                    ("Below normal", "", ProcessPriority::CpuClass(BELOW_NORMAL_PRIORITY_CLASS)),
+                    ("Idle", "", ProcessPriority::CpuClass(IDLE_PRIORITY_CLASS)),
+                ]);
             }
         });
         #[cfg(target_os = "macos")]
-        ui.menu_button("CPU and disk I/O background mode", |ui| {
-            for (label, enabled) in [("Background", true), ("Turn off background mode", false)] {
-                if ui.button(label).clicked() {
-                    selected = Some(ProcessPriority::Background(enabled));
-                    ui.close();
-                }
-            }
+        submenu_row(ui, p, Icon::HardDrive, "Background mode", |ui| {
+            menu_note(ui, p, "For CPU and disk I/O");
+            choose(ui, &[
+                ("On", "", ProcessPriority::Background(true)),
+                ("Off", "", ProcessPriority::Background(false)),
+            ]);
         });
         #[cfg(windows)]
-        ui.menu_button("I/O priority", |ui| {
+        submenu_row(ui, p, Icon::HardDrive, "I/O priority", |ui| {
             use windows_sys::Wdk::Foundation::{IoPriorityLow, IoPriorityNormal, IoPriorityVeryLow};
-            for (label, hint) in [("Normal", IoPriorityNormal), ("Low", IoPriorityLow), ("Very low", IoPriorityVeryLow)] {
-                if ui.button(label).clicked() {
-                    selected = Some(ProcessPriority::WindowsIo(hint));
-                    ui.close();
-                }
-            }
+            choose(ui, &[
+                ("Normal", "", ProcessPriority::WindowsIo(IoPriorityNormal)),
+                ("Low", "", ProcessPriority::WindowsIo(IoPriorityLow)),
+                ("Very low", "", ProcessPriority::WindowsIo(IoPriorityVeryLow)),
+            ]);
         });
         #[cfg(target_os = "linux")]
-        ui.menu_button("Disk I/O priority", |ui| {
-            for (label, priority) in [
-                ("System default", ProcessPriority::DiskDefault),
-                ("High (best effort 0)", ProcessPriority::DiskBestEffort(0)),
-                ("Normal (best effort 4)", ProcessPriority::DiskBestEffort(4)),
-                ("Low (best effort 7)", ProcessPriority::DiskBestEffort(7)),
-                ("Idle", ProcessPriority::DiskIdle),
-            ] {
-                if ui.button(label).clicked() {
-                    selected = Some(priority);
-                    ui.close();
-                }
-            }
+        submenu_row(ui, p, Icon::HardDrive, "Disk I/O priority", |ui| {
+            choose(ui, &[
+                ("System default", "", ProcessPriority::DiskDefault),
+                ("High", "best effort 0", ProcessPriority::DiskBestEffort(0)),
+                ("Normal", "best effort 4", ProcessPriority::DiskBestEffort(4)),
+                ("Low", "best effort 7", ProcessPriority::DiskBestEffort(7)),
+                ("Idle", "", ProcessPriority::DiskIdle),
+            ]);
         });
     });
     selected.map(|priority| {
@@ -929,7 +934,8 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(10.0);
         }
         let mut looking = false;
-        let tabs = ui.horizontal(|ui| {
+        // Simple mode has one view, so there is nothing to choose.
+        let tabs = (views.len() > 1).then(|| ui.horizontal(|ui| {
             let picked = ui.scope(|ui| {
                 ui.set_max_width(ui.available_width() - SPINNER_ROOM);
                 segmented_control(ui, &p, &views, view.view)
@@ -978,8 +984,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     ui.label(muted(&p, busy));
                 }
             }
-        });
-        ui.add_space(10.0);
+        }));
+        if tabs.is_some() {
+            ui.add_space(10.0);
+        }
         if !sampled {
             ui.add_space(120.0);
             let (rect, _) =
@@ -1019,7 +1027,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             && !remote
             && view.mode == ResourceMode::Expert
             && view.view != ProcessView::Scratch
-            && tabs.response.contains_pointer()
+            && tabs.is_some_and(|tabs| tabs.response.contains_pointer())
         {
             let ProcessPage { scratch, filter, toggled, .. } = &mut view;
             prepare_scratch(ui, state, &p, scratch, filter, toggled);
@@ -1410,7 +1418,7 @@ impl TileGraph {
 /// One figure of the summary.
 struct Tile {
     label: &'static str,
-    icon: Option<Icon>,
+    icon: Icon,
     value: String,
     detail: String,
     foot: Foot,
@@ -1500,7 +1508,7 @@ fn database_tile(
     };
     Tile {
         label: DATABASE_TILE,
-        icon: Some(Icon::Database),
+        icon: Icon::Database,
         value: data.value,
         detail: data.detail,
         foot,
@@ -1711,7 +1719,7 @@ fn show_summary(
     let mut tiles = vec![
         Tile {
             label: "CPU",
-            icon: None,
+            icon: Icon::Cpu,
             value: format_cpu(cpu),
             detail: format!("{:.1} of {cores} cores", cpu / 100.0),
             foot: Foot::Meter(cpu_share, share_color(cpu_share)),
@@ -1720,7 +1728,7 @@ fn show_summary(
         },
         Tile {
             label: "Memory",
-            icon: None,
+            icon: Icon::MemoryStick,
             value: format_memory(memory),
             detail: match snapshot.total_memory {
                 0 => String::new(),
@@ -1732,7 +1740,7 @@ fn show_summary(
         },
         Tile {
             label: process_io_label(state),
-            icon: None,
+            icon: Icon::Activity,
             value: format_rate(disk.total()),
             detail: String::new(),
             foot: Foot::Text(disk_split(disk)),
@@ -1781,7 +1789,7 @@ fn show_summary(
         });
         tiles.push(Tile {
             label: "GPU",
-            icon: None,
+            icon: Icon::Gpu,
             value: format_cpu(util),
             detail,
             foot: Foot::Meter(gpu_share, share_color(gpu_share)),
@@ -1837,7 +1845,7 @@ fn show_summary(
         };
         tiles.push(Tile {
             label: "VRAM",
-            icon: None,
+            icon: Icon::Microchip,
             value: format_memory(vram_used),
             detail,
             foot,
@@ -1873,7 +1881,7 @@ fn show_summary(
         });
         tiles.push(Tile {
             label: "Disk used",
-            icon: None,
+            icon: Icon::HardDrive,
             value: format_memory(used),
             detail: format!("{} free", format_memory(space.free)),
             foot: Foot::Meter(used_share, share_color(used_share)),
@@ -1913,7 +1921,7 @@ fn show_summary(
     });
     tiles.push(Tile {
         label: "Network",
-        icon: None,
+        icon: Icon::Network,
         value: if net.ifaces.is_empty() {
             "—".to_owned()
         } else {
@@ -2212,6 +2220,16 @@ fn show_summary_history(ui: &mut Ui, p: &Palette, tile: &Tile) {
     );
 }
 
+/// The name column of the lists in the details, so that their values line up.
+const DETAIL_NAME_WIDTH: f32 = 210.0;
+
+/// The icon and title of the details below the figures.
+pub(super) fn detail_heading(ui: &mut Ui, p: &Palette, icon: Icon, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    paint_icon(ui, icon, rect.center(), 16.0, p.foreground_muted);
+    ui.label(egui::RichText::new(title).font(super::settings::heading_font()).color(p.foreground));
+}
+
 fn show_summary_detail(
     ui: &mut Ui,
     state: &AppState,
@@ -2234,7 +2252,7 @@ fn show_summary_detail(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.heading(format!("{label} details"));
+                detail_heading(ui, p, tile.icon, &format!("{label} details"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = IconButton::new(Icon::X, "Close resource details")
                         .small()
@@ -2247,6 +2265,7 @@ fn show_summary_detail(
             ui.add_space(10.0);
             egui::Grid::new(("summary_details", label))
                 .num_columns(2)
+                .min_col_width(ui_row(DETAIL_NAME_WIDTH))
                 .max_col_width((ui.available_width() * 0.48).max(1.0))
                 .spacing([16.0, 5.0])
                 .show(ui, |ui| {
@@ -2500,9 +2519,10 @@ fn show_summary_detail(
                 });
                 if !top.is_empty() {
                     ui.add_space(8.0);
-                    ui.strong("Top tracked processes");
+                    ui.label(egui::RichText::new("Top tracked processes").font(ui_font(Weight::Medium, 13.0)));
                     egui::Grid::new(("summary_processes", label))
                         .num_columns(2)
+                        .min_col_width(ui_row(DETAIL_NAME_WIDTH))
                         .max_col_width((ui.available_width() * 0.48).max(1.0))
                         .spacing([16.0, 5.0])
                         .show(ui, |ui| {
@@ -2562,22 +2582,11 @@ fn paint_tile(
     let muted = p.foreground_muted;
     let small = ui_font(Weight::Medium, 12.0);
     let label_y = rect.top() + ui_row(20.0);
-    let (label_x, label_offset) = if let Some(icon) = tile.icon {
-        paint_icon(ui, icon, Pos2::new(x + 6.5, label_y), 13.0, p.accent_bright);
-        (x + 18.0, 18.0)
-    } else {
-        (x, 0.0)
-    };
-    let label_w = label_offset
-        + paint_truncated_text(
-            painter,
-            label_x,
-            label_y,
-            (max - 16.0 - label_offset).max(0.0),
-            tile.label,
-            small,
-            muted,
-        );
+    const LABEL_X: f32 = 20.0;
+    paint_icon(ui, tile.icon, Pos2::new(x + 7.0, label_y), 14.0, muted);
+    let label_max = (max - 16.0 - LABEL_X).max(0.0);
+    let label_w =
+        LABEL_X + paint_truncated_text(painter, x + LABEL_X, label_y, label_max, tile.label, small, muted);
     let y = rect.top() + ui_row(44.0);
     let large = ui_font(Weight::SemiBold, 18.0);
     let value = truncated_galley(painter, &tile.value, large, p.foreground, max);
@@ -3539,13 +3548,22 @@ fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(4.0)
         .show(|ui| {
-            ui.label("Tree depth");
-            let mut selected = depth.map_or(0, |depth| depth.saturating_add(1));
-            if ui
-                .add(egui::Slider::new(&mut selected, 0..=view.max_depth))
-                .changed()
-            {
-                view.fold_to(Some(selected));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(176.0);
+            menu_caption(ui, p, "Tree depth");
+            let selected = depth.map_or(0, |depth| depth.saturating_add(1));
+            let mut wanted = f32::from(selected);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                slider(ui, p, &mut wanted, 0.0..=f32::from(view.max_depth.max(1)), 1.0, "Tree depth");
+                ui.add_space(4.0);
+                ui.label(muted(p, selected.to_string()));
+                ui.add_space(8.0);
+            });
+            ui.add_space(4.0);
+            let wanted = wanted as u8;
+            if wanted != selected {
+                view.fold_to(Some(wanted));
                 ui.ctx().request_repaint();
             }
         });
@@ -3592,7 +3610,7 @@ fn show_row(
         ui.painter()
             .rect_filled(rect, radius, p.accent.gamma_multiply(0.08));
     }
-    paint_hover(ui, p, resp.id, rect, radius, hovered);
+    paint_hover(ui, p, resp.id, rect, radius, hovered || has_open_menu(ui, &resp));
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.mode);
     let cy = rect.center().y;
@@ -3631,7 +3649,7 @@ fn show_row(
         None
     };
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if list.can_end && let Some(picked) = priority_menu(&resp, row) {
+    if list.can_end && let Some(picked) = priority_menu(p, &resp, row) {
         action = Some(picked);
     }
     let mut right = columns.name;
@@ -3735,7 +3753,7 @@ fn show_row(
         }
         RowKind::Leftover => {
             paint_icon(ui, Icon::Archive, icon_at, 16.0, p.foreground_muted);
-            let text = ("Not in the sidebar", "archived agents that still run something");
+            let text = ("Not in the sidebar", "archived agents");
             paint_name(ui, p, name_at, cy, right, text, Weight::Medium);
             text.0
         }
@@ -4067,7 +4085,7 @@ mod tests {
         let p = Palette::for_theme(ThemeKind::Light);
         let tile = Tile {
             label: "Disk used",
-            icon: None,
+            icon: Icon::HardDrive,
             value: "4 TB".into(),
             detail: String::new(),
             foot: Foot::Meter(0.8, p.meter()),
@@ -4133,7 +4151,7 @@ mod tests {
         let p = Palette::for_theme(ThemeKind::Light);
         let tile = Tile {
             label: "CPU",
-            icon: None,
+            icon: Icon::Cpu,
             value: "85%".to_owned(),
             detail: "0.9 of 32 cores".to_owned(),
             foot: Foot::Meter(0.1, p.meter()),

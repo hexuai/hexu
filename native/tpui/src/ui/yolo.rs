@@ -352,7 +352,7 @@ fn show_waiting_row(
         request_title(&item.request)
     };
     let subtitle = if is_question {
-        format!("Question  ·  {}", item.agent_title)
+        format!("Question · {}", item.agent_title)
     } else {
         let detail = item
             .request
@@ -363,7 +363,7 @@ fn show_waiting_row(
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != title);
         match detail {
-            Some(detail) => format!("{detail}  ·  {}", item.agent_title),
+            Some(detail) => format!("{detail} · {}", item.agent_title),
             None => item.agent_title.clone(),
         }
     };

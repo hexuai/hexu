@@ -65,7 +65,7 @@ use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice, paint_icon, pulse_phase, tooltip,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -1107,21 +1107,22 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let p = state.palette;
-    let mut detach = false;
-    let mut cancel = false;
-    let dialog = egui::Modal::new(egui::Id::unique("detach_subagent")).show(ctx, |ui| {
-        ui.heading("Detach subagent?");
-        ui.label("The subagent will leave its parent and continue in its own tab.");
-        ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            detach = TextButton::new(ButtonKind::Primary, "Detach").show(ui, &p).clicked();
-            cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, &p).clicked();
-        });
-    });
-    if detach || cancel || dialog.should_close() {
+    let about = "The subagent leaves its parent and goes on in its own tab.";
+    let answer = confirm_dialog(
+        ctx,
+        &p,
+        "detach_subagent",
+        380.0,
+        "Detach subagent?",
+        |ui| {
+            ui.add(egui::Label::new(muted(&p, about)).wrap());
+        },
+        TextButton::new(ButtonKind::Primary, "Detach"),
+    );
+    if answer.is_some() {
         state.detach_confirm_agent = None;
     }
-    if detach {
+    if answer == Some(true) {
         state.detach_subagent(agent_id);
     }
 }
@@ -1131,75 +1132,29 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
     if !state.yolo_confirm_open {
         return;
     }
-    const WIDTH: f32 = 460.0;
-    const PAD: f32 = 20.0;
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        state.yolo_confirm_open = false;
-        return;
-    }
-
     let p = state.palette;
-    let screen = ctx.viewport_rect();
-    let panel = egui::Id::unique("paseo_yolo_confirm_panel");
-    let mut close = dialog_backdrop(ctx, &p, panel);
-    let mut enable = false;
-    let pending = state.pending_approvable_permission_count();
-
-    let width = (screen.width() - 32.0).min(WIDTH).floor();
-    egui::Area::new(panel)
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(p.surface1)
-                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
-                .corner_radius(CornerRadius::same(12))
-                .shadow(ui.visuals().window_shadow)
-                .inner_margin(egui::Margin::same(PAD as i8))
-                .show(ui, |ui| {
-                    let width = width - 2.0 * PAD;
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let title = RichText::new("Enable YOLO mode?")
-                        .font(ui_font(Weight::SemiBold, 15.0))
-                        .color(p.foreground);
-                    ui.label(title);
-                    ui.add_space(8.0);
-                    notice(
-                        ui,
-                        &p,
-                        Icon::TriangleAlert,
-                        Tone::Warning,
-                        "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.",
-                    );
-                    ui.add_space(6.0);
-                    let waiting = match pending {
-                        0 => String::new(),
-                        1 => " 1 request that waits now is approved at once.".to_owned(),
-                        n => format!(" {n} requests that wait now are approved at once."),
-                    };
-                    let detail = format!(
-                        "Questions still wait for your answer.{waiting}"
-                    );
-                    ui.add(egui::Label::new(muted(&p, detail)).wrap());
-                    ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        enable = TextButton::new(ButtonKind::Danger, "Enable YOLO mode")
-                            .icon(Icon::Zap)
-                            .show(ui, &p)
-                            .clicked();
-                        close |= TextButton::new(ButtonKind::Secondary, "Cancel")
-                            .show(ui, &p)
-                            .clicked();
-                    });
-                });
-        });
-
-    if enable {
-        state.enable_yolo_mode();
-    } else if close {
-        state.yolo_confirm_open = false;
+    let waiting = match state.pending_approvable_permission_count() {
+        0 => String::new(),
+        1 => " 1 request that waits now is approved at once.".to_owned(),
+        n => format!(" {n} requests that wait now are approved at once."),
+    };
+    let content = |ui: &mut egui::Ui| {
+        notice(
+            ui,
+            &p,
+            Icon::TriangleAlert,
+            Tone::Warning,
+            "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.",
+        );
+        ui.add_space(6.0);
+        let detail = format!("Questions still wait for your answer.{waiting}");
+        ui.add(egui::Label::new(muted(&p, detail)).wrap());
+    };
+    let enable = TextButton::new(ButtonKind::Danger, "Enable YOLO mode").icon(Icon::Zap);
+    match confirm_dialog(ctx, &p, "paseo_yolo_confirm_panel", 460.0, "Enable YOLO mode?", content, enable) {
+        Some(true) => state.enable_yolo_mode(),
+        Some(false) => state.yolo_confirm_open = false,
+        None => {}
     }
 }
 
@@ -1234,6 +1189,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
+        || crate::markdown::is_file_preview_open(ctx)
         || stroll::is_open(ctx)
         || egui::Popup::is_any_open(ctx)
     {
@@ -1419,9 +1375,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let covered = state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
+        || (state.active_view == ActiveView::Skills && state.skills.pending.is_some())
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
+        || crate::markdown::is_file_preview_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
     let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered
@@ -1518,7 +1476,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             let gid = state.create_tab_group(Some(cur), None);
             if let Some(g) = state.tab_groups.get(&gid) {
-                state.show_toast(format!("Added to {} (right-click group to rename)", g.name));
+                state.show_toast(format!("Added to {}. Right-click the group to rename it.", g.name));
             }
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
@@ -1583,6 +1541,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 // Only the details closed.
             } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
                 // Back from the past, or from the chosen agent.
+            } else if state.active_view == ActiveView::Processes && state.process_page.step_back() {
+                // Only the details of a figure closed.
             } else if state.active_view == ActiveView::Spydr && state.spydr.view.step_back() {
                 // Back to the tree.
             } else if state.active_view != ActiveView::Conversation {
@@ -2020,6 +1980,20 @@ mod tests {
         assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn escape_closes_a_linked_document_and_nothing_behind_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::BetterPaseoTasks;
+        let missing = std::env::temp_dir().join("tpui-no-such-document.md");
+        crate::markdown::request_file_preview(&ctx, missing);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(crate::markdown::is_file_preview_open(&ctx), "a missing file says so in the document");
+
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!crate::markdown::is_file_preview_open(&ctx));
+        assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
     }
 
     #[test]

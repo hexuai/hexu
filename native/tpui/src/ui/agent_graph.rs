@@ -11,13 +11,13 @@ use crate::agent_graph::{
 use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::AgentStatus;
-use crate::state::{AppState, ConnectionState, format_compact_count, relative_time};
+use crate::state::{AppState, ConnectionState, format_compact_count, plural, relative_time};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::frame_stats::STRIP;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, cached_no_wrap_galley, elided_galley, hover_fill, menu_separator,
     paint_cached_text, paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, segmented_control,
-    truncated_galley,
+    truncated_galley, MenuRow, menu_caption, menu_note, menu_row,
 };
 use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, light, surface_of};
 use egui::{
@@ -1232,8 +1232,10 @@ impl Scene<'_> {
         let response = button.show(ui, &self.p);
         let mut target = None;
         egui::Popup::menu(&response).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
-            ui.set_min_width(210.0);
-            ui.strong("Project atlas");
+            let p = &self.state.palette;
+            ui.set_width(230.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            menu_caption(ui, p, "Project atlas");
             let galaxy = &self.graph.galaxy;
             let time = self.time();
             let mut counts = vec![0; galaxy.systems.len()];
@@ -1247,14 +1249,19 @@ impl Scene<'_> {
                 .collect();
             projects.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
             if projects.is_empty() {
-                ui.weak("No visible projects");
+                menu_note(ui, p, "No visible projects");
             }
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 for (index, system) in projects {
-                    let count = counts[index];
-                    let suffix = if count == 1 { "agent" } else { "agents" };
-                    let label = format!("{} · {count} {suffix}", system.name);
-                    if ui.button(egui::RichText::new(label).color(system.color)).clicked() {
+                    let detail = plural(counts[index], "agent");
+                    let row = MenuRow {
+                        label: &system.name,
+                        detail: &detail,
+                        detail_at_edge: true,
+                        swatch: Some([system.color; 2]),
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, row).clicked() {
                         target = Some(index);
                         ui.close();
                     }

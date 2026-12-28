@@ -3,7 +3,7 @@
 use crate::motion;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    hover_fill, muted, paint_icon_at,
+    hover_fill, muted, paint_icon_at, tooltip,
 };
 use crate::icons::Icon;
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
@@ -212,7 +212,7 @@ fn show_starters(ui: &mut Ui, p: &Palette, columns: usize, available_width: f32)
             p.foreground,
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        if response.on_hover_text(prompt).clicked() {
+        if tooltip(response, p, prompt, None).clicked() {
             picked = Some(prompt);
         }
     }

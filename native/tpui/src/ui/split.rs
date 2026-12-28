@@ -490,9 +490,11 @@ fn render_pane_header(
     // The free part of the header focuses and drags the pane. The controls lie on top of it.
     let grip = ui.interact(rect, id.with("grip"), Sense::click_and_drag());
     let mut right = rect.right() - 14.0;
+    // The keys work on the active pane only.
+    let key = |shortcut: &'static str| if is_active { shortcut } else { "" };
     let close = IconButton::new(Icon::X, "Close pane")
         .tiny()
-        .shortcut(if is_active { "Ctrl+Shift+W" } else { "" });
+        .shortcut(key("Ctrl+Shift+W"));
     if close.show_at(ui, p, Pos2::new(right, cy), id.with("close")).clicked() {
         actions.push(SplitAction::ClosePane(pane_id));
     }
@@ -542,11 +544,11 @@ fn render_pane_header(
                 )
                 .clicked()
             };
-            if row(ui, Icon::Columns2, "Split right", "Ctrl+\\") {
+            if row(ui, Icon::Columns2, "Split right", key("Ctrl+\\")) {
                 actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
                 ui.close();
             }
-            if row(ui, Icon::Rows2, "Split down", "Ctrl+Shift+\\") {
+            if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
                 actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
                 ui.close();
             }
@@ -563,7 +565,7 @@ fn render_pane_header(
                 actions.push(SplitAction::BroadcastAllPanes);
                 ui.close();
             }
-            if row(ui, Icon::Maximize2, "Show only this pane", "Ctrl+Alt+\\") {
+            if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
                 actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
                 ui.close();
             }
@@ -719,22 +721,10 @@ fn render_pane_header(
             )
             .clicked()
         };
-        if row(ui, Icon::Maximize2, "Show only this pane", "Ctrl+Alt+\\") {
-            actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
-        }
-        if row(
-            ui,
-            Icon::X,
-            "Close pane",
-            if is_active { "Ctrl+Shift+W" } else { "" },
-        ) {
-            actions.push(SplitAction::ClosePane(pane_id));
-        }
-        menu_separator(ui, p);
-        if row(ui, Icon::Columns2, "Split right", "Ctrl+\\") {
+        if row(ui, Icon::Columns2, "Split right", key("Ctrl+\\")) {
             actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
         }
-        if row(ui, Icon::Rows2, "Split down", "Ctrl+Shift+\\") {
+        if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
             actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
         }
         if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
@@ -742,6 +732,13 @@ fn render_pane_header(
         }
         if row(ui, Icon::SlidersHorizontal, "Make panes equal", "") {
             actions.push(SplitAction::Equalize);
+        }
+        menu_separator(ui, p);
+        if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
+            actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
+        }
+        if row(ui, Icon::X, "Close pane", key("Ctrl+Shift+W")) {
+            actions.push(SplitAction::ClosePane(pane_id));
         }
     });
 

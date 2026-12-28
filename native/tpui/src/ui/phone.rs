@@ -2,7 +2,7 @@ use crate::icons::Icon;
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_font};
-use crate::ui::widgets::paint_icon;
+use crate::ui::widgets::{paint_icon, tooltip};
 use egui::{
     Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
@@ -214,5 +214,5 @@ fn button(
         );
     }
     paint_icon(ui, icon, rect.center(), 19.0, tint);
-    response.on_hover_text(label).clicked()
+    tooltip(response, palette, label, None).clicked()
 }

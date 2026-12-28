@@ -365,7 +365,7 @@ pub fn preview_attachments(ctx: &egui::Context, images: &[crate::clipboard::Past
         };
         LightboxImage {
             uri: image.uri.clone(),
-            title: format!("{label}  ·  {} × {}", image.width, image.height),
+            title: format!("{label} · {} × {}", image.width, image.height),
             bytes: Some(image.png_bytes.clone()),
         }
     }).collect();
@@ -404,10 +404,10 @@ pub fn preview_user_images(
         let label = if total == 1 {
             name.to_owned()
         } else {
-            format!("{name}  ·  {} of {total}", i + 1)
+            format!("{name} · {} of {total}", i + 1)
         };
         let title = if img.width > 0 && img.height > 0 {
-            format!("{label}  ·  {} × {}", img.width, img.height)
+            format!("{label} · {} × {}", img.width, img.height)
         } else {
             label
         };
@@ -621,7 +621,7 @@ pub fn show_user_images(
                         );
                     }
                     let tip = format!(
-                        "{name}  ·  {}  ·  Click to view",
+                        "{name} · {} · Click to view",
                         format_dimensions(texture.size, false)
                     );
                     resp.widget_info(|| {
@@ -1805,7 +1805,7 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
             let right_limit = (x - 12.0).max(left);
             let title_text = match ready_texture {
                 Some(texture) if !title.contains('×') => {
-                    format!("{title}  ·  {}", format_dimensions(texture.size, is_vector))
+                    format!("{title} · {}", format_dimensions(texture.size, is_vector))
                 }
                 _ => title.clone(),
             };

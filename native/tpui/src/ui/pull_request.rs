@@ -8,7 +8,8 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::subagents::{Mark, pill};
 use crate::ui::widgets::{
     MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, hover_fill, menu_row, menu_separator, paint_icon,
-    paint_truncated_text, row_galley_top, text_tooltip, tooltip, truncated_galley, wrapped_galley,
+    paint_truncated_text, row_galley_top, segmented_control, text_tooltip, tooltip, truncated_galley,
+    wrapped_galley,
 };
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -67,14 +68,16 @@ impl CheckGroup {
 
     fn appearance(self, p: &Palette) -> (&'static str, Icon, Color32) {
         match self {
-            Self::Failed => ("Failed", Icon::CircleX, p.status_danger),
-            Self::Running => ("Running", Icon::Clock, p.status_warning),
-            Self::Passed => ("Passed", Icon::CircleCheck, p.status_success),
-            Self::Skipped => ("Skipped / cancelled", Icon::SquareSlash, p.foreground_muted),
+            Self::Failed => ("failed", Icon::CircleX, p.status_danger),
+            Self::Running => ("running", Icon::Clock, p.status_warning),
+            Self::Passed => ("passed", Icon::CircleCheck, p.status_success),
+            Self::Skipped => ("skipped", Icon::SquareSlash, p.foreground_muted),
         }
     }
 }
 
+/// Shows how many checks are in each state, and lets the user pick one state. Checks that all have
+/// the same state need neither.
 fn show_check_summary(
     ui: &mut Ui,
     p: &Palette,
@@ -88,6 +91,10 @@ fn show_check_summary(
             .count();
         (group, count)
     });
+    if groups.iter().filter(|(_, count)| *count > 0).count() < 2 {
+        return None;
+    }
+    ui.add_space(6.0);
     let mut selected = ui.ctx().data(|data| data.get_temp::<CheckGroup>(id));
     selected = selected.filter(|selected| {
         groups
@@ -121,27 +128,16 @@ fn show_check_summary(
         }
     }
 
-    ui.add_space(5.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        if ui
-            .selectable_label(selected.is_none(), format!("All {}", checks.len()))
-            .clicked()
-        {
-            selected = None;
-        }
-        for (group, count) in groups {
-            if count > 0 {
-                let (label, _, tint) = group.appearance(p);
-                let text = egui::RichText::new(format!("{count} {label}")).color(tint);
-                if ui.selectable_label(selected == Some(group), text).clicked() {
-                    selected = if selected == Some(group) {
-                        None
-                    } else {
-                        Some(group)
-                    };
-                }
-            }
+    ui.add_space(8.0);
+    let mut choices = vec![(None, format!("All {}", checks.len()))];
+    choices.extend(groups.into_iter().filter(|&(_, count)| count > 0).map(|(group, count)| {
+        let (label, _, _) = group.appearance(p);
+        (Some(group), format!("{count} {label}"))
+    }));
+    let choices: Vec<_> = choices.iter().map(|(group, label)| (*group, label.as_str())).collect();
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+        if let Some(picked) = segmented_control(ui, p, &choices, selected) {
+            selected = picked;
         }
     });
     if let Some(group) = selected {
@@ -149,6 +145,7 @@ fn show_check_summary(
     } else {
         ui.ctx().data_mut(|data| data.remove::<CheckGroup>(id));
     }
+    ui.add_space(4.0);
     selected
 }
 
@@ -212,15 +209,14 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
     let checks = pull.sorted_checks();
     if !checks.is_empty() {
         menu_separator(ui, p);
-        ui.add_space(6.0);
         let filter_id = ui.make_persistent_id((&pull.url, "check_filter"));
         let selected = show_check_summary(ui, p, &checks, filter_id);
-        ui.add_space(6.0);
         let height = (checks.len() as f32 * ui_row(MENU_ROW_HEIGHT)).min(ui_row(CHECKS_HEIGHT));
         egui::ScrollArea::vertical()
             .id_salt((filter_id, selected.map(|group| group as u8)))
             .max_height(height)
-            .min_scrolled_height(height)
+            // The menu grows upwards: fewer rows would move the choice away from the pointer.
+            .auto_shrink(false)
             .show(ui, |ui| {
                 for check in checks
                     .into_iter()

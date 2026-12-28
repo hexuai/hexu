@@ -30,6 +30,7 @@ use crate::ui::widgets::{
     menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
     row_galley_top, scroll_with_key, shimmer_color, single_line_summary, tooltip, wrapped_galley,
+    menu_caption, menu_separator, truncated_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rangef, Rect, Response, Sense,
@@ -457,23 +458,18 @@ fn recent_agents(ui: &mut Ui, state: &mut AppState, p: &Palette, workspace: &str
                 paint_icon(ui, Icon::ChevronRight, Pos2::new(rect.right() - 15.0, cy),
                     14.0, if hot { p.foreground } else { p.foreground_muted });
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-                if response.on_hover_text(title).clicked() {
+                if tooltip(response, p, title, None).clicked() {
                     state.select_agent(id);
                     return;
                 }
             }
             ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let label = format!("Reopen all {count} tabs");
-                if TextButton::new(ButtonKind::Secondary, &label).show(ui, p).clicked() {
-                    state.reopen_tabs(workspace.to_owned());
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new("/  Search").color(p.foreground_muted));
-                });
-            });
+            hairline(ui, p);
+            ui.add_space(12.0);
+            let label = format!("Reopen all {count} tabs");
+            if TextButton::new(ButtonKind::Secondary, &label).show(ui, p).clicked() {
+                state.reopen_tabs(workspace.to_owned());
+            }
         });
     });
 }
@@ -2284,7 +2280,7 @@ fn show_user_message(
                         ui_font(Weight::Regular, 12.0),
                         p.foreground,
                     );
-                    let tip = format!("{}  ·  Click to view", file.display_path);
+                    let tip = format!("{} · Click to view", file.display_path);
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip)
                     });
@@ -2460,46 +2456,54 @@ fn show_metrics_button(
 ) {
     let response = IconButton::new(Icon::Gauge, "Turn statistics").small().show(ui, ctx.p);
     egui::Popup::menu(&response).id(ui.make_persistent_id(("turn_metrics", row_id))).show(|ui| {
-        ui.label(egui::RichText::new("Turn statistics").strong());
-        show_metric_table(ui, ctx.p, "turn", metrics);
+        ui.set_width(260.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        menu_caption(ui, ctx.p, "Turn statistics");
+        show_metric_table(ui, ctx.p, metrics);
         if show_last_usage && let Some(usage) = ctx.usage {
             let context = match (usage.context_window_used_tokens, usage.context_window_max_tokens) {
-                (Some(used), Some(max)) => Some(format!("{} / {} tokens", format_tokens(used), format_tokens(max))),
+                (Some(used), Some(max)) => Some(format!("{} of {} tokens", format_tokens(used), format_tokens(max))),
                 (Some(used), None) => Some(format!("{} tokens", format_tokens(used))),
                 _ => None,
             };
             if let Some(context) = context {
-                ui.separator();
-                ui.label(egui::RichText::new("Latest context window").strong());
-                ui.label(context);
+                show_metric(ui, ctx.p, "Context window", &context, None);
             }
         }
         if !ctx.session_metrics.is_empty() {
-            ui.separator();
-            ui.label(egui::RichText::new("Current session totals").strong());
-            show_metric_table(ui, ctx.p, "session", ctx.session_metrics);
+            menu_separator(ui, ctx.p);
+            menu_caption(ui, ctx.p, "Session totals");
+            show_metric_table(ui, ctx.p, ctx.session_metrics);
         }
     });
 }
 
-fn show_metric_table(ui: &mut Ui, p: &Palette, id: &str, metrics: &[AgentMetric]) {
-    egui::Grid::new(("metric_table", id)).show(ui, |ui| {
-        for metric in metrics {
-            ui.label(&metric.label);
-            let tone = match metric.tone.as_deref() {
-                Some("ok") => Some(Tone::Success),
-                Some("warning") => Some(Tone::Warning),
-                Some("danger") => Some(Tone::Danger),
-                _ => None,
-            };
-            let mut value = egui::RichText::new(&metric.value);
-            if let Some(tone) = tone {
-                value = value.color(tone.color(p));
-            }
-            ui.label(value);
-            ui.end_row();
-        }
-    });
+fn show_metric_table(ui: &mut Ui, p: &Palette, metrics: &[AgentMetric]) {
+    for metric in metrics {
+        let tone = match metric.tone.as_deref() {
+            Some("ok") => Some(Tone::Success),
+            Some("warning") => Some(Tone::Warning),
+            Some("danger") => Some(Tone::Danger),
+            _ => None,
+        };
+        show_metric(ui, p, &metric.label, &metric.value, tone);
+    }
+}
+
+/// A figure with its name at the left and its value at the right.
+fn show_metric(ui: &mut Ui, p: &Palette, name: &str, value: &str, tone: Option<Tone>) {
+    let size = Vec2::new(ui.available_width(), ui_row(22.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let rect = rect.shrink2(Vec2::new(8.0, 0.0));
+    let cy = rect.center().y;
+    let font = ui_font(Weight::Regular, 12.5);
+    let name_width =
+        paint_truncated_text(ui.painter(), rect.left(), cy, rect.width() * 0.6, name, font, p.foreground_muted);
+    let color = tone.map_or(p.foreground, |tone| tone.color(p));
+    let room = rect.width() - name_width - 12.0;
+    let value = truncated_galley(ui.painter(), value, ui_font(Weight::Medium, 12.5), color, room);
+    let at = Pos2::new(rect.right() - value.size().x, row_galley_top(ui.painter(), cy, &value));
+    ui.painter().galley(at, value, color);
 }
 
 /// Whether a row joins its neighbours in a work card.

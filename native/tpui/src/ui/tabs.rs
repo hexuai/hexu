@@ -65,7 +65,7 @@ enum Action {
     CopyDirectory(String),
     SplitWith(String, SplitAxis),
     CloseSplitPane(u64),
-    UnsplitAll,
+    ShowOnly(String),
     ToggleBroadcast(String),
     NewGroup(String),
     AddToGroup(String, String),
@@ -2088,8 +2088,8 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         Some(Action::CloseSplitPane(pane_id)) => {
             state.close_split_pane(pane_id);
         }
-        Some(Action::UnsplitAll) => {
-            state.unsplit_all(None);
+        Some(Action::ShowOnly(id)) => {
+            state.unsplit_all(Some(id));
         }
         Some(Action::ToggleBroadcast(id)) => {
             state.toggle_broadcast_target(&id);
@@ -2101,7 +2101,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
                 .get(&gid)
                 .map(|g| g.name.clone())
                 .unwrap_or_default();
-            state.show_toast(format!("Added to {name} (right-click group to rename)"));
+            state.show_toast(format!("Added to {name}. Right-click the group to rename it."));
         }
         Some(Action::AddToGroup(id, gid)) => {
             state.add_tab_to_group(&id, &gid);
@@ -2440,7 +2440,8 @@ fn show_group_menu(
     visible_count: usize,
 ) -> Option<Action> {
     let mut action = None;
-    ui.set_min_width(220.0);
+    // The name field takes all the width it is offered.
+    ui.set_width(220.0);
 
     // Inline group rename input
     let mut draft = group.name.clone();
@@ -2518,7 +2519,7 @@ fn show_group_menu(
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Split layout")
+                egui::RichText::new("Layout")
                     .font(ui_font(Weight::Medium, 11.5))
                     .color(p.foreground_muted),
             );
@@ -2529,10 +2530,9 @@ fn show_group_menu(
             ui.close();
         }
         ui.add_space(4.0);
-    }
-    let send_label = format!("Send to group ({visible_count})");
-    if row(ui, Icon::Users, &send_label, false) {
-        action = Some(Action::BroadcastGroup(group.id.clone()));
+        if row(ui, Icon::Users, "Multi-send to group", false) {
+            action = Some(Action::BroadcastGroup(group.id.clone()));
+        }
     }
     menu_separator(ui, p);
     if row(ui, Icon::Unlink, "Ungroup tabs", false) {
@@ -2826,30 +2826,24 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     }
     menu_separator(ui, p);
 
-    // Split actions
-    if row(ui, Icon::Columns2, "Split right", "Ctrl+\\", false) {
+    // Split actions. The keys work on the active tab only.
+    let key = |shortcut: &'static str| if tab.active { shortcut } else { "" };
+    if row(ui, Icon::Columns2, "Split right", key("Ctrl+\\"), false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Horizontal));
     }
-    if row(ui, Icon::Rows2, "Split down", "Ctrl+Shift+\\", false) {
+    if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\"), false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Vertical));
     }
-    if state.is_split() {
-        if let Some(pane_id) = state
-            .split_layout
-            .as_ref()
-            .and_then(|l| l.pane_for_agent(&id))
-            && row(
-                ui,
-                Icon::X,
-                "Close pane",
-                if tab.active { "Ctrl+Shift+W" } else { "" },
-                false,
-            )
-        {
-            action = Some(Action::CloseSplitPane(pane_id));
+    if let Some(pane_id) = state
+        .split_layout
+        .as_ref()
+        .and_then(|l| l.pane_for_agent(&id))
+    {
+        if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\"), false) {
+            action = Some(Action::ShowOnly(id.clone()));
         }
-        if row(ui, Icon::SquareMinus, "Show only this pane", "Ctrl+Alt+\\", false) {
-            action = Some(Action::UnsplitAll);
+        if row(ui, Icon::X, "Close pane", key("Ctrl+Shift+W"), false) {
+            action = Some(Action::CloseSplitPane(pane_id));
         }
     }
     let bc_label = if tab.in_broadcast {

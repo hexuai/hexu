@@ -2,14 +2,16 @@ use crate::clipboard::write_clipboard_text;
 use crate::fs_stats::format_duration_ms;
 use crate::icons::Icon;
 use crate::processes::PERF_HISTORY_LEN;
-use crate::state::{AppState, ConnectionState, home_relative, relative_time};
+use crate::state::{AppState, ConnectionState, home_relative, plural, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::timeline_cache::{MAX_CACHED_TIMELINES, ReadStats};
-use crate::ui::fs_stats::{GraphSeries, GraphWindow, format_scrub_age, paint_area_graph_scrubbable};
+use crate::ui::fs_stats::{
+    GraphSeries, GraphWindow, KpiCell, format_scrub_age, paint_area_graph_scrubbable, paint_kpi_strip,
+};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{ResourceMode, format_memory};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, badge, copy_icon, hairline, mark_copied, muted,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, copy_icon, fold_icon, hairline, mark_copied, muted,
     neutral_fill, paint_meter, paint_spinner, paint_truncated_text, segmented_control, text_tooltip,
     truncated_galley,
 };
@@ -889,7 +891,7 @@ impl StoragePage {
         let foot_text = match (self.daemon_group(), self.cache_group()) {
             (Some(d), Some(c)) => {
                 format!(
-                    "paseo {} · cache {}",
+                    "Paseo {} · cache {}",
                     format_memory(d.total_db_bytes()),
                     format_memory(c.total_db_bytes()),
                 )
@@ -901,7 +903,7 @@ impl StoragePage {
                     format!("cache {}", format_memory(c.total_db_bytes()))
                 }
             }
-            (Some(d), None) => format!("paseo {}", format_memory(d.total_db_bytes())),
+            (Some(d), None) => format!("Paseo {}", format_memory(d.total_db_bytes())),
             (None, None) => "Waiting for DB metadata".to_owned(),
         };
 
@@ -977,19 +979,7 @@ impl StoragePage {
 
                 // Header bar
                 ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    crate::ui::widgets::paint_icon(
-                        ui,
-                        Icon::Database,
-                        icon_rect.center(),
-                        15.0,
-                        p.accent_bright,
-                    );
-                    ui.label(
-                        egui::RichText::new("Database details")
-                            .font(ui_font(Weight::SemiBold, 15.0))
-                            .color(p.foreground),
-                    );
+                    super::processes::detail_heading(ui, p, Icon::Database, "Database details");
                     if any_err {
                         badge(ui, p, Tone::Danger, "Error");
                     } else if any_warn {
@@ -1456,6 +1446,7 @@ impl StoragePage {
         list_card(ui, p, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
                 ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new("Slowest SQLite statements")
@@ -1463,8 +1454,8 @@ impl StoragePage {
                         .color(p.foreground),
                 );
                 ui.label(
-                    egui::RichText::new(format!("({})", queries.len()))
-                        .font(ui_mono(11.5))
+                    egui::RichText::new(queries.len().to_string())
+                        .font(ui_font(Weight::Regular, 13.0))
                         .color(p.foreground_muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1543,7 +1534,7 @@ impl StoragePage {
                 };
                 let pill_w = paint_mini_badge(ui.painter(), p, left, top_y, src_tone, source);
                 let metrics_text = format!(
-                    "{} calls  ·  avg {avg_ms:.2} ms  ·  max {max_ms:.2} ms  ·  tot {total_ms:.1} ms",
+                    "{} calls · avg {avg_ms:.2} ms · max {max_ms:.2} ms · total {total_ms:.1} ms",
                     timing.calls,
                 );
                 let m_galley = ui.painter().layout_no_wrap(metrics_text, ui_mono(11.0), p.foreground);
@@ -1556,7 +1547,8 @@ impl StoragePage {
 
                 // Relative metric bar
                 let bar_left = left + pill_w + 10.0;
-                let bar_right = m_x - 10.0;
+                // The bars of all statements end at the same place, whatever the figures say.
+                let bar_right = m_x.min(right - ui_row(364.0)) - 10.0;
                 if bar_right - bar_left >= 28.0 {
                     let bar_rect = Rect::from_min_size(
                         Pos2::new(bar_left, top_y - 2.0),
@@ -1762,7 +1754,7 @@ fn show_group_card(
                     (shm_f, p.foreground_muted),
                 ],
                 &format!(
-                    "Main {}  ·  WAL {}  ·  SHM {}",
+                    "Main {} · WAL {} · SHM {}",
                     format_memory(group.db_bytes),
                     format_memory(group.wal_bytes),
                     format_memory(group.shm_bytes),
@@ -1799,7 +1791,7 @@ fn show_group_card(
                         (free_f, Tone::Warning.fill(p)),
                     ],
                     &format!(
-                        "{live_pages} live ({})  ·  {free_pages} free ({})  ·  {} pages",
+                        "{live_pages} live ({}) · {free_pages} free ({}) · {} pages",
                         format_memory(live_bytes),
                         format_memory(free_bytes),
                         format_memory(page_bytes),
@@ -1898,7 +1890,7 @@ fn show_group_card(
                     ui.add_space(16.0);
                     ui.label(
                         egui::RichText::new(format!(
-                            "SQLite {}  ·  {}  ·  cache {}  ·  WAL checkpoint {} pages  ·  secure delete {}",
+                            "SQLite {} · {} · cache {} · WAL checkpoint {} pages · secure delete {}",
                             db.sqlite_version,
                             db.encoding,
                             format_cache_size(db.cache_size, db.page_size),
@@ -1972,14 +1964,15 @@ fn show_group_card(
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.collapsing(
-                        format!(
-                            "Directory files  ·  {} files  ·  {}",
-                            files.len(),
-                            format_memory(total_dir)
-                        ),
+                    let title = format!(
+                        "Directory files · {} · {}",
+                        plural(files.len(), "file"),
+                        format_memory(total_dir)
+                    );
+                    egui::CollapsingHeader::new(title).icon(fold_icon(p)).show(
+                        ui,
                         |ui| {
-                            ui.set_width((ui.available_width() - 12.0).max(120.0));
+                            ui.set_width(ui.available_width().max(120.0));
                             for (name, size) in files {
                                 paint_bar_list_row(
                                     ui,
@@ -2028,8 +2021,8 @@ fn show_cache_db_details(ui: &mut Ui, p: &Palette, now_secs: i64, cache: &CacheD
         &format!("{} / {MAX_CACHED_TIMELINES}", cache.entries),
         &[(fill_frac, fill_color)],
         &format!(
-            "{} namespaces  ·  {} compressed payload  ·  avg {}  ·  max {}",
-            cache.hosts,
+            "{} · {} compressed payload · avg {} · max {}",
+            plural(cache.hosts.max(0) as usize, "namespace"),
             format_memory(cache.payload_bytes.max(0) as u64),
             format_memory(cache.avg_bytes.max(0) as u64),
             format_memory(cache.max_bytes.max(0) as u64),
@@ -2096,15 +2089,15 @@ fn show_cache_db_details(ui: &mut Ui, p: &Palette, now_secs: i64, cache: &CacheD
             );
         });
         for ns in &cache.namespaces {
-            let age = (ns.latest_ms > 0).then(|| relative_time(ns.latest_ms / 1000, now_secs));
-            let right = match age {
-                Some(age) => format!(
-                    "{} · {} ({age})",
-                    ns.entries,
-                    format_memory(ns.bytes.max(0) as u64)
-                ),
-                None => format!("{} · {}", ns.entries, format_memory(ns.bytes.max(0) as u64)),
-            };
+            let mut right = format!(
+                "{} · {}",
+                plural(ns.entries.max(0) as usize, "timeline"),
+                format_memory(ns.bytes.max(0) as u64)
+            );
+            if ns.latest_ms > 0 {
+                right += " · ";
+                right += &relative_time(ns.latest_ms / 1000, now_secs);
+            }
             paint_bar_list_row(
                 ui,
                 p,
@@ -2131,10 +2124,11 @@ fn show_cache_db_details(ui: &mut Ui, p: &Palette, now_secs: i64, cache: &CacheD
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            ui.collapsing(
-                format!("Largest cached entries  ·  top {}", cache.largest.len()),
+            let title = format!("Largest cached entries · top {}", cache.largest.len());
+            egui::CollapsingHeader::new(title).icon(fold_icon(p)).show(
+                ui,
                 |ui| {
-                    ui.set_width((ui.available_width() - 12.0).max(120.0));
+                    ui.set_width(ui.available_width().max(120.0));
                     for entry in &cache.largest {
                         let short_id: String = entry.agent_id.chars().take(12).collect();
                         let age = (entry.updated_ms > 0)
@@ -2179,7 +2173,7 @@ fn show_table_scan(ui: &mut Ui, p: &Palette, scan: &Result<TableScan, String>) {
                 ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new(format!(
-                        "Object sizes (dbstat)  ·  {} objects  ·  {}",
+                        "Object sizes (dbstat) · {} objects · {}",
                         rows.len(),
                         format_memory(total_bytes),
                     ))
@@ -2212,7 +2206,7 @@ fn show_table_scan(ui: &mut Ui, p: &Palette, scan: &Result<TableScan, String>) {
                 ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new(format!(
-                        "Table row counts  ·  {} tables",
+                        "Table row counts · {} tables",
                         rows.len(),
                     ))
                     .font(ui_font(Weight::Medium, 11.5))
@@ -2288,61 +2282,6 @@ fn show_maintenance_banner(ui: &mut Ui, p: &Palette, result: &CompactResult) {
                     .color(tone.color(p)),
             );
         });
-}
-
-// ---------------------------------------------------------------------------
-// Compact painting helpers (matching fs_stats.rs visual style)
-// ---------------------------------------------------------------------------
-
-struct KpiCell<'a> {
-    label: &'a str,
-    value: &'a str,
-    color: Color32,
-    tip: Option<&'a str>,
-}
-
-fn paint_kpi_strip(ui: &mut Ui, p: &Palette, cells: &[KpiCell<'_>]) {
-    if cells.is_empty() {
-        return;
-    }
-    let (rect, slot) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(48.0)), Sense::hover());
-    let col_w = rect.width() / cells.len() as f32;
-    for (i, cell) in cells.iter().enumerate() {
-        let left = rect.left() + i as f32 * col_w;
-        let crect = Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(col_w, rect.height()));
-        if i > 0 {
-            ui.painter().vline(
-                left,
-                (rect.top() + 8.0)..=(rect.bottom() - 8.0),
-                Stroke::new(1.0, p.border),
-            );
-        }
-        let x = crect.left() + 14.0;
-        let max = (crect.width() - 24.0).max(0.0);
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            crect.top() + ui_row(15.0),
-            max,
-            cell.label,
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            crect.top() + ui_row(33.0),
-            max,
-            cell.value,
-            ui_mono(12.5),
-            cell.color,
-        );
-        if let Some(tip) = cell.tip {
-            let r = ui.interact(crect, slot.id.with(i), Sense::hover());
-            text_tooltip(r, p, tip, ui_font(Weight::Regular, 11.5));
-        }
-    }
 }
 
 fn paint_segmented_bar(
@@ -2561,7 +2500,8 @@ fn paint_bar_list_row(
     );
 
     let bar_w = ((right - left) * 0.24).clamp(40.0, 120.0);
-    let bar_right = r_x - 10.0;
+    // Short figures leave the bars of a list in one column.
+    let bar_right = r_x.min(right - ui_row(140.0)) - 10.0;
     let bar_left = bar_right - bar_w;
     let name_limit = if bar_left - left >= 90.0 {
         let bar = Rect::from_min_size(Pos2::new(bar_left, cy - 2.0), Vec2::new(bar_w, 4.0));
