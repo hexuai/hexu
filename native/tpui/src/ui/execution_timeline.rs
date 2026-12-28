@@ -416,7 +416,6 @@ pub(super) fn show(
                 p,
                 rows,
                 &all_events,
-                span,
                 tool_count,
                 failed_count,
                 &mut prefs,
@@ -636,7 +635,6 @@ fn show_header_bar(
     p: &Palette,
     rows: &[TimelineRow],
     all_events: &[Event<'_>],
-    span: i64,
     tool_count: usize,
     failed_count: usize,
     prefs: &mut ViewPrefs,
@@ -658,9 +656,6 @@ fn show_header_bar(
             }
         }
         if !drew_metric {
-            if span > 0 {
-                paint_metric_chip(ui, p, "Span", &duration(span));
-            }
             let tool_ms: i64 = all_events
                 .iter()
                 .filter(|e| e.kind == EventKind::Tool)
@@ -669,7 +664,6 @@ fn show_header_bar(
             if tool_ms > 0 {
                 paint_metric_chip(ui, p, "Tools", &duration(tool_ms));
             }
-            paint_metric_chip(ui, p, "Steps", &all_events.len().to_string());
         }
 
         // Right-aligned filter & ordering pills when there is room.

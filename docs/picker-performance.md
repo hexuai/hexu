@@ -74,7 +74,8 @@ for rev in 9570c4c 4e9458a 58fedd2; do
   HOME="$work/$rev-home" "$work/$rev.bin" --bench-scale frame.mention,frame.partial,frame.split_empty > "$work/$rev.json"
 done
 node scripts/session-bench.mjs --candidate 4e9458a --samples 5 > "$work/sessions.json"
-patch=patches/paseo/turn-timing.patch
+patch="$work/turn-timing.patch"
+git show 58fedd2:patches/paseo/turn-timing.patch > "$patch"
 node scripts/turn-timing-bench.mjs --mode unit --patch "$patch"
 node scripts/turn-timing-bench.mjs --mode verify --patch "$patch"
 node scripts/turn-timing-bench.mjs --mode both --patch "$patch" --sizes 0,1,10,100,1000,10000,100000 --heads 1,8 --runs 5 --iterations 3000 > "$work/web.jsonl"

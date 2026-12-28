@@ -14,7 +14,7 @@ use crate::ui::processes::{
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
     IconButton, Tone, copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text,
-    paint_hover, paint_icon, paint_project_icon, paint_spinner, paint_truncated_text,
+    paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_truncated_text,
     paint_vertical_rule, truncated_galley,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
@@ -368,11 +368,7 @@ fn show_group(
         let width = ui_row(88.0);
         let start = Pos2::new(right - ui_row(44.0) - width, cy - 2.5);
         let track = Rect::from_min_size(start, Vec2::new(width, 5.0));
-        ui.painter().rect_filled(track, 3, p.border);
-        if share > 0.0 {
-            let fill = Rect::from_min_size(start, Vec2::new((width * share).max(1.0), 5.0));
-            ui.painter().rect_filled(fill, 3, p.accent);
-        }
+        paint_meter(ui, p, track, share, p.meter());
         if ui.rect_contains_pointer(Rect::from_min_max(
             Pos2::new(start.x, rect.top()),
             Pos2::new(right, rect.bottom()),

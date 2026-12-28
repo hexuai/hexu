@@ -403,7 +403,7 @@ impl Command {
             Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Arena) => "proposals judge debate verdict",
             Self::Open(Page::Spydr) => "split task tree decompose subtasks plan spider",
-            Self::Open(Page::Processes) => "cpu memory monitor system",
+            Self::Open(Page::Processes) => "cpu memory disk monitor system task manager processes",
             Self::Open(Page::Skills) => "installed agent skills library sources updates",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
             Self::Open(Page::Aliases) => "slash shortcuts prompts macros",
@@ -2331,7 +2331,9 @@ fn show_search(
         right_x = clear_rect.left() - 6.0;
     }
 
-    let count_text = if total_count == 1 {
+    let count_text = if state.command_center.query.is_empty() {
+        String::new()
+    } else if total_count == 1 {
         "1 match".to_owned()
     } else {
         format!("{total_count} matches")
@@ -3027,7 +3029,7 @@ fn paint_item(
             };
             right = paint_inline_pill(ui, p, right, cy, tone, status);
             if *additions > 0 || *deletions > 0 {
-                let stats = format!("+{additions} -{deletions}");
+                let stats = format!("+{additions} −{deletions}");
                 let galley = cached_no_wrap_galley(
                     ui.painter(),
                     &stats,

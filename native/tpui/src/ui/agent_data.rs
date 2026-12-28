@@ -85,11 +85,12 @@ fn name_group(state: &AppState, owner: &Owner, gone: bool) -> Group {
         Owner::Project(folder) => Group {
             key: format!("data {folder}"),
             title: project_label(state, folder),
-            detail: format!(
-                "{}{}",
-                home_relative(Path::new(folder)),
-                if gone { format!(", {GONE}") } else { String::new() }
-            ),
+            detail: match (folder.starts_with('/'), gone) {
+                // Only an encoded name is left of some folders, and the title is that name.
+                (false, true) => GONE.to_owned(),
+                (_, true) => format!("{}, {GONE}", home_relative(Path::new(folder))),
+                (_, false) => home_relative(Path::new(folder)),
+            },
             folder: folder.clone(),
             ..Group::default()
         },
@@ -190,7 +191,7 @@ fn storage_overview(ui: &mut Ui, state: &AppState, p: &Palette, listing: &Listin
         .fill(p.surface1)
         .stroke(egui::Stroke::new(1.0, p.border))
         .corner_radius(8)
-        .inner_margin(12)
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(format_memory(total)).color(p.foreground).strong());
@@ -213,8 +214,10 @@ fn storage_overview(ui: &mut Ui, state: &AppState, p: &Palette, listing: &Listin
             }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
                 for (provider, bytes) in &listing.totals {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         let (swatch, _) =
                             ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
                         ui.painter().circle_filled(swatch.center(), 3.5, identity_color(provider));

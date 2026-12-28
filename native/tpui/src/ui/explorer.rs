@@ -832,7 +832,7 @@ fn toggle_whitespace(state: &mut AppState) {
 }
 
 fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
-    use super::timeline::{DetailStyle, show_diff};
+    use super::timeline::{DetailStyle, paint_diff_stats, relative_path, show_diff};
     use crate::state::TimelineRowKind;
 
     let Some(agent) = state.selected_agent_id.as_deref() else { return false };
@@ -898,8 +898,23 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
                     found = true;
                     hairline(ui, p);
                     let path = detail.file_path.as_deref().or(detail.path.as_deref()).unwrap_or("Patch");
-                    ui.label(egui::RichText::new(path).color(p.foreground));
-                    show_diff(ui, detail, style);
+                    let path = relative_path(path, style.cwd);
+                    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let size = Vec2::new(ui.available_width(), ui_row(20.0));
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+                    let (left, cy) = (rect.left() + 24.0, rect.center().y);
+                    paint_file_icon(ui, FileIcon::for_name(name), Pos2::new(rect.left() + 8.0, cy), 16.0);
+                    let room = rect.width() - 24.0 - paint_diff_stats(ui, p, rect.right(), cy, detail.diff_stats());
+                    let font = ui_font(Weight::Medium, 13.0);
+                    let used = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, name, font, p.foreground);
+                    let font = ui_font(Weight::Regular, 12.0);
+                    let room = (room - used).max(0.0);
+                    paint_truncated_text(ui.painter(), left + used, cy, room, dir, font, p.foreground_extra_muted);
+                    tooltip(response, p, path, None);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        show_diff(ui, detail, style);
+                    });
                 }
             }
             if !found {
@@ -1467,7 +1482,7 @@ fn paint_branch_pill(
     ui.painter().galley(text_pos, galley, p.foreground);
     let noun = if file_count == 1 { "file" } else { "files" };
     let tip = format!(
-        "Branch {branch} · {file_count} {noun} · +{} -{}",
+        "Branch {branch} · {file_count} {noun} · +{} −{}",
         format_diff_count(added),
         format_diff_count(removed)
     );
@@ -1548,7 +1563,7 @@ fn paint_diff_summary_labels(
     }
     for (text, count, color) in [
         (format!("+{}", format_diff_count(added)), added, p.diff_add_text),
-        (format!("-{}", format_diff_count(removed)), removed, p.diff_del_text),
+        (format!("−{}", format_diff_count(removed)), removed, p.diff_del_text),
     ] {
         if count > 0 {
             label(ui, &text, 12.0, color);
@@ -1559,10 +1574,11 @@ fn paint_diff_summary_labels(
 fn paint_compact_stat_pair(ui: &mut Ui, p: &Palette, added: u32, removed: u32) {
     // Caller is in right-to-left layout, so paint deletions first then additions.
     let font = ui_font(Weight::Medium, 11.5);
-    for (text, color) in [
-        (format!("-{}", format_diff_count(removed)), p.diff_del_text),
-        (format!("+{}", format_diff_count(added)), p.diff_add_text),
-    ] {
+    for (sign, count, color) in [('−', removed, p.diff_del_text), ('+', added, p.diff_add_text)] {
+        if count == 0 {
+            continue;
+        }
+        let text = format!("{sign}{}", format_diff_count(count));
         let galley = cached_no_wrap_galley(ui.painter(), &text, font.clone(), color);
         let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
         let top = row_galley_top(ui.painter(), ui.max_rect().center().y, &galley);
@@ -2045,7 +2061,7 @@ fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, p: &Palette) {
     }
 }
 
-/// Paints right-aligned `+add -del` stats and returns the left x-edge (with trailing gap) for the name.
+/// Paints right-aligned counts, without those that are 0. Returns where the name has to end.
 fn paint_trailing_diff_stats(
     painter: &Painter,
     p: &Palette,
@@ -2055,28 +2071,14 @@ fn paint_trailing_diff_stats(
     deletions: u32,
 ) -> f32 {
     let font = ui_font(Weight::Regular, 11.5);
-    let del = format!("-{}", format_diff_count(deletions));
-    let del_w = paint_cached_text(
-        painter,
-        Pos2::new(right, cy),
-        Align2::RIGHT_CENTER,
-        del,
-        font.clone(),
-        p.diff_del_text,
-    )
-    .width();
-    right -= del_w + 5.0;
-    let add = format!("+{}", format_diff_count(additions));
-    let add_w = paint_cached_text(
-        painter,
-        Pos2::new(right, cy),
-        Align2::RIGHT_CENTER,
-        add,
-        font,
-        p.diff_add_text,
-    )
-    .width();
-    right - add_w - 10.0
+    for (sign, count, color) in [('−', deletions, p.diff_del_text), ('+', additions, p.diff_add_text)] {
+        if count > 0 {
+            let text = format!("{sign}{}", format_diff_count(count));
+            let at = Pos2::new(right, cy);
+            right -= paint_cached_text(painter, at, Align2::RIGHT_CENTER, text, font.clone(), color).width() + 5.0;
+        }
+    }
+    right - 5.0
 }
 
 fn paint_change_status_icon(ui: &Ui, status: FileStatusBadge, center: Pos2, p: &Palette) {

@@ -878,11 +878,13 @@ impl SplitLayout {
 
     /// Moves the focus off a pane without an agent while another has one, since the message box
     /// needs somebody to write to.
-    pub fn settle_focus(&mut self) {
-        if self.active_agent().is_none()
-            && let Some(first) = self.visible_agents().first()
-            && let Some(pane) = self.pane_for_agent(first)
-        {
+    pub fn settle_focus(&mut self, selected: Option<&str>) {
+        if self.active_agent().is_some() {
+            return;
+        }
+        let shown = selected.and_then(|id| self.pane_for_agent(id));
+        let first = || self.visible_agents().first().and_then(|id| self.pane_for_agent(id));
+        if let Some(pane) = shown.or_else(first) {
             self.active_pane = pane;
         }
     }
@@ -1207,9 +1209,18 @@ mod tests {
     }
 
     #[test]
+    fn the_focus_stays_with_the_selected_agent_when_its_pane_is_split() {
+        let mut layout = SplitLayout::new_split(Some("a".into()), Some("b".into()), SplitAxis::Horizontal);
+        let pane = layout.pane_for_agent("b").expect("shown");
+        layout.split_pane(pane, SplitAxis::Vertical, None);
+        layout.settle_focus(Some("b"));
+        assert_eq!(layout.active_agent(), Some("b"));
+    }
+
+    #[test]
     fn an_empty_pane_waits_for_the_next_agent_without_taking_the_focus() {
         let mut layout = SplitLayout::new_split(Some("a".into()), None, SplitAxis::Horizontal);
-        layout.settle_focus();
+        layout.settle_focus(None);
         assert_eq!(layout.active_agent(), Some("a"));
 
         layout.show_agent("b");
