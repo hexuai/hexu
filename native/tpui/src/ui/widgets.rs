@@ -284,6 +284,22 @@ pub fn paint_status_badge(
     }
 }
 
+thread_local! {
+    /// Whether this frame shows something that looks different in the next one.
+    static ANIMATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn keep_animating(painter: &egui::Painter, area: Rect) {
+    if painter.clip_rect().intersects(area) {
+        ANIMATED.set(true);
+    }
+}
+
+/// Whether a spinner or a shimmer was in view since the last call.
+pub fn take_animated() -> bool {
+    ANIMATED.take()
+}
+
 /// A faint ring with a rotating arc. Every spinner shares one clock, so they stay in phase.
 pub fn paint_spinner(
     painter: &egui::Painter,
@@ -293,6 +309,7 @@ pub fn paint_spinner(
     anim_time: f64,
 ) {
     const STEPS: usize = 16;
+    keep_animating(painter, Rect::from_center_size(center, Vec2::splat(2.0 * radius + 2.0)));
     painter.circle_stroke(center, radius, Stroke::new(1.5, color.gamma_multiply(0.25)));
     let start = (anim_time * 1.1 * f64::from(TAU)) as f32;
     let points = (0..=STEPS)
@@ -2273,6 +2290,7 @@ pub fn pulse_phase(anim_time: f64) -> f32 {
 /// Pulses between two tints for the label of a running tool call.
 pub fn shimmer_color(base: Color32, bright: Color32, anim_time: f64) -> Color32 {
     crate::render_cache::mark_dynamic_animation();
+    ANIMATED.set(true);
     let phase = ((anim_time * 2.2).sin() * 0.5 + 0.5) as f32;
     base.lerp_to_gamma(bright, phase)
 }
@@ -2303,6 +2321,7 @@ pub fn paint_shimmer_text(
     let galley = Arc::new(galley);
     let top = row_galley_top(painter, at.y, &galley);
     let pos = Pos2::new(at.x, top);
+    keep_animating(painter, Rect::from_min_size(pos, size));
     let idx = painter.add(egui::epaint::TextShape::new(pos, galley, base));
     crate::render_cache::record_shimmer_text(painter, idx, pos, &base_galley, base, bright);
 }

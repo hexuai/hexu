@@ -140,6 +140,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     motion::begin_pass();
+    widgets::take_animated();
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
@@ -304,9 +305,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let first_pass = ctx.current_pass_index() == 0;
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
-    // Sleeps when idle.
-    if state.has_any_running_agent() || state.dictation.is_active() {
+    if widgets::take_animated() || state.dictation.is_active() {
         ctx.request_repaint_after(spinner_pace(&ctx));
+    } else if state.has_any_running_agent() {
+        // Only how long it has been at it changes.
+        ctx.request_repaint_after(until_next_second());
     }
 }
 
@@ -315,6 +318,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 pub fn spinner_pace(ctx: &egui::Context) -> Duration {
     let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
     Duration::from_millis(if at_it { 16 } else { 33 })
+}
+
+fn until_next_second() -> Duration {
+    let past = jiff::Timestamp::now().subsec_nanosecond().unsigned_abs();
+    Duration::from_secs(1).saturating_sub(Duration::from_nanos(past.into()))
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -1802,6 +1810,29 @@ mod tests {
                 && s.clip_rect.contains_rect(window)
         };
         assert!(out.shapes.iter().any(covers));
+    }
+
+    #[test]
+    fn a_running_agent_out_of_view_does_not_keep_the_window_busy() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.show_cpu_use = false;
+        let delay = |state: &mut AppState| {
+            let mut delay = Duration::ZERO;
+            for _ in 0..40 {
+                let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+                out.textures_delta.clear();
+                delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            delay
+        };
+        assert!(delay(&mut state) <= spinner_pace(&ctx), "its spinner is in view");
+        state.open_view(ActiveView::Settings);
+        state.show_left_sidebar = false;
+        assert!(delay(&mut state) <= spinner_pace(&ctx), "the one on its tab is");
+        state.open_tabs.clear();
+        // The second can be about to change.
+        let longest = (0..5).map(|_| delay(&mut state)).max().expect("five");
+        assert!(longest > spinner_pace(&ctx) && longest <= Duration::from_secs(1), "{longest:?}");
     }
 
     /// Frames until the interface stops asking for the next one.
