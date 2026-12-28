@@ -855,6 +855,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                             | Key::End
                             | Key::ArrowUp
                             | Key::ArrowDown
+                            | Key::Slash
                     )
             )
         })
@@ -880,6 +881,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || egui::Popup::is_any_open(ctx);
     let on_board = state.active_view == ActiveView::BetterPaseoTasks
         && state.config.use_better_paseo_kanban();
+    // On the board `/` goes to its filter.
+    let slash_searches = !on_board && !ctx.text_edit_focused();
 
     ctx.input_mut(|i| {
         // Match most-specific modifier combos FIRST (Ctrl+Alt+T before Ctrl+T; Ctrl+Shift+Tab before Ctrl+Tab)
@@ -892,7 +895,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
             palette_toggle = Some(CommandScope::Commands);
-        } else if i.consume_key(Modifiers::COMMAND, Key::K) {
+        } else if i.consume_key(Modifiers::COMMAND, Key::K)
+            || (slash_searches && i.consume_key(Modifiers::NONE, Key::Slash))
+        {
             palette_toggle = Some(CommandScope::All);
         }
         if on_stroll {
@@ -1229,6 +1234,41 @@ mod tests {
         assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn slash_opens_the_palette_only_outside_text_fields() {
+        let slash = || {
+            let mut events = key_press(Key::Slash);
+            events.push(egui::Event::Text("/".into()));
+            events
+        };
+        let (ctx, mut state) = test_ctx_and_state();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, slash());
+        assert!(!state.command_center.open);
+        assert_eq!(state.composer_text, "/");
+
+        ctx.memory_mut(|m| m.surrender_focus(composer::composer_id()));
+        run_pass(&ctx, &mut state, slash());
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.scope, CommandScope::All);
+        assert_eq!(state.command_center.query, "", "the key itself is not searched for");
+        assert_eq!(state.composer_text, "/");
+
+        run_pass(&ctx, &mut state, slash());
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.query, "/");
+
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::BetterPaseoTasks;
+        state.focus_composer = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, slash());
+        assert!(!state.command_center.open);
+        assert!(ctx.text_edit_focused(), "the board's filter has the focus");
     }
 
     #[test]
