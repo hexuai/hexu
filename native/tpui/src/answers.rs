@@ -1,13 +1,13 @@
 //! What the app asks the daemon for the agent on screen, and what it does with the answers.
 
 use crate::alerts::{self, Alert, AlertTarget};
-use crate::ask::Ask;
+use crate::ask::{Ask, CommandTarget};
 use crate::client::{Presence, UiCommand};
 use crate::config::SendBehavior;
 use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
-use crate::state::{ActiveView, AppState, StagedProviderSwitch, TimelineRowKind};
+use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -108,9 +108,9 @@ impl AppState {
                     self.show_toast(format!("Message not sent: {reason}"));
                 }
             }
-            Ask::Commands { agent_id } => match output {
+            Ask::Commands(target) => match output {
                 Ok(answer) => {
-                    if let Some(known) = self.slash_commands.get_mut(&agent_id) {
+                    if let Some(known) = self.slash_commands.get_mut(&target) {
                         known.items = list(&answer, "commands").into();
                     }
                 }
@@ -258,15 +258,42 @@ impl AppState {
         }
     }
 
-    /// The slash commands of an agent, asked for when they are first wanted.
-    pub fn slash_commands_of(&mut self, agent_id: &str) -> Arc<[SlashCommand]> {
-        let known = self.slash_commands.get(agent_id);
+    /// A draft has no agent yet. The daemon looks up commands by folder and provider settings.
+    pub fn slash_commands_for(&mut self, agent_id: Option<&str>) -> Arc<[SlashCommand]> {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            return Arc::default();
+        }
+        let target = if let Some(id) = agent_id {
+            CommandTarget::Agent(id.to_owned())
+        } else {
+            let draft = &self.new_workspace;
+            let cwd = self.new_agent_folder();
+            if draft.provider.is_empty() {
+                return Arc::default();
+            }
+            // Look up user commands in the daemon's home until the draft has a folder.
+            let cwd = if cwd.is_empty() { "~" } else { cwd };
+            let provider = self.providers.iter().find(|p| p.provider == draft.provider);
+            let model = draft.model.clone().or_else(|| {
+                let models = provider?.models.as_ref()?;
+                let default = models.iter().find(|m| m.is_default == Some(true));
+                default.or_else(|| models.first()).map(|m| m.id.clone())
+            });
+            CommandTarget::Draft {
+                provider: draft.provider.clone(),
+                cwd: cwd.to_owned(),
+                model,
+                mode_id: draft.mode_id.clone().or_else(|| provider?.default_mode_id.clone()),
+                thinking_option_id: draft.thinking_option_id.clone(),
+            }
+        };
+        let known = self.slash_commands.get(&target);
         if known.is_none_or(|known| known.asked.elapsed() > COMMANDS_KEPT) {
             let items = known.map(|known| known.items.clone()).unwrap_or_default();
-            self.slash_commands.insert(agent_id.to_owned(), SlashCommands { asked: Instant::now(), items });
-            self.ask(Ask::Commands { agent_id: agent_id.to_owned() });
+            self.slash_commands.insert(target.clone(), SlashCommands { asked: Instant::now(), items });
+            self.ask(Ask::Commands(target.clone()));
         }
-        self.slash_commands[agent_id].items.clone()
+        self.slash_commands[&target].items.clone()
     }
 
     /// The slash commands of the compiled plugins.
@@ -283,7 +310,19 @@ impl AppState {
     fn compiled_slash_commands(&self) -> impl Iterator<Item = (&str, &AotPluginCommand)> {
         let on = self.config.experimental_aot_plugins;
         let plugins = self.aot_plugins.loaded_outputs().filter(move |(id, _)| on && self.lists_compiled(id));
-        plugins.flat_map(|(id, out)| out.commands.iter().filter(|c| c.is_slash()).map(move |c| (id, c)))
+        let draft = self.active_view == ActiveView::NewWorkspace;
+        let workspace = self.new_workspace.workspace_id.is_some();
+        plugins.flat_map(move |(id, out)| {
+            out.commands.iter()
+                .filter(move |c| {
+                    c.is_slash() && match c.context.as_str() {
+                        "agent" => !draft,
+                        "workspace" => !draft || workspace,
+                        _ => true,
+                    }
+                })
+                .map(move |c| (id, c))
+        })
     }
 
     /// The compiled plugin that takes `/name args`, with the command for it.
@@ -485,6 +524,48 @@ mod tests {
         std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|cmd| if let UiCommand::ShowAlert(alert) = cmd { Some(alert) } else { None })
             .collect()
+    }
+
+    #[test]
+    fn draft_commands_follow_the_workspace_and_model_even_with_late_answers() {
+        use serde_json::json;
+        let (mut state, mut sent, _events) = state();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.new_workspace.cwd = "/other".into();
+        state.new_workspace.provider = "codex".into();
+        state.new_workspace.thinking_option_id = Some("high".into());
+        state.providers = serde_json::from_value(json!([{
+            "provider": "codex", "models": [{"id": "m1", "isDefault": true}]
+        }])).unwrap();
+        let workspace = json!({"id": "w", "workspaceDirectory": "/repo"});
+        state.workspaces.insert("w".into(), serde_json::from_value(workspace).unwrap());
+        state.open_new_agent_in_workspace(Some("w".into()));
+        let mut request = |state: &mut AppState| {
+            assert!(state.slash_commands_for(None).is_empty());
+            std::iter::from_fn(|| sent.try_recv().ok()).find_map(|cmd| match cmd {
+                UiCommand::Ask(ask @ Ask::Commands(_)) => Some(ask),
+                _ => None,
+            }).unwrap()
+        };
+        let first = request(&mut state);
+        let msg: Value = serde_json::from_str(&first.message("r")).unwrap();
+        assert_eq!(msg["message"], json!({
+            "type": "list_commands_request", "requestId": "r", "agentId": "",
+            "draftConfig": {"provider": "codex", "cwd": "/repo", "model": "m1", "thinkingOptionId": "high"}
+        }));
+        state.new_workspace.model = Some("m2".into());
+        let second = request(&mut state);
+        state.take_answer(second, Ok(json!({"commands": [{"name": "review"}]})));
+        state.take_answer(first, Ok(json!({"commands": [{"name": "older"}]})));
+        assert_eq!(state.slash_commands_for(None)[0].name, "review");
+
+        state.new_workspace.workspace_id = None;
+        state.new_workspace.placement = crate::state::WorkspacePlacement::NoProject;
+        let home = request(&mut state);
+        let msg: Value = serde_json::from_str(&home.message("r")).unwrap();
+        assert_eq!(msg["message"]["draftConfig"]["cwd"], "~");
+        assert_eq!(state.new_agent_folder(), "");
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]

@@ -367,7 +367,7 @@ fn describe(listing: &Listing, entry: &Entry, now: i64) -> Vec<(String, bool)> {
         let title = listing.agents.get(id).map_or("", |agent| agent.title.trim());
         if title.is_empty() { "an untitled agent".to_owned() } else { title.to_owned() }
     };
-    let Some(Link { agent, at, action, others, .. }) = &entry.link else {
+    let Some(Link { agent, subagent, at, action, others, .. }) = &entry.link else {
         let unread = matches!(listing.progress, Progress::Reading(at) if at > entry.born);
         if unread {
             lines.push(("The history from then is not read yet".to_owned(), false));
@@ -376,7 +376,11 @@ fn describe(listing: &Listing, entry: &Entry, now: i64) -> Vec<(String, bool)> {
         }
         return lines;
     };
-    lines.push((format!("Named {} by {}:", time_ago(*at, now), title(agent)), false));
+    let who = match subagent {
+        Some(sub) if !sub.is_empty() => format!("{} (subagent {sub})", title(agent)),
+        _ => title(agent),
+    };
+    lines.push((format!("Named {} by {who}:", time_ago(*at, now)), false));
     lines.push((action.clone(), true));
     if !others.is_empty() {
         let mut names: Vec<_> = others.iter().take(OTHERS_SHOWN).map(title).collect();

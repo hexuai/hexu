@@ -214,6 +214,26 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         show_no_selection(ui, state, &p);
         return;
     };
+    show_timeline_for(ui, state, opts, agent_id, None, true);
+}
+
+/// Renders the timeline of a specific `agent_id`, optionally inside a split pane (`pane_id`).
+pub fn show_timeline_for(
+    ui: &mut Ui,
+    state: &mut AppState,
+    opts: TimelineOpts,
+    agent_id: String,
+    pane_id: Option<u64>,
+    is_active_pane: bool,
+) {
+    if is_active_pane
+        && let Some((parent_id, subagent_id)) = state.viewing_provider_subagent.clone()
+        && parent_id == agent_id
+    {
+        show_provider_subagent_timeline(ui, state, opts, &parent_id, &subagent_id);
+        return;
+    }
+    let p = state.palette;
     let anim_time = state.anim_time();
     find::prepare(state, &agent_id);
     let agent = state.agents.get(&agent_id).map(|a| &a.snapshot);
@@ -281,22 +301,62 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     let mut decision = None;
     let now = ui.input(|i| i.time);
     let for_this = |key: &mut ApprovalKey| key.agent_id == agent_id;
-    let approval_key = state.approval_key.take_if(for_this).filter(|key| now - key.pressed < 1.0).map(|key| key.allow);
-    find::begin(&state.find, &p);
-    if std::mem::take(&mut tl.to_end) {
+    let approval_key = is_active_pane
+        .then(|| {
+            state
+                .approval_key
+                .take_if(for_this)
+                .filter(|key| now - key.pressed < 1.0)
+                .map(|key| key.allow)
+        })
+        .flatten();
+    if is_active_pane {
+        find::begin(&state.find, &p);
+    }
+
+    // In split mode, each pane keeps its own stick_to_bottom and scroll-to-end state so two panes
+    // showing the same agent scroll independently.
+    let pane_state_id = pane_id.map(|pid| ui.scope_id().with(("pane_scroll_state", pid, &agent_id)));
+    let (mut pane_stick, seen_end_seq, mut jump_to_end) = if let Some(id) = pane_state_id {
+        let (mut stick, mut seen_seq, mut jump) = ui
+            .data(|d| d.get_temp::<(bool, u64, bool)>(id))
+            .unwrap_or((tl.stick_to_bottom, tl.to_end_seq, false));
+        if seen_seq != tl.to_end_seq {
+            seen_seq = tl.to_end_seq;
+            stick = true;
+            jump = true;
+        }
+        if is_active_pane && std::mem::take(&mut tl.to_end) {
+            stick = true;
+            jump = true;
+        }
+        (stick, seen_seq, jump)
+    } else {
+        (tl.stick_to_bottom, tl.to_end_seq, std::mem::take(&mut tl.to_end))
+    };
+
+    if jump_to_end && is_active_pane {
         ScrollKey::End(1.0).set(ui.ctx());
     }
-    let mut area = egui::ScrollArea::vertical()
-        .id_salt(("timeline_scroll", &agent_id))
-        .stick_to_bottom(tl.stick_to_bottom)
-        .animated(!ScrollKey::jumps(ui.ctx()))
-        .auto_shrink([false, false]);
-    if let Some(offset) = tl.restoring.as_mut().and_then(|r| r.offset.take()) {
+    let mut area = match pane_id {
+        Some(pid) => egui::ScrollArea::vertical().id_salt(("timeline_scroll", pid, &agent_id)),
+        None => egui::ScrollArea::vertical().id_salt(("timeline_scroll", &agent_id)),
+    }
+    .stick_to_bottom(pane_stick)
+    .animated(!ScrollKey::jumps(ui.ctx()))
+    .auto_shrink([false, false]);
+    let can_restore = pane_id.is_none() || is_active_pane;
+    if can_restore && let Some(offset) = tl.restoring.as_mut().and_then(|r| r.offset.take()) {
         area = area.vertical_scroll_offset(offset);
     }
-    let wheel_before = tl.restoring.is_some() && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
+    let wheel_before = can_restore
+        && tl.restoring.is_some()
+        && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
     let scroll = area.show(ui, |ui| {
-            let room = find::make_room(ui, &mut state.find);
+            if jump_to_end && !is_active_pane {
+                ui.scroll_with_delta(Vec2::new(0.0, -1e6));
+            }
+            let room = if is_active_pane { find::make_room(ui, &mut state.find) } else { 0.0 };
             let top = ui.max_rect().min + Vec2::new(side_pad, 20.0 + room);
             let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
             ui.scope_builder(
@@ -308,9 +368,11 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                     ui.set_width(content_w);
                     let shown = rows_before_requests(&tl.rows, permissions);
                     show_rows(ui, &mut tl.rows[..shown], &ctx, running);
-                    find::follow(ui, &mut state.find, find::end());
+                    if is_active_pane {
+                        find::follow(ui, &mut state.find, find::end());
+                    }
                     // The keyboard answers the first request that takes a yes or a no.
-                    let mut key = Some(approval_key);
+                    let mut key = is_active_pane.then_some(approval_key);
                     for request in permissions {
                         ui.add_space(opts.message_gap);
                         if let Some(answer) = show_permission(ui, request, &ctx, &mut key) {
@@ -320,8 +382,10 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                 },
             );
             ui.add_space(20.0);
-            let height = ui.clip_rect().height();
-            scroll_with_key(ui, height, ui.min_rect().height() > height);
+            if is_active_pane {
+                let height = ui.clip_rect().height();
+                scroll_with_key(ui, height, ui.min_rect().height() > height);
+            }
         });
 
     let view = scroll.inner_rect;
@@ -332,21 +396,26 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     let wanted_top = wanted_top.get().map(|top| top - view.top());
     let wheeled = wheel_before && ui.rect_contains_pointer(view);
     let mut wants_older = false;
-    if !tl.restore_reading(ui, wanted_top, offset, end, wheeled) {
+    let restoring = can_restore && tl.restore_reading(ui, wanted_top, offset, end, wheeled);
+    if !restoring {
         // Asked for early, so that scrolling up seldom has to wait.
         wants_older = offset < 2.0 * view.height();
         // Following the end would move a row that opens there away from the pointer.
-        tl.stick_to_bottom = below <= 40.0 && !toggled.get();
-        let key = reading_key(&agent_id);
-        match first.get() {
-            Some((row, top)) if !tl.stick_to_bottom => {
-                let rows = tl.rows.len();
-                let top = top - view.top();
-                remember(&key, Reading { row, top, rows });
+        pane_stick = below <= 40.0 && !toggled.get();
+        if can_restore {
+            tl.stick_to_bottom = pane_stick;
+            let key = reading_key(&agent_id);
+            match first.get() {
+                Some((row, top)) if !tl.stick_to_bottom => {
+                    let rows = tl.rows.len();
+                    let top = top - view.top();
+                    remember(&key, Reading { row, top, rows });
+                }
+                _ => forget(&key),
             }
-            _ => forget(&key),
         }
     }
+    jump_to_end = false;
     let fade_left = view.left() + side_pad - ROW_OUTSET;
     let fade_right = (view.left() + side_pad + content_w + ROW_OUTSET)
         .min(view.right() - SCROLL_BAR_SPACE);
@@ -354,8 +423,16 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
     if below > 80.0 && scroll_to_bottom_button(ui, &p, button_at) {
-        tl.go_to_end();
+        if pane_state_id.is_some() {
+            pane_stick = true;
+            jump_to_end = true;
+        } else {
+            tl.go_to_end();
+        }
         ui.ctx().request_repaint();
+    }
+    if let Some(id) = pane_state_id {
+        ui.data_mut(|d| d.insert_temp(id, (pane_stick, seen_end_seq, jump_to_end)));
     }
 
     if tl.is_fetching_older() && offset < 24.0 {
@@ -363,8 +440,10 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         paint_spinner(ui.painter(), at, 5.0, p.foreground_muted, anim_time);
         ui.ctx().request_repaint();
     }
-    state.find.first_row = first.get().map(|(row, _)| row);
-    find::show_bar(ui, state, &p, view);
+    if is_active_pane {
+        state.find.first_row = first.get().map(|(row, _)| row);
+        find::show_bar(ui, state, &p, view);
+    }
     if wants_older {
         state.fetch_older(&agent_id);
     }
@@ -2521,7 +2600,7 @@ fn show_permission(
             });
             let on_screen = ui.clip_rect().contains(row.response.rect.left_center());
             let now = ui.input(|i| i.time);
-            let seen = egui::Id::unique(("permission_seen", &request.id));
+            let seen = ui.scope_id().with(("permission_seen", &request.id));
             let since = if on_screen { ui.data_mut(|data| *data.get_temp_mut_or(seen, now)) } else { now };
             if let Some(allows) = first.flatten() {
                 match if allows { allow } else { deny }.map(|index| &choices[index]) {

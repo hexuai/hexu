@@ -1381,9 +1381,11 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
     let cy = bar.top() + 1.0 + (FOOTER_HEIGHT - 1.0) * 0.5;
     let id = ui.scope_id();
-    let mut x = bar.right() - ROW_INSET_X - 14.0;
+    let mut x = bar.right() - ROW_INSET_X - 12.0;
+    let button_step = 25.0;
 
     let gear = IconButton::new(Icon::Settings, "Settings")
+        .small()
         .active(state.active_view == ActiveView::Settings);
     if gear
         .show_at(ui, p, Pos2::new(x, cy), id.with("settings"))
@@ -1395,45 +1397,69 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             ActiveView::Settings
         };
     }
-    x -= 30.0;
+    x -= button_step;
     let palette = IconButton::new(Icon::Palette, "Theme")
+        .small()
         .shortcut("Ctrl+Alt+T")
         .show_at(ui, p, Pos2::new(x, cy), id.with("theme"));
     show_theme_menu(&palette, state, p);
-    x -= 30.0;
+    x -= button_step;
     if IconButton::new(Icon::RefreshCw, "Refresh")
+        .small()
         .show_at(ui, p, Pos2::new(x, cy), id.with("refresh"))
         .clicked()
     {
         state.refresh();
     }
-    x -= 30.0;
+    x -= button_step;
     let tip = if state.update_ready {
         "A new build is installed. Restart into it."
     } else {
         "Restart. No newer build is installed."
     };
     state.restart_requested |= IconButton::new(Icon::CircleArrowUp, tip)
+        .small()
         .accent(state.update_ready)
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
-    x -= 30.0;
+    x -= button_step;
     let yolo_tip = if state.yolo_mode {
         "YOLO mode is on. Auto-approves agent approval requests. Click to turn off."
     } else {
         "YOLO mode. Auto-approve agent approval requests."
     };
     if IconButton::new(Icon::Zap, yolo_tip)
+        .small()
         .warning(state.yolo_mode)
+        .pulse(state.yolo_mode)
         .show_at(ui, p, Pos2::new(x, cy), id.with("yolo"))
         .clicked()
     {
         state.request_toggle_yolo_mode();
     }
 
+    if crate::alerts::SUPPORTED {
+        x -= button_step;
+        let enabled = state.config.desktop_alerts;
+        let (icon, tooltip) = if enabled {
+            (Icon::Bell, "Mute desktop notifications")
+        } else {
+            (Icon::VolumeX, "Unmute desktop notifications")
+        };
+        if IconButton::new(icon, tooltip)
+            .small()
+            .active(!enabled)
+            .show_at(ui, p, Pos2::new(x, cy), id.with("notifications"))
+            .clicked()
+        {
+            state.config.desktop_alerts = !enabled;
+            state.config.save();
+        }
+    }
+
     let host = Rect::from_min_max(
         Pos2::new(bar.left() + ROW_INSET_X, cy - ui_row(28.0) * 0.5),
-        Pos2::new(x - 18.0, cy + ui_row(28.0) * 0.5),
+        Pos2::new(x - 14.0, cy + ui_row(28.0) * 0.5),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(host), |ui| {
         show_host_select(ui, state, p, host.width());

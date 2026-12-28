@@ -10,6 +10,7 @@ pub mod curtain;
 pub mod explorer;
 pub mod find;
 pub mod frame_stats;
+pub mod fs_stats;
 pub mod home;
 pub mod new_workspace;
 pub mod overview;
@@ -23,6 +24,7 @@ pub mod schedules;
 pub mod scratch;
 pub mod settings;
 pub mod sidebar;
+pub mod split;
 pub mod stroll;
 pub mod subagents;
 pub mod suggestions;
@@ -44,8 +46,7 @@ use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice,
-    paint_icon, tooltip,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice, paint_icon, pulse_phase, tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -85,7 +86,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     had_events |= std::mem::take(&mut state.changed_while_hidden);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
-    let pending_procs = state.processes.has_pending();
+    let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
 
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
@@ -126,7 +127,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // so keystrokes, navigation, and scrolling render immediately without background contention.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
     if state.active_view == ActiveView::Processes
-        || (!defer_bg && state.config.show_cpu_use && ctx.cumulative_pass_nr() > 0)
+        || state.fs_stats.is_active()
+        || (!defer_bg
+            && (state.config.show_cpu_use || state.processes.is_active())
+            && ctx.cumulative_pass_nr() > 0)
     {
         had_events |= state.poll_processes(&ctx);
     }
@@ -305,7 +309,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
     // Sleeps when idle.
-    if state.has_any_running_agent() || state.dictation.is_active() {
+    if state.has_any_running_agent() || state.yolo_mode || state.dictation.is_active() {
         ctx.request_repaint_after(spinner_pace(&ctx));
     }
 }
@@ -387,7 +391,7 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
         let (from, to) = (from?, to?);
         (from != to).then_some(if to > from { 1.0 } else { -1.0 })
     };
-    let tabs = state.workspace_tabs();
+    let tabs = state.visual_workspace_tabs();
     let tab = |id: Option<&str>| tabs.iter().position(|tab| Some(tab.as_str()) == id);
     if let Some(x) = side(tab(before.agent.as_deref()), tab(state.selected_agent_id.as_deref())) {
         return Vec2::new(x, 0.0);
@@ -409,10 +413,12 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
 fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
     let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
     state.enforce_active_view_enabled();
+    // Every pane of a split view stays in place while another one is chosen.
+    let agent = state.selected_agent_id.as_deref().filter(|_| !state.is_split());
     let slide = motion::page_offset(
         state.active_view,
         state.selected_workspace_id.as_deref(),
-        state.selected_agent_id.as_deref(),
+        agent,
         |before| page_direction(state, before),
     );
     let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
@@ -475,12 +481,16 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(p.surface0))
                 .show(ui, |ui| {
-                    let view = ui.max_rect();
-                    let overview = overview::is_shown(state, view.width());
                     let from = motion::mark(ui);
-                    timeline::show_timeline(ui, state, opts);
-                    if overview {
-                        overview::show_overview(ui, state, view);
+                    if state.is_split() {
+                        split::show_split_view(ui, state, opts);
+                    } else {
+                        let view = ui.max_rect();
+                        let overview = overview::is_shown(state, view.width());
+                        timeline::show_timeline(ui, state, opts);
+                        if overview {
+                            overview::show_overview(ui, state, view);
+                        }
                     }
                     if let Some(slide) = slide {
                         motion::shift(ui, from, slide, ui.clip_rect());
@@ -690,7 +700,41 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
-    if in_conversation && state.block_details.is_none() && overview::fits(state, bar.width() - CARD_MARGIN) {
+    if in_conversation {
+        if state.is_split() {
+            right -= 30.0;
+            let unsplit = IconButton::new(Icon::SquareMinus, "Exit split view").active(true);
+            if unsplit
+                .show_at(ui, p, Pos2::new(right, cy), id.with("unsplit"))
+                .clicked()
+            {
+                state.unsplit_all(None);
+            }
+        }
+        right -= 30.0;
+        let split_v = IconButton::new(Icon::Rows2, "Split vertically (stacked)")
+            .shortcut("Ctrl+Shift+\\");
+        if split_v
+            .show_at(ui, p, Pos2::new(right, cy), id.with("split_v"))
+            .clicked()
+        {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        right -= 30.0;
+        let split_h = IconButton::new(Icon::Columns2, "Split horizontally (side-by-side)")
+            .shortcut("Ctrl+\\");
+        if split_h
+            .show_at(ui, p, Pos2::new(right, cy), id.with("split_h"))
+            .clicked()
+        {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+    }
+    if in_conversation
+        && !state.is_split()
+        && state.block_details.is_none()
+        && overview::fits(state, bar.width() - CARD_MARGIN)
+    {
         right -= 30.0;
         let shown = state.config.show_overview;
         let tip = if shown { "Hide overview" } else { "Show overview" };
@@ -714,11 +758,24 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
         state.restart_requested |= tooltip(resp, p, tip, None).clicked();
     }
     if state.yolo_mode && sidebar_hidden {
+        crate::render_cache::mark_dynamic_animation();
+        let phase = pulse_phase(ui.input(|i| i.time));
         let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Danger, "YOLO");
         let resp = button.icon(Icon::Zap).show(&mut child, p);
+        child.painter().rect_filled(
+            resp.rect,
+            CornerRadius::same(6),
+            p.dot_warning.gamma_multiply(0.08 + 0.22 * phase),
+        );
+        child.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.dot_warning.gamma_multiply(0.15 + 0.45 * phase)),
+            StrokeKind::Inside,
+        );
         right -= resp.rect.width() + 8.0;
         let tip = "YOLO mode is on. Auto-approves agent approval requests. Click to turn off.";
         if tooltip(resp, p, tip, None).clicked() {
@@ -805,7 +862,7 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
                         n => format!(" {n} requests that wait now are approved at once."),
                     };
                     let detail = format!(
-                        "Questions still wait for your answer. YOLO mode turns off when Paseo closes.{waiting}"
+                        "Questions still wait for your answer.{waiting}"
                     );
                     ui.add(egui::Label::new(muted(&p, detail)).wrap());
                     ui.add_space(12.0);
@@ -848,9 +905,11 @@ fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
 }
 
 fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
-    if state.active_view != ActiveView::Conversation || state.selected_agent_id.is_none() {
-        return false;
-    }
+    let field = match state.active_view {
+        ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
+        ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),
+        _ => return false,
+    };
     if state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
@@ -861,11 +920,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     {
         return false;
     }
-    let focused = ctx.memory(|m| m.focused());
-    let other_text_focused = focused.is_some()
-        && focused != Some(composer::composer_id())
-        && ctx.egui_wants_keyboard_input();
-    !other_text_focused
+    ctx.memory(|m| m.focused() == Some(field)) || !ctx.text_edit_focused()
 }
 
 /// Translates clipboard shortcuts (Cut/Copy/Paste) and `Event::PasteImage` before widgets run.
@@ -953,9 +1008,7 @@ fn handle_clipboard_events_with(
     for color_img in pasted_color_images {
         let next_id = state.next_pasted_image_id;
         if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
-            state.next_pasted_image_id += 1;
-            state.pasted_images.push(img);
-            state.focus_composer = true;
+            state.paste_images([img]);
         }
     }
 
@@ -964,9 +1017,7 @@ fn handle_clipboard_events_with(
         if chat_image_target {
             match read_chat(state.next_pasted_image_id) {
                 Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
-                    state.next_pasted_image_id += imgs.len() as u64;
-                    state.pasted_images.extend(imgs);
-                    state.focus_composer = true;
+                    state.paste_images(imgs);
                 }
                 Some(crate::clipboard::ClipboardPaste::Text(text)) if !text.is_empty() => {
                     pasted_texts.push(text);
@@ -1118,6 +1169,35 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             tabs::step_tab(state, 1);
         }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash) {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::CloseBracket) {
+            state.focus_next_split_pane(1);
+        }
+        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::OpenBracket) {
+            state.focus_next_split_pane(-1);
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+            && let Some(cur) = state.selected_agent_id.clone()
+        {
+            let gid = state.create_tab_group(Some(cur), None);
+            if let Some(g) = state.tab_groups.get(&gid) {
+                state.show_toast(format!("Added to {} (right-click group to rename)", g.name));
+            }
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
+            if state.broadcast.active {
+                state.clear_broadcast();
+                state.show_toast("Cleared multi-send");
+            } else if state.is_split() {
+                state.broadcast_to_split_panes();
+            } else {
+                state.broadcast_to_open_tabs();
+            }
+        }
         if i.consume_key(Modifiers::COMMAND, Key::N) {
             state.open_new_agent_in_workspace(None);
         }
@@ -1125,7 +1205,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             let ws = state.selected_workspace_id.clone();
             state.open_new_agent_in_workspace(ws);
         }
-        if i.consume_key(Modifiers::COMMAND, Key::W)
+        if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+            && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
+        {
+            state.close_split_pane(pane);
+        } else if i.consume_key(Modifiers::COMMAND, Key::W)
             && let Some(cur) = state.selected_agent_id.clone()
         {
             state.close_tab(&cur);
@@ -1699,7 +1783,7 @@ mod tests {
 
         // Bottom-left footer button next to restart/self-update (fifth from right edge of sidebar).
         let sidebar_w = state.left_sidebar_width - 1.0;
-        let yolo_center = Pos2::new(sidebar_w - 8.0 - 14.0 - 120.0, 820.0 - 20.0);
+        let yolo_center = Pos2::new(sidebar_w - 8.0 - 12.0 - 4.0 * 25.0, 820.0 - 20.0);
         let click = |pos: Pos2, state: &mut AppState| {
             run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
@@ -2436,6 +2520,126 @@ mod tests {
     }
 
     #[test]
+    fn builtin_schedule_view_runs_with_plugin_ui_disabled_and_failed_pause_restores_state() {
+        use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+        use crate::config::PluginUiMode;
+        use crate::plugins::PluginListItem;
+        use crate::state::ScheduleDerivedState;
+
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        accept_slow_clicks(&ctx);
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig {
+                experimental_aot_plugins: true,
+                ..AppConfig::default()
+            },
+        );
+        state.plugins.push(PluginListItem {
+            id: "paseo-subscriptions".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.plugins.push(PluginListItem {
+            id: "custom-timer-plugin".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        // Disable plugin UI components only while keeping both daemon plugin backends running.
+        state
+            .config
+            .set_plugin_ui_mode("paseo-subscriptions", PluginUiMode::BuiltIn);
+        state
+            .config
+            .set_plugin_ui_mode("custom-timer-plugin", PluginUiMode::Off);
+        assert!(state.has_plugin("paseo-subscriptions"));
+        assert!(state.has_plugin("custom-timer-plugin"));
+        assert!(!state.lists_compiled("paseo-subscriptions"));
+        assert!(!state.lists_compiled("custom-timer-plugin"));
+
+        state.schedules.loaded = true;
+        state.schedules.items = vec![crate::protocol::ScheduleSummary {
+            id: "sched-1".into(),
+            name: Some("Watch CI".into()),
+            prompt: "Check the PR status".into(),
+            cadence: crate::protocol::ScheduleCadence::Every { every_ms: 300_000 },
+            target: crate::protocol::ScheduleTarget::NewAgent {
+                config: crate::protocol::ScheduleNewAgentConfig {
+                    provider: "claude".into(),
+                    cwd: "/tmp/repo".into(),
+                    ..Default::default()
+                },
+            },
+            status: "active".into(),
+            created_at: "2026-12-28T00:00:00Z".into(),
+            updated_at: "2026-12-28T00:00:00Z".into(),
+            next_run_at: Some("2026-12-28T10:05:00Z".into()),
+            last_run_at: None,
+            paused_at: None,
+            expires_at: None,
+            max_runs: None,
+        }];
+        state.open_view(ActiveView::Schedules);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.active_view, ActiveView::Schedules);
+
+        // Initiate pause -> enters pending state and sends PauseSchedule RPC.
+        state.pause_schedule("sched-1".into());
+        assert!(state.schedules.pending_actions.contains("sched-1"));
+        let sent_pause = std::iter::from_fn(|| cmd_rx.try_recv().ok())
+            .any(|cmd| matches!(cmd, UiCommand::PauseSchedule { schedule_id } if schedule_id == "sched-1"));
+        assert!(sent_pause, "pause_schedule should send PauseSchedule RPC");
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Daemon rejects the pause -> pending clears and displayed Active state is restored.
+        event_tx
+            .send(DaemonEvent::ScheduleActionFailed {
+                schedule_id: "sched-1".into(),
+                reason: "Pause rejected by daemon".into(),
+            })
+            .unwrap();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(
+            !state.schedules.pending_actions.contains("sched-1"),
+            "failed pause must clear pending state"
+        );
+        assert_eq!(
+            state.schedule_derived_state(&state.schedules.items[0]),
+            ScheduleDerivedState::Active
+        );
+        assert_eq!(
+            state.toast.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("Pause rejected by daemon")
+        );
+
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let texts: Vec<&str> = shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| *t == "Watch CI"));
+        assert!(
+            !texts.iter().any(|t| *t == "Paused"),
+            "failed pause must not leave Paused displayed"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Next run")),
+            "failed pause must restore active Next run display"
+        );
+    }
+
+    #[test]
     fn ctrl_v_and_paste_image_attach_to_chat_and_focus_composer() {
         let (ctx, mut state) = test_ctx_and_state();
         run_pass(&ctx, &mut state, Vec::new());
@@ -2511,6 +2715,37 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(state.pasted_images.len(), 2);
+    }
+
+    #[test]
+    fn new_agent_paste_keeps_images_out_of_the_previous_chat() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.open_new_agent_in_workspace(None);
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(new_workspace::prompt_id())));
+        let image = egui::ColorImage::new([2, 1], vec![egui::Color32::RED; 2]);
+        let input = raw_input(press_with(Key::V, Modifiers::COMMAND));
+        let _ = ctx.run_ui(input, |ui| {
+            handle_clipboard_events_with(
+                ui.ctx(),
+                &mut state,
+                |id| {
+                    let img = crate::clipboard::pasted_image_from_color_image(id, &image)?;
+                    Some(crate::clipboard::ClipboardPaste::Images(vec![img]))
+                },
+                || panic!("expected a message paste"),
+            );
+        });
+        assert_eq!(state.new_workspace_images.len(), 1);
+        state.selected_agent_id = None;
+        run_pass(&ctx, &mut state, vec![egui::Event::PasteImage(image.into())]);
+        assert_eq!(state.new_workspace_images.len(), 2);
+        assert_ne!(state.new_workspace_images[0].id, state.new_workspace_images[1].id);
+        assert!(state.pasted_images.is_empty());
+        assert!(ctx.memory(|m| m.has_focus(new_workspace::prompt_id())));
+        state.creating = true;
+        assert!(!can_paste_image_to_chat(&ctx, &state));
     }
 
     #[test]
@@ -2745,8 +2980,226 @@ mod tests {
         );
         let scrolled_y = text_y(&mut state, "Message 30").unwrap_or(f32::NEG_INFINITY);
         assert!(
-            scrolled_y < restored_y - 100.0,
+            scrolled_y < restored_y - 2.0 * fastframe_scroll::WHEEL_STEP + 2.0,
             "wheel down during restore should stick: restored_y={restored_y} scrolled_y={scrolled_y}"
         );
+    }
+
+    #[test]
+    fn tab_grouping_split_panes_and_broadcast_shortcuts_work_end_to_end() {
+        let (ctx, mut state) = state_with_tabs(3);
+        for i in 0..3 {
+            let id = format!("tab-{i}");
+            let tl = state
+                .timelines
+                .entry(id.clone())
+                .or_insert_with(|| AgentTimeline::new(&id));
+            tl.loaded = true;
+            tl.push_item(
+                TimelineItem::UserMessage {
+                    text: format!("Hello from {id}"),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-28T10:00:00Z",
+                Some(1),
+            );
+        }
+        state.select_agent("tab-0".into());
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+Shift+G creates a tab group for the active tab.
+        run_pass(&ctx, &mut state, press_with(Key::G, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert_eq!(state.tab_groups.groups.len(), 1);
+        assert!(state.tab_groups.group_of("tab-0").is_some());
+
+        // Ctrl+\ splits horizontally and shows both panes simultaneously.
+        run_pass(&ctx, &mut state, press_with(Key::Backslash, Modifiers::COMMAND));
+        assert!(state.is_split());
+        assert_eq!(state.split_visible_agents().len(), 2);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+Shift+\ splits vertically into 3 panes.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Backslash, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert_eq!(state.split_visible_agents().len(), 3);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+] cycles active split pane.
+        let before = state.split_layout.as_ref().unwrap().active_pane;
+        run_pass(&ctx, &mut state, press_with(Key::CloseBracket, Modifiers::COMMAND));
+        assert_ne!(state.split_layout.as_ref().unwrap().active_pane, before);
+
+        // Ctrl+Shift+M toggles multi-send to all split panes.
+        run_pass(&ctx, &mut state, press_with(Key::M, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(state.broadcast.active);
+        assert_eq!(state.broadcast_valid_targets().len(), 3);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Pressing Ctrl+Shift+M again clears multi-send.
+        run_pass(&ctx, &mut state, press_with(Key::M, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(!state.broadcast.active);
+
+        // Closing split panes with Ctrl+Alt+W collapses back to single-pane mode.
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::ALT));
+        assert!(state.is_split());
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::ALT));
+        assert!(!state.is_split());
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+
+    #[test]
+    fn two_split_panes_showing_same_agent_scroll_independently_with_distinct_ids_and_composer_focus() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state
+            .timelines
+            .entry("agent-0".into())
+            .or_insert_with(|| AgentTimeline::new("agent-0"));
+        tl.loaded = true;
+        for i in 0..60 {
+            tl.push_item(
+                TimelineItem::UserMessage {
+                    text: format!("Duplicate-pane msg {i}"),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-28T10:00:00Z",
+                Some(i),
+            );
+        }
+
+        // Open two horizontal panes both showing "agent-0".
+        state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("agent-0".into()));
+        assert!(state.is_split());
+        let panes = state.split_layout.as_ref().unwrap().pane_ids();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(state.split_layout.as_ref().unwrap().agent_of_pane(panes[0]), Some("agent-0"));
+        assert_eq!(state.split_layout.as_ref().unwrap().agent_of_pane(panes[1]), Some("agent-0"));
+
+        // Focus composer and settle layout.
+        state.focus_composer = true;
+        for _ in 0..8 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let focused = ctx.memory(|m| m.focused());
+        assert_eq!(focused, Some(composer::composer_id()), "composer should be focused");
+
+        // Locate each pane's horizontal center from the rendered page bounds.
+        let (_, page) = shapes_and_page(&mut state, &ctx);
+        let mid_x = page.center().x;
+        let left_pane_pt = Pos2::new((page.left() + mid_x) * 0.5, page.top() + 200.0);
+        let right_pane_pt = Pos2::new((mid_x + page.right()) * 0.5, page.top() + 200.0);
+
+        let visible_y_in = |state: &mut AppState, label: &str, x_min: f32, x_max: f32| -> Option<f32> {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label && t.pos.x >= x_min && t.pos.x <= x_max =>
+                {
+                    Some(t.pos.y)
+                }
+                _ => None,
+            })
+        };
+
+        let left_y0 = visible_y_in(&mut state, "Duplicate-pane msg 55", page.left(), mid_x)
+            .expect("msg 55 visible in left pane");
+        let right_y0 = visible_y_in(&mut state, "Duplicate-pane msg 55", mid_x, page.right())
+            .expect("msg 55 visible in right pane");
+
+        // Wheel up over ONLY the left pane: left pane scrolls up while right pane stays pinned at bottom.
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(left_pane_pt)]);
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+
+        let left_y1 = visible_y_in(&mut state, "Duplicate-pane msg 55", page.left(), mid_x)
+            .unwrap_or(f32::INFINITY);
+        let right_y1 = visible_y_in(&mut state, "Duplicate-pane msg 55", mid_x, page.right())
+            .expect("msg 55 still visible in right pane");
+        assert!(
+            left_y1 > left_y0 + 2.0 * fastframe_scroll::WHEEL_STEP - 2.0,
+            "left pane should scroll independently: left_y0={left_y0} left_y1={left_y1}"
+        );
+        assert!(
+            (right_y1 - right_y0).abs() < 2.0,
+            "right pane must stay unaffected: right_y0={right_y0} right_y1={right_y1}"
+        );
+
+        // Appending a new live message keeps left pane scrolled up (independent stick_to_bottom)
+        // while right pane stays at the bottom.
+        state
+            .timelines
+            .get_mut("agent-0")
+            .unwrap()
+            .push_item(
+                TimelineItem::UserMessage {
+                    text: "Duplicate-pane msg 60".into(),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-28T10:01:00Z",
+                Some(60),
+            );
+        for _ in 0..6 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert!(
+            visible_y_in(&mut state, "Duplicate-pane msg 60", mid_x, page.right()).is_some(),
+            "right pane should stick to bottom on new message"
+        );
+        assert!(
+            visible_y_in(&mut state, "Duplicate-pane msg 60", page.left(), mid_x).is_none(),
+            "left pane scrolled up must not snap to bottom when right pane is at bottom"
+        );
+
+        // Composer keeps focus and accepts typed text while two panes show the same agent.
+        assert_eq!(ctx.memory(|m| m.focused()), Some(composer::composer_id()));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("Same agent test".into())]);
+        assert_eq!(state.composer_text, "Same agent test");
+
+        // Clicking left pane activates pane 0; clicking right pane activates pane 1;
+        // re-selecting agent-0 via tab bar preserves active_pane instead of jumping back to pane 0.
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: left_pane_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[0]);
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: right_pane_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
+        state.select_agent("agent-0".into());
+        assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
     }
 }

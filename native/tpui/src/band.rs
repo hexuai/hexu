@@ -454,6 +454,10 @@ impl Band {
         stage.seats.clone()
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.stage().seats.iter().any(Seat::is_busy)
+    }
+
     pub fn tally(&self) -> Tally {
         self.stage().tally
     }

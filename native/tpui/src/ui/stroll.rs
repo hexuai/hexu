@@ -165,7 +165,7 @@ fn cast(state: &AppState, stage: &Stage) -> (Vec<Person>, usize) {
         .map(|(x, seat)| Pos2::new(x + (seat as f32 - (SEATS - 1) as f32 * 0.5) * 38.0, stage.benches))
         .collect();
     let stands = |status: AgentStatus| {
-        matches!(status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Unread)
+        matches!(status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread)
     };
     let standing = everyone.iter().filter(|(_, status)| stands(*status)).count().min(MOST);
     let (mut people, mut seated, mut stood, mut home) = (Vec::new(), 0, 0, 0);
@@ -620,7 +620,7 @@ fn paint_person(ui: &Ui, stage: &Stage, walker: &Walker, look: &Look, t: f32) ->
     }
     let curve = match look.status {
         AgentStatus::Failed => -2.0,
-        AgentStatus::NeedsInput | AgentStatus::Idle => 0.0,
+        AgentStatus::NeedsInput | AgentStatus::RateLimited | AgentStatus::Idle => 0.0,
         _ => 2.2,
     };
     let mouth = [-3.0, 0.0, 3.0].map(|x: f32| head + v(x + turn, 4.5 + if x == 0.0 { curve } else { 0.0 }));
@@ -672,7 +672,7 @@ fn paint_person(ui: &Ui, stage: &Stage, walker: &Walker, look: &Look, t: f32) ->
                 painter.text(at, Align2::CENTER_CENTER, "z", font, Color32::WHITE.gamma_multiply(fade));
             }
         }
-        AgentStatus::Running => {}
+        AgentStatus::RateLimited | AgentStatus::Running => {}
     }
     space
 }
@@ -687,6 +687,7 @@ fn doing(state: &AppState, id: &str) -> String {
             format!("Waiting for you: {}", first(&request.map(asked).unwrap_or_default()))
         }
         AgentStatus::Running => "Walking and working".to_owned(),
+        AgentStatus::RateLimited => "Waiting for quota".to_owned(),
         AgentStatus::Failed => first(snap.last_error.as_deref().unwrap_or("Failed")),
         AgentStatus::Unread => "Finished, and has something to show you".to_owned(),
         AgentStatus::Idle => match state.agents[id].updated_secs {

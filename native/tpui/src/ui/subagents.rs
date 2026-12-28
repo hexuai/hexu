@@ -35,7 +35,7 @@ impl Mark {
     /// The width it is drawn in. A dot is smaller than the icons and the rings around it.
     const fn width(self) -> f32 {
         match self {
-            Self::Status(AgentStatus::Failed | AgentStatus::Unread | AgentStatus::Idle) => 8.0,
+            Self::Status(AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread | AgentStatus::Idle) => 8.0,
             _ => MARK,
         }
     }
@@ -50,13 +50,12 @@ pub enum Link {
     ArchiveProvider { parent_id: String, id: String },
 }
 
-/// Shows the pills when agent `id` is a subagent or has some. The overview card lists those it has.
+/// Shows links to the parent and children of agent `id`.
 pub fn show_agent_links(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     id: &str,
-    in_overview: bool,
 ) -> Option<Link> {
     let parent = state
         .agents
@@ -83,7 +82,7 @@ pub fn show_agent_links(
             link = Some(Link::Open(id.to_owned()));
         }
     }
-    if (!children.is_empty() || !provider_children.is_empty()) && !in_overview {
+    if !children.is_empty() || !provider_children.is_empty() {
         show_children(ui, state, p, id, &mut link);
     }
     link
@@ -159,6 +158,7 @@ fn busy_parts(statuses: &[AgentStatus]) -> Vec<(AgentStatus, String)> {
     [
         (AgentStatus::NeedsInput, "needs input", "need input"),
         (AgentStatus::Failed, "failed", "failed"),
+        (AgentStatus::RateLimited, "rate limited", "rate limited"),
         (AgentStatus::Running, "working", "working"),
     ]
     .into_iter()
@@ -357,13 +357,14 @@ pub fn provider_child_row(
 mod tests {
     use super::*;
     use crate::state::AgentEntry;
-    use crate::ui::overview::show_overview;
+    use crate::ui::composer::show_composer;
+    use crate::ui::overview::{is_shown, show_overview};
     use crate::ui::tests::test_ctx_and_state;
 
     /// Clicks the text `label` of what `show` draws. Returns whether it is there.
     fn click(ctx: &egui::Context, label: &str, mut show: impl FnMut(&mut Ui)) -> bool {
         let mut frame = |events: Vec<egui::Event>| {
-            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0)));
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 800.0)));
             let input = egui::RawInput { screen_rect, events, ..Default::default() };
             let mut out = ctx.run_ui(input, &mut show);
             out.textures_delta.clear();
@@ -410,7 +411,7 @@ mod tests {
         let mut picked = None;
         let mut pills = |ui: &mut Ui| {
             ui.add_space(600.0);
-            if let Some(link) = show_agent_links(ui, &state, &p, "main", false) {
+            if let Some(link) = show_agent_links(ui, &state, &p, "main") {
                 picked = Some(link);
             }
         };
@@ -424,6 +425,15 @@ mod tests {
         assert!(click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
         assert_eq!(state.subagents.of("main"), ["busy"]);
         assert!(!click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
+
+        let (ctx, _) = test_ctx_and_state();
+        let mut composer = |ui: &mut Ui| {
+            assert!(is_shown(&state, ui.available_width()));
+            egui::Panel::bottom("test_composer").show(ui, |ui| show_composer(ui, &mut state));
+        };
+        assert!(click(&ctx, "1 working", &mut composer));
+        assert!(click(&ctx, "busy", &mut composer));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("busy"));
     }
 
     #[test]

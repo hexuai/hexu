@@ -257,6 +257,9 @@ pub fn paint_status_indicator(
         AgentStatus::Failed => {
             painter.circle_filled(center, 3.5, p.dot_danger);
         }
+        AgentStatus::RateLimited => {
+            painter.circle_filled(center, 3.5, p.dot_rate_limit);
+        }
         AgentStatus::Unread => {
             painter.circle_filled(center, 3.5, p.dot_success);
         }
@@ -317,6 +320,7 @@ pub struct IconButton<'a> {
     active: bool,
     accent: bool,
     warning: bool,
+    pulse: bool,
     danger: bool,
 }
 
@@ -332,6 +336,7 @@ impl<'a> IconButton<'a> {
             active: false,
             accent: false,
             warning: false,
+            pulse: false,
             danger: false,
         }
     }
@@ -379,6 +384,12 @@ impl<'a> IconButton<'a> {
         self
     }
 
+    /// Pulses the button's fill and icon tint continuously while active.
+    pub const fn pulse(mut self, pulse: bool) -> Self {
+        self.pulse = pulse;
+        self
+    }
+
     /// A 14 pt icon in a button of the usual size.
     pub const fn small_icon(mut self) -> Self {
         self.icon_size = 14.0;
@@ -410,9 +421,24 @@ impl<'a> IconButton<'a> {
         }
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
+        let pulse = if self.pulse {
+            crate::render_cache::mark_dynamic_animation();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+            Some(pulse_phase(ui.input(|i| i.time)))
+        } else {
+            None
+        };
+        let radius = if self.size < 20.0 { 4 } else { 6 };
         if self.active || self.accent || self.warning || glow > 0.0 {
             let fill = if self.warning {
-                p.dot_warning.gamma_multiply(0.18 + 0.12 * glow)
+                let alpha = match pulse {
+                    Some(phase) if hot => 0.20 + 0.22 * phase,
+                    Some(phase) => 0.08 + 0.26 * phase,
+                    None if hot => 0.3,
+                    None => 0.18,
+                };
+                p.dot_warning.gamma_multiply(alpha)
             } else if self.accent {
                 p.accent_bright.gamma_multiply(0.18 + 0.12 * glow)
             } else if self.active {
@@ -420,15 +446,36 @@ impl<'a> IconButton<'a> {
             } else {
                 hover_fill(p).gamma_multiply(glow)
             };
-            let radius = if self.size < 20.0 { 4 } else { 6 };
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(radius), fill);
+        }
+        if self.warning
+            && let Some(phase) = pulse
+        {
+            let ring = p.dot_warning.gamma_multiply(0.15 + 0.45 * phase);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(radius),
+                Stroke::new(1.0, ring),
+                StrokeKind::Inside,
+            );
         }
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {
             p.status_danger
         } else if self.warning {
-            p.status_warning
+            match pulse {
+                Some(phase) => {
+                    let dim = p.status_warning.gamma_multiply(0.5);
+                    let bright = if p.dark {
+                        p.dot_warning.lerp_to_gamma(Color32::WHITE, 0.3)
+                    } else {
+                        p.dot_warning
+                    };
+                    dim.lerp_to_gamma(bright, phase)
+                }
+                None => p.status_warning,
+            }
         } else if self.accent {
             p.accent_bright
         } else if self.active || hot {

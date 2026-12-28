@@ -52,9 +52,28 @@ const ARCHIVE_PAGES: usize = 2;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Per-process nonce so request IDs (which the daemon persists as creation/message idempotency
+/// keys) never collide across app restarts or multiple windows.
+fn req_session_nonce() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    use std::sync::OnceLock;
+    static NONCE: OnceLock<u64> = OnceLock::new();
+    *NONCE.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(nanos);
+        h.write_u32(std::process::id());
+        nanos ^ h.finish()
+    })
+}
+
 fn next_req_id(prefix: &str) -> String {
     let n = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{n}")
+    let nonce = req_session_nonce();
+    format!("{prefix}-{nonce:016x}-{n}")
 }
 
 fn now_millis() -> u64 {
@@ -528,7 +547,7 @@ pub enum DaemonEvent {
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     AgentUpsert(AgentSnapshot, Option<ProjectPlacement>),
     AgentRemove(String),
-    AgentCreated(AgentSnapshot),
+    AgentCreated { agent: AgentSnapshot, error: Option<String> },
     WorkspacesSnapshot {
         workspaces: Vec<WorkspaceDescriptor>,
         empty_projects: Vec<ProjectDescriptor>,
@@ -1728,7 +1747,8 @@ fn handle_inbound_text(
                 && !agent_val.is_null()
                 && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
             {
-                emit(tx, ctx, DaemonEvent::AgentCreated(agent));
+                let error = payload.get("error").and_then(Value::as_str).map(ToOwned::to_owned);
+                emit(tx, ctx, DaemonEvent::AgentCreated { agent, error });
             } else {
                 emit(tx, ctx, DaemonEvent::CreateFailed(response_error(payload)));
             }
@@ -3012,6 +3032,18 @@ mod tests {
         assert!(matches!(refuse("branches-1"),
             DaemonEvent::BranchSuggestionsLoaded { cwd, query, found: Err(_) } if cwd == "/w" && query == "ma"));
         assert!(matches!(refuse("status-1"), DaemonEvent::ErrorBanner(_)));
+    }
+
+    #[test]
+    fn request_ids_keep_prefix_and_include_per_process_nonce() {
+        let a = next_req_id("create");
+        let b = next_req_id("create");
+        assert!(a.starts_with("create-"));
+        assert!(b.starts_with("create-"));
+        assert_ne!(a, b);
+        let parts: Vec<&str> = a.split('-').collect();
+        assert_eq!(parts.len(), 3, "expected prefix-nonce-seq, got {a}");
+        assert_eq!(parts[1].len(), 16, "expected 64-bit hex nonce, got {a}");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::diff_cache::{ChangesLayout, DiffViewMode, FNV_OFFSET, fnv_bytes, with
 use crate::state::{
     ActiveView, AppState, ComposerDraft, ExplorerTab, NewWorkspaceDraft, OnAgents, SidebarGrouping,
 };
+use crate::tabs_layout::{SplitLayout, TabGroupsState};
 use crate::ui::explorer::view_id as explorer_view_id;
 use crate::ui::processes::ProcessPage;
 use crate::ui::widgets::ScrollKey;
@@ -231,6 +232,7 @@ pub struct Session {
     /// The plugin and screen that the view of a compiled plugin shows.
     compiled_screen: Option<(String, String)>,
     focus_mode: bool,
+    yolo_mode: bool,
     #[serde(deserialize_with = "lenient")]
     focus: Option<Focus>,
     #[serde(deserialize_with = "lenient")]
@@ -239,6 +241,10 @@ pub struct Session {
     explorer: ExplorerPanel,
     tabs: Vec<String>,
     closed_tabs: Vec<String>,
+    #[serde(deserialize_with = "lenient")]
+    tab_groups: TabGroupsState,
+    #[serde(deserialize_with = "lenient")]
+    split_layout: Option<SplitLayout>,
     selected: Option<String>,
     selected_workspace: Option<String>,
     /// The main agent and the subagent of its provider that is shown in its place.
@@ -249,6 +255,8 @@ pub struct Session {
     drafts: BTreeMap<String, Draft>,
     #[serde(deserialize_with = "lenient")]
     new_workspace: Option<NewWorkspaceDraft>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    new_workspace_images: Vec<String>,
     /// The search of the open command palette and its selected row.
     #[serde(deserialize_with = "lenient")]
     palette: Option<(String, usize)>,
@@ -430,6 +438,8 @@ impl Session {
             view: state.active_view,
             compiled_screen: state.selected_aot_screen.clone(),
             focus_mode: state.focus_mode,
+            // Vibe Mode is not open after a restart, and takes along what it brought.
+            yolo_mode: state.yolo_mode && !state.vibe.brought_yolo,
             focus: current_focus(ctx),
             sidebar: SidebarView {
                 shown: state.show_left_sidebar,
@@ -461,12 +471,15 @@ impl Session {
                 closed.sort_unstable();
                 closed
             },
+            tab_groups: state.tab_groups.clone(),
+            split_layout: state.split_layout.clone(),
             selected: state.selected_agent_id.clone(),
             selected_workspace: state.selected_workspace_id.clone(),
             provider_subagent: state.viewing_provider_subagent.clone(),
             composer: Draft::default(),
             drafts: BTreeMap::new(),
             new_workspace: Some(state.new_workspace.clone()),
+            new_workspace_images: Vec::new(),
             palette: state.command_center.open.then(|| {
                 let palette = &state.command_center;
                 (palette.query.clone(), palette.selected_index)
@@ -524,8 +537,11 @@ impl Session {
             return;
         }
 
+        state.yolo_mode = self.yolo_mode;
         state.open_tabs = self.tabs;
         state.closed_tabs = self.closed_tabs.into_iter().collect();
+        state.tab_groups = self.tab_groups;
+        state.split_layout = self.split_layout;
         state.selected_agent_id = self.selected;
         state.selected_workspace_id = self.selected_workspace;
         state.viewing_provider_subagent = self.provider_subagent;
@@ -543,6 +559,7 @@ impl Session {
         });
         if let Some(draft) = self.new_workspace {
             state.new_workspace = draft;
+            state.new_workspace_images = restored_images(state, &self.new_workspace_images, dir);
         }
         state.aliases.new_name = self.alias.name;
         state.aliases.new_expansion = self.alias.expansion;
@@ -562,18 +579,27 @@ impl Session {
 }
 
 fn restored_draft(state: &mut AppState, draft: Draft, dir: &Path) -> ComposerDraft {
-    for name in &draft.images {
+    ComposerDraft {
+        text: draft.text,
+        images: restored_images(state, &draft.images, dir),
+    }
+}
+
+fn restored_images(state: &mut AppState, names: &[String], dir: &Path) -> Vec<PastedImage> {
+    let mut images = Vec::with_capacity(names.len());
+    for name in names {
         match std::fs::read(image_dir(dir).join(name)) {
             Ok(png) => {
-                state.attach_image_bytes(png, true);
+                let id = state.next_pasted_image_id;
+                if let Some(image) = crate::clipboard::pasted_image_from_encoded_bytes(id, png, true) {
+                    images.push(image);
+                    state.next_pasted_image_id += 1;
+                }
             }
             Err(err) => log::warn!("lost the pasted image {name}: {err}"),
         }
     }
-    ComposerDraft {
-        text: draft.text,
-        images: std::mem::take(&mut state.pasted_images),
-    }
+    images
 }
 
 // ---------------------------------------------------------------------------
@@ -605,6 +631,7 @@ struct AsyncSessionJob {
     images: Vec<(u64, std::sync::Arc<[u8]>)>,
     composer_text: String,
     composer_image_ids: Vec<u64>,
+    new_workspace_image_ids: Vec<u64>,
     drafts: Vec<(String, String, Vec<u64>)>,
 }
 
@@ -699,6 +726,7 @@ fn write_async_job(
             .filter_map(|id| known_images.get(id).cloned())
             .collect()
     };
+    job.session.new_workspace_images = resolve_ids(&job.new_workspace_image_ids);
     job.session.composer = Draft {
         text: std::mem::take(&mut job.composer_text),
         images: resolve_ids(&job.composer_image_ids),
@@ -779,6 +807,7 @@ impl SessionKeeper {
             .values()
             .flat_map(|d| &d.images)
             .chain(&state.pasted_images)
+            .chain(&state.new_workspace_images)
         {
             images.push((img.id, std::sync::Arc::clone(&img.png_bytes)));
         }
@@ -795,6 +824,7 @@ impl SessionKeeper {
             images,
             composer_text: state.composer_text.clone(),
             composer_image_ids,
+            new_workspace_image_ids: state.new_workspace_images.iter().map(|i| i.id).collect(),
             drafts,
         });
     }
@@ -815,24 +845,29 @@ impl SessionKeeper {
 
     fn write(&mut self, session: &mut Session, state: &AppState) -> io::Result<()> {
         let drafts = state.drafts.values().map(|draft| &draft.images);
-        let used: Vec<&PastedImage> = drafts.chain([&state.pasted_images]).flatten().collect();
+        let used: Vec<_> = drafts
+            .chain([&state.pasted_images, &state.new_workspace_images])
+            .flatten()
+            .collect();
         let images_changed = used.len() != self.images.len()
             || used.iter().any(|image| !self.images.contains_key(&image.id));
         if images_changed {
             self.write_images(&used)?;
         }
-        let draft = |text: &str, images: &[PastedImage]| Draft {
-            text: text.to_owned(),
-            images: images
-                .iter()
+        let names = |images: &[PastedImage]| {
+            images.iter()
                 .filter_map(|image| self.images.get(&image.id).cloned())
-                .collect(),
+                .collect()
         };
-        session.composer = draft(&state.composer_text, &state.pasted_images);
+        session.composer = Draft {
+            text: state.composer_text.clone(),
+            images: names(&state.pasted_images),
+        };
+        session.new_workspace_images = names(&state.new_workspace_images);
         session.drafts = state
             .drafts
             .iter()
-            .map(|(id, kept)| (id.clone(), draft(&kept.text, &kept.images)))
+            .map(|(id, kept)| (id.clone(), Draft { text: kept.text.clone(), images: names(&kept.images) }))
             .collect();
 
         let json = serde_json::to_string(session)?;
@@ -930,11 +965,46 @@ mod tests {
     }
 
     #[test]
+    fn yolo_mode_from_vibe_mode_does_not_come_back() {
+        let dir = TempDir::new("vibe-yolo");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        before.enter_vibe_mode(&ctx);
+        assert!(before.yolo_mode);
+        SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
+
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert!(!after.yolo_mode && !after.vibe.active);
+    }
+
+    #[test]
+    fn first_message_images_survive_restart_separately_from_the_chat() {
+        let dir = TempDir::new("first-message");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        before.attach_image_bytes(png(), true);
+        before.active_view = ActiveView::NewWorkspace;
+        let image = egui::ColorImage::new([1, 1], vec![egui::Color32::GREEN]);
+        let id = before.next_pasted_image_id;
+        before.paste_images([crate::clipboard::pasted_image_from_color_image(id, &image).unwrap()]);
+        let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        keeper.save(&ctx, &before);
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.new_workspace_images[0].png_bytes, before.new_workspace_images[0].png_bytes);
+        assert_eq!(after.pasted_images[0].png_bytes, before.pasted_images[0].png_bytes);
+        assert_ne!(after.pasted_images[0].id, after.new_workspace_images[0].id);
+        assert_eq!(after.next_pasted_image_id, 3);
+    }
+
+    #[test]
     fn a_view_comes_back() {
         let dir = TempDir::new("round-trip");
         let ctx = egui::Context::default();
         let mut before = state();
         before.active_view = ActiveView::Aliases;
+        before.yolo_mode = true;
         before.selected_aot_screen = Some(("paseo-alias".into(), "aliases".into()));
         before.sidebar_grouping = SidebarGrouping::ByStatus;
         before.sidebar_filter = "check".into();
@@ -960,6 +1030,7 @@ mod tests {
         let mut after = state();
         Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
         assert_eq!(after.active_view, ActiveView::Aliases);
+        assert!(after.yolo_mode);
         assert_eq!(after.selected_aot_screen, before.selected_aot_screen);
         assert_eq!(after.sidebar_grouping, SidebarGrouping::ByStatus);
         assert_eq!(after.sidebar_filter, "check");
@@ -1003,12 +1074,14 @@ mod tests {
         let ctx = egui::Context::default();
         let mut before = state();
         before.show_left_sidebar = false;
+        before.yolo_mode = true;
         before.open_tabs = vec!["a".into()];
         SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
         let mut after = state();
         after.daemon_url = "ws://other/ws".into();
         Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
         assert!(!after.show_left_sidebar);
+        assert!(!after.yolo_mode);
         assert!(after.open_tabs.is_empty());
         assert_eq!(after.on_agents, OnAgents::OpenFirst);
     }

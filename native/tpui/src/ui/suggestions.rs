@@ -5,6 +5,7 @@ use crate::agent_data::Kind;
 use crate::clipboard::write_clipboard_text;
 use crate::config::SendBehavior;
 use crate::folder_sizes::{FolderSize, workspace_folders};
+use crate::fs_stats::{HealthLevel, format_compact_count};
 use crate::icons::Icon;
 use crate::processes::{Owner, ProcessInfo};
 use crate::scratch::{self, Listing};
@@ -547,6 +548,82 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
             }),
             cleanup,
         });
+    }
+
+    // 5. Filesystem health, IO PSI, ghost worktrees, and excessive loose Git objects
+    let fs_snap = &state.fs_stats.snapshot;
+    for fs in &fs_snap.filesystems {
+        if fs.health.level == HealthLevel::Ok {
+            continue;
+        }
+        let severity = match fs.health.level {
+            HealthLevel::Crit => Severity::High,
+            HealthLevel::Warn => Severity::Medium,
+            HealthLevel::Ok => continue,
+        };
+        let title = format!("Filesystem {}: {}", fs.mount_point, fs.health.label);
+        let detail = format!("{} · {}", fs.fstype.to_uppercase(), fs.health.reason);
+        let tip = format!("{title}\n{detail}\nClick to inspect in Filesystem");
+        out.push(Suggestion {
+            key: format!("fs-health:{}", fs.id),
+            severity,
+            impact: if severity == Severity::High { 50 * GIB } else { 10 * GIB },
+            icon: Icon::TriangleAlert,
+            title,
+            detail,
+            figure: fs.health.label.clone(),
+            tooltip: tip,
+            click: ClickAction::SwitchTab {
+                view: ProcessView::Filesystem,
+                filter: fs.mount_point.clone(),
+            },
+            trailing: None,
+            cleanup: None,
+        });
+    }
+    if let Some(wt) = &fs_snap.worktrees {
+        if wt.prunable > 0 {
+            let title = format!("{} ready to prune", plural(wt.prunable, "ghost worktree"));
+            let detail = format!("Across {}", plural(wt.repos.iter().filter(|r| r.prunable > 0).count(), "repository"));
+            let tip = format!("{title}\n{detail}\nClick to open Filesystem and prune");
+            out.push(Suggestion {
+                key: "wt-ghosts".into(),
+                severity: if wt.prunable >= 10 { Severity::Medium } else { Severity::Low },
+                impact: (wt.prunable as u64) * 50 * MIB,
+                icon: Icon::Scissors,
+                title,
+                detail,
+                figure: format!("{} ghost", wt.prunable),
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
+        if wt.loose_objects >= 50_000 {
+            let title = format!("{} loose Git objects", format_compact_count(wt.loose_objects));
+            let detail = "Consider running `git gc --auto` on busy worktree repositories".to_owned();
+            let tip = format!("{title}\n{detail}\nClick to inspect repositories in Filesystem");
+            out.push(Suggestion {
+                key: "wt-loose-objects".into(),
+                severity: if wt.loose_objects >= 100_000 { Severity::High } else { Severity::Medium },
+                impact: wt.loose_objects * 4096,
+                icon: Icon::FolderGit2,
+                title,
+                detail,
+                figure: format_compact_count(wt.loose_objects),
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
     }
 
     collect_agent_data_suggestions(state, &mut out);

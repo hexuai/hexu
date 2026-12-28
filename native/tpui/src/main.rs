@@ -12,10 +12,13 @@ mod diff_cache;
 mod diff_stream;
 mod folder_sizes;
 mod frame_stats;
+mod fs_stats;
 mod highlight;
 mod icon_atlas;
 mod icon_data;
 mod icons;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod markdown;
 mod media;
 mod mermaid;
@@ -38,6 +41,7 @@ mod sound;
 mod startup_perf;
 mod state;
 mod subagents;
+mod tabs_layout;
 mod theme;
 mod ui;
 mod units;
@@ -214,6 +218,7 @@ impl PaseoApp {
             .wgpu_render_state
             .as_ref()
             .map(|render| {
+                ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
                 let card = render.adapter.get_info();
                 format!("{}, {:?}", card.name, card.backend)
             })
@@ -291,6 +296,11 @@ impl PaseoApp {
 }
 
 impl eframe::App for PaseoApp {
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        mac_menu::drain(ctx, input);
+    }
+
     /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
     /// then most of all.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

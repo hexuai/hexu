@@ -257,7 +257,7 @@ impl SidebarTree {
                     });
                     first_section = false;
                     if !collapsed {
-                        self.push_workspace_rows(state, &pinned_ids, false, 0);
+                        self.push_workspace_rows(state, &pinned_ids, false, 1);
                     }
                 }
 
@@ -1139,7 +1139,7 @@ pub fn identity_initial(name: &str) -> char {
 
 fn status_bucket(status: AgentStatus) -> u8 {
     match status {
-        AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Unread => 0,
+        AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread => 0,
         AgentStatus::Running => 1,
         AgentStatus::Idle => 2,
     }
@@ -1335,6 +1335,32 @@ mod tests {
                 ("agent", "a3", 2),
             ]
         );
+    }
+
+    #[test]
+    fn pinned_workspace_keeps_its_agent_hierarchy() {
+        let mut state = make_workspace_state();
+        state.config.sidebar_show_agents = true;
+        state.config.list_subagents = true;
+        state.toggle_workspace_pin("ws_main".into());
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let pinned_rows: Vec<_> = tree
+            .rows()
+            .iter()
+            .skip(1)
+            .map_while(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { .. } => None,
+                SidebarRowKind::Workspace { workspace_id, guide_depth, .. } => {
+                    Some((workspace_id.as_str(), *guide_depth))
+                }
+                SidebarRowKind::Agent { agent_id, guide_depth, .. } => {
+                    Some((agent_id.as_str(), *guide_depth))
+                }
+            })
+            .collect();
+        assert_eq!(pinned_rows, [("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)]);
     }
 
     #[test]

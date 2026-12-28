@@ -6,6 +6,7 @@ use crate::dictation::ListenMode;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
+use crate::fs_stats::{FsMonitor, SampleMode};
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, first_text};
 use crate::plugin_facts;
@@ -26,6 +27,7 @@ use crate::search::DaemonSearch;
 use crate::session::{forget, recall};
 use crate::sidebar_tree::SidebarTree;
 use crate::subagents::Subagents;
+use crate::tabs_layout::{BroadcastState, SplitAxis, SplitLayout, TabGroupColor, TabGroupsState};
 use crate::theme::{Palette, ThemeKind};
 use crate::ui::explorer;
 use crate::ui::processes::{ProcessPage, ProcessView};
@@ -336,6 +338,8 @@ pub struct AgentTimeline {
     pub stick_to_bottom: bool,
     /// Set until the view has moved to the end.
     pub to_end: bool,
+    /// Bumped by [`Self::go_to_end`] so split panes showing the same agent each jump independently.
+    pub to_end_seq: u64,
     pub restoring: Option<Restoring>,
     seed: u64,
     /// Whether the daemon has sent every change since the history was loaded.
@@ -358,6 +362,7 @@ impl AgentTimeline {
             error: None,
             stick_to_bottom: true,
             to_end: false,
+            to_end_seq: 0,
             restoring: None,
             seed: fnv_bytes(FNV_OFFSET, agent_id.as_bytes()),
             current: false,
@@ -532,6 +537,7 @@ impl AgentTimeline {
         self.restoring = None;
         self.stick_to_bottom = true;
         self.to_end = true;
+        self.to_end_seq = self.to_end_seq.wrapping_add(1);
     }
 
     /// Puts the view back to where it was kept, or at the end.
@@ -1064,15 +1070,6 @@ impl NewWorkspaceDraft {
         self.project_id = project_id;
         self.cwd = root;
     }
-
-    /// Clears what only the workspace or agent that was just made is about.
-    fn sent(&mut self) {
-        self.prompt.clear();
-        self.title.clear();
-        self.branch_name.clear();
-        self.ref_name = None;
-        self.worktree_action = WorktreeAction::default();
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1338,6 +1335,9 @@ pub struct AppState {
     pub open_tabs: Vec<String>,
     /// Agent tabs explicitly closed by the user; cleared when the agent is re-selected.
     pub closed_tabs: HashSet<String>,
+    pub tab_groups: TabGroupsState,
+    pub split_layout: Option<SplitLayout>,
+    pub broadcast: BroadcastState,
     pub active_view: ActiveView,
 
     pub composer_text: String,
@@ -1354,6 +1354,7 @@ pub struct AppState {
     /// The message box shown next puts its cursor behind the text code added to it.
     pub cursor_to_end: bool,
     pub new_workspace: NewWorkspaceDraft,
+    pub new_workspace_images: Vec<PastedImage>,
 
     pub show_left_sidebar: bool,
     pub left_sidebar_width: f32,
@@ -1380,7 +1381,7 @@ pub struct AppState {
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
     pub queue: crate::queue::MessageQueue,
-    pub slash_commands: HashMap<String, crate::answers::SlashCommands>,
+    pub slash_commands: HashMap<crate::ask::CommandTarget, crate::answers::SlashCommands>,
     pub file_hits: crate::answers::FileHits,
     /// What each agent left running, by agent.
     pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
@@ -1435,6 +1436,7 @@ pub struct AppState {
     pub agent_data: AgentData,
     pub units: Units,
     pub scratch: Scratch,
+    pub fs_stats: FsMonitor,
     pub process_page: ProcessPage,
     /// CPU use, in percent of one core, of the agents that keep the processor busy.
     pub busy_agents: HashMap<String, f32>,
@@ -1542,6 +1544,9 @@ impl AppState {
             selected_agent_id: None,
             open_tabs: Vec::new(),
             closed_tabs: HashSet::new(),
+            tab_groups: TabGroupsState::default(),
+            split_layout: None,
+            broadcast: BroadcastState::default(),
             active_view: ActiveView::Conversation,
             composer_text: String::new(),
             pasted_images: Vec::new(),
@@ -1557,6 +1562,7 @@ impl AppState {
                 cwd: default_cwd,
                 ..NewWorkspaceDraft::default()
             },
+            new_workspace_images: Vec::new(),
             show_left_sidebar: true,
             left_sidebar_width: 280.0,
             show_right_explorer: false,
@@ -1612,6 +1618,7 @@ impl AppState {
             agent_data: AgentData::default(),
             units: Units::default(),
             scratch: Scratch::default(),
+            fs_stats: FsMonitor::default(),
             process_page: ProcessPage::default(),
             busy_agents: HashMap::new(),
             busy_workspaces: HashMap::new(),
@@ -1644,6 +1651,12 @@ impl AppState {
 
     pub const fn use_builtin_aliases(&self) -> bool {
         self.config.builtin_plugin_uis.use_aliases()
+    }
+
+    /// A plugin alias normally sends to an agent. Expand it locally until the agent exists.
+    pub fn use_draft_aliases(&self) -> bool {
+        self.use_builtin_aliases()
+            || (self.lists_compiled("paseo-alias") && self.has_plugin("paseo-alias"))
     }
 
     pub const fn use_builtin_cleanup(&self) -> bool {
@@ -1802,6 +1815,7 @@ impl AppState {
             let status = match self.workspace_status(id) {
                 AgentStatus::NeedsInput => "needs_input",
                 AgentStatus::Failed => "failed",
+                AgentStatus::RateLimited => "rate_limited",
                 AgentStatus::Running => "running",
                 AgentStatus::Unread => "unread",
                 AgentStatus::Idle => "idle",
@@ -1852,10 +1866,11 @@ impl AppState {
             })
             .collect();
         let viewport_w = self.aot_viewport_width.max(320.0);
+        let draft = self.active_view == ActiveView::NewWorkspace;
         let mut root = json!({
-            "workspaceId": self.selected_workspace_id,
-            "agentId": self.selected_agent_id,
-            "composerText": self.composer_text,
+            "workspaceId": if draft { &self.new_workspace.workspace_id } else { &self.selected_workspace_id },
+            "agentId": self.selected_agent_id.as_deref().filter(|_| !draft),
+            "composerText": if draft { &self.new_workspace.prompt } else { &self.composer_text },
             // Runs the plugins again for texts such as "2m ago".
             "minute": now_secs / 60,
             "layout": {
@@ -1977,7 +1992,14 @@ impl AppState {
                     self.open_aot_screen(plugin_id.to_owned(), screen_id);
                 }
                 crate::plugin_aot::PluginEffect::SetComposerText { text } => {
-                    self.composer_text = text;
+                    if self.active_view == ActiveView::NewWorkspace {
+                        if self.creating {
+                            continue;
+                        }
+                        self.new_workspace.prompt = text;
+                    } else {
+                        self.composer_text = text;
+                    }
                     self.focus_composer = true;
                     self.cursor_to_end = true;
                 }
@@ -2053,8 +2075,14 @@ impl AppState {
         /// The least time between two looks at the state of the app, which take a few milliseconds.
         const LEAST_WAIT: Duration = Duration::from_millis(250);
         // What the user just changed shows at once, and all else soon.
+        let draft = self.active_view == ActiveView::NewWorkspace;
+        let composer_text = if draft { &self.new_workspace.prompt } else { &self.composer_text };
         let place = {
             let mut hasher = std::hash::DefaultHasher::new();
+            draft.hash(&mut hasher);
+            if draft {
+                self.new_workspace.workspace_id.hash(&mut hasher);
+            }
             self.selected_workspace_id.hash(&mut hasher);
             self.selected_agent_id.hash(&mut hasher);
             self.aot_viewport_width.to_bits().hash(&mut hasher);
@@ -2068,7 +2096,7 @@ impl AppState {
         feed.stale |= had_events
             || urgent
             || feed.minute != self.frame_now_secs / 60
-            || feed.composer_text != self.composer_text;
+            || feed.composer_text != *composer_text;
         let waited = feed.built.map_or(Duration::MAX, |at| at.elapsed());
         if feed.stale && (urgent || waited >= LEAST_WAIT) {
             let input = self.build_aot_input_json(None, &[]);
@@ -2077,7 +2105,7 @@ impl AppState {
                 built: Some(Instant::now()),
                 place,
                 minute: self.frame_now_secs / 60,
-                composer_text: self.composer_text.clone(),
+                composer_text: composer_text.clone(),
                 stale: false,
                 answered: false,
             };
@@ -2156,6 +2184,19 @@ impl AppState {
             .map(|(_, path)| path)
             .unwrap_or(key);
         self.project_icon_for_cwd(dir)
+    }
+
+    pub fn paste_images(&mut self, images: impl IntoIterator<Item = PastedImage>) {
+        let target = match self.active_view {
+            ActiveView::NewWorkspace if !self.creating => &mut self.new_workspace_images,
+            ActiveView::Conversation if self.selected_agent_id.is_some() => &mut self.pasted_images,
+            _ => return,
+        };
+        for image in images {
+            target.push(image);
+            self.next_pasted_image_id += 1;
+            self.focus_composer = true;
+        }
     }
 
     /// Attaches raw image bytes (PNG/JPEG/WebP/GIF) as a composer thumbnail chip.
@@ -2605,6 +2646,28 @@ impl AppState {
         self.processes.set_active(active, ctx);
         let view = (active && self.active_view == ActiveView::Processes)
             .then(|| self.process_page.view());
+        let fs_mode = match view {
+            Some(ProcessView::Filesystem) => SampleMode::Live,
+            Some(ProcessView::Suggestions) => SampleMode::Slow,
+            _ => SampleMode::Idle,
+        };
+        let mut fs_stats = std::mem::take(&mut self.fs_stats);
+        fs_stats.set_mode(fs_mode, self, ctx);
+        let fs_changed = fs_stats.poll();
+        let prune_done = fs_stats.poll_prune();
+        self.fs_stats = fs_stats;
+        if let Some(res) = prune_done {
+            let msg = if !res.errors.is_empty() {
+                format!("Pruned {} ghost worktrees ({} error(s))", res.pruned, res.errors.len())
+            } else if res.pruned > 0 {
+                format!("Pruned {} ghost worktrees", res.pruned)
+            } else {
+                "No ghost worktrees pruned".to_owned()
+            };
+            self.show_toast(msg);
+            let wt_ctx = crate::fs_stats::WorktreeContext::from_state(self);
+            self.fs_stats.request_refresh(wt_ctx);
+        }
         if view.is_some() {
             self.folder_sizes.update(&self.agents, ctx);
         } else {
@@ -2638,6 +2701,8 @@ impl AppState {
         }
         if self.processes.poll() {
             self.refresh_busy_agents();
+            true
+        } else if fs_changed {
             true
         } else if !active || !self.config.show_cpu_use {
             // The total is at least that of the busiest agent or workspace.
@@ -2952,15 +3017,9 @@ impl AppState {
                     self.timelines.remove(&id);
                     agents_dirty = true;
                 }
-                DaemonEvent::AgentCreated(snap) => {
-                    let id = snap.id.clone();
-                    self.agents
-                        .insert(id.clone(), AgentEntry::from_snapshot(snap, None));
-                    if self.yolo_mode {
-                        self.auto_approve_agent_permissions(&id);
-                    }
+                DaemonEvent::AgentCreated { agent, error } => {
+                    let id = self.accept_new_agent(agent, error);
                     agents_dirty = true;
-                    self.new_workspace.sent();
                     if self.finish_creating() {
                         self.select_agent(id);
                     }
@@ -2979,18 +3038,8 @@ impl AppState {
                         }
                         continue;
                     }
-                    let prompt = self.new_workspace.prompt.clone();
-                    self.new_workspace.sent();
                     let agent_id = agent.map(|snap| {
-                        let id = snap.id.clone();
-                        if let Some(error) = &error {
-                            self.show_toast(format!("The message was not sent: {error}"));
-                            self.drafts.entry(id.clone()).or_default().text = prompt;
-                        }
-                        self.agents.insert(id.clone(), AgentEntry::from_snapshot(snap, None));
-                        if self.yolo_mode {
-                            self.auto_approve_agent_permissions(&id);
-                        }
+                        let id = self.accept_new_agent(snap, error);
                         self.active_agent_by_workspace.insert(ws_id.clone(), id.clone());
                         agents_dirty = true;
                         id
@@ -3480,10 +3529,28 @@ impl AppState {
             }
         }
         self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        self.tab_groups.prune(|id| self.agents.contains_key(id));
+        self.broadcast.prune(|id| self.agents.contains_key(id));
+        if let Some(mut layout) = self.split_layout.take() {
+            if layout.prune(|id| self.agents.contains_key(id)) {
+                let visible = layout.visible_agents();
+                self.split_layout = Some(layout);
+                for id in visible {
+                    if !self
+                        .timelines
+                        .get(&id)
+                        .is_some_and(|tl| tl.fetching || (tl.loaded && tl.current))
+                    {
+                        self.fetch_timeline(&id);
+                    }
+                }
+            }
+        }
         if self.show_right_explorer {
             self.refresh_explorer_for_selected();
         }
         self.open_view(view);
+        self.subscribe_timelines();
     }
 
     fn refresh_subscriptions(&mut self) {
@@ -3921,7 +3988,7 @@ impl AppState {
             if self.workspaces.contains_key(id) && self.selected_workspace_id.as_ref() != Some(id) {
                 self.select_workspace(id.clone());
             }
-        } else if self.new_workspace.prompt.is_empty() {
+        } else if self.new_workspace.prompt.is_empty() && self.new_workspace_images.is_empty() {
             self.use_project_in_view();
         }
         self.new_workspace.workspace_id = workspace_id;
@@ -4037,7 +4104,7 @@ impl AppState {
     }
 
     /// The folder of the new agent. Empty for a workspace without a project.
-    fn new_agent_folder(&self) -> &str {
+    pub fn new_agent_folder(&self) -> &str {
         let draft = &self.new_workspace;
         match draft.workspace_id.as_ref() {
             Some(id) => self.workspaces.get(id).map_or("", |ws| ws.directory()),
@@ -4245,6 +4312,9 @@ impl AppState {
         self.subagents = Subagents::default();
         self.open_tabs.clear();
         self.closed_tabs.clear();
+        self.tab_groups = TabGroupsState::default();
+        self.split_layout = None;
+        self.broadcast.clear();
         self.last_connected_hostname = None;
         self.selected_agent_id = None;
         self.sent_history.clear();
@@ -4262,6 +4332,8 @@ impl AppState {
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
         self.staged_switches.clear();
+        self.yolo_mode = false;
+        self.yolo_confirm_open = false;
         self.yolo_approved.clear();
         self.subscriptions = SubscriptionsStateView::default();
         self.aliases = AliasesState::default();
@@ -4328,7 +4400,7 @@ impl AppState {
 
     /// Closes a tab and selects its neighbour cleanly, fetching/subscribing it.
     pub fn close_tab(&mut self, id: &str) {
-        let visible_before = self.workspace_tabs();
+        let visible_before = self.visual_workspace_tabs();
         let vis_pos = visible_before.iter().position(|t| t == id);
         let parent_for_redirect = self
             .agents
@@ -4367,6 +4439,20 @@ impl AppState {
     fn drop_tab(&mut self, id: &str) {
         self.closed_tabs.insert(id.to_owned());
         self.open_tabs.retain(|t| t != id);
+        self.tab_groups.remove_tab(id);
+        self.broadcast.remove_target(id);
+        if let Some(mut layout) = self.split_layout.take() {
+            let mut keep_split = true;
+            while let Some(pane_id) = layout.pane_for_agent(id) {
+                if layout.close_pane(pane_id).is_some() {
+                    keep_split = false;
+                    break;
+                }
+            }
+            if keep_split {
+                self.split_layout = Some(layout);
+            }
+        }
         forget(&reading_key(id));
         if let Some(tl) = self.timelines.get_mut(id) {
             tl.current = false;
@@ -4399,7 +4485,7 @@ impl AppState {
 
     /// Closes every visible tab to the right of `anchor_id`.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
-        let tabs = self.workspace_tabs();
+        let tabs = self.visual_workspace_tabs();
         let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
             return;
         };
@@ -4420,10 +4506,364 @@ impl AppState {
         self.subscribe_timelines();
     }
 
-    /// Has the daemon send what changes in every open tab, so that none falls behind, and in what
-    /// Vibe Mode follows.
+    /// Visual tab order for the active workspace after grouping tabs beside their group chips.
+    pub fn visual_workspace_tabs(&self) -> Vec<String> {
+        self.tab_groups.visual_tabs(&self.workspace_tabs())
+    }
+
+    pub fn create_tab_group(
+        &mut self,
+        initial_tab: Option<String>,
+        name: Option<String>,
+    ) -> String {
+        self.tab_groups.create_group(initial_tab, name)
+    }
+
+    pub fn add_tab_to_group(&mut self, tab_id: &str, group_id: &str) {
+        self.tab_groups.add_tab(tab_id, group_id);
+    }
+
+    pub fn remove_tab_from_group(&mut self, tab_id: &str) {
+        self.tab_groups.remove_tab(tab_id);
+    }
+
+    pub fn toggle_tab_group_collapsed(&mut self, group_id: &str) {
+        self.tab_groups.toggle_collapsed(group_id);
+    }
+
+    pub fn rename_tab_group(&mut self, group_id: &str, name: String) {
+        self.tab_groups.rename(group_id, name);
+    }
+
+    pub fn set_tab_group_color(&mut self, group_id: &str, color: TabGroupColor) {
+        self.tab_groups.set_color(group_id, color);
+    }
+
+    pub fn ungroup_tabs(&mut self, group_id: &str) {
+        self.tab_groups.ungroup(group_id);
+    }
+
+    pub fn close_tab_group(&mut self, group_id: &str) {
+        let members = self
+            .tab_groups
+            .get(group_id)
+            .map(|g| g.members.clone())
+            .unwrap_or_default();
+        self.tab_groups.ungroup(group_id);
+        for id in members {
+            self.close_tab(&id);
+        }
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.split_layout.is_some()
+    }
+
+    pub fn split_visible_agents(&self) -> Vec<String> {
+        self.split_layout
+            .as_ref()
+            .map(SplitLayout::visible_agents)
+            .unwrap_or_default()
+    }
+
+    /// Picks the next open tab not already shown on screen, to populate a newly opened split pane.
+    fn next_unshown_tab(&self) -> Option<String> {
+        let shown: HashSet<String> = if let Some(layout) = &self.split_layout {
+            layout.visible_agents().into_iter().collect()
+        } else {
+            self.selected_agent_id.iter().cloned().collect()
+        };
+        let visual = self.visual_workspace_tabs();
+        if let Some(cur) = self.selected_agent_id.as_deref()
+            && let Some(pos) = visual.iter().position(|id| id == cur)
+        {
+            let mut after = visual[pos + 1..].iter().chain(&visual[..pos]);
+            if let Some(found) = after.find(|id| self.agents.contains_key(*id) && !shown.contains(*id)) {
+                return Some(found.clone());
+            }
+        }
+        visual
+            .into_iter()
+            .chain(self.open_tabs.iter().cloned())
+            .find(|id| self.agents.contains_key(id) && !shown.contains(id))
+    }
+
+    fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {
+        self.closed_tabs.remove(agent_id);
+        if !self.open_tabs.contains(&agent_id.to_owned()) {
+            self.open_tabs.push(agent_id.to_owned());
+        }
+        if !self
+            .timelines
+            .get(agent_id)
+            .is_some_and(|tl| tl.fetching || (tl.loaded && tl.current))
+        {
+            self.fetch_timeline(agent_id);
+        }
+    }
+
+    /// Splits the active conversation pane along `axis` with `target_agent` (or the next unshown tab).
+    pub fn split_active(&mut self, axis: SplitAxis, target_agent: Option<String>) {
+        self.active_view = ActiveView::Conversation;
+        let second = target_agent
+            .filter(|id| self.agents.contains_key(id))
+            .or_else(|| self.next_unshown_tab());
+        if let Some(layout) = &mut self.split_layout {
+            let active = layout.active_pane;
+            layout.split_pane(active, axis, second.clone());
+        } else {
+            let first = self.selected_agent_id.clone();
+            self.split_layout = Some(SplitLayout::new_split(first, second.clone(), axis));
+        }
+        if let Some(id) = second {
+            self.ensure_agent_loaded_for_pane(&id);
+            self.sync_selection_to_active_pane();
+        }
+        self.subscribe_timelines();
+    }
+
+    /// Splits a specific pane `pane_id` along `axis`.
+    pub fn split_pane(&mut self, pane_id: u64, axis: SplitAxis, target_agent: Option<String>) {
+        self.active_view = ActiveView::Conversation;
+        let second = target_agent
+            .filter(|id| self.agents.contains_key(id))
+            .or_else(|| self.next_unshown_tab());
+        if let Some(layout) = &mut self.split_layout {
+            layout.split_pane(pane_id, axis, second.clone());
+            if let Some(id) = second {
+                self.ensure_agent_loaded_for_pane(&id);
+            }
+            self.sync_selection_to_active_pane();
+            self.subscribe_timelines();
+        } else {
+            self.split_active(axis, second);
+        }
+    }
+
+    /// Opens two or more agents together in an evenly divided split layout along `axis`.
+    pub fn split_agents(&mut self, agents: Vec<String>, axis: SplitAxis) {
+        let mut valid = Vec::new();
+        for id in agents {
+            if self.agents.contains_key(&id) && !valid.contains(&id) {
+                valid.push(id);
+            }
+        }
+        if valid.len() < 2 {
+            self.show_toast("Need at least two open tabs to split");
+            return;
+        }
+        let Some(layout) = SplitLayout::from_agents(&valid, axis) else {
+            return;
+        };
+        self.active_view = ActiveView::Conversation;
+        self.split_layout = Some(layout);
+        for id in &valid {
+            self.ensure_agent_loaded_for_pane(id);
+        }
+        self.sync_selection_to_active_pane();
+        self.subscribe_timelines();
+    }
+
+    /// Focuses `pane_id` in the active split layout and points the composer at its agent.
+    pub fn focus_split_pane(&mut self, pane_id: u64) {
+        let Some(layout) = &mut self.split_layout else {
+            return;
+        };
+        if layout.active_pane == pane_id {
+            return;
+        }
+        layout.active_pane = pane_id;
+        self.sync_selection_to_active_pane();
+    }
+
+    /// Cycles focus across split panes by `delta` (+1 or -1).
+    pub fn focus_next_split_pane(&mut self, delta: isize) {
+        let Some(layout) = &mut self.split_layout else {
+            return;
+        };
+        layout.focus_step(delta);
+        self.sync_selection_to_active_pane();
+    }
+
+    /// Assigns `agent_id` to a specific split pane and focuses it.
+    pub fn set_split_pane_agent(&mut self, pane_id: u64, agent_id: String) {
+        if !self.agents.contains_key(&agent_id) {
+            return;
+        }
+        if let Some(layout) = &mut self.split_layout {
+            layout.set_pane_agent(pane_id, Some(agent_id.clone()));
+            layout.active_pane = pane_id;
+        }
+        self.ensure_agent_loaded_for_pane(&agent_id);
+        self.sync_selection_to_active_pane();
+        self.subscribe_timelines();
+    }
+
+    /// Closes a split pane, exiting split mode if fewer than two panes remain.
+    pub fn close_split_pane(&mut self, pane_id: u64) {
+        let Some(mut layout) = self.split_layout.take() else {
+            return;
+        };
+        if let Some(remaining) = layout.close_pane(pane_id) {
+            if let Some(id) = remaining.filter(|id| self.agents.contains_key(id)) {
+                self.select_agent(id);
+            }
+        } else {
+            self.split_layout = Some(layout);
+            self.sync_selection_to_active_pane();
+        }
+        self.subscribe_timelines();
+    }
+
+    /// Exits split mode, keeping the active pane's agent (or `keep_agent` if provided).
+    pub fn unsplit_all(&mut self, keep_agent: Option<String>) {
+        let active = keep_agent.or_else(|| {
+            self.split_layout
+                .as_ref()
+                .and_then(|l| l.active_agent().map(ToOwned::to_owned))
+        });
+        self.split_layout = None;
+        if let Some(id) = active.filter(|id| self.agents.contains_key(id)) {
+            self.select_agent(id);
+        }
+        self.subscribe_timelines();
+    }
+
+    /// Synchronizes `selected_agent_id` and drafts with the active pane of `split_layout`.
+    fn sync_selection_to_active_pane(&mut self) {
+        let target = self
+            .split_layout
+            .as_ref()
+            .and_then(|l| l.active_agent().map(ToOwned::to_owned));
+        let Some(agent_id) = target.filter(|id| self.agents.contains_key(id)) else {
+            return;
+        };
+        let prev = self.selected_agent_id.clone();
+        if prev.as_deref() == Some(agent_id.as_str()) {
+            return;
+        }
+        self.swap_draft(prev.as_deref(), Some(&agent_id));
+        self.history_cursor = None;
+        self.history_saved_draft.clear();
+        self.viewing_provider_subagent = None;
+        self.selected_agent_id = Some(agent_id.clone());
+        self.tab_groups.expand_for_tab(&agent_id);
+        self.ensure_provider_subagents_listed(&agent_id);
+        if let Some(ws_id) = self
+            .agents
+            .get(&agent_id)
+            .and_then(|a| a.snapshot.workspace_id.clone())
+        {
+            self.selected_workspace_id = Some(ws_id.clone());
+            self.active_agent_by_workspace
+                .insert(ws_id, agent_id.clone());
+        }
+        if let Some(entry) = self.agents.get_mut(&agent_id)
+            && entry.snapshot.requires_attention.unwrap_or(false)
+        {
+            entry.snapshot.requires_attention = Some(false);
+            self.send_cmd(UiCommand::ClearAttention {
+                agent_id: agent_id.clone(),
+            });
+        }
+        if self.show_right_explorer {
+            self.refresh_explorer_for_selected();
+        }
+    }
+
+    pub fn toggle_broadcast_target(&mut self, agent_id: &str) {
+        if !self.agents.contains_key(agent_id) {
+            return;
+        }
+        let current = self.selected_agent_id.clone();
+        self.broadcast
+            .toggle_target(agent_id, current.as_deref());
+        self.subscribe_timelines();
+    }
+
+    pub fn set_broadcast_targets(&mut self, targets: Vec<String>) {
+        let valid: Vec<String> = targets
+            .into_iter()
+            .filter(|id| self.agents.contains_key(id))
+            .collect();
+        self.broadcast.set_targets(valid);
+        self.subscribe_timelines();
+    }
+
+    pub fn broadcast_to_group(&mut self, group_id: &str) {
+        let members: Vec<String> = self
+            .tab_groups
+            .get(group_id)
+            .map(|g| g.members.clone())
+            .unwrap_or_default();
+        self.set_broadcast_targets(members);
+        let count = self.broadcast.targets.len();
+        if count == 0 {
+            return;
+        }
+        self.focus_composer = true;
+        self.show_toast(format!("Multi-send targeting {}", plural(count, "tab")));
+    }
+
+    pub fn broadcast_to_split_panes(&mut self) {
+        let targets = self.split_visible_agents();
+        self.set_broadcast_targets(targets);
+        let count = self.broadcast.targets.len();
+        if count == 0 {
+            return;
+        }
+        self.focus_composer = true;
+        self.show_toast(format!("Multi-send targeting {}", plural(count, "split pane")));
+    }
+
+    pub fn broadcast_to_open_tabs(&mut self) {
+        let targets = self.visual_workspace_tabs();
+        self.set_broadcast_targets(targets);
+        let count = self.broadcast.targets.len();
+        if count == 0 {
+            return;
+        }
+        self.focus_composer = true;
+        self.show_toast(format!("Multi-send targeting {}", plural(count, "tab")));
+    }
+
+    pub fn clear_broadcast(&mut self) {
+        self.broadcast.clear();
+    }
+
+    pub fn broadcast_valid_targets(&self) -> Vec<String> {
+        if !self.broadcast.active {
+            return Vec::new();
+        }
+        self.broadcast
+            .targets
+            .iter()
+            .filter(|id| self.agents.contains_key(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Has the daemon send what changes in every open tab, split pane, and broadcast target, and in
+    /// what Vibe Mode follows.
     pub fn subscribe_timelines(&self) {
-        let agent_ids = self.open_tabs.iter().chain(&self.vibe.following).cloned().collect();
+        let mut agent_ids = self.open_tabs.clone();
+        for id in self.split_visible_agents() {
+            if !agent_ids.contains(&id) {
+                agent_ids.push(id);
+            }
+        }
+        if self.broadcast.active {
+            for id in &self.broadcast.targets {
+                if self.agents.contains_key(id) && !agent_ids.contains(id) {
+                    agent_ids.push(id.clone());
+                }
+            }
+        }
+        for id in &self.vibe.following {
+            if !agent_ids.contains(id) {
+                agent_ids.push(id.clone());
+            }
+        }
         self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
     }
 
@@ -4581,6 +5021,16 @@ impl AppState {
     /// Instant optimistic agent selection (zero-lag click-to-pixel) with per-agent draft isolation.
     pub fn select_agent(&mut self, agent_id: String) {
         self.closed_tabs.remove(&agent_id);
+        self.tab_groups.expand_for_tab(&agent_id);
+        if let Some(layout) = &mut self.split_layout {
+            if layout.active_agent() != Some(agent_id.as_str()) {
+                if let Some(pane) = layout.pane_for_agent(&agent_id) {
+                    layout.active_pane = pane;
+                } else {
+                    layout.set_pane_agent(layout.active_pane, Some(agent_id.clone()));
+                }
+            }
+        }
         let prev = self.selected_agent_id.clone();
         self.swap_draft(prev.as_deref(), Some(&agent_id));
         self.history_cursor = None;
@@ -4802,14 +5252,26 @@ impl AppState {
             }
         }
 
-        let Some(agent_id) = self.selected_agent_id.clone() else {
-            return;
+        let targets: Vec<String> = if self.broadcast.active {
+            let valid = self.broadcast_valid_targets();
+            if valid.is_empty() {
+                self.selected_agent_id.iter().cloned().collect()
+            } else {
+                valid
+            }
+        } else {
+            self.selected_agent_id.iter().cloned().collect()
         };
-        if !self.composer_text.trim().is_empty() {
-            let raw = self.composer_text.trim().to_owned();
-            let hist = self.sent_history.entry(agent_id.clone()).or_default();
-            if hist.last().map(String::as_str) != Some(raw.as_str()) {
-                hist.push(raw);
+        if targets.is_empty() {
+            return;
+        }
+        let raw_trimmed = self.composer_text.trim().to_owned();
+        if !raw_trimmed.is_empty() {
+            for target_id in &targets {
+                let hist = self.sent_history.entry(target_id.clone()).or_default();
+                if hist.last().map(String::as_str) != Some(raw_trimmed.as_str()) {
+                    hist.push(raw_trimmed.clone());
+                }
             }
         }
         let draft = ComposerDraft {
@@ -4823,6 +5285,30 @@ impl AppState {
             .drain(..)
             .map(|im| (im.base64_png, "image/png".to_owned()))
             .collect();
+        let multi_count = targets.len();
+        for target_id in targets {
+            self.dispatch_message_to_agent(
+                target_id,
+                text.clone(),
+                images.clone(),
+                draft.clone(),
+                behavior,
+            );
+        }
+        if multi_count > 1 {
+            self.subscribe_timelines();
+            self.show_toast(format!("Sent to {}", plural(multi_count, "tab")));
+        }
+    }
+
+    fn dispatch_message_to_agent(
+        &mut self,
+        agent_id: String,
+        text: String,
+        images: Vec<(String, String)>,
+        draft: ComposerDraft,
+        behavior: SendBehavior,
+    ) {
         let client_message_id = format!("ui-msg-{}", self.client_msg_seq);
         self.client_msg_seq += 1;
         let staged_switch = self.staged_switches.remove(&agent_id).filter(|sw| {
@@ -4944,8 +5430,31 @@ impl AppState {
         self.staged_switches.remove(agent_id);
     }
 
-    /// Sends the New workspace page. It keeps its text until the daemon has made the agent.
-    pub fn create_new_agent(&mut self) {
+    /// If only the first message failed, keep it in the new agent's chat for retry.
+    fn accept_new_agent(&mut self, agent: AgentSnapshot, error: Option<String>) -> String {
+        let id = agent.id.clone();
+        self.agents.insert(id.clone(), AgentEntry::from_snapshot(agent, None));
+        if self.yolo_mode {
+            self.auto_approve_agent_permissions(&id);
+        }
+        let draft = &mut self.new_workspace;
+        draft.title.clear();
+        draft.branch_name.clear();
+        draft.ref_name = None;
+        draft.worktree_action = WorktreeAction::default();
+        let message = ComposerDraft {
+            text: std::mem::take(&mut draft.prompt),
+            images: std::mem::take(&mut self.new_workspace_images),
+        };
+        if let Some(error) = error {
+            self.show_toast(format!("The message was not sent: {error}"));
+            self.drafts.insert(id.clone(), message);
+        }
+        id
+    }
+
+    /// Keeps the first message until the daemon has made the agent.
+    pub fn create_new_agent(&mut self, ctx: &egui::Context) {
         if self.creating {
             return;
         }
@@ -4955,12 +5464,21 @@ impl AppState {
         }
         let cwd = self.new_agent_folder().to_owned();
         let mut prompt = self.new_workspace.prompt.trim().to_owned();
-        if self.use_builtin_aliases() {
-            match expand_draft_alias(&self.aliases.aliases, &prompt) {
-                Some(Ok(expanded)) => prompt = expanded,
-                Some(Err(error)) => return self.show_toast(error),
-                None => {}
+        if self.use_draft_aliases()
+            && let Some(expansion) = expand_draft_alias(&self.aliases.aliases, &prompt)
+        {
+            match expansion {
+                Ok(expanded) => prompt = expanded,
+                Err(error) => return self.show_toast(error),
             }
+        } else if let Some((plugin_id, command)) = self.plugin_command_in(&prompt) {
+            if !self.new_workspace_images.is_empty() {
+                return self.show_toast("This plugin command cannot take images. Remove them to run it.");
+            }
+            self.dispatch_aot_event(&plugin_id, &command, ctx);
+            self.new_workspace.prompt.clear();
+            self.focus_composer = true;
+            return;
         }
         let subscription_account_id = self.new_workspace.subscription_account_id.clone().filter(|id| {
             self.use_builtin_subscriptions()
@@ -4984,6 +5502,9 @@ impl AppState {
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
             subscription_account_id,
             initial_prompt: Some(prompt).filter(|prompt| !prompt.is_empty()),
+            images: self.new_workspace_images.iter()
+                .map(|image| (image.base64_png.clone(), "image/png".to_owned()))
+                .collect(),
         };
 
         self.creating = true;
@@ -5419,6 +5940,19 @@ mod tests {
         state.selected_agent_id = Some("a".into());
         state.feed_aot_plugins(&ctx, false);
         assert!(!Arc::ptr_eq(&second, &state.aot_feed.input));
+
+        state.composer_text = "chat".into();
+        state.open_new_agent_in_workspace(Some("w".into()));
+        state.new_workspace.prompt = "/shot".into();
+        state.feed_aot_plugins(&ctx, false);
+        let input: serde_json::Value = serde_json::from_str(&state.aot_feed.input).unwrap();
+        assert!(input["agentId"].is_null());
+        assert_eq!(input["workspaceId"], "w");
+        assert_eq!(input["composerText"], "/shot");
+        let effect = crate::plugin_aot::PluginEffect::SetComposerText { text: "expanded".into() };
+        state.apply_aot_effects("p", vec![effect], &ctx);
+        assert_eq!(state.new_workspace.prompt, "expanded");
+        assert_eq!(state.composer_text, "chat");
     }
 
     #[test]
@@ -5555,8 +6089,16 @@ mod tests {
         assert!(state.lists_compiled("something-else"));
         state.config.builtin_plugin_uis.aliases = false;
         assert!(state.lists_compiled("paseo-alias"));
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: "paseo-alias".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        assert!(state.use_draft_aliases());
         state.config.experimental_aot_plugins = false;
         assert!(!state.lists_compiled("paseo-alias"));
+        assert!(!state.use_draft_aliases());
     }
 
     #[test]
@@ -6518,6 +7060,7 @@ mod tests {
 
     #[test]
     fn create_new_agent_forwards_thinking_and_valid_subscription_account() {
+        let ctx = egui::Context::default();
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let (_events, event_rx) = crossbeam_channel::unbounded();
         let mut state = AppState::new(
@@ -6551,7 +7094,7 @@ mod tests {
             prompt: "hello".into(),
             ..Default::default()
         };
-        state.create_new_agent();
+        state.create_new_agent(&ctx);
         let first = match sent.try_recv().unwrap() {
             UiCommand::CreateWorkspace(ws) => ws.agent.expect("initial agent"),
             other => panic!("expected CreateWorkspace, got {other:?}"),
@@ -6566,7 +7109,7 @@ mod tests {
         state.creating = false;
         state.new_workspace.workspace_id = Some("wks_existing".into());
         state.new_workspace.subscription_account_id = Some("off".into());
-        state.create_new_agent();
+        state.create_new_agent(&ctx);
         let second = match sent.try_recv().unwrap() {
             UiCommand::CreateAgent(p) => p,
             other => panic!("expected CreateAgent, got {other:?}"),
@@ -6594,13 +7137,18 @@ mod tests {
             provider: "claude".into(),
             cwd: "/repo".into(),
             placement: WorkspacePlacement::NoProject,
-            prompt: "hello".into(),
+            prompt: "/shot this".into(),
             ..Default::default()
         };
+        state.aliases.aliases.insert("shot".into(), "Describe {args}".into());
+        let image = egui::ColorImage::new([1, 1], vec![egui::Color32::BLUE]);
+        let pasted = crate::clipboard::pasted_image_from_color_image(1, &image).unwrap();
+        let data = pasted.base64_png.clone();
+        state.paste_images([pasted]);
         let mut answer = |state: &mut AppState, event| {
-            state.create_new_agent();
+            state.create_new_agent(&ctx);
             assert!(state.creating);
-            state.create_new_agent();
+            state.create_new_agent(&ctx);
             let asked = sent.try_recv().expect("a request");
             assert!(sent.try_recv().is_err(), "a second Enter asks once");
             events.send(event).unwrap();
@@ -6616,8 +7164,14 @@ mod tests {
         };
         // The old folder of a draft must not tie a workspace without a project to it.
         assert!(matches!(params.source, WorkspaceSource::ManagedDirectory));
+        let request = crate::protocol::build_workspace_create("first", &params);
+        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        let agent = &request["message"]["agent"];
+        assert_eq!(agent["initialPrompt"], "Describe this");
+        assert_eq!(agent["images"], json!([{ "data": data, "mimeType": "image/png" }]));
         assert_eq!(params.agent.expect("an agent").cwd, "");
-        assert_eq!(state.new_workspace.prompt, "hello");
+        assert_eq!(state.new_workspace.prompt, "/shot this");
+        assert_eq!(state.new_workspace_images[0].base64_png, data);
         assert!(state.focus_composer);
 
         let workspace = json!({ "id": "w", "name": "New", "workspaceDirectory": "/work/w" });
@@ -6625,13 +7179,45 @@ mod tests {
         let error = Some("not signed in".into());
         answer(&mut state, DaemonEvent::WorkspaceCreated { workspace, agent: None, error });
         assert_eq!(state.starts_agent_in(), Some("w"));
-        assert_eq!(state.new_workspace.prompt, "hello");
+        assert_eq!(state.new_workspace.prompt, "/shot this");
+        assert_eq!(state.new_workspace_images.len(), 1);
 
         let snap = crate::protocol::AgentSnapshot { id: "a".into(), ..Default::default() };
-        let asked = answer(&mut state, DaemonEvent::AgentCreated(snap));
-        assert!(matches!(asked, UiCommand::CreateAgent(params) if params.cwd == "/work/w"));
+        let asked = answer(&mut state, DaemonEvent::AgentCreated { agent: snap, error: None });
+        assert!(matches!(asked, UiCommand::CreateAgent(params)
+            if params.cwd == "/work/w" && params.images[0].0 == data));
         assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
         assert_eq!(state.new_workspace.prompt, "");
+        assert!(state.new_workspace_images.is_empty());
+        assert!(state.pasted_images.is_empty());
+    }
+
+    #[test]
+    fn a_refused_first_message_moves_with_its_image_into_the_new_chat() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.select_agent("previous".into());
+        state.composer_text = "previous draft".into();
+        state.open_new_agent_in_workspace(None);
+        state.new_workspace.prompt = "describe this".into();
+        let image = egui::ColorImage::new([1, 1], vec![egui::Color32::BLUE]);
+        state.paste_images([crate::clipboard::pasted_image_from_color_image(1, &image).unwrap()]);
+        let agent = AgentSnapshot { id: "new".into(), ..Default::default() };
+        let id = state.accept_new_agent(agent, Some("refused".into()));
+        state.select_agent(id);
+        assert_eq!(state.composer_text, "describe this");
+        assert_eq!(state.pasted_images.len(), 1);
+        assert!(state.new_workspace.prompt.is_empty());
+        assert!(state.new_workspace_images.is_empty());
+        state.select_agent("previous".into());
+        assert_eq!(state.composer_text, "previous draft");
+        assert!(state.pasted_images.is_empty());
     }
 
     #[test]
@@ -6760,5 +7346,201 @@ mod tests {
                 .iter()
                 .any(|p| p.id == "after-off")
         );
+    }
+
+    #[test]
+    fn broadcast_sends_same_message_to_multiple_tabs_at_once() {
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.client = Some(DaemonClientHandle {
+            cmd_tx,
+            event_rx,
+        });
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        for id in ["a1", "a2", "a3"] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                status: "idle".into(),
+                title: Some(format!("Agent {id}")),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("a1".into());
+        state.select_agent("a2".into());
+        state.select_agent("a3".into());
+
+        // Group a1 and a3, then broadcast to the group.
+        let gid = state.create_tab_group(Some("a1".into()), Some("Review".into()));
+        state.add_tab_to_group("a3", &gid);
+        state.broadcast_to_group(&gid);
+        assert!(state.broadcast.active);
+        assert_eq!(state.broadcast_valid_targets(), vec!["a1", "a3"]);
+
+        // Drain subscribe/fetch commands before sending.
+        while cmd_rx.try_recv().is_ok() {}
+
+        state.composer_text = "Run the tests".into();
+        state.send_composer_message();
+        assert!(state.composer_text.is_empty());
+
+        let mut sent_messages: Vec<(String, String, String)> = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let UiCommand::SendMessage {
+                agent_id,
+                text,
+                client_message_id,
+                ..
+            } = cmd
+            {
+                sent_messages.push((agent_id, text, client_message_id));
+            }
+        }
+        assert_eq!(sent_messages.len(), 2);
+        assert_eq!(sent_messages[0].0, "a1");
+        assert_eq!(sent_messages[0].1, "Run the tests");
+        assert_eq!(sent_messages[1].0, "a3");
+        assert_eq!(sent_messages[1].1, "Run the tests");
+        assert_ne!(sent_messages[0].2, sent_messages[1].2);
+        assert_eq!(state.agents["a1"].snapshot.status, "running");
+        assert_eq!(state.agents["a2"].snapshot.status, "idle");
+        assert_eq!(state.agents["a3"].snapshot.status, "running");
+    }
+
+    #[test]
+    fn split_panes_and_tab_grouping_sync_selection_and_cleanup() {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        for id in ["a1", "a2", "a3"] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                workspace_id: Some("ws1".into()),
+                title: Some(format!("Agent {id}")),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("a1".into());
+        state.select_agent("a2".into());
+        state.select_agent("a3".into());
+        state.select_agent("a1".into());
+
+        // Grouping a1 and a3 puts them adjacent in visual tab order.
+        let gid = state.create_tab_group(Some("a1".into()), Some("Pair".into()));
+        state.add_tab_to_group("a3", &gid);
+        let visual = state.visual_workspace_tabs();
+        let p1 = visual.iter().position(|id| id == "a1").unwrap();
+        let p3 = visual.iter().position(|id| id == "a3").unwrap();
+        assert_eq!(p1 + 1, p3);
+
+        // Collapsing then selecting a grouped tab expands the group.
+        state.toggle_tab_group_collapsed(&gid);
+        assert!(state.tab_groups.get(&gid).unwrap().collapsed);
+        state.select_agent("a3".into());
+        assert!(!state.tab_groups.get(&gid).unwrap().collapsed);
+
+        // Split horizontally, then vertically, then cycle focus and close panes.
+        state.split_active(SplitAxis::Horizontal, None);
+        assert!(state.is_split());
+        assert_eq!(state.split_visible_agents().len(), 2);
+
+        state.split_active(SplitAxis::Vertical, None);
+        assert_eq!(state.split_visible_agents().len(), 3);
+
+        let before_sel = state.selected_agent_id.clone();
+        state.focus_next_split_pane(1);
+        assert_ne!(state.selected_agent_id, before_sel);
+
+        // Closing a tab shown in a split pane removes that pane cleanly.
+        let closing = state.selected_agent_id.clone().unwrap();
+        state.close_tab(&closing);
+        assert!(state.is_split());
+        assert_eq!(state.split_visible_agents().len(), 2);
+
+        state.unsplit_all(None);
+        assert!(!state.is_split());
+        assert!(state.selected_agent_id.is_some());
+    }
+
+    #[test]
+    fn switching_hosts_clears_yolo_authority_and_deduplication() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://host-a/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.on_agents = OnAgents::Nothing;
+        let req = |id: &str| -> crate::protocol::AgentPermissionRequest {
+            serde_json::from_value(json!({ "id": id, "kind": "tool", "name": "Bash" })).unwrap()
+        };
+        let take_responses = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>| {
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .filter(|cmd| matches!(cmd, UiCommand::RespondPermission { .. }))
+                .count()
+        };
+
+        state.agents.insert(
+            "a1".into(),
+            AgentEntry::from_snapshot(
+                crate::protocol::AgentSnapshot {
+                    id: "a1".into(),
+                    pending_permissions: Some(vec![req("req-1")]),
+                    ..Default::default()
+                },
+                None,
+            ),
+        );
+        state.enable_yolo_mode();
+        assert!(state.yolo_mode);
+        assert_eq!(take_responses(&mut sent), 1);
+
+        // Switching hosts clears YOLO authority, pending confirm dialog, and deduplication keys.
+        state.yolo_confirm_open = true;
+        state.clear_host_state();
+        assert!(!state.yolo_mode);
+        assert!(!state.yolo_confirm_open);
+
+        // A request with the same agent/request ID on the new host must wait for approval,
+        // and must not be silently skipped by stale deduplication if YOLO is later re-enabled.
+        events
+            .send(DaemonEvent::AgentUpsert(
+                crate::protocol::AgentSnapshot {
+                    id: "a1".into(),
+                    pending_permissions: Some(vec![req("req-1")]),
+                    ..Default::default()
+                },
+                None,
+            ))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(take_responses(&mut sent), 0);
+        assert_eq!(state.agents["a1"].snapshot.pending_permissions.as_deref().unwrap().len(), 1);
+
+        state.enable_yolo_mode();
+        assert_eq!(take_responses(&mut sent), 1);
     }
 }

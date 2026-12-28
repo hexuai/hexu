@@ -234,15 +234,7 @@ impl SidebarTrailing {
     }
 }
 
-/// What a workspace goes by in the sidebar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WorkspaceNames {
-    #[default]
-    Title,
-    /// The title where there is no branch.
-    Branch,
-}
+pub use crate::protocol::WorkspaceNames;
 
 impl WorkspaceNames {
     pub const ALL: [Self; 2] = [Self::Title, Self::Branch];

@@ -2,6 +2,22 @@
 
 use serde_json::{Value, json};
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum CommandTarget {
+    Agent(String),
+    Draft {
+        provider: String,
+        cwd: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thinking_option_id: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     /// The messages waiting for an agent, and every change of them from now on.
@@ -10,8 +26,7 @@ pub enum Ask {
     WithdrawQueued { agent_id: String, message_id: String, edit: bool },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
-    /// The slash commands of an agent.
-    Commands { agent_id: String },
+    Commands(CommandTarget),
     /// Files and folders in `cwd` that match `query`.
     Files { cwd: String, query: String },
     /// Where the history of an agent has `query`, from `cursor` on.
@@ -41,9 +56,14 @@ impl Ask {
                 "messageId": message_id,
                 "activeTurnBehavior": if *interrupt { "interrupt" } else { "steer" },
             }),
-            Self::Commands { agent_id } => json!({
+            Self::Commands(CommandTarget::Agent(agent_id)) => json!({
                 "type": "list_commands_request",
                 "agentId": agent_id,
+            }),
+            Self::Commands(draft @ CommandTarget::Draft { .. }) => json!({
+                "type": "list_commands_request",
+                "agentId": "",
+                "draftConfig": draft,
             }),
             Self::Files { cwd, query } => json!({
                 "type": "directory_suggestions_request",

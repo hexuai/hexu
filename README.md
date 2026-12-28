@@ -34,6 +34,9 @@ tp remove        # delete the release and the paseo link; ~/.paseo and tp stay
 `tpui` is a native desktop client for Paseo, in development and not in the releases yet. The
 screenshots show demo data.
 
+[TPUI mobile](native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
+The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit shell.
+
 ![A conversation with its tool calls, tasks and background work](docs/tpui-chat.png)
 
 **Resources** shows the CPU, memory and disk use of every process that agents, terminals and
@@ -54,6 +57,10 @@ for you, and J goes to it. A chord that resolves is a finished turn, and silence
 Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
 other message box takes dictation too, with Ctrl+D or its microphone button. **YOLO mode is on in
 Vibe mode**, so whatever the agents want permission for is approved. Leaving puts it back as it was.
+
+Press **P** or flip the **Potato** switch for a [low-power front panel](docs/tpui-vibe-potato.png).
+Each lamp column follows one agent. Click its numbered switch or name to select it. Press **P** to return to the
+record. Vibe mode remembers your choice.
 
 ![A record with a groove for each agent and a mark for everything it did](docs/tpui-vibe.png)
 

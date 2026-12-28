@@ -5,11 +5,27 @@
 //! exits.
 
 use crossbeam_channel::{Receiver, Sender};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+/// Number of historical samples kept for live Resources performance graphs (~2 min at 2s).
+pub const PERF_HISTORY_LEN: usize = 60;
+
+/// One point in the live Resources CPU / Memory / Disk graph history.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PerfSample {
+    /// Total CPU percent across all tracked processes (100 = 1 core).
+    pub cpu: f32,
+    /// Total resident memory in bytes.
+    pub memory: u64,
+    /// Total disk read bytes/s.
+    pub disk_read: u64,
+    /// Total disk write bytes/s.
+    pub disk_write: u64,
+}
 
 const INTERVAL: Duration = Duration::from_secs(2);
 /// CPU use needs two samples. The second one follows the first after this long.
@@ -524,6 +540,8 @@ struct Signal {
 /// Samples processes on a thread of its own while something shows them.
 pub struct ProcessMonitor {
     pub snapshot: ProcessSnapshot,
+    /// Fixed-capacity ring buffer of recent totals for live performance graphs.
+    pub history: VecDeque<PerfSample>,
     /// Counts changes to `snapshot`.
     pub revision: u64,
     signal: Arc<Signal>,
@@ -537,6 +555,7 @@ impl Default for ProcessMonitor {
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
         Self {
             snapshot: ProcessSnapshot::default(),
+            history: VecDeque::with_capacity(PERF_HISTORY_LEN),
             revision: 0,
             signal: Arc::default(),
             samples: None,
@@ -547,6 +566,11 @@ impl Default for ProcessMonitor {
 }
 
 impl ProcessMonitor {
+    #[inline]
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
     /// Whether the daemon on `hostname` starts its processes on this computer.
     pub fn runs_here(&self, hostname: &str) -> bool {
         let short = |name: &str| name.split('.').next().unwrap_or("").to_ascii_lowercase();
@@ -578,6 +602,7 @@ impl ProcessMonitor {
         }
         if !active {
             self.snapshot = ProcessSnapshot::default();
+            self.history.clear();
             self.revision += 1;
         }
     }
@@ -596,6 +621,16 @@ impl ProcessMonitor {
         if !self.active {
             return false;
         }
+        let sample = PerfSample {
+            cpu: latest.processes.iter().map(|p| p.cpu).sum(),
+            memory: latest.processes.iter().map(|p| p.memory).sum(),
+            disk_read: latest.processes.iter().map(|p| p.disk.read).sum(),
+            disk_write: latest.processes.iter().map(|p| p.disk.written).sum(),
+        };
+        if self.history.len() == PERF_HISTORY_LEN {
+            self.history.pop_front();
+        }
+        self.history.push_back(sample);
         self.snapshot = latest;
         self.revision += 1;
         true

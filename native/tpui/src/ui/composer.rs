@@ -6,21 +6,19 @@ use crate::plugins::{
     DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
     expand_draft_alias,
 };
-use crate::protocol::{AgentMode, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
+use crate::protocol::{AgentMode, AgentStatus, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
     AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name, relative_time,
 };
+use crate::tabs_layout::SplitAxis;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::completions::Completions;
 use crate::ui::{overview, pull_request, queue};
+use crate::ui::completions::Completions;
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill,
-    menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu,
-    model_menu_width, muted, neutral_fill, paint_icon, paint_spinner, paint_truncated_text, row_galley_top,
-    select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
 };
 use egui::{
     Align, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -185,7 +183,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let mut new_thinking: Option<Option<String>> = None;
     let mut new_sub_account: Option<Option<String>> = None;
     let mut toggle_daybreak: Option<bool> = None;
-    let mut remove_image_idx: Option<usize> = None;
 
     // Live alias expansion preview (from `paseo-alias`)
     let alias_preview = state
@@ -214,8 +211,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     };
 
     let mut pill_action = None;
+    let mut broadcast_action: Option<BroadcastAction> = None;
+    let broadcast_targets = state.broadcast_valid_targets();
+    let broadcast_count = broadcast_targets.len();
 
-    let in_overview = overview::is_shown(state, ui.available_width());
+    let in_overview = !state.is_split() && overview::is_shown(state, ui.available_width());
     let column = composer_column(ui, state);
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -231,7 +231,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
             );
             pills.spacing_mut().item_spacing = Vec2::splat(6.0);
-            link = show_agent_links(&mut pills, state, &p, &agent_id, in_overview);
+            link = show_agent_links(&mut pills, state, &p, &agent_id);
             pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
             if let Some(ref sw) = staged_switch {
                 cancel_staged_switch =
@@ -308,10 +308,15 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 show_alias_preview(ui, &p, preview);
             }
             show_dictation_strip(ui, state, &p);
+            if state.broadcast.active && !broadcast_targets.is_empty() {
+                if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {
+                    broadcast_action = Some(act);
+                }
+            }
             let frame = composer_frame(&p, is_focused, pad_v)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    remove_image_idx = show_attachments(ui, state, &p);
+                    show_attachments(ui, &mut state.pasted_images, &p);
                     let keys = show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
                     trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
@@ -320,35 +325,23 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         Vec2::new(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
                     let (bar, _) = ui.allocate_exact_size(bar_size, Sense::hover());
                     let cy = bar.center().y;
-                    let attach = IconButton::new(Icon::Plus, "Attach an image from the clipboard")
-                        .shortcut("Ctrl+V")
-                        .show_at(
-                            ui,
-                            &p,
-                            Pos2::new(bar.left() + 14.0, cy),
-                            composer_id.with("attach"),
-                        );
-                    if attach.clicked() {
-                        let next_id = state.next_pasted_image_id;
-                        if let Some(img) = crate::clipboard::read_clipboard_image(next_id) {
-                            state.next_pasted_image_id += 1;
-                            state.pasted_images.push(img);
-                        } else {
-                            state.show_toast("No image on the clipboard. Drop files here instead.");
-                        }
-                    }
+                    attach_button(ui, state, &p, bar, composer_id);
 
                     let can_send =
                         !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty();
                     let disc_at = Pos2::new(bar.right() - DISC * 0.5, cy);
-                    if is_running && !can_send {
+                    if is_running && !can_send && broadcast_count <= 1 {
                         trigger_cancel = stop_disc(ui, &p, disc_at, composer_id);
                     } else {
                         let keys = state.config.send_shortcut.label();
-                        let send_label = match &target_provider_label {
-                            Some(target) if queue_switch => format!("Queue switch to {target}"),
-                            Some(target) => format!("Send and switch to {target}"),
-                            None => "Send".to_owned(),
+                        let send_label = if state.broadcast.active && broadcast_count > 1 {
+                            format!("Send to {}", plural(broadcast_count, "tab"))
+                        } else {
+                            match &target_provider_label {
+                                Some(target) if queue_switch => format!("Queue switch to {target}"),
+                                Some(target) => format!("Send and switch to {target}"),
+                                None => "Send".to_owned(),
+                            }
                         };
                         if send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send) {
                             trigger_send = Some(state.config.send_behavior);
@@ -360,6 +353,18 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         let ctx = ui.ctx().clone();
                         state.toggle_dictation(&ctx);
                     }
+
+                    // Multi-tab broadcast picker button right before the mic and send discs
+                    let bc_width = show_broadcast_picker(
+                        ui,
+                        state,
+                        &p,
+                        bar.right() - 2.0 * DISC - 10.0,
+                        cy,
+                        composer_id,
+                        broadcast_count,
+                        &mut broadcast_action,
+                    );
 
                     let entry = state.providers.iter().find(|e| e.provider == provider);
                     let account_id = agent_route.as_ref().map(|r| r.account_id.as_str());
@@ -408,7 +413,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     };
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
-                        Pos2::new(bar.right() - 2.0 * DISC - 12.0, bar.bottom()),
+                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
                     );
                     let mut toolbar = ui.new_child(
                         egui::UiBuilder::new()
@@ -460,12 +465,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     );
     space_below_composer(ui, state);
 
-    if let Some(idx) = remove_image_idx
-        && idx < state.pasted_images.len()
-    {
-        state.pasted_images.remove(idx);
-    }
-
     match pill_action {
         Some(PillAction::Steps(level)) => {
             state.config.better_paseo.agent_steps = level;
@@ -479,6 +478,19 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         }
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
         Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
+        None => {}
+    }
+    match broadcast_action {
+        Some(BroadcastAction::Toggle(id)) => state.toggle_broadcast_target(&id),
+        Some(BroadcastAction::Remove(id)) => state.broadcast.remove_target(&id),
+        Some(BroadcastAction::AllOpenTabs) => state.broadcast_to_open_tabs(),
+        Some(BroadcastAction::AllSplitPanes) => state.broadcast_to_split_panes(),
+        Some(BroadcastAction::Group(gid)) => state.broadcast_to_group(&gid),
+        Some(BroadcastAction::SplitTargets) => {
+            let targets = state.broadcast_valid_targets();
+            state.split_agents(targets, SplitAxis::Horizontal);
+        }
+        Some(BroadcastAction::Clear) => state.clear_broadcast(),
         None => {}
     }
     if let Some(behavior) = trigger_send {
@@ -580,6 +592,396 @@ enum PillAction {
     Changes,
     ListBackgroundWork,
     StopBackgroundWork(BackgroundWorkItem),
+}
+
+enum BroadcastAction {
+    Toggle(String),
+    Remove(String),
+    AllOpenTabs,
+    AllSplitPanes,
+    Group(String),
+    SplitTargets,
+    Clear,
+}
+
+/// Shows the active multi-send target strip above the composer frame.
+fn show_broadcast_bar(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    targets: &[String],
+) -> Option<BroadcastAction> {
+    let mut action = None;
+    let area = ui.available_rect_before_wrap();
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
+    );
+    row.spacing_mut().item_spacing = Vec2::splat(6.0);
+
+    // Leading status badge
+    let header_text = format!("Multi-send ({})", targets.len());
+    let font = ui_font(Weight::Medium, 12.0);
+    let galley = row
+        .painter()
+        .layout_no_wrap(header_text, font.clone(), p.accent_bright);
+    let (hrect, _, _) = pill_frame(&mut row, p, 14.0 + 5.0 + galley.size().x, true);
+    let hcy = hrect.center().y;
+    paint_icon(&row, Icon::Users, Pos2::new(hrect.left() + 7.0, hcy), 13.0, p.accent_bright);
+    row.painter().galley(
+        Pos2::new(hrect.left() + 19.0, row_galley_top(row.painter(), hcy, &galley)),
+        galley,
+        p.accent_bright,
+    );
+
+    // Removable target chips
+    const MAX_CHIPS: usize = 6;
+    for id in targets.iter().take(MAX_CHIPS) {
+        let Some(entry) = state.agents.get(id) else {
+            continue;
+        };
+        let title = entry.snapshot.display_title();
+        let chip_font = ui_font(Weight::Regular, 12.0);
+        let title_w = row
+            .painter()
+            .layout_no_wrap(title.to_owned(), chip_font.clone(), p.foreground)
+            .size()
+            .x
+            .min(120.0);
+        let chip_w = 12.0 + title_w + 16.0;
+        let (crect, resp, _) = pill_frame(&mut row, p, chip_w, false);
+        let ccy = crect.center().y;
+        let status = entry.snapshot.agent_status();
+        if status != AgentStatus::Idle {
+            paint_status_indicator(
+                row.painter(),
+                Pos2::new(crect.left() + 4.0, ccy),
+                status,
+                p,
+                state.anim_time(),
+            );
+        } else {
+            let dot_color = state
+                .tab_groups
+                .group_of(id)
+                .map_or(p.accent_bright, |g| g.color.color(p.dark));
+            row.painter()
+                .circle_filled(Pos2::new(crect.left() + 4.0, ccy), 3.0, dot_color);
+        }
+        paint_truncated_text(
+            row.painter(),
+            crect.left() + 12.0,
+            ccy,
+            title_w + 1.0,
+            title,
+            chip_font,
+            p.foreground,
+        );
+        paint_icon(
+            &row,
+            Icon::X,
+            Pos2::new(crect.right() - 5.0, ccy),
+            11.0,
+            p.foreground_muted,
+        );
+        if tooltip(resp, p, &format!("Remove {title} from multi-send"), None).clicked() {
+            action = Some(BroadcastAction::Remove(id.clone()));
+        }
+    }
+    if targets.len() > MAX_CHIPS {
+        let more_text = format!("+{} more", targets.len() - MAX_CHIPS);
+        let mg = row
+            .painter()
+            .layout_no_wrap(more_text, ui_font(Weight::Regular, 12.0), p.foreground_muted);
+        let (mrect, _, _) = pill_frame(&mut row, p, mg.size().x, false);
+        row.painter().galley(
+            Pos2::new(mrect.left(), row_galley_top(row.painter(), mrect.center().y, &mg)),
+            mg,
+            p.foreground_muted,
+        );
+    }
+
+    // Quick Split button for broadcast targets
+    if targets.len() >= 2 {
+        let split_g = row
+            .painter()
+            .layout_no_wrap("Split".into(), font.clone(), p.foreground);
+        let (srect, sresp, _) = pill_frame(&mut row, p, 14.0 + 4.0 + split_g.size().x, false);
+        let scy = srect.center().y;
+        paint_icon(&row, Icon::Columns2, Pos2::new(srect.left() + 7.0, scy), 12.0, p.foreground_muted);
+        row.painter().galley(
+            Pos2::new(srect.left() + 18.0, row_galley_top(row.painter(), scy, &split_g)),
+            split_g,
+            p.foreground,
+        );
+        if tooltip(sresp, p, "View all multi-send tabs side-by-side", None).clicked() {
+            action = Some(BroadcastAction::SplitTargets);
+        }
+    }
+
+    // Clear button
+    let clear_g = row
+        .painter()
+        .layout_no_wrap("Clear".into(), font, p.foreground_muted);
+    let (clrect, clresp, _) = pill_frame(&mut row, p, clear_g.size().x, false);
+    row.painter().galley(
+        Pos2::new(clrect.left(), row_galley_top(row.painter(), clrect.center().y, &clear_g)),
+        clear_g,
+        p.foreground_muted,
+    );
+    if tooltip(clresp, p, "Return to sending to active tab only", None).clicked() {
+        action = Some(BroadcastAction::Clear);
+    }
+
+    let h = row.min_rect().height();
+    if h > 0.0 {
+        ui.add_space(h + 6.0);
+    }
+    action
+}
+
+/// Multi-send button & target checklist popover in the composer toolbar. Returns width consumed.
+#[allow(clippy::too_many_arguments)]
+fn show_broadcast_picker(
+    ui: &Ui,
+    state: &AppState,
+    p: &Palette,
+    right_edge: f32,
+    cy: f32,
+    composer_id: egui::Id,
+    broadcast_count: usize,
+    action: &mut Option<BroadcastAction>,
+) -> f32 {
+    let active = state.broadcast.active && broadcast_count > 0;
+    let count_text = active.then(|| broadcast_count.to_string());
+    let font = ui_font(Weight::Medium, 12.0);
+    let count_galley = count_text
+        .as_ref()
+        .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), p.accent_bright));
+    let height = ui_row(CONTROL_HEIGHT).min(DISC);
+    let width = match &count_galley {
+        Some(g) => (8.0 + 14.0 + 4.0 + g.size().x + 8.0).ceil(),
+        None => DISC,
+    };
+    let rect = Rect::from_min_size(
+        Pos2::new((right_edge - width).round(), (cy - height * 0.5).round()),
+        Vec2::new(width, height),
+    );
+    let btn_id = composer_id.with("broadcast_btn");
+    let popup_id = composer_id.with("broadcast_popup");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let resp = ui.interact(rect, btn_id, Sense::click());
+    let hot = resp.hovered() || resp.has_focus() || open;
+
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.18));
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.accent_bright.gamma_multiply(0.6)),
+            StrokeKind::Inside,
+        );
+    } else if hot {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
+    }
+
+    let tint = if active {
+        p.accent_bright
+    } else if hot {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    if let Some(galley) = count_galley {
+        paint_icon(ui, Icon::Users, Pos2::new(rect.left() + 14.0, cy), 14.0, tint);
+        ui.painter().galley(
+            Pos2::new(rect.left() + 25.0, row_galley_top(ui.painter(), cy, &galley)),
+            galley,
+            tint,
+        );
+    } else {
+        paint_icon(ui, Icon::Users, rect.center(), 15.0, tint);
+    }
+
+    let tip = if active {
+        format!("Multi-send to {} (click to edit targets)", plural(broadcast_count, "tab"))
+    } else {
+        "Send to multiple tabs at once".to_owned()
+    };
+    let resp = tooltip(resp, p, &tip, Some("Ctrl+Shift+M"));
+
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(6.0)
+        .align(egui::RectAlign::TOP_END)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(280.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+
+            let open_tabs = state.visual_workspace_tabs();
+            let open_count = open_tabs.len();
+            let all_label = format!("All open tabs ({open_count})");
+            if open_count > 0
+                && menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::Users),
+                        label: &all_label,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+            {
+                *action = Some(BroadcastAction::AllOpenTabs);
+            }
+
+            if state.is_split() {
+                let split_count = state.split_visible_agents().len();
+                let split_label = format!("All split panes ({split_count})");
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::Columns2),
+                        label: &split_label,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(BroadcastAction::AllSplitPanes);
+                }
+            }
+
+            for group in &state.tab_groups.groups {
+                let count = group
+                    .members
+                    .iter()
+                    .filter(|id| state.agents.contains_key(*id))
+                    .count();
+                if count == 0 {
+                    continue;
+                }
+                let gname = if group.name.trim().is_empty() {
+                    "Tab group"
+                } else {
+                    group.name.trim()
+                };
+                let glabel = format!("Group: {gname} ({count})");
+                let color = group.color.color(p.dark);
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        swatch: Some([color, color]),
+                        label: &glabel,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(BroadcastAction::Group(group.id.clone()));
+                }
+            }
+
+            if active {
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::X),
+                        label: "Clear multi-send",
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(BroadcastAction::Clear);
+                    ui.close();
+                }
+            }
+
+            // Build candidate checklist: workspace tabs + split panes + active targets + other open tabs
+            let mut candidates: Vec<String> = open_tabs;
+            for id in state
+                .split_visible_agents()
+                .into_iter()
+                .chain(state.broadcast.targets.iter().cloned())
+                .chain(state.open_tabs.iter().cloned())
+            {
+                if state.agents.contains_key(&id) && !candidates.contains(&id) {
+                    candidates.push(id);
+                }
+            }
+
+            if !candidates.is_empty() {
+                menu_separator(ui, p);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for id in &candidates {
+                        let Some(entry) = state.agents.get(id) else {
+                            continue;
+                        };
+                        let checked = state.broadcast.is_targeted(id);
+                        let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+                        let (r, r_resp) = ui.allocate_exact_size(size, Sense::click());
+                        let r_hot = r_resp.has_focus() || pointer_in(ui, r);
+                        if r_hot || checked {
+                            let fill = if checked { selected_fill(p) } else { hover_fill(p) };
+                            ui.painter().rect_filled(r, CornerRadius::same(5), fill);
+                        }
+                        let rcy = r.center().y;
+                        let box_rect = Rect::from_center_size(Pos2::new(r.left() + 14.0, rcy), Vec2::splat(14.0));
+                        if checked {
+                            ui.painter().rect_filled(box_rect, CornerRadius::same(3), p.accent);
+                            paint_icon(ui, Icon::Check, box_rect.center(), 10.0, p.accent_foreground);
+                        } else {
+                            ui.painter().rect_stroke(
+                                box_rect,
+                                CornerRadius::same(3),
+                                Stroke::new(1.0, p.border_accent),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let mut tx = r.left() + 28.0;
+                        let status = entry.snapshot.agent_status();
+                        if status != AgentStatus::Idle {
+                            paint_status_indicator(
+                                ui.painter(),
+                                Pos2::new(tx + 4.0, rcy),
+                                status,
+                                p,
+                                state.anim_time(),
+                            );
+                            tx += 14.0;
+                        }
+                        if let Some(group) = state.tab_groups.group_of(id) {
+                            ui.painter()
+                                .circle_filled(Pos2::new(tx + 3.0, rcy), 3.0, group.color.color(p.dark));
+                            tx += 10.0;
+                        }
+                        paint_truncated_text(
+                            ui.painter(),
+                            tx,
+                            rcy,
+                            r.right() - tx - 8.0,
+                            entry.snapshot.display_title(),
+                            ui_font(Weight::Regular, 13.0),
+                            p.foreground,
+                        );
+                        if r_resp.clicked() {
+                            *action = Some(BroadcastAction::Toggle(id.clone()));
+                        }
+                    }
+                });
+            }
+        });
+
+    width
 }
 
 /// The newest task list of an agent.
@@ -1362,11 +1764,24 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
     text_tooltip(resp, p, text, ui_font(Weight::Regular, 12.0));
 }
 
-/// Shows pasted images as thumbnails. Returns the one whose remove button was clicked.
-fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize> {
+pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, field: egui::Id) {
+    let center = Pos2::new(bar.left() + DISC * 0.5, bar.center().y);
+    let attach = IconButton::new(Icon::Plus, "Attach an image from the clipboard")
+        .shortcut("Ctrl+V")
+        .show_at(ui, p, center, field.with("attach"));
+    if attach.clicked() {
+        if let Some(img) = crate::clipboard::read_clipboard_image(state.next_pasted_image_id) {
+            state.paste_images([img]);
+        } else {
+            state.show_toast("No image on the clipboard.");
+        }
+    }
+}
+
+pub fn show_attachments(ui: &mut Ui, images: &mut Vec<crate::clipboard::PastedImage>, p: &Palette) {
     const SIZE: f32 = 56.0;
-    if state.pasted_images.is_empty() {
-        return None;
+    if images.is_empty() {
+        return;
     }
     let mut remove = None;
     egui::Frame::new()
@@ -1374,7 +1789,7 @@ fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize>
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                for (idx, img) in state.pasted_images.iter().enumerate() {
+                for (idx, img) in images.iter().enumerate() {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::click());
                     let radius = CornerRadius::same(8);
                     egui::Image::from_bytes(
@@ -1410,7 +1825,9 @@ fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize>
             });
         });
     ui.add_space(10.0);
-    remove
+    if let Some(idx) = remove {
+        images.remove(idx);
+    }
 }
 
 /// The centred square crop of a `w` by `h` image.
@@ -1566,10 +1983,17 @@ fn show_text(
         .show(ui, |ui| {
             restore_focus(ui.ctx(), id);
             let area = egui::ScrollArea::vertical().max_height(max_height);
-            let hint = if state.viewing_provider_subagent.is_some() {
-                "Message the main agent"
+            let bc_targets = state.broadcast_valid_targets();
+            let hint: std::borrow::Cow<'_, str> = if state.broadcast.active && bc_targets.len() > 1 {
+                format!("Send to {} tabs at once", bc_targets.len()).into()
+            } else if state.viewing_provider_subagent.is_some() {
+                "Message the main agent".into()
+            } else if state.is_split()
+                && let Some(entry) = state.agents.get(agent_id)
+            {
+                format!("Message {}", entry.snapshot.display_title()).into()
             } else {
-                "Message the agent"
+                "Message the agent".into()
             };
             kept_scroll(ui, "composer", area, |ui, area| {
                 area.show(ui, |ui| {
@@ -1583,7 +2007,7 @@ fn show_text(
                         &mut state.composer_text,
                         id,
                         font,
-                        hint,
+                        &hint,
                         2,
                     );
                     if to_end {

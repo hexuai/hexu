@@ -41,6 +41,17 @@ enum Command {
     CloseTab,
     CloseOtherTabs,
     ReopenClosedTabs,
+    NewTabGroup,
+    RemoveTabFromGroup,
+    SplitHorizontal,
+    SplitVertical,
+    CloseSplitPane,
+    UnsplitAll,
+    NextSplitPane,
+    PrevSplitPane,
+    ToggleBroadcastAll,
+    BroadcastSplitPanes,
+    ClearBroadcast,
     CopyWorkspacePath,
     ArchiveAgent,
     ArchiveWorkspace,
@@ -113,9 +124,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 49] = [
-        Self::AnswerRequest { allow: true },
-        Self::AnswerRequest { allow: false },
+    const ALL: [Self; 58] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -124,6 +133,17 @@ impl Command {
         Self::CloseTab,
         Self::CloseOtherTabs,
         Self::ReopenClosedTabs,
+        Self::NewTabGroup,
+        Self::RemoveTabFromGroup,
+        Self::SplitHorizontal,
+        Self::SplitVertical,
+        Self::CloseSplitPane,
+        Self::UnsplitAll,
+        Self::NextSplitPane,
+        Self::PrevSplitPane,
+        Self::ToggleBroadcastAll,
+        Self::BroadcastSplitPanes,
+        Self::ClearBroadcast,
         Self::CopyWorkspacePath,
         Self::ArchiveAgent,
         Self::ArchiveWorkspace,
@@ -195,7 +215,21 @@ impl Command {
                 .as_ref()
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
-            Self::CloseTab | Self::ArchiveAgent => state.selected_agent_id.is_some(),
+            Self::CloseTab | Self::ArchiveAgent | Self::NewTabGroup => {
+                state.selected_agent_id.is_some()
+            }
+            Self::RemoveTabFromGroup => state
+                .selected_agent_id
+                .as_deref()
+                .is_some_and(|id| state.tab_groups.group_of(id).is_some()),
+            Self::SplitHorizontal | Self::SplitVertical => state.selected_agent_id.is_some(),
+            Self::CloseSplitPane
+            | Self::UnsplitAll
+            | Self::NextSplitPane
+            | Self::PrevSplitPane
+            | Self::BroadcastSplitPanes => state.is_split(),
+            Self::ToggleBroadcastAll => !state.visual_workspace_tabs().is_empty(),
+            Self::ClearBroadcast => state.broadcast.active,
             Self::AnswerRequest { .. } => state.waits_for_approval(),
             Self::CloseOtherTabs | Self::NextTab | Self::PrevTab => {
                 state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1
@@ -238,6 +272,17 @@ impl Command {
             Self::CloseTab => "Close current tab",
             Self::CloseOtherTabs => "Close other tabs",
             Self::ReopenClosedTabs => "Reopen closed tabs",
+            Self::NewTabGroup => "Add current tab to new group",
+            Self::RemoveTabFromGroup => "Remove current tab from group",
+            Self::SplitHorizontal => "Split pane horizontally (side-by-side)",
+            Self::SplitVertical => "Split pane vertically (stacked)",
+            Self::CloseSplitPane => "Close current split pane",
+            Self::UnsplitAll => "Exit split view",
+            Self::NextSplitPane => "Focus next split pane",
+            Self::PrevSplitPane => "Focus previous split pane",
+            Self::ToggleBroadcastAll => "Toggle multi-send to all tabs",
+            Self::BroadcastSplitPanes => "Multi-send to all split panes",
+            Self::ClearBroadcast => "Clear multi-send targets",
             Self::CopyWorkspacePath => "Copy workspace path",
             Self::ArchiveAgent => "Archive current agent",
             Self::ArchiveWorkspace => "Archive current workspace",
@@ -298,6 +343,17 @@ impl Command {
             Self::CloseTab => "dismiss hide",
             Self::CloseOtherTabs => "clean tabs",
             Self::ReopenClosedTabs => "restore undo tab",
+            Self::NewTabGroup => "tab group organize color folder chip",
+            Self::RemoveTabFromGroup => "ungroup tab remove",
+            Self::SplitHorizontal => "split pane columns right left side by side tab",
+            Self::SplitVertical => "split pane rows down top bottom stacked tab",
+            Self::CloseSplitPane => "pane unsplit close",
+            Self::UnsplitAll => "single pane maximize close split",
+            Self::NextSplitPane => "pane switch cycle focus split",
+            Self::PrevSplitPane => "pane switch cycle focus split",
+            Self::ToggleBroadcastAll => "broadcast multi send multiple tabs message all",
+            Self::BroadcastSplitPanes => "broadcast multi send split panes message",
+            Self::ClearBroadcast => "broadcast multi send stop single tab",
             Self::CopyWorkspacePath => "clipboard cwd folder directory",
             Self::ArchiveAgent => "delete remove hide",
             Self::ArchiveWorkspace => "delete remove hide",
@@ -346,8 +402,18 @@ impl Command {
             Self::AddProject => Icon::FolderPlus,
             Self::StopAgent => Icon::CircleStop,
             Self::TogglePinWorkspace => Icon::Pin,
-            Self::CloseTab | Self::CloseOtherTabs => Icon::X,
+            Self::CloseTab | Self::CloseOtherTabs | Self::CloseSplitPane | Self::ClearBroadcast => {
+                Icon::X
+            }
             Self::ReopenClosedTabs => Icon::RotateCcw,
+            Self::NewTabGroup => Icon::Blocks,
+            Self::RemoveTabFromGroup => Icon::Unlink,
+            Self::SplitHorizontal => Icon::Columns2,
+            Self::SplitVertical => Icon::Rows2,
+            Self::UnsplitAll => Icon::SquareMinus,
+            Self::NextSplitPane => Icon::ArrowRight,
+            Self::PrevSplitPane => Icon::ArrowLeft,
+            Self::ToggleBroadcastAll | Self::BroadcastSplitPanes => Icon::Users,
             Self::CopyWorkspacePath => Icon::Copy,
             Self::ArchiveAgent | Self::ArchiveWorkspace => Icon::Archive,
             Self::Open(Page::Tasks) => Icon::SquareKanban,
@@ -391,6 +457,13 @@ impl Command {
             Self::NewWorkspace => "Ctrl+N",
             Self::NewAgentInWorkspace => "Ctrl+T",
             Self::CloseTab => "Ctrl+W",
+            Self::CloseSplitPane => "Ctrl+Alt+W",
+            Self::SplitHorizontal => "Ctrl+\\",
+            Self::SplitVertical => "Ctrl+Shift+\\",
+            Self::NextSplitPane => "Ctrl+]",
+            Self::PrevSplitPane => "Ctrl+[",
+            Self::NewTabGroup => "Ctrl+Shift+G",
+            Self::ToggleBroadcastAll => "Ctrl+Shift+M",
             Self::NextTab => "Ctrl+Tab",
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::FocusComposer => "Ctrl+L",
@@ -422,6 +495,8 @@ impl Command {
             }
             Self::ToggleVibeMode => state.vibe.active,
             Self::ToggleYoloMode => state.yolo_mode,
+            Self::ToggleBroadcastAll => state.broadcast.active,
+            Self::UnsplitAll => state.is_split(),
             _ => false,
         }
     }
@@ -437,6 +512,10 @@ impl Command {
             }
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
+            Self::ToggleBroadcastAll if state.broadcast.active => Some((
+                format!("{} tabs", state.broadcast_valid_targets().len()),
+                true,
+            )),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
             }
@@ -2211,6 +2290,54 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             if let Some(ws_id) = state.selected_workspace_id.clone() {
                 state.reopen_tabs(ws_id);
             }
+        }
+        Command::NewTabGroup => {
+            if let Some(id) = state.selected_agent_id.clone() {
+                let gid = state.create_tab_group(Some(id), None);
+                if let Some(g) = state.tab_groups.get(&gid) {
+                    state.show_toast(format!("Added to {} (right-click group to rename)", g.name));
+                }
+            }
+        }
+        Command::RemoveTabFromGroup => {
+            if let Some(id) = state.selected_agent_id.clone() {
+                state.remove_tab_from_group(&id);
+            }
+        }
+        Command::SplitHorizontal => {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+        Command::SplitVertical => {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        Command::CloseSplitPane => {
+            if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {
+                state.close_split_pane(pane);
+            }
+        }
+        Command::UnsplitAll => {
+            state.unsplit_all(None);
+        }
+        Command::NextSplitPane => {
+            state.focus_next_split_pane(1);
+        }
+        Command::PrevSplitPane => {
+            state.focus_next_split_pane(-1);
+        }
+        Command::ToggleBroadcastAll => {
+            if state.broadcast.active {
+                state.clear_broadcast();
+                state.show_toast("Cleared multi-send");
+            } else {
+                state.broadcast_to_open_tabs();
+            }
+        }
+        Command::BroadcastSplitPanes => {
+            state.broadcast_to_split_panes();
+        }
+        Command::ClearBroadcast => {
+            state.clear_broadcast();
+            state.show_toast("Cleared multi-send");
         }
         Command::CopyWorkspacePath => {
             if let Some(dir) = state.selected_directory().map(ToOwned::to_owned) {

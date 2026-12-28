@@ -23,7 +23,10 @@ const TMP: &str = "/tmp";
 const SCRATCH: &str = ".scratch";
 const INDEX_FILE: &str = "scratch-links.json";
 /// Raised when more is recognised in the history, so that it is read again.
-const RULES: u32 = 1;
+const RULES: u32 = 2;
+/// How close in birth time two `/tmp` siblings must be to share a link by stem prefix.
+const SIBLING_WINDOW_SECS: u64 = 600;
+const SIBLING_PENALTY_SECS: u64 = 1800;
 /// How long after a run the next one starts while the entries are shown.
 const INTERVAL: Duration = Duration::from_secs(30);
 /// The same while they are not. What is new by then is read quickly once they are.
@@ -51,6 +54,9 @@ const KNOWN_LAYOUT: [(&str, i64); 3] =
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub agent: String,
+    /// Subagent title or id when a subagent scope produced this link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     /// Unix seconds.
     pub at: i64,
     /// What the agent did, in one line.
@@ -168,10 +174,21 @@ impl Listing {
         if let Some(link) = &entry.link {
             let agent = self.agents.get(&link.agent);
             let workspace = agent.and_then(|agent| agent.workspace.as_ref());
-            return match workspace.filter(|id| self.workspaces.contains_key(*id)) {
-                Some(id) => Owner::Workspace(id.clone()),
-                None => Owner::Folder(agent.map_or_else(String::new, |agent| agent.cwd.clone())),
-            };
+            if let Some(id) = workspace.filter(|id| self.workspaces.contains_key(*id)) {
+                return Owner::Workspace(id.clone());
+            }
+            if let Some(folder) = &entry.folder
+                && let Some(id) = worktrees.get(folder)
+            {
+                return Owner::Workspace(id.clone());
+            }
+            if let Some(cwd) = agent.map(|a| normalize_folder_path(&a.cwd)).filter(|c| !c.is_empty()) {
+                if let Some(id) = worktrees.get(&cwd) {
+                    return Owner::Workspace(id.clone());
+                }
+                return Owner::Folder(cwd);
+            }
+            return Owner::Folder(entry.folder.clone().unwrap_or_default());
         }
         match &entry.folder {
             Some(folder) => match worktrees.get(folder) {
@@ -282,7 +299,7 @@ impl Scratch {
             stop: Arc::clone(&stop),
             ctx: ctx.clone(),
             home: std::env::home_dir().unwrap_or_default(),
-            worktrees: own_worktrees(state),
+            worktrees: Mutex::new(own_worktrees(state)),
             shown,
         };
         let places = places::places(state);
@@ -455,7 +472,7 @@ struct Worker {
     stop: Arc<AtomicBool>,
     ctx: egui::Context,
     home: PathBuf,
-    worktrees: HashMap<String, String>,
+    worktrees: Mutex<HashMap<String, String>>,
     /// Whether the entries were shown when the run started.
     shown: bool,
 }
@@ -467,7 +484,9 @@ impl Worker {
 
     fn send(&self, listing: &Listing) {
         let mut listing = listing.clone();
-        listing.group(&self.worktrees);
+        let worktrees = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner);
+        listing.group(&worktrees);
+        drop(worktrees);
         let _ = self.untaken.try_recv();
         let _ = self.tx.try_send(listing);
         self.ctx.request_repaint();
@@ -477,8 +496,9 @@ impl Worker {
         perf::lower_worker_thread_priority();
         let mut began = Instant::now();
         store.turn_to(server);
+        let expanded_places = places::with_worktrees(places);
         let mut listing = Listing {
-            entries: list_entries(&places::with_worktrees(places)),
+            entries: list_entries(&expanded_places),
             ..Listing::default()
         };
         store.index.keep_only(&listing.entries);
@@ -490,7 +510,7 @@ impl Worker {
         }
         match History::open(server) {
             Ok(history) => {
-                if let Err(error) = self.link(&history, &mut store.index, &mut listing) {
+                if let Err(error) = self.link(&history, &expanded_places, &mut store.index, &mut listing) {
                     log::warn!("cannot read the history of the daemon: {error}");
                     listing.problem = Some("Paseo's history could not be read.");
                 }
@@ -500,6 +520,7 @@ impl Worker {
                 listing.problem = Some(problem);
                 // The names of their agents and workspaces are in the history.
                 listing.entries.iter_mut().for_each(|entry| entry.link = None);
+                link_tmp_git_dirs(&mut listing.entries, &expanded_places);
                 self.send(&listing);
             }
         }
@@ -512,10 +533,16 @@ impl Worker {
     fn link(
         &self,
         history: &History,
+        places: &Places,
         index: &mut Index,
         listing: &mut Listing,
     ) -> rusqlite::Result<()> {
-        history.link_sessions(&mut listing.entries)?;
+        {
+            let mut wt = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner);
+            history.merge_historical_worktrees(&mut wt, listing)?;
+        }
+        history.link_direct(&mut listing.entries, places)?;
+        link_tmp_git_dirs(&mut listing.entries, places);
         history.read_names(listing)?;
         self.send(listing);
 
@@ -545,6 +572,7 @@ impl Worker {
             return Ok(());
         }
         (index.read_at, index.roots) = (started, roots);
+        propagate_sibling_links(&mut listing.entries);
         history.read_names(listing)?;
         self.send(listing);
 
@@ -556,6 +584,7 @@ impl Worker {
             to -= PAGE;
         }
         self.read(history, &names, &older, oldest - LEAD_SECS, index, listing)?;
+        propagate_sibling_links(&mut listing.entries);
         history.read_names(listing)
     }
 
@@ -793,7 +822,12 @@ struct Detail {
     kind: String,
     command: Value,
     cwd: Value,
+    workdir: Value,
+    directory: Value,
     file_path: Value,
+    path: Value,
+    paths: Value,
+    target: Value,
     /// What was written, or for a call that reads, what was read.
     content: Value,
     new_string: Value,
@@ -813,7 +847,18 @@ impl Call {
     fn texts(&self) -> Vec<&str> {
         let detail = &self.item.detail;
         let mut texts = Vec::new();
-        for value in [&detail.file_path, &detail.command, &detail.cwd, &detail.new_string, &detail.input] {
+        for value in [
+            &detail.file_path,
+            &detail.path,
+            &detail.paths,
+            &detail.target,
+            &detail.command,
+            &detail.cwd,
+            &detail.workdir,
+            &detail.directory,
+            &detail.new_string,
+            &detail.input,
+        ] {
             push_strings(value, &mut texts);
         }
         if detail.kind != "read" {
@@ -950,6 +995,7 @@ impl<'a> Linker<'a> {
         }
         let mut cwd = cwd.to_owned();
         let mut after_cd = false;
+        let mut after_mktemp_t = false;
         let ends_word = |c: char| c.is_whitespace() || "\"'`=:;,|&<>()[]\\".contains(c);
         for word in text.split(ends_word) {
             let word = word.trim_start_matches(['@', '-']).trim_end_matches(['.', '/']);
@@ -959,7 +1005,12 @@ impl<'a> Linker<'a> {
             if after_cd {
                 cwd = self.names.absolute(word, &cwd);
             }
-            after_cd = word == "cd";
+            if after_mktemp_t && !word.contains('/') {
+                let candidate = format!("{}/{word}", self.names.tmp);
+                self.names.find(&candidate, at, named);
+            }
+            after_mktemp_t = word == "t" && text.contains("mktemp");
+            after_cd = word == "cd" || word == "pushd";
             let is_name =
                 holds_entries(&cwd) && word.len() >= 4 && word.contains(['.', '-', '_', '/']);
             if (is_name || word.contains("tmp/") || word.contains(".scratch/"))
@@ -975,7 +1026,14 @@ impl<'a> Linker<'a> {
             return;
         };
         let at = at.as_second();
-        let cwd = call.item.detail.cwd.as_str().filter(|cwd| cwd.starts_with('/'));
+        let cwd = call
+            .item
+            .detail
+            .cwd
+            .as_str()
+            .or_else(|| call.item.detail.workdir.as_str())
+            .or_else(|| call.item.detail.directory.as_str())
+            .filter(|cwd| cwd.starts_with('/'));
         let cwd = cwd.unwrap_or(&agent.cwd).trim_end_matches('/');
         let mut named = BTreeMap::new();
         for text in call.texts() {
@@ -989,6 +1047,7 @@ impl<'a> Linker<'a> {
         for (entry, born) in named {
             let link = Link {
                 agent: agent.id.clone(),
+                subagent: agent.subagent.clone(),
                 at,
                 action: action.clone(),
                 distance: born.abs_diff(at).saturating_add(penalty),
@@ -1008,6 +1067,7 @@ impl<'a> Linker<'a> {
 struct Agent {
     id: String,
     cwd: String,
+    subagent: Option<String>,
 }
 
 /// Finds links in the history on one thread.
@@ -1020,7 +1080,9 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn open(file: &Path, names: &'a Names) -> rusqlite::Result<Self> {
-        let history = History { db: History::connect(file)?, file: file.to_owned() };
+        let db = History::connect(file)?;
+        let has_subagent_cols = History::detect_subagent_cols(&db);
+        let history = History { db, file: file.to_owned(), has_subagent_cols };
         Ok(Self { history, agents: HashMap::new(), linker: Linker::new(names) })
     }
 
@@ -1056,6 +1118,7 @@ impl<'a> Reader<'a> {
 pub(crate) struct History {
     pub(crate) db: Connection,
     file: PathBuf,
+    has_subagent_cols: bool,
 }
 
 impl History {
@@ -1083,7 +1146,19 @@ impl History {
                 return Err("This version of Paseo keeps its history in a form that is not known here.");
             }
         }
-        Ok(Self { db, file: path.to_owned() })
+        let has_subagent_cols = Self::detect_subagent_cols(&db);
+        Ok(Self { db, file: path.to_owned(), has_subagent_cols })
+    }
+
+    fn detect_subagent_cols(db: &Connection) -> bool {
+        let Ok(mut stmt) = db.prepare("PRAGMA table_info(timeline_scopes)") else {
+            return false;
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+            return false;
+        };
+        let cols: HashSet<String> = rows.flatten().collect();
+        cols.contains("subagent_id") && cols.contains("descriptor")
     }
 
     pub(crate) fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -1106,35 +1181,241 @@ impl History {
         Ok(time.and_then(|time| Some(time.parse::<jiff::Timestamp>().ok()?.as_second())))
     }
 
-    /// The agent of a scope of the timeline.
+    /// The agent (and optional subagent) of a scope of the timeline.
     fn agent_of(&self, scope: i64) -> rusqlite::Result<Option<Agent>> {
+        if self.has_subagent_cols {
+            let mut query = self.db.prepare_cached(
+                "SELECT s.agent_id,
+                        s.subagent_id,
+                        coalesce(nullif(json_extract(s.descriptor, '$.title'), ''),
+                                 nullif(json_extract(s.descriptor, '$.role'), ''),
+                                 s.subagent_id),
+                        coalesce(nullif(json_extract(s.descriptor, '$.cwd'), ''),
+                                 nullif(json_extract(s.descriptor, '$.worktreePath'), ''),
+                                 json_extract(a.record, '$.cwd'))
+                 FROM timeline_scopes s
+                 LEFT JOIN agent_catalog_records a ON a.id = s.agent_id
+                 WHERE s.id = ?1",
+            )?;
+            let agent = query.query_row([scope], |row| {
+                let sub_id: Option<String> = row.get(1)?;
+                let sub_label: Option<String> = row.get(2)?;
+                let cwd: Option<String> = row.get(3)?;
+                Ok(Agent {
+                    id: row.get(0)?,
+                    cwd: cwd.unwrap_or_default(),
+                    subagent: sub_id.and(sub_label),
+                })
+            });
+            return agent.optional();
+        }
         let mut query = self.db.prepare_cached(
             "SELECT s.agent_id, json_extract(a.record, '$.cwd') FROM timeline_scopes s
              LEFT JOIN agent_catalog_records a ON a.id = s.agent_id WHERE s.id = ?1",
         )?;
         let agent = query.query_row([scope], |row| {
             let cwd: Option<String> = row.get(1)?;
-            Ok(Agent { id: row.get(0)?, cwd: cwd.unwrap_or_default() })
+            Ok(Agent { id: row.get(0)?, cwd: cwd.unwrap_or_default(), subagent: None })
         });
         agent.optional()
     }
 
-    /// Links the folders that are named after a session of Claude Code.
-    fn link_sessions(&self, entries: &mut [Entry]) -> rusqlite::Result<()> {
-        let mut query = self.db.prepare_cached(
-            "SELECT a.id FROM agent_catalog_provider_handles h
-             JOIN agent_catalog_records a ON a.position = h.position
-             WHERE h.provider = 'claude' AND h.handle = ?1 ORDER BY h.previous LIMIT 1",
+    /// Adds archived/historical workspace worktree paths so `.scratch` entries inside them
+    /// resolve to their workspace instead of falling back to a plain folder.
+    fn merge_historical_worktrees(
+        &self,
+        worktrees: &mut HashMap<String, String>,
+        listing: &mut Listing,
+    ) -> rusqlite::Result<()> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id, cwd,
+                    coalesce(json_extract(record, '$.title'), json_extract(record, '$.displayName')),
+                    json_extract(record, '$.worktreeRoot'),
+                    json_extract(record, '$.mainRepoRoot'),
+                    coalesce(json_extract(record, '$.archivedAt'), '') <> ''
+             FROM workspace_registry_records",
         )?;
-        for entry in entries.iter_mut().filter(|e| e.shown.starts_with("/tmp/claude-")) {
-            let session = entry.path.rsplit('/').next().unwrap_or_default();
-            let agent = query.query_row([session], |row| row.get::<_, String>(0)).optional()?;
-            if let Some(agent) = agent {
+        let mut candidates: HashMap<String, Option<(String, WorkspaceName)>> = HashMap::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let cwd = normalize_folder_path(&row.get::<_, String>(1)?);
+            let title: String = row.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let wt_root: Option<String> = row.get(3)?;
+            let main_root: Option<String> = row.get(4)?;
+            let archived: bool = row.get(5)?;
+            let ws_name = WorkspaceName { title, cwd: cwd.clone(), archived };
+            let main_norm = main_root.as_deref().map(normalize_folder_path);
+            for path in std::iter::once(cwd).chain(wt_root.map(|w| normalize_folder_path(&w))) {
+                if path.is_empty() || main_norm.as_deref() == Some(path.as_str()) {
+                    continue;
+                }
+                if worktrees.contains_key(&path) {
+                    continue;
+                }
+                candidates
+                    .entry(path)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some((id.clone(), ws_name.clone())));
+            }
+        }
+        for (path, owner) in candidates {
+            if let Some((id, ws_name)) = owner {
+                worktrees.insert(path, id.clone());
+                listing.workspaces.entry(id).or_insert(ws_name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fast O(1) catalog matching before scanning the timeline:
+    /// - Provider session handles (Claude, Codex, Antigravity, OpenCode, Cursor, Grok, etc.)
+    /// - Agent IDs, workspace IDs, and subagent IDs embedded in filenames/paths
+    /// - Claude `/tmp/claude-<uid>/<encoded-cwd>/*` directory mapping
+    /// - Direct `/tmp` directory matches against workspace/agent/subagent cwds
+    fn link_direct(&self, entries: &mut [Entry], places: &Places) -> rusqlite::Result<()> {
+        // Load lightweight O(1) maps from small catalog tables.
+        let mut by_token: HashMap<String, (String, Option<String>, String)> = HashMap::new();
+        let mut by_cwd: HashMap<String, (String, Option<String>, String)> = HashMap::new();
+        let mut claude_cwd_map: HashMap<String, (String, String)> = HashMap::new();
+
+        // 1. Agents by id and cwd.
+        let mut agent_stmt = self.db.prepare_cached(
+            "SELECT id, coalesce(json_extract(record, '$.cwd'), ''), workspace_id
+             FROM agent_catalog_records",
+        )?;
+        let mut agent_rows = agent_stmt.query([])?;
+        while let Some(row) = agent_rows.next()? {
+            let id: String = row.get(0)?;
+            let cwd = normalize_folder_path(&row.get::<_, String>(1)?);
+            let _ws: String = row.get(2)?;
+            by_token
+                .entry(id.clone())
+                .or_insert_with(|| (id.clone(), None, "Agent ID in path".into()));
+            if !cwd.is_empty() {
+                by_cwd
+                    .entry(cwd.clone())
+                    .or_insert_with(|| (id.clone(), None, "Agent working directory".into()));
+                claude_cwd_map
+                    .entry(encode_claude_cwd(&cwd))
+                    .or_insert_with(|| (id, cwd));
+            }
+        }
+
+        // 2. Provider handles across ALL providers (Claude, Codex, Antigravity, OpenCode, etc.).
+        let mut handle_stmt = self.db.prepare_cached(
+            "SELECT h.handle, h.provider, a.id
+             FROM agent_catalog_provider_handles h
+             JOIN agent_catalog_records a ON a.position = h.position
+             ORDER BY h.previous",
+        )?;
+        let mut handle_rows = handle_stmt.query([])?;
+        while let Some(row) = handle_rows.next()? {
+            let handle: String = row.get(0)?;
+            let provider: String = row.get(1)?;
+            let agent_id: String = row.get(2)?;
+            if handle.len() < 4 {
+                continue;
+            }
+            let action = if provider == "claude" {
+                "Session files of Claude Code".to_owned()
+            } else {
+                format!("Session files of {provider}")
+            };
+            by_token.entry(handle).or_insert((agent_id, None, action));
+        }
+
+        // 3. Subagent scopes (subagent_id & worktree cwd).
+        if self.has_subagent_cols {
+            let mut sub_stmt = self.db.prepare_cached(
+                "SELECT agent_id, subagent_id,
+                        coalesce(nullif(json_extract(descriptor, '$.title'), ''),
+                                 nullif(json_extract(descriptor, '$.role'), ''),
+                                 subagent_id),
+                        coalesce(nullif(json_extract(descriptor, '$.cwd'), ''),
+                                 json_extract(descriptor, '$.worktreePath'), '')
+                 FROM timeline_scopes
+                 WHERE subagent_id IS NOT NULL",
+            )?;
+            let mut sub_rows = sub_stmt.query([])?;
+            while let Some(row) = sub_rows.next()? {
+                let agent_id: String = row.get(0)?;
+                let sub_id: String = row.get(1)?;
+                let sub_label: String = row.get(2)?;
+                let sub_cwd = normalize_folder_path(&row.get::<_, String>(3)?);
+                if sub_id.len() >= 8 {
+                    by_token.entry(sub_id).or_insert_with(|| {
+                        (agent_id.clone(), Some(sub_label.clone()), "Subagent ID in path".into())
+                    });
+                }
+                if !sub_cwd.is_empty() {
+                    by_cwd.entry(sub_cwd).or_insert_with(|| {
+                        (agent_id, Some(sub_label), "Subagent worktree".into())
+                    });
+                }
+            }
+        }
+
+        // Also index known project folders for Claude encoded-cwd fallback.
+        let mut claude_place_map: HashMap<String, String> = HashMap::new();
+        for folder in places.keys() {
+            claude_place_map.insert(encode_claude_cwd(folder), folder.clone());
+        }
+
+        for entry in entries.iter_mut() {
+            let mut matched: Option<(String, Option<String>, String, u64)> = None;
+
+            // A. Direct path match (e.g. an agent/subagent ran directly in `/tmp/<dir>`).
+            let norm = normalize_folder_path(&entry.path);
+            if let Some((agent, subagent, action)) = by_cwd.get(&norm) {
+                matched = Some((agent.clone(), subagent.clone(), action.clone(), 0));
+            }
+
+            // B. Direct token match on basename or embedded UUID/subagent/provider handle.
+            if matched.is_none() {
+                let base = entry.path.rsplit('/').next().unwrap_or_default();
+                if let Some((agent, subagent, action)) = by_token.get(base) {
+                    matched = Some((agent.clone(), subagent.clone(), action.clone(), 0));
+                } else if let Some(uuid) = crate::fs_stats::extract_uuid_token(base)
+                    && let Some((agent, subagent, action)) = by_token.get(uuid)
+                {
+                    matched = Some((agent.clone(), subagent.clone(), action.clone(), 0));
+                } else if base.len() >= 10 {
+                    // Check dash/underscore-delimited tokens (e.g. `codex-<handle>.log`).
+                    let stem = base.split('.').next().unwrap_or(base);
+                    for part in stem.split(['-', '_']) {
+                        if part.len() >= 12
+                            && let Some((agent, subagent, action)) = by_token.get(part)
+                        {
+                            matched = Some((agent.clone(), subagent.clone(), action.clone(), 60));
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // C. Claude Code `/tmp/claude-<uid>/<encoded-cwd>/<item>` fallback when session handle isn't known.
+            if matched.is_none()
+                && let Some(rest) = entry.shown.strip_prefix("/tmp/claude-")
+                && let Some((_, after_uid)) = rest.split_once('/')
+                && let Some((encoded_cwd, _)) = after_uid.split_once('/')
+            {
+                if let Some((agent, _cwd)) = claude_cwd_map.get(encoded_cwd) {
+                    matched = Some((agent.clone(), None, "Claude Code project scratch".into(), 120));
+                } else if let Some(folder) = claude_place_map.get(encoded_cwd)
+                    && entry.folder.is_none()
+                {
+                    entry.folder = Some(folder.clone());
+                }
+            }
+
+            if let Some((agent, subagent, action, distance)) = matched {
                 let mut link = Link {
                     agent,
+                    subagent,
                     at: entry.born,
-                    action: "Session files of Claude Code".into(),
-                    distance: 0,
+                    action,
+                    distance,
                     born: entry.born,
                     others: BTreeSet::new(),
                 };
@@ -1204,7 +1485,15 @@ pub fn unlinked(path: &str, bytes: u64, folder: Option<&str>) -> Entry {
 #[cfg(test)]
 pub fn linked(path: &str, bytes: u64, agent: &str, action: &str) -> Entry {
     let (agent, action) = (agent.to_owned(), action.to_owned());
-    let link = Link { agent, at: 0, action, distance: 0, born: 0, others: BTreeSet::new() };
+    let link = Link {
+        agent,
+        subagent: None,
+        at: 0,
+        action,
+        distance: 0,
+        born: 0,
+        others: BTreeSet::new(),
+    };
     Entry { link: Some(link), ..unlinked(path, bytes, None) }
 }
 
@@ -1212,6 +1501,134 @@ pub fn linked(path: &str, bytes: u64, agent: &str, action: &str) -> Entry {
 /// `~/.claude/projects/`.
 pub(crate) fn encode_claude_cwd(path: &str) -> String {
     path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// Zero-walk O(1) linking for `/tmp` directories that are git worktrees (`.git` back-pointer) or
+/// local clones (`.git/config` pointing at a known project path).
+fn link_tmp_git_dirs(entries: &mut [Entry], places: &Places) {
+    let known_projects: HashSet<&str> = places.values().map(String::as_str).collect();
+    for entry in entries.iter_mut() {
+        if !entry.is_dir || entry.folder.is_some() || !entry.path.starts_with("/tmp/") {
+            continue;
+        }
+        let dir = Path::new(&entry.path);
+        let dot_git = dir.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_file() && meta.len() <= 512 {
+            // Git worktree `.git` file: `gitdir: <repo>/.git/worktrees/<name>`
+            if let Ok(text) = std::fs::read_to_string(&dot_git)
+                && let Some(gd_raw) = text.lines().next().and_then(|l| l.strip_prefix("gitdir:"))
+            {
+                let gd = gd_raw.trim();
+                let gd_path = if Path::new(gd).is_absolute() {
+                    PathBuf::from(gd)
+                } else {
+                    dir.join(gd)
+                };
+                if let Some(wt_parent) = gd_path.parent()
+                    && wt_parent.file_name().and_then(|n| n.to_str()) == Some("worktrees")
+                    && let Some(git_dir) = wt_parent.parent()
+                {
+                    let repo = if git_dir.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                        git_dir.parent().unwrap_or(git_dir)
+                    } else {
+                        git_dir
+                    };
+                    let canon = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+                    if let Some(repo_str) = canon.to_str() {
+                        entry.folder = Some(normalize_folder_path(repo_str));
+                    }
+                }
+            }
+        } else if meta.is_dir() {
+            // Local clone in `/tmp`: inspect `.git/config` `url = ...` (max 4 KiB).
+            let cfg_path = dot_git.join("config");
+            if let Ok(cfg_meta) = std::fs::metadata(&cfg_path)
+                && cfg_meta.len() <= 4096
+                && let Ok(cfg) = std::fs::read_to_string(&cfg_path)
+            {
+                for line in cfg.lines() {
+                    if let Some(raw_url) = line.trim().strip_prefix("url =") {
+                        let url = raw_url.trim().trim_start_matches("file://");
+                        let norm = normalize_folder_path(url.trim_end_matches("/.git"));
+                        if known_projects.contains(norm.as_str()) {
+                            entry.folder = Some(norm);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Extracts a distinguishing stem prefix for `/tmp` sibling batch propagation
+/// (e.g. `ab-mix-14.mp3` -> `ab-mix-`, `agent-manager-archive-9JUxmI` -> `agent-manager-archive-`).
+fn sibling_stem_prefix(name: &str) -> Option<&str> {
+    const GENERIC: &[&str] = &[
+        "tmp-", "temp-", "test-", "file-", "out-", "log-", "run-", "build-", "cache-", "data-",
+        "tmp_", "temp_", "test_", "file_", "out_", "log_",
+    ];
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
+    let split_at = stem.rfind(['-', '_'])?;
+    let prefix = &stem[..=split_at];
+    if prefix.len() < 6 || GENERIC.contains(&prefix) {
+        return None;
+    }
+    // Require at least one letter so pure numeric prefixes don't cross-link.
+    if !prefix.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(prefix)
+}
+
+/// Propagates links across `/tmp` sibling entries sharing a distinguishing stem prefix and born
+/// within `SIBLING_WINDOW_SECS` of a linked entry. Pure in-memory O(N), zero I/O.
+fn propagate_sibling_links(entries: &mut [Entry]) {
+    let mut by_prefix: HashMap<String, Vec<(i64, Link, String)>> = HashMap::new();
+    for entry in entries.iter() {
+        if entry.folder.is_some() || !entry.path.starts_with("/tmp/") {
+            continue;
+        }
+        let Some(link) = &entry.link else { continue };
+        let Some(prefix) = sibling_stem_prefix(&entry.path) else { continue };
+        let base = entry.path.rsplit('/').next().unwrap_or(&entry.path);
+        by_prefix
+            .entry(prefix.to_owned())
+            .or_default()
+            .push((entry.born, link.clone(), base.to_owned()));
+    }
+    if by_prefix.is_empty() {
+        return;
+    }
+    for entry in entries.iter_mut() {
+        if entry.link.is_some() || entry.folder.is_some() || !entry.path.starts_with("/tmp/") {
+            continue;
+        }
+        let Some(prefix) = sibling_stem_prefix(&entry.path) else { continue };
+        let Some(siblings) = by_prefix.get(prefix) else { continue };
+        let best = siblings
+            .iter()
+            .filter_map(|(born, link, name)| {
+                let diff = entry.born.abs_diff(*born);
+                (diff <= SIBLING_WINDOW_SECS).then_some((diff, link, name))
+            })
+            .min_by_key(|(diff, _, _)| *diff);
+        if let Some((diff, link, name)) = best {
+            entry.link = Some(Link {
+                agent: link.agent.clone(),
+                subagent: link.subagent.clone(),
+                at: link.at,
+                action: format!("Same batch as {name}"),
+                distance: diff.saturating_add(SIBLING_PENALTY_SECS),
+                born: entry.born,
+                others: BTreeSet::new(),
+            });
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1252,7 +1669,7 @@ mod tests {
     }
 
     fn agent(id: &str, cwd: &Path) -> Agent {
-        Agent { id: id.into(), cwd: cwd.to_str().unwrap().into() }
+        Agent { id: id.into(), cwd: cwd.to_str().unwrap().into(), subagent: None }
     }
 
     #[test]
@@ -1367,7 +1784,7 @@ mod tests {
             stop: Arc::default(),
             ctx: egui::Context::default(),
             home: "/h".into(),
-            worktrees: HashMap::new(),
+            worktrees: Mutex::new(HashMap::new()),
             shown: true,
         }
     }
@@ -1388,7 +1805,7 @@ mod tests {
         };
         let worker = worker();
         let mut index = Index::default();
-        worker.link(&history, &mut index, &mut listing).unwrap();
+        worker.link(&history, &Places::new(), &mut index, &mut listing).unwrap();
         assert_eq!((index.low, index.high), (0, 3));
         let links: Vec<_> = listing.entries.iter().map(|e| e.link.as_ref().unwrap()).collect();
         assert_eq!((links[0].agent.as_str(), links[0].action.as_str()), ("a", "touch /tmp/one"));
@@ -1453,7 +1870,7 @@ mod tests {
         let read = |index: &mut Index, worker: &Worker| {
             let entries = vec![entry("/tmp/many.txt", 5001)];
             let mut listing = Listing { entries, ..Listing::default() };
-            worker.link(&history, index, &mut listing).unwrap();
+            worker.link(&history, &Places::new(), index, &mut listing).unwrap();
             listing.entries.remove(0).link
         };
         let mut index = Index::default();
@@ -1475,6 +1892,7 @@ mod tests {
     fn links_unite_the_same_way_in_any_order() {
         let link = |agent: &str, at: i64, distance: u64| Link {
             agent: agent.into(),
+            subagent: None,
             at,
             action: "x".into(),
             distance,
@@ -1574,5 +1992,42 @@ mod tests {
         let bytes = size_of(Path::new(&own[0].path), &AtomicBool::new(false)).unwrap();
         assert!((10_000..20_000 + 3 * 4096).contains(&bytes), "{bytes}");
         assert_eq!(size_of(Path::new(&own[0].path), &AtomicBool::new(true)), None);
+    }
+
+    #[test]
+    fn sibling_prefix_and_tmp_git_worktree_heuristics_link_entries() {
+        let mut entries = vec![
+            Entry { born: 1000, ..linked("/tmp/ab-mix-9.mp3", 10, "a", "ffmpeg /tmp/ab-mix-9.mp3") },
+            entry("/tmp/ab-mix-14.mp3", 1120),
+            entry("/tmp/ab-mix-99.mp3", 5000),
+            entry("/tmp/tmp-1.txt", 1005),
+        ];
+        propagate_sibling_links(&mut entries);
+        assert_eq!(entries[1].link.as_ref().map(|l| l.agent.as_str()), Some("a"));
+        assert_eq!(entries[1].link.as_ref().map(|l| l.action.as_str()), Some("Same batch as ab-mix-9.mp3"));
+        assert!(entries[2].link.is_none());
+        assert!(entries[3].link.is_none());
+
+        let root = TempDir::new("scratch-git-wt");
+        let repo = root.0.join("myrepo");
+        let wt_meta = repo.join(".git/worktrees/wt1");
+        let tmp_wt = std::env::temp_dir().join(format!("paseo-wt-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_wt);
+        std::fs::create_dir_all(&wt_meta).unwrap();
+        std::fs::create_dir_all(&tmp_wt).unwrap();
+        std::fs::write(tmp_wt.join(".git"), format!("gitdir: {}\n", wt_meta.display())).unwrap();
+        let mut dir_entries = vec![Entry {
+            path: tmp_wt.to_string_lossy().into_owned(),
+            shown: tmp_wt.to_string_lossy().into_owned(),
+            folder: None,
+            born: 100,
+            bytes: None,
+            link: None,
+            is_dir: true,
+        }];
+        link_tmp_git_dirs(&mut dir_entries, &Places::new());
+        let expected = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(dir_entries[0].folder.as_deref(), Some(expected.as_str()));
+        let _ = std::fs::remove_dir_all(&tmp_wt);
     }
 }

@@ -186,7 +186,7 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 }
                 let group = match state.workspace_status(ws_id) {
                     AgentStatus::NeedsInput | AgentStatus::Unread => 0,
-                    AgentStatus::Failed => 1,
+                    AgentStatus::Failed | AgentStatus::RateLimited => 1,
                     AgentStatus::Running => 2,
                     AgentStatus::Idle => 3,
                 };
@@ -234,7 +234,7 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 }
                 let group = match state.agent_status(id) {
                     AgentStatus::NeedsInput | AgentStatus::Unread => 0,
-                    AgentStatus::Failed => 1,
+                    AgentStatus::Failed | AgentStatus::RateLimited => 1,
                     AgentStatus::Running => 2,
                     AgentStatus::Idle => 3,
                 };

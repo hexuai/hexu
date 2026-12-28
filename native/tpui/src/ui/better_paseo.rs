@@ -942,7 +942,7 @@ impl KanbanLane {
         match status {
             AgentStatus::NeedsInput => Self::Waiting,
             AgentStatus::Running => Self::Running,
-            AgentStatus::Failed | AgentStatus::Unread => Self::Review,
+            AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread => Self::Review,
             AgentStatus::Idle => Self::Done,
         }
     }
@@ -1536,7 +1536,7 @@ fn task_card(
         (Some(request), _) => {
             Some((single_line_summary(&asked(request), 120), p.status_warning))
         }
-        (None, Some(error)) if status == AgentStatus::Failed && !error.is_empty() => {
+        (None, Some(error)) if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) && !error.is_empty() => {
             Some((single_line_summary(error, 120), p.status_danger))
         }
         _ => None,
@@ -1679,7 +1679,7 @@ fn task_buttons(
             KanbanAction::OpenTerminals(id.to_owned()),
         ),
     ];
-    if matches!(status, AgentStatus::Unread | AgentStatus::Failed) {
+    if matches!(status, AgentStatus::Unread | AgentStatus::Failed | AgentStatus::RateLimited) {
         let button = IconButton::new(Icon::Check, "Mark as read").shortcut("U");
         buttons.push((button, KanbanAction::MarkRead(id.to_owned())));
     }

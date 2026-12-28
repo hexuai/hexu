@@ -44,6 +44,7 @@ enum OfferIcon {
 
 #[derive(Clone, Default)]
 struct View {
+    field: Option<Id>,
     /// The token that `selected` belongs to.
     token: Token,
     selected: usize,
@@ -58,13 +59,21 @@ fn view_id() -> Id {
     Id::unique("completions")
 }
 
-fn load(ctx: &egui::Context, token: Option<&Token>) -> View {
-    let view: View = ctx.data(|d| d.get_temp(view_id())).unwrap_or_default();
+fn load(ctx: &egui::Context, field: Id, token: Option<&Token>) -> View {
+    let view = ctx.data(|d| d.get_temp::<View>(view_id()))
+        .filter(|view| view.field == Some(field))
+        .unwrap_or_default();
     match token {
         Some(token) if view.token == *token => view,
         Some(token) => {
             let same = token.range.start == view.token.range.start && token.file == view.token.file;
-            View { token: token.clone(), closed: view.closed && same, shown: view.shown, ..Default::default() }
+            View {
+                field: Some(field),
+                token: token.clone(),
+                closed: view.closed && same,
+                shown: view.shown,
+                ..Default::default()
+            }
         }
         None => View { shown: view.shown, ..Default::default() },
     }
@@ -141,7 +150,7 @@ fn command_offers(query: &str, all: impl Iterator<Item = SlashCommand>) -> Vec<O
         .filter_map(|command| Some((rank(&command.name, query)?, command)))
         .filter(|(_, command)| seen.insert(command.name.clone()))
         .collect();
-    found.sort_by_key(|(rank, _)| *rank);
+    found.sort_by_key(|(rank, command)| (*rank, command.name != query));
     found.iter().map(|(_, c)| command_offer(&c.name, &c.argument_hint, &c.description)).collect()
 }
 
@@ -157,15 +166,18 @@ impl Completions<'_> {
             let hits = self.cwd.map(|cwd| state.files_for(cwd, &token.query)).unwrap_or_default();
             return hits.iter().map(file_offer).collect();
         }
-        let from_agent = self.agent_id.map(|id| state.slash_commands_of(id)).unwrap_or_default();
-        let from_plugins = if self.agent_id.is_some() { state.plugin_slash_commands() } else { Vec::new() };
-        let builtin = state.use_builtin_aliases();
-        let aliases = state.aliases.aliases.iter().filter(|_| builtin).map(|(name, text)| SlashCommand {
+        let from_provider = state.slash_commands_for(self.agent_id);
+        let from_plugins = state.plugin_slash_commands();
+        let use_aliases = match self.agent_id {
+            Some(_) => state.use_builtin_aliases(),
+            None => state.use_draft_aliases(),
+        };
+        let aliases = state.aliases.aliases.iter().filter(|_| use_aliases).map(|(name, text)| SlashCommand {
             name: name.clone(),
             description: text.clone(),
             argument_hint: String::new(),
         });
-        let all = aliases.chain(from_plugins).chain(from_agent.iter().cloned());
+        let all = aliases.chain(from_plugins).chain(from_provider.iter().cloned());
         let offers = command_offers(&token.query, all);
         match offers.as_slice() {
             // Nothing is left to complete.
@@ -178,7 +190,7 @@ impl Completions<'_> {
     /// the text in `draft`.
     pub fn take_keys(&self, ui: &Ui, state: &mut AppState, field: Id, draft: impl Fn(&mut AppState) -> &mut String) -> bool {
         let token = token_at(draft(state), cursor_char_index(ui.ctx(), field));
-        let mut view = load(ui.ctx(), token.as_ref());
+        let mut view = load(ui.ctx(), field, token.as_ref());
         let Some(token) = token.filter(|_| !view.closed) else {
             store(ui.ctx(), view);
             return false;
@@ -227,7 +239,7 @@ impl Completions<'_> {
         draft: impl Fn(&mut AppState) -> &mut String,
     ) -> bool {
         let token = token_at(draft(state), cursor_char_index(ui.ctx(), field));
-        let mut view = load(ui.ctx(), token.as_ref());
+        let mut view = load(ui.ctx(), field, token.as_ref());
         let Some(token) = token.filter(|_| !view.closed) else {
             return false;
         };
@@ -356,9 +368,22 @@ mod tests {
     fn commands_that_start_with_the_query_come_first() {
         let all = ["review", "fix", "docs:fix", "prefix", "fix"];
         assert_eq!(names("fix", &all), ["/fix", "/docs:fix", "/prefix"]);
+        assert_eq!(names("fix", &["fix-all", "fix"]), ["/fix", "/fix-all"]);
         assert_eq!(names("FIX", &all).len(), 3);
         assert_eq!(names("", &all), ["/review", "/fix", "/docs:fix", "/prefix"]);
         assert!(names("none", &all).is_empty());
+    }
+
+    #[test]
+    fn closing_completions_in_chat_does_not_hide_them_in_a_new_message() {
+        let ctx = egui::Context::default();
+        let token = token_at("/fix", None);
+        let chat = Id::unique("chat");
+        let mut view = load(&ctx, chat, token.as_ref());
+        view.closed = true;
+        store(&ctx, view);
+        assert!(load(&ctx, chat, token.as_ref()).closed);
+        assert!(!load(&ctx, Id::unique("draft"), token.as_ref()).closed);
     }
 
     #[test]

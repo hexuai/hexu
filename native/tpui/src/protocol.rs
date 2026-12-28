@@ -1,9 +1,18 @@
 #![allow(dead_code)]
 
-use crate::config::WorkspaceNames;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// What a workspace goes by in the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceNames {
+    #[default]
+    Title,
+    /// The title where there is no branch.
+    Branch,
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +109,9 @@ pub struct ProjectDescriptor {
 impl ProjectDescriptor {
     /// Whether worktrees can be made of it, as far as the daemon says.
     pub fn is_git(&self) -> bool {
-        self.project_kind.as_deref().is_none_or(|kind| kind == "git")
+        self.project_kind
+            .as_deref()
+            .is_none_or(|kind| kind == "git")
     }
 
     pub fn effective_name(&self) -> &str {
@@ -306,14 +317,23 @@ impl PullRequest {
     }
 
     pub fn noun(&self) -> &'static str {
-        if self.is_merge_request() { "Merge request" } else { "Pull request" }
+        if self.is_merge_request() {
+            "Merge request"
+        } else {
+            "Pull request"
+        }
     }
 
     /// The number the forge gave it, which older daemons only have in the link.
     fn number(&self) -> Option<u64> {
         let from_link = || {
-            let (_, rest) = ["/pull/", "/pulls/", "/merge_requests/"].iter().find_map(|s| self.url.split_once(s))?;
-            rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+            let (_, rest) = ["/pull/", "/pulls/", "/merge_requests/"]
+                .iter()
+                .find_map(|s| self.url.split_once(s))?;
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
         };
         self.number.or_else(from_link)
     }
@@ -321,7 +341,10 @@ impl PullRequest {
     /// `#12`, or `!12` on GitLab.
     pub fn name(&self) -> String {
         let sign = if self.is_merge_request() { '!' } else { '#' };
-        self.number().map_or_else(|| self.noun().to_owned(), |number| format!("{sign}{number}"))
+        self.number().map_or_else(
+            || self.noun().to_owned(),
+            |number| format!("{sign}{number}"),
+        )
     }
 
     pub fn tally(&self) -> CheckTally {
@@ -356,7 +379,11 @@ impl PullRequest {
 
 impl WorkspaceDescriptor {
     pub fn pull_request(&self) -> Option<&PullRequest> {
-        self.github_runtime.as_ref()?.pull_request.as_deref().filter(|pull| !pull.url.is_empty())
+        self.github_runtime
+            .as_ref()?
+            .pull_request
+            .as_deref()
+            .filter(|pull| !pull.url.is_empty())
     }
 
     pub fn forge_name(&self) -> &str {
@@ -379,14 +406,24 @@ impl WorkspaceDescriptor {
     }
 
     pub fn display_name(&self) -> &str {
-        if let Some(t) = self.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(t) = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return t;
         }
         let name = self.name.trim();
         if !name.is_empty() {
             return name;
         }
-        if let Some(b) = self.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(b) = self
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return b;
         }
         self.directory()
@@ -397,7 +434,11 @@ impl WorkspaceDescriptor {
 
     /// What the sidebar calls this workspace.
     pub fn sidebar_name(&self, names: WorkspaceNames) -> &str {
-        let branch = self.branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let branch = self
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         match names {
             WorkspaceNames::Branch => branch.unwrap_or_else(|| self.display_name()),
             WorkspaceNames::Title => self.display_name(),
@@ -429,10 +470,14 @@ impl WorkspaceDescriptor {
 
     /// Whether a filter in lower case finds this workspace by name, project or branch.
     pub fn matches(&self, query: &str) -> bool {
-        [Some(self.display_name()), Some(self.effective_project_name()), self.branch.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|text| text.to_ascii_lowercase().contains(query))
+        [
+            Some(self.display_name()),
+            Some(self.effective_project_name()),
+            self.branch.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|text| text.to_ascii_lowercase().contains(query))
     }
 
     /// The branch, when it adds something to the name.
@@ -446,8 +491,16 @@ impl WorkspaceDescriptor {
         self.project_custom_name
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.project_display_name.as_deref().filter(|s| !s.trim().is_empty()))
-            .or_else(|| self.project.as_ref().and_then(ProjectPlacement::effective_name))
+            .or_else(|| {
+                self.project_display_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                self.project
+                    .as_ref()
+                    .and_then(ProjectPlacement::effective_name)
+            })
             .or_else(|| {
                 self.project_root_path
                     .as_deref()
@@ -477,7 +530,9 @@ impl WorkspaceDescriptor {
 }
 
 pub fn is_main_name(name: &str) -> bool {
-    ["main", "master"].iter().any(|main| name.eq_ignore_ascii_case(main))
+    ["main", "master"]
+        .iter()
+        .any(|main| name.eq_ignore_ascii_case(main))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -522,7 +577,11 @@ impl From<RawChoice> for AgentMode {
             Some(label) => sentence_label(label, false),
             None => sentence_label(&raw.id, true),
         };
-        Self { id: raw.id, label, description: raw.description }
+        Self {
+            id: raw.id,
+            label,
+            description: raw.description,
+        }
     }
 }
 
@@ -543,8 +602,10 @@ impl From<RawChoice> for ThinkingOption {
 /// A thinking level's label or id as a name. Providers send `xhigh`, `high` and `Extra High`.
 /// Port of `formatThinkingOptionLabel` in `src/agent-controls/labels.ts`.
 pub fn thinking_label(raw: &str) -> String {
-    let compact: String =
-        raw.chars().filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).collect();
+    let compact: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-'))
+        .collect();
     if compact.eq_ignore_ascii_case("xhigh") || compact.eq_ignore_ascii_case("extrahigh") {
         return "Extra high".to_owned();
     }
@@ -595,12 +656,18 @@ pub struct AgentModelDefinition {
 
 impl AgentModelDefinition {
     pub fn name(&self) -> &str {
-        if self.label.is_empty() { &self.id } else { &self.label }
+        if self.label.is_empty() {
+            &self.id
+        } else {
+            &self.label
+        }
     }
 
     /// What tells models with the same name apart: the service in front of the id, or all of it.
     pub fn source(&self) -> &str {
-        self.id.split_once('/').map_or(&self.id, |(service, _)| service)
+        self.id
+            .split_once('/')
+            .map_or(&self.id, |(service, _)| service)
     }
 }
 
@@ -667,20 +734,30 @@ impl AgentPermissionRequest {
     /// The tool call that waits for the answer, where the provider names it.
     pub fn call_id(&self) -> Option<&str> {
         let metadata = self.metadata.as_ref()?;
-        ["toolUseId", "itemId", "callID"].iter().find_map(|key| metadata.get(key)?.as_str())
+        ["toolUseId", "itemId", "callID"]
+            .iter()
+            .find_map(|key| metadata.get(key)?.as_str())
     }
 
     /// The plan that a request asks to approve, as markdown.
     pub fn plan(&self) -> Option<&str> {
-        let kept = self.metadata.as_ref().and_then(|metadata| metadata.get("planText")?.as_str());
+        let kept = self
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("planText")?.as_str());
         let given = || self.input.as_ref()?.get("plan")?.as_str();
-        kept.or_else(given).filter(|plan| self.kind == "plan" && !plan.trim().is_empty())
+        kept.or_else(given)
+            .filter(|plan| self.kind == "plan" && !plan.trim().is_empty())
     }
 
     /// The questions of a request that asks some. `None` for other requests, and for a list this
     /// version cannot read.
     pub fn questions(&self) -> Option<Vec<Question>> {
-        let list = self.input.as_ref()?.get("questions").filter(|_| self.kind == "question")?;
+        let list = self
+            .input
+            .as_ref()?
+            .get("questions")
+            .filter(|_| self.kind == "question")?;
         let questions = Vec::<Question>::deserialize(list).ok()?;
         (!questions.is_empty()).then_some(questions)
     }
@@ -691,7 +768,11 @@ impl AgentPermissionRequest {
         if self.kind == "question" {
             return None;
         }
-        match self.actions.as_deref().filter(|actions| !actions.is_empty()) {
+        match self
+            .actions
+            .as_deref()
+            .filter(|actions| !actions.is_empty())
+        {
             Some(actions) => {
                 let allow = actions
                     .iter()
@@ -756,9 +837,15 @@ impl PermissionAnswer {
     /// The answer of a plain button. Everything but "allow" denies.
     pub fn from_behavior(behavior: &str, action_id: Option<String>) -> Self {
         if behavior == "allow" {
-            Self::Allow { action_id, updated_input: None }
+            Self::Allow {
+                action_id,
+                updated_input: None,
+            }
         } else {
-            Self::Deny { action_id, message: None }
+            Self::Deny {
+                action_id,
+                message: None,
+            }
         }
     }
 
@@ -772,8 +859,14 @@ impl PermissionAnswer {
             response["selectedActionId"] = json!(action_id);
         }
         match self {
-            Self::Allow { updated_input: Some(input), .. } => response["updatedInput"] = input.clone(),
-            Self::Deny { message: Some(message), .. } => response["message"] = json!(message),
+            Self::Allow {
+                updated_input: Some(input),
+                ..
+            } => response["updatedInput"] = input.clone(),
+            Self::Deny {
+                message: Some(message),
+                ..
+            } => response["message"] = json!(message),
             _ => {}
         }
         response
@@ -902,10 +995,18 @@ pub struct PluginNotification {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum PluginNotificationTarget {
-    Agent { agent_id: String },
-    Workspace { workspace_id: String },
+    Agent {
+        agent_id: String,
+    },
+    Workspace {
+        workspace_id: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -922,7 +1023,8 @@ pub enum AttentionReason {
 impl AgentSnapshot {
     /// How many background tasks run.
     pub fn background_tasks(&self) -> usize {
-        self.background_work.map_or(0, |work| work.running_count.unwrap_or(work.count))
+        self.background_work
+            .map_or(0, |work| work.running_count.unwrap_or(work.count))
     }
 
     pub fn display_title(&self) -> &str {
@@ -968,6 +1070,8 @@ impl AgentSnapshot {
             AgentStatus::NeedsInput
         } else if self.is_running() {
             AgentStatus::Running
+        } else if self.status != "closed" && self.last_error.as_deref().is_some_and(is_rate_limit_error) {
+            AgentStatus::RateLimited
         } else if self.status == "error" {
             AgentStatus::Failed
         } else if self.requires_attention.unwrap_or(false) {
@@ -978,6 +1082,18 @@ impl AgentSnapshot {
     }
 }
 
+pub(crate) fn is_rate_limit_error(error: &str) -> bool {
+    let error = error.to_lowercase().replace('’', "'");
+    [
+        "rate limit", "rate_limit", "usage_limit_reached", "usage limit has been reached",
+        "hit your usage limit", "hit your limit", "reached your usage limit", "quota exceeded",
+        "quota exhausted", "quota reached", "exhausted your quota", "too many requests",
+        "resource_exhausted",
+    ]
+    .iter()
+    .any(|phrase| error.contains(phrase))
+}
+
 /// What the mark of an agent shows, in the order lists sort by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentStatus {
@@ -985,6 +1101,7 @@ pub enum AgentStatus {
     NeedsInput,
     Running,
     Failed,
+    RateLimited,
     /// Finished, and nobody has looked at it since.
     Unread,
     Idle,
@@ -1061,9 +1178,27 @@ impl From<Value> for ToolInput {
 
 fn brief_input(input: &Value) -> String {
     const TELLING: [&str; 21] = [
-        "title", "name", "summary", "description", "caption", "query", "prompt", "initialPrompt",
-        "message", "url", "scriptName", "keys", "text", "command", "file_path", "filename", "path",
-        "code", "function", "agentId", "workspaceId",
+        "title",
+        "name",
+        "summary",
+        "description",
+        "caption",
+        "query",
+        "prompt",
+        "initialPrompt",
+        "message",
+        "url",
+        "scriptName",
+        "keys",
+        "text",
+        "command",
+        "file_path",
+        "filename",
+        "path",
+        "code",
+        "function",
+        "agentId",
+        "workspaceId",
     ];
     let Value::Object(fields) = input else {
         return input.as_str().unwrap_or_default().to_owned();
@@ -1075,14 +1210,22 @@ fn brief_input(input: &Value) -> String {
     if let Some(text) = TELLING.iter().find_map(|key| text(fields.get(*key)?)) {
         return text;
     }
-    let mut shown: Vec<_> = fields.iter().filter_map(|(key, value)| Some((key, text(value)?))).collect();
+    let mut shown: Vec<_> = fields
+        .iter()
+        .filter_map(|(key, value)| Some((key, text(value)?)))
+        .collect();
     if shown.is_empty() {
-        let plain = fields.iter().filter(|(_, value)| value.is_number() || value.is_boolean());
+        let plain = fields
+            .iter()
+            .filter(|(_, value)| value.is_number() || value.is_boolean());
         shown = plain.map(|(key, value)| (key, value.to_string())).collect();
     } else if let [(_, only)] = shown.as_slice() {
         return only.clone();
     }
-    let pairs: Vec<_> = shown.iter().map(|(key, text)| format!("{key}: {text}")).collect();
+    let pairs: Vec<_> = shown
+        .iter()
+        .map(|(key, text)| format!("{key}: {text}"))
+        .collect();
     pairs.join(", ")
 }
 
@@ -1116,7 +1259,11 @@ fn readable(value: &Value) -> String {
                     Value::String(text) => text.clone(),
                     other => format!("{other:#}"),
                 };
-                let gap = if text.contains('\n') && value.is_string() { '\n' } else { ' ' };
+                let gap = if text.contains('\n') && value.is_string() {
+                    '\n'
+                } else {
+                    ' '
+                };
                 format!("{key}:{gap}{text}")
             };
             fields.iter().map(line).collect::<Vec<_>>().join("\n")
@@ -1314,7 +1461,12 @@ pub struct ProviderSubagentDescriptor {
 
 impl ProviderSubagentDescriptor {
     pub fn display_title(&self) -> &str {
-        if let Some(title) = self.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(title) = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return title;
         }
         if let Some(desc) = self
@@ -1576,15 +1728,29 @@ impl ScheduleSummary {
     }
 
     pub fn display_title(&self) -> String {
-        if let Some(name) = self.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return name.to_owned();
         }
         if let ScheduleTarget::NewAgent { config } = &self.target
-            && let Some(title) = config.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(title) = config
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             return title.to_owned();
         }
-        if let Some(first_line) = self.prompt.lines().map(str::trim).find(|line| !line.is_empty()) {
+        if let Some(first_line) = self
+            .prompt
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+        {
             return first_line.to_owned();
         }
         if self.is_heartbeat() {
@@ -1600,12 +1766,16 @@ pub fn build_hello(client_id: &str, password: Option<&str>) -> String {
     let mut msg = json!({
         "type": "hello",
         "clientId": client_id,
-        "clientType": "cli",
+        "clientType": if cfg!(any(target_os = "ios", target_os = "android")) { "mobile" } else { "cli" },
         "protocolVersion": 1,
         "appVersion": env!("CARGO_PKG_VERSION"),
         "clientInfo": {
             "name": "tpui",
-            "platform": if cfg!(target_os = "macos") {
+            "platform": if cfg!(target_os = "ios") {
+                "ios"
+            } else if cfg!(target_os = "android") {
+                "android"
+            } else if cfg!(target_os = "macos") {
                 "macos"
             } else if cfg!(windows) {
                 "windows"
@@ -1966,6 +2136,11 @@ pub fn build_send_message(
         "messageId": client_message_id,
         "activeTurnBehavior": active_turn_behavior
     });
+    add_images(&mut msg, images);
+    wrap_session(msg)
+}
+
+fn add_images(msg: &mut Value, images: &[(String, String)]) {
     if !images.is_empty() {
         let arr: Vec<Value> = images
             .iter()
@@ -1973,7 +2148,6 @@ pub fn build_send_message(
             .collect();
         msg["images"] = Value::Array(arr);
     }
-    wrap_session(msg)
 }
 
 #[derive(Clone, Debug)]
@@ -2007,14 +2181,7 @@ pub fn build_switch_provider(request_id: &str, params: &SwitchProviderParams) ->
     if let Some(ref thinking) = params.thinking_option_id {
         msg["thinkingOptionId"] = json!(thinking);
     }
-    if !params.images.is_empty() {
-        let arr: Vec<Value> = params
-            .images
-            .iter()
-            .map(|(data, mime)| json!({ "data": data, "mimeType": mime }))
-            .collect();
-        msg["images"] = Value::Array(arr);
-    }
+    add_images(&mut msg, &params.images);
     if params.queue_if_running {
         msg["activeTurnBehavior"] = json!("queue");
     }
@@ -2087,6 +2254,7 @@ pub struct CreateAgentParams {
     pub thinking_option_id: Option<String>,
     pub subscription_account_id: Option<String>,
     pub initial_prompt: Option<String>,
+    pub images: Vec<(String, String)>,
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
@@ -2124,6 +2292,7 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     {
         msg["initialPrompt"] = json!(prompt);
     }
+    add_images(&mut msg, &params.images);
     wrap_session(msg)
 }
 
@@ -2236,7 +2405,10 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
                 s["refName"] = json!(r);
             }
             if *action == WorktreeAction::BranchOff
-                && let Some(b) = branch_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(b) = branch_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
             {
                 s["branchName"] = json!(b);
             }
@@ -2251,7 +2423,12 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
         "subscribe": true,
         "source": source,
     });
-    if let Some(title) = params.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(title) = params
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         msg["title"] = json!(title);
     }
     if let Some(ref ag) = params.agent {
@@ -2280,6 +2457,7 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
             agent_obj["initialPrompt"] = json!(prompt);
             msg["firstAgentContext"] = json!({ "prompt": prompt });
         }
+        add_images(&mut agent_obj, &ag.images);
         msg["agent"] = agent_obj;
     }
     wrap_session(msg)
@@ -2293,11 +2471,7 @@ pub fn build_project_add(request_id: &str, cwd: &str) -> String {
     }))
 }
 
-pub fn build_project_create_directory(
-    request_id: &str,
-    parent_path: &str,
-    name: &str,
-) -> String {
+pub fn build_project_create_directory(request_id: &str, parent_path: &str, name: &str) -> String {
     wrap_session(json!({
         "type": "project.create_directory.request",
         "requestId": request_id,
@@ -2575,14 +2749,33 @@ mod tests {
     #[test]
     fn modes_and_thinking_levels_read_as_names() {
         let mode = |value: Value| serde_json::from_value::<AgentMode>(value).unwrap().label;
-        assert_eq!(mode(json!({"id": "auto", "label": "Default Permissions"})), "Default permissions");
-        assert_eq!(mode(json!({"id": "auto-review", "label": "Auto-review"})), "Auto-review");
+        assert_eq!(
+            mode(json!({"id": "auto", "label": "Default Permissions"})),
+            "Default permissions"
+        );
+        assert_eq!(
+            mode(json!({"id": "auto-review", "label": "Auto-review"})),
+            "Auto-review"
+        );
         assert_eq!(mode(json!({"id": "full-access"})), "Full access");
-        assert_eq!(mode(json!({"id": "bypassPermissions"})), "Bypass permissions");
-        let level = |value: Value| serde_json::from_value::<ThinkingOption>(value).unwrap().label;
+        assert_eq!(
+            mode(json!({"id": "bypassPermissions"})),
+            "Bypass permissions"
+        );
+        let level = |value: Value| {
+            serde_json::from_value::<ThinkingOption>(value)
+                .unwrap()
+                .label
+        };
         assert_eq!(level(json!({"id": "high", "label": "high"})), "High");
-        assert_eq!(level(json!({"id": "xhigh", "label": "xhigh"})), "Extra high");
-        assert_eq!(level(json!({"id": "xhigh", "label": "Extra High"})), "Extra high");
+        assert_eq!(
+            level(json!({"id": "xhigh", "label": "xhigh"})),
+            "Extra high"
+        );
+        assert_eq!(
+            level(json!({"id": "xhigh", "label": "Extra High"})),
+            "Extra high"
+        );
         assert_eq!(level(json!({"id": "very_high"})), "Very high");
         assert_eq!(level(json!({"id": ""})), "");
     }
@@ -2595,8 +2788,14 @@ mod tests {
         assert_eq!(sent.text, "agentId: a1\nprompt:\nFix it.\nThen test.");
         assert_eq!(input(json!({"agentId": "a1", "limit": 100})).brief, "a1");
         assert_eq!(input(json!({"task_id": "b7"})).brief, "b7");
-        assert_eq!(input(json!({"scale": "css", "wait": 2, "list": [1]})).brief, "css");
-        assert_eq!(input(json!({"scale": "css", "type": "png"})).brief, "scale: css, type: png");
+        assert_eq!(
+            input(json!({"scale": "css", "wait": 2, "list": [1]})).brief,
+            "css"
+        );
+        assert_eq!(
+            input(json!({"scale": "css", "type": "png"})).brief,
+            "scale: css, type: png"
+        );
         assert_eq!(input(json!({"limit": 5})).brief, "limit: 5");
         assert_eq!(input(json!({})), ToolInput::default());
     }
@@ -2609,11 +2808,16 @@ mod tests {
             detail.output
         };
         assert_eq!(output(json!("{\"a\":1}")).as_deref(), Some("{\"a\":1}"));
-        assert_eq!(output(json!({"output": "{\"a\": 1}"})).as_deref(), Some("a: 1"));
+        assert_eq!(
+            output(json!({"output": "{\"a\": 1}"})).as_deref(),
+            Some("a: 1")
+        );
         let blocks = json!({"content": [{"type": "text", "text": "done"}], "_meta": {}});
         assert_eq!(output(blocks).as_deref(), Some("done"));
-        assert_eq!(output(json!({"content": [{"type": "image"}]})).as_deref(),
-            Some("content: [\n  {\n    \"type\": \"image\"\n  }\n]"));
+        assert_eq!(
+            output(json!({"content": [{"type": "image"}]})).as_deref(),
+            Some("content: [\n  {\n    \"type\": \"image\"\n  }\n]")
+        );
         assert_eq!(output(Value::Null), None);
     }
 
@@ -2645,15 +2849,32 @@ mod tests {
         };
         let texts = |ws: &WorkspaceDescriptor| {
             let branch = ws.telling_branch().map(ToOwned::to_owned);
-            (ws.title_across_projects().to_owned(), ws.name_beside_title().to_owned(), branch)
+            (
+                ws.title_across_projects().to_owned(),
+                ws.name_beside_title().to_owned(),
+                branch,
+            )
         };
         let told = |title: &str, beside: &str, branch: Option<&str>| {
-            (title.to_owned(), beside.to_owned(), branch.map(ToOwned::to_owned))
+            (
+                title.to_owned(),
+                beside.to_owned(),
+                branch.map(ToOwned::to_owned),
+            )
         };
         assert_eq!(texts(&named("Main", "main")), told("App", "Main", None));
-        assert_eq!(texts(&named("master", "dev")), told("App", "master", Some("dev")));
-        assert_eq!(texts(&named("Fix login", "main")), told("Fix login", "App", None));
-        assert_eq!(texts(&named("Fix login", "fix")), told("Fix login", "App", Some("fix")));
+        assert_eq!(
+            texts(&named("master", "dev")),
+            told("App", "master", Some("dev"))
+        );
+        assert_eq!(
+            texts(&named("Fix login", "main")),
+            told("Fix login", "App", None)
+        );
+        assert_eq!(
+            texts(&named("Fix login", "fix")),
+            told("Fix login", "App", Some("fix"))
+        );
         assert_eq!(texts(&named("fix", "fix")), told("fix", "App", None));
     }
 
@@ -2677,7 +2898,10 @@ mod tests {
         .unwrap();
         assert!(heartbeat.is_heartbeat());
         assert_eq!(heartbeat.display_title(), "PR check");
-        assert_eq!(heartbeat.cadence, ScheduleCadence::Every { every_ms: 300_000 });
+        assert_eq!(
+            heartbeat.cadence,
+            ScheduleCadence::Every { every_ms: 300_000 }
+        );
         assert_eq!(heartbeat.max_runs, Some(10));
 
         let cron: ScheduleSummary = serde_json::from_value(json!({
@@ -2707,7 +2931,9 @@ mod tests {
         .unwrap();
         assert!(!cron.is_heartbeat());
         assert_eq!(cron.display_title(), "Run nightly sweep");
-        assert!(matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app"));
+        assert!(
+            matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app")
+        );
     }
 
     #[test]
@@ -2798,12 +3024,14 @@ mod tests {
                 thinking_option_id: Some("high".into()),
                 subscription_account_id: Some("work".into()),
                 initial_prompt: Some("Hi".into()),
+                images: vec![("YWJj".into(), "image/png".into())],
             },
         );
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let msg = &parsed["message"];
         assert_eq!(msg["config"]["thinkingOptionId"], "high");
         assert_eq!(msg["metadata"]["subscriptions.account"], "work");
+        assert_eq!(msg["images"], json!([{ "data": "YWJj", "mimeType": "image/png" }]));
 
         let bare: Value = serde_json::from_str(&build_create_agent(
             "create-2",
@@ -2816,11 +3044,13 @@ mod tests {
                 thinking_option_id: None,
                 subscription_account_id: None,
                 initial_prompt: None,
+                images: Vec::new(),
             },
         ))
         .unwrap();
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());
+        assert!(bare["message"].get("images").is_none());
     }
 
     #[test]
@@ -2831,7 +3061,10 @@ mod tests {
             "name": "Bash",
         }))
         .unwrap();
-        assert_eq!(bare.auto_approve_answer().unwrap().to_json(), json!({ "behavior": "allow" }));
+        assert_eq!(
+            bare.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow" })
+        );
 
         let opencode: AgentPermissionRequest = serde_json::from_value(json!({
             "id": "p2",

@@ -3,6 +3,11 @@
 //! Every agent has a groove. What it does becomes a note there, heard and seen when it passes the
 //! needle, and gone after one turn. The music comes from [`crate::band`].
 
+mod panel;
+mod sky;
+
+pub use sky::set_target_format;
+
 use crate::band::{Band, MAX_VOLUME, Mood, Note, TURN, Tally, Touch};
 use crate::dictation::{DictationPhase, ListenMode};
 use crate::icons::Icon;
@@ -43,16 +48,14 @@ const ECHO_STAYS: f64 = 2.6;
 const CARD_SEEN: f64 = 0.5;
 /// Where the choices are kept across restarts.
 const TASTE: &str = "vibe";
-/// Always dark, as a record is.
-const VINYL: Color32 = Color32::from_rgb(15, 17, 20);
 const ON_VINYL: Color32 = Color32::from_rgb(232, 234, 237);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VibeLayout {
-    /// The record, with the last words of the chosen agent.
+    /// The record or front panel, with the chosen agent's last words.
     #[default]
     Record,
-    /// The conversation, with a small record below.
+    /// The conversation, with the microphone below.
     Stream,
 }
 
@@ -61,6 +64,8 @@ pub enum VibeLayout {
 struct Taste {
     mood: Mood,
     layout: VibeLayout,
+    #[serde(default)]
+    potato: bool,
     muted: bool,
     volume: u8,
     hands_free: bool,
@@ -82,11 +87,14 @@ pub struct VibeState {
     /// Working agents without a tab, whose entries the daemon also sends meanwhile.
     pub following: Vec<String>,
     layout: VibeLayout,
+    potato: bool,
     typing: bool,
     typed: String,
     focus_typing: bool,
     /// The request on screen, and since when.
     card: Option<(String, f64)>,
+    sky: sky::Sky,
+    panel_lamps: Option<egui::TextureHandle>,
     last_frame: Option<Instant>,
     pointer: Option<Pos2>,
     pointer_moved: f64,
@@ -111,10 +119,13 @@ impl VibeState {
             player: None,
             following: Vec::new(),
             layout: VibeLayout::Record,
+            potato: false,
             typing: false,
             typed: String::new(),
             focus_typing: false,
             card: None,
+            sky: sky::Sky::default(),
+            panel_lamps: None,
             last_frame: None,
             pointer: None,
             pointer_moved: 0.0,
@@ -137,6 +148,7 @@ impl VibeState {
         let taste = recall::<Taste>(TASTE);
         if let Some(taste) = taste {
             self.layout = taste.layout;
+            self.potato = taste.potato;
             self.band.set_mood(taste.mood);
             self.band.set_volume(taste.volume);
         }
@@ -194,8 +206,8 @@ pub fn summary(tally: Tally) -> String {
 
 #[derive(Clone, Copy)]
 struct Colors {
+    mood: Mood,
     bg: Color32,
-    glow: Color32,
     /// The middle of the record, and the needle.
     label: Color32,
     on_label: Color32,
@@ -207,17 +219,17 @@ struct Colors {
 impl Colors {
     fn new(mood: Mood, p: &Palette) -> Self {
         let rgb = Color32::from_rgb;
-        let (bg, glow, label) = match (mood, p.dark) {
-            (Mood::Aurora, true) => (rgb(7, 13, 16), rgb(30, 170, 140), rgb(110, 226, 184)),
-            (Mood::Aurora, false) => (rgb(238, 245, 243), rgb(120, 214, 190), rgb(92, 205, 168)),
-            (Mood::Ember, true) => (rgb(17, 11, 8), rgb(222, 104, 40), rgb(245, 158, 92)),
-            (Mood::Ember, false) => (rgb(251, 245, 238), rgb(246, 178, 122), rgb(240, 142, 78)),
-            (Mood::Mono, true) => (p.surface0, p.foreground.gamma_multiply(0.4), rgb(214, 216, 220)),
-            (Mood::Mono, false) => (p.surface0, p.foreground.gamma_multiply(0.25), rgb(206, 208, 212)),
+        let (bg, label) = match (mood, p.dark) {
+            (Mood::Aurora, true) => (rgb(2, 5, 15), rgb(110, 226, 184)),
+            (Mood::Aurora, false) => (rgb(238, 245, 243), rgb(92, 205, 168)),
+            (Mood::Ember, true) => (rgb(13, 4, 10), rgb(245, 158, 92)),
+            (Mood::Ember, false) => (rgb(251, 245, 238), rgb(240, 142, 78)),
+            (Mood::Mono, true) => (rgb(4, 5, 8), rgb(214, 216, 220)),
+            (Mood::Mono, false) => (p.surface0, rgb(206, 208, 212)),
         };
         Self {
+            mood,
             bg,
-            glow,
             label,
             on_label: rgb(16, 20, 22),
             glass: if p.dark {
@@ -310,6 +322,7 @@ fn keep_taste(state: &AppState) {
     let taste = Taste {
         mood: vibe.band.mood(),
         layout: vibe.layout,
+        potato: vibe.potato,
         muted: vibe.player.is_none(),
         volume: vibe.band.volume(),
         hands_free: state.dictation.listen_mode == ListenMode::HandsFree,
@@ -328,6 +341,14 @@ fn toggle_layout(state: &mut AppState) {
         VibeLayout::Stream => VibeLayout::Record,
     };
     set_layout(state, next);
+}
+
+fn toggle_potato(state: &mut AppState) {
+    state.vibe.potato = !state.vibe.potato;
+    if state.vibe.potato {
+        state.vibe.sky = sky::Sky::default();
+    }
+    keep_taste(state);
 }
 
 fn next_mood(state: &mut AppState) {
@@ -436,6 +457,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         SendTalk,
         Mood,
         Layout,
+        Potato,
         HandsFree,
         Sound,
         Volume(i8),
@@ -479,6 +501,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
             (Key::Space, Act::Talk),
             (Key::V, Act::Mood),
             (Key::T, Act::Layout),
+            (Key::P, Act::Potato),
             (Key::H, Act::HandsFree),
             (Key::M, Act::Sound),
             (Key::ArrowUp, Act::Volume(1)),
@@ -516,6 +539,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Some(Act::SendTalk) => state.finish_dictation(ctx),
         Some(Act::Mood) => next_mood(state),
         Some(Act::Layout) => toggle_layout(state),
+        Some(Act::Potato) => toggle_potato(state),
         Some(Act::HandsFree) => toggle_hands_free(ctx, state),
         Some(Act::Sound) => set_sound(state, state.vibe.player.is_none()),
         Some(Act::Volume(by)) => change_volume(state, by, now),
@@ -586,24 +610,37 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         );
         match state.vibe.layout {
             VibeLayout::Record => {
-                let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
-                show_record(ui, state, stage.center(), radius, true, &c, now);
+                if state.vibe.potato {
+                    panel::show(ui, state, stage, &c, now);
+                } else {
+                    let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
+                    show_record(ui, state, stage.center(), radius, true, &c, now);
+                    let top = rect.with_max_y(stage.top() + 8.0);
+                    let bottom = rect.with_min_y(stage.bottom() - 12.0).with_max_y(stage.bottom() + 18.0);
+                    fade_out(ui.painter(), top, c.bg, Color32::TRANSPARENT);
+                    fade_out(ui.painter(), bottom, Color32::TRANSPARENT, c.bg);
+                    ui.painter().rect_filled(rect.with_min_y(bottom.bottom()), 0.0, c.bg);
+                    show_legend(ui, state, rect, &c);
+                }
                 let caption = Rect::from_min_max(Pos2::new(rect.left(), stage.bottom() + 10.0), rect.max);
                 show_caption(ui, state, caption, &c, now, connected);
-                show_legend(ui, state, rect, &c);
                 if state.vibe.card.is_none() && !state.vibe.typing {
                     let at = Pos2::new(rect.center().x, rect.bottom() - 28.0);
                     show_asking(ui, state, at, Align::Center, rect.width() - 48.0, &c);
                 }
             }
             VibeLayout::Stream => {
-                let radius = 74.0;
+                let radius = if state.vibe.potato { 32.0 } else { 74.0 };
                 let dock = 2.0 * radius + 28.0;
                 let caption_h = 64.0;
                 let above = Rect::from_min_max(stage.min, Pos2::new(rect.right(), rect.bottom() - dock - caption_h));
                 show_stream(ui, state, above, &c);
                 let center = Pos2::new(rect.center().x, rect.bottom() - radius - 14.0);
-                show_record(ui, state, center, radius, false, &c, now);
+                if state.vibe.potato {
+                    panel::mic(ui, state, center, &c);
+                } else {
+                    show_record(ui, state, center, radius, false, &c, now);
+                }
                 let caption = Rect::from_min_max(above.left_bottom(), Pos2::new(rect.right(), rect.bottom() - dock));
                 show_caption(ui, state, caption, &c, now, connected);
                 let at = center + Vec2::new(radius + 36.0, 0.0);
@@ -619,9 +656,25 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     if is_still && !on_hud && state.vibe.active {
         ctx.set_cursor_icon(CursorIcon::None);
     }
-    // Only the record turns while nobody works and the controls rest.
-    let is_calm = is_still && !state.dictation.is_active() && !state.vibe.band.seats().iter().any(|seat| seat.is_busy());
-    ctx.request_repaint_after(Duration::from_millis(if is_calm { 33 } else { 16 }));
+    if state.vibe.potato {
+        let ms = if state.dictation.is_active() {
+            33
+        } else if !is_still || (state.vibe.hud_alpha - hud).abs() > 0.01 || state.vibe.band.is_busy() {
+            66
+        } else {
+            200
+        };
+        ctx.request_repaint_after(Duration::from_millis(ms));
+        return;
+    }
+    let active = !is_still || state.dictation.is_active() || state.vibe.sky.surging() || state.vibe.band.is_busy();
+    if !ctx.input(|i| i.focused) && !state.dictation.is_active() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    } else if active && motion::is_on() {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(Duration::from_millis(if active { 16 } else { 33 }));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -704,17 +757,8 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     let label = if is_large { (radius * 0.2).clamp(40.0, 84.0) } else { 25.0 };
     let painter = ui.painter().clone();
 
-    glow(&painter, center, radius * (1.7 + 0.3 * level), c.glow.gamma_multiply(0.20 + 0.25 * level));
-    painter.circle_filled(center, radius, VINYL);
-    painter.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_white_alpha(26)));
-    let mut line = label + 9.0;
-    while line < radius - 4.0 {
-        painter.circle_stroke(center, line, Stroke::new(0.6, Color32::from_white_alpha(9)));
-        line += 4.5;
-    }
-    for turned in [0.13, 0.63] {
-        sheen(&painter, center, radius - 1.0, turned * TAU, Color32::from_white_alpha(13));
-    }
+    let record = sky::Record { center, radius, label, large: is_large, edge: c.label, mood: c.mood, dark: p.dark };
+    state.vibe.sky.paint(&painter, record, &grooves, clock, level);
 
     let mut outer = radius - if is_large { 22.0 } else { 8.0 };
     let inner = label + if is_large { 26.0 } else { 8.0 };
@@ -891,9 +935,11 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     };
     painter.circle_filled(center, radius, fill);
     painter.circle_stroke(center, radius - 5.0, Stroke::new(1.0, c.on_label.gamma_multiply(0.18)));
-    // Shows that it turns.
-    let turned = (clock / TURN).fract() as f32 * TAU * 8.0;
-    painter.circle_filled(around(center, radius - 5.0, turned), if is_large { 2.4 } else { 1.4 }, c.on_label.gamma_multiply(0.7));
+    if motion::is_on() && !state.vibe.potato {
+        let turned = (clock / TURN).fract() as f32 * TAU * 8.0;
+        let dot = around(center, radius - 5.0, turned);
+        painter.circle_filled(dot, if is_large { 2.4 } else { 1.4 }, c.on_label.gamma_multiply(0.7));
+    }
 
     let icon = match &phase {
         DictationPhase::Error(_) => Icon::TriangleAlert,
@@ -918,47 +964,6 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
         let ctx = ui.ctx().clone();
         talk(&ctx, state);
     }
-}
-
-/// Light on the grooves, brightest in the middle of a wedge.
-fn sheen(painter: &Painter, center: Pos2, radius: f32, angle: f32, color: Color32) {
-    const HALF: f32 = 0.34;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, Color32::TRANSPARENT);
-    let steps = 10;
-    for i in 0..=steps {
-        let across = i as f32 / steps as f32 * 2.0 - 1.0;
-        let light = (1.0 - across.abs()).powi(2);
-        mesh.colored_vertex(around(center, radius, angle + across * HALF), color.gamma_multiply(light));
-    }
-    for i in 1..=steps {
-        mesh.add_triangle(0, i, i + 1);
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
-    const SEGMENTS: u32 = 48;
-    // Rings that fall off smoothly instead of in a straight line.
-    const RINGS: [(f32, f32); 4] = [(0.45, 0.72), (0.65, 0.40), (0.82, 0.14), (1.0, 0.0)];
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, color);
-    for (part, light) in RINGS {
-        for i in 0..SEGMENTS {
-            let angle = i as f32 / SEGMENTS as f32 * TAU;
-            mesh.colored_vertex(around(center, radius * part, angle), color.gamma_multiply(light));
-        }
-    }
-    for i in 0..SEGMENTS {
-        let next = (i + 1) % SEGMENTS;
-        mesh.add_triangle(0, 1 + i, 1 + next);
-        for ring in 0..RINGS.len() as u32 - 1 {
-            let (near, far) = (1 + ring * SEGMENTS, 1 + (ring + 1) * SEGMENTS);
-            mesh.add_triangle(near + i, far + i, far + next);
-            mesh.add_triangle(near + i, far + next, near + next);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
 }
 
 /// What the marks mean, while the controls show.
@@ -1037,10 +1042,14 @@ fn show_caption(ui: &mut Ui, state: &AppState, rect: Rect, c: &Colors, now: f64,
     if state.vibe.player.as_ref().is_some_and(Player::has_failed) {
         line("No program here can play the music. Install PipeWire's pw-cat, or ffplay.", Weight::Regular, 13.0, c.muted);
     }
-    let nobody_works = !state.vibe.band.seats().iter().any(|seat| seat.is_busy());
+    if is_record && state.vibe.potato && now - state.vibe.entered < INTRO {
+        line("Each column follows an agent. Flip its numbered switch to select it.", Weight::Medium, 15.0, c.text);
+        line("Space to talk   ·   P to switch back to the record", Weight::Regular, 13.0, c.muted);
+        return;
+    }
     if is_record && now - state.vibe.entered < INTRO {
         line("Your agents are playing. Each one has a groove, and what it does is a note.", Weight::Medium, 16.0, c.text);
-        let more = if nobody_works {
+        let more = if !state.vibe.band.is_busy() {
             "Nobody works right now, so it is silent."
         } else {
             "A phrase that keeps coming back is a question for you. Silence means they are done."
@@ -1050,7 +1059,8 @@ fn show_caption(ui: &mut Ui, state: &AppState, rect: Rect, c: &Colors, now: f64,
     }
     let agent = state.selected_agent_id.as_deref().and_then(|id| Some((id, state.agents.get(id)?)));
     let Some((id, agent)) = agent else {
-        line("Click a groove to choose an agent.", Weight::Regular, 14.0, c.muted);
+        let hint = if state.vibe.potato { "Choose an agent on the panel." } else { "Click a groove to choose an agent." };
+        line(hint, Weight::Regular, 14.0, c.muted);
         return;
     };
     let doing = agent.snapshot.is_running().then(|| activity(state, id));
@@ -1349,7 +1359,8 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
 
     let selected = state.selected_agent_id.as_deref().and_then(|id| state.agents.get(id));
     let project = selected.map_or("No agent chosen", |agent| agent.project_label.as_str());
-    let name = truncated_galley(ui.painter(), project, ui_font(Weight::SemiBold, 13.5), c.text, 260.0);
+    let room = (rect.width() * 0.5 - 238.0).clamp(30.0, 260.0);
+    let name = truncated_galley(ui.painter(), project, ui_font(Weight::SemiBold, 13.5), c.text, room);
     let mut x = rect.left() + 22.0;
     let width = name.size().x;
     ui.painter().galley(Pos2::new(x, y - name.size().y * 0.5), name, c.text);
@@ -1365,6 +1376,11 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
         x += 28.0;
     }
 
+    let toggle = Rect::from_center_size(Pos2::new(x + 48.0, y), Vec2::new(94.0, 30.0));
+    if panel::toggle(ui, state, toggle, c) {
+        toggle_potato(state);
+        ctx.request_repaint();
+    }
     let mut x = rect.right() - 26.0;
     let mut button = |button: IconButton, name: &str| {
         let clicked = button.show_at(ui, &p, Pos2::new(x, y), id.with(name)).clicked();
@@ -1398,8 +1414,13 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
         next_mood(state);
     }
     let is_record = state.vibe.layout == VibeLayout::Record;
-    let (icon, tip) =
-        if is_record { (Icon::MessageSquare, "Show the conversation") } else { (Icon::Disc3, "Show the record") };
+    let (icon, tip) = if is_record {
+        (Icon::MessageSquare, "Show the conversation")
+    } else if state.vibe.potato {
+        (Icon::Disc3, "Show the front panel")
+    } else {
+        (Icon::Disc3, "Show the record")
+    };
     if button(IconButton::new(icon, tip).shortcut("T"), "layout") {
         toggle_layout(state);
     }
@@ -1414,6 +1435,7 @@ mod tests {
     use crate::client::{DaemonClientHandle, UiCommand};
     use crate::protocol::AgentSnapshot;
     use crate::state::AgentEntry;
+    use egui::epaint::ClippedShape;
     use serde_json::json;
 
     type Sent = tokio::sync::mpsc::UnboundedReceiver<UiCommand>;
@@ -1439,7 +1461,7 @@ mod tests {
         state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
     }
 
-    fn frame(ctx: &egui::Context, state: &mut AppState, time: f64, keys: &[Key]) {
+    fn frame(ctx: &egui::Context, state: &mut AppState, time: f64, keys: &[Key]) -> Vec<ClippedShape> {
         let key = |&key| egui::Event::Key {
             key,
             physical_key: None,
@@ -1447,13 +1469,32 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         };
+        draw(ctx, state, time, keys.iter().map(key).collect())
+    }
+
+    fn draw(ctx: &egui::Context, state: &mut AppState, time: f64, events: Vec<egui::Event>) -> Vec<ClippedShape> {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
             time: Some(time),
-            events: keys.iter().map(key).collect(),
+            events,
             ..Default::default()
         };
-        ctx.run_ui(input, |ui| crate::ui::render_app(ui, state)).textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn click(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        draw(ctx, state, 5.0, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            draw(ctx, state, 5.0, vec![button]);
+        }
     }
 
     fn subscribed(sent: &mut Sent) -> Option<Vec<String>> {
@@ -1511,6 +1552,46 @@ mod tests {
         assert_eq!(subscribed(&mut sent), None, "once is enough");
         state.exit_vibe_mode(&ctx);
         assert_eq!(subscribed(&mut sent), Some(vec!["a".to_owned()]));
+    }
+
+    #[test]
+    fn potato_is_saved_and_skips_the_shader_in_both_layouts() {
+        let ctx = egui::Context::default();
+        set_target_format(&ctx, eframe::wgpu::TextureFormat::Rgba8Unorm);
+        let (mut state, _sent) = window();
+        remember(TASTE, json!({"mood":"Ember","layout":"Record","muted":true,"volume":6,"hands_free":false}));
+        state.enter_vibe_mode(&ctx);
+        assert_eq!(state.vibe.band.mood(), Mood::Ember);
+        let shader = |shapes: Vec<ClippedShape>| shapes.iter().any(|s| matches!(s.shape, Shape::Callback(_)));
+        assert!(shader(frame(&ctx, &mut state, 1.0, &[])));
+        assert!(!shader(frame(&ctx, &mut state, 1.1, &[Key::P])));
+        assert!(state.vibe.potato);
+        state.exit_vibe_mode(&ctx);
+        state.enter_vibe_mode(&ctx);
+        assert!(state.vibe.potato);
+        assert!(!shader(frame(&ctx, &mut state, 1.2, &[Key::T])));
+        assert_eq!(state.vibe.layout, VibeLayout::Stream);
+        frame(&ctx, &mut state, 1.3, &[Key::Slash]);
+        frame(&ctx, &mut state, 1.4, &[Key::P]);
+        assert!(state.vibe.typing && state.vibe.potato);
+        frame(&ctx, &mut state, 1.5, &[Key::Escape]);
+        assert!(!shader(frame(&ctx, &mut state, 1.6, &[Key::T])));
+        assert!(shader(frame(&ctx, &mut state, 1.7, &[Key::P])));
+    }
+
+    #[test]
+    fn front_panel_switches_change_the_view_and_selected_agent() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.enter_vibe_mode(&ctx);
+        frame(&ctx, &mut state, 4.9, &[]);
+        let switch = ctx.read_response(Id::unique("vibe_potato")).unwrap().rect.right_center() - Vec2::new(20.0, 0.0);
+        click(&ctx, &mut state, switch);
+        assert!(state.vibe.potato);
+        frame(&ctx, &mut state, 5.0, &[]);
+        let row = ctx.read_response(Id::unique(("vibe_channel", "b"))).unwrap().rect;
+        click(&ctx, &mut state, row.left_center() + Vec2::new(32.0, 0.0));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
     }
 
     #[test]
@@ -1619,19 +1700,7 @@ mod tests {
         state.vibe.pointer_moved = -10.0;
         state.vibe.hud_alpha = HUD_FADED;
 
-        let run = |ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
-                time: Some(5.0),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
-            out.textures_delta.clear();
-            out.shapes
-        };
-
-        let shapes = run(&ctx, &mut state, Vec::new());
+        let shapes = frame(&ctx, &mut state, 5.0, &[]);
         let yolo_pos = shapes
             .iter()
             .find_map(|c| match &c.shape {
@@ -1641,35 +1710,13 @@ mod tests {
             .expect("active YOLO warning pill must stay visible when Vibe HUD fades");
 
         // Clicking the pill disables YOLO mode immediately without opening the warning modal.
-        run(&ctx, &mut state, vec![egui::Event::PointerMoved(yolo_pos)]);
-        for pressed in [true, false] {
-            run(
-                &ctx,
-                &mut state,
-                vec![egui::Event::PointerButton {
-                    pos: yolo_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                }],
-            );
-        }
+        click(&ctx, &mut state, yolo_pos);
         assert!(!state.yolo_mode);
         assert!(!state.yolo_confirm_open);
 
         // Escape closes an open YOLO confirmation modal without exiting Vibe Mode.
         state.yolo_confirm_open = true;
-        run(
-            &ctx,
-            &mut state,
-            vec![egui::Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-        );
+        frame(&ctx, &mut state, 5.0, &[Key::Escape]);
         assert!(!state.yolo_confirm_open);
         assert!(state.vibe.active);
     }

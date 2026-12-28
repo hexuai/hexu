@@ -834,6 +834,7 @@ impl Scene<'_> {
         let alarm = match body.status {
             AgentStatus::NeedsInput => Some(self.p.dot_warning),
             AgentStatus::Failed => Some(self.p.dot_danger),
+            AgentStatus::RateLimited => Some(self.p.dot_rate_limit),
             _ => None,
         };
         if let Some(alarm) = alarm.filter(|_| !past && !body.archived) {
@@ -901,7 +902,7 @@ impl Scene<'_> {
         // First those one looks for, then the largest.
         let rank = |shown: &Shown| {
             let body = &galaxy.bodies[shown.body];
-            let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Running);
+            let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Running);
             let is_near = near.is_some_and(|near| near.contains(&shown.body));
             (Some(shown.body) == selected, is_near, calls && !body.archived)
         };
@@ -981,6 +982,7 @@ impl Scene<'_> {
             AgentStatus::NeedsInput => (Icon::CircleAlert, self.p.dot_warning, "Waiting for you"),
             AgentStatus::Running => (Icon::Zap, self.p.dot_running, "Working"),
             AgentStatus::Failed => (Icon::CircleX, self.p.dot_danger, "Failed"),
+            AgentStatus::RateLimited => (Icon::Gauge, self.p.dot_rate_limit, "Rate limited"),
             AgentStatus::Unread => (Icon::CircleCheck, self.p.dot_success, "Finished"),
             AgentStatus::Idle => (Icon::Circle, SOFT_INK, "Idle"),
         }
