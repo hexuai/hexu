@@ -113,13 +113,8 @@ function unpack(tarball: string, tag: string): void {
   console.log("a running daemon keeps the old binary until: paseo daemon restart");
 }
 
-async function install(force: boolean): Promise<void> {
+async function install(release: Release): Promise<void> {
   checkPaseoLink();
-  const release = await latestRelease();
-  if (!force && installedTag() === release.tag_name) {
-    console.log(`up to date: ${release.tag_name}`);
-    return;
-  }
   const tarball = asset(release, (n) => n.startsWith("paseo-") && n.endsWith(`-${HOST}.tar.gz`), "Paseo tarball");
   console.log(`downloading ${tarball.name} from ${release.tag_name}`);
   const bytes = await download(release, tarball);
@@ -130,8 +125,8 @@ async function install(force: boolean): Promise<void> {
   rmSync(path, { force: true });
 }
 
-async function selfUpdate(): Promise<void> {
-  const release = await latestRelease();
+/** Replaces the running tp with the release's, unless they are the same. */
+async function updateTp(release: Release): Promise<void> {
   const self = process.execPath;
   const file = asset(release, (n) => n === `tp-${HOST}`, "tp binary");
   const bytes = await download(release, file);
@@ -143,6 +138,13 @@ async function selfUpdate(): Promise<void> {
   chmodSync(`${self}.new`, 0o755);
   renameSync(`${self}.new`, self);
   console.log(`tp updated to ${release.tag_name}`);
+}
+
+async function update(): Promise<void> {
+  const release = await latestRelease();
+  await updateTp(release);
+  if (installedTag() === release.tag_name) console.log(`paseo is up to date (${release.tag_name})`);
+  else await install(release);
 }
 
 function remove(): void {
@@ -165,8 +167,7 @@ function status(): void {
 
 const USAGE = `usage: tp <command>
   install [tarball]  install the latest release, or a local dist tarball
-  update             install the latest release if it is newer
-  self-update        replace tp with the latest release's tp-${HOST}
+  update, upgrade    update tp and Paseo to the latest release
   remove             delete the install and the paseo link (~/.paseo and tp stay)
   status             show what is installed
 Installs into $TP_PREFIX (now ${PREFIX}): opt/turbopaseo/, bin/paseo.`;
@@ -177,9 +178,8 @@ async function main(args: string[]): Promise<void> {
     const sum = readFileSync(`${arg}.sha256`, "utf8").split(/\s/)[0];
     if (sha256(readFileSync(arg)) !== sum) fail(`checksum mismatch for ${arg}`);
     unpack(arg, `local:${basename(arg)}`);
-  } else if (command === "install") await install(true);
-  else if (command === "update") await install(false);
-  else if (command === "self-update") await selfUpdate();
+  } else if (command === "install") await install(await latestRelease());
+  else if (command === "update" || command === "upgrade") await update();
   else if (command === "remove") remove();
   else if (command === "status") status();
   else if (command === "help" || command === "--help" || command === "-h") console.log(USAGE);

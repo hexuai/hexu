@@ -11,28 +11,32 @@ patches in `patches/porffor-node-modules/`. Native binaries go to `builds/` (Pas
 
 ## Install
 
-```
-mkdir -p ~/.local/bin
-curl -fLo ~/.local/bin/tp https://github.com/maci0/turbopaseo/releases/latest/download/tp-linux-x64
-chmod +x ~/.local/bin/tp
-tp install
-paseo --version
+```sh
+curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
 ```
 
-`tp` downloads the latest [release](https://github.com/maci0/turbopaseo/releases) and
-verifies each file against its `.sha256` asset. Under `~/.local` (override with
-`TP_PREFIX`), it places the release in `opt/turbopaseo/paseo-<version>-porffor-<host>/`
-and links `bin/paseo`.
+The script installs `tp`, which installs the latest
+[release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
+`.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`.
 
 ```
 tp status        # installed release and link target
-tp update        # install the latest release if it is not the installed one
-tp self-update   # replace tp with the latest release's tp-<host>
+tp update        # update tp and Paseo to the latest release; also tp upgrade
 tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
 tp remove        # delete the release and the paseo link; ~/.paseo and tp stay
 ```
 
-`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for the GitHub releases API: download through a redirect, checksum mismatch, install, update, self-update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for the GitHub releases API: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+
+## tpui
+
+`tpui` is a native desktop client for Paseo, in development and not in the releases yet. The
+screenshots show demo data.
+
+![A conversation in tpui](docs/tpui-chat.png)
+
+![The tpui task board](docs/tpui-tasks.png)
 
 ## Porffor port
 
