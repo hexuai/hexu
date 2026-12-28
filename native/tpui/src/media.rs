@@ -49,6 +49,7 @@ fn svg_entry_bytes(entry: &CachedSvgImage) -> usize {
 #[derive(Default)]
 struct SvgImageCache {
     entries: HashMap<String, Vec<(SizeHint, CachedSvgImage, u64)>>,
+    pending: HashMap<(String, SizeHint), u64>,
     clock: u64,
     bytes: usize,
     count: usize,
@@ -102,6 +103,7 @@ impl SvgImageCache {
     }
 
     fn forget(&mut self, uri: &str) {
+        self.pending.retain(|(key, _), _| key != uri);
         if let Some(list) = self.entries.remove(uri) {
             for (_, entry, _) in list {
                 self.bytes = self.bytes.saturating_sub(svg_entry_bytes(&entry));
@@ -112,14 +114,22 @@ impl SvgImageCache {
 
     fn forget_all(&mut self) {
         self.entries.clear();
+        self.pending.clear();
         self.bytes = 0;
         self.count = 0;
     }
 }
 
+struct SvgRasterJob {
+    key: (String, SizeHint),
+    ticket: u64,
+    bytes: egui::load::Bytes,
+    ctx: egui::Context,
+}
+
 struct LazySvgLoader {
-    cache: Mutex<SvgImageCache>,
-    plain_opts: resvg::usvg::Options<'static>,
+    cache: Arc<Mutex<SvgImageCache>>,
+    worker: OnceLock<Option<crossbeam_channel::Sender<SvgRasterJob>>>,
 }
 
 impl LazySvgLoader {
@@ -127,10 +137,44 @@ impl LazySvgLoader {
 
     fn new() -> Self {
         Self {
-            cache: Mutex::new(SvgImageCache::default()),
-            plain_opts: resvg::usvg::Options::default(),
+            cache: Arc::default(),
+            worker: OnceLock::new(),
         }
     }
+
+    fn worker(&self) -> Option<&crossbeam_channel::Sender<SvgRasterJob>> {
+        self.worker.get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::bounded::<SvgRasterJob>(16);
+            let cache = Arc::clone(&self.cache);
+            std::thread::Builder::new()
+                .name("tpui-svg".into())
+                .spawn(move || {
+                    crate::perf::lower_worker_thread_priority();
+                    while let Ok(job) = rx.recv() {
+                        let result = raster_svg(&job.bytes, job.key.1);
+                        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.pending.get(&job.key) == Some(&job.ticket) {
+                            cache.pending.remove(&job.key);
+                            cache.insert(job.key.0, job.key.1, result);
+                        }
+                        drop(cache);
+                        job.ctx.request_repaint();
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        }).as_ref()
+    }
+}
+
+fn raster_svg(bytes: &[u8], size_hint: SizeHint) -> CachedSvgImage {
+    let plain_opts = resvg::usvg::Options::default();
+    let opts = if svg_has_text(bytes) {
+        crate::mermaid::svg_options()
+    } else {
+        &plain_opts
+    };
+    egui_extras::image::load_svg_bytes_with_size(bytes, size_hint, opts).map(Arc::new)
 }
 
 impl egui::load::ImageLoader for LazySvgLoader {
@@ -162,13 +206,28 @@ impl egui::load::ImageLoader for LazySvgLoader {
                 if !is_svg_uri && !is_svg_mime {
                     return Err(egui::load::LoadError::NotSupported);
                 }
-                let opts = if svg_has_text(&bytes) {
-                    crate::mermaid::svg_options()
-                } else {
-                    &self.plain_opts
-                };
-                let result = egui_extras::image::load_svg_bytes_with_size(&bytes, size_hint, opts)
-                    .map(Arc::new);
+                if matches!(size_hint, SizeHint::Size { maintain_aspect_ratio: true, .. })
+                    && let Some(worker) = self.worker()
+                {
+                    let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(result) = cache.get(uri, size_hint) {
+                        return match result {
+                            Ok(image) => Ok(ImagePoll::Ready { image }),
+                            Err(err) => Err(egui::load::LoadError::Loading(err)),
+                        };
+                    }
+                    let key = (uri.to_owned(), size_hint);
+                    if !cache.pending.contains_key(&key) {
+                        cache.clock += 1;
+                        let ticket = cache.clock;
+                        let job = SvgRasterJob { key: key.clone(), ticket, bytes, ctx: ctx.clone() };
+                        if worker.try_send(job).is_ok() {
+                            cache.pending.insert(key, ticket);
+                        }
+                    }
+                    return Ok(ImagePoll::Pending { size: None });
+                }
+                let result = raster_svg(&bytes, size_hint);
                 self.cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -366,12 +425,18 @@ fn show_image(
     bounds: Vec2,
 ) {
     let radius = CornerRadius::same(8);
-    let image = image_source(uri.clone(), bytes);
-    let size = match image.load_for_size(ui.ctx(), bounds) {
-        Ok(TexturePoll::Ready { texture }) => fit_within(texture.size, bounds),
+    let image = image_source(uri.clone(), bytes)
+        .fit_to_exact_size(bounds)
+        .maintain_aspect_ratio(true)
+        .corner_radius(radius);
+    let texture = match image.load_for_size(ui.ctx(), bounds) {
+        Ok(TexturePoll::Ready { texture }) => texture,
         Ok(TexturePoll::Pending { size }) => {
             let size = size.map_or(vec2(bounds.x.min(320.0), 160.0), |s| fit_within(s, bounds));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            if !ui.is_rect_visible(rect) {
+                return;
+            }
             ui.painter().rect_filled(rect, radius, p.surface1);
             let time = ui.input(|i| i.time);
             paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
@@ -380,6 +445,9 @@ fn show_image(
         }
         Err(error) => {
             let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
+            if !ui.is_rect_visible(rect) {
+                return;
+            }
             ui.painter().rect(
                 rect,
                 radius,
@@ -403,8 +471,17 @@ fn show_image(
             return;
         }
     };
+    let size = fit_within(texture.size, bounds);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    image.corner_radius(radius).paint_at(ui, rect);
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    egui::widgets::paint_texture_at(
+        ui.painter(),
+        rect.round_to_pixels(ui.pixels_per_point()),
+        image.image_options(),
+        &texture,
+    );
     ui.painter().rect_stroke(
         rect,
         radius,

@@ -861,8 +861,10 @@ pub fn show_mermaid_viewer(
                         vec2(ui.available_width(), MIN_INLINE_HEIGHT),
                         Sense::hover(),
                     );
-                    paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, now);
-                    ui.ctx().request_repaint();
+                    if ui.is_rect_visible(rect) {
+                        paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, now);
+                        ui.ctx().request_repaint();
+                    }
                 }
                 Lookup::Failed(err) => {
                     render_error_banner(ui, p, &err);
@@ -890,6 +892,9 @@ fn render_inline_canvas(
     let box_h = (size.y + 2.0 * CANVAS_PADDING).max(MIN_INLINE_HEIGHT).round();
 
     let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, box_h), Sense::click_and_drag());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let mut view = ui.data(|d| d.get_temp::<ViewportState>(view_id).unwrap_or_default());
 
     let inner_rect = rect.shrink(CANVAS_PADDING);
