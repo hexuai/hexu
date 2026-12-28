@@ -107,10 +107,12 @@ impl std::hash::Hasher for FxHasher {
 }
 
 thread_local! {
-    /// Per-frame cached `(pass_id, ppp_bits, atlas_fill_bits, ctx_uid)` to avoid repeated
+    /// Per-frame cached `(pass_id, ppp_bits, atlas_resets, ctx_uid)` to avoid repeated
     /// `egui::Context` RwLock acquisitions on every icon, label, and markdown block.
     static FRAME_RENDER_METRICS: std::cell::Cell<(u64, u32, u32, u64)> =
         const { std::cell::Cell::new((u64::MAX, 0, 0, 0)) };
+    /// How full the glyph atlas of a context was, and how often it was emptied.
+    static ATLAS: std::cell::Cell<(u64, f32, u32)> = const { std::cell::Cell::new((0, 0.0, 0)) };
     /// True while inside `render_app`'s active frame guard, allowing lock-free metric reads.
     static IN_ACTIVE_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -125,13 +127,25 @@ impl Drop for FrameMetricsGuard {
     }
 }
 
-/// Captures `(pixels_per_point, font_atlas_fill_ratio, ctx_uid)` once per frame for all UI and markdown caches.
+/// Captures `(pixels_per_point, atlas_resets, ctx_uid)` once per frame for all UI and markdown caches.
 pub fn begin_frame(ctx: &egui::Context) {
     let pass_id = ctx.cumulative_pass_nr();
     let ppp_bits = ctx.pixels_per_point().to_bits();
-    let atlas_fill_bits = ctx.fonts(|f| f.font_atlas_fill_ratio()).to_bits();
     let ctx_uid = crate::icon_atlas::ctx_uid(ctx);
-    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp_bits, atlas_fill_bits, ctx_uid)));
+    let resets = atlas_resets(ctx, ctx_uid);
+    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp_bits, resets, ctx_uid)));
+}
+
+/// A number that changes when egui empties the glyph atlas, after which laid out text is void. The
+/// atlas only gets fuller otherwise, and glyphs stay where they are.
+fn atlas_resets(ctx: &egui::Context, ctx_uid: u64) -> u32 {
+    let filled = ctx.fonts(|f| f.font_atlas_fill_ratio());
+    let (last_uid, last_filled, mut resets) = ATLAS.get();
+    if ctx_uid != last_uid || filled < last_filled {
+        resets = resets.wrapping_add(1);
+    }
+    ATLAS.set((ctx_uid, filled, resets));
+    resets
 }
 
 /// Captures per-frame metrics and returns a guard enabling lock-free reads for the duration of the pass.
@@ -141,23 +155,16 @@ pub fn begin_frame_guard(ctx: &egui::Context) -> FrameMetricsGuard {
     FrameMetricsGuard
 }
 
-/// Returns `(ppp_bits, atlas_fill_bits)` from the per-frame cache (or queries `ctx` on miss).
+/// Returns `(ppp_bits, atlas_resets)` from the per-frame cache (or queries `ctx` on miss).
 #[inline]
 pub fn frame_render_metrics(ctx: &egui::Context) -> (u32, u32) {
-    if IN_ACTIVE_FRAME.with(std::cell::Cell::get) {
-        let (_, ppp_bits, atlas_fill_bits, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
-        return (ppp_bits, atlas_fill_bits);
+    let (cached_pass, ppp_bits, resets, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+    if IN_ACTIVE_FRAME.with(std::cell::Cell::get) || cached_pass == ctx.cumulative_pass_nr() {
+        return (ppp_bits, resets);
     }
-    let pass_id = ctx.cumulative_pass_nr();
-    let (cached_pass, ppp_bits, atlas_fill_bits, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
-    if cached_pass == pass_id {
-        return (ppp_bits, atlas_fill_bits);
-    }
-    let ppp = ctx.pixels_per_point().to_bits();
-    let atlas = ctx.fonts(|f| f.font_atlas_fill_ratio()).to_bits();
-    let ctx_uid = crate::icon_atlas::ctx_uid(ctx);
-    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp, atlas, ctx_uid)));
-    (ppp, atlas)
+    begin_frame(ctx);
+    let (_, ppp_bits, resets, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+    (ppp_bits, resets)
 }
 
 #[inline]
@@ -1957,7 +1964,7 @@ struct UiGalleyKey {
     color_u32: u32,
     max_width_q: u32,
     ppp_bits: u32,
-    atlas_fill_bits: u32,
+    atlas_resets: u32,
 }
 
 fn fnv1a_str(s: &str) -> u64 {
@@ -1977,13 +1984,39 @@ fn font_family_hash(family: &egui::FontFamily) -> u64 {
     }
 }
 
+type GalleyMap = std::collections::HashMap<UiGalleyKey, (Box<str>, Arc<egui::Galley>), FxBuildHasher>;
+
+/// Laid out texts. What was not looked up since the newer half filled up is dropped.
+#[derive(Default)]
+struct GalleyCache {
+    newer: GalleyMap,
+    older: GalleyMap,
+}
+
+impl GalleyCache {
+    const HALF: usize = 1024;
+
+    fn get(&mut self, key: &UiGalleyKey, text: &str) -> Option<Arc<egui::Galley>> {
+        if let Some((stored, galley)) = self.newer.get(key) {
+            return (stored.as_ref() == text).then(|| Arc::clone(galley));
+        }
+        let (stored, galley) = self.older.remove(key)?;
+        let found = (stored.as_ref() == text).then(|| Arc::clone(&galley));
+        self.insert(*key, stored, galley);
+        found
+    }
+
+    fn insert(&mut self, key: UiGalleyKey, text: Box<str>, galley: Arc<egui::Galley>) {
+        if self.newer.len() >= Self::HALF {
+            std::mem::swap(&mut self.newer, &mut self.older);
+            self.newer.clear();
+        }
+        self.newer.insert(key, (text, galley));
+    }
+}
+
 thread_local! {
-    static UI_GALLEY_CACHE: std::cell::RefCell<
-        std::collections::HashMap<UiGalleyKey, (Box<str>, Arc<egui::Galley>), FxBuildHasher>,
-    > = std::cell::RefCell::new(std::collections::HashMap::with_capacity_and_hasher(
-        512,
-        FxBuildHasher,
-    ));
+    static UI_GALLEY_CACHE: std::cell::RefCell<GalleyCache> = std::cell::RefCell::default();
 }
 
 fn cached_galley(
@@ -1995,7 +2028,7 @@ fn cached_galley(
     max_width: f32,
     build: impl FnOnce(FontId) -> Arc<egui::Galley>,
 ) -> Arc<egui::Galley> {
-    let (ppp_bits, atlas_fill_bits) = frame_render_metrics(painter.ctx());
+    let (ppp_bits, atlas_resets) = frame_render_metrics(painter.ctx());
     let key = UiGalleyKey {
         kind,
         text_hash: fnv1a_str(text),
@@ -2009,24 +2042,13 @@ fn cached_galley(
             u32::MAX
         },
         ppp_bits,
-        atlas_fill_bits,
+        atlas_resets,
     };
-    if let Some(hit) = UI_GALLEY_CACHE.with(|c| {
-        let map = c.borrow();
-        map.get(&key)
-            .filter(|(stored, _)| stored.as_ref() == text)
-            .map(|(_, g)| Arc::clone(g))
-    }) {
+    if let Some(hit) = UI_GALLEY_CACHE.with_borrow_mut(|cache| cache.get(&key, text)) {
         return hit;
     }
     let galley = build(font_id);
-    UI_GALLEY_CACHE.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() >= 2048 {
-            map.clear();
-        }
-        map.insert(key, (text.into(), Arc::clone(&galley)));
-    });
+    UI_GALLEY_CACHE.with_borrow_mut(|cache| cache.insert(key, text.into(), Arc::clone(&galley)));
     galley
 }
 

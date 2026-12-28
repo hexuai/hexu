@@ -86,8 +86,7 @@ struct GalleyCacheKey {
     layout: LayoutCacheKey,
     wrap_width_px: u32,
     ppp_bits: u32,
-    /// Glyph positions are lost when egui clears a full atlas, which this value reveals.
-    atlas_fill_bits: u32,
+    atlas_resets: u32,
 }
 
 /// Caches both the built `LayoutJob` and the shaped `Arc<Galley>` per block.
@@ -142,7 +141,7 @@ impl CachedJob {
     ) -> Arc<Galley> {
         let layout_key = LayoutCacheKey::new(p, font_size);
         let max_width = max_width.max(24.0);
-        let (ppp_bits, atlas_fill_bits) = crate::ui::widgets::frame_render_metrics(ui.ctx());
+        let (ppp_bits, atlas_resets) = crate::ui::widgets::frame_render_metrics(ui.ctx());
         let gkey = GalleyCacheKey {
             layout: layout_key,
             wrap_width_px: if max_width.is_finite() {
@@ -151,7 +150,7 @@ impl CachedJob {
                 u32::MAX
             },
             ppp_bits,
-            atlas_fill_bits,
+            atlas_resets,
         };
 
         if self.galley_key == Some(gkey)
