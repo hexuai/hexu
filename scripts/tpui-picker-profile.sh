@@ -2,23 +2,34 @@
 set -euo pipefail
 export LC_ALL=C
 
-if [[ $# != 4 || ! ${1:-} =~ ^[a-z][a-z0-9_.]*=[1-9][0-9]*$ ]]; then
-    echo "Usage: $0 CASE=SIZE BEFORE_TPUI AFTER_TPUI OUTPUT_DIR" >&2
+usage() {
+    printf 'Usage: %s CASE=SIZE BEFORE_TPUI AFTER_TPUI OUTPUT_DIR\n       %s --render OUTPUT_DIR\n' "$0" "$0" >&2
     exit 2
-fi
+}
 
-workload=$1
-before=$(realpath -e -- "$2")
-after=$(realpath -e -- "$3")
-out=$4
-period=${TPUI_PERF_PERIOD:-100003}
-duration=${TPUI_PERF_TIMEOUT:-90}
-if [[ ! -f $before || ! -x $before || ! -f $after || ! -x $after ]]; then
-    echo "Both tpui paths must be executable files built with --features bench." >&2
-    exit 2
+if [[ $# == 2 && $1 == --render ]]; then
+    out=$2
+    workload=$(sed -n 's/^Workload: //p' "$out/profile.txt")
+    period=$(sed -n 's/^Period: //p' "$out/profile.txt")
+elif [[ $# == 4 ]]; then
+    workload=$1
+    before=$(realpath -e -- "$2")
+    after=$(realpath -e -- "$3")
+    out=$4
+    period=${TPUI_PERF_PERIOD:-100003}
+    duration=${TPUI_PERF_TIMEOUT:-90}
+    if [[ ! -f $before || ! -x $before || ! -f $after || ! -x $after ]]; then
+        echo "Both tpui paths must be executable files built with --features bench." >&2
+        exit 2
+    fi
+else
+    usage
 fi
-if [[ ! $period =~ ^[1-9][0-9]*$ || ! $duration =~ ^[1-9][0-9]*$ ]]; then
-    echo "TPUI_PERF_PERIOD and TPUI_PERF_TIMEOUT must be positive integers." >&2
+if [[ ! $workload =~ ^[a-z][a-z0-9_.]*=[1-9][0-9]*$ ]]; then
+    usage
+fi
+if [[ ! $period =~ ^[1-9][0-9]*$ || ! ${duration:-90} =~ ^[1-9][0-9]*$ ]]; then
+    echo "The sample period and time limit must be positive integers." >&2
     exit 2
 fi
 for tool in perf timeout jq stackcollapse-perf.pl difffolded.pl flamegraph.pl; do
@@ -29,17 +40,25 @@ for tool in perf timeout jq stackcollapse-perf.pl difffolded.pl flamegraph.pl; d
 done
 
 scratch=$(mktemp -d /tmp/tpui-picker-profile.XXXXXXXX)
-trap 'rm -rf -- "$scratch"' EXIT
+recorder=
+cleanup() {
+    if [[ -n $recorder ]]; then
+        kill -TERM "$recorder" 2>/dev/null || true
+        wait "$recorder" || true
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 record() {
-    local label=$1 binary=$2 session operations
+    local label=$1 binary=$2 session
     session="$scratch/$label"
     mkdir -- "$session"
     mkfifo -- "$session/control" "$session/ack"
 
-    if ! env XDG_CONFIG_HOME="$session/config" XDG_STATE_HOME="$session/state" \
+    env XDG_CONFIG_HOME="$session/config" XDG_STATE_HOME="$session/state" \
         XDG_CACHE_HOME="$session/cache" XDG_DATA_HOME="$session/data" \
         TPUI_PERF_CTL="$session/control" TPUI_PERF_ACK="$session/ack" \
         timeout --kill-after=5s "$duration" \
@@ -47,23 +66,42 @@ record() {
         --control="fifo:$session/control,$session/ack" \
         -e instructions:u -c "$period" --call-graph dwarf,8192 -m 2048 \
         -o "$scratch/perf.data.$label" -- "$binary" --bench-scale "$workload" \
-        >"$scratch/$label.json" 2>"$scratch/$label.log"; then
+        >"$scratch/$label.json" 2>"$scratch/$label.log" &
+    recorder=$!
+    if ! wait "$recorder"; then
+        recorder=
         cat -- "$scratch/$label.log" >&2
         echo "$label recording failed (time limit: ${duration}s)." >&2
         return 1
     fi
+    recorder=
+}
 
+render() {
+    local data=$1 label=$2 operations
     if ! operations=$(jq -er --arg case "${workload%=*}" --argjson size "${workload#*=}" \
         'select(.profile == "optimized")
          | .steps
          | select(length == 1 and .[0].case == $case and .[0].n == $size)
-         | .[0] | .ops * .samples | select(. > 0)' "$scratch/$label.json"); then
+         | .[0] | .ops * .samples | select(. > 0)' "$data/$label.json"); then
         echo "$label did not report a single optimized benchmark for $workload." >&2
         return 1
     fi
 
-    perf script -i "$scratch/perf.data.$label" | stackcollapse-perf.pl \
-        >"$scratch/$label.folded"
+    # Both binary names and unnamed worker threads belong to the recorded workload.
+    perf script -i "$data/perf.data.$label" | stackcollapse-perf.pl | awk '{
+        count = $NF
+        sub(/ [0-9]+$/, "")
+        if (index($0, ";")) {
+            sub(/^[^;]*/, "tpui")
+        } else {
+            $0 = "tpui;[unresolved stack]"
+        }
+        counts[$0] += count
+    }
+    END {
+        for (stack in counts) print stack, counts[stack]
+    }' | sort >"$scratch/$label.folded"
     if [[ ! -s $scratch/$label.folded ]]; then
         echo "$label produced no stacks. Use a larger case size or lower TPUI_PERF_PERIOD." >&2
         return 1
@@ -80,20 +118,35 @@ record() {
         >"$scratch/$label.svg"
 }
 
-record before "$before"
-record after "$after"
-difffolded.pl "$scratch/before-per-op.folded" "$scratch/after-per-op.folded" >"$scratch/diff.folded"
+if [[ $# == 4 ]]; then
+    record before "$before"
+    record after "$after"
+    {
+        printf 'Workload: %s\nEvent: instructions:u\nPeriod: %s\nUnwinding: DWARF, 8192 bytes\n' "$workload" "$period"
+        perf version
+        uname -srmo
+        sha256sum -- "$before" "$after"
+    } >"$scratch/profile.txt"
+    data=$scratch
+else
+    data=$out
+fi
+
+render "$data" before
+render "$data" after
+difffolded.pl "$scratch/before-per-op.folded" "$scratch/after-per-op.folded" |
+    sort >"$scratch/diff.folded"
 flamegraph.pl --title "$workload after vs before" \
     --subtitle "After widths, red increases, blue decreases" \
     --countname "estimated instructions/op" "$scratch/diff.folded" >"$scratch/diff.svg"
-
-{
-    printf 'Workload: %s\nEvent: instructions:u\nPeriod: %s\nUnwinding: DWARF, 8192 bytes\n' "$workload" "$period"
-    perf version
-    uname -srmo
-    sha256sum -- "$before" "$after"
-} >"$scratch/profile.txt"
+difffolded.pl "$scratch/after-per-op.folded" "$scratch/before-per-op.folded" |
+    flamegraph.pl --negate --title "$workload after vs before" \
+        --subtitle "Before widths, red increases, blue decreases" \
+        --countname "estimated instructions/op" >"$scratch/diff-before.svg"
 
 mkdir -p -- "$out"
-mv -- "$scratch"/{before,after}.{json,log,folded,svg} "$scratch"/{before,after}-per-op.folded \
-    "$scratch"/diff.{folded,svg} "$scratch"/perf.data.{before,after} "$scratch/profile.txt" "$out/"
+if [[ $# == 4 ]]; then
+    mv -- "$scratch"/{before,after}.{json,log} "$scratch"/perf.data.{before,after} "$scratch/profile.txt" "$out/"
+fi
+mv -- "$scratch"/{before,after}.{folded,svg} "$scratch"/{before,after}-per-op.folded \
+    "$scratch"/diff.{folded,svg} "$scratch/diff-before.svg" "$out/"
