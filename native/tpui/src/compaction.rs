@@ -92,27 +92,50 @@ pub fn mark(agent: &AgentSnapshot) -> Option<f32> {
 
 /// The limit a provider starts with. Claude's depends on the model and the account, so it has none.
 fn default_tokens(provider: &str, window: u64) -> Option<u64> {
-    let reserve = match provider {
-        // A fixed limit, which its smaller windows end before.
-        "antigravity" => window.checked_sub(512_000).filter(|reserve| *reserve > 0)?,
-        // It compacts at 90% of the window and reports 95% of it.
-        "codex" => window / 19,
-        "copilot" => window / 5,
-        "cursor" => window / 10,
-        // At 90% of what its answer and a margin leave.
-        "glm-acp-agent" => {
-            let room = window.checked_sub(32_768 + (window / 20).max(4_096))?;
-            window - room * 9 / 10
-        }
-        "grok" => window * 15 / 100,
-        // At 80%, or sooner when its answer needs the room.
-        "microagent" => (window / 5).max((window / 2).min(65_536) + (window / 100).min(16_384)),
-        "opencode" => (window * 15 / 100).max(16_000),
-        "omp" => (window * 15 / 100).max(16_384),
-        "pi" => 16_384,
-        _ => return None,
+    let percent = |share: u64| window * share / 100;
+    let without = |reserve: u64| window.checked_sub(reserve).filter(|room| *room > 0);
+    // At a share of the window, or sooner to keep a reserve, unless the window is smaller than that.
+    let keeping = |share: u64, reserve: u64| {
+        without(reserve).map_or(percent(share), |room| percent(share).min(room))
     };
-    window.checked_sub(reserve)
+    match provider {
+        // A fixed limit, which its smaller windows end before.
+        "antigravity" => Some(512_000).filter(|limit| *limit < window),
+        "codebuddy-code" => Some(percent(92)),
+        // It compacts at 90% of the window and reports 95% of it.
+        "codex" => without(window / 19),
+        "copilot" => Some(percent(80)),
+        // They report this limit as their window.
+        "crow-cli" | "factory-droid" | "mistral-vibe" => Some(window),
+        "cursor" => Some(percent(90)),
+        "dimcode" => Some(percent(65)),
+        "dirac" => Some(percent(80).max(window.saturating_sub(40_000)).min(272_000)),
+        "gemini" => Some(percent(50)),
+        "gjc" => without(percent(15).max(16_384)).map(|limit| limit.min(300_000)),
+        // At 90% of what its answer and a margin leave.
+        "glm-acp-agent" => without(32_768 + (window / 20).max(4_096)).map(|room| room * 9 / 10),
+        "goose" => Some(percent(80).min(225_000)),
+        "grok" => Some(percent(85)),
+        // Up to 85% of a small window if 75% of it is under 64,000 tokens.
+        "hermes" if window < 512_000 => Some(percent(75).max(percent(85).min(64_000))),
+        "hermes" => Some(percent(50)),
+        // At the end of the window without the longest answer it asks for.
+        "kilo" => without(32_000),
+        "kimi" => Some(keeping(85, 50_000)),
+        // At 80%, or sooner when its answer needs the room.
+        "microagent" => {
+            without((window / 5).max((window / 2).min(65_536) + (window / 100).min(16_384)))
+        }
+        // At 95% of what the answer of its own models leaves.
+        "minimax-code" => without((window / 4).min(128_000)).map(|room| room * 95 / 100),
+        "opencode" => without(percent(15).max(16_000)),
+        "omp" => without(percent(15).max(16_384)),
+        "pi" => without(16_384),
+        "qwen-code" => Some(keeping(85, 33_000)),
+        // A fixed limit for every model.
+        "sigit" => Some(24_000).filter(|limit| *limit <= window),
+        _ => None,
+    }
 }
 
 fn keep(key: &str, tokens: u64, timestamp: &str) {
@@ -510,6 +533,36 @@ mod tests {
         assert_eq!(limit("glm-acp-agent", 32_000), None);
         assert_eq!(limit("microagent", 1_000_000), Some(800_000));
         assert_eq!(limit("microagent", 200_000), Some(132_464));
+        assert_eq!(limit("codebuddy-code", 200_000), Some(184_000));
+        assert_eq!(limit("crow-cli", 190_000), Some(190_000));
+        assert_eq!(limit("factory-droid", 250_000), Some(250_000));
+        assert_eq!(limit("mistral-vibe", 400_000), Some(400_000));
+        assert_eq!(limit("dimcode", 200_000), Some(130_000));
+        assert_eq!(limit("dirac", 1_000_000), Some(272_000));
+        assert_eq!(limit("dirac", 256_000), Some(216_000));
+        assert_eq!(limit("dirac", 100_000), Some(80_000));
+        assert_eq!(limit("dirac", 32_000), Some(25_600));
+        assert_eq!(limit("gemini", 1_048_576), Some(524_288));
+        assert_eq!(limit("gjc", 1_000_000), Some(300_000));
+        assert_eq!(limit("gjc", 200_000), Some(170_000));
+        assert_eq!(limit("goose", 1_000_000), Some(225_000));
+        assert_eq!(limit("goose", 200_000), Some(160_000));
+        assert_eq!(limit("hermes", 1_000_000), Some(500_000));
+        assert_eq!(limit("hermes", 200_000), Some(150_000));
+        assert_eq!(limit("hermes", 80_000), Some(64_000));
+        assert_eq!(limit("hermes", 64_000), Some(54_400));
+        assert_eq!(limit("kilo", 1_000_000), Some(968_000));
+        assert_eq!(limit("kilo", 32_000), None);
+        assert_eq!(limit("kimi", 262_144), Some(212_144));
+        assert_eq!(limit("kimi", 1_000_000), Some(850_000));
+        assert_eq!(limit("kimi", 40_000), Some(34_000));
+        assert_eq!(limit("minimax-code", 512_000), Some(364_800));
+        assert_eq!(limit("minimax-code", 1_000_000), Some(828_400));
+        assert_eq!(limit("qwen-code", 1_000_000), Some(850_000));
+        assert_eq!(limit("qwen-code", 200_000), Some(167_000));
+        assert_eq!(limit("qwen-code", 32_000), Some(27_200));
+        assert_eq!(limit("sigit", 200_000), Some(24_000));
+        assert_eq!(limit("sigit", 8_000), None);
         assert_eq!(limit("claude", 200_000), None);
 
         let grok = agent("a", "grok", "new", 0);
