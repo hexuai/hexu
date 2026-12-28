@@ -55,8 +55,13 @@ groove, and what it does is a note you hear and see: a read is a bell, an edit a
 louder the more lines it changes, a command a drum. A phrase that keeps coming back is a question
 for you, and J goes to it. A chord that resolves is a finished turn, and silence means nobody works.
 Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
-other message box takes dictation too, with Ctrl+D or its microphone button. **YOLO mode is on in
-Vibe mode**, so whatever the agents want permission for is approved. Leaving puts it back as it was.
+other message box takes dictation too, with Ctrl+D or its microphone button. With the built-in
+YOLO UI selected, Vibe mode enables auto-approval on entry and turns it off on exit if Vibe mode
+turned it on.
+
+Open **YOLO mode** in the sidebar to control built-in auto-approval. In **Settings → Plugins**,
+choose **Built-in** for standalone use. To use an installed `paseo-yolo`, choose **Plugin**, enable
+**Run compiled plugins**, and compile the plugin if prompted.
 
 Press **P** or flip the **Potato** switch for a [low-power front panel](docs/tpui-vibe-potato.png).
 Each lamp column follows one agent. Click its numbered switch or name to select it. Press **P** to return to the

@@ -347,9 +347,10 @@ struct OpenPlugin {
 }
 
 /// Plugins whose built-in UI also works on a daemon that does not have them.
-const STANDALONE_UIS: [(&str, &str); 2] = [
+const STANDALONE_UIS: [(&str, &str); 3] = [
     ("better-paseo", "Better Paseo"),
     ("nested-workspaces", "Nested workspaces"),
+    ("paseo-yolo", "YOLO mode"),
 ];
 
 /// What the app's own UI for a plugin covers.
@@ -360,6 +361,7 @@ fn builtin_ui_summary(plugin_id: &str) -> Option<&'static str> {
         }
         "paseo-alias" => "Sidebar page, slash suggestions and expanded drafts.",
         "paseo-cleanup" => "Sidebar page and the scan for stuck subagents.",
+        "paseo-yolo" => "Auto-approve agent permission requests in this app.",
         "better-paseo" => "Tasks board, timeline steps, details panel and /bp-timeline.",
         "paseo-daybreak" => {
             "The switch in the message box of Codex agents and the /daybreak command."
@@ -1903,6 +1905,7 @@ mod tests {
             "paseo-subscriptions",
             "paseo-alias",
             "paseo-cleanup",
+            "paseo-yolo",
             "better-paseo",
             "paseo-daybreak",
             "nested-workspaces",

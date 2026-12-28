@@ -1,6 +1,10 @@
 //! The sky and vinyl share one textured mesh above an optional wgpu corona.
 
 mod corona;
+mod fold;
+mod lens;
+pub(super) use lens::Lens;
+mod words;
 pub use corona::set_target_format;
 
 use super::{Groove, Mood, Touch, around};
@@ -11,6 +15,8 @@ use std::f32::consts::{PI, TAU};
 
 #[derive(Default)]
 pub(super) struct Sky {
+    pub lens: Lens,
+    words: words::Trails,
     texture: Option<TextureHandle>,
     last: f64,
     burst_at: f64,
@@ -91,7 +97,11 @@ pub(super) struct Record {
 
 impl Sky {
     pub fn surging(&self) -> bool {
-        self.energy > 0.015 || self.last - self.burst_at < BURST_SECONDS
+        self.words.active() || self.energy > 0.015 || self.last - self.burst_at < BURST_SECONDS
+    }
+
+    pub fn caption(&mut self, text: String) {
+        self.words.caption(text, self.last);
     }
 
     pub fn paint(&mut self, painter: &Painter, record: Record, grooves: &[Groove], clock: f64, level: f32) {
@@ -99,8 +109,13 @@ impl Sky {
             .texture
             .get_or_insert_with(|| painter.ctx().load_texture("vibe", atlas(), TextureOptions::LINEAR_REPEAT));
         let dt = (clock - self.last).clamp(0.0, 0.1);
-        self.last = clock;
         let moving = crate::motion::is_on();
+        if moving && record.large {
+            self.words.update(grooves, self.last, clock);
+        } else {
+            self.words = words::Trails::default();
+        }
+        self.last = clock;
         let pulse = if moving { Pulse::at(clock, grooves) } else { Pulse::default() };
         // Let the current wave finish, including the one at clock zero.
         if let Some(at) = pulse.finished
@@ -123,6 +138,7 @@ impl Sky {
             Mood::Mono => (rgb(225, 235, 247), rgb(137, 151, 178)),
         };
         let mut scene = Scene {
+            lens: self.lens,
             mesh: Mesh::with_texture(texture.id()),
             time: if moving { clock as f32 } else { 0.0 },
             travel: self.travel as f32,
@@ -136,22 +152,27 @@ impl Sky {
         let screen = painter.clip_rect();
         if scene.record.large {
             corona::paint(painter, &scene);
-            scene.mesh.reserve_vertices(if pulse.warp > 0.0 { 26_000 } else { 16_000 });
-            scene.mesh.reserve_triangles(16_000);
+            scene.mesh.reserve_vertices(if pulse.warp > 0.0 { 31_000 } else { 22_000 });
+            scene.mesh.reserve_triangles(22_000);
             scene.stars(screen);
+            scene.chamber();
             scene.currents();
+            scene.debris();
         }
         scene.disc();
         if scene.record.large {
             for flare in pulse.flares {
                 scene.flare(flare);
             }
+            scene.gravity();
         }
         painter.add(Shape::mesh(scene.mesh));
+        self.words.paint(painter, &scene.record, clock);
     }
 }
 
 struct Scene {
+    lens: Lens,
     mesh: Mesh,
     time: f32,
     travel: f32,

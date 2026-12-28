@@ -326,7 +326,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, stage: Rect, c: &Colors, n
         let row = Rect::from_min_max(pos2(split + 5.0, y(i) - pitch * 0.5), pos2(grid.right(), y(i) + pitch * 0.5));
         let col = Rect::from_min_max(pos2(x(i) - step * 0.5, grid.top()), pos2(x(i) + step * 0.5, inner.bottom()));
         let mut hover = false;
-        let mut levels = [0.0; MAX_GROOVES];
+        let mut levels = [0.0; ACTIVITIES.len() + 2];
         if let Some(g) = channel {
             let name = ui.interact(row, Id::unique(("vibe_channel", &g.id)), Sense::click());
             let key = ui.interact(col, Id::unique(("vibe_paddle", &g.id)), Sense::click());
@@ -348,7 +348,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, stage: Rect, c: &Colors, n
             let text = truncated_galley(
                 &p,
                 &g.title,
-                ui_font(Weight::Medium, (pitch * 0.7).clamp(10.0, 14.0)),
+                g.font((pitch * 0.7).clamp(10.0, 14.0), selected),
                 ink,
                 row.right() - left - 3.0,
             );
