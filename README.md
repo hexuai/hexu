@@ -256,6 +256,15 @@ The judge receives the question and both answers. All three agents use the same 
 and their normal permissions. The prompts ask for written answers only. Each run can incur
 provider charges. The round stays in the current client. Its chats remain in the workspace.
 
+The round is shown as a duel in one of five settings: **Gladiators**, **Pirates**, **Samurai**,
+**Space** or **Wild West**. Written text turns into strikes, thinking into a charge and every
+tool call into a special move that carries the tool's name. Damage and HP are decoration. The
+first line of the judge's reply names the winner, and the loser goes to the lions, sharks,
+dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
+**Settings → Appearance → Animate the interface** for a still one.
+
+![A samurai charges a ray while its rival waits over a pit with a dragon](docs/tpui-arena.png)
+
 **Settings → Budgets** sets token and USD limits per agent session. Both default to
 unlimited. TPUI warns when reported usage reaches a limit and can request that the active
 turn stop. Monitoring requires a connected client. Providers may omit, round or delay

@@ -528,6 +528,9 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
     if state.active_view != ActiveView::Browser {
         state.sync_browser_screencast(false);
     }
+    if state.active_view != ActiveView::Arena {
+        arena::release(ui.ctx());
+    }
     match state.active_view {
         ActiveView::Browser => browser::show_browser_tab(ui, state),
         ActiveView::NewWorkspace => {

@@ -4493,6 +4493,7 @@ impl AppState {
                     ) {
                         self.send_cmd(command);
                     }
+                    self.subscribe_timelines();
                     if let Some(snapshot) = agent {
                         let id = snapshot.id.clone();
                         if budgets_enabled {
@@ -4632,6 +4633,7 @@ impl AppState {
                     {
                         self.refresh_subscriptions();
                     }
+                    self.arena.on_live(&agent_id, &live.item);
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
                         tl.push_live(live);
                     }
@@ -7753,6 +7755,11 @@ impl AppState {
         for id in &self.vibe.following {
             if !agent_ids.contains(id) {
                 agent_ids.push(id.clone());
+            }
+        }
+        for id in self.arena.followed() {
+            if !agent_ids.iter().any(|known| known == id) {
+                agent_ids.push(id.to_owned());
             }
         }
         self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
