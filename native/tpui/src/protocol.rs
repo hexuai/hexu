@@ -4,13 +4,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerFeatures {
     #[serde(default)]
     pub provider_switching: bool,
     #[serde(default)]
     pub agent_message_queue: bool,
+    #[serde(default)]
+    pub agent_history_search: bool,
+    #[serde(default)]
+    pub agent_background_work: bool,
+    #[serde(default)]
+    pub agent_background_work_stop: bool,
+    #[serde(default)]
+    pub workspace_archive_undo: bool,
 }
 
 /// Server info delivered upon successful `hello` handshake.
@@ -637,6 +645,34 @@ pub struct BackgroundWorkSummary {
     /// Absent when all of them run.
     #[serde(default)]
     pub running_count: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundWorkItem {
+    pub id: String,
+    /// `shell`, `monitor` or something newer.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub can_stop: bool,
+    #[serde(default)]
+    pub stop_token: Option<String>,
+}
+
+/// Why an agent wants the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttentionReason {
+    Finished,
+    Error,
+    Permission,
 }
 
 impl AgentSnapshot {
@@ -1345,10 +1381,13 @@ pub fn wrap_session(message: Value) -> String {
     .to_string()
 }
 
-pub fn build_set_event_subscriptions(request_id: &str) -> String {
+/// `alerts` says whether this window can tell the user what an agent wants. The daemon tells their
+/// phone otherwise.
+pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
     wrap_session(json!({
         "type": "session.events.set_subscription.request",
         "requestId": request_id,
+        "notifications": alerts,
         "events": [
             "providers_snapshot_update",
             "agent_attention_required",
@@ -1356,11 +1395,25 @@ pub fn build_set_event_subscriptions(request_id: &str) -> String {
             "agent_permission_resolved",
             "checkout_status_update",
             "agent.provider_subagents.update",
+            "agent.background_work.update",
             "status.server_info",
             "status.plugin_catalog_changed",
             "status.plugin_settings_changed",
             "plugin.notification"
         ]
+    }))
+}
+
+/// Tells the daemon what the user looks at and when they were last there, from which it works out
+/// where to report that an agent wants something.
+pub fn build_heartbeat(agent_id: Option<&str>, focused: bool, active_at: &str) -> String {
+    wrap_session(json!({
+        "type": "client_heartbeat",
+        "deviceType": "web",
+        "focusedAgentId": agent_id,
+        "focusedTerminalId": null,
+        "lastActivityAt": active_at,
+        "appVisible": focused,
     }))
 }
 

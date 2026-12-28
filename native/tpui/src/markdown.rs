@@ -2,6 +2,7 @@ use crate::highlight::{LineHighlighter, append_line, is_ready, prepare};
 use crate::icons::Icon;
 use crate::session::kept_scroll;
 use crate::theme::Palette;
+use crate::ui::find;
 use crate::ui::widgets::{
     copy_button, hairline, hover_fill, paint_edge_fade, paint_icon, titled_block, tooltip,
 };
@@ -410,6 +411,12 @@ impl CachedMarkdown {
         out
     }
 
+    /// How often `needle`, folded by [`find::fold`], is in the text as it reads.
+    pub fn count_matches(&mut self, needle: &[char]) -> usize {
+        self.ensure_parsed();
+        self.blocks.iter().map(|block| block.count_matches(needle)).sum()
+    }
+
     fn ensure_parsed(&mut self) {
         if self.parsed_len != self.source.len() {
             let mut blocks = parse_markdown(&self.source);
@@ -470,6 +477,8 @@ impl CachedMarkdown {
             if block.height > 0.0
                 && (top + block.height < clip.top() - 240.0 || top > clip.bottom() + 240.0)
             {
+                let area = Rect::from_min_size(pos2(origin_x, top), vec2(width, block.height));
+                find::skip(area, |needle| block.count_matches(needle));
                 ui.add_space(block.height);
                 continue;
             }
@@ -517,6 +526,22 @@ impl MdBlock {
             quoted,
             cache: CachedJob::default(),
             height: 0.0,
+        }
+    }
+
+    /// The matches that [`find::mark`] gets to see when the block is drawn.
+    fn count_matches(&self, needle: &[char]) -> usize {
+        let in_spans = |spans: &[InlineSpan]| {
+            let text: String = spans.iter().map(InlineSpan::text).collect();
+            find::count(&text, needle)
+        };
+        match &self.kind {
+            BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => {
+                in_spans(spans)
+            }
+            BlockKind::CodeBlock { lang, code } if !is_drawn(lang) => find::count(code, needle),
+            BlockKind::Table { rows, .. } => rows.iter().flatten().map(|cell| in_spans(&cell.spans)).sum(),
+            BlockKind::CodeBlock { .. } | BlockKind::Image { .. } | BlockKind::Rule => 0,
         }
     }
 
@@ -628,6 +653,11 @@ impl MdBlock {
     }
 }
 
+/// Whether code in this language shows as a picture or a page.
+fn is_drawn(lang: &str) -> bool {
+    ["svg", "mermaid", "mmd", "html", "htm"].iter().any(|drawn| lang.eq_ignore_ascii_case(drawn))
+}
+
 /// Paints a marker to the left of an item's text, whose first row starts at `pos`.
 fn paint_list_marker(
     ui: &Ui,
@@ -688,7 +718,9 @@ fn paint_list_marker(
 
 /// Shows selectable text whose links open on click and carry their address as a tooltip.
 fn inline_text(ui: &mut Ui, p: &Palette, galley: Arc<Galley>, spans: &[InlineSpan]) {
+    let slot = find::slot(ui);
     let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
+    find::mark(ui, slot, resp.rect.min, &galley);
     let has_lines =
         |s: &InlineSpan| matches!(s, InlineSpan::Link { .. } | InlineSpan::Strikethrough(_));
     if !spans.iter().any(has_lines) {
@@ -753,7 +785,7 @@ fn inline_text(ui: &mut Ui, p: &Palette, galley: Arc<Galley>, spans: &[InlineSpa
 
 /// The area and baseline of the characters in `range` on each row they cover, relative to the
 /// galley. The area is as high as its row and leaves out the space the row wraps at.
-fn row_parts(galley: &Galley, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> {
+pub fn row_parts(galley: &Galley, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> {
     let mut next = 0;
     galley.rows.iter().filter_map(move |row| {
         let first = next;
@@ -809,6 +841,7 @@ pub fn highlighted_source(
 
 /// Code that scrolls sideways inside a [`titled_block`].
 pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, text: impl Into<egui::WidgetText>) {
+    let text = text.into();
     /// Radius of the block's corners, which the scroll bar and the fades stay clear of.
     const CORNER: f32 = 8.0;
     let key = format!("code/{:016x}", ui.make_persistent_id(id_salt).value());
@@ -821,7 +854,10 @@ pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, t
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
-                        ui.add(egui::Label::new(text).selectable(true).extend());
+                        let slot = find::slot(ui);
+                        let text = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+                        let resp = ui.add(egui::Label::new(Arc::clone(&text)).selectable(true).extend());
+                        find::mark(ui, slot, resp.rect.min, &text);
                     });
             })
         });

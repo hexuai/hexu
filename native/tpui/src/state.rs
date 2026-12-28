@@ -365,6 +365,11 @@ impl AgentTimeline {
         }
     }
 
+    /// The place in the history before which messages are not loaded, if there are any.
+    pub fn older_than(&self) -> Option<u64> {
+        self.older.as_ref().map(|cursor| cursor.seq)
+    }
+
     /// Forgets what was asked for on a connection that is gone.
     fn disconnected(&mut self) {
         self.current = false;
@@ -1354,6 +1359,24 @@ pub struct AppState {
     pub client_msg_seq: u64,
     /// The agent and draft of each message the daemon has not answered, by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
+    pub find: crate::ui::find::Find,
+    /// The messages that wait for the agent on screen.
+    pub queue: crate::queue::MessageQueue,
+    pub slash_commands: HashMap<String, crate::answers::SlashCommands>,
+    pub file_hits: crate::answers::FileHits,
+    /// What each agent left running, by agent.
+    pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
+    /// Background work that was asked to stop.
+    pub stopping_work: HashSet<String>,
+    /// Agents with a desktop notification.
+    pub alerted: HashSet<String>,
+    pub presence: crate::answers::PresenceReport,
+    /// Slash commands of compiled plugins that were sent, for their next run.
+    plugin_events: Vec<(String, crate::plugin_aot::PluginUiEvent)>,
+    /// The workspace whose archiving the toast on screen can undo.
+    pub toast_undo: Option<String>,
+    /// A restored workspace, which opens once the daemon lists it again.
+    pub open_when_back: Option<String>,
     /// Per-agent provider switches staged in the composer until the next send.
     pub staged_switches: HashMap<String, StagedProviderSwitch>,
 
@@ -1510,6 +1533,17 @@ impl AppState {
             // with the app.
             client_msg_seq: jiff::Timestamp::now().as_microsecond().unsigned_abs(),
             unanswered: HashMap::new(),
+            find: crate::ui::find::Find::default(),
+            queue: crate::queue::MessageQueue::default(),
+            slash_commands: HashMap::new(),
+            file_hits: crate::answers::FileHits::default(),
+            background_work: HashMap::new(),
+            stopping_work: HashSet::new(),
+            alerted: HashSet::new(),
+            presence: crate::answers::PresenceReport::default(),
+            plugin_events: Vec::new(),
+            toast_undo: None,
+            open_when_back: None,
             staged_switches: HashMap::new(),
             plugins: Vec::new(),
             plugin_catalog: Vec::new(),
@@ -2137,6 +2171,9 @@ impl AppState {
             ctx.request_repaint_after(LEAST_WAIT - waited);
         }
         let open = self.open_aot_screen_id().map(|(plugin_id, _)| plugin_id.to_owned());
+        for (plugin_id, event) in std::mem::take(&mut self.plugin_events) {
+            self.dispatch_aot_event(&plugin_id, &event, ctx);
+        }
         for (plugin_id, answers) in std::mem::take(&mut self.aot_answers) {
             // A plugin that asks again after each answer would never pause.
             let wait = self.aot_plugins.answer_wait(&plugin_id, open.as_deref() == Some(&plugin_id));
@@ -2493,6 +2530,7 @@ impl AppState {
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
+        self.toast_undo = None;
     }
 
     /// Global synchronized animation clock in seconds (used by Paseo StatusRing & LabelShimmer).
@@ -2726,6 +2764,7 @@ impl AppState {
         let budget_start = Instant::now();
         let (mut agents_dirty, mut workspaces_dirty, mut listed, mut warm) =
             (false, false, false, false);
+        let mut restored = false;
         let mut processed = 0usize;
         let mut next = Some(first);
         while let Some(ev) = next.take() {
@@ -2759,9 +2798,21 @@ impl AppState {
                     if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
                         self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
                     }
+                    self.queue.agent_id.clear();
+                    self.follow_queue();
                 }
+                DaemonEvent::Answered { ask, output } => self.take_answer(ask, output),
+                DaemonEvent::QueueUpdate(update) => self.update_queue(&update),
+                DaemonEvent::BackgroundWork { agent_id, items } => {
+                    self.background_work.insert(agent_id, items);
+                }
+                DaemonEvent::AttentionRequired { agent_id, reason, body } => {
+                    self.alert(agent_id, reason, body);
+                }
+                DaemonEvent::AlertOpened { agent_id, token } => self.open_alert(agent_id, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     self.connection = ConnectionState::Disconnected(reason);
+                    self.forget_requests();
                     // The answer to these is lost.
                     if std::mem::take(&mut self.creating) {
                         self.show_toast("The connection dropped before the daemon answered");
@@ -2831,6 +2882,7 @@ impl AppState {
                         if let Some(ref pid) = ws.project_id {
                             self.empty_projects.retain(|p| &p.project_id != pid);
                         }
+                        restored |= self.open_when_back.as_ref() == Some(&ws.id);
                         self.workspaces.insert(ws.id.clone(), ws);
                     }
                     workspaces_dirty = true;
@@ -3319,11 +3371,17 @@ impl AppState {
                 DaemonEvent::ErrorBanner(err) => {
                     self.show_toast(err);
                 }
-                DaemonEvent::MessageAnswered { client_message_id, error } => {
+                DaemonEvent::MessageAnswered { client_message_id, queued, error } => {
                     let sent = self.unanswered.remove(&client_message_id);
-                    if let (Some(entry), Some(error)) = (sent, error) {
-                        self.take_back(&client_message_id, &entry.agent_id, entry.draft);
-                        self.show_toast(format!("Message not sent: {error}"));
+                    match (sent, error) {
+                        (Some(entry), Some(error)) => {
+                            self.take_back(&client_message_id, &entry.agent_id, entry.draft);
+                            self.show_toast(format!("Message not sent: {error}"));
+                        }
+                        (Some(entry), None) if queued => {
+                            self.unsend_row(&entry.agent_id, &client_message_id);
+                        }
+                        _ => {}
                     }
                 }
                 DaemonEvent::ProviderSwitchAnswered {
@@ -3343,7 +3401,7 @@ impl AppState {
                             }
                             self.show_toast(format!("Switch failed: {error}"));
                         } else if queued {
-                            self.show_toast("Switching after current turn");
+                            self.unsend_row(&entry.agent_id, &client_message_id);
                         }
                     }
                 }
@@ -3370,6 +3428,9 @@ impl AppState {
         }
         if workspaces_dirty {
             self.rebuild_sorted_workspaces();
+            if restored && let Some(workspace_id) = self.open_when_back.take() {
+                self.select_workspace(workspace_id);
+            }
             // Sync selected_workspace_id from selected_agent_id if needed.
             if self.selected_workspace_id.is_none()
                 && let Some(ref aid) = self.selected_agent_id
@@ -3780,8 +3841,10 @@ impl AppState {
         {
             self.select_workspace(next_ws);
         }
-        self.send_cmd(UiCommand::ArchiveWorkspace { workspace_id });
+        self.send_cmd(UiCommand::ArchiveWorkspace { workspace_id: workspace_id.clone() });
         self.show_toast("Workspace archived");
+        let can_undo = self.features().workspace_archive_undo;
+        self.toast_undo = Some(workspace_id).filter(|_| can_undo);
     }
 
     /// Opens the page for a new agent in a workspace, or for a new workspace.
@@ -4456,6 +4519,8 @@ impl AppState {
         self.viewing_provider_subagent = None;
         self.selected_agent_id = Some(agent_id.clone());
         self.ensure_provider_subagents_listed(&agent_id);
+        self.follow_queue();
+        self.dismiss_alert(&agent_id);
         if let Some(ws_id) = self
             .agents
             .get(&agent_id)
@@ -4567,6 +4632,12 @@ impl AppState {
         let mut text = self.composer_text.trim().to_owned();
         let has_images = !self.pasted_images.is_empty();
         if text.is_empty() && !has_images {
+            return;
+        }
+
+        if !has_images && let Some((plugin_id, command)) = self.plugin_command_in(&text) {
+            self.composer_text.clear();
+            self.plugin_events.push((plugin_id, command));
             return;
         }
 
@@ -4750,12 +4821,20 @@ impl AppState {
         }
     }
 
+    /// What the connected daemon can do.
+    pub fn features(&self) -> crate::protocol::ServerFeatures {
+        match &self.connection {
+            ConnectionState::Connected(info) => info.features,
+            _ => crate::protocol::ServerFeatures::default(),
+        }
+    }
+
     pub fn supports_provider_switching(&self) -> bool {
-        matches!(&self.connection, ConnectionState::Connected(info) if info.features.provider_switching)
+        self.features().provider_switching
     }
 
     pub fn supports_agent_message_queue(&self) -> bool {
-        matches!(&self.connection, ConnectionState::Connected(info) if info.features.agent_message_queue)
+        self.features().agent_message_queue
     }
 
     pub fn stage_provider_switch(&mut self, agent_id: &str, provider: String) {
@@ -5886,7 +5965,7 @@ mod tests {
                 })
                 .expect("a message was sent");
             let error = error.map(ToOwned::to_owned);
-            events.send(DaemonEvent::MessageAnswered { client_message_id: id, error }).unwrap();
+            events.send(DaemonEvent::MessageAnswered { client_message_id: id, queued: false, error }).unwrap();
             state.drain_daemon_events(&egui::Context::default());
         };
 
@@ -5974,6 +6053,7 @@ mod tests {
             features: crate::protocol::ServerFeatures {
                 provider_switching: true,
                 agent_message_queue: true,
+                ..Default::default()
             },
             ..Default::default()
         });

@@ -1,3 +1,6 @@
+mod alerts;
+mod answers;
+mod ask;
 mod client;
 mod clipboard;
 mod config;
@@ -17,6 +20,7 @@ mod plugin_aot;
 mod plugins;
 mod processes;
 mod protocol;
+mod queue;
 mod render_cache;
 mod scratch;
 mod search;
@@ -114,7 +118,7 @@ struct PaseoApp {
     session: Option<SessionKeeper>,
     updater: Option<Updater>,
     updater_started: bool,
-    pending_wayland_display_ptr: Option<usize>,
+    pending_wayland_ptrs: Option<wayland_dnd::WaylandPtrs>,
     wayland_dnd_guard: Option<wayland_dnd::WaylandDndGuard>,
     bench_startup: bool,
     uses_wgpu: bool,
@@ -186,7 +190,7 @@ impl PaseoApp {
         state.build_time = build_time;
         startup_perf::mark("after_app_state_new");
 
-        let pending_wayland_display_ptr = wayland_dnd::wayland_display_ptr(cc);
+        let pending_wayland_ptrs = wayland_dnd::wayland_ptrs(cc);
         startup_perf::mark("after_wayland_dnd");
 
         let session = session.map(|(dir, session)| {
@@ -223,7 +227,7 @@ impl PaseoApp {
             session,
             updater: None,
             updater_started: false,
-            pending_wayland_display_ptr,
+            pending_wayland_ptrs,
             wayland_dnd_guard: None,
             bench_startup,
             uses_wgpu,
@@ -234,9 +238,9 @@ impl PaseoApp {
 
     fn poll_deferred_startup(&mut self) {
         if self.first_ui_finished && !self.bench_startup {
-            if let Some(ptr) = self.pending_wayland_display_ptr.take()
+            if let Some(ptrs) = self.pending_wayland_ptrs.take()
                 && let Some((rx, guard)) =
-                    wayland_dnd::spawn_wayland_dnd_from_ptr(ptr, self.ctx.clone())
+                    wayland_dnd::spawn_wayland_dnd_from_ptrs(ptrs, self.ctx.clone())
             {
                 self.state.wayland_dnd_rx = Some(rx);
                 self.wayland_dnd_guard = Some(guard);

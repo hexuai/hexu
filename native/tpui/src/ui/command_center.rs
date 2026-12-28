@@ -50,6 +50,7 @@ enum Command {
     FocusComposer,
     ToggleSidebar,
     ToggleExplorer,
+    Find,
     ToggleFocus,
     ToggleOverview,
     CycleTheme,
@@ -106,7 +107,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 44] = [
+    const ALL: [Self; 45] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -132,6 +133,7 @@ impl Command {
         Self::FocusComposer,
         Self::ToggleSidebar,
         Self::ToggleExplorer,
+        Self::Find,
         Self::ToggleFocus,
         Self::ToggleOverview,
         Self::CycleTheme,
@@ -241,6 +243,7 @@ impl Command {
             Self::FocusComposer => "Focus message box",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleExplorer => "Toggle explorer",
+            Self::Find => "Find in conversation",
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::CycleTheme => "Cycle theme",
@@ -295,6 +298,7 @@ impl Command {
             Self::FocusComposer => "input prompt chat type",
             Self::ToggleSidebar => "left panel navigation hide show",
             Self::ToggleExplorer => "right panel files diff hide show",
+            Self::Find => "search text match history",
             Self::ToggleFocus => "zen distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
             Self::CycleTheme => "appearance colors dark light next",
@@ -338,6 +342,7 @@ impl Command {
             Self::FocusComposer => Icon::MessageSquare,
             Self::ToggleSidebar => Icon::PanelLeft,
             Self::ToggleExplorer => Icon::PanelRight,
+            Self::Find => Icon::Search,
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::CycleTheme => Icon::Palette,
@@ -364,6 +369,7 @@ impl Command {
             Self::FocusComposer => "Ctrl+L",
             Self::ToggleSidebar => "Ctrl+B",
             Self::ToggleExplorer => "Ctrl+E",
+            Self::Find => "Ctrl+F",
             Self::ToggleFocus => "Ctrl+Shift+F",
             Self::CycleTheme => "Ctrl+Alt+T",
             Self::Stroll => "Ctrl+Shift+P",
@@ -2204,6 +2210,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             if state.show_right_explorer {
                 state.refresh_explorer_for_selected();
             }
+        }
+        Command::Find => {
+            state.active_view = ActiveView::Conversation;
+            state.find.open();
         }
         Command::ToggleFocus => state.focus_mode = !state.focus_mode,
         Command::ToggleOverview => {

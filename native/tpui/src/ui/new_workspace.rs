@@ -8,7 +8,7 @@ use crate::state::{
     AppState, WorkspacePlacement, home_relative, provider_label, provider_name, relative_time,
 };
 use crate::theme::{Palette, ui_row};
-use crate::ui::alias_list;
+use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, account_detail, composer_column, composer_frame, fit_pills, send_disc,
     set_cursor_to_end, show_alias_preview, space_below_composer, take_send_key, usage_tone,
@@ -161,10 +161,12 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     let creating = state.creating;
     let lack = state.new_workspace_lacks();
     let use_aliases = state.use_builtin_aliases();
-    let (aliases, draft) = (&state.aliases.aliases, &mut state.new_workspace.prompt);
-    if focused && use_aliases && alias_list::take_keys(ui, aliases, draft) {
-        state.cursor_to_end = true;
+    let cwd = Some(state.new_workspace.cwd.trim().to_owned()).filter(|cwd| !cwd.is_empty());
+    let completions = Completions { agent_id: None, cwd: cwd.as_deref() };
+    if focused {
+        completions.take_keys(ui, state, id, |s| &mut s.new_workspace.prompt);
     }
+    let (aliases, draft) = (&state.aliases.aliases, &state.new_workspace.prompt);
     let alias_preview = use_aliases.then(|| expand_draft_alias(aliases, draft)).flatten();
     let mut create = focused && !creating && take_send_key(ui, state.config.send_shortcut);
 
@@ -210,12 +212,9 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             toolbar.spacing_mut().item_spacing.x = 2.0;
             toolbar.add_enabled_ui(!creating, |ui| show_pills(ui, p, state));
         });
-        if focused && use_aliases {
-            let (aliases, draft) = (&state.aliases.aliases, &mut state.new_workspace.prompt);
-            if alias_list::show(ui, p, aliases, draft, id, frame.response.rect) {
-                state.focus_composer = true;
-                state.cursor_to_end = true;
-            }
+        let at = frame.response.rect;
+        if focused && completions.show(ui, p, state, id, at, |s| &mut s.new_workspace.prompt) {
+            state.focus_composer = true;
         }
     });
     space_below_composer(ui, state);

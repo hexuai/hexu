@@ -1253,6 +1253,20 @@ fn show_chat_section(
     });
 
     section_gap(ui);
+    section_heading(ui, p, "Notifications", "How agents reach you.");
+    card(ui, p, |ui| {
+        setting_row(
+            ui,
+            p,
+            "Desktop notifications",
+            "Tells you when an agent finishes, fails or needs you while you look elsewhere.",
+            |ui| {
+                changed |= toggle_switch(ui, p, &mut config.desktop_alerts, "Desktop notifications");
+            },
+        );
+    });
+
+    section_gap(ui);
     section_heading(ui, p, "Conversation", "How much of a turn is shown.");
     card(ui, p, |ui| {
         setting_row(

@@ -5,19 +5,21 @@ use crate::plugins::{
     DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
     expand_draft_alias,
 };
-use crate::protocol::{AgentMode, ProviderSnapshotEntry, TodoItem, thinking_label};
+use crate::protocol::{AgentMode, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
-    AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name,
+    AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name, relative_time,
 };
-use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::{alias_list, overview};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::completions::Completions;
+use crate::ui::{overview, queue};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, Tone, hover_fill, menu_row,
-    menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width,
-    muted, neutral_fill, paint_icon, paint_truncated_text, row_galley_top, select, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill,
+    menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu,
+    model_menu_width, muted, neutral_fill, paint_icon, paint_spinner, paint_truncated_text, row_galley_top,
+    select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::{
     Align, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -151,6 +153,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 live_modes,
             )
         };
+    let live_cwd = state.agents.get(&agent_id).map(|a| a.snapshot.cwd.clone()).unwrap_or_default();
     let is_staged = staged_switch.is_some();
     let queue_switch = is_staged && is_running && state.supports_agent_message_queue();
     let target_provider_label = staged_switch
@@ -288,6 +291,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if height > 0.0 {
                 ui.add_space(height + 6.0);
             }
+            queue::show_queue(ui, state, &p);
             if let Some(preview) = &alias_preview {
                 show_alias_preview(ui, &p, preview);
             }
@@ -295,7 +299,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     remove_image_idx = show_attachments(ui, state, &p);
-                    trigger_send |= show_text(ui, state, &p, composer_id, is_focused, &agent_id);
+                    trigger_send |= show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
                     ui.add_space(8.0);
 
                     let bar_size =
@@ -423,12 +427,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 let ctx = ui.ctx().clone();
                 state.dispatch_aot_event(&pid, &ev, &ctx);
             }
-            if is_focused && state.use_builtin_aliases() {
-                let (aliases, draft) = (&state.aliases.aliases, &mut state.composer_text);
+            if is_focused {
+                let completions = Completions { agent_id: Some(&agent_id), cwd: Some(&live_cwd) };
                 let at = frame.response.rect;
-                if alias_list::show(ui, &p, aliases, draft, composer_id, at) {
+                if completions.show(ui, &p, state, composer_id, at, |s| &mut s.composer_text) {
                     state.focus_composer = true;
-                    state.cursor_to_end = true;
                 }
             }
         },
@@ -452,6 +455,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.explorer.active_tab = ExplorerTab::Changes;
             state.refresh_explorer_for_selected();
         }
+        Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
+        Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
         None => {}
     }
     if trigger_send {
@@ -550,6 +555,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
 enum PillAction {
     Steps(AgentStepsLevel),
     Changes,
+    ListBackgroundWork,
+    StopBackgroundWork(BackgroundWorkItem),
 }
 
 /// The newest task list of an agent.
@@ -614,10 +621,7 @@ fn show_status_pills(
 
     let background = state.agents.get(agent_id).map_or(0, |a| a.snapshot.background_tasks());
     if background > 0 {
-        let label = plural(background, "background task");
-        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::SquareTerminal), label.clone())], false);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-        tooltip(resp, p, "Still running in the background", None);
+        action = show_background_work(ui, state, p, agent_id, background);
     }
 
     if let Some(current) = state.config.use_better_paseo_agent_steps() {
@@ -675,6 +679,105 @@ fn show_status_pills(
         }
     }
     action
+}
+
+/// How many commands and watches the agent left running, with a list of them in daemons that have it.
+fn show_background_work(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &str, count: usize) -> Option<PillAction> {
+    let mut action = None;
+    let label = plural(count, "background task");
+    let popup_id = ui.make_persistent_id("composer_background");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let resp = pill(ui, state, p, &[(Mark::Icon(Icon::SquareTerminal), label.clone())], open);
+    let features = state.features();
+    if !features.agent_background_work {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        tooltip(resp, p, "Still running in the background", None);
+        return None;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+    if resp.clicked() && !open {
+        action = Some(PillAction::ListBackgroundWork);
+    }
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(4.0)
+        .align(egui::RectAlign::TOP_START)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(400.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let Some(items) = state.background_work.get(agent_id) else {
+                menu_message(ui, p, "Loading");
+                return;
+            };
+            if items.is_empty() {
+                menu_message(ui, p, "Nothing runs in the background");
+            }
+            // The popup keeps the height of its first message otherwise.
+            let height = (items.len() as f32 * ui_row(WORK_ROW_HEIGHT)).min(320.0);
+            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                for item in items {
+                    let can_stop = features.agent_background_work_stop && item.can_stop && item.stop_token.is_some();
+                    let stopping = state.stopping_work.contains(&item.id);
+                    if show_background_item(ui, state, p, item, can_stop, stopping) {
+                        action = Some(PillAction::StopBackgroundWork(item.clone()));
+                    }
+                }
+            });
+        });
+    if !open {
+        tooltip(resp, p, "Still running in the background", None);
+    }
+    action
+}
+
+const WORK_ROW_HEIGHT: f32 = 46.0;
+
+/// One running command or watch. Returns whether its stop button was clicked.
+fn show_background_item(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    item: &BackgroundWorkItem,
+    can_stop: bool,
+    stopping: bool,
+) -> bool {
+    let command = item.command.as_deref().map(|text| single_line_summary(text, SUMMARY_LENGTH));
+    let description = item.description.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    let kind = if item.kind == "monitor" { "Watch" } else { "Command" };
+    let title = description.or(command.as_deref()).unwrap_or(kind);
+    let started = item.started_at.parse::<jiff::Timestamp>().ok();
+    let age = started.map(|at| relative_time(at.as_second(), state.frame_now_secs)).unwrap_or_default();
+
+    let size = Vec2::new(ui.available_width(), ui_row(WORK_ROW_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let left = rect.left() + 8.0;
+    let icon = if item.kind == "monitor" { Icon::Eye } else { Icon::SquareTerminal };
+    let (upper, lower) = (rect.center().y - ui_row(9.0), rect.center().y + ui_row(9.0));
+    paint_icon(ui, icon, Pos2::new(left + 8.0, upper), 16.0, p.foreground_muted);
+    let left = left + 24.0;
+    let right = rect.right() - 8.0 - if can_stop { 28.0 } else { 0.0 };
+    let (font, small) = (ui_font(Weight::Regular, 13.0), ui_font(Weight::Regular, 12.0));
+    let mut cut = paint_truncated_text(ui.painter(), left, upper, right - left, title, font, p.foreground) > right - left - 12.0;
+    let mut below = left;
+    if !age.is_empty() {
+        below += paint_truncated_text(ui.painter(), left, lower, right - left, &age, small, p.foreground_muted) + 8.0;
+    }
+    if description.is_some() && let Some(command) = &command {
+        let shown = paint_truncated_text(ui.painter(), below, lower, right - below, command, ui_mono(12.0), p.foreground_muted);
+        cut |= shown > right - below - 12.0;
+    }
+    if let Some(command) = item.command.as_ref().filter(|_| cut) {
+        text_tooltip(resp, p, command, ui_mono(12.0));
+    }
+    let at = Pos2::new(rect.right() - 20.0, rect.center().y);
+    if stopping {
+        paint_spinner(ui.painter(), at, 6.0, p.foreground_muted, ui.input(|i| i.time));
+        ui.ctx().request_repaint();
+        return false;
+    }
+    let id = ui.scope_id().with(("stop_background", &item.id));
+    can_stop && IconButton::new(Icon::CircleStop, "Stop").small().danger().show_at(ui, p, at, id).clicked()
 }
 
 /// What the toolbar needs to know about the selected agent.
@@ -1313,20 +1416,24 @@ pub fn take_enter(events: &mut Vec<egui::Event>, wanted: impl Fn(Modifiers) -> b
     take_key(events, Key::Enter, wanted)
 }
 
-fn cursor_char_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
+pub fn cursor_char_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
     egui::TextEdit::load_state(ctx, id)
         .and_then(|s| s.cursor.char_range())
         .map(|r| r.primary.index.into())
 }
 
 pub fn set_cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
-    if let Some(mut edit_state) = egui::TextEdit::load_state(ctx, id) {
-        let end = egui::text::CCursor::new(text.chars().count());
-        edit_state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(end)));
-        edit_state.store(ctx, id);
+    if egui::TextEdit::load_state(ctx, id).is_some() {
+        set_cursor(ctx, id, text.chars().count());
     }
+}
+
+/// Puts the cursor of a text field after `chars` characters.
+pub fn set_cursor(ctx: &egui::Context, id: egui::Id, chars: usize) {
+    let mut edit_state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let at = egui::text::CCursorRange::one(egui::text::CCursor::new(chars));
+    edit_state.cursor.set_char_range(Some(at));
+    edit_state.store(ctx, id);
 }
 
 fn cursor_on_first_line(text: &str, cursor: Option<usize>) -> bool {
@@ -1411,12 +1518,11 @@ fn show_text(
     id: egui::Id,
     is_focused: bool,
     agent_id: &str,
+    cwd: &str,
 ) -> bool {
-    if is_focused
-        && state.use_builtin_aliases()
-        && alias_list::take_keys(ui, &state.aliases.aliases, &mut state.composer_text)
-    {
-        state.cursor_to_end = true;
+    if is_focused {
+        let completions = Completions { agent_id: Some(agent_id), cwd: Some(cwd) };
+        completions.take_keys(ui, state, id, |s| &mut s.composer_text);
     }
     // Intercept send shortcut (Shift+Enter NEVER sends when Enter mode is active!)
     let send = is_focused && take_send_key(ui, state.config.send_shortcut);

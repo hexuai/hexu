@@ -16,6 +16,7 @@ use crate::ui::better_paseo::{
     resolve_tool_icon, thinking_name, tool_copy_text,
 };
 use crate::ui::composer::SIDE_MARGIN;
+use crate::ui::find;
 use crate::ui::question::{show_question, title};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
@@ -213,6 +214,7 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         return;
     };
     let anim_time = state.anim_time();
+    find::prepare(state, &agent_id);
     let agent = state.agents.get(&agent_id).map(|a| &a.snapshot);
     let permissions = agent
         .and_then(|a| a.pending_permissions.as_deref())
@@ -276,6 +278,7 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         action: &timeline_action,
     };
     let mut decision = None;
+    find::begin(&state.find, &p);
     if std::mem::take(&mut tl.to_end) {
         ScrollKey::End(1.0).set(ui.ctx());
     }
@@ -289,7 +292,8 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     }
     let wheel_before = tl.restoring.is_some() && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
     let scroll = area.show(ui, |ui| {
-            let top = ui.max_rect().min + Vec2::new(side_pad, 20.0);
+            let room = find::make_room(ui, &mut state.find);
+            let top = ui.max_rect().min + Vec2::new(side_pad, 20.0 + room);
             let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -300,6 +304,7 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                     ui.set_width(content_w);
                     let shown = rows_before_requests(&tl.rows, permissions);
                     show_rows(ui, &mut tl.rows[..shown], &ctx, running);
+                    find::follow(ui, &mut state.find, find::end());
                     for request in permissions {
                         ui.add_space(opts.message_gap);
                         if let Some(answer) = show_permission(ui, request, &ctx) {
@@ -352,6 +357,8 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         paint_spinner(ui.painter(), at, 5.0, p.foreground_muted, anim_time);
         ui.ctx().request_repaint();
     }
+    state.find.first_row = first.get().map(|(row, _)| row);
+    find::show_bar(ui, state, &p, view);
     if wants_older {
         state.fetch_older(&agent_id);
     }
@@ -649,6 +656,23 @@ fn folded_until(rows: &[TimelineRow], start: usize, live: bool) -> Option<usize>
     has_work.then_some(start + reply)
 }
 
+/// Opens the turn that `row` is folded into.
+pub fn unfold_turn_of(rows: &[TimelineRow], row: u64) {
+    let Some(at) = rows.iter().position(|r| r.id == row) else {
+        return;
+    };
+    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
+    if let Some(user) = rows[..at].iter().rposition(is_user)
+        && folded_until(rows, user + 1, false).is_some_and(|reply| at < reply)
+    {
+        remember(&turn_key(rows[user].id), true);
+    }
+}
+
+fn turn_key(user_row: u64) -> String {
+    format!("turn/{user_row:016x}")
+}
+
 fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, running: bool) {
     let mut i = 0;
     let mut previous: Option<Spacing> = None;
@@ -827,6 +851,8 @@ fn show_next_row(
     if row.last_height > 4.0
         && (top + row.last_height < clip.top() - 160.0 || top > clip.bottom() + 160.0)
     {
+        let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row.last_height));
+        find::skip_row(row.id, area);
         ui.add_space(row.last_height);
     } else {
         let worked_secs = match (turn_start_secs, row.ts_secs) {
@@ -846,7 +872,7 @@ fn show_turn_header(
     folded: &[TimelineRow],
     ctx: &RowContext<'_>,
 ) -> bool {
-    let key = format!("turn/{user_row:016x}");
+    let key = turn_key(user_row);
     let (mut calls, mut failed, mut messages) = (0, 0, 0);
     let mut reading = false;
     for row in folded {
@@ -928,10 +954,14 @@ fn show_row(
     let p = ctx.p;
     match &mut row.kind {
         TimelineRowKind::User { text, image_count, .. } => {
+            find::enter_row(Some(row.id));
             show_user_message(ui, text, *image_count, &row.time, ctx);
+            find::enter_row(None);
         }
         TimelineRowKind::Assistant { md, .. } => {
+            find::enter_row(Some(row.id));
             md.render(ui, p, ctx.md_style(), ctx.cwd);
+            find::enter_row(None);
             if with_footer {
                 ui.add_space(6.0);
                 show_message_footer(ui, ctx, &md.source, &row.time, worked_secs, latest);
@@ -1007,7 +1037,9 @@ fn show_user_message(
     );
     let inner = bubble.shrink2(Vec2::new(PAD_X, PAD_Y));
     if !text.is_empty() {
-        label_at(ui, inner.min, galley);
+        let slot = find::slot(ui);
+        label_at(ui, inner.min, Arc::clone(&galley));
+        find::mark(ui, slot, inner.min, &galley);
     }
     if let Some(label) = images {
         let cy = inner.bottom() - 9.0;

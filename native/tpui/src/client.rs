@@ -1,7 +1,9 @@
+use crate::alerts::{self, Alert};
+use crate::ask::{self, Ask};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
-    AgentPermissionRequest, AgentSnapshot, BranchItem, CreateAgentParams, CreateWorkspaceParams,
+    AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem, BranchItem, CreateAgentParams, CreateWorkspaceParams,
     DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor,
     ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
@@ -12,7 +14,7 @@ use crate::protocol::{
     build_fetch_agents, build_fetch_provider_subagent_timeline, build_fetch_timeline,
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
     build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
-    build_hello, build_list_provider_subagents, build_list_terminals, build_permission_response,
+    build_heartbeat, build_hello, build_list_provider_subagents, build_list_terminals, build_permission_response,
     build_plugin_catalog_get, build_plugin_disable, build_plugin_enable, build_plugin_list,
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
@@ -49,6 +51,14 @@ fn now_millis() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// The agent on screen.
+    pub agent_id: Option<String>,
+    /// The window has the focus.
+    pub focused: bool,
+}
+
 /// Commands sent from the UI thread to the background WebSocket client.
 #[derive(Clone, Debug)]
 pub enum UiCommand {
@@ -57,6 +67,15 @@ pub enum UiCommand {
         password: Option<String>,
     },
     RefreshAll,
+    Ask(Ask),
+    /// Whether to show desktop notifications.
+    SetAlerts(bool),
+    ShowAlert(Alert),
+    DismissAlert {
+        agent_id: String,
+    },
+    /// What the user looks at, sent when it changes and as long as they do something.
+    Presence(Presence),
     /// Asks for the last `limit` entries, or the last ones before `before`.
     FetchTimeline {
         agent_id: String,
@@ -251,6 +270,7 @@ enum ScheduleRequest {
 /// What the connection has asked for and not finished with.
 #[derive(Default)]
 struct Requests {
+    asks: HashMap<String, Ask>,
     /// Plugin and method by request.
     plugin_rpcs: HashMap<String, (String, String)>,
     /// Plugin, method and number of a compiled plugin's request, by request.
@@ -269,6 +289,13 @@ struct Requests {
     timeline_subscription: Option<String>,
     agent_subscription: Option<String>,
     workspace_subscription: Option<String>,
+    event_subscription: Option<String>,
+    queue_subscription: Option<String>,
+    /// Desktop notifications are off. Outlives the connection, like the next two.
+    no_alerts: bool,
+    presence: Presence,
+    /// When the user last did something here, in milliseconds.
+    active_at: u64,
     /// Messages without an answer, oldest first. They outlive the connection: the daemon delivers a
     /// message ID once, so sending one again is safe.
     messages: Vec<UnansweredMessage>,
@@ -282,6 +309,15 @@ struct UnansweredMessage {
 }
 
 impl Requests {
+    /// Someone who works in another window is still at the desk.
+    fn heartbeat(&self) -> String {
+        let at_desk = crate::wayland_dnd::session_is_active() == Some(true);
+        let active_at = if at_desk { now_millis() } else { self.active_at };
+        let active_at = jiff::Timestamp::from_millisecond(active_at as i64).unwrap_or_default();
+        let Presence { agent_id, focused } = &self.presence;
+        build_heartbeat(agent_id.as_deref(), *focused, &active_at.to_string())
+    }
+
     /// Takes the message that `request_id` sent.
     fn answered(&mut self, request_id: Option<&str>) -> Option<(String, bool)> {
         let at = self.messages.iter().position(|m| Some(m.request_id.as_str()) == request_id)?;
@@ -333,6 +369,28 @@ pub enum DaemonEvent {
         reason: String,
     },
     RttMs(u32),
+    /// The daemon answered a [`UiCommand::Ask`].
+    Answered {
+        ask: Ask,
+        output: Result<Value, String>,
+    },
+    /// The queue of an agent changed.
+    QueueUpdate(Value),
+    BackgroundWork {
+        agent_id: String,
+        items: Vec<BackgroundWorkItem>,
+    },
+    /// An agent wants the user, who is not looking at it.
+    AttentionRequired {
+        agent_id: String,
+        reason: AttentionReason,
+        body: String,
+    },
+    /// A notification was clicked. `token` lets the window come to the front.
+    AlertOpened {
+        agent_id: String,
+        token: Option<String>,
+    },
     DaemonStatus(DaemonStatus),
     ProvidersSnapshot(Vec<ProviderSnapshotEntry>),
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
@@ -458,6 +516,8 @@ pub enum DaemonEvent {
     /// The daemon took a message, or refused it for the reason in `error`.
     MessageAnswered {
         client_message_id: String,
+        /// It waits for the running turn to end.
+        queued: bool,
         error: Option<String>,
     },
     /// The daemon answered a provider switch request.
@@ -609,6 +669,9 @@ async fn run_client_loop(
                 let mut reconnect_requested = false;
                 requests = Requests {
                     messages: std::mem::take(&mut requests.messages),
+                    no_alerts: requests.no_alerts,
+                    presence: std::mem::take(&mut requests.presence),
+                    active_at: requests.active_at,
                     ..Requests::default()
                 };
                 for message in &requests.messages {
@@ -641,6 +704,30 @@ async fn run_client_loop(
                                     let sched_req = next_req_id("sched_list");
                                     requests.schedules.insert(sched_req.clone(), ScheduleRequest::List);
                                     let _ = ws_sink.send(Message::Text(build_schedule_list(&sched_req).into())).await;
+                                }
+                                UiCommand::Ask(ask) => {
+                                    let req_id = next_req_id("ask");
+                                    let payload = ask.message(&req_id);
+                                    requests.asks.insert(req_id, ask);
+                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                UiCommand::SetAlerts(on) => {
+                                    requests.no_alerts = !on;
+                                    let payload = build_set_event_subscriptions(&next_req_id("subev"), on);
+                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
+                                UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
+                                UiCommand::Presence(presence) => {
+                                    requests.presence = presence;
+                                    requests.active_at = now_millis();
+                                    if ws_sink.send(Message::Text(requests.heartbeat().into())).await.is_err() {
+                                        break;
+                                    }
                                 }
                                 UiCommand::ListSchedules => {
                                     let req_id = next_req_id("sched_list");
@@ -808,6 +895,8 @@ async fn run_client_loop(
                             }
                         }
                         _ = ping_interval.tick() => {
+                            // A failure shows up at the ping.
+                            let _ = ws_sink.send(Message::Text(requests.heartbeat().into())).await;
                             let ping = build_session_ping(&next_req_id("ping"), now_millis());
                             if let Err(err) = ws_sink.send(Message::Text(ping.into())).await {
                                 let reason = error_text(&err);
@@ -845,10 +934,17 @@ async fn run_client_loop(
             }
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else { return; };
-                if let UiCommand::Reconnect { url: new_url, password: new_pw } = cmd {
-                    url = new_url;
-                    password = new_pw;
-                    backoff = Duration::from_millis(250);
+                match cmd {
+                    UiCommand::Reconnect { url: new_url, password: new_pw } => {
+                        url = new_url;
+                        password = new_pw;
+                        backoff = Duration::from_millis(250);
+                    }
+                    // The next connection starts with these.
+                    UiCommand::SetAlerts(on) => requests.no_alerts = !on,
+                    UiCommand::Presence(presence) => requests.presence = presence,
+                    UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
+                    _ => {}
                 }
             }
         }
@@ -918,7 +1014,12 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         )),
         UiCommand::SearchGithubRepos { .. }
         | UiCommand::DirectorySuggestions { .. }
-        | UiCommand::BranchSuggestions { .. } => None,
+        | UiCommand::BranchSuggestions { .. }
+        | UiCommand::Ask(_)
+        | UiCommand::SetAlerts(_)
+        | UiCommand::ShowAlert(_)
+        | UiCommand::DismissAlert { .. }
+        | UiCommand::Presence(_) => None,
         UiCommand::SetModel { agent_id, model_id } => Some(build_set_model(
             &next_req_id("model"),
             &agent_id,
@@ -1051,7 +1152,37 @@ fn handle_inbound_text(
     let msg_type = message.get("type")?.as_str()?;
     let payload = message.get("payload").unwrap_or(&Value::Null);
 
+    let answered = payload.get("requestId").and_then(Value::as_str);
+    if let Some(ask) = answered.and_then(|id| requests.asks.remove(id)) {
+        let release = matches!(ask, Ask::Queue { .. })
+            .then(|| replace_subscription(&mut requests.queue_subscription, payload))
+            .flatten();
+        emit(tx, ctx, DaemonEvent::Answered { ask, output: ask::outcome(payload) });
+        return release;
+    }
+
     match msg_type {
+        "session.events.set_subscription.response" => {
+            return replace_subscription(&mut requests.event_subscription, payload);
+        }
+        "agent.queue.update" => emit(tx, ctx, DaemonEvent::QueueUpdate(payload.clone())),
+        "agent.background_work.update" => {
+            if let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) {
+                let items = payload.get("items").and_then(readable).unwrap_or_default();
+                emit(tx, ctx, DaemonEvent::BackgroundWork { agent_id: agent_id.to_owned(), items });
+            }
+        }
+        "agent_attention_required" => {
+            // The daemon picks one window to tell the user, or none while they look at the agent.
+            if payload.get("shouldNotify") == Some(&Value::Bool(true))
+                && let Some(agent_id) = payload.get("agentId").and_then(Value::as_str)
+                && let Some(Ok(reason)) = payload.get("reason").map(AttentionReason::deserialize)
+            {
+                let body = payload.pointer("/notification/body").and_then(Value::as_str);
+                let (agent_id, body) = (agent_id.to_owned(), body.unwrap_or_default().to_owned());
+                emit(tx, ctx, DaemonEvent::AttentionRequired { agent_id, reason, body });
+            }
+        }
         "status" => {
             let status_kind = payload.get("status").and_then(Value::as_str).unwrap_or("");
             if status_kind == "server_info"
@@ -1073,7 +1204,7 @@ fn handle_inbound_text(
                     .schedules
                     .insert(sched_req.clone(), ScheduleRequest::List);
                 return Some(vec![
-                    build_set_event_subscriptions(&next_req_id("subev")),
+                    build_set_event_subscriptions(&next_req_id("subev"), !requests.no_alerts),
                     build_fetch_workspaces(&next_req_id("workspaces")),
                     build_fetch_agents(&next_req_id("agents")),
                     build_project_list(&next_req_id("projlist")),
@@ -1987,7 +2118,8 @@ fn handle_inbound_text(
                 let refused = payload.get("accepted").and_then(Value::as_bool) == Some(false);
                 let reason = payload.get("error").and_then(Value::as_str).unwrap_or("no reason given");
                 let error = refused.then(|| reason.to_owned());
-                emit(tx, ctx, DaemonEvent::MessageAnswered { client_message_id, error });
+                let queued = payload.get("deliveryStatus").and_then(Value::as_str) == Some("queued");
+                emit(tx, ctx, DaemonEvent::MessageAnswered { client_message_id, queued, error });
             }
         }
         "agent.provider.switch.response" => {
@@ -2040,6 +2172,7 @@ fn handle_inbound_text(
                         ctx,
                         DaemonEvent::MessageAnswered {
                             client_message_id,
+                            queued: false,
                             error: Some(reason),
                         },
                     );
@@ -2183,7 +2316,7 @@ mod tests {
             let (events, _) = receive(&mut requests, &message);
             assert!(matches!(
                 events.as_slice(),
-                [DaemonEvent::MessageAnswered { client_message_id, error }]
+                [DaemonEvent::MessageAnswered { client_message_id, queued: false, error }]
                     if (client_message_id.as_str(), error.as_deref()) == expected
             ));
         }

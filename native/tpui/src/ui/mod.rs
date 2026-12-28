@@ -1,9 +1,10 @@
 pub mod add_project;
-pub mod alias_list;
 pub mod better_paseo;
 pub mod command_center;
+pub mod completions;
 pub mod composer;
 pub mod explorer;
+pub mod find;
 pub mod frame_stats;
 pub mod home;
 pub mod new_workspace;
@@ -12,6 +13,7 @@ pub mod paseo_mark;
 pub mod plugins;
 pub mod processes;
 pub mod question;
+pub mod queue;
 pub mod schedules;
 pub mod scratch;
 pub mod settings;
@@ -29,12 +31,12 @@ use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
-use crate::theme::{self, Palette, ui_font, ui_px};
+use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
 use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice,
     paint_icon, tooltip,
 };
 use egui::{
@@ -72,6 +74,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         state.drain_daemon_events(&ctx)
     };
+    state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending();
 
     // 2b. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
@@ -873,7 +876,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered
         || on_stroll
-        || alias_list::is_open(ctx)
+        || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
     let on_board = state.active_view == ActiveView::BetterPaseoTasks
         && state.config.use_better_paseo_kanban();
@@ -903,6 +906,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
             state.focus_mode = !state.focus_mode;
+        }
+        if state.active_view == ActiveView::Conversation && !state.command_center.open {
+            find::take_keys(i, state);
         }
         if state.config.use_better_paseo_kanban()
             && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)
@@ -954,7 +960,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             && !overlay_open
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
-            if state.block_details.is_some() {
+            if state.active_view == ActiveView::Conversation && find::close_bar(state) {
+                // Only the bar closed.
+            } else if state.block_details.is_some() {
                 state.block_details = None;
             } else if !state.sidebar_filter.is_empty() {
                 state.sidebar_filter.clear();
@@ -1080,17 +1088,18 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
 
 /// Shows the latest toast above `anchor`, fading in and out.
 fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
-    const LIFETIME: Duration = Duration::from_secs(4);
     const FADE: f32 = 0.15;
     let Some((ref message, created)) = state.toast else {
         return;
     };
+    // Long enough to notice a slip and take it back.
+    let lifetime = Duration::from_secs(if state.toast_undo.is_some() { 8 } else { 4 });
     let age = created.elapsed();
-    if age >= LIFETIME {
+    if age >= lifetime {
         state.toast = None;
         return;
     }
-    let remaining = (LIFETIME - age).as_secs_f32();
+    let remaining = (lifetime - age).as_secs_f32();
     let opacity = (age.as_secs_f32() / FADE).min(remaining / FADE).min(1.0);
     if opacity < 1.0 {
         ctx.request_repaint();
@@ -1098,9 +1107,10 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
         ctx.request_repaint_after(Duration::from_secs_f32(remaining - FADE));
     }
     let p = state.palette;
+    let mut undo = false;
     egui::Area::new(egui::Id::unique("paseo_toast"))
         .order(egui::Order::Tooltip)
-        .interactable(false)
+        .interactable(state.toast_undo.is_some())
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(anchor)
         .show(ctx, |ui| {
@@ -1114,9 +1124,21 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
                 .show(ui, |ui| {
                     ui.set_max_width(420.0);
                     let text = RichText::new(message).size(ui_px(13.0)).color(p.foreground);
-                    ui.add(egui::Label::new(text).selectable(true));
+                    if state.toast_undo.is_none() {
+                        ui.add(egui::Label::new(text).selectable(true));
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(ui_row(CONTROL_HEIGHT));
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.add(egui::Label::new(text).selectable(false));
+                        undo = TextButton::new(ButtonKind::Secondary, "Undo").show(ui, &p).clicked();
+                    });
                 });
         });
+    if undo && let Some(workspace_id) = state.toast_undo.take() {
+        state.undo_archive(workspace_id);
+    }
 }
 
 #[cfg(test)]

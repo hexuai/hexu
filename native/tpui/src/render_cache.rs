@@ -1074,6 +1074,7 @@ pub fn check_cache_eligibility(
         || state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
+        || state.find.open
         || state.focus_composer
         || state.cursor_to_end
         || state.restart_requested
@@ -1095,7 +1096,7 @@ pub fn check_cache_eligibility(
     // Reject if any overlay is open (AccessKit is checked at bake/full-frame time to avoid a
     // per-frame write lock on `egui::Context`).
     if crate::ui::stroll::is_open(ctx)
-        || crate::ui::alias_list::is_open(ctx)
+        || crate::ui::completions::is_open(ctx)
         || crate::media::is_lightbox_open(ctx)
         || crate::mermaid::is_fullscreen_open(ctx)
     {
@@ -1610,6 +1611,7 @@ fn try_retained_frame_in_place(
         || state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
+        || state.find.open
         || state.focus_composer
         || state.cursor_to_end
         || state.restart_requested

@@ -623,6 +623,9 @@ pub struct AppConfig {
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
+    /// Shows a desktop notification when an agent wants the user, who looks at something else.
+    #[serde(default = "default_true")]
+    pub desktop_alerts: bool,
     pub chat_display: ChatDisplay,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
@@ -693,6 +696,7 @@ impl Default for AppConfig {
             project_location: String::new(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
+            desktop_alerts: true,
             chat_display: ChatDisplay::Full,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
