@@ -121,7 +121,7 @@ impl Channel {
         })
     }
 
-    pub fn receive(&mut self, frame: Message) -> Result<Option<String>, &'static str> {
+    pub fn receive(&mut self, frame: Message) -> Result<Option<Message>, &'static str> {
         let wire = match frame {
             Message::Text(text) => {
                 if text.trim_start().starts_with('{') {
@@ -138,7 +138,7 @@ impl Channel {
                     .into()
             }
             Message::Binary(wire) => wire,
-            _ => return Ok(None),
+            other => return Ok(Some(other)),
         };
         let mut remaining = wire.as_ref();
         let mut plaintext = vec![0; wire.len().min(MAX_CHUNK + CHUNK_HEADER_LEN)];
@@ -157,10 +157,10 @@ impl Channel {
                 .ok_or(INVALID_RECORD)?;
             let total = u32::from_be_bytes(header[2..6].try_into().unwrap()) as usize;
             let count = total.div_ceil(MAX_CHUNK).max(1);
-            if header[0] != 0
+            if header[0] > 1
                 || index >= count
                 || header[1] != flags(index, count)
-                || expected.is_some_and(|previous| previous != total)
+                || expected.is_some_and(|previous| previous != (header[0], total))
                 || data.len() != total.saturating_sub(text.len()).min(MAX_CHUNK)
             {
                 return Err(INVALID_RECORD);
@@ -170,18 +170,23 @@ impl Channel {
                     return Err(INVALID_RECORD);
                 }
                 text.reserve_exact(total);
-                expected = Some(total);
+                expected = Some((header[0], total));
             }
             text.extend_from_slice(data);
             remaining = tail;
             index += 1;
         }
-        if !remaining.is_empty() || expected != Some(text.len()) {
+        let Some((kind, total)) = expected else { return Err(INVALID_RECORD) };
+        if !remaining.is_empty() || total != text.len() {
             return Err(INVALID_RECORD);
         }
-        String::from_utf8(text)
-            .map(Some)
-            .map_err(|_| INVALID_RECORD)
+        if kind == 1 {
+            Ok(Some(Message::Binary(text.into())))
+        } else {
+            String::from_utf8(text)
+                .map(|text| Some(Message::Text(text.into())))
+                .map_err(|_| INVALID_RECORD)
+        }
     }
 }
 

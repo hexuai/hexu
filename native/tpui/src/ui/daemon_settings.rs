@@ -152,6 +152,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
         });
     }
 
+    let has_legacy_browser_tools = config.browser_tools.is_some();
     if let Some(tools) = &mut config.tools {
         section_gap(ui);
         section_heading(ui, p, "Tools", "What Paseo and its plugins let agents do.");
@@ -187,7 +188,16 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
                     "Browser tabs in Paseo with your logins. Only for agents you trust.",
                 ),
             ] {
-                rows.switch(on, title, hint, |on| json!({ "tools": { "groups": { key: on } } }));
+                rows.switch(on, title, hint, |on| {
+                    if key == "browser" && has_legacy_browser_tools {
+                        json!({
+                            "tools": { "groups": { "browser": on } },
+                            "browserTools": { "enabled": on },
+                        })
+                    } else {
+                        json!({ "tools": { "groups": { key: on } } })
+                    }
+                });
             }
         });
         patch = patch.or(changed);

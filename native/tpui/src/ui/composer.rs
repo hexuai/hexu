@@ -239,62 +239,33 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     show_staged_switch_pill(&mut pills, &p, &sw.provider, target_provider_label.as_deref().unwrap_or(&sw.provider), queue_switch);
             }
             let mut aot_event: Option<(String, crate::plugin_aot::PluginUiEvent)> = None;
-            let mut aot_selects: Vec<(String, String, crate::plugin_aot::PluginUiNode)> =
-                Vec::new();
-            if state.config.experimental_aot_plugins {
-                let mut select_keys: std::collections::HashSet<(String, String)> =
-                    std::collections::HashSet::new();
-                for (pid, out) in state
-                    .aot_plugins
-                    .loaded_outputs()
-                    .filter(|(pid, _)| state.lists_compiled(pid))
-                {
-                    for item in &out.composer_items {
-                        if item.tree.render_error().is_none()
-                            && !item.tree.is_effectively_empty()
-                            && item.tree.as_select().is_some()
-                        {
-                            select_keys.insert((pid.to_owned(), item.id.clone()));
-                            aot_selects.push((
-                                pid.to_owned(),
-                                item.id.clone(),
-                                item.tree.clone(),
-                            ));
-                        }
-                    }
-                }
-                let pill_items: Vec<(String, crate::plugin_aot::PluginUiNode)> = state
-                    .aot_plugins
-                    .loaded_outputs()
-                    .filter(|(pid, _)| state.lists_compiled(pid))
-                    .flat_map(|(pid, out)| {
-                        let non_select_composer = out.composer_items.iter().filter(|item| {
-                            item.tree.render_error().is_none()
-                                && !item.tree.is_effectively_empty()
-                                && item.tree.as_select().is_none()
-                                && !select_keys.contains(&(pid.to_owned(), item.id.clone()))
-                        });
-                        let footers = out.chat_footers.iter().filter(|item| {
-                            item.tree.render_error().is_none()
-                                && !item.tree.is_effectively_empty()
-                        });
-                        non_select_composer
-                            .chain(footers)
-                            .map(move |item| (pid.to_owned(), item.tree.clone()))
-                    })
-                    .collect();
+            let (aot_selects, pill_items) = if state.config.experimental_aot_plugins {
+                partition_aot_composer_items(
+                    state
+                        .aot_plugins
+                        .loaded_outputs()
+                        .filter(|(pid, _)| state.lists_compiled(pid)),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            if !pill_items.is_empty() {
                 let pill_h = ui_row(CONTROL_HEIGHT);
                 for (pid, tree) in pill_items {
-                    let ev = pills
-                        .allocate_ui_with_layout(
-                            Vec2::new(0.0, pill_h),
-                            egui::Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_min_height(pill_h);
-                                crate::plugin_aot::render_plugin_ui_tree(ui, &p, &tree)
-                            },
-                        )
-                        .inner;
+                    let ev = if matches!(tree, crate::plugin_aot::PluginUiNode::Pill { .. }) {
+                        crate::plugin_aot::render_plugin_ui_tree(&mut pills, &p, &tree)
+                    } else {
+                        pills
+                            .allocate_ui_with_layout(
+                                Vec2::new(0.0, pill_h),
+                                egui::Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.set_min_height(pill_h);
+                                    crate::plugin_aot::render_plugin_ui_tree(ui, &p, &tree)
+                                },
+                            )
+                            .inner
+                    };
                     if let Some(ev) = ev {
                         aot_event = Some((pid, ev));
                     }
@@ -584,6 +555,62 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         } else {
             "Turning Daybreak off"
         });
+    }
+}
+
+/// Splits compiled plugin composer contributions into toolbar selects and strip pills,
+/// keeping at most one item per `(plugin_id, item_id)` so paired toolbar/pill items do not duplicate.
+fn partition_aot_composer_items<'a>(
+    outputs: impl Iterator<Item = (&'a str, &'a crate::plugin_aot::AotPluginOutput)>,
+) -> (
+    Vec<(String, String, crate::plugin_aot::PluginUiNode)>,
+    Vec<(String, crate::plugin_aot::PluginUiNode)>,
+) {
+    let loaded: Vec<_> = outputs.collect();
+    let mut seen_keys: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut selects = Vec::new();
+    for (pid, out) in &loaded {
+        for item in &out.composer_items {
+            if item.tree.render_error().is_none()
+                && !item.tree.is_effectively_empty()
+                && item.tree.as_select().is_some()
+                && seen_keys.insert(((*pid).to_owned(), item.id.clone()))
+            {
+                selects.push(((*pid).to_owned(), item.id.clone(), item.tree.clone()));
+            }
+        }
+    }
+    let mut pills = Vec::new();
+    for (pid, out) in loaded {
+        for item in &out.composer_items {
+            if item.tree.render_error().is_none()
+                && !item.tree.is_effectively_empty()
+                && item.tree.as_select().is_none()
+                && seen_keys.insert((pid.to_owned(), item.id.clone()))
+            {
+                pills.push((pid.to_owned(), item.tree.clone()));
+            }
+        }
+        for item in &out.chat_footers {
+            if item.tree.render_error().is_none() && !item.tree.is_effectively_empty() {
+                pills.push((pid.to_owned(), item.tree.clone()));
+            }
+        }
+    }
+    (selects, pills)
+}
+
+fn aot_select_tooltip(sel: &crate::plugin_aot::ComposerSelect<'_>) -> String {
+    match sel
+        .options
+        .iter()
+        .find(|o| o.value == sel.value)
+        .map(|o| o.detail.as_str())
+        .filter(|d| !d.is_empty())
+    {
+        Some(detail) => format!("{} · {detail}", sel.label),
+        None => sel.label.to_owned(),
     }
 }
 
@@ -1353,14 +1380,17 @@ fn show_agent_settings(
         let used = account.and_then(|a| a.max_used_percent());
         let base = account.map_or("Account", |a| a.label.as_str());
         let text = match used {
-            Some(pct) => std::borrow::Cow::Owned(format!("{base} ({pct:.0}%)")),
+            Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}%")),
             None => std::borrow::Cow::Borrowed(base),
         };
         pills.push(Pill {
             icon: Icon::CircleUserRound,
             text,
-            tooltip: match used {
-                Some(used) => format!("Account: {base}, {used:.0}% used"),
+            tooltip: match account {
+                Some(acc) => {
+                    let detail = account_detail(acc);
+                    format!("Account: {base} · {detail}")
+                }
                 None => format!("Account: {base}"),
             },
             tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
@@ -1379,11 +1409,18 @@ fn show_agent_settings(
                 } else {
                     sel.shown
                 };
+                let tint = if icon == Icon::CircleAlert {
+                    Some(p.status_warning)
+                } else {
+                    parse_trailing_percent(label_text)
+                        .and_then(usage_tone)
+                        .map(|tone| tone.color(p))
+                };
                 pills.push(Pill {
                     icon,
                     text: std::borrow::Cow::Borrowed(label_text),
-                    tooltip: sel.label.to_owned(),
-                    tint: (icon == Icon::CircleAlert).then_some(p.status_warning),
+                    tooltip: aot_select_tooltip(&sel),
+                    tint,
                 });
                 Some((pills.len() - 1, pid.as_str(), item_id.as_str(), sel))
             })
@@ -1675,10 +1712,35 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
     if let Some(problem) = account.problem() {
         return problem;
     }
+    if let Some(usage) = &account.usage {
+        let mut windows: Vec<_> = usage
+            .windows
+            .iter()
+            .filter(|w| w.rank() <= 1 && !w.label.is_empty())
+            .collect();
+        windows.sort_by_key(|w| w.rank());
+        if !windows.is_empty() {
+            return windows
+                .into_iter()
+                .map(|w| format!("{} {:.0}%", w.label, w.used_percent))
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+    }
     match account.max_used_percent() {
         Some(used) => format!("{used:.0}% used"),
         None => account.plan.clone().unwrap_or_else(|| "No usage data".to_owned()),
     }
+}
+
+/// Extracts a trailing percentage such as `"work · 85%"` -> `Some(85.0)`.
+fn parse_trailing_percent(text: &str) -> Option<f64> {
+    let before = text.trim_end().strip_suffix('%')?;
+    let digits = before.rsplit(|c: char| !c.is_ascii_digit()).next()?;
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<f64>().ok()
 }
 
 /// Amber from 75% of a limit, red from 90%.
@@ -2311,5 +2373,313 @@ mod tests {
         assert!(!cursor_on_first_line("first\nsecond", Some(7)));
         assert!(!cursor_on_last_line("first\nsecond", Some(3)));
         assert!(cursor_on_last_line("first\nsecond", Some(7)));
+    }
+
+    #[test]
+    fn aot_composer_items_deduplicate_same_id_and_surface_selected_detail() {
+        use crate::plugin_aot::AotPluginOutput;
+
+        let select_node = json!({
+            "kind": "vstack",
+            "children": [{
+                "kind": "select",
+                "label": "ChatGPT account",
+                "value": "codex-main",
+                "display": "Work · 50%",
+                "icon": "CircleUserRound",
+                "options": [{
+                    "value": "codex-main",
+                    "label": "Work",
+                    "detail": "Weekly 50% ↻3d",
+                    "actionId": "p_1"
+                }],
+                "disabled": false
+            }]
+        });
+        let pill_node = json!({
+            "kind": "pill",
+            "icon": "provider:codex",
+            "label": "Work · 50%",
+            "tooltip": "ChatGPT account: Work",
+            "actionId": "p_2",
+            "disabled": false
+        });
+        let out: AotPluginOutput = serde_json::from_value(json!({
+            "composerItems": [
+                { "id": "account", "title": "Composer", "tree": select_node },
+                { "id": "account", "title": "Account", "tree": pill_node }
+            ]
+        }))
+        .expect("valid AotPluginOutput");
+        let (selects, pills) =
+            partition_aot_composer_items(std::iter::once(("paseo-subscriptions", &out)));
+        assert_eq!(selects.len(), 1);
+        assert!(pills.is_empty(), "same-id pill should be suppressed when select renders");
+        let sel = selects[0].2.as_select().expect("select");
+        assert_eq!(sel.shown, "Work · 50%");
+        assert_eq!(aot_select_tooltip(&sel), "ChatGPT account · Weekly 50% ↻3d");
+        assert_eq!(parse_trailing_percent("Work · 85%"), Some(85.0));
+        assert_eq!(parse_trailing_percent("Work"), None);
+
+        // Duplicate non-select items with the same id also collapse to one pill.
+        let dup_non_select: AotPluginOutput = serde_json::from_value(json!({
+            "composerItems": [
+                { "id": "account", "title": "Composer", "tree": pill_node },
+                { "id": "account", "title": "Account", "tree": pill_node }
+            ]
+        }))
+        .expect("valid AotPluginOutput");
+        let (selects, pills) =
+            partition_aot_composer_items(std::iter::once(("paseo-subscriptions", &dup_non_select)));
+        assert!(selects.is_empty());
+        assert_eq!(pills.len(), 1);
+    }
+
+    #[test]
+    fn render_composer_visual_review() {
+        if std::env::var("TPUI_VISUAL_REVIEW").is_err() {
+            return;
+        }
+        use crate::state::AgentEntry;
+        use crate::theme::ThemeKind;
+        use crate::ui::tests::test_ctx_and_state;
+        use std::collections::HashMap;
+
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.theme = ThemeKind::AntigravityLight;
+        state.palette = Palette::for_theme(ThemeKind::AntigravityLight);
+        state.config.experimental_aot_plugins = true;
+        state.config.builtin_plugin_uis.subscriptions = false;
+        state.config.builtin_plugin_uis.better_paseo = true;
+        state.config.better_paseo.agent_steps = AgentStepsLevel::Standard;
+        state.config.show_overview = false;
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.provider_switching = true;
+        state.connection = crate::state::ConnectionState::Connected(info);
+        state.providers = serde_json::from_value(json!([
+            {
+                "provider": "codex",
+                "label": "Codex",
+                "enabled": true,
+                "models": [{
+                    "id": "gpt-6.2-sol",
+                    "label": "GPT-6.2-Sol",
+                    "isDefault": true,
+                    "thinkingOptions": [
+                        { "id": "low", "label": "Low" },
+                        { "id": "high", "label": "High" }
+                    ]
+                }],
+                "modes": [
+                    { "id": "auto", "label": "Auto-review" }
+                ]
+            }
+        ])).unwrap();
+        for (id, parent, status) in [
+            ("main", "", "running"),
+            ("sub1", "main", "idle"),
+            ("sub2", "main", "idle"),
+        ] {
+            let snapshot = serde_json::from_value(json!({
+                "id": id,
+                "title": id,
+                "cwd": "/w",
+                "provider": "codex",
+                "model": "gpt-6.2-sol",
+                "currentModeId": "auto",
+                "effectiveThinkingOptionId": "low",
+                "availableModes": [{ "id": "auto", "label": "Auto-review" }],
+                "status": status,
+                "labels": { "paseo.parent-agent-id": parent }
+            }))
+            .unwrap();
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("main".into());
+
+        // Inject realistic AOT outputs for paseo-subscriptions (with our fix) and paseo-yolo.
+        let subs_out: crate::plugin_aot::AotPluginOutput = serde_json::from_value(json!({
+            "composerItems": [
+                {
+                    "id": "account",
+                    "title": "Composer",
+                    "tree": {
+                        "kind": "vstack",
+                        "children": [{
+                            "kind": "select",
+                            "label": "ChatGPT account",
+                            "value": "codex-main",
+                            "display": "Work · 50%",
+                            "icon": "CircleUserRound",
+                            "options": [
+                                { "value": "codex-main", "label": "Work", "detail": "Weekly 50% ↻3d11h", "actionId": "p_1" },
+                                { "value": "codex-2", "label": "Continue on Personal", "detail": "Weekly 12% ↻4d11h", "actionId": "p_2" },
+                                { "value": "manage", "label": "Manage accounts…", "detail": "", "actionId": "p_3" }
+                            ],
+                            "disabled": false
+                        }]
+                    }
+                },
+                {
+                    "id": "account",
+                    "title": "Account",
+                    "tree": {
+                        "kind": "pill",
+                        "icon": "provider:codex",
+                        "label": "Work · 50%",
+                        "tooltip": "ChatGPT account: Work\nWeekly: 50% used",
+                        "actionId": "p_4",
+                        "disabled": false
+                    }
+                }
+            ]
+        })).unwrap();
+        let yolo_out: crate::plugin_aot::AotPluginOutput = serde_json::from_value(json!({
+            "composerItems": [{
+                "id": "yolo-active",
+                "title": "YOLO mode",
+                "tree": {
+                    "kind": "pill",
+                    "icon": "Zap",
+                    "label": "YOLO ON",
+                    "tooltip": "YOLO mode is on.",
+                    "actionId": "p_1",
+                    "disabled": false
+                }
+            }]
+        })).unwrap();
+        state.aot_plugins.inject_test_output("paseo-subscriptions", subs_out);
+        state.aot_plugins.inject_test_output("paseo-yolo", yolo_out);
+
+        let w = 900usize;
+        let h = 340usize;
+        let ppp = 2.0f32;
+        let mut textures: HashMap<egui::TextureId, (usize, usize, Vec<[u8; 4]>)> = HashMap::new();
+        let mut run_and_save = |events: Vec<egui::Event>, save: Option<&str>| -> Option<Pos2> {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32))),
+                events,
+                viewports: std::iter::once((
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() },
+                ))
+                .collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let bg = state.palette.surface0;
+                egui::Panel::bottom("composer_review")
+                    .frame(egui::Frame::new().fill(bg))
+                    .show(ui, |ui| show_composer(ui, &mut state));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(bg))
+                    .show(ui, |_| {});
+            });
+            for (id, deltas) in &out.textures_delta.set {
+                for delta in deltas {
+                    let (tw, th, rgba): (usize, usize, Vec<[u8; 4]>) = match &delta.image {
+                        egui::ImageData::Color(c) => (
+                            c.resolution()[0],
+                            c.resolution()[1],
+                            c.pixels().iter().map(|p| p.to_array()).collect(),
+                        ),
+                    };
+                    if let Some(pos) = delta.pos {
+                        if let Some((ew, _eh, buf)) = textures.get_mut(id) {
+                            for y in 0..th {
+                                for x in 0..tw {
+                                    buf[(pos[1] + y) * *ew + (pos[0] + x)] = rgba[y * tw + x];
+                                }
+                            }
+                        }
+                    } else {
+                        textures.insert(*id, (tw, th, rgba));
+                    }
+                }
+            }
+            out.textures_delta.clear();
+            let account_pos = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Work · 50%" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            if let Some(path) = save {
+                let pw = (w as f32 * ppp) as usize;
+                let ph = (h as f32 * ppp) as usize;
+                let bg = state.palette.surface0.to_array();
+                let mut img = vec![bg; pw * ph];
+                let prims = ctx.tessellate(out.shapes, ppp);
+                for prim in prims {
+                    let egui::epaint::Primitive::Mesh(mesh) = prim.primitive else { continue };
+                    let clip = prim.clip_rect;
+                    let cx0 = ((clip.min.x * ppp).floor() as isize).max(0) as usize;
+                    let cy0 = ((clip.min.y * ppp).floor() as isize).max(0) as usize;
+                    let cx1 = ((clip.max.x * ppp).ceil() as isize).min(pw as isize) as usize;
+                    let cy1 = ((clip.max.y * ppp).ceil() as isize).min(ph as isize) as usize;
+                    let tex = textures.get(&mesh.texture_id);
+                    for tri in mesh.indices.chunks_exact(3) {
+                        let v0 = mesh.vertices[tri[0] as usize];
+                        let v1 = mesh.vertices[tri[1] as usize];
+                        let v2 = mesh.vertices[tri[2] as usize];
+                        let (x0, y0) = (v0.pos.x * ppp, v0.pos.y * ppp);
+                        let (x1, y1) = (v1.pos.x * ppp, v1.pos.y * ppp);
+                        let (x2, y2) = (v2.pos.x * ppp, v2.pos.y * ppp);
+                        let minx = (x0.min(x1).min(x2).floor() as isize).max(cx0 as isize) as usize;
+                        let maxx = (x0.max(x1).max(x2).ceil() as isize).min(cx1 as isize) as usize;
+                        let miny = (y0.min(y1).min(y2).floor() as isize).max(cy0 as isize) as usize;
+                        let maxy = (y0.max(y1).max(y2).ceil() as isize).min(cy1 as isize) as usize;
+                        let denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+                        if denom.abs() < 1e-6 { continue; }
+                        for py in miny..maxy {
+                            let y = py as f32 + 0.5;
+                            for px in minx..maxx {
+                                let x = px as f32 + 0.5;
+                                let w0 = ((y1 - y2) * (x - x2) + (x2 - x1) * (y - y2)) / denom;
+                                let w1 = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / denom;
+                                let w2 = 1.0 - w0 - w1;
+                                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 { continue; }
+                                let vc = |i: usize| {
+                                    w0 * v0.color.to_array()[i] as f32
+                                        + w1 * v1.color.to_array()[i] as f32
+                                        + w2 * v2.color.to_array()[i] as f32
+                                };
+                                let (mut sr, mut sg, mut sb, mut sa) = (vc(0), vc(1), vc(2), vc(3));
+                                if let Some((tw, th, tbuf)) = tex {
+                                    let u = (w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x).clamp(0.0, 1.0);
+                                    let v = (w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y).clamp(0.0, 1.0);
+                                    let tx = ((u * (*tw as f32 - 1.0)).round() as usize).min(*tw - 1);
+                                    let ty = ((v * (*th as f32 - 1.0)).round() as usize).min(*th - 1);
+                                    let tp = tbuf[ty * *tw + tx];
+                                    sr = sr * tp[0] as f32 / 255.0;
+                                    sg = sg * tp[1] as f32 / 255.0;
+                                    sb = sb * tp[2] as f32 / 255.0;
+                                    sa = sa * tp[3] as f32 / 255.0;
+                                }
+                                let a = sa / 255.0;
+                                let dst = &mut img[py * pw + px];
+                                dst[0] = (sr + dst[0] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8;
+                                dst[1] = (sg + dst[1] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8;
+                                dst[2] = (sb + dst[2] as f32 * (1.0 - a)).clamp(0.0, 255.0) as u8;
+                                dst[3] = 255;
+                            }
+                        }
+                    }
+                }
+                let raw: Vec<u8> = img.into_iter().flatten().collect();
+                image::save_buffer(path, &raw, pw as u32, ph as u32, image::ColorType::Rgba8).unwrap();
+            }
+            account_pos
+        };
+
+        run_and_save(vec![], None);
+        run_and_save(vec![], None);
+        let pos = run_and_save(vec![], Some("/tmp/composer-review.png")).expect("Work · 50% pill");
+        run_and_save(vec![egui::Event::PointerMoved(pos)], None);
+        run_and_save(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }], None);
+        run_and_save(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }], None);
+        run_and_save(vec![], None);
+        run_and_save(vec![], Some("/tmp/composer-menu-review.png"));
     }
 }

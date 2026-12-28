@@ -34,7 +34,7 @@ use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_GROOVES: usize = 10;
+const BANK_SIZE: usize = 10;
 /// Points between two grooves, at most and at least.
 const GROOVE_GAP: (f32, f32) = (38.0, 18.0);
 const HUD_HEIGHT: f32 = 52.0;
@@ -102,7 +102,8 @@ pub struct VibeState {
     /// The request on screen, and since when.
     card: Option<(String, f64)>,
     sky: sky::Sky,
-    panel_lamps: Option<egui::TextureHandle>,
+    panel: Option<panel::Hardware>,
+    held_dump: Option<(Groove, f64)>,
     sync_resources: bool,
     next_sample: f64,
     last_frame: Option<Instant>,
@@ -139,7 +140,8 @@ impl VibeState {
             focus_typing: false,
             card: None,
             sky: sky::Sky::default(),
-            panel_lamps: None,
+            panel: None,
+            held_dump: None,
             sync_resources: sync_default(),
             next_sample: 0.0,
             last_frame: None,
@@ -186,8 +188,12 @@ impl VibeState {
     }
 
     pub fn tracks_resources(&self) -> bool {
-        self.active && self.sync_resources && self.player.is_some() && self.band.style() != SoundStyle::Classic
-            && self.band.volume() > 0 && self.band.is_busy()
+        self.active
+            && self.sync_resources
+            && self.player.is_some()
+            && self.band.style() != SoundStyle::Classic
+            && self.band.volume() > 0
+            && self.band.is_busy()
     }
 
     pub fn exit(&mut self, ctx: &egui::Context) {
@@ -372,6 +378,7 @@ fn toggle_layout(state: &mut AppState) {
 
 fn toggle_potato(state: &mut AppState) {
     state.vibe.potato = !state.vibe.potato;
+    state.vibe.held_dump = None;
     if state.vibe.potato {
         state.vibe.sky = sky::Sky::default();
     }
@@ -423,7 +430,7 @@ fn talk(ctx: &egui::Context, state: &mut AppState) {
 
 /// Chooses the next agent on the record, or the next tab when there is only one.
 fn step_agent(state: &mut AppState, by: isize) {
-    let ids: Vec<String> = grooves(state).0.into_iter().map(|groove| groove.id).collect();
+    let ids: Vec<String> = grooves(state).into_iter().map(|groove| groove.id).collect();
     if ids.len() < 2 {
         tabs::step_tab(state, by);
         return;
@@ -431,6 +438,17 @@ fn step_agent(state: &mut AppState, by: isize) {
     let at = ids.iter().position(|id| Some(id) == state.selected_agent_id.as_ref());
     let next = at.map_or(0, |at| (at as isize + by).rem_euclid(ids.len() as isize) as usize);
     state.select_agent(ids[next].clone());
+}
+
+fn bank_start(all: &[Groove], selected: Option<&str>) -> usize {
+    let index = all.iter().position(|g| Some(g.id.as_str()) == selected).unwrap_or(0);
+    index / BANK_SIZE * BANK_SIZE
+}
+
+fn adjacent_bank(all: &[Groove], start: usize, by: isize) -> &Groove {
+    let count = all.len().div_ceil(BANK_SIZE);
+    let bank = (start / BANK_SIZE) as isize + by;
+    &all[bank.rem_euclid(count as isize) as usize * BANK_SIZE]
 }
 
 /// The first request of the chosen agent that needs no more than a yes or no.
@@ -500,6 +518,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Answer(bool),
         OpenQuestion,
         Agent(isize),
+        Bank(isize),
         Asking,
     }
     if state.yolo_confirm_open {
@@ -537,6 +556,14 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         }
         if typing {
             return None;
+        }
+        if state.vibe.layout == VibeLayout::Record {
+            if pressed(Modifiers::NONE, Key::PageUp) {
+                return Some(Act::Bank(-1));
+            }
+            if pressed(Modifiers::NONE, Key::PageDown) {
+                return Some(Act::Bank(1));
+            }
         }
         let keys = [
             (Key::Space, Act::Talk),
@@ -594,6 +621,13 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Some(Act::Answer(allow)) => answer_request(state, allow),
         Some(Act::OpenQuestion) => set_layout(state, VibeLayout::Stream),
         Some(Act::Agent(by)) => step_agent(state, by),
+        Some(Act::Bank(by)) => {
+            let all = grooves(state);
+            if all.len() > BANK_SIZE {
+                let start = bank_start(&all, state.selected_agent_id.as_deref());
+                state.select_agent(adjacent_bank(&all, start, by).id.clone());
+            }
+        }
         Some(Act::Asking) => {
             if let Some((id, _)) = asking(state) {
                 state.select_agent(id);
@@ -629,7 +663,10 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         state.vibe.next_sample = now + 1.0;
         state.poll_processes(&ctx);
         let monitor = &state.processes;
-        let load = monitor.history.back().filter(|_| state.vibe.tracks_resources() && monitor.is_active())
+        let load = monitor
+            .history
+            .back()
+            .filter(|_| state.vibe.tracks_resources() && monitor.is_active())
             .map(|&sample| Load::from_sample(sample, monitor.snapshot.cores, monitor.snapshot.total_memory))
             .unwrap_or_default();
         state.vibe.band.set_load(load);
@@ -662,6 +699,11 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
 
     let p = state.palette;
     let c = Colors::new(state.vibe.band.mood(), &p);
+    let counter = if state.frame_stats.show_hud {
+        super::frame_stats::counter_rect(screen, ctx.pixels_per_point())
+    } else {
+        Rect::NOTHING
+    };
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| {
         let rect = ui.max_rect();
         let caption_h = 148.0;
@@ -674,8 +716,13 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 if state.vibe.potato {
                     panel::show(ui, state, stage, &c, now);
                 } else {
-                    let focus = pointer.filter(|pos| !is_still && stage.contains(*pos) && !state.vibe.typing
-                        && !state.yolo_confirm_open && !egui::Popup::is_any_open(&ctx));
+                    let focus = pointer.filter(|pos| {
+                        !is_still
+                            && stage.contains(*pos)
+                            && !state.vibe.typing
+                            && !state.yolo_confirm_open
+                            && !egui::Popup::is_any_open(&ctx)
+                    });
                     state.vibe.sky.lens.track(focus, ctx.input(|i| i.stable_dt));
                     let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
                     show_record(ui, state, stage.center(), radius, true, &c, now);
@@ -690,7 +737,8 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 show_caption(ui, state, caption, &c, now, connected);
                 if state.vibe.card.is_none() && !state.vibe.typing {
                     let at = Pos2::new(rect.center().x, rect.bottom() - 28.0);
-                    show_asking(ui, state, at, Align::Center, rect.width() - 48.0, &c);
+                    let room = (counter.left() - at.x - 10.0) * 2.0;
+                    show_asking(ui, state, at, Align::Center, room.min(rect.width() - 48.0), &c);
                 }
             }
             VibeLayout::Stream => {
@@ -708,17 +756,19 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 }
                 let caption = Rect::from_min_max(above.left_bottom(), Pos2::new(rect.right(), rect.bottom() - dock));
                 show_caption(ui, state, caption, &c, now, connected);
-                let at = center + Vec2::new(radius + 36.0, 0.0);
+                let mut at = center + Vec2::new(radius + 36.0, 0.0);
+                at.y = at.y.min(counter.top() - 22.0);
                 show_asking(ui, state, at, Align::Min, rect.right() - at.x - 16.0, &c);
             }
         }
-        show_request(ui, state, rect, &c, now);
+        show_request(ui, state, rect, counter, &c, now);
         if state.vibe.typing {
             show_typing(ui, state, rect, &c, now);
         }
         show_hud(ui, state, Rect::from_min_size(rect.min, Vec2::new(rect.width(), HUD_HEIGHT)), &c);
     });
-    if is_still && !on_hud && state.vibe.active {
+    super::frame_stats::show_frame_counter(&ctx, state);
+    if is_still && !on_hud && state.vibe.active && !pointer.is_some_and(|pos| counter.contains(pos)) {
         ctx.set_cursor_icon(CursorIcon::None);
     }
     if state.vibe.potato {
@@ -772,6 +822,7 @@ fn turn(vibe: &mut VibeState) {
     vibe.turned = if vibe.is_resting || !motion::is_on() { 0.0 } else { turned };
 }
 
+#[derive(Clone)]
 struct Groove {
     id: String,
     title: String,
@@ -794,24 +845,9 @@ impl Groove {
     }
 }
 
-/// The agents on the record from the outside in, and how many have no room.
-fn grooves(state: &AppState) -> (Vec<Groove>, usize) {
-    let mut seats = state.vibe.band.seats();
-    seats.retain(|seat| state.agents.contains_key(&seat.id));
-    let mut spare = 0;
-    if seats.len() > MAX_GROOVES {
-        spare = seats.len() - MAX_GROOVES;
-        let chosen = state.selected_agent_id.clone();
-        let rank = |id: &str, status: AgentStatus| if chosen.as_deref() == Some(id) { None } else { Some(status) };
-        let mut order: Vec<usize> = (0..seats.len()).collect();
-        order.sort_by_key(|&at| rank(&seats[at].id, seats[at].status));
-        order.truncate(MAX_GROOVES);
-        let mut at = 0;
-        seats.retain(|_| {
-            at += 1;
-            order.contains(&(at - 1))
-        });
-    }
+/// Keep the seating order across status changes and bank switches.
+fn grooves(state: &AppState) -> Vec<Groove> {
+    let seats = state.vibe.band.seats();
     let mut all: Vec<Groove> =
         seats.into_iter().filter_map(|seat| groove(state, seat.id, Some(seat.status), seat.notes)).collect();
     // The chosen agent has a groove even when it is idle.
@@ -819,10 +855,30 @@ fn grooves(state: &AppState) -> (Vec<Groove>, usize) {
         && !all.iter().any(|groove| groove.id == *id)
         && let Some(groove) = groove(state, id.clone(), None, VecDeque::new())
     {
-        all.truncate(MAX_GROOVES - 1);
         all.push(groove);
     }
-    (all, spare)
+    all
+}
+
+fn bank_picker(ui: &mut Ui, state: &AppState, all: &[Groove], start: usize, at: Pos2) -> Option<String> {
+    let mut choose = None;
+    let end = (start + BANK_SIZE).min(all.len());
+    let range = format!("{:02}–{end:02} / {}", start + 1, all.len());
+    ui.painter().text(at, Align2::CENTER_CENTER, range, crate::theme::ui_mono(11.5), ON_VINYL);
+    for (by, icon, tip, key) in [
+        (-1, Icon::ChevronLeft, "Previous bank", "Page Up"),
+        (1, Icon::ChevronRight, "Next bank", "Page Down"),
+    ] {
+        let center = at + Vec2::new(by as f32 * 51.0, 0.0);
+        let id = Id::unique(("vibe_bank", by));
+        let resp = ui.interact(Rect::from_center_size(center, Vec2::splat(25.0)), id, Sense::click());
+        let color = if resp.hovered() { Color32::WHITE } else { ON_VINYL.gamma_multiply(0.8) };
+        paint_icon(ui, icon, center, 17.0, color);
+        if tooltip(resp.on_hover_cursor(CursorIcon::PointingHand), &state.palette, tip, Some(key)).clicked() {
+            choose = Some(adjacent_bank(all, start, by).id.clone());
+        }
+    }
+    choose
 }
 
 fn groove(state: &AppState, id: String, status: Option<AgentStatus>, notes: VecDeque<Note>) -> Option<Groove> {
@@ -854,7 +910,9 @@ fn fade(turned: f32) -> f32 {
 
 /// Shows the record and lets the user choose an agent on it, or talk with a click in the middle.
 fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_large: bool, c: &Colors, now: f64) {
-    let (grooves, spare) = grooves(state);
+    let all = grooves(state);
+    let start = bank_start(&all, state.selected_agent_id.as_deref());
+    let grooves = &all[start..(start + BANK_SIZE).min(all.len())];
     let p = state.palette;
     let clock = clock(&state.vibe);
     let level = if motion::is_on() { state.vibe.band.level() } else { 0.0 };
@@ -862,7 +920,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     let painter = ui.painter().clone();
 
     let record = sky::Record { center, radius, label, large: is_large, edge: c.label, mood: c.mood, dark: p.dark };
-    state.vibe.sky.paint(&painter, record, &grooves, clock, level);
+    state.vibe.sky.paint(&painter, record, &all, clock, level);
     let lens = state.vibe.sky.lens;
 
     let mut outer = radius - if is_large { 22.0 } else { 8.0 };
@@ -931,10 +989,30 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     painter.circle_filled(top, if is_large { 3.5 } else { 2.0 }, c.label);
 
     show_label(ui, state, center, label, is_large, c);
-    if is_large && spare > 0 {
-        let font = ui_font(Weight::Regular, 12.0);
-        let text = format!("and {spare} more");
-        painter.text(center + Vec2::new(0.0, label + 16.0), Align2::CENTER_CENTER, text, font, ON_VINYL.gamma_multiply(0.6));
+    if is_large && all.len() > BANK_SIZE {
+        let at = center + Vec2::new(0.0, label + 15.0);
+        painter.rect_filled(Rect::from_center_size(at, Vec2::new(128.0, 22.0)), 5, Color32::from_black_alpha(200));
+        chosen = bank_picker(ui, state, &all, start, at).or(chosen);
+        // Each tick on the lower rim follows one agent, including the other banks.
+        let shown = all.len().min(100);
+        let step = (PI * 0.76 / shown as f32).min(0.045);
+        for (i, g) in all.iter().take(shown).enumerate() {
+            let angle = PI + ((shown - 1) as f32 * 0.5 - i as f32) * step;
+            let active = (start..start + BANK_SIZE).contains(&i);
+            let note = g.notes.iter().rev().find(|n| n.at <= clock);
+            let hit = if motion::is_on() {
+                note.map_or(0.0, |n| (1.0 - (clock - n.at) as f32 / 0.65).max(0.0))
+            } else {
+                0.0
+            };
+            let tint = if g.status == AgentStatus::NeedsInput { p.dot_warning } else { g.color };
+            let ink = tint.gamma_multiply((if active { 0.65 } else { 0.28 }) + hit * 0.35);
+            let base = radius - 6.0;
+            painter.line_segment(
+                [around(center, base, angle), around(center, base - 3.0 - hit * 7.0, angle)],
+                Stroke::new((step * radius * 0.42).clamp(1.0, 3.0), ink),
+            );
+        }
     }
     if let Some(id) = chosen {
         state.vibe.pointer_moved = now;
@@ -1039,7 +1117,8 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
         _ if resp.hovered() => c.label.lerp_to_gamma(Color32::WHITE, 0.18),
         _ => c.label,
     };
-    painter.circle_filled(center, radius, fill);
+    let keycap = state.vibe.potato && state.vibe.panel.is_some() && !is_recording;
+    painter.circle_filled(center, radius, if keycap { fill.gamma_multiply(0.42) } else { fill });
     painter.circle_stroke(center, radius - 5.0, Stroke::new(1.0, c.on_label.gamma_multiply(0.18)));
     if motion::is_on() && !state.vibe.potato {
         let turned = state.vibe.turned * TAU;
@@ -1313,7 +1392,7 @@ fn fade_out(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
 // ---------------------------------------------------------------------------
 
 /// The request of the chosen agent. The conversation has its own card for it.
-fn show_request(ui: &mut Ui, state: &mut AppState, screen: Rect, c: &Colors, now: f64) {
+fn show_request(ui: &mut Ui, state: &mut AppState, screen: Rect, counter: Rect, c: &Colors, now: f64) {
     let request = state
         .selected_agent_id
         .as_deref()
@@ -1332,11 +1411,16 @@ fn show_request(ui: &mut Ui, state: &mut AppState, screen: Rect, c: &Colors, now
     let agent = state.selected_agent_id.as_deref().and_then(|id| state.agents.get(id));
     let agent = agent.map(|agent| agent.snapshot.display_title().to_owned()).unwrap_or_default();
     let width = (screen.width() - 48.0).clamp(300.0, 540.0);
+    let inset = if screen.center().x + width * 0.5 > counter.left() - 8.0 {
+        screen.bottom() - counter.top() + 8.0
+    } else {
+        20.0
+    };
     let can_answer = request.auto_approve_answer().is_some();
     let (mut allow, mut deny, mut open) = (false, false, false);
     egui::Area::new(Id::unique("vibe_request"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -20.0))
+        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -inset))
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
                 .fill(c.glass)
@@ -1545,12 +1629,17 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
     let current = state.vibe.band.style();
     let width = if ui.ctx().viewport_rect().width() < 770.0 { 68.0 } else { 99.0 };
     let rect = Rect::from_center_size(right - Vec2::new(width * 0.5, 0.0), Vec2::new(width, 30.0));
-    let resp = ui.interact(rect, Id::unique("vibe_style_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp =
+        ui.interact(rect, Id::unique("vibe_style_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, current.label()));
     let ink = if resp.hovered() { c.label } else { c.text };
     if width > 70.0 {
-        for (i,h) in [3.0,6.0,4.0,7.0,2.5].into_iter().enumerate() {
-            ui.painter().vline(rect.left()+6.0+i as f32*3.5, right.y-h..=right.y+h, Stroke::new(2.0, c.label));
+        for (i, h) in [3.0, 6.0, 4.0, 7.0, 2.5].into_iter().enumerate() {
+            ui.painter().vline(
+                rect.left() + 6.0 + i as f32 * 3.5,
+                right.y - h..=right.y + h,
+                Stroke::new(2.0, c.label),
+            );
         }
     }
     let at = right - Vec2::new(19.0, 0.0);
@@ -1566,15 +1655,25 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, style.label()));
             let p = &state.palette;
             if selected || resp.hovered() {
-                ui.painter().rect_filled(rect, 4, p.foreground.gamma_multiply(if resp.hovered() { 0.13 } else { 0.07 }));
+                ui.painter().rect_filled(
+                    rect,
+                    4,
+                    p.foreground.gamma_multiply(if resp.hovered() { 0.13 } else { 0.07 }),
+                );
             }
-            let at = rect.left_center() + Vec2::new(10.0,0.0);
+            let at = rect.left_center() + Vec2::new(10.0, 0.0);
             let title = at - Vec2::new(0.0, 9.0);
             let body = at + Vec2::new(0.0, 10.0);
             ui.painter().text(title, Align2::LEFT_CENTER, style.label(), ui_font(Weight::SemiBold, 13.5), p.foreground);
-            ui.painter().text(body, Align2::LEFT_CENTER, style.description(), ui_font(Weight::Regular, 12.0), p.foreground_muted);
+            ui.painter().text(
+                body,
+                Align2::LEFT_CENTER,
+                style.description(),
+                ui_font(Weight::Regular, 12.0),
+                p.foreground_muted,
+            );
             if selected {
-                paint_icon(ui, Icon::Check, rect.right_center()-Vec2::new(15.0, 8.0), 14.0, p.foreground);
+                paint_icon(ui, Icon::Check, rect.right_center() - Vec2::new(15.0, 8.0), 14.0, p.foreground);
             }
             if resp.clicked() {
                 choose_style(state, style, ui.input(|i| i.time));
@@ -1725,6 +1824,34 @@ mod tests {
     }
 
     #[test]
+    fn fifty_agents_are_reachable_on_the_record_and_panel() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.agents.clear();
+        for n in 0..50 {
+            set_agent(&mut state, json!({"id": format!("a{n}"), "title": format!("Job {n}"), "status":"running"}));
+        }
+        state.selected_agent_id = Some("a0".into());
+        state.open_tabs = vec!["a0".into()];
+        state.enter_vibe_mode(&ctx);
+        let all = grooves(&state);
+        assert_eq!(all.len(), 50);
+        assert_eq!(state.vibe.band.score().working, 50);
+        state.select_agent(all[9].id.clone());
+        frame(&ctx, &mut state, 1.0, &[Key::CloseBracket]);
+        assert_eq!(state.selected_agent_id.as_ref(), Some(&all[10].id));
+        frame(&ctx, &mut state, 1.1, &[Key::P]);
+        frame(&ctx, &mut state, 1.2, &[Key::PageUp]);
+        assert_eq!(state.selected_agent_id.as_ref(), Some(&all[0].id));
+        frame(&ctx, &mut state, 1.3, &[Key::OpenBracket]);
+        assert_eq!(state.selected_agent_id.as_ref(), Some(&all[49].id));
+        frame(&ctx, &mut state, 1.4, &[Key::PageDown]);
+        assert_eq!(state.selected_agent_id.as_ref(), Some(&all[0].id));
+        assert_eq!(adjacent_bank(&all[..23], 10, 1).id, all[20].id);
+        assert_eq!(adjacent_bank(&all[..23], 20, 1).id, all[0].id);
+    }
+
+    #[test]
     fn potato_is_saved_and_skips_the_shader_in_both_layouts() {
         let ctx = egui::Context::default();
         set_target_format(&ctx, eframe::wgpu::TextureFormat::Rgba8Unorm);
@@ -1754,14 +1881,51 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut state, _sent) = window();
         state.enter_vibe_mode(&ctx);
+        state.vibe.band.seat("a", AgentStatus::Running);
         frame(&ctx, &mut state, 4.9, &[]);
         let switch = ctx.read_response(Id::unique("vibe_potato")).unwrap().rect.right_center() - Vec2::new(20.0, 0.0);
         click(&ctx, &mut state, switch);
         assert!(state.vibe.potato);
         frame(&ctx, &mut state, 5.0, &[]);
+        let dump = ctx.read_response(Id::unique("vibe_dump")).unwrap().rect;
+        click(&ctx, &mut state, dump.center());
+        assert_eq!(state.vibe.held_dump.as_ref().unwrap().0.id, "a");
+        click(&ctx, &mut state, dump.center());
+        assert!(state.vibe.held_dump.is_none());
+        click(&ctx, &mut state, dump.center());
         let row = ctx.read_response(Id::unique(("vibe_channel", "b"))).unwrap().rect;
         click(&ctx, &mut state, row.left_center() + Vec2::new(32.0, 0.0));
         assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
+        frame(&ctx, &mut state, 5.0, &[]);
+        assert!(state.vibe.held_dump.is_none());
+        let paddle = ctx.read_response(Id::unique(("vibe_paddle", "a"))).unwrap().rect;
+        click(&ctx, &mut state, paddle.center_bottom() - Vec2::new(0.0, 30.0));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn sound_styles_persist_and_shortcuts_respect_the_menu_and_typing() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.enter_vibe_mode(&ctx);
+        for (i, style) in [SoundStyle::Focus, SoundStyle::Drive, SoundStyle::Reggae].into_iter().enumerate() {
+            frame(&ctx, &mut state, 1.0 + i as f64, &[Key::S]);
+            assert_eq!(state.vibe.band.style(), style);
+        }
+        state.exit_vibe_mode(&ctx);
+        state.enter_vibe_mode(&ctx);
+        frame(&ctx, &mut state, 4.9, &[]);
+        assert_eq!(state.vibe.band.style(), SoundStyle::Reggae);
+        let button = ctx.read_response(Id::unique("vibe_style_button")).unwrap().rect;
+        click(&ctx, &mut state, button.center());
+        let menu = Id::unique("vibe_styles");
+        assert!(egui::Popup::is_id_open(&ctx, menu));
+        frame(&ctx, &mut state, 5.1, &[Key::Escape]);
+        assert!(state.vibe.active && !egui::Popup::is_id_open(&ctx, menu));
+        frame(&ctx, &mut state, 5.2, &[Key::Slash]);
+        frame(&ctx, &mut state, 5.3, &[Key::S]);
+        assert!(state.vibe.typing);
+        assert_eq!(state.vibe.band.style(), SoundStyle::Reggae);
     }
 
     #[test]
@@ -1776,7 +1940,7 @@ mod tests {
         }
         band.set_status("b", AgentStatus::NeedsInput);
         band.set_status("b", AgentStatus::Idle);
-        assert_eq!(grooves(&state).0.len(), 2, "the chosen agent and the working one");
+        assert_eq!(grooves(&state).len(), 2, "the chosen agent and the working one");
         for (time, key) in [(1.0, Key::V), (1.1, Key::T), (1.2, Key::V), (1.3, Key::Slash)] {
             frame(&ctx, &mut state, time, &[key]);
         }

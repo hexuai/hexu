@@ -2,6 +2,7 @@ use crate::agent_graph::HistoryRead;
 use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{self, Ask};
 use crate::band::Band;
+use crate::daemon_socket::DaemonSocket;
 use crate::diff_stream::{DiffProgress, DiffRead};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
@@ -12,6 +13,7 @@ use crate::protocol::{
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
     TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
     build_archive_provider_subagents, build_archive_workspace, build_branch_suggestions,
+    build_browser_automation_response, build_browser_host_register,
     build_cancel_agent, build_capture_terminal, build_clear_attention,
     build_create_agent, build_daemon_get_status, build_delete_agent,
     build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
@@ -35,7 +37,6 @@ use crate::protocol::{
 use crate::state::error_text;
 use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -109,6 +110,8 @@ pub enum UiCommand {
     },
     /// What the user looks at, sent when it changes and as long as they do something.
     Presence(Presence),
+    /// Tracks the selected workspace for fallback browser automation context.
+    SetActiveWorkspace(Option<String>),
     /// Asks for the last `limit` entries, or the last ones before `before`.
     FetchTimeline {
         agent_id: String,
@@ -132,10 +135,6 @@ pub enum UiCommand {
         subagent_id: String,
         limit: u32,
     },
-    ArchiveProviderSubagent {
-        parent_agent_id: String,
-        subagent_id: String,
-    },
     SendMessage {
         agent_id: String,
         text: String,
@@ -150,9 +149,7 @@ pub enum UiCommand {
     CancelAgent {
         agent_id: String,
     },
-    ArchiveAgent {
-        agent_id: String,
-    },
+    Archive(ArchiveTarget),
     ArchiveWorkspace {
         workspace_id: String,
     },
@@ -329,10 +326,17 @@ enum ScheduleRequest {
     Action(String),
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum ArchiveTarget {
+    Agent(String),
+    ProviderSubagent { parent_agent_id: String, subagent_id: String },
+}
+
 /// What the connection has asked for and not finished with.
 #[derive(Default)]
 struct Requests {
     asks: HashMap<String, Ask>,
+    archives: HashMap<String, (ArchiveTarget, tokio::time::Instant)>,
     /// Plugin and method by request.
     plugin_rpcs: HashMap<String, (String, String)>,
     /// Plugin, method and number of a compiled plugin's request, by request.
@@ -357,6 +361,7 @@ struct Requests {
     workspace_subscription: Option<String>,
     event_subscription: Option<String>,
     queue_subscription: Option<String>,
+    browser_host_subscription: Option<String>,
     diff: Option<DiffRead>,
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
@@ -364,6 +369,9 @@ struct Requests {
     presence: Presence,
     /// When the user last did something here, in milliseconds.
     active_at: u64,
+    browser_host: Option<crate::browser::BrowserHandle>,
+    browser_reply_tx: Option<mpsc::UnboundedSender<String>>,
+    active_workspace_id: Option<String>,
     /// Messages without an answer, oldest first. They outlive the connection: the daemon delivers a
     /// message ID once, so sending one again is safe.
     messages: Vec<UnansweredMessage>,
@@ -377,6 +385,52 @@ struct UnansweredMessage {
 }
 
 impl Requests {
+    fn forget_requests(&mut self) {
+        *self = Self {
+            messages: std::mem::take(&mut self.messages),
+            no_alerts: self.no_alerts,
+            band: self.band.take(),
+            presence: std::mem::take(&mut self.presence),
+            active_at: self.active_at,
+            browser_host: self.browser_host.clone(),
+            browser_reply_tx: self.browser_reply_tx.clone(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            ..Self::default()
+        };
+    }
+
+    fn archive(&mut self, target: ArchiveTarget) -> String {
+        let request_id = next_req_id("archive");
+        let payload = match &target {
+            ArchiveTarget::Agent(id) => build_archive_agent(&request_id, id),
+            ArchiveTarget::ProviderSubagent {
+                parent_agent_id,
+                subagent_id,
+            } => build_archive_provider_subagents(
+                &request_id,
+                parent_agent_id,
+                std::slice::from_ref(subagent_id),
+            ),
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        self.archives.insert(request_id, (target, deadline));
+        payload
+    }
+
+    fn answer_archive(
+        &mut self,
+        request_id: Option<&str>,
+        result: Result<(), String>,
+        tx: &Sender<DaemonEvent>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some((target, _)) = request_id.and_then(|id| self.archives.remove(id)) else {
+            return false;
+        };
+        emit(tx, ctx, DaemonEvent::ArchiveAnswered { target, result });
+        true
+    }
+
     /// Someone who works in another window is still at the desk.
     fn heartbeat(&self) -> String {
         let at_desk = crate::wayland_dnd::session_is_active() == Some(true);
@@ -547,6 +601,7 @@ pub enum DaemonEvent {
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     AgentUpsert(AgentSnapshot, Option<ProjectPlacement>),
     AgentRemove(String),
+    ArchiveAnswered { target: ArchiveTarget, result: Result<(), String> },
     AgentCreated { agent: AgentSnapshot, error: Option<String> },
     WorkspacesSnapshot {
         workspaces: Vec<WorkspaceDescriptor>,
@@ -745,6 +800,9 @@ pub enum DaemonEvent {
         error: String,
         retryable: bool,
     },
+    BrowserHostRegistered {
+        label: String,
+    },
     ErrorBanner(String),
 }
 
@@ -764,6 +822,7 @@ pub fn spawn_daemon_client(
     initial_url: String,
     initial_password: Option<String>,
     egui_ctx: egui::Context,
+    browser_host: Option<crate::browser::BrowserHandle>,
 ) -> DaemonClientHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = unbounded();
@@ -784,6 +843,7 @@ pub fn spawn_daemon_client(
                 cmd_rx,
                 event_tx,
                 egui_ctx,
+                browser_host,
             ));
         })
         .expect("spawn paseo-ws-client");
@@ -793,7 +853,7 @@ pub fn spawn_daemon_client(
 
 fn emit_daemon_config(payload: &Value, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     match payload.get("config").map(DaemonConfig::deserialize) {
-        Some(Ok(config)) => emit(tx, ctx, DaemonEvent::DaemonConfigLoaded(config)),
+        Some(Ok(config)) => emit(tx, ctx, DaemonEvent::DaemonConfigLoaded(config.normalize())),
         Some(Err(err)) => log::warn!("cannot read the settings of the daemon: {err}"),
         None => {}
     }
@@ -829,31 +889,43 @@ async fn run_client_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
     event_tx: Sender<DaemonEvent>,
     egui_ctx: egui::Context,
+    browser_host: Option<crate::browser::BrowserHandle>,
 ) {
     let client_id = format!("tpui-{}", now_millis());
     let mut backoff = Duration::from_millis(250);
-    let mut requests = Requests::default();
-
-    let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        // Paseo daemon allows up to 100 MiB messages; default 16 MiB frames disconnect on large timelines.
-        .max_message_size(Some(128 * 1024 * 1024))
-        .max_frame_size(Some(128 * 1024 * 1024));
+    let (browser_reply_tx, mut browser_reply_rx) = mpsc::unbounded_channel::<String>();
+    let mut requests = Requests {
+        browser_host,
+        browser_reply_tx: Some(browser_reply_tx),
+        ..Requests::default()
+    };
 
     loop {
         emit(
             &event_tx,
             &egui_ctx,
-            DaemonEvent::Connecting { url: url.clone() },
+            DaemonEvent::Connecting {
+                url: if crate::connection::Connection::parse(&url)
+                    .is_ok_and(|target| target.relay.is_some())
+                {
+                    "Paseo relay".into()
+                } else {
+                    url.clone()
+                },
+            },
         );
 
-        match tokio_tungstenite::connect_async_with_config(&url, Some(ws_config), true).await {
-            Ok((ws_stream, _)) => {
+        match DaemonSocket::connect(&url, password.as_deref()).await {
+            Ok((mut socket, daemon_password)) => {
                 backoff = Duration::from_millis(250);
-                let (mut ws_sink, mut ws_read) = ws_stream.split();
 
                 // 1. Send hello handshake immediately.
-                let hello = build_hello(&client_id, password.as_deref());
-                if ws_sink.send(Message::Text(hello.into())).await.is_err() {
+                let host_id = requests
+                    .browser_host
+                    .as_ref()
+                    .map(|h| (h.identity.label.as_str(), h.identity.instance_id.as_str()));
+                let hello = build_hello(&client_id, daemon_password.as_deref(), host_id);
+                if socket.send(Message::Text(hello.into())).await.is_err() {
                     emit(
                         &event_tx,
                         &egui_ctx,
@@ -870,17 +942,10 @@ async fn run_client_loop(
                 ping_interval.tick().await; // skip immediate first tick
 
                 let mut reconnect_requested = false;
-                requests = Requests {
-                    messages: std::mem::take(&mut requests.messages),
-                    no_alerts: requests.no_alerts,
-                    band: requests.band.take(),
-                    presence: std::mem::take(&mut requests.presence),
-                    active_at: requests.active_at,
-                    ..Requests::default()
-                };
+                requests.forget_requests();
                 for message in &requests.messages {
                     // A failure shows up as the end of the stream below.
-                    let _ = ws_sink.send(Message::Text(message.payload.clone().into())).await;
+                    let _ = socket.send(Message::Text(message.payload.clone().into())).await;
                 }
 
                 loop {
@@ -895,32 +960,38 @@ async fn run_client_loop(
                                     url = new_url;
                                     password = new_pw;
                                     reconnect_requested = true;
-                                    let _ = ws_sink.close().await;
+                                    let _ = socket.close().await;
                                     break;
                                 }
                                 UiCommand::RefreshAll => {
-                                    let _ = ws_sink.send(Message::Text(build_fetch_workspaces(&next_req_id("workspaces")).into())).await;
-                                    let _ = ws_sink.send(Message::Text(build_fetch_agents(&next_req_id("agents")).into())).await;
-                                    let _ = ws_sink.send(Message::Text(build_project_list(&next_req_id("projlist")).into())).await;
-                                    let _ = ws_sink.send(Message::Text(build_get_providers_snapshot(&next_req_id("prov")).into())).await;
-                                    let _ = ws_sink.send(Message::Text(build_daemon_get_status(&next_req_id("status")).into())).await;
-                                    let _ = ws_sink.send(Message::Text(build_plugin_list(&next_req_id("plist")).into())).await;
+                                    let _ = socket.send(Message::Text(build_fetch_workspaces(&next_req_id("workspaces")).into())).await;
+                                    let _ = socket.send(Message::Text(build_fetch_agents(&next_req_id("agents")).into())).await;
+                                    let _ = socket.send(Message::Text(build_project_list(&next_req_id("projlist")).into())).await;
+                                    let _ = socket.send(Message::Text(build_get_providers_snapshot(&next_req_id("prov")).into())).await;
+                                    let _ = socket.send(Message::Text(build_daemon_get_status(&next_req_id("status")).into())).await;
+                                    let _ = socket.send(Message::Text(build_plugin_list(&next_req_id("plist")).into())).await;
                                     let sched_req = next_req_id("sched_list");
                                     requests.schedules.insert(sched_req.clone(), ScheduleRequest::List);
-                                    let _ = ws_sink.send(Message::Text(build_schedule_list(&sched_req).into())).await;
+                                    let _ = socket.send(Message::Text(build_schedule_list(&sched_req).into())).await;
+                                }
+                                UiCommand::Archive(target) => {
+                                    let payload = requests.archive(target);
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                                        break;
+                                    }
                                 }
                                 UiCommand::Ask(ask) => {
                                     let req_id = next_req_id("ask");
                                     let payload = ask.message(&req_id);
                                     requests.asks.insert(req_id, ask);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::SetAlerts(on) => {
                                     requests.no_alerts = !on;
                                     let payload = build_set_event_subscriptions(&next_req_id("subev"), on);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -930,14 +1001,17 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
-                                    if ws_sink.send(Message::Text(requests.heartbeat().into())).await.is_err() {
+                                    if socket.send(Message::Text(requests.heartbeat().into())).await.is_err() {
                                         break;
                                     }
+                                }
+                                UiCommand::SetActiveWorkspace(ws_id) => {
+                                    requests.active_workspace_id = ws_id;
                                 }
                                 UiCommand::ListSchedules => {
                                     let req_id = next_req_id("sched_list");
                                     requests.schedules.insert(req_id.clone(), ScheduleRequest::List);
-                                    if ws_sink.send(Message::Text(build_schedule_list(&req_id).into())).await.is_err() {
+                                    if socket.send(Message::Text(build_schedule_list(&req_id).into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -945,7 +1019,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_logs");
                                     let payload = build_schedule_logs(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Logs(schedule_id));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -953,7 +1027,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_pause");
                                     let payload = build_schedule_pause(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -961,7 +1035,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_resume");
                                     let payload = build_schedule_resume(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -969,7 +1043,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_run");
                                     let payload = build_schedule_run_once(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -977,7 +1051,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_del");
                                     let payload = build_schedule_delete(&req_id, &schedule_id);
                                     requests.schedules.insert(req_id, ScheduleRequest::Action(schedule_id));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -985,7 +1059,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("prpc");
                                     requests.plugin_rpcs.insert(req_id.clone(), (plugin_id.clone(), method.clone()));
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -993,7 +1067,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("preload");
                                     let payload = build_reload_agent(&req_id, &agent_id);
                                     requests.plugin_calls.insert(req_id, (plugin_id, "agents.reload".to_owned(), call));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1001,21 +1075,21 @@ async fn run_client_loop(
                                     let req_id = next_req_id("pcall");
                                     let payload = build_plugin_rpc_invoke(&req_id, &plugin_id, &method, input);
                                     requests.plugin_calls.insert(req_id, (plugin_id, method, call));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::FetchDiff { cwd, ignore_whitespace } => {
                                     for payload in requests.read_diff(cwd, ignore_whitespace) {
                                         // A failure shows up as the end of the stream.
-                                        let _ = ws_sink.send(Message::Text(payload.into())).await;
+                                        let _ = socket.send(Message::Text(payload.into())).await;
                                     }
                                 }
                                 UiCommand::FetchTimeline { agent_id, before, limit } => {
                                     let req_id = next_req_id("tl");
                                     let payload = build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit);
                                     requests.timelines.insert(req_id, agent_id);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1023,14 +1097,14 @@ async fn run_client_loop(
                                     let req_id = next_req_id("hist");
                                     let payload = build_read_history(&req_id, &agent_id, after.as_ref(), HISTORY_PAGE);
                                     requests.history_reads.insert(req_id, agent_id);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
                                 UiCommand::ListArchivedAgents => {
                                     requests.archive_pages = ARCHIVE_PAGES - 1;
                                     let payload = build_fetch_archived_agents(&next_req_id("arch"), None);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1038,7 +1112,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("ghrepo");
                                     let payload = build_github_search_repositories(&req_id, &query, 30);
                                     requests.github_queries.insert(req_id, query);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1046,7 +1120,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("dirsug");
                                     let payload = build_directory_suggestions(&req_id, &query);
                                     requests.dir_queries.insert(req_id, query);
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1054,7 +1128,7 @@ async fn run_client_loop(
                                     let req_id = next_req_id("brsug");
                                     let payload = build_branch_suggestions(&req_id, &cwd, &query);
                                     requests.branch_queries.insert(req_id, (cwd, query));
-                                    if ws_sink.send(Message::Text(payload.into())).await.is_err() {
+                                    if socket.send(Message::Text(payload.into())).await.is_err() {
                                         break;
                                     }
                                 }
@@ -1082,19 +1156,24 @@ async fn run_client_loop(
                                         });
                                     }
                                     if let Some(payload) = payload
-                                        && ws_sink.send(Message::Text(payload.into())).await.is_err()
+                                        && socket.send(Message::Text(payload.into())).await.is_err()
                                     {
                                         break;
                                     }
                                 }
                             }
                         }
-                        maybe_msg = ws_read.next() => {
+                        Some(reply_json) = browser_reply_rx.recv() => {
+                            if socket.send(Message::Text(reply_json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        maybe_msg = socket.next() => {
                             match maybe_msg {
                                 Some(Ok(Message::Text(text))) => {
                                     if let Some(follow_ups) = handle_inbound_text(&text, &event_tx, &egui_ctx, &mut requests) {
                                         for msg in follow_ups {
-                                            if ws_sink.send(Message::Text(msg.into())).await.is_err() {
+                                            if socket.send(Message::Text(msg.into())).await.is_err() {
                                                 break;
                                             }
                                         }
@@ -1102,11 +1181,11 @@ async fn run_client_loop(
                                 }
                                 Some(Ok(Message::Binary(frame))) => {
                                     if let Some(release) = handle_inbound_frame(&frame, &event_tx, &egui_ctx, &mut requests) {
-                                        let _ = ws_sink.send(Message::Text(release.into())).await;
+                                        let _ = socket.send(Message::Text(release.into())).await;
                                     }
                                 }
                                 Some(Ok(Message::Ping(data))) => {
-                                    let _ = ws_sink.send(Message::Pong(data)).await;
+                                    let _ = socket.send(Message::Pong(data)).await;
                                 }
                                 Some(Ok(Message::Close(frame))) => {
                                     let reason = frame
@@ -1134,10 +1213,20 @@ async fn run_client_loop(
                             }
                         }
                         _ = ping_interval.tick() => {
+                            let now = tokio::time::Instant::now();
+                            requests.archives.retain(|_, (target, deadline)| {
+                                if now < *deadline {
+                                    return true;
+                                }
+                                emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
+                                    target: target.clone(), result: Err("Daemon reply timed out".into()),
+                                });
+                                false
+                            });
                             // A failure shows up at the ping.
-                            let _ = ws_sink.send(Message::Text(requests.heartbeat().into())).await;
+                            let _ = socket.send(Message::Text(requests.heartbeat().into())).await;
                             let ping = build_session_ping(&next_req_id("ping"), now_millis());
-                            if let Err(err) = ws_sink.send(Message::Text(ping.into())).await {
+                            if let Err(err) = socket.send(Message::Text(ping.into())).await {
                                 let reason = error_text(&err);
                                 log::warn!("daemon ws ping failed: {reason}");
                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
@@ -1147,22 +1236,17 @@ async fn run_client_loop(
                     }
                 }
 
+                for (_, (target, _)) in requests.archives.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
+                        target, result: Err("Connection dropped before the daemon answered".into()),
+                    });
+                }
                 if reconnect_requested {
                     continue;
                 }
             }
-            Err(err) => {
-                let cause = match &err {
-                    tokio_tungstenite::tungstenite::Error::Io(io) => io.kind().to_string(),
-                    other => other.to_string(),
-                };
-                emit(
-                    &event_tx,
-                    &egui_ctx,
-                    DaemonEvent::Disconnected {
-                        reason: format!("Cannot reach {url}: {cause}"),
-                    },
-                );
+            Err(reason) => {
+                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
             }
         }
 
@@ -1179,10 +1263,14 @@ async fn run_client_loop(
                         password = new_pw;
                         backoff = Duration::from_millis(250);
                     }
+                    UiCommand::Archive(target) => emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
+                        target, result: Err("Daemon is disconnected".into()),
+                    }),
                     // The next connection starts with these.
                     UiCommand::SetAlerts(on) => requests.no_alerts = !on,
                     UiCommand::PlayFor(band) => requests.band = band,
                     UiCommand::Presence(presence) => requests.presence = presence,
+                    UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
                     UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                     _ => {}
                 }
@@ -1215,9 +1303,6 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::ClearAttention { agent_id } => Some(build_clear_attention(&agent_id)),
         UiCommand::CancelAgent { agent_id } => {
             Some(build_cancel_agent(&next_req_id("cancel"), &agent_id))
-        }
-        UiCommand::ArchiveAgent { agent_id } => {
-            Some(build_archive_agent(&next_req_id("archive"), &agent_id))
         }
         UiCommand::ArchiveWorkspace { workspace_id } => Some(build_archive_workspace(
             &next_req_id("archive_ws"),
@@ -1342,14 +1427,6 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &subagent_id,
             limit,
         )),
-        UiCommand::ArchiveProviderSubagent {
-            parent_agent_id,
-            subagent_id,
-        } => Some(build_archive_provider_subagents(
-            &next_req_id("psarch"),
-            &parent_agent_id,
-            &[subagent_id],
-        )),
         UiCommand::DictationStreamStart {
             dictation_id,
             format,
@@ -1373,7 +1450,9 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             Some(build_dictation_stream_cancel(&dictation_id))
         }
         UiCommand::Reconnect { .. }
+        | UiCommand::SetActiveWorkspace(_)
         | UiCommand::RefreshAll
+        | UiCommand::Archive(_)
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
         | UiCommand::PluginReloadAgent { .. }
@@ -1431,6 +1510,33 @@ fn handle_inbound_text(
         "session.events.set_subscription.response" => {
             return replace_subscription(&mut requests.event_subscription, payload);
         }
+        "browser.host.register.response" => {
+            if let Some(ref host) = requests.browser_host {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::BrowserHostRegistered {
+                        label: host.identity.label.clone(),
+                    },
+                );
+            }
+            return replace_subscription(&mut requests.browser_host_subscription, payload);
+        }
+        "browser.automation.execute.request" => {
+            if let (Some(host), Some(reply_tx)) =
+                (requests.browser_host.clone(), requests.browser_reply_tx.clone())
+            {
+                let req = message.clone();
+                let fallback_ws = requests.active_workspace_id.clone();
+                tokio::spawn(async move {
+                    let rx = host.execute_automation(req, fallback_ws);
+                    if let Ok(payload) = rx.await {
+                        let _ = reply_tx.send(build_browser_automation_response(payload));
+                    }
+                });
+            }
+            return None;
+        }
         "agent.queue.update" => emit(tx, ctx, DaemonEvent::QueueUpdate(payload.clone())),
         "agent.background_work.update" => {
             if let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) {
@@ -1469,7 +1575,7 @@ fn handle_inbound_text(
                 requests
                     .schedules
                     .insert(sched_req.clone(), ScheduleRequest::List);
-                return Some(vec![
+                let mut initial = vec![
                     build_set_event_subscriptions(&next_req_id("subev"), !requests.no_alerts),
                     build_fetch_workspaces(&next_req_id("workspaces")),
                     build_fetch_agents(&next_req_id("agents")),
@@ -1491,7 +1597,15 @@ fn handle_inbound_text(
                         "settings.aliases.read",
                         json!({}),
                     ),
-                ]);
+                ];
+                if let Some(ref host) = requests.browser_host {
+                    initial.push(build_browser_host_register(
+                        &next_req_id("bhost"),
+                        &host.identity.label,
+                        &host.identity.instance_id,
+                    ));
+                }
+                return Some(initial);
             } else if status_kind == "plugin_settings_changed" {
                 let plugin_id = payload
                     .get("pluginId")
@@ -1824,6 +1938,10 @@ fn handle_inbound_text(
             emit(tx, ctx, DaemonEvent::BranchSuggestionsLoaded { cwd, query, found });
         }
         "agent_archived" | "agent_deleted" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if msg_type == "agent_archived" && requests.answer_archive(request_id, Ok(()), tx, ctx) {
+                return None;
+            }
             if let Some(id) = payload.get("agentId").and_then(Value::as_str) {
                 emit(tx, ctx, DaemonEvent::AgentRemove(id.to_owned()));
             }
@@ -2147,6 +2265,22 @@ fn handle_inbound_text(
                     }
                 }
             }
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some((ArchiveTarget::ProviderSubagent { subagent_id, .. }, _)) =
+                request_id.and_then(|id| requests.archives.get(id))
+            {
+                let archived = payload.get("archived").and_then(Value::as_array);
+                let result = if let Some(error) = payload.get("error").and_then(Value::as_str) {
+                    Err(error.to_owned())
+                } else if archived.into_iter().flatten().any(|entry| {
+                    entry.get("subagentId").and_then(Value::as_str) == Some(subagent_id.as_str())
+                }) {
+                    Ok(())
+                } else {
+                    Err(format!("Daemon skipped subagent {subagent_id}"))
+                };
+                requests.answer_archive(request_id, result, tx, ctx);
+            }
         }
         "agent_permission_request" => {
             let agent_id = payload
@@ -2401,7 +2535,9 @@ fn handle_inbound_text(
         "rpc_error" => {
             let reason = payload.get("error").and_then(Value::as_str).unwrap_or("Request failed").to_owned();
             let req_id = payload.get("requestId").and_then(Value::as_str);
-            if let Some((client_message_id, is_switch)) = requests.answered(req_id) {
+            if requests.archives.contains_key(req_id.unwrap_or_default()) {
+                requests.answer_archive(req_id, Err(reason), tx, ctx);
+            } else if let Some((client_message_id, is_switch)) = requests.answered(req_id) {
                 if is_switch {
                     emit(
                         tx,
@@ -2470,16 +2606,17 @@ fn handle_inbound_text(
                 );
             } else {
                 // The first part of a request ID says what was asked.
-                let asked = req_id.and_then(|id| id.rsplit_once('-'));
+                let asked = req_id.and_then(|id| id.split_once('-')).map(|(prefix, _)| prefix);
                 let event = match asked {
-                    Some(("create" | "wscreate", _)) => DaemonEvent::CreateFailed(reason),
-                    Some(("prjadd" | "prjmkdir" | "prjclone", _)) => {
+                    Some("create" | "wscreate") => DaemonEvent::CreateFailed(reason),
+                    Some("prjadd" | "prjmkdir" | "prjclone") => {
                         DaemonEvent::ProjectAddFailed(reason)
                     }
+                    Some("diff") => return None,
                     _ => DaemonEvent::ErrorBanner(reason),
                 };
                 emit(tx, ctx, event);
-                if let Some(("dcfgset", _)) = asked {
+                if asked == Some("dcfgset") {
                     // The switch shows the refused value. Those of providers are in their own list.
                     return Some(vec![
                         build_get_daemon_config(&next_req_id("dcfg")),
@@ -2588,6 +2725,85 @@ mod tests {
         let text = json!({ "type": "session", "message": message }).to_string();
         let replies = handle_inbound_text(&text, &tx, &egui::Context::default(), requests);
         (rx.try_iter().collect(), replies.unwrap_or_default())
+    }
+
+    #[test]
+    fn archive_replies_resolve_only_the_matching_request() {
+        let mut requests = Requests::default();
+        let agent = ArchiveTarget::Agent("child".into());
+        let provider = ArchiveTarget::ProviderSubagent {
+            parent_agent_id: "parent".into(),
+            subagent_id: "provider-child".into(),
+        };
+        let request_id = |requests: &mut Requests, target| {
+            let wire: Value = serde_json::from_str(&requests.archive(target)).unwrap();
+            wire["message"]["requestId"].as_str().unwrap().to_owned()
+        };
+        let agent_request = request_id(&mut requests, agent.clone());
+        let provider_request = request_id(&mut requests, provider.clone());
+
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "agent.provider_subagents.archive.response",
+                "payload": {
+                    "requestId": provider_request, "parentAgentId": "parent",
+                    "archived": [], "skippedIds": ["provider-child"], "error": null,
+                },
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ArchiveAnswered { target, result: Err(error) }]
+                if target == &provider && error == "Daemon skipped subagent provider-child"
+        ));
+
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "agent_archived",
+                "payload": { "agentId": "child", "requestId": agent_request },
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ArchiveAnswered { target, result: Ok(()) }] if target == &agent
+        ));
+
+        let retry = request_id(&mut requests, provider.clone());
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "agent.provider_subagents.archive.response",
+                "payload": {
+                    "requestId": retry, "parentAgentId": "parent",
+                    "archived": [{ "subagentId": "provider-child", "archivedAt": "2026-12-28T00:00:00Z" }],
+                    "skippedIds": [], "error": null,
+                },
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [
+                DaemonEvent::ProviderSubagentRemove { parent_agent_id, subagent_id },
+                DaemonEvent::ArchiveAnswered { target, result: Ok(()) },
+            ] if parent_agent_id == "parent" && subagent_id == "provider-child" && target == &provider
+        ));
+
+        let failed = request_id(&mut requests, agent.clone());
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "rpc_error",
+                "payload": { "requestId": failed, "error": "Permission denied" },
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ArchiveAnswered { target, result: Err(error) }]
+                if target == &agent && error == "Permission denied"
+        ));
+        assert!(requests.archives.is_empty());
     }
 
     #[test]
@@ -2707,6 +2923,50 @@ mod tests {
     }
 
     #[test]
+    fn only_the_latest_diff_can_load_or_fail_after_switching_back() {
+        use crate::diff_stream::samples;
+        let mut requests = Requests::default();
+        let first_a = start_diff(&mut requests, "/a");
+        let b = start_diff(&mut requests, "/b");
+        let latest_a = start_diff(&mut requests, "/a");
+        let failure = |id: &str| {
+            json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "old failure" } })
+        };
+
+        let (events, replies) = receive(&mut requests, &diff_response(&latest_a, "current-a"));
+        assert!(events.is_empty() && replies.is_empty());
+        let mut stale_open = diff_response(&first_a, "stale-a");
+        stale_open["payload"]["slot"] = json!(8);
+        let (events, replies) = receive(&mut requests, &stale_open);
+        assert!(events.is_empty());
+        assert!(matches!(replies.as_slice(), [release] if release.contains("stale-a")));
+
+        let mut stale_frame = samples::begin();
+        stale_frame[1] = 8;
+        let (events, reply) = receive_frame(&mut requests, &stale_frame);
+        assert!(events.is_empty() && reply.is_none());
+        let (events, replies) = receive(&mut requests, &failure(&b));
+        assert!(events.is_empty() && replies.is_empty());
+
+        let (events, _) = receive_frame(&mut requests, &samples::begin());
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::DiffLoaded { cwd, error: None, complete: false, .. }] if cwd == "/a"));
+        receive_frame(&mut requests, &samples::bodies());
+        let (events, reply) = receive_frame(&mut requests, &samples::end());
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::DiffLoaded { cwd, files, error: None, complete: true }]
+                if cwd == "/a" && files[0].hunks.len() == 1));
+        assert!(reply.is_some_and(|reply| reply.contains("current-a")));
+
+        let forgotten = start_diff(&mut requests, "/a");
+        requests.forget_requests();
+        let reopened = start_diff(&mut requests, "/a");
+        let (events, replies) = receive(&mut requests, &failure(&forgotten));
+        assert!(events.is_empty() && replies.is_empty());
+        assert!(requests.is_diff(Some(&reopened)));
+    }
+
+    #[test]
     fn a_refused_diff_says_why() {
         use crate::diff_stream::samples;
         let mut requests = Requests::default();
@@ -2771,14 +3031,14 @@ mod tests {
     #[test]
     fn a_refused_setting_is_read_again() {
         let refused = |id: &str| json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "no" } });
-        let (events, replies) = receive(&mut Requests::default(), &refused("dcfgset-1"));
+        let (events, replies) = receive(&mut Requests::default(), &refused(&next_req_id("dcfgset")));
         assert!(matches!(events.as_slice(), [DaemonEvent::ErrorBanner(_)]));
         assert!(matches!(
             replies.as_slice(),
             [config, providers]
                 if config.contains("get_daemon_config_request") && providers.contains("get_providers_snapshot_request")
         ));
-        let (_, replies) = receive(&mut Requests::default(), &refused("dcfg-1"));
+        let (_, replies) = receive(&mut Requests::default(), &refused(&next_req_id("dcfg")));
         assert!(replies.is_empty(), "a failed read is not repeated");
     }
 
@@ -3040,11 +3300,11 @@ mod tests {
             let message = json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "no" } });
             receive(&mut requests, &message).0.remove(0)
         };
-        for id in ["create-1", "wscreate-2"] {
-            assert!(matches!(refuse(id), DaemonEvent::CreateFailed(reason) if reason == "no"));
+        for prefix in ["create", "wscreate"] {
+            assert!(matches!(refuse(&next_req_id(prefix)), DaemonEvent::CreateFailed(reason) if reason == "no"));
         }
-        for id in ["prjadd-1", "prjmkdir-2", "prjclone-3"] {
-            assert!(matches!(refuse(id), DaemonEvent::ProjectAddFailed(reason) if reason == "no"));
+        for prefix in ["prjadd", "prjmkdir", "prjclone"] {
+            assert!(matches!(refuse(&next_req_id(prefix)), DaemonEvent::ProjectAddFailed(reason) if reason == "no"));
         }
         assert!(matches!(refuse("dirsug-1"),
             DaemonEvent::DirectorySuggestionsLoaded { query, found: Err(_) } if query == "ap"));

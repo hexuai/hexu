@@ -36,11 +36,17 @@ async fn serve(socket: TcpStream) {
         let kind = m["type"].as_str().unwrap_or("hello");
         println!("{kind}");
         let (kind, payload) = match kind {
-            "hello" => ("status", json!({"status":"server_info"})),
+            "hello" => ("status", json!({"status":"server_info","serverId":"fixture","hostname":"Fixture"})),
+            "fetch_workspaces_request" => (
+                "fetch_workspaces_response",
+                json!({"entries":[{"id":"fixture", "name":"Fixture",
+                    "workspaceKind":"local", "workspaceDirectory":"/tmp/tpui", "status":"ready"}]}),
+            ),
             "fetch_agents_request" => (
                 "fetch_agents_response",
                 json!({"entries":[{"agent":{
-                    "id":"test","title":"Mobile test","cwd":"/tmp/tpui","status":"idle"
+                    "id":"test","title":"Mobile test","cwd":"/tmp/tpui","status":"idle",
+                    "workspaceId":"fixture"
                 }}]}),
             ),
             "fetch_agent_timeline_request" => (

@@ -45,6 +45,10 @@ pub struct FrameStats {
     pub show_hud: bool,
     /// Moving average of the time a pass of the interface code takes.
     pub ema_cpu_us: f64,
+    /// Layout time and measured redraw rate, held between counter updates.
+    pub hud: (f32, f64),
+    hud_start: f64,
+    hud_frame: u64,
     pub frames_drawn: u64,
     /// Passes that ran again because the first one was discarded.
     pub extra_passes: u64,
@@ -63,6 +67,9 @@ impl FrameStats {
         Self {
             show_hud,
             ema_cpu_us: 0.0,
+            hud: (0.0, 0.0),
+            hud_start: 0.0,
+            hud_frame: 0,
             frames_drawn: 0,
             extra_passes: 0,
             gpu: None,
@@ -85,6 +92,14 @@ impl FrameStats {
         }
         self.layout_us = 0.0;
         self.frames_drawn += 1;
+        let elapsed = now - self.hud_start;
+        if self.hud_frame == 0 || elapsed >= 0.5 {
+            if self.hud_frame != 0 {
+                self.hud = (self.ema_cpu_us as f32, (self.frames_drawn - self.hud_frame) as f64 / elapsed);
+            }
+            self.hud_start = now;
+            self.hud_frame = self.frames_drawn;
+        }
 
         let started = Current {
             started: now,
@@ -151,6 +166,22 @@ pub fn percentiles(values: impl Iterator<Item = f32>) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_counts_frames_once_and_holds_both_values_for_half_a_second() {
+        let mut stats = FrameStats::new(true);
+        for i in 0..=30 {
+            stats.begin_frame(10.0 + i as f64 / 60.0, None, None);
+            stats.record_pass(Duration::from_micros(100), true);
+            stats.record_pass(Duration::from_micros(100), false);
+        }
+        assert_eq!(stats.hud, (100.0, 60.0));
+        stats.record_pass(Duration::from_micros(200), false);
+        stats.begin_frame(10.95, None, None);
+        assert_eq!(stats.hud, (100.0, 60.0));
+        stats.begin_frame(11.0, None, None);
+        assert_eq!(stats.hud, (108.0, 4.0));
+    }
 
     #[test]
     fn a_frame_is_kept_once_its_full_time_is_known() {

@@ -258,7 +258,7 @@ async fn run(
     } else {
         password
     };
-    let hello = build_hello(&id(), Some(&password));
+    let hello = build_hello(&id(), Some(&password), None);
     ws.send(session_message(&mut channel, hello)?)
         .await
         .map_err(|e| e.to_string())?;
@@ -278,7 +278,10 @@ async fn run(
                 last = Instant::now();
                 let text = match (&mut channel, frame) {
                     (_, Message::Close(_)) => return Err("Disconnected".into()),
-                    (Some(channel), frame) => channel.receive(frame)?,
+                    (Some(channel), frame) => match channel.receive(frame)? {
+                        Some(Message::Text(text)) => Some(text.to_string()),
+                        _ => None,
+                    },
                     (None, Message::Text(text)) => Some(text.to_string()),
                     (None, _) => None,
                 };

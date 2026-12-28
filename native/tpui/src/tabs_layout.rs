@@ -165,6 +165,25 @@ impl TabGroupsState {
         }
     }
 
+    /// Places `tab_id` into `group_id` at `index` (clamped), expanding the group if needed.
+    pub fn add_tab_at(&mut self, tab_id: &str, group_id: &str, index: usize) {
+        if self.group_of(tab_id).is_some_and(|g| g.id == group_id) {
+            if let Some(group) = self.get_mut(group_id) {
+                group.members.retain(|m| m != tab_id);
+                let pos = index.min(group.members.len());
+                group.members.insert(pos, tab_id.to_owned());
+                group.collapsed = false;
+            }
+            return;
+        }
+        self.remove_tab(tab_id);
+        if let Some(group) = self.get_mut(group_id) {
+            let pos = index.min(group.members.len());
+            group.members.insert(pos, tab_id.to_owned());
+            group.collapsed = false;
+        }
+    }
+
     pub fn remove_tab(&mut self, tab_id: &str) {
         for group in &mut self.groups {
             group.members.retain(|m| m != tab_id);
@@ -270,6 +289,68 @@ pub enum SplitAxis {
     Vertical,
 }
 
+/// Target drop zone inside a conversation pane when dragging a tab or split pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SplitDropZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+impl SplitDropZone {
+    /// Classifies `pos` inside `rect` into an edge split zone or center replace zone.
+    pub fn from_rect_and_pos(rect: egui::Rect, pos: egui::Pos2) -> Option<Self> {
+        if !rect.contains(pos) || rect.width() <= 1.0 || rect.height() <= 1.0 {
+            return None;
+        }
+        let nx = (pos.x - rect.left()) / rect.width();
+        let ny = (pos.y - rect.top()) / rect.height();
+        if (0.30..=0.70).contains(&nx) && (0.30..=0.70).contains(&ny) {
+            return Some(Self::Center);
+        }
+        let dl = nx;
+        let dr = 1.0 - nx;
+        let dt = ny;
+        let db = 1.0 - ny;
+        let min = dl.min(dr).min(dt).min(db);
+        if min == dl {
+            Some(Self::Left)
+        } else if min == dr {
+            Some(Self::Right)
+        } else if min == dt {
+            Some(Self::Top)
+        } else {
+            Some(Self::Bottom)
+        }
+    }
+
+    /// Rectangle showing where the dropped tab or pane will appear inside `rect`.
+    pub fn preview_rect(self, rect: egui::Rect) -> egui::Rect {
+        match self {
+            Self::Left => rect.with_max_x(rect.center().x),
+            Self::Right => rect.with_min_x(rect.center().x),
+            Self::Top => rect.with_max_y(rect.center().y),
+            Self::Bottom => rect.with_min_y(rect.center().y),
+            Self::Center => rect,
+        }
+    }
+
+    pub const fn axis(self) -> Option<SplitAxis> {
+        match self {
+            Self::Left | Self::Right => Some(SplitAxis::Horizontal),
+            Self::Top | Self::Bottom => Some(SplitAxis::Vertical),
+            Self::Center => None,
+        }
+    }
+
+    /// Whether the dropped pane becomes the `first` child (left/top) rather than `second`.
+    pub const fn insert_first(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum SplitNode {
@@ -354,10 +435,11 @@ impl SplitNode {
         }
     }
 
-    fn split_pane(
+    fn split_pane_at(
         &mut self,
         target: u64,
         axis: SplitAxis,
+        insert_first: bool,
         new_pane_id: u64,
         new_agent: Option<String>,
     ) -> bool {
@@ -371,18 +453,23 @@ impl SplitNode {
                     pane_id: new_pane_id,
                     agent_id: new_agent,
                 };
+                let (first, second) = if insert_first {
+                    (added, existing)
+                } else {
+                    (existing, added)
+                };
                 *self = Self::Split {
                     axis,
                     ratio: 0.5,
-                    first: Box::new(existing),
-                    second: Box::new(added),
+                    first: Box::new(first),
+                    second: Box::new(second),
                 };
                 true
             }
             Self::Leaf { .. } => false,
             Self::Split { first, second, .. } => {
-                first.split_pane(target, axis, new_pane_id, new_agent.clone())
-                    || second.split_pane(target, axis, new_pane_id, new_agent)
+                first.split_pane_at(target, axis, insert_first, new_pane_id, new_agent.clone())
+                    || second.split_pane_at(target, axis, insert_first, new_pane_id, new_agent)
             }
         }
     }
@@ -500,6 +587,22 @@ impl SplitLayout {
         }
     }
 
+    /// Creates a two-pane split placing `dropped_agent` on `zone` relative to `existing_agent`.
+    pub fn new_split_at(
+        existing_agent: Option<String>,
+        dropped_agent: Option<String>,
+        zone: SplitDropZone,
+    ) -> Self {
+        let axis = zone.axis().unwrap_or(SplitAxis::Horizontal);
+        if zone.insert_first() {
+            let mut layout = Self::new_split(dropped_agent, existing_agent, axis);
+            layout.active_pane = 1;
+            layout
+        } else {
+            Self::new_split(existing_agent, dropped_agent, axis)
+        }
+    }
+
     /// Builds an evenly divided split layout for two or more agents along `axis`.
     pub fn from_agents(agents: &[String], axis: SplitAxis) -> Option<Self> {
         if agents.len() < 2 {
@@ -564,13 +667,85 @@ impl SplitLayout {
         new_agent: Option<String>,
     ) -> Option<u64> {
         let new_id = self.next_pane_id;
-        if self.root.split_pane(target_pane, axis, new_id, new_agent) {
+        if self
+            .root
+            .split_pane_at(target_pane, axis, false, new_id, new_agent)
+        {
             self.next_pane_id += 1;
             self.active_pane = new_id;
             Some(new_id)
         } else {
             None
         }
+    }
+
+    /// Splits `target_pane` on `zone` (or replaces its agent when `zone == Center`).
+    pub fn split_pane_at(
+        &mut self,
+        target_pane: u64,
+        zone: SplitDropZone,
+        new_agent: Option<String>,
+    ) -> Option<u64> {
+        if zone == SplitDropZone::Center {
+            if self.root.set_pane_agent(target_pane, new_agent) {
+                self.active_pane = target_pane;
+                return Some(target_pane);
+            }
+            return None;
+        }
+        let axis = zone.axis()?;
+        let new_id = self.next_pane_id;
+        if self
+            .root
+            .split_pane_at(target_pane, axis, zone.insert_first(), new_id, new_agent)
+        {
+            self.next_pane_id += 1;
+            self.active_pane = new_id;
+            Some(new_id)
+        } else {
+            None
+        }
+    }
+
+    /// Moves `source_pane` to `zone` of `target_pane` (swapping on `Center`).
+    pub fn move_pane(&mut self, source_pane: u64, target_pane: u64, zone: SplitDropZone) -> bool {
+        if source_pane == target_pane {
+            return false;
+        }
+        let ids = self.pane_ids();
+        if !ids.contains(&source_pane) || !ids.contains(&target_pane) {
+            return false;
+        }
+        if zone == SplitDropZone::Center {
+            self.root.swap_panes(source_pane, target_pane);
+            self.active_pane = target_pane;
+            return true;
+        }
+        let Some(axis) = zone.axis() else {
+            return false;
+        };
+        let source_agent = self.agent_of_pane(source_pane).map(ToOwned::to_owned);
+        let placeholder = SplitNode::Leaf {
+            pane_id: 0,
+            agent_id: None,
+        };
+        let old_root = std::mem::replace(&mut self.root, placeholder);
+        let Some(mut remaining) = old_root.remove_pane(source_pane) else {
+            return false;
+        };
+        if !remaining.split_pane_at(
+            target_pane,
+            axis,
+            zone.insert_first(),
+            source_pane,
+            source_agent,
+        ) {
+            self.root = remaining;
+            return false;
+        }
+        self.root = remaining;
+        self.active_pane = source_pane;
+        true
     }
 
     /// Closes `target_pane`. Returns `Some(remaining_agent)` when fewer than 2 panes remain
@@ -831,5 +1006,75 @@ mod tests {
         bc.toggle_target("b", Some("b"));
         assert!(!bc.active);
         assert!(bc.targets.is_empty());
+    }
+
+    #[test]
+    fn split_drop_zone_classifies_edges_and_center() {
+        let rect = egui::Rect::from_min_max(egui::Pos2::new(100.0, 50.0), egui::Pos2::new(500.0, 450.0));
+        assert_eq!(
+            SplitDropZone::from_rect_and_pos(rect, egui::Pos2::new(300.0, 250.0)),
+            Some(SplitDropZone::Center)
+        );
+        assert_eq!(
+            SplitDropZone::from_rect_and_pos(rect, egui::Pos2::new(120.0, 250.0)),
+            Some(SplitDropZone::Left)
+        );
+        assert_eq!(
+            SplitDropZone::from_rect_and_pos(rect, egui::Pos2::new(480.0, 250.0)),
+            Some(SplitDropZone::Right)
+        );
+        assert_eq!(
+            SplitDropZone::from_rect_and_pos(rect, egui::Pos2::new(300.0, 70.0)),
+            Some(SplitDropZone::Top)
+        );
+        assert_eq!(
+            SplitDropZone::from_rect_and_pos(rect, egui::Pos2::new(300.0, 430.0)),
+            Some(SplitDropZone::Bottom)
+        );
+        assert_eq!(
+            SplitDropZone::from_rect_and_pos(rect, egui::Pos2::new(10.0, 10.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn split_layout_supports_directional_drop_and_pane_move() {
+        let mut layout = SplitLayout::new_split_at(
+            Some("a".into()),
+            Some("b".into()),
+            SplitDropZone::Left,
+        );
+        assert_eq!(layout.visible_agents(), vec!["b", "a"]);
+        assert_eq!(layout.active_agent(), Some("b"));
+
+        // Split pane 2 ("a") on bottom with "c"
+        let p3 = layout
+            .split_pane_at(2, SplitDropZone::Bottom, Some("c".into()))
+            .unwrap();
+        assert_eq!(layout.visible_agents(), vec!["b", "a", "c"]);
+        assert_eq!(layout.active_pane, p3);
+
+        // Swap pane 1 ("b") into center of pane 3 ("c")
+        assert!(layout.move_pane(1, p3, SplitDropZone::Center));
+        assert_eq!(layout.agent_of_pane(1), Some("c"));
+        assert_eq!(layout.agent_of_pane(p3), Some("b"));
+
+        // Move pane 1 ("c") to Top of pane 2 ("a")
+        assert!(layout.move_pane(1, 2, SplitDropZone::Top));
+        assert_eq!(layout.active_pane, 1);
+        assert_eq!(layout.visible_agents(), vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn tab_groups_add_tab_at_reorders_and_inserts_precisely() {
+        let mut groups = TabGroupsState::default();
+        let g1 = groups.create_group(Some("a".into()), Some("G".into()));
+        groups.add_tab("b", &g1);
+        groups.add_tab("c", &g1);
+        groups.add_tab_at("c", &g1, 0);
+        assert_eq!(groups.get(&g1).unwrap().members, vec!["c", "a", "b"]);
+
+        groups.add_tab_at("d", &g1, 1);
+        assert_eq!(groups.get(&g1).unwrap().members, vec!["c", "d", "a", "b"]);
     }
 }

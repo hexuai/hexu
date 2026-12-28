@@ -126,7 +126,10 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
                 if show_line(ui, p, icon, tint, &check.name, note, url.is_some())
                     && let Some(url) = url
                 {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    if let Err(err) = crate::browser::open_external_url(url) {
+                        log::warn!("failed to open check link: {err}");
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
                 }
             }
         });
@@ -138,7 +141,10 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
     let label = format!("Open on {forge}");
     let open_row = MenuRow { icon: Some(Icon::ExternalLink), label: &label, ..Default::default() };
     if menu_row(ui, p, open_row).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
+        if let Err(err) = crate::browser::open_external_url(&pull.url) {
+            log::warn!("failed to open pull request link: {err}");
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
+        }
     }
     let copy_row = MenuRow { icon: Some(Icon::Copy), label: "Copy link", ..Default::default() };
     if menu_row(ui, p, copy_row).clicked() {

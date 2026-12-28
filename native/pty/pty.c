@@ -4,13 +4,10 @@
  *
  * Each spawned child owns one slot. Two detached threads serve a slot:
  *   waiter: blocks in waitid() until the child exits, then reaps it.
- *   io:     polls the master and a wake pipe, delivers output, flushes
- *           queued input, and after the child exits drains what is left,
- *           delivers the exit event and closes the master.
- * All slot state is guarded by g_mu. Events go through the registered
- * callback only while the slot is not released, so after pty_release
- * returns native code never touches the closure again. The slot is freed by
- * whichever of release, io and waiter finishes last.
+ *   io:     tells the event loop through a pipe when pty_poll has something to
+ *           return, and flushes queued input. It never reads the terminal.
+ * All slot state is guarded by g_mu. The slot is freed by whichever of
+ * release, io and waiter finishes last.
  */
 #if defined(_WIN32)
 
@@ -26,9 +23,6 @@
 #define PTY_API __declspec(dllexport)
 #define PTY_MAX_SLOTS 256
 #define PTY_EXIT_UNKNOWN (-1)
-
-typedef void (*pty_event_cb)(int32_t kind, int32_t code, int32_t signal,
-                             const uint8_t *data, size_t len, void *ctx);
 
 struct pty_slot {
   int in_use;
@@ -313,8 +307,7 @@ PTY_API int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t sta
   return result;
 }
 
-PTY_API void pty_release(int32_t handle, pty_event_cb cb, void *ctx) {
-  (void)cb; (void)ctx;
+PTY_API void pty_release(int32_t handle) {
   HPCON hPC = NULL;
   lock_slots();
   struct pty_slot *s = slot_get(handle);
@@ -423,23 +416,20 @@ PTY_API int32_t pty_strerror(int32_t code, uint8_t *out, size_t out_len) {
 extern char **environ;
 
 #define PTY_MAX_SLOTS 256
-#define PTY_READ_CHUNK 65536
-#define UTF8_MAX_CARRY 3
 #define FALLBACK_MAX_FD 65536
-
-enum { PTY_EVENT_DATA = 0, PTY_EVENT_EXIT = 1 };
+/* How often to look again at a terminal that no process has open. */
+#define HANGUP_RECHECK_MS 100
 
 /* Exit code reported when the child was reaped by someone else (ECHILD). */
 #define PTY_EXIT_UNKNOWN (-1)
 
-typedef void (*pty_event_cb)(int32_t kind, int32_t code, int32_t signal,
-                             const uint8_t *data, size_t len, void *ctx);
-
 struct pty_slot {
   int in_use;
   pid_t pid;
-  int master;  /* -1 once the io thread closed it */
+  int master;  /* -1 once closed */
   int wake[2]; /* io thread wake pipe, both ends non-blocking */
+  int ready;   /* end of the pipe that the event loop waits on */
+  int armed;   /* pty_poll found nothing, and the event loop waits */
   int started;
   int child_gone; /* waiter is done with pid; kill() must not use it */
   int exited;     /* exit_code/exit_signal are final */
@@ -448,8 +438,6 @@ struct pty_slot {
   int released;
   int io_done;
   int waiter_done;
-  pty_event_cb cb;
-  void *ctx;
   uint8_t *wq; /* pending input not yet accepted by the master */
   size_t wq_len;
   size_t wq_cap;
@@ -502,17 +490,21 @@ static void slot_maybe_free(struct pty_slot *s) {
     close(s->master);
   close(s->wake[0]);
   close(s->wake[1]);
+  if (s->ready >= 0)
+    close(s->ready);
   free(s->wq);
   memset(s, 0, sizeof *s);
 }
 
-static void wake_io(struct pty_slot *s) {
+static void signal_pipe(int fd) {
   ssize_t r;
   do {
-    r = write(s->wake[1], "w", 1);
+    r = write(fd, "w", 1);
   } while (r < 0 && errno == EINTR);
-  /* EAGAIN: the pipe already holds an unread wake byte. */
+  /* EAGAIN: the pipe already holds an unread byte. */
 }
+
+static void wake_io(struct pty_slot *s) { signal_pipe(s->wake[1]); }
 
 /* Split NUL-terminated entries out of a borrowed span into a NULL-terminated
  * vector. Both the vector and the strings are one allocation. */
@@ -666,7 +658,7 @@ int32_t pty_spawn(const uint8_t *file, size_t file_len, const uint8_t *argv_blob
       slot = &g_slots[i];
       slot->in_use = 1; /* reserved; fields are filled below */
       slot->master = -1;
-      slot->wake[0] = slot->wake[1] = -1;
+      slot->wake[0] = slot->wake[1] = slot->ready = -1;
       break;
     }
   }
@@ -769,34 +761,6 @@ int32_t pty_spawn_cstr(const char *file, const uint8_t *argv, size_t argv_len,
                    env_len, (const uint8_t *)cwd, strlen(cwd), cols, rows);
 }
 
-/* Length of the prefix of buf that ends on a UTF-8 sequence boundary. At most
- * UTF8_MAX_CARRY trailing bytes of an incomplete sequence are held back;
- * malformed input is passed through for the decoder to replace. */
-static size_t utf8_boundary(const uint8_t *buf, size_t n) {
-  size_t back = 0;
-  while (back < n && back < UTF8_MAX_CARRY + 1) {
-    uint8_t b = buf[n - 1 - back];
-    if ((b & 0xC0) == 0x80) {
-      back++;
-      continue;
-    }
-    size_t need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
-    if (b >= 0xF8)
-      need = 1;
-    return back + 1 < need ? n - 1 - back : n;
-  }
-  return n;
-}
-
-/* Deliver one event unless the slot was released. Caller holds no lock. */
-static void emit(struct pty_slot *s, int32_t kind, int32_t code, int32_t sig,
-                 const uint8_t *data, size_t len) {
-  pthread_mutex_lock(&g_mu);
-  if (!s->released)
-    s->cb(kind, code, sig, data, len, s->ctx);
-  pthread_mutex_unlock(&g_mu);
-}
-
 /* Caller holds g_mu. Returns 0, or -1 when the master refuses input. */
 static int flush_queue_locked(struct pty_slot *s) {
   while (s->wq_len > 0) {
@@ -816,92 +780,48 @@ static int flush_queue_locked(struct pty_slot *s) {
   return 0;
 }
 
-/* Read everything currently available. Returns 1 when the master reached
- * EOF or EIO, else 0. carry/carry_len hold an incomplete UTF-8 tail. */
-static int read_available(struct pty_slot *s, int master, uint8_t *buf,
-                          size_t *carry_len) {
-  for (;;) {
-    ssize_t n = read(master, buf + *carry_len, PTY_READ_CHUNK);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-      return 0;
-    if (n <= 0)
-      return 1; /* 0: EOF; EIO on Linux once every slave fd is closed */
-    size_t total = *carry_len + (size_t)n;
-    size_t cut = utf8_boundary(buf, total);
-    if (cut > 0)
-      emit(s, PTY_EVENT_DATA, 0, 0, buf, cut);
-    memmove(buf, buf + cut, total - cut);
-    *carry_len = total - cut;
-  }
-}
-
 static void *io_thread(void *arg) {
   struct pty_slot *s = arg;
-  uint8_t *buf = malloc(PTY_READ_CHUNK + UTF8_MAX_CARRY);
-  size_t carry_len = 0;
-  int master_dead = buf == NULL;
-
+  int hung_up = 0;
   pthread_mutex_lock(&g_mu);
-  int master = s->master;
-  int wake_fd = s->wake[0];
-  pthread_mutex_unlock(&g_mu);
-
-  for (;;) {
-    pthread_mutex_lock(&g_mu);
-    int exited = s->exited;
-    int released = s->released;
-    int want_out = s->wq_len > 0 && !master_dead;
-    pthread_mutex_unlock(&g_mu);
-    if (released)
-      break;
-    if (exited) {
-      if (!master_dead)
-        read_available(s, master, buf, &carry_len);
-      break;
+  while (!s->released && s->master >= 0) {
+    if (s->armed && s->exited) {
+      s->armed = 0;
+      signal_pipe(s->ready);
     }
-
+    short events = (short)((s->armed ? POLLIN : 0) | (s->wq_len > 0 ? POLLOUT : 0));
     struct pollfd pfd[2] = {
-        {.fd = wake_fd, .events = POLLIN},
-        {.fd = master_dead ? -1 : master,
-         .events = (short)(POLLIN | (want_out ? POLLOUT : 0))},
+        {.fd = s->wake[0], .events = POLLIN},
+        {.fd = events && !hung_up ? s->master : -1, .events = events},
     };
-    int pr = poll(pfd, 2, -1);
-    if (pr < 0) {
-      if (errno == EINTR)
-        continue;
-      break;
-    }
-    if (pfd[0].revents & POLLIN) {
+    pthread_mutex_unlock(&g_mu);
+    int pr = poll(pfd, 2, hung_up ? HANGUP_RECHECK_MS : -1);
+    int failed = pr < 0 && errno != EINTR;
+    if (pr > 0 && pfd[0].revents) {
       char drain[64];
-      while (read(wake_fd, drain, sizeof drain) > 0) {
+      while (read(pfd[0].fd, drain, sizeof drain) > 0) {
       }
     }
-    if (!master_dead && (pfd[1].revents & (POLLIN | POLLHUP | POLLERR)))
-      master_dead = read_available(s, master, buf, &carry_len);
-    if (!master_dead && (pfd[1].revents & POLLOUT)) {
-      pthread_mutex_lock(&g_mu);
-      if (flush_queue_locked(s) < 0)
-        master_dead = 1;
-      pthread_mutex_unlock(&g_mu);
+    pthread_mutex_lock(&g_mu);
+    if (failed)
+      break;
+    hung_up = 0;
+    if (pr <= 0 || s->master < 0)
+      continue;
+    if (pfd[1].revents & POLLOUT)
+      flush_queue_locked(s);
+    if (s->armed && (pfd[1].revents & POLLIN)) {
+      s->armed = 0;
+      signal_pipe(s->ready);
+    } else if (pfd[1].revents & (POLLHUP | POLLERR)) {
+      hung_up = 1;
     }
   }
-
-  if (carry_len > 0)
-    emit(s, PTY_EVENT_DATA, 0, 0, buf, carry_len);
-  free(buf);
-
-  pthread_mutex_lock(&g_mu);
-  int32_t code = s->exit_code, sig = s->exit_signal;
-  int exited = s->exited;
-  pthread_mutex_unlock(&g_mu);
-  if (exited)
-    emit(s, PTY_EVENT_EXIT, code, sig, NULL, 0);
-
-  pthread_mutex_lock(&g_mu);
-  close(s->master); /* hangs up the session if the child is still alive */
+  if (s->master >= 0)
+    close(s->master); /* hangs up the session if the child is still alive */
   s->master = -1;
+  if (s->armed && !s->released)
+    signal_pipe(s->ready); /* poll failed, and pty_poll reports it */
   s->wq_len = 0;
   s->io_done = 1;
   slot_maybe_free(s);
@@ -953,103 +873,99 @@ static void *waiter_thread(void *arg) {
   return NULL;
 }
 
+/* Caller holds g_mu and no waiter thread owns the child. */
+static void reap_unstarted_child(struct pty_slot *s) {
+  kill(s->pid, SIGKILL);
+  while (waitpid(s->pid, NULL, 0) < 0 && errno == EINTR) {
+  }
+  s->child_gone = 1;
+}
+
 /*
- * Register the event callback and start the threads. Events:
- *   PTY_EVENT_DATA (0): data/len is output, split on UTF-8 boundaries.
- *   PTY_EVENT_EXIT (1): code and signal of the child, delivered once, after
- *                       all output; the last event of the handle.
- * Returns 0 or -errno. On failure no event is ever delivered.
+ * Start the threads. Returns a descriptor that becomes readable once pty_poll,
+ * after it returned 0, has something to return again, or -errno. The caller
+ * reads and closes it. Foreign threads never enter the JS runtime.
  */
-int32_t pty_start(int32_t handle, pty_event_cb cb, void *ctx) {
+int32_t pty_start(int32_t handle) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
   if (!s || s->started || s->released) {
     pthread_mutex_unlock(&g_mu);
     return -EBADF;
   }
-  s->cb = cb;
-  s->ctx = ctx;
+  int ready[2];
+  if (make_pipe(ready, 1) < 0) {
+    int err = errno;
+    reap_unstarted_child(s);
+    pthread_mutex_unlock(&g_mu);
+    return -err;
+  }
+  s->ready = ready[1];
+  s->armed = 1;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_t waiter, io;
   int err = pthread_create(&waiter, &attr, waiter_thread, s);
   if (err == 0) {
+    s->started = 1;
     err = pthread_create(&io, &attr, io_thread, s);
     if (err != 0) {
-      /* Without an io thread nothing reads the master; kill the child and
-       * let the waiter reap it. Count io as done so the slot can be freed. */
+      /* The waiter reaps the child. */
       kill(s->pid, SIGKILL);
       s->io_done = 1;
     }
-    s->started = 1;
-  }
-  pthread_attr_destroy(&attr);
-  pthread_mutex_unlock(&g_mu);
-  return -err;
-}
-
-/* Start only the reaper thread. The JS event loop polls the nonblocking
- * master, so foreign threads never enter the JS runtime. */
-int32_t pty_start_polling(int32_t handle) {
-  pthread_mutex_lock(&g_mu);
-  struct pty_slot *s = slot_get(handle);
-  if (!s || s->started || s->released) {
-    pthread_mutex_unlock(&g_mu);
-    return -EBADF;
-  }
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  pthread_t waiter;
-  int err = pthread_create(&waiter, &attr, waiter_thread, s);
-  pthread_attr_destroy(&attr);
-  if (err == 0) {
-    s->started = 1;
   } else {
-    kill(s->pid, SIGKILL);
-    while (waitpid(s->pid, NULL, 0) < 0 && errno == EINTR) {}
-    s->child_gone = 1;
+    reap_unstarted_child(s);
   }
+  pthread_attr_destroy(&attr);
   pthread_mutex_unlock(&g_mu);
-  return -err;
+  if (err != 0) {
+    close(ready[0]);
+    return -err;
+  }
+  return ready[0];
 }
 
-/* Returns bytes read, zero for no event, or -1 for exit with status filled. */
+/* Returns the number of bytes read, 0 when nothing is left for now, or -1 with
+ * status filled once the child has exited and nothing is left. */
 int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t status[2]) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
-  if (!s || s->released || s->master < 0 || !s->started || s->cb) {
+  if (!s || s->released || s->master < 0 || !s->started) {
     pthread_mutex_unlock(&g_mu);
     return -EBADF;
   }
-  if (!s->exited)
-    flush_queue_locked(s);
-  ssize_t n;
-  do {
-    n = read(s->master, out, len);
-  } while (n < 0 && errno == EINTR);
-  int32_t result = n > 0 ? (int32_t)n : 0;
-  if (n <= 0 && s->exited) {
+  /* Linux returns at most 4 KB per read. */
+  size_t size = 0;
+  while (size < len) {
+    ssize_t n = read(s->master, out + size, len - size);
+    if (n > 0)
+      size += (size_t)n;
+    else if (n == 0 || errno != EINTR)
+      break;
+  }
+  int32_t result = (int32_t)size;
+  if (size == 0 && s->exited) {
     status[0] = s->exit_code;
     status[1] = s->exit_signal;
     close(s->master);
     s->master = -1;
-    s->io_done = 1;
+    wake_io(s);
     result = -1;
+  } else if (size == 0) {
+    s->armed = 1;
+    wake_io(s);
   }
   pthread_mutex_unlock(&g_mu);
   return result;
 }
 
 /*
- * Stop event delivery for handle. After this returns the callback is never
- * invoked again. If the child is still running, the io thread closes the
+ * Give up handle. If the child is still running, the io thread closes the
  * master, which sends SIGHUP to the child's session; the waiter still reaps it.
  */
-void pty_release(int32_t handle, pty_event_cb cb, void *ctx) {
-  (void)cb;
-  (void)ctx;
+void pty_release(int32_t handle) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
   if (s && !s->released) {
@@ -1180,30 +1096,6 @@ int32_t pty_strerror(int32_t code, uint8_t *out, size_t out_len) {
     n = out_len;
   memcpy(out, msg, n);
   return (int32_t)n;
-}
-
-/* Detach the calling process as node's spawn({ detached: true }) does a child,
- * for a worker started by scriptc's fork() (no detached or fd stdio options):
- * start a new session and process group, and append stderr to log_path
- * (created 0600). Returns 0 or -errno; a failing step leaves the steps before
- * it done. */
-int32_t pty_detach_session(const uint8_t *log_path, size_t len) {
-  char *path = copy_span(log_path, len);
-  if (!path)
-    return -ENOMEM;
-  int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
-  int err = fd < 0 ? errno : 0;
-  free(path);
-  if (fd < 0)
-    return -err;
-  if (setsid() < 0) {
-    err = errno;
-    close(fd);
-    return -err;
-  }
-  int rc = dup2(fd, STDERR_FILENO) < 0 ? -errno : 0;
-  close(fd);
-  return rc;
 }
 
 #endif /* !_WIN32 */

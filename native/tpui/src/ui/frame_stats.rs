@@ -49,6 +49,7 @@ pub(crate) fn hud_display_key(ema_us: f32, fps: f64) -> u64 {
 struct HudBankKey {
     ppp_bits: u32,
     atlas_bits: u32,
+    atlas_size: [usize; 2],
     font_size_bits: u32,
     screen_bits: [u32; 4],
     fill: Color32,
@@ -64,13 +65,13 @@ struct HudGlyphQuad {
 
 struct HudBank {
     key: HudBankKey,
-    row_h: f32,
+    pill_rect: Rect,
+    pill_mesh: Mesh,
     /// How far the middle of a digit is below the top of its line.
     digit_mid: f32,
     glyphs: Vec<HudGlyphQuad>,
     ascii_map: [u8; 128],
     mu_idx: u8,
-    pills: Vec<(u32, Rect, Mesh)>, // keyed by width_q = (text_w * 4.0).round() as u32
     last_patch: HudPatchState,
     last_mesh: Option<std::sync::Arc<Mesh>>,
 }
@@ -90,7 +91,7 @@ impl HudBank {
 }
 
 /// Cached per-slot layout metadata enabling bit-exact in-place digit patching when HUD numbers
-/// change without altering pill width or character count.
+/// change without altering the character count.
 #[derive(Clone)]
 pub struct HudPatchState {
     pub display_key: u64,
@@ -134,6 +135,8 @@ fn ensure_hud_bank<'a>(
     let bank_key = HudBankKey {
         ppp_bits,
         atlas_bits,
+        // Glyph UVs are normalized to the atlas size at tessellation time.
+        atlas_size: ctx.fonts(|f| f.font_image_resolution()),
         font_size_bits: font.size.to_bits(),
         screen_bits: [
             screen.min.x.to_bits(),
@@ -148,8 +151,7 @@ fn ensure_hud_bank<'a>(
     let ppp = f32::from_bits(ppp_bits);
     let needs_rebuild = guard.as_ref().is_none_or(|b| b.key != bank_key);
     if needs_rebuild {
-        const ALPHABET: &str = "0123456789., µskmupfot";
-        let mut row_h = 12.0f32;
+        const ALPHABET: &str = "0123456789.- µskmpf";
         let galleys: Vec<(char, std::sync::Arc<egui::Galley>)> = ctx.fonts_mut(|f| {
             let mut char_buf = [0u8; 4];
             ALPHABET
@@ -169,7 +171,6 @@ fn ensure_hud_bank<'a>(
         let mut shapes: Vec<egui::epaint::ClippedShape> = Vec::with_capacity(galleys.len());
         for (idx, (ch, galley)) in galleys.into_iter().enumerate() {
             let advance = galley.size().x;
-            row_h = galley.size().y;
             glyphs.push(HudGlyphQuad {
                 ch,
                 advance,
@@ -207,14 +208,34 @@ fn ensure_hud_bank<'a>(
                 mu_idx = idx as u8;
             }
         }
+        let pill_rect = counter_rect(screen, ppp);
+        let prims = ctx.tessellate(
+            vec![egui::epaint::ClippedShape::new(
+                screen,
+                Shape::Rect(egui::epaint::RectShape::new(
+                    pill_rect,
+                    CornerRadius::same(5),
+                    p.surface1,
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                )),
+            )],
+            ppp,
+        );
+        let mut pill_mesh = Mesh::default();
+        for prim in prims {
+            if let egui::epaint::Primitive::Mesh(pm) = prim.primitive {
+                pill_mesh.append(pm);
+            }
+        }
         *guard = Some(HudBank {
             key: bank_key,
-            row_h,
+            pill_rect,
+            pill_mesh,
             digit_mid: glyphs[0].mesh.calc_bounds().center().y,
             glyphs,
             ascii_map,
             mu_idx,
-            pills: Vec::with_capacity(8),
             last_patch: HudPatchState::default(),
             last_mesh: None,
         });
@@ -222,12 +243,8 @@ fn ensure_hud_bank<'a>(
     guard.as_mut().unwrap()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fill_hud_mesh_into(
-    bank: &mut HudBank,
-    ctx: &egui::Context,
-    p: Palette,
-    screen: Rect,
+    bank: &HudBank,
     ppp: f32,
     label: &str,
     display_key: u64,
@@ -331,41 +348,9 @@ fn fill_hud_mesh_into(
         .map(|g| g.advance)
         .sum();
 
-    let width_q = (text_w * 4.0).round() as u32;
-    let pill_idx = if let Some(idx) = bank.pills.iter().position(|(wq, _, _)| *wq == width_q) {
-        idx
-    } else {
-        let size = Vec2::new(text_w + 14.0, bank.row_h + 4.0);
-        let max = screen.max - Vec2::splat(INSET);
-        let pill_rect = Rect::from_min_max(max - size, max).round_to_pixels(ppp);
-        let prims = ctx.tessellate(
-            vec![egui::epaint::ClippedShape::new(
-                screen,
-                Shape::Rect(egui::epaint::RectShape::new(
-                    pill_rect,
-                    CornerRadius::same(5),
-                    p.surface1,
-                    Stroke::new(1.0, p.border),
-                    egui::StrokeKind::Inside,
-                )),
-            )],
-            ppp,
-        );
-        let mut pill_mesh = Mesh::default();
-        for prim in prims {
-            if let egui::epaint::Primitive::Mesh(pm) = prim.primitive {
-                pill_mesh.append(pm);
-            }
-        }
-        if bank.pills.len() >= 16 {
-            bank.pills.clear();
-        }
-        bank.pills.push((width_q, pill_rect, pill_mesh));
-        bank.pills.len() - 1
-    };
-
-    let (_, pill_rect, ref pill_mesh) = bank.pills[pill_idx];
-    let text_x0 = (pill_rect.left() + 7.0).round_to_pixels(ppp);
+    let pill_rect = bank.pill_rect;
+    let pill_mesh = &bank.pill_mesh;
+    let text_x0 = (pill_rect.right() - 14.0 - text_w).max(pill_rect.left() + 3.0).round_to_pixels(ppp);
     let text_y0 = (pill_rect.center().y - bank.digit_mid).round_to_pixels(ppp);
 
     dst.texture_id = pill_mesh.texture_id;
@@ -448,17 +433,7 @@ pub fn build_fast_hud_shape(
             .take()
             .unwrap_or_else(|| std::sync::Arc::new(Mesh::default()));
         let mesh_mut = std::sync::Arc::make_mut(&mut arc);
-        let pill_rect = fill_hud_mesh_into(
-            bank,
-            ctx,
-            p,
-            screen,
-            ppp,
-            label,
-            display_key,
-            &mut patch,
-            mesh_mut,
-        );
+        let pill_rect = fill_hud_mesh_into(bank, ppp, label, display_key, &mut patch, mesh_mut);
         bank.last_patch = patch;
         bank.last_mesh = Some(std::sync::Arc::clone(&arc));
         (pill_rect, Shape::Mesh(arc))
@@ -489,27 +464,27 @@ pub fn update_hud_mesh_in_place(
         let bank = ensure_hud_bank(&mut guard, ctx, p, screen, ppp_bits, atlas_bits);
         let mut buf = [0u8; 48];
         let label = format_hud_label(&mut buf, ema_us, fps);
-        fill_hud_mesh_into(
-            bank,
-            ctx,
-            p,
-            screen,
-            ppp,
-            label,
-            display_key,
-            patch,
-            dst_mesh,
-        )
+        fill_hud_mesh_into(bank, ppp, label, display_key, patch, dst_mesh)
     })
+}
+
+pub(super) fn counter_rect(screen: Rect, ppp: f32) -> Rect {
+    let max = screen.max - Vec2::splat(INSET);
+    let size = Vec2::new(ui_px(102.0) + 14.0, ui_px(12.0) + 4.0);
+    Rect::from_min_max(max - size, max).round_to_pixels(ppp)
 }
 
 pub fn show_frame_counter(ctx: &egui::Context, state: &AppState) {
     if !state.frame_stats.show_hud {
         return;
     }
-    let p = state.palette;
-    let ema_us = state.frame_stats.ema_cpu_us as f32;
-    let fps = state.frame_stats.theoretical_fps();
+    let mut p = state.palette;
+    if state.vibe.active {
+        p.surface1 = p.surface1.gamma_multiply(0.48);
+        p.border = p.border.gamma_multiply(0.45);
+        p.foreground_extra_muted = p.foreground.gamma_multiply(0.42);
+    }
+    let (ema_us, fps) = state.frame_stats.hud;
 
     let screen = ctx.viewport_rect();
     let (ppp_bits, atlas_bits) = crate::ui::widgets::frame_render_metrics(ctx);
@@ -558,11 +533,14 @@ fn push_u64(buf: &mut [u8; 48], len: &mut usize, mut n: u64) {
 }
 
 fn format_hud_label(buf: &mut [u8; 48], ema_us: f32, fps: f64) -> &str {
+    if ema_us == 0.0 && fps == 0.0 {
+        return "-- µs  -- fps";
+    }
     let mut len = 0usize;
     if ema_us < 999.5 {
         let us = ema_us.round().max(0.0) as u64;
         push_u64(buf, &mut len, us);
-        push_bytes(buf, &mut len, " µs, up to ".as_bytes());
+        push_bytes(buf, &mut len, " µs  ".as_bytes());
     } else {
         let centi_ms = (ema_us / 10.0).round().max(0.0) as u64;
         push_u64(buf, &mut len, centi_ms / 100);
@@ -572,7 +550,7 @@ fn format_hud_label(buf: &mut [u8; 48], ema_us: f32, fps: f64) -> &str {
             &mut len,
             &[b'.', b'0' + (frac / 10) as u8, b'0' + (frac % 10) as u8],
         );
-        push_bytes(buf, &mut len, b" ms, up to ");
+        push_bytes(buf, &mut len, b" ms  ");
     }
     if fps >= 1_000.0 {
         let tenths_k = (fps / 100.0).round().max(0.0) as u64;
@@ -990,6 +968,14 @@ mod tests {
     }
 
     #[test]
+    fn counter_shows_cost_and_rate() {
+        let mut buf = [0; 48];
+        assert_eq!(format_hud_label(&mut buf, 0.0, 0.0), "-- µs  -- fps");
+        assert_eq!(format_hud_label(&mut buf, 232.0, 59.94), "232 µs  60 fps");
+        assert_eq!(format_hud_label(&mut buf, 1110.0, 120.0), "1.11 ms  120 fps");
+    }
+
+    #[test]
     fn in_place_hud_digit_patch_is_bit_exact() {
         let ctx = egui::Context::default();
         ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
@@ -1009,7 +995,12 @@ mod tests {
                 (182.0, 5_494.5),
                 (6110.0, 163.7),
                 (6120.0, 163.4),
+                (999.4, 1000.6),
+                (999.5, 1000.5),
+                (1000.6, 999.4),
+                (100_000.0, 10.0),
             ];
+            let mut fixed = None;
             for (ema_us, fps) in pairs {
                 let r_patched = update_hud_mesh_in_place(
                     &ctx,
@@ -1036,6 +1027,9 @@ mod tests {
                     &mut fresh_mesh,
                 );
                 assert_eq!(r_patched, r_fresh);
+                assert_eq!(r_patched, *fixed.get_or_insert(r_fresh), "{ema_us} µs, {fps} fps");
+                assert!(fresh_mesh.vertices.iter().filter(|v| v.uv != egui::epaint::WHITE_UV)
+                    .all(|v| r_fresh.contains(v.pos)));
                 assert_eq!(patched_mesh.texture_id, fresh_mesh.texture_id);
                 assert_eq!(patched_mesh.indices, fresh_mesh.indices);
                 assert_eq!(patched_mesh.vertices, fresh_mesh.vertices);

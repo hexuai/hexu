@@ -1,8 +1,14 @@
 import { Buffer } from "node:buffer";
 import { EventEmitter } from "node:events";
 import { dlopen, suffix } from "node:ffi";
+import { Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+
+const isWindows = process.platform === "win32";
+// A terminal is read at once when it has been quiet, and this often while it prints, for fewer
+// updates and so that parsing them keeps up.
+const READ_INTERVAL_MS = 10;
 
 let library;
 function ptyFunctions() {
@@ -11,9 +17,11 @@ function ptyFunctions() {
       return: "int32",
       arguments: ["string", "buffer", "uint64", "buffer", "uint64", "string", "uint32", "uint32"],
     },
-    pty_start_polling: { return: "int32", arguments: ["int32"] },
+    ...(isWindows
+      ? { pty_start_polling: { return: "int32", arguments: ["int32"] } }
+      : { pty_start: { return: "int32", arguments: ["int32"] } }),
     pty_poll: { return: "int32", arguments: ["int32", "buffer", "uint32", "buffer"] },
-    pty_release: { return: "void", arguments: ["int32", "pointer", "pointer"] },
+    pty_release: { return: "void", arguments: ["int32"] },
     pty_pid: { return: "int32", arguments: ["int32"] },
     pty_resize: { return: "int32", arguments: ["int32", "uint32", "uint32"] },
     pty_write: { return: "int32", arguments: ["int32", "buffer", "uint64"] },
@@ -62,9 +70,9 @@ export function spawn(file, args, options = {}) {
   const functions = ptyFunctions();
   const handle = functions.pty_spawn_cstr(file, argv, argv.length, environ, environ.length, cwd, cols, rows);
   checkResult(handle, "spawn", functions);
-  const started = functions.pty_start_polling(handle);
+  const started = isWindows ? functions.pty_start_polling(handle) : functions.pty_start(handle);
   if (started < 0) {
-    functions.pty_release(handle, null, null);
+    functions.pty_release(handle);
     checkResult(started, "start", functions);
   }
 
@@ -73,21 +81,26 @@ export function spawn(file, args, options = {}) {
   const output = Buffer.alloc(65536);
   const status = new Int32Array(2);
   let ended = false;
-  const timer = setInterval(() => {
+  const ready = isWindows ? undefined : new Socket({ fd: started, writable: false });
+  ready?.on("data", read);
+  if (isWindows) setTimeout(read, READ_INTERVAL_MS);
+
+  function read() {
     const size = functions.pty_poll(handle, output, output.length, status);
+    if (size > 0 || (size === 0 && isWindows)) setTimeout(read, READ_INTERVAL_MS);
     if (size > 0) {
       const text = decoder.write(output.subarray(0, size));
       if (text) events.emit("data", text);
     } else if (size < 0) {
       ended = true;
-      clearInterval(timer);
-      functions.pty_release(handle, null, null);
+      ready?.destroy();
+      functions.pty_release(handle);
       if (size !== -1) checkResult(size, "poll", functions);
       const tail = decoder.end();
       if (tail) events.emit("data", tail);
       events.emit("exit", { exitCode: status[0], signal: status[1] });
     }
-  }, 10);
+  }
 
   function subscribe(event, listener) {
     events.on(event, listener);

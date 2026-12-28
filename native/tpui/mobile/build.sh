@@ -7,7 +7,7 @@ case "${1:-}" in
     sdk=iphonesimulator
     if [[ $1 == device ]]; then target=aarch64-apple-ios; sdk=iphoneos; fi
     export IPHONEOS_DEPLOYMENT_TARGET=17.0
-    cargo build --locked --release --target "$target"
+    cargo build --manifest-path ../Cargo.toml --locked --release --target "$target" --example tpui_ios
     cd ios
     xcodegen generate
     xcodebuild -project TPUI.xcodeproj -scheme TPUI -configuration Release -sdk "$sdk" \

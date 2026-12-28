@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures how tpui scales and draws the results.
 
-    scripts/tpui-scale-report.py                                 draws docs/tpui-scale.html from docs/tpui-scale.json
+    scripts/tpui-scale-report.py                                 draws docs/tpui-perf.html from docs/tpui-perf.json
     scripts/tpui-scale-report.py --run Original=old Now=new      measures these binaries first, about 100 s for each
 
 Build a binary with `cargo build --profile bench-fast --features bench` in native/tpui. Sizes that were not measured are
@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "docs/tpui-scale.json"
-PAGE = ROOT / "docs/tpui-scale.html"
+DATA = ROOT / "docs/tpui-perf.json"
+PAGE = ROOT / "docs/tpui-perf.html"
 SIZES = [10**k for k in range(12)]
 # Cases that run at the same time, balanced to take about as long.
 GROUPS = [
@@ -58,15 +58,15 @@ METRICS = {
 }
 KEPT = [
     "n", "unit", "ops", "samples", "instructions", "instructions_range", "cycles", "cache_misses", "branch_misses", "cpu_us",
-    "cpu_us_range", "allocs", "alloc_bytes", "peak_extra_bytes", "input_bytes", "skipped",
+    "cpu_us_range", "wall_us", "allocs", "alloc_bytes", "peak_extra_bytes", "input_bytes", "skipped",
 ]
 
 
-def measure(label, binary):
+def measure(label, binary, groups):
     """Runs the groups in parallel, each in a home of its own."""
     began, jobs, cases = time.time(), [], {}
     with tempfile.TemporaryDirectory(prefix="tpui-scale-") as scratch:
-        for i, group in enumerate(GROUPS):
+        for i, group in enumerate(groups):
             home = Path(scratch) / str(i)
             home.mkdir()
             env = {k: v for k, v in os.environ.items() if not k.startswith(("PASEO", "TPUI"))}
@@ -279,13 +279,14 @@ for (const plot of document.querySelectorAll(".plot")) {{
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", nargs="+", metavar="LABEL[@REVISION]=BINARY", default=[], help="measure these binaries, the one to compare with first")
+    ap.add_argument("--cases", nargs="+", default=GROUPS, help="benchmark groups, each a comma-separated list of case prefixes")
     args = ap.parse_args()
     if args.run:
         runs = []
         for spec in args.run:
             label, _, binary = spec.partition("=")
             label, _, revision = label.partition("@")
-            runs.append(measure(label, binary) | {"revision": revision})
+            runs.append(measure(label, binary, args.cases) | {"revision": revision})
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         report = {"date": time.strftime("%Y-%m-%d"), "memory_bytes": memory, "runs": runs}
         DATA.write_text(json.dumps(report, separators=(",", ":")).replace('{"n"', '\n{"n"') + "\n")

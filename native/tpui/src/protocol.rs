@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[path = "line_diff.rs"]
+pub(crate) mod line_diff;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -37,11 +40,32 @@ pub struct ServerFeatures {
 pub struct DaemonConfig {
     pub git: Option<GitSettings>,
     pub tools: Option<ToolSettings>,
+    /// Legacy browser tools setting (`daemon.browserTools.enabled`) kept for older configs/daemons.
+    pub browser_tools: Option<BrowserToolsSettings>,
     pub auto_archive_after_merge: Option<bool>,
     pub idle_runtime_cleanup: Option<bool>,
     pub resume_on_startup: Option<bool>,
     pub resume_prompt: Option<String>,
     pub append_system_prompt: Option<String>,
+}
+
+impl DaemonConfig {
+    /// Folds legacy `browserTools.enabled` into `tools.groups.browser` when the newer field is absent.
+    pub fn normalize(mut self) -> Self {
+        if let Some(legacy_enabled) = self.browser_tools.and_then(|b| b.enabled) {
+            let tools = self.tools.get_or_insert_with(ToolSettings::default);
+            if tools.groups.browser.is_none() {
+                tools.groups.browser = Some(legacy_enabled);
+            }
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BrowserToolsSettings {
+    pub enabled: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1313,16 +1337,38 @@ impl ToolCallDetail {
 
     /// Lines this edit adds and removes.
     pub fn diff_stats(&self) -> (usize, usize) {
-        if let Some(diff) = &self.unified_diff {
-            let count = |sign: char, header: &str| {
-                diff.lines()
-                    .filter(|l| l.starts_with(sign) && !l.starts_with(header))
-                    .count()
-            };
-            return (count('+', "+++"), count('-', "---"));
+        if let Some(diff) = self.unified_diff.as_deref().filter(|d| !d.is_empty()) {
+            let mut in_hunk = false;
+            let (mut added, mut removed) = (0, 0);
+            for line in diff.lines() {
+                if line.starts_with("diff --git ") {
+                    in_hunk = false;
+                    continue;
+                }
+                if line.starts_with("@@") {
+                    in_hunk = true;
+                    continue;
+                }
+                if !in_hunk && (line.starts_with("+++") || line.starts_with("---")) {
+                    continue;
+                }
+                match line.as_bytes().first() {
+                    Some(b'+') => added += 1,
+                    Some(b'-') => removed += 1,
+                    _ => {}
+                }
+            }
+            return (added, removed);
         }
-        let lines = |text: &Option<String>| text.as_deref().map_or(0, |t| t.lines().count());
-        (lines(&self.new_string), lines(&self.old_string))
+        match (self.old_string.as_deref(), self.new_string.as_deref()) {
+            (Some(old), Some(new)) if !old.is_empty() && !new.is_empty() => {
+                line_diff::unified_diff_stats(old, new)
+            }
+            (old, new) => {
+                let count = |text: Option<&str>| text.map_or(0, |t| t.lines().count());
+                (count(new), count(old))
+            }
+        }
     }
 }
 
@@ -1770,8 +1816,62 @@ impl ScheduleSummary {
     }
 }
 
+/// All Paseo browser automation commands advertised by the embedded tpui browser host.
+pub const BROWSER_AUTOMATION_COMMANDS: &[&str] = &[
+    "list_tabs",
+    "new_tab",
+    "snapshot",
+    "click",
+    "fill",
+    "wait",
+    "type",
+    "keypress",
+    "navigate",
+    "back",
+    "forward",
+    "reload",
+    "screenshot",
+    "upload",
+    "select",
+    "hover",
+    "drag",
+    "logs",
+    "evaluate",
+    "scroll",
+    "resize",
+    "close_tab",
+];
+
 /// Outbound JSON message builders.
-pub fn build_hello(client_id: &str, password: Option<&str>) -> String {
+pub fn build_hello(
+    client_id: &str,
+    password: Option<&str>,
+    browser_host: Option<(&str, &str)>,
+) -> String {
+    let mut capabilities = json!({
+        "hello_rejection": true,
+        "evolvable_hello_rejection": true,
+        "explicit_event_subscriptions": true,
+        "selective_agent_timeline": true,
+        "owned_subscriptions": true,
+        "all_providers": true,
+        "projectless_workspaces": true,
+        "workspace_waiting_status": true,
+        "background_agents": true,
+        "timeline_notifications": true,
+        "timeline_replacement_invalidation": true,
+        "timeline_rewind_operations": true,
+        "timeline_provider_switches": true,
+        "custom_mode_icons": true
+    });
+    if let Some((label, instance_id)) = browser_host {
+        capabilities["browser_host"] = json!({
+            "hostKind": "desktop app",
+            "label": label,
+            "instanceId": instance_id,
+            "supportedCommands": BROWSER_AUTOMATION_COMMANDS,
+        });
+    }
     let mut msg = json!({
         "type": "hello",
         "clientId": client_id,
@@ -1792,22 +1892,7 @@ pub fn build_hello(client_id: &str, password: Option<&str>) -> String {
                 "linux"
             }
         },
-        "capabilities": {
-            "hello_rejection": true,
-            "evolvable_hello_rejection": true,
-            "explicit_event_subscriptions": true,
-            "selective_agent_timeline": true,
-            "owned_subscriptions": true,
-            "all_providers": true,
-            "projectless_workspaces": true,
-            "workspace_waiting_status": true,
-            "background_agents": true,
-            "timeline_notifications": true,
-            "timeline_replacement_invalidation": true,
-            "timeline_rewind_operations": true,
-            "timeline_provider_switches": true,
-            "custom_mode_icons": true
-        }
+        "capabilities": capabilities
     });
     if let Some(pw) = password
         && !pw.is_empty()
@@ -1815,6 +1900,26 @@ pub fn build_hello(client_id: &str, password: Option<&str>) -> String {
         msg["auth"] = json!({ "kind": "password", "password": pw });
     }
     msg.to_string()
+}
+
+/// Registers this window as a Paseo browser automation host on daemons with `owned_subscriptions`.
+pub fn build_browser_host_register(request_id: &str, label: &str, instance_id: &str) -> String {
+    wrap_session(json!({
+        "type": "browser.host.register.request",
+        "requestId": request_id,
+        "hostKind": "desktop app",
+        "label": label,
+        "instanceId": instance_id,
+        "supportedCommands": BROWSER_AUTOMATION_COMMANDS,
+    }))
+}
+
+/// Sends a browser automation command response back to the daemon.
+pub fn build_browser_automation_response(payload: Value) -> String {
+    wrap_session(json!({
+        "type": "browser.automation.execute.response",
+        "payload": payload,
+    }))
 }
 
 pub fn wrap_session(message: Value) -> String {

@@ -18,17 +18,20 @@ name = "tpui_appkit"
 path = "macos/bridge.rs"
 crate-type = ["staticlib"]
 
+[[example]]
+name = "tpui_ios"
+path = "mobile/ios/bridge.rs"
+crate-type = ["staticlib"]
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.192"
 
 [dependencies]
 egui = { version = "0.38.1", features = ["default_fonts"] }
-eframe = { version = "0.38.1", features = ["glow", "wayland", "x11"] }
 egui_extras = { version = "0.38.1", features = ["svg", "image", "file", "http"] }
 resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 merman = { version = "0.14.0", features = ["parity-svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-arboard = { version = "3.7.0", features = ["wayland-data-control", "image-data"] }
 base64 = "0.23.1"
 pulldown-cmark = "0.13.6"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
@@ -40,7 +43,7 @@ fastframe-scroll = { git = "https://github.com/crmne/fastframe", branch = "main"
 fastframe-icons = { git = "https://github.com/crmne/fastframe", branch = "main" }
 fastframe-ui = { git = "https://github.com/crmne/fastframe", branch = "main" }
 
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3.34"
 crossbeam-channel = "0.5.17"
@@ -50,6 +53,17 @@ jiff = "1.1.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 log = "0.4.35"
 env_logger = "0.11.13"
+percent-encoding = "2"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
+url = "2"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+arboard = { version = "3.7.0", features = ["wayland-data-control", "image-data"] }
+eframe = { version = "0.38.1", features = ["glow"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "links", "system_fonts", "wgpu"] }
+raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6.2"

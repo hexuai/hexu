@@ -749,13 +749,13 @@ fn plugin_ui_picker(
             &covers
         },
         width: Some(ui_row(108.0)),
-        menu_width: 260.0,
+        menu_width: 340.0,
         ..Default::default()
     };
     let compiled = if config.experimental_aot_plugins {
         "Compiled code"
     } else {
-        "Turned off below"
+        "Compiled plugins are off"
     };
     let choices = [
         (PluginUiMode::BuiltIn, "Part of this app", builtin.is_some()),
@@ -1944,8 +1944,6 @@ mod tests {
 
     impl Section {
         fn new() -> Self {
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
             let plugin = PluginListItem {
                 id: "paseo-alias".into(),
                 name: Some("Alias".into()),
@@ -1953,10 +1951,16 @@ mod tests {
                 status: "running".into(),
                 ..Default::default()
             };
+            Self::with_settings(AppConfig::default(), [plugin])
+        }
+
+        fn with_settings(config: AppConfig, plugins: [PluginListItem; 1]) -> Self {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
             let mut section = Self {
                 ctx,
-                plugins: [plugin],
-                config: AppConfig::default(),
+                plugins,
+                config,
                 controls: Vec::new(),
                 actions: Vec::new(),
                 changed: false,
@@ -2033,6 +2037,77 @@ mod tests {
         section.click("No UI");
         assert_eq!(section.config.plugin_ui_mode("paseo-alias"), PluginUiMode::Off);
         assert!(section.changed && section.actions.is_empty());
+    }
+
+    #[test]
+    fn plugin_controls_stay_independent_after_settings_reload() {
+        let id = "paseo-alias";
+        let reload = |section: &Section| {
+            let json = serde_json::to_string(&section.config).unwrap();
+            let config = serde_json::from_str(&json).unwrap();
+            Section::with_settings(config, section.plugins.clone())
+        };
+
+        let mut section = Section::new();
+        let plugin_dir =
+            std::env::temp_dir().join(format!("tpui-settings-plugin-{}", std::process::id()));
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("index.client.ts"), "").unwrap();
+        section.plugins[0].path = plugin_dir.to_str().unwrap().into();
+        section.pass(Vec::new());
+
+        section.click("Run compiled plugins");
+        let mut section = reload(&section);
+        assert!(section.config.experimental_aot_plugins);
+        assert!(section.config.builtin_plugin_uis.uses_builtin_for(id));
+
+        section.click("Built-in UI");
+        section.click("Plugin UI");
+        let mut section = reload(&section);
+        assert!(section.config.uses_compiled_plugin_ui(id));
+        assert!(section.controls.iter().any(|(name, _)| name == "Plugin UI"));
+
+        section.click("Run compiled plugins");
+        let mut section = reload(&section);
+        assert!(!section.config.experimental_aot_plugins);
+        assert!(!section.config.uses_compiled_plugin_ui(id));
+        assert!(!section.config.builtin_plugin_uis.uses_builtin_for(id));
+        assert!(section.controls.iter().any(|(name, _)| name == "Plugin UI"));
+
+        section.click("Run compiled plugins");
+        section.click("Plugin UI");
+        section.click("No UI");
+        let mut section = reload(&section);
+        assert!(section.config.experimental_aot_plugins);
+        assert!(!section.config.uses_compiled_plugin_ui(id));
+        assert!(!section.config.builtin_plugin_uis.uses_builtin_for(id));
+        assert!(section.controls.iter().any(|(name, _)| name == "No UI"));
+
+        section.click("Alias");
+        assert!(matches!(
+            &section.actions[..],
+            [PluginAction::SetEnabled(plugin_id, false)] if plugin_id == id
+        ));
+        assert!(!section.changed);
+        section.plugins[0].enabled = false;
+        section.plugins[0].status = "disabled".into();
+        let mut section = reload(&section);
+        section.click("Alias");
+        assert!(matches!(
+            &section.actions[..],
+            [PluginAction::SetEnabled(plugin_id, true)] if plugin_id == id
+        ));
+        assert!(!section.changed);
+
+        section.click("No UI");
+        section.click("Built-in UI");
+        section.click("Run compiled plugins");
+        let section = reload(&section);
+        std::fs::remove_file(plugin_dir.join("index.client.ts")).unwrap();
+        std::fs::remove_dir(plugin_dir).unwrap();
+        assert!(!section.config.experimental_aot_plugins);
+        assert!(section.config.builtin_plugin_uis.uses_builtin_for(id));
+        assert!(section.controls.iter().any(|(name, _)| name == "Built-in UI"));
     }
 
     #[test]

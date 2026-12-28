@@ -95,7 +95,9 @@ def render(data):
     ]
     style = "body{margin:0 auto;max-width:1240px;padding:20px;background:#fff;color:#191919;font:15px/1.5 system-ui,sans-serif}h1{font-size:22px}h2{font-size:18px;margin-top:32px}svg{display:block;width:100%;height:auto}svg text{font:11px ui-monospace,monospace;fill:#191919;pointer-events:none}g:hover rect{stroke:#191919}"
     body = "".join(f"<h2>{t}</h2><p>{html.escape(p)}</p>{svg}" for t, p, svg in parts)
-    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Porffor daemon flamegraphs</title><style>{style}</style></head><body><h1>Paseo daemon worker, user instructions</h1><p>{html.escape(data["note"])}</p>{body}</body></html>\n'
+    title = html.escape(data.get("title", "Porffor daemon flamegraphs"))
+    heading = html.escape(data.get("title", "Paseo daemon worker, user instructions"))
+    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{title}</title><style>{style}</style></head><body><h1>{heading}</h1><p>{html.escape(data["note"])}</p>{body}</body></html>\n'
 
 
 def main():
@@ -103,6 +105,7 @@ def main():
     for option in ("--before", "--after", "--from-json", "--out-json"):
         ap.add_argument(option)
     ap.add_argument("--note", default="One sample per 1,000,003 user instructions of the daemon worker under scripts/porffor-load.mjs.")
+    ap.add_argument("--title")
     ap.add_argument("--out-html", required=True)
     args = ap.parse_args()
     if args.from_json:
@@ -115,6 +118,8 @@ def main():
             data[k] = prune(data[k], least)
     else:
         ap.error("--before and --after, or --from-json")
+    if args.title:
+        data["title"] = args.title
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(data, separators=(",", ":")) + "\n")
     Path(args.out_html).write_text(render(data))

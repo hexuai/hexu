@@ -114,6 +114,7 @@ fn show_sections(
         (Icon::FileDiff, "Changes", ExplorerTab::Changes),
         (Icon::Folder, "Files", ExplorerTab::Files),
         (Icon::SquareTerminal, "Terminals", ExplorerTab::Terminals),
+        (Icon::Globe, "Browser", ExplorerTab::Browser),
     ] {
         let stats = if tab == ExplorerTab::Changes { changed_lines(state) } else { (0, 0) };
         if link_row(ui, p, icon, label, stats) {

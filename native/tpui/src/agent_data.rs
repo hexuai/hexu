@@ -140,6 +140,9 @@ pub struct Listing {
     /// What each provider takes, the most first.
     pub totals: Vec<(&'static str, u64)>,
     pub progress: Progress,
+    pub scan_failed: bool,
+    pub history_issue: Option<&'static str>,
+    pub unavailable_sessions: Vec<&'static str>,
 }
 
 struct Run {
@@ -154,6 +157,7 @@ pub struct AgentData {
     pub revision: u64,
     run: Option<Run>,
     ended: Option<Instant>,
+    server: Option<String>,
     /// Held by the run.
     index: Arc<Mutex<Index>>,
 }
@@ -167,6 +171,14 @@ impl AgentData {
     /// Takes the newest listing, and starts a run when the last one is old. Call it on every frame
     /// that shows the listing, and [`Self::stop`] on others.
     pub fn update(&mut self, state: &AppState, ctx: &egui::Context) {
+        let server = match &state.connection {
+            ConnectionState::Connected(info) => Some(info.server_id.as_str()),
+            _ => None,
+        };
+        if self.server.as_deref() != server {
+            self.reset_host();
+            self.server = server.map(str::to_owned);
+        }
         if let Some(run) = &self.run {
             loop {
                 match run.listings.try_recv() {
@@ -197,20 +209,23 @@ impl AgentData {
             is_first: self.latest.is_none(),
         };
         let places = places::places(state);
-        let server = match &state.connection {
-            ConnectionState::Connected(info) => Some(info.server_id.clone()),
-            _ => None,
-        };
+        let server = self.server.clone();
         let (index, ctx) = (Arc::clone(&self.index), ctx.clone());
         let spawned = std::thread::Builder::new().name("paseo-agent-data".into()).spawn(move || {
             let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+            if worker.stopped() {
+                drop(worker);
+                ctx.request_repaint();
+                return;
+            }
             if index.rules != RULES {
                 *index = Index::load();
             }
             if !worker.is_first {
                 perf::make_thread_idle();
             }
-            if worker.run(&mut index, &Known::load(places, server.as_deref())) {
+            let known = Known::load(places, server.as_deref());
+            if worker.run(&mut index, &known) {
                 index.save();
             }
             drop(worker);
@@ -221,6 +236,10 @@ impl AgentData {
             Ok(_) => self.run = Some(Run { listings, stop }),
             Err(error) => {
                 log::warn!("cannot list the data of agents: {error}");
+                let listing = self.latest.get_or_insert_with(Listing::default);
+                listing.scan_failed = true;
+                listing.progress = Progress::Idle;
+                self.revision += 1;
                 self.ended = Some(Instant::now());
             }
         }
@@ -230,6 +249,15 @@ impl AgentData {
         if let Some(run) = &self.run {
             run.stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    pub fn reset_host(&mut self) {
+        self.stop();
+        self.run = None;
+        self.latest = None;
+        self.ended = None;
+        self.server = None;
+        self.revision += 1;
     }
 
     #[cfg(test)]
@@ -295,6 +323,7 @@ pub struct Known {
     pub projects: Places,
     /// The agent of a session, and its title.
     pub agents: HashMap<String, (String, String)>,
+    pub history_issue: Option<&'static str>,
 }
 
 fn uuid_in(text: &str) -> Option<&str> {
@@ -322,11 +351,13 @@ fn session_id(handle: &str) -> Option<String> {
 
 impl Known {
     fn load(places: Places, server: Option<&str>) -> Self {
-        let mut known = Self { projects: places::with_worktrees(places), agents: HashMap::new() };
-        if let Ok(history) = History::open(server)
-            && let Err(error) = known.read(&history)
-        {
-            log::warn!("cannot read which agents sessions are from: {error}");
+        let mut known = Self { projects: places::with_worktrees(places), ..Self::default() };
+        if server.is_some() {
+            known.history_issue = History::open(server)
+                .and_then(|history| {
+                    known.read(&history).map_err(|_| "Paseo's history could not be read.")
+                })
+                .err();
         }
         if let Some(home) = places::paseo_home() {
             known.adopt_siblings(&home.join("worktrees"));
@@ -537,7 +568,11 @@ type Rows = HashMap<String, Row>;
 
 /// Reads id, title, folder and parent of sessions with the first of `queries` that the database
 /// knows. Their layout differs between versions.
-fn read_rows(file: &Path, queries: &[&str], folder: impl Fn(String) -> Option<String>) -> Rows {
+fn read_rows(
+    file: &Path,
+    queries: &[&str],
+    folder: impl Fn(String) -> Option<String>,
+) -> Option<Rows> {
     let read = |query: &&str| -> rusqlite::Result<Rows> {
         let db = History::connect(file)?;
         let mut query = db.prepare(query)?;
@@ -554,20 +589,12 @@ fn read_rows(file: &Path, queries: &[&str], folder: impl Fn(String) -> Option<St
         }
         Ok(found)
     };
-    if !file.is_file() {
-        return Rows::new();
+    match file.metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Rows::new()),
+        Ok(meta) if meta.is_file() => {}
+        _ => return None,
     }
-    let mut problem = None;
-    for query in queries {
-        match read(query) {
-            Ok(rows) => return rows,
-            Err(error) => problem = Some(error),
-        }
-    }
-    if let Some(error) = problem {
-        log::warn!("cannot read the sessions in {}: {error}", file.display());
-    }
-    Rows::new()
+    queries.iter().find_map(|query| read(query).ok())
 }
 
 /// A session, or a part of one that a subagent left.
@@ -585,6 +612,7 @@ struct Part {
 struct Collector<'a> {
     homes: &'a [(&'static str, PathBuf)],
     items: Vec<Item>,
+    unavailable_sessions: Vec<&'static str>,
     /// Accounts can share a folder through links.
     seen: HashSet<PathBuf>,
     /// See [`Folders::renamed`].
@@ -593,7 +621,28 @@ struct Collector<'a> {
 
 impl<'a> Collector<'a> {
     fn new(homes: &'a [(&'static str, PathBuf)]) -> Self {
-        Self { homes, items: Vec::new(), seen: HashSet::new(), renamed: Vec::new() }
+        Self {
+            homes,
+            items: Vec::new(),
+            unavailable_sessions: Vec::new(),
+            seen: HashSet::new(),
+            renamed: Vec::new(),
+        }
+    }
+
+    fn session_rows(
+        &mut self,
+        provider: &'static str,
+        file: &Path,
+        queries: &[&str],
+        folder: impl Fn(String) -> Option<String>,
+    ) -> Rows {
+        read_rows(file, queries, folder).unwrap_or_else(|| {
+            if !self.unavailable_sessions.contains(&provider) {
+                self.unavailable_sessions.push(provider);
+            }
+            Rows::new()
+        })
     }
 
     /// `dir` with links followed, the first time it is asked for.
@@ -789,14 +838,18 @@ impl<'a> Collector<'a> {
                 name.strip_prefix("state_")?.strip_suffix(".sqlite")?.parse::<u32>().ok()
             };
             let names = entries_of(home).into_iter().map(|(name, ..)| name);
-            let newest = names.max_by_key(|name| version(name)).unwrap_or_default();
+            let newest = names
+                .filter_map(|name| version(&name).map(|version| (version, name)))
+                .max_by_key(|(version, _)| *version);
             let queries = [
                 "SELECT id, substr(coalesce(nullif(name, ''), nullif(title, ''), first_user_message), 1, 400),
                         cwd, parent_thread_id
                  FROM threads LEFT JOIN thread_spawn_edges ON child_thread_id = id",
                 "SELECT id, substr(title, 1, 400), cwd, NULL FROM threads",
             ];
-            let rows = read_rows(&home.join(newest), &queries, Some);
+            let rows = newest.map_or_else(Rows::new, |(_, name)| {
+                self.session_rows("codex", &home.join(name), &queries, Some)
+            });
             self.add_sessions("codex", &rows, parts);
         }
         self.memories("codex", &home.join("memories"), None);
@@ -835,7 +888,8 @@ impl<'a> Collector<'a> {
         };
         let queries = ["SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
                                parent_conversation_id FROM conversation_summaries"];
-        let rows = read_rows(&home.join("conversation_summaries.db"), &queries, folder);
+        let rows =
+            self.session_rows("antigravity", &home.join("conversation_summaries.db"), &queries, folder);
         self.add_sessions("antigravity", &rows, parts.into_values().collect());
         self.memories("antigravity", &home.join("knowledge"), None);
     }
@@ -891,7 +945,7 @@ impl<'a> Collector<'a> {
         let columns = "id, title, directory, parent_id";
         let queries = ["session_v2", "session"].map(|table| format!("SELECT {columns} FROM {table}"));
         let queries: Vec<&str> = queries.iter().map(String::as_str).collect();
-        let rows = read_rows(&file, &queries, Some);
+        let rows = self.session_rows("opencode", &file, &queries, Some);
         let times = ["session_v2", "session"].map(|table| {
             format!("SELECT id, time_updated / 1000, time_archived IS NOT NULL FROM {table}")
         });
@@ -1101,7 +1155,13 @@ fn arrange(items: &[Item], index: &Index, known: &Known, folders: &mut Folders) 
     groups.sort_by_key(|group| Reverse(group.bytes));
     let mut totals: Vec<_> = totals.into_iter().filter(|(_, bytes)| *bytes > 0).collect();
     totals.sort_by_key(|(provider, bytes)| (Reverse(*bytes), *provider));
-    Listing { items: listed, groups, totals, progress: Progress::Idle }
+    Listing {
+        items: listed,
+        groups,
+        totals,
+        history_issue: known.history_issue,
+        ..Listing::default()
+    }
 }
 
 struct Worker {
@@ -1142,14 +1202,22 @@ impl Worker {
             if is_due && !collector.items.is_empty() {
                 folders.renamed.clone_from(&collector.renamed);
                 let listing = arrange(&collector.items, index, known, &mut folders);
-                self.send(Listing { progress: Progress::Listing, ..listing });
+                self.send(Listing {
+                    progress: Progress::Listing,
+                    unavailable_sessions: collector.unavailable_sessions.clone(),
+                    ..listing
+                });
                 reported = Some(Instant::now());
             }
         }
         let items = collector.items;
         folders.renamed = collector.renamed;
         let mut report = |items: &[Item], index: &Index, progress: Progress| {
-            self.send(Listing { progress, ..arrange(items, index, known, &mut folders) });
+            self.send(Listing {
+                progress,
+                unavailable_sessions: collector.unavailable_sessions.clone(),
+                ..arrange(items, index, known, &mut folders)
+            });
         };
         index.keep_only(&items);
         if self.is_first {
@@ -1188,7 +1256,7 @@ impl Worker {
             let Some(about) = about else { return false };
             let item = due[at];
             let about = about.unwrap_or_else(|error| {
-                log::warn!("cannot read {}: {error}", item.path);
+                log::warn!("cannot read agent data file: {}", error.kind());
                 About::default()
             });
             let (bytes, modified) = (item.files.unwrap_or(0), item.modified);
@@ -1304,7 +1372,7 @@ mod tests {
             }
             let Collector { items, renamed, .. } = collector;
             let mut folders = Folders { renamed, ..Folders::default() };
-            let known = Known { projects: known, agents: HashMap::new() };
+            let known = Known { projects: known, ..Known::default() };
             let mut ignore = |_: &[Item], _: &Index, _: Progress| {};
             worker.read(&items, index, &mut ignore);
             worker.measure(&items, index, &mut ignore);
@@ -1320,6 +1388,51 @@ mod tests {
 
     fn find<'a>(listing: &'a Listing, id: &str) -> &'a Item {
         listing.items.iter().find(|item| item.id == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn host_reset_discards_pending_listings() {
+        let (tx, listings) = crossbeam_channel::bounded(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut state = AppState::new(
+            "ws://127.0.0.1:1/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        state.agent_data = AgentData {
+            latest: Some(Listing::default()),
+            revision: 5,
+            run: Some(Run { listings, stop: Arc::clone(&stop) }),
+            ended: Some(Instant::now()),
+            server: Some("old-host".into()),
+            ..AgentData::default()
+        };
+        tx.send(Listing::default()).unwrap();
+
+        state.clear_host_state();
+
+        let data = &state.agent_data;
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(tx.try_send(Listing::default()).is_err());
+        assert!(data.listing().is_none());
+        assert!(data.ended.is_none());
+        assert_eq!(data.revision, 6);
+    }
+
+    #[test]
+    fn missing_and_unreadable_session_databases_are_distinct() {
+        let temp = Temp::new("unreadable-sessions");
+        let mut collector = Collector::new(&[]);
+        collector.opencode(&temp.0);
+        assert!(collector.unavailable_sessions.is_empty());
+
+        temp.write("opencode.db", "invalid database");
+        collector.opencode(&temp.0);
+        assert_eq!(collector.unavailable_sessions, ["opencode"]);
+        assert!(collector.items.is_empty());
     }
 
     #[test]
@@ -1452,7 +1565,7 @@ mod tests {
         let folders = [("/w/app", "/w/app"), ("/p/worktrees/k1/fix", "/w/app")];
         let mut known = Known {
             projects: folders.map(|(folder, project)| (folder.to_owned(), project.to_owned())).into(),
-            agents: HashMap::new(),
+            ..Known::default()
         };
         known.adopt_siblings(Path::new("/p/worktrees"));
         assert_eq!(project_of(&known.projects, "/w/app/sub"), Some("/w/app"));
@@ -1578,7 +1691,7 @@ mod tests {
     #[test]
     fn a_session_takes_the_title_of_its_agent() {
         let agents = HashMap::from([("s".to_owned(), ("a1".to_owned(), "Named in Paseo".to_owned()))]);
-        let known = Known { projects: Places::new(), agents };
+        let known = Known { projects: Places::new(), agents, ..Known::default() };
         let items = [item(Kind::Session, "codex", "s", Some("/w/none"), 5), item(Kind::Memory, "codex", "s", None, 1)];
         let listing = arrange(&items, &Index::default(), &known, &mut Folders::default());
         let one = &listing.items[0];

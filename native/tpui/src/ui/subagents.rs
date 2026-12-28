@@ -398,6 +398,11 @@ mod tests {
         state.rebuild_sorted_agents();
         state.select_agent("main".into());
 
+        let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+
         let p = state.palette;
         let mut picked = None;
         let mut pills = |ui: &mut Ui| {
@@ -414,7 +419,12 @@ mod tests {
         let (ctx, _) = test_ctx_and_state();
         let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
         assert!(click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
-        assert_eq!(state.subagents.of("main"), ["busy"]);
+        assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+            command,
+            crate::client::UiCommand::Archive(crate::client::ArchiveTarget::Agent(id))
+                if id == "done"
+        )));
+        assert_eq!(state.subagents.of("main").len(), 2);
         assert!(!click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
 
         let (ctx, _) = test_ctx_and_state();

@@ -1366,7 +1366,7 @@ export function Select(props) {
     });
   }
   if (options.length === 0 && props && typeof props.search === "function") {
-    const ckey = __activePath + ":" + valueId;
+    const ckey = __activePath + ":" + (__hostInput.agentId || "") + ":" + valueId;
     const cached = __comboboxCache[ckey];
     if (Array.isArray(cached)) {
       for (let i = 0; i < cached.length; i++) {
@@ -1395,7 +1395,18 @@ export function Select(props) {
           if (!Array.isArray(items)) return;
           const prev = __comboboxCache[ckey];
           __comboboxCache[ckey] = items;
-          if (!prev || prev.length !== items.length) {
+          let changed = !prev || prev.length !== items.length;
+          if (!changed) {
+            for (let i = 0; i < items.length; i++) {
+              const a = prev[i];
+              const b = items[i];
+              if (!a || !b || a.id !== b.id || a.label !== b.label || a.description !== b.description) {
+                changed = true;
+                break;
+              }
+            }
+          }
+          if (changed) {
             __comboboxDirty = true;
           }
         };
@@ -2353,7 +2364,7 @@ export function __paseo_render_frame() {
       params: parsedInput.params || {},
       theme: useTheme(),
       host: { id: "local", label: "Local Daemon", status: "connected" },
-      layout: { compact: !!(parsedInput.layout && parsedInput.layout.compact), platform: "web" },
+      layout: { compact: !!(parsedInput.layout && parsedInput.layout.compact), platform: "native" },
       currentScreen: parsedInput.currentScreen || null,
       openScreen(opts) {
         if (opts && opts.screenId) {

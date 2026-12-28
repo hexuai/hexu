@@ -127,7 +127,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 59] = [
+    const ALL: [Self; 60] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -161,6 +161,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Terminals),
+        Self::ExplorerTab(ExplorerTab::Browser),
         Self::NextTab,
         Self::PrevTab,
         Self::FocusComposer,
@@ -282,7 +283,7 @@ impl Command {
             Self::SplitHorizontal => "Split pane horizontally (side-by-side)",
             Self::SplitVertical => "Split pane vertically (stacked)",
             Self::CloseSplitPane => "Close current split pane",
-            Self::UnsplitAll => "Exit split view",
+            Self::UnsplitAll => "Unsplit (exit split view)",
             Self::NextSplitPane => "Focus next split pane",
             Self::PrevSplitPane => "Focus previous split pane",
             Self::ToggleBroadcastAll => "Toggle multi-send to all tabs",
@@ -302,6 +303,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Terminals) => "Explorer: terminals",
+            Self::ExplorerTab(ExplorerTab::Browser) => "Explorer: browser",
             Self::NextTab => "Next tab",
             Self::PrevTab => "Previous tab",
             Self::FocusComposer => "Focus message box",
@@ -354,7 +356,7 @@ impl Command {
             Self::SplitHorizontal => "split pane columns right left side by side tab",
             Self::SplitVertical => "split pane rows down top bottom stacked tab",
             Self::CloseSplitPane => "pane unsplit close",
-            Self::UnsplitAll => "single pane maximize close split",
+            Self::UnsplitAll => "unsplit exit single pane maximize close split",
             Self::NextSplitPane => "pane switch cycle focus split",
             Self::PrevSplitPane => "pane switch cycle focus split",
             Self::ToggleBroadcastAll => "broadcast multi send multiple tabs message all",
@@ -374,6 +376,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Terminals) => "shell console bash",
+            Self::ExplorerTab(ExplorerTab::Browser) => "web browser tab preview url page",
             Self::NextTab => "switch forward",
             Self::PrevTab => "switch back",
             Self::FocusComposer => "input prompt chat type",
@@ -434,6 +437,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Terminals) => Icon::SquareTerminal,
+            Self::ExplorerTab(ExplorerTab::Browser) => Icon::Globe,
             Self::NextTab => Icon::ArrowRight,
             Self::PrevTab => Icon::ArrowLeft,
             Self::FocusComposer => Icon::MessageSquare,
@@ -465,7 +469,8 @@ impl Command {
             Self::NewWorkspace => "Ctrl+N",
             Self::NewAgentInWorkspace => "Ctrl+T",
             Self::CloseTab => "Ctrl+W",
-            Self::CloseSplitPane => "Ctrl+Alt+W",
+            Self::CloseSplitPane => "Ctrl+Shift+W",
+            Self::UnsplitAll => "Ctrl+Alt+\\",
             Self::SplitHorizontal => "Ctrl+\\",
             Self::SplitVertical => "Ctrl+Shift+\\",
             Self::NextSplitPane => "Ctrl+]",
@@ -526,6 +531,9 @@ impl Command {
             )),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
+            }
+            Self::ExplorerTab(ExplorerTab::Browser) if !state.browser.tabs.is_empty() => {
+                Some((format!("{} open", state.browser.tabs.len()), false))
             }
             Self::ToggleSidebar if state.show_left_sidebar && !state.focus_mode => {
                 Some(("Shown".into(), false))
