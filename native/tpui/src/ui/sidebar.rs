@@ -1370,6 +1370,19 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .accent(state.update_ready)
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
+    x -= 30.0;
+    let yolo_tip = if state.yolo_mode {
+        "YOLO mode is on. Auto-approves agent approval requests. Click to turn off."
+    } else {
+        "YOLO mode. Auto-approve agent approval requests."
+    };
+    if IconButton::new(Icon::Zap, yolo_tip)
+        .warning(state.yolo_mode)
+        .show_at(ui, p, Pos2::new(x, cy), id.with("yolo"))
+        .clicked()
+    {
+        state.request_toggle_yolo_mode();
+    }
 
     let host = Rect::from_min_max(
         Pos2::new(bar.left() + ROW_INSET_X, cy - ui_row(28.0) * 0.5),
@@ -1408,7 +1421,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     let style = SelectStyle {
         dot: Some(dot),
         tooltip: &tip,
-        max_text_width: max_width - 52.0,
+        max_text_width: (max_width - 52.0).max(0.0),
         menu_width: 220.0,
         ..Default::default()
     };

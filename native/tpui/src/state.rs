@@ -1397,6 +1397,12 @@ pub struct AppState {
     pub busy_total: f32,
 
     pub on_agents: OnAgents,
+    /// Automatically approves agent approval requests while active.
+    pub yolo_mode: bool,
+    /// Shows the warning dialog before turning YOLO mode on.
+    pub yolo_confirm_open: bool,
+    /// `(agent_id, request_id)` pairs already auto-approved and awaiting daemon resolution.
+    yolo_approved: HashSet<(String, String)>,
     /// An update that a restart puts to use.
     pub update_ready: bool,
     pub restart_requested: bool,
@@ -1532,6 +1538,9 @@ impl AppState {
             busy_workspaces: HashMap::new(),
             busy_total: 0.0,
             on_agents: OnAgents::OpenFirst,
+            yolo_mode: false,
+            yolo_confirm_open: false,
+            yolo_approved: HashSet::new(),
             update_ready: false,
             restart_requested: false,
             build_time: None,
@@ -2851,6 +2860,22 @@ impl AppState {
                         }
                         self.agents.insert(entry.snapshot.id.clone(), entry);
                     }
+                    if self.yolo_mode {
+                        let live: HashSet<(String, String)> = self
+                            .agents
+                            .iter()
+                            .flat_map(|(aid, entry)| {
+                                entry
+                                    .snapshot
+                                    .pending_permissions
+                                    .iter()
+                                    .flatten()
+                                    .map(move |req| (aid.clone(), req.id.clone()))
+                            })
+                            .collect();
+                        self.yolo_approved.retain(|key| live.contains(key));
+                        self.auto_approve_all_pending_permissions();
+                    }
                     (agents_dirty, listed) = (true, true);
                     warm = true;
                 }
@@ -2858,6 +2883,7 @@ impl AppState {
                     if snap.archived_at.is_some() {
                         self.agents.remove(&snap.id);
                         self.staged_switches.remove(&snap.id);
+                        self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
                     } else {
                         if self
                             .staged_switches
@@ -2872,13 +2898,27 @@ impl AppState {
                         if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
                             entry.project_label = custom.to_owned();
                         }
-                        self.agents.insert(entry.snapshot.id.clone(), entry);
+                        let id = entry.snapshot.id.clone();
+                        self.agents.insert(id.clone(), entry);
+                        if self.yolo_mode {
+                            let live: HashSet<String> = self
+                                .agents
+                                .get(&id)
+                                .into_iter()
+                                .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
+                                .map(|req| req.id.clone())
+                                .collect();
+                            self.yolo_approved
+                                .retain(|(aid, rid)| aid != &id || live.contains(rid));
+                            self.auto_approve_agent_permissions(&id);
+                        }
                     }
                     agents_dirty = true;
                 }
                 DaemonEvent::AgentRemove(id) => {
                     self.agents.remove(&id);
                     self.staged_switches.remove(&id);
+                    self.yolo_approved.retain(|(aid, _)| aid != &id);
                     self.close_tab(&id);
                     self.timelines.remove(&id);
                     agents_dirty = true;
@@ -2887,6 +2927,9 @@ impl AppState {
                     let id = snap.id.clone();
                     self.agents
                         .insert(id.clone(), AgentEntry::from_snapshot(snap, None));
+                    if self.yolo_mode {
+                        self.auto_approve_agent_permissions(&id);
+                    }
                     agents_dirty = true;
                     self.new_workspace.sent();
                     if self.finish_creating() {
@@ -2916,6 +2959,9 @@ impl AppState {
                             self.drafts.entry(id.clone()).or_default().text = prompt;
                         }
                         self.agents.insert(id.clone(), AgentEntry::from_snapshot(snap, None));
+                        if self.yolo_mode {
+                            self.auto_approve_agent_permissions(&id);
+                        }
                         self.active_agent_by_workspace.insert(ws_id.clone(), id.clone());
                         agents_dirty = true;
                         id
@@ -3052,7 +3098,13 @@ impl AppState {
                     }
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
-                    if let Some(entry) = self.agents.get_mut(&agent_id) {
+                    if self.yolo_mode
+                        && let Some(answer) = request.auto_approve_answer()
+                    {
+                        if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
+                            self.respond_permission(&agent_id, &request.id, answer);
+                        }
+                    } else if let Some(entry) = self.agents.get_mut(&agent_id) {
                         let perms = entry
                             .snapshot
                             .pending_permissions
@@ -3066,6 +3118,7 @@ impl AppState {
                     agent_id,
                     request_id,
                 } => {
+                    self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
                     if let Some(entry) = self.agents.get_mut(&agent_id)
                         && let Some(perms) = &mut entry.snapshot.pending_permissions
                     {
@@ -4069,6 +4122,7 @@ impl AppState {
         self.plugin_logs.clear();
         self.daemon_use_ugit = None;
         self.staged_switches.clear();
+        self.yolo_approved.clear();
         self.subscriptions = SubscriptionsStateView::default();
         self.aliases = AliasesState::default();
         self.cleanup = CleanupState::default();
@@ -4804,13 +4858,109 @@ impl AppState {
         if let Some(entry) = self.agents.get_mut(agent_id)
             && let Some(perms) = &mut entry.snapshot.pending_permissions
         {
+            let before = perms.len();
             perms.retain(|p| p.id != request_id);
+            if perms.len() != before {
+                self.sidebar_tree.mark_dirty();
+            }
         }
         self.send_cmd(UiCommand::RespondPermission {
             agent_id: agent_id.to_owned(),
             request_id: request_id.to_owned(),
             answer,
         });
+    }
+
+    /// Opens the warning dialog to turn YOLO mode on, or turns it off right away.
+    pub fn request_toggle_yolo_mode(&mut self) {
+        if self.yolo_mode {
+            self.disable_yolo_mode();
+        } else {
+            self.yolo_confirm_open = true;
+        }
+    }
+
+    /// Turns YOLO mode on and approves any approval requests already waiting.
+    pub fn enable_yolo_mode(&mut self) {
+        self.yolo_confirm_open = false;
+        self.yolo_mode = true;
+        let approved = self.auto_approve_all_pending_permissions();
+        match approved {
+            0 => self.show_toast("YOLO mode on"),
+            1 => self.show_toast("YOLO mode on. Approved 1 pending request."),
+            n => self.show_toast(format!("YOLO mode on. Approved {n} pending requests.")),
+        }
+    }
+
+    /// Turns YOLO mode off.
+    pub fn disable_yolo_mode(&mut self) {
+        self.yolo_confirm_open = false;
+        if self.yolo_mode {
+            self.yolo_mode = false;
+            self.yolo_approved.clear();
+            self.show_toast("YOLO mode off");
+        }
+    }
+
+    /// How many pending permission requests across all agents YOLO mode would approve right now.
+    pub fn pending_approvable_permission_count(&self) -> usize {
+        self.agents
+            .values()
+            .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
+            .filter(|req| req.auto_approve_answer().is_some())
+            .count()
+    }
+
+    fn auto_approve_all_pending_permissions(&mut self) -> usize {
+        let ids: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.snapshot.has_pending_permissions())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter()
+            .map(|id| self.auto_approve_agent_permissions(id))
+            .sum()
+    }
+
+    fn auto_approve_agent_permissions(&mut self, agent_id: &str) -> usize {
+        if !self.yolo_mode {
+            return 0;
+        }
+        let mut to_send = Vec::new();
+        let mut dismissed_any = false;
+        if let Some(entry) = self.agents.get_mut(agent_id)
+            && let Some(perms) = &mut entry.snapshot.pending_permissions
+        {
+            let mut kept = Vec::with_capacity(perms.len());
+            for req in perms.drain(..) {
+                let key = (agent_id.to_owned(), req.id.clone());
+                if self.yolo_approved.contains(&key) {
+                    dismissed_any = true;
+                    continue;
+                }
+                if let Some(answer) = req.auto_approve_answer() {
+                    self.yolo_approved.insert(key);
+                    to_send.push((req.id, answer));
+                    dismissed_any = true;
+                } else {
+                    kept.push(req);
+                }
+            }
+            *perms = kept;
+        }
+        if dismissed_any {
+            self.sidebar_tree.mark_dirty();
+        }
+        let count = to_send.len();
+        for (request_id, answer) in to_send {
+            self.send_cmd(UiCommand::RespondPermission {
+                agent_id: agent_id.to_owned(),
+                request_id,
+                answer,
+            });
+        }
+        count
     }
 
     pub fn pending_permissions_for_selected(&self) -> &[AgentPermissionRequest] {
@@ -6008,5 +6158,133 @@ mod tests {
         assert!(matches!(asked, UiCommand::CreateAgent(params) if params.cwd == "/work/w"));
         assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
         assert_eq!(state.new_workspace.prompt, "");
+    }
+
+    #[test]
+    fn yolo_mode_warns_first_then_auto_approves_permissions_without_touching_questions() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.on_agents = OnAgents::Nothing;
+        let req = |id: &str, kind: &str| -> crate::protocol::AgentPermissionRequest {
+            serde_json::from_value(json!({
+                "id": id,
+                "kind": kind,
+                "name": if kind == "question" { "AskUserQuestion" } else { "Bash" },
+            }))
+            .unwrap()
+        };
+        let snap = crate::protocol::AgentSnapshot {
+            id: "a1".into(),
+            pending_permissions: Some(vec![req("pending-tool", "tool"), req("pending-q", "question")]),
+            ..Default::default()
+        };
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+
+        let take_responses = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>| {
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .filter_map(|cmd| match cmd {
+                    UiCommand::RespondPermission { agent_id, request_id, answer } => {
+                        Some((agent_id, request_id, answer))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Toggling on opens the warning dialog instead of enabling right away.
+        state.request_toggle_yolo_mode();
+        assert!(state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+        assert_eq!(state.pending_approvable_permission_count(), 1);
+        assert!(take_responses(&mut sent).is_empty());
+
+        // Confirming enables YOLO mode and approves pending approvals only.
+        state.enable_yolo_mode();
+        assert!(!state.yolo_confirm_open);
+        assert!(state.yolo_mode);
+        let responses = take_responses(&mut sent);
+        assert_eq!(responses.len(), 1);
+        assert!(matches!(
+            &responses[0],
+            (agent_id, request_id, PermissionAnswer::Allow { .. })
+            if agent_id == "a1" && request_id == "pending-tool"
+        ));
+        let kept: Vec<&str> = state.agents["a1"]
+            .snapshot
+            .pending_permissions
+            .as_deref()
+            .unwrap()
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(kept, vec!["pending-q"]);
+
+        // Re-sending a snapshot with the in-flight request neither re-sends nor re-shows it.
+        events
+            .send(DaemonEvent::AgentUpsert(
+                crate::protocol::AgentSnapshot {
+                    id: "a1".into(),
+                    pending_permissions: Some(vec![req("pending-tool", "tool"), req("pending-q", "question")]),
+                    ..Default::default()
+                },
+                None,
+            ))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(take_responses(&mut sent).is_empty());
+        assert_eq!(state.agents["a1"].snapshot.pending_permissions.as_deref().unwrap().len(), 1);
+
+        // Live permission requests are approved immediately; live questions still wait.
+        events
+            .send(DaemonEvent::PermissionRequested { agent_id: "a1".into(), request: req("live-tool", "tool") })
+            .unwrap();
+        events
+            .send(DaemonEvent::PermissionRequested { agent_id: "a1".into(), request: req("live-q", "question") })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        let responses = take_responses(&mut sent);
+        assert_eq!(responses.len(), 1);
+        assert!(matches!(
+            &responses[0],
+            (agent_id, request_id, PermissionAnswer::Allow { .. })
+            if agent_id == "a1" && request_id == "live-tool"
+        ));
+        let kept: Vec<&str> = state.agents["a1"]
+            .snapshot
+            .pending_permissions
+            .as_deref()
+            .unwrap()
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(kept, vec!["pending-q", "live-q"]);
+
+        // Toggling off disables immediately without a dialog and stops auto-approval.
+        state.request_toggle_yolo_mode();
+        assert!(!state.yolo_mode);
+        assert!(!state.yolo_confirm_open);
+        events
+            .send(DaemonEvent::PermissionRequested { agent_id: "a1".into(), request: req("after-off", "tool") })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(take_responses(&mut sent).is_empty());
+        assert!(
+            state.agents["a1"]
+                .snapshot
+                .pending_permissions
+                .as_deref()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == "after-off")
+        );
     }
 }

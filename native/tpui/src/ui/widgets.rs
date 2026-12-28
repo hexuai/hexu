@@ -312,6 +312,7 @@ pub struct IconButton<'a> {
     icon_size: f32,
     active: bool,
     accent: bool,
+    warning: bool,
     danger: bool,
 }
 
@@ -325,6 +326,7 @@ impl<'a> IconButton<'a> {
             icon_size: 16.0,
             active: false,
             accent: false,
+            warning: false,
             danger: false,
         }
     }
@@ -359,6 +361,12 @@ impl<'a> IconButton<'a> {
         self
     }
 
+    /// Fills the button in the warning colour, for an active risky mode.
+    pub const fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
+    }
+
     /// Tints the icon red on hover.
     pub const fn danger(mut self) -> Self {
         self.danger = true;
@@ -383,8 +391,10 @@ impl<'a> IconButton<'a> {
             crate::render_cache::record_tooltip_rect(rect);
         }
         let hot = resp.hovered() || resp.has_focus();
-        if self.active || self.accent || hot {
-            let fill = if self.accent {
+        if self.active || self.accent || self.warning || hot {
+            let fill = if self.warning {
+                p.dot_warning.gamma_multiply(if hot { 0.3 } else { 0.18 })
+            } else if self.accent {
                 p.accent_bright.gamma_multiply(if hot { 0.3 } else { 0.18 })
             } else if self.active {
                 selected_fill(p)
@@ -398,6 +408,8 @@ impl<'a> IconButton<'a> {
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {
             p.status_danger
+        } else if self.warning {
+            p.status_warning
         } else if self.accent {
             p.accent_bright
         } else if self.active || hot {

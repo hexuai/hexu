@@ -34,7 +34,8 @@ use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, ScrollKey, TextButton, paint_icon, tooltip,
+    ButtonKind, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice,
+    paint_icon, tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -182,10 +183,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         });
     let toast_anchor = center.inner;
 
-    // 5. Overlays: Command Center (Ctrl+K), Add Project, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
+    // 5. Overlays: Command Center (Ctrl+K), Add Project, YOLO Warning, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
     stroll::show(&ctx, state);
     command_center::show_command_center(&ctx, state);
     add_project::show_add_project(&ctx, state);
+    show_yolo_confirm_modal(&ctx, state);
     media::show_lightbox_if_open(&ctx, &p);
     mermaid::show_fullscreen_if_open(&ctx, &p);
     handle_file_drag_drop(&ctx, state);
@@ -570,6 +572,18 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let tip = "A new build is installed. You come back to this view.";
         state.restart_requested |= tooltip(resp, p, tip, None).clicked();
     }
+    if state.yolo_mode && sidebar_hidden {
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Danger, "YOLO");
+        let resp = button.icon(Icon::Zap).show(&mut child, p);
+        right -= resp.rect.width() + 8.0;
+        let tip = "YOLO mode is on. Auto-approves agent approval requests. Click to turn off.";
+        if tooltip(resp, p, tip, None).clicked() {
+            state.disable_yolo_mode();
+        }
+    }
 
     // The new-tab button follows the last tab and stays put once the tabs overflow.
     let tabs_right = tabs::show_tabs(ui, state, p, left..=right - 32.0, cy);
@@ -592,6 +606,83 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     {
         let ws = state.selected_workspace_id.clone();
         state.open_new_agent_in_workspace(ws);
+    }
+}
+
+/// Warns the user before enabling YOLO mode.
+fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
+    if !state.yolo_confirm_open {
+        return;
+    }
+    const WIDTH: f32 = 460.0;
+    const PAD: f32 = 20.0;
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        state.yolo_confirm_open = false;
+        return;
+    }
+
+    let p = state.palette;
+    let screen = ctx.viewport_rect();
+    let panel = egui::Id::unique("paseo_yolo_confirm_panel");
+    let mut close = dialog_backdrop(ctx, &p, panel);
+    let mut enable = false;
+    let pending = state.pending_approvable_permission_count();
+
+    let width = (screen.width() - 32.0).min(WIDTH).floor();
+    egui::Area::new(panel)
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(egui::Margin::same(PAD as i8))
+                .show(ui, |ui| {
+                    let width = width - 2.0 * PAD;
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let title = RichText::new("Enable YOLO mode?")
+                        .font(ui_font(Weight::SemiBold, 15.0))
+                        .color(p.foreground);
+                    ui.label(title);
+                    ui.add_space(8.0);
+                    notice(
+                        ui,
+                        &p,
+                        Icon::TriangleAlert,
+                        Tone::Warning,
+                        "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.",
+                    );
+                    ui.add_space(6.0);
+                    let waiting = match pending {
+                        0 => String::new(),
+                        1 => " 1 request that waits now is approved at once.".to_owned(),
+                        n => format!(" {n} requests that wait now are approved at once."),
+                    };
+                    let detail = format!(
+                        "Questions still wait for your answer. YOLO mode turns off when Paseo closes.{waiting}"
+                    );
+                    ui.add(egui::Label::new(muted(&p, detail)).wrap());
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        enable = TextButton::new(ButtonKind::Danger, "Enable YOLO mode")
+                            .icon(Icon::Zap)
+                            .show(ui, &p)
+                            .clicked();
+                        close |= TextButton::new(ButtonKind::Secondary, "Cancel")
+                            .show(ui, &p)
+                            .clicked();
+                    });
+                });
+        });
+
+    if enable {
+        state.enable_yolo_mode();
+    } else if close {
+        state.yolo_confirm_open = false;
     }
 }
 
@@ -619,6 +710,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     }
     if state.command_center.open
         || state.add_project.open
+        || state.yolo_confirm_open
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || stroll::is_open(ctx)
@@ -790,6 +882,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut close_palette = false;
     // An open menu closes itself on Escape.
     let covered = state.add_project.open
+        || state.yolo_confirm_open
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
@@ -1192,6 +1285,64 @@ mod tests {
         run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
         assert!(!state.command_center.open, "the palette closes on a key it lists");
         assert_eq!(state.active_view, ActiveView::NewWorkspace);
+    }
+
+    #[test]
+    fn yolo_confirm_modal_blocks_shortcuts_and_closes_on_escape() {
+        let (ctx, mut state) = state_with_tabs(2);
+        let before = state.selected_agent_id.clone();
+        state.request_toggle_yolo_mode();
+        assert!(state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+
+        // Shortcuts behind the modal must not fire.
+        run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
+        assert_eq!((&state.selected_agent_id, state.active_view), (&before, ActiveView::Conversation));
+        assert!(state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+
+        // Escape dismisses the warning without enabling YOLO mode.
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+    }
+
+    #[test]
+    fn sidebar_yolo_button_opens_warning_and_disables_directly_when_on() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Bottom-left footer button next to restart/self-update (fifth from right edge of sidebar).
+        let sidebar_w = state.left_sidebar_width - 1.0;
+        let yolo_center = Pos2::new(sidebar_w - 8.0 - 14.0 - 120.0, 820.0 - 20.0);
+        let click = |pos: Pos2, state: &mut AppState| {
+            run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                run_pass(
+                    &ctx,
+                    state,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        click(yolo_center, &mut state);
+        assert!(state.yolo_confirm_open, "clicking the bottom-left YOLO button should show the warning");
+        assert!(!state.yolo_mode);
+
+        // Confirm enabling, then clicking the footer button again turns YOLO mode off directly.
+        state.enable_yolo_mode();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(state.yolo_mode);
+
+        click(yolo_center, &mut state);
+        assert!(!state.yolo_mode);
+        assert!(!state.yolo_confirm_open);
     }
 
     #[test]

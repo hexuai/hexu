@@ -461,6 +461,30 @@ impl AgentPermissionRequest {
         let questions = Vec::<Question>::deserialize(list).ok()?;
         (!questions.is_empty()).then_some(questions)
     }
+
+    /// The approval answer for YOLO mode, or `None` for requests that ask a question or offer no
+    /// allow action.
+    pub fn auto_approve_answer(&self) -> Option<PermissionAnswer> {
+        if self.kind == "question" {
+            return None;
+        }
+        match self.actions.as_deref().filter(|actions| !actions.is_empty()) {
+            Some(actions) => {
+                let allow = actions
+                    .iter()
+                    .find(|a| a.behavior == "allow" && a.variant.as_deref() == Some("primary"))
+                    .or_else(|| actions.iter().find(|a| a.behavior == "allow"))?;
+                Some(PermissionAnswer::Allow {
+                    action_id: Some(allow.id.clone()),
+                    updated_input: None,
+                })
+            }
+            None => Some(PermissionAnswer::Allow {
+                action_id: None,
+                updated_input: None,
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2390,5 +2414,75 @@ mod tests {
         .unwrap();
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());
+    }
+
+    #[test]
+    fn yolo_auto_approve_approves_permissions_and_skips_questions() {
+        let bare: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p1",
+            "kind": "tool",
+            "name": "Bash",
+        }))
+        .unwrap();
+        assert_eq!(bare.auto_approve_answer().unwrap().to_json(), json!({ "behavior": "allow" }));
+
+        let opencode: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p2",
+            "kind": "tool",
+            "actions": [
+                { "id": "deny", "label": "Deny", "behavior": "deny", "variant": "danger" },
+                { "id": "allow_always", "label": "Allow always", "behavior": "allow", "variant": "secondary" },
+                { "id": "allow_once", "label": "Allow once", "behavior": "allow", "variant": "primary" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            opencode.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow", "selectedActionId": "allow_once" })
+        );
+
+        let plan: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p3",
+            "kind": "plan",
+            "actions": [
+                { "id": "dismiss", "label": "Dismiss", "behavior": "deny", "variant": "danger" },
+                { "id": "implement", "label": "Implement", "behavior": "allow", "variant": "primary" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            plan.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow", "selectedActionId": "implement" })
+        );
+
+        let fallback_allow: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p4",
+            "kind": "other",
+            "actions": [
+                { "id": "deny", "label": "Deny", "behavior": "deny" },
+                { "id": "ok", "label": "Allow", "behavior": "allow" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            fallback_allow.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow", "selectedActionId": "ok" })
+        );
+
+        let deny_only: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p5",
+            "kind": "other",
+            "actions": [{ "id": "reject", "label": "Reject", "behavior": "deny" }],
+        }))
+        .unwrap();
+        assert!(deny_only.auto_approve_answer().is_none());
+
+        let question: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "q1",
+            "kind": "question",
+            "input": { "questions": [{ "question": "Which env?", "header": "Env", "options": [{ "label": "staging" }] }] },
+        }))
+        .unwrap();
+        assert!(question.auto_approve_answer().is_none());
     }
 }

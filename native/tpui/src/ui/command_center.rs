@@ -63,6 +63,7 @@ enum Command {
     Settings,
     ToggleHud,
     Stroll,
+    ToggleYoloMode,
     Restart,
 }
 
@@ -153,7 +154,13 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 4] = [Self::Settings, Self::ToggleHud, Self::Stroll, Self::Restart];
+    const SYSTEM: [Self; 5] = [
+        Self::Settings,
+        Self::ToggleHud,
+        Self::Stroll,
+        Self::ToggleYoloMode,
+        Self::Restart,
+    ];
 
     fn all_commands() -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().chain(Self::SYSTEM)
@@ -256,6 +263,7 @@ impl Command {
             Self::Settings => "Settings",
             Self::ToggleHud => "Toggle frame timing",
             Self::Stroll => "Go for a paseo",
+            Self::ToggleYoloMode => "Toggle YOLO mode",
             Self::Restart => "Restart Paseo",
         }
     }
@@ -300,6 +308,7 @@ impl Command {
             Self::Settings => "preferences config options",
             Self::ToggleHud => "fps performance benchmark stats overlay",
             Self::Stroll => "walk promenade easter egg animation",
+            Self::ToggleYoloMode => "yolo auto approve permissions allow all",
             Self::Restart => "reload update relaunch",
         }
     }
@@ -340,6 +349,7 @@ impl Command {
             Self::Settings => Icon::Settings,
             Self::ToggleHud => Icon::Gauge,
             Self::Stroll => Icon::Bot,
+            Self::ToggleYoloMode => Icon::Zap,
             Self::Restart => Icon::CircleArrowUp,
         }
     }
@@ -370,6 +380,7 @@ impl Command {
             Self::ToggleFocus => state.focus_mode,
             Self::ToggleOverview => state.config.show_overview,
             Self::ToggleHud => state.frame_stats.show_hud,
+            Self::ToggleYoloMode => state.yolo_mode,
             _ => false,
         }
     }
@@ -377,6 +388,7 @@ impl Command {
     fn status_badge(self, state: &AppState) -> Option<(String, bool)> {
         match self {
             Self::Restart if state.update_ready => Some(("Update ready".into(), true)),
+            Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
             }
@@ -2238,6 +2250,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::Restart => state.restart_requested = true,
+        Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
         Command::Stroll => crate::ui::stroll::open(ctx),
         Command::ToggleHud => {
             state.frame_stats.show_hud = !state.frame_stats.show_hud;
