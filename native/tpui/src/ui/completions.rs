@@ -7,8 +7,8 @@ use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::{cursor_char_index, take_key};
 use crate::ui::widgets::{
-    MENU_ROW_HEIGHT, cached_no_wrap_galley, hover_fill, paint_file_icon, paint_icon,
-    paint_truncated_text, selected_fill, text_tooltip,
+    MENU_ROW_HEIGHT, cached_no_wrap_galley, paint_file_icon, paint_hover, paint_icon, paint_truncated_text,
+    selected_fill, text_tooltip,
 };
 use egui::{Align, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -317,10 +317,10 @@ fn show_list(
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
-                    if i == selected || resp.hovered() {
-                        let fill = if i == selected { selected_fill(p) } else { hover_fill(p) };
-                        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+                    if i == selected {
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), selected_fill(p));
                     }
+                    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), i != selected && resp.hovered());
                     let (mut left, cy, right) = (rect.left() + PAD, rect.center().y, rect.right() - PAD);
                     let icon_at = Pos2::new(left + 8.0, cy);
                     match offer.icon {

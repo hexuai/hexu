@@ -38,6 +38,7 @@ use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
+use crate::flow;
 use crate::motion::{self, PageAt};
 use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
@@ -144,6 +145,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     motion::begin_pass();
+    widgets::take_animated();
+    flow::begin_pass();
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
@@ -293,6 +296,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     );
     frame_stats::show_frame_counter(&ctx, state);
     motion::pop_in(&ctx, crate::render_cache::hud_layer_id());
+    flow::end_pass(&ctx, crate::render_cache::hud_layer_id());
     if state.apply_next_look(&ctx) {
         curtain::hang(&ctx);
         ctx.request_discard("the theme changed");
@@ -308,9 +312,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let first_pass = ctx.current_pass_index() == 0;
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
-    // Sleeps when idle.
-    if state.has_any_running_agent() || state.yolo_mode || state.dictation.is_active() {
+    if widgets::take_animated() || state.dictation.is_active() {
         ctx.request_repaint_after(spinner_pace(&ctx));
+    } else if state.has_any_running_agent() {
+        // Only how long it has been at it changes.
+        ctx.request_repaint_after(until_next_second());
     }
 }
 
@@ -319,6 +325,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 pub fn spinner_pace(ctx: &egui::Context) -> Duration {
     let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
     Duration::from_millis(if at_it { 16 } else { 33 })
+}
+
+fn until_next_second() -> Duration {
+    let past = jiff::Timestamp::now().subsec_nanosecond().unsigned_abs();
+    Duration::from_secs(1).saturating_sub(Duration::from_nanos(past.into()))
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -440,10 +451,16 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
         ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
         ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
+        ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
+            let (from, right) = (motion::mark(ui), ui.available_rect_before_wrap().right());
             better_paseo::show_block_details_panel(ui, state);
+            let to = motion::mark(ui);
+            let details = (to.0 > from.0).then_some(from..to);
+            let page = ui.available_rect_before_wrap();
+            let column = composer::composer_column(ui, state).with_min_y(0.0).with_max_y(0.0);
             let composer = egui::Panel::bottom("paseo_composer_panel")
                 .frame(egui::Frame::new().fill(p.surface0))
                 .show_separator_line(false)
@@ -488,14 +505,26 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                         let view = ui.max_rect();
                         let overview = overview::is_shown(state, view.width());
                         timeline::show_timeline(ui, state, opts);
+                        let card_from = motion::mark(ui);
                         if overview {
                             overview::show_overview(ui, state, view);
                         }
+                        let card = overview.then(|| card_from..motion::mark(ui));
+                        flow::drawer(ui, egui::Id::unique("overview_drawer"), card, Vec2::new(24.0, 0.0), true);
                     }
                     if let Some(slide) = slide {
                         motion::shift(ui, from, slide, ui.clip_rect());
                     }
                 });
+            // The details panel comes in from the right, and the page makes way for it.
+            let key = u64::from(details.is_some());
+            let shown = motion::settle(egui::Id::unique("conversation_column"), key, column);
+            let by = shown.left() - column.left();
+            if by != 0.0 {
+                motion::shift(ui, to, across(by), ui.clip_rect());
+            }
+            let travel = Vec2::new(right - page.right(), 0.0);
+            flow::drawer(ui, egui::Id::unique("details_drawer"), details, travel, false);
         }
     }
     // Between conversations the message box stays where it is.
@@ -676,7 +705,12 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
         state.focus_mode = !state.focus_mode;
     }
     right -= 30.0;
-    if IconButton::new(Icon::Disc3, "Vibe mode. Your agents play music, and YOLO mode is on.")
+    let vibe_tip = if state.config.builtin_plugin_uis.use_yolo() {
+        "Vibe mode. Play music and turn on built-in YOLO mode."
+    } else {
+        "Vibe mode. Play music."
+    };
+    if IconButton::new(Icon::Disc3, vibe_tip)
         .shortcut("Ctrl+Shift+J")
         .active(state.vibe.active)
         .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))
@@ -799,10 +833,14 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
     } else {
         left + 14.0
     };
-    if new
-        .show_at(ui, p, Pos2::new(new_x, cy), id.with("new"))
-        .clicked()
-    {
+    let from = motion::mark(ui);
+    let clicked = new.show_at(ui, p, Pos2::new(new_x, cy), id.with("new")).clicked();
+    let glide = id.with(("new", &state.selected_workspace_id));
+    let by = flow::toward(glide, new_x - left, 0.3) - (new_x - left);
+    if by != 0.0 {
+        motion::shift(ui, from, across(by), ui.clip_rect());
+    }
+    if clicked {
         let ws = state.selected_workspace_id.clone();
         state.open_new_agent_in_workspace(ws);
     }
@@ -1888,6 +1926,167 @@ mod tests {
         assert!(out.shapes.iter().any(covers));
     }
 
+    #[test]
+    fn a_running_agent_out_of_view_does_not_keep_the_window_busy() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.show_cpu_use = false;
+        let delay = |state: &mut AppState| {
+            let mut delay = Duration::ZERO;
+            for _ in 0..40 {
+                let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+                out.textures_delta.clear();
+                delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            delay
+        };
+        assert!(delay(&mut state) <= spinner_pace(&ctx), "its spinner is in view");
+        state.open_view(ActiveView::Settings);
+        state.show_left_sidebar = false;
+        assert!(delay(&mut state) <= spinner_pace(&ctx), "the one on its tab is");
+        state.open_tabs.clear();
+        // The second can be about to change.
+        let longest = (0..5).map(|_| delay(&mut state)).max().expect("five");
+        assert!(longest > spinner_pace(&ctx) && longest <= Duration::from_secs(1), "{longest:?}");
+    }
+
+    /// A state in which nothing but motion asks for frames.
+    fn quiet() -> (egui::Context, AppState) {
+        let (ctx, mut state) = test_ctx_and_state();
+        for agent in state.agents.values_mut() {
+            agent.snapshot.status = "idle".into();
+        }
+        state.frame_stats.show_hud = false;
+        assert!(!state.has_any_running_agent());
+        state.sync_theme(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        frames_until_rest(&ctx, &mut state);
+        (ctx, state)
+    }
+
+    fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {
+        let card = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == state.palette.surface0 && r.rect.area() > 1e5 => Some(r.rect.left()),
+            _ => None,
+        };
+        out.shapes.iter().find_map(card).expect("the card is drawn")
+    }
+
+    #[test]
+    fn a_panel_that_is_reversed_on_its_way_never_jumps() {
+        let (ctx, mut state) = quiet();
+        let frame = |state: &mut AppState| {
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            card_left(&out, state)
+        };
+        let open = frame(&mut state);
+        state.show_left_sidebar = false;
+        let mut at = frame(&mut state);
+        assert!(at < open);
+        let closed = CARD_MARGIN;
+        let mut seen = vec![open, at];
+        let mut step = at - open;
+        for round in 0..12 {
+            state.show_left_sidebar = round % 2 == 0;
+            for _ in 0..1 + round % 3 {
+                let next = frame(&mut state);
+                seen.push(next);
+                assert!((closed - 1.0..=open + 1.0).contains(&next), "past an end: {seen:?}");
+                assert!((next - at - step).abs() < (open - closed) * 0.35, "a jerk: {seen:?}");
+                (step, at) = (next - at, next);
+            }
+        }
+        for theme in [ThemeKind::Light, ThemeKind::Midnight, ThemeKind::Light, ThemeKind::PaseoDark] {
+            state.set_theme(&ctx, theme);
+            frame(&mut state);
+            assert_eq!(state.palette.surface0, crate::theme::Palette::for_theme(theme).surface0);
+        }
+        assert!(frames_until_rest(&ctx, &mut state) < 40);
+    }
+
+    #[test]
+    fn the_last_frame_of_motion_is_the_one_at_rest() {
+        let steps: [fn(&egui::Context, &mut AppState); 4] = [
+            |_, s| s.show_left_sidebar = false,
+            |c, s| s.set_theme(c, ThemeKind::Light),
+            |_, s| s.open_view(ActiveView::Schedules),
+            |_, s| s.show_left_sidebar = true,
+        ];
+        let shapes = |ctx: &egui::Context, state: &mut AppState| {
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
+            (out.shapes, delay)
+        };
+        let (ctx, mut state) = quiet();
+        for (at, step) in steps.iter().enumerate() {
+            step(&ctx, &mut state);
+            let mut frames = 0;
+            let last = loop {
+                let (drawn, delay) = shapes(&ctx, &mut state);
+                frames += 1;
+                if !motion::is_moving() {
+                    break drawn;
+                }
+                assert_eq!(delay, Duration::ZERO, "step {at}: a moving frame asks for the next");
+            };
+            assert!((3..60).contains(&frames), "step {at}: {frames} frames");
+            state.config.animate_interface = false;
+            shapes(&ctx, &mut state);
+            let (still, delay) = shapes(&ctx, &mut state);
+            assert!(delay > Duration::ZERO, "step {at}: rest asks for no frame");
+            state.config.animate_interface = true;
+            shapes(&ctx, &mut state);
+            assert_eq!(last.len(), still.len(), "step {at}");
+            for (a, b) in last.iter().zip(&still) {
+                assert!(a == b, "step {at}: the last frame differs from rest");
+            }
+        }
+    }
+
+    #[test]
+    fn replay_never_serves_a_moving_frame() {
+        use crate::render_cache::render_frame;
+        if std::env::var_os("TPUI_REPLAY").is_none() {
+            return;
+        }
+        type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
+        let run = |animate: bool| -> Drawn {
+            let (ctx, mut state) = quiet();
+            state.config.animate_interface = animate;
+            let mut time = 100.0;
+            let mut frame = |state: &mut AppState| -> (bool, Drawn) {
+                time += 1.0 / 120.0;
+                let input = egui::RawInput { time: Some(time), ..raw_input(Vec::new()) };
+                let out = render_frame(&ctx, input, state);
+                let drawn = out.primitives.iter().filter_map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => {
+                        Some((p.clip_rect, m.vertices.iter().map(|v| (v.pos, v.color)).collect()))
+                    }
+                    _ => None,
+                });
+                (out.retained_hit, drawn.collect())
+            };
+            assert!((0..60).any(|_| frame(&mut state).0), "replay starts");
+            state.show_left_sidebar = false;
+            let mut moved = 0;
+            let mut settled = None;
+            for _ in 0..200 {
+                let (hit, drawn) = frame(&mut state);
+                assert!(!(hit && motion::is_moving()), "a moving frame was replayed");
+                moved += usize::from(motion::is_moving());
+                if hit {
+                    settled = Some(drawn);
+                    break;
+                }
+            }
+            let drawn = settled.expect("replay comes back");
+            assert_eq!(moved > 0, animate);
+            drawn
+        };
+        assert!(run(true) == run(false), "the replayed frame is the one at rest");
+    }
+
     /// Frames until the interface stops asking for the next one.
     fn frames_until_rest(ctx: &egui::Context, state: &mut AppState) -> usize {
         (0..200).find(|_| {
@@ -2084,6 +2283,117 @@ mod tests {
             _ => None,
         });
         (out.shapes, page.expect("the page has an outline"))
+    }
+
+    /// The height at which `text` is painted in each frame until nothing moves.
+    fn tops_until_rest(ctx: &egui::Context, state: &mut AppState, text: &str) -> Vec<f32> {
+        let mut tops = Vec::new();
+        for _ in 0..200 {
+            let (shapes, _) = shapes_and_page(state, ctx);
+            tops.extend(shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let at = shape.transform_after_tessellation * t.pos;
+                    shape.clip_rect.contains(at + Vec2::splat(1.0)).then_some(at.y)
+                }
+                _ => None,
+            }));
+            if !motion::is_moving() {
+                return tops;
+            }
+        }
+        panic!("motion ends");
+    }
+
+    fn assert_glides(tops: &[f32]) {
+        let way = tops[tops.len() - 1] - tops[0];
+        assert!(way.abs() > 10.0 && tops.len() > 8, "{tops:?}");
+        for step in tops.windows(2).map(|w| (w[1] - w[0]) / way) {
+            assert!((-0.01..0.35).contains(&step), "a step of {step} of the way: {tops:?}");
+        }
+    }
+
+    fn message(text: &str) -> TimelineItem {
+        TimelineItem::UserMessage { text: text.into(), message_id: None, client_message_id: None, images: Vec::new() }
+    }
+
+    #[test]
+    fn what_streams_in_moves_the_conversation_without_a_jump() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state.timelines.entry("agent-0".into()).or_insert_with(|| AgentTimeline::new("agent-0"));
+        for i in 0..60 {
+            tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+        }
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        tops_until_rest(&ctx, &mut state, "Message 59");
+        for i in 60..63 {
+            let before = format!("Message {}", i - 1);
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+            assert_glides(&tops_until_rest(&ctx, &mut state, &before));
+            assert!(state.timelines["agent-0"].stick_to_bottom);
+        }
+        let (shapes, page) = shapes_and_page(&mut state, &ctx);
+        let last = shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(t) => t.galley.text() == "Message 62" && page.contains(t.pos),
+            _ => false,
+        });
+        assert!(last, "the end is in view");
+    }
+
+    #[test]
+    fn a_group_that_folds_moves_the_rows_below_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (id, cwd) in [("a1", "/tmp/aaa"), ("a2", "/tmp/aaa"), ("b1", "/tmp/bbb"), ("b2", "/tmp/bbb")] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                cwd: cwd.into(),
+                title: Some(format!("Task {id}")),
+                ..Default::default()
+            };
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.sidebar_tree.mark_dirty();
+        frames_until_rest(&ctx, &mut state);
+        let mut top = |text: &str| tops_until_rest(&ctx, &mut state, text)[0];
+        let (first, second) = (top("aaa"), top("bbb"));
+        let row = if first < second { "Task b1" } else { "Task a1" };
+        let at_rest = top(row);
+        let pos = Pos2::new(80.0, first.min(second) + 6.0);
+        let click = |state: &mut AppState| {
+            run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let click = egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+                run_pass(&ctx, state, vec![click]);
+            }
+            tops_until_rest(&ctx, state, row)
+        };
+        let closing = click(&mut state);
+        assert_glides(&closing);
+        assert!(closing[closing.len() - 1] < at_rest - 40.0);
+        let opening = click(&mut state);
+        assert_glides(&opening);
+        assert_eq!(opening[opening.len() - 1], at_rest, "it ends where it began");
+        state.config.animate_interface = false;
+        assert!(click(&mut state).len() <= 2, "without motion it is there at once");
+    }
+
+    #[test]
+    fn a_dialog_that_closed_fades_but_takes_no_clicks() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.yolo_confirm_open = true;
+        frames_until_rest(&ctx, &mut state);
+        let layer = |ctx: &egui::Context| ctx.layer_id_at(Pos2::new(640.0, 410.0)).map(|layer| layer.order);
+        assert_eq!(layer(&ctx), Some(egui::Order::Foreground));
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(motion::is_moving());
+        assert_eq!(layer(&ctx), Some(egui::Order::Background));
+        assert!(frames_until_rest(&ctx, &mut state) < 20);
     }
 
     #[test]

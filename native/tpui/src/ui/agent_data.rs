@@ -2,16 +2,17 @@
 
 use crate::agent_data::{Item, Kind, Listing, Owner, Progress};
 use crate::clipboard::write_clipboard_text;
+use crate::flow;
 use crate::icons::Icon;
 use crate::sidebar_tree::identity_initial;
 use crate::state::{AppState, home_relative, plural, provider_name, relative_time};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, FIRST_CHEVRON_X, ROW_HEIGHT, format_memory, paint_name};
-use crate::ui::scratch::{folder_name, paint_hover, time_ago};
+use crate::ui::scratch::{folder_name, rounded, time_ago};
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text,
+    copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text, paint_hover,
     paint_icon, paint_project_icon, paint_spinner, paint_vertical_rule, segmented_control,
 };
 use egui::{Align2, Color32, Pos2, Rect, Sense, Ui, Vec2};
@@ -275,9 +276,8 @@ fn show_group(
     if corners.0 == 0 {
         ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, p.border));
     }
-    if hovered {
-        paint_hover(ui, p, rect, corners);
-    }
+    paint_hover(ui, p, resp.id, rect, rounded(corners), hovered);
+    flow::opens(&resp);
     let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     let tint = if hovered { p.foreground } else { p.foreground_muted };
     let left = rect.left() + FIRST_CHEVRON_X;
@@ -382,8 +382,8 @@ fn show_item(
     let cy = rect.center().y;
     let action = agent.filter(|_| resp.clicked()).map(|id| Action::Open(id.clone()));
     let hovered = ui.rect_contains_pointer(rect);
+    paint_hover(ui, p, id, rect, rounded(corners), resp.has_focus() || hovered);
     if resp.has_focus() || hovered {
-        paint_hover(ui, p, rect, corners);
         let center = Pos2::new(rect.right() - ACTION_W * 0.5, cy);
         let copy = copy_icon(ui, id, "Copy path").small();
         if copy.show_at(ui, p, center, id.with("copy")).clicked() {

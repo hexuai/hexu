@@ -8,7 +8,7 @@ mod sky;
 
 pub use sky::set_target_format;
 
-use crate::band::{Band, MAX_VOLUME, Mood, Note, TURN, Tally, Touch};
+use crate::band::{Band, MAX_VOLUME, Mood, Note, Seat, TURN, Tally, Touch};
 use crate::dictation::{DictationPhase, ListenMode};
 use crate::icons::Icon;
 use crate::motion;
@@ -99,6 +99,10 @@ pub struct VibeState {
     pointer: Option<Pos2>,
     pointer_moved: f64,
     hud_alpha: f32,
+    /// How far the mark on the label has turned, from 0 to 1.
+    turned: f32,
+    /// The record stands still, since nobody works and it is empty.
+    is_resting: bool,
     entered: f64,
     sent_echo: Option<SentEcho>,
 }
@@ -130,6 +134,8 @@ impl VibeState {
             pointer: None,
             pointer_moved: 0.0,
             hud_alpha: 1.0,
+            turned: 0.0,
+            is_resting: false,
             entered: 0.0,
             sent_echo: None,
         }
@@ -587,7 +593,9 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     let on_hud = pointer.is_some_and(|pos| pos.y < screen.top() + HUD_HEIGHT);
     let is_still = now - state.vibe.pointer_moved > HUD_STAYS;
     let hud = if on_hud || !is_still || state.vibe.typing { 1.0 } else { HUD_FADED };
-    state.vibe.hud_alpha += (hud - state.vibe.hud_alpha) * (dt * 6.5).min(1.0);
+    let step = if motion::is_on() { (dt * 6.5).min(1.0) } else { 1.0 };
+    state.vibe.hud_alpha += (hud - state.vibe.hud_alpha) * step;
+    turn(&mut state.vibe);
     if state.vibe.sent_echo.as_ref().is_some_and(|echo| now - echo.started > ECHO_STAYS) {
         state.vibe.sent_echo = None;
     }
@@ -667,19 +675,40 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_millis(ms));
         return;
     }
-    let active = !is_still || state.dictation.is_active() || state.vibe.sky.surging() || state.vibe.band.is_busy();
-    if !ctx.input(|i| i.focused) && !state.dictation.is_active() {
-        ctx.request_repaint_after(Duration::from_millis(50));
-    } else if active && motion::is_on() {
-        ctx.request_repaint();
-    } else {
-        ctx.request_repaint_after(Duration::from_millis(if active { 16 } else { 33 }));
-    }
+    ctx.request_repaint_after(next_frame(state, !is_still || state.vibe.sky.surging() || (hud - state.vibe.hud_alpha).abs() > 0.01));
+}
+
+/// How long the picture can stay. Input and news from the daemon come through at once.
+fn next_frame(state: &AppState, controls_move: bool) -> Duration {
+    let vibe = &state.vibe;
+    let is_live = controls_move || state.dictation.is_active() || vibe.sent_echo.is_some();
+    Duration::from_millis(match (is_live, motion::is_on() && !vibe.is_resting) {
+        (true, _) => 16,
+        (_, false) => 1000,
+        _ if vibe.band.seats().iter().any(|seat| seat.is_busy()) => 16,
+        _ => 33,
+    })
 }
 
 // ---------------------------------------------------------------------------
 // The record
 // ---------------------------------------------------------------------------
+
+/// The time on the record, in whole seconds without motion.
+fn clock(vibe: &VibeState) -> f64 {
+    let now = vibe.band.now();
+    if motion::is_on() { now } else { now.floor() }
+}
+
+/// Turns the mark on the label. Once nobody works and the last note is gone, it stops at the top.
+fn turn(vibe: &mut VibeState) {
+    let now = vibe.band.now();
+    let is_playing = |seat: &Seat| seat.is_busy() || seat.notes.iter().any(|note| now - note.at < TURN);
+    let turned = (now / TURN * 8.0).fract() as f32;
+    let is_over = !vibe.band.seats().iter().any(is_playing);
+    vibe.is_resting = is_over && (vibe.is_resting || turned < vibe.turned);
+    vibe.turned = if vibe.is_resting || !motion::is_on() { 0.0 } else { turned };
+}
 
 struct Groove {
     id: String,
@@ -751,8 +780,7 @@ fn fade(turned: f32) -> f32 {
 fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_large: bool, c: &Colors, now: f64) {
     let (grooves, spare) = grooves(state);
     let p = state.palette;
-    let clock = state.vibe.band.now();
-    // The record turns without motion too, since its angle is the time.
+    let clock = clock(&state.vibe);
     let level = if motion::is_on() { state.vibe.band.level() } else { 0.0 };
     let label = if is_large { (radius * 0.2).clamp(40.0, 84.0) } else { 25.0 };
     let painter = ui.painter().clone();
@@ -825,7 +853,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     painter.line_segment([top, end], Stroke::new(1.4, c.label.gamma_multiply(0.55 + 0.45 * level)));
     painter.circle_filled(top, if is_large { 3.5 } else { 2.0 }, c.label);
 
-    show_label(ui, state, center, label, is_large, c, clock);
+    show_label(ui, state, center, label, is_large, c);
     if is_large && spare > 0 {
         let font = ui_font(Weight::Regular, 12.0);
         let text = format!("and {spare} more");
@@ -908,7 +936,7 @@ fn paint_note(
 }
 
 /// The middle of the record, which is also the microphone.
-fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_large: bool, c: &Colors, clock: f64) {
+fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_large: bool, c: &Colors) {
     let hit = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
     let resp = ui.interact(hit, Id::unique("vibe_label"), Sense::click());
     let phase = state.dictation.phase.clone();
@@ -936,9 +964,8 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     painter.circle_filled(center, radius, fill);
     painter.circle_stroke(center, radius - 5.0, Stroke::new(1.0, c.on_label.gamma_multiply(0.18)));
     if motion::is_on() && !state.vibe.potato {
-        let turned = (clock / TURN).fract() as f32 * TAU * 8.0;
-        let dot = around(center, radius - 5.0, turned);
-        painter.circle_filled(dot, if is_large { 2.4 } else { 1.4 }, c.on_label.gamma_multiply(0.7));
+        let turned = state.vibe.turned * TAU;
+        painter.circle_filled(around(center, radius - 5.0, turned), if is_large { 2.4 } else { 1.4 }, c.on_label.gamma_multiply(0.7));
     }
 
     let icon = match &phase {
@@ -1337,7 +1364,7 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     if state.yolo_mode {
         let badge = Rect::from_center_size(Pos2::new(rect.center().x, y), Vec2::new(78.0, 26.0));
         // The same pulse as in the main window.
-        let phase = if motion::is_on() { pulse_phase(ctx.input(|i| i.time)) } else { 0.5 };
+        let phase = if motion::is_on() && !state.vibe.is_resting { pulse_phase(ctx.input(|i| i.time)) } else { 0.5 };
         let line = Stroke::new(1.0, p.dot_warning.gamma_multiply(0.15 + 0.45 * phase));
         let fill = p.dot_warning.gamma_multiply(0.08 + 0.22 * phase);
         ui.painter().rect(badge, CornerRadius::same(6), fill, line, StrokeKind::Inside);
@@ -1424,7 +1451,10 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     if button(IconButton::new(icon, tip).shortcut("T"), "layout") {
         toggle_layout(state);
     }
-    if !state.yolo_mode && button(IconButton::new(Icon::Zap, "YOLO mode on"), "yolo") {
+    if state.config.builtin_plugin_uis.use_yolo()
+        && !state.yolo_mode
+        && button(IconButton::new(Icon::Zap, "YOLO mode on"), "yolo")
+    {
         state.request_toggle_yolo_mode();
     }
 }
@@ -1666,6 +1696,33 @@ mod tests {
         assert!(state.vibe.active && !state.dictation.is_transcribing());
         frame(&ctx, &mut state, 1.1, &[Key::Escape]);
         assert!(!state.vibe.active);
+    }
+
+    #[test]
+    fn the_record_rests_when_nobody_works_and_moves_in_steps_without_motion() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.enter_vibe_mode(&ctx);
+        motion::tick(0.0, false);
+        assert_eq!(next_frame(&state, false), Duration::from_secs(1));
+        motion::tick(0.0, true);
+        assert_eq!(next_frame(&state, false), Duration::from_millis(16), "agent b works");
+        state.vibe.band.set_status("b", AgentStatus::Idle);
+        turn(&mut state.vibe);
+        assert_eq!(next_frame(&state, false), Duration::from_millis(33), "its last notes still pass");
+        state.vibe.band.leave("b");
+        // The mark goes on to the top first.
+        state.vibe.turned = 0.0;
+        turn(&mut state.vibe);
+        assert!(!state.vibe.is_resting);
+        state.vibe.turned = 1.0;
+        turn(&mut state.vibe);
+        assert!(state.vibe.is_resting && state.vibe.turned == 0.0);
+        assert_eq!(next_frame(&state, false), Duration::from_secs(1));
+        assert_eq!(next_frame(&state, true), Duration::from_millis(16), "the controls move");
+        state.vibe.band.seat("b", AgentStatus::Running);
+        turn(&mut state.vibe);
+        assert!(!state.vibe.is_resting);
     }
 
     #[test]

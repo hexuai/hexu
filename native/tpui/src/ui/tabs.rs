@@ -3,6 +3,7 @@
 //! Tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
 //! at each end and a menu of every tab.
 
+use crate::flow;
 use crate::icons::Icon;
 use crate::motion::{self, Pill};
 use crate::protocol::AgentStatus;
@@ -16,6 +17,7 @@ use crate::ui::widgets::{
     has_open_menu, hover_fill, menu_row, menu_separator, paint_icon, paint_status_indicator,
     paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
 };
+use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::HashSet;
@@ -313,6 +315,8 @@ pub fn show_tabs(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
                 let pill = Pill::new(ui, Id::unique("tabs_pill"));
+                let strip = Id::unique(("tabs", &state.selected_workspace_id));
+                let stays = flow::stays(strip);
                 // Track bounding X spans of expanded groups to paint a continuous colored underline.
                 let mut group_spans: Vec<(Color32, f32, f32, f32)> = Vec::new();
                 let mut active_span: Option<(String, Color32, f32, f32, f32)> = None;
@@ -370,7 +374,20 @@ pub fn show_tabs(
                                 is_last: visual_pos + 1 == visual_tabs.len(),
                                 is_only: visual_tabs.len() == 1,
                             };
+                            let (from, before, left) = (motion::mark(ui), pill.place(), ui.cursor().left());
                             let (rect, asked) = show_tab(ui, state, p, &pill, &tab);
+                            let (key, place) = (strip.with(id), left - ui.min_rect().left());
+                            let by = Vec2::new(flow::toward(key, place, 0.3) - place, 0.0);
+                            let start = if stays { 0.0 } else { tab.width };
+                            let width = flow::toward_from(key.with("width"), start, tab.width, 0.3);
+                            if by.x != 0.0 || width != tab.width {
+                                let clip = ui.clip_rect().with_min_x(left + by.x).with_max_x(left + by.x + width);
+                                let clip = clip.intersect(ui.clip_rect());
+                                motion::shift(ui, from, TSTransform::from_translation(by), clip);
+                                if pill.place() != before {
+                                    pill.carry(by, Rect::EVERYTHING);
+                                }
+                            }
                             if asked.is_some() {
                                 action = asked;
                             }

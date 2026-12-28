@@ -1,9 +1,12 @@
 //! The empty canvas of a new conversation: the Paseo mark in a slow orbit of dust, a greeting, and
 //! starter prompts. The pointer bends the mark and the dust like a lens.
 
+use crate::motion;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::paseo_mark;
-use crate::ui::widgets::{hover_fill, muted, paint_icon};
+use crate::ui::widgets::{
+    hover_fill, muted, paint_icon,
+};
 use crate::icons::Icon;
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -183,7 +186,7 @@ fn show_starters(ui: &mut Ui, p: &Palette) -> Option<&'static str> {
         left += width + GAP;
         let resp = ui.interact(rect, ui.scope_id().with(label), Sense::click());
         let hot = resp.hovered() || resp.has_focus();
-        let fill = if hot { p.surface1.blend(hover_fill(p)) } else { p.surface1 };
+        let fill = p.surface1.blend(hover_fill(p).gamma_multiply(motion::hover(resp.id, hot)));
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
         let border = if hot { p.border_focus } else { p.border_accent };
         ui.painter().rect(rect, radius, fill, Stroke::new(1.0, border), StrokeKind::Inside);

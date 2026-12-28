@@ -1,5 +1,6 @@
 //! The process list: what every agent runs on this computer, and what that costs.
 
+use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::icons::Icon;
 use crate::processes::{DiskUse, Owner, PERF_HISTORY_LEN, ProcessInfo};
@@ -15,10 +16,10 @@ use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scrat
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
-    IconButton, Tone, empty_state, first_baseline, hairline, hover_fill, muted, page, page_header,
-    paint_cached_text, paint_icon, paint_meter, paint_project_icon, paint_spinner,
-    paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, row_galley_top,
-    search_field, segmented_control, text_tooltip, tooltip, truncated_galley,
+    IconButton, Tone, empty_state, first_baseline, hairline, muted, page, page_header, paint_cached_text,
+    paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_status_indicator,
+    paint_truncated_text, paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control,
+    text_tooltip, tooltip, truncated_galley,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -814,11 +815,9 @@ fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Opt
             }
             let resp = ui.interact(rect, slot.id.with(path), Sense::click());
             let hovered = resp.hovered() || resp.has_focus();
-            if hovered {
-                let (top, bottom) = (if i == 0 { 7 } else { 0 }, if i + 1 == count { 7 } else { 0 });
-                let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
-                ui.painter().rect_filled(rect, radius, hover_fill(p));
-            }
+            let (top, bottom) = (if i == 0 { 7 } else { 0 }, if i + 1 == count { 7 } else { 0 });
+            let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+            paint_hover(ui, p, resp.id, rect, radius, hovered);
             let cy = rect.center().y;
             let label = &agent.project_label;
             let icon_at = Pos2::new(rect.left() + 24.0, cy);
@@ -1272,16 +1271,10 @@ fn show_row(
     };
     let resp = ui.interact(rect, ui.scope_id().with(&row.key), sense);
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    if hovered {
-        let bottom = if last { 7 } else { 0 };
-        let radius = CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: bottom,
-            se: bottom,
-        };
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
-    }
+    let bottom = if last { 7 } else { 0 };
+    let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
+    paint_hover(ui, p, resp.id, rect, radius, hovered);
+    flow::opens(&resp);
     let columns = Columns::new(rect);
     let cy = rect.center().y;
     for level in 0..row.depth {

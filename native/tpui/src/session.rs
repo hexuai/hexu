@@ -111,6 +111,11 @@ pub fn remember_flag(key: &str, on: bool) {
     }
 }
 
+/// The id under which the scroll area with this `key` moves its rows.
+pub fn list_id(key: &str) -> egui::Id {
+    egui::Id::unique(("kept_scroll", key))
+}
+
 /// Shows a scroll area that keeps its position across restarts. `key` is also its id salt.
 pub fn kept_scroll<R>(
     ui: &mut Ui,
@@ -132,7 +137,9 @@ pub fn kept_scroll<R>(
         area = area.scroll_offset(wanted);
     }
     let wheel_before = pending.is_some() && ui.input(|i| i.smooth_scroll_delta != Vec2::ZERO);
+    let from = crate::motion::mark(ui);
     let output = show(ui, area);
+    crate::flow::list(ui, list_id(key), from, &output);
 
     let offset = output.state.clamped_offset();
     if let (Some(ready), Some(wanted)) = (pending, wanted) {

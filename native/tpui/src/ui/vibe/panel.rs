@@ -65,7 +65,7 @@ pub(super) fn mic(ui: &mut Ui, state: &mut AppState, center: Pos2, colors: &Colo
     p.circle_filled(center + vec2(0.0, 1.0), 24.0, STEEL);
     p.circle_filled(center, 24.0, WELL);
     let key = Colors { label: if state.dictation.is_recording() { RED } else { AMBER }, ..*colors };
-    show_label(ui, state, center, 20.0, false, &key, 0.0);
+    show_label(ui, state, center, 20.0, false, &key);
 }
 
 fn lights(groove: &Groove, clock: f64) -> [f32; ACTIVITIES.len()] {
@@ -93,8 +93,9 @@ fn lights(groove: &Groove, clock: f64) -> [f32; ACTIVITIES.len()] {
 /// Eight brightness levels share a texture so the whole lamp bank takes one draw.
 fn lenses() -> egui::ColorImage {
     const SIDE: usize = 48;
-    let mut image = egui::ColorImage::filled([SIDE * 8, SIDE], Color32::TRANSPARENT);
-    for ((x, y), pixel) in (0..SIDE).flat_map(|y| (0..SIDE * 8).map(move |x| (x, y))).zip(image.pixels.iter_mut()) {
+    let mut pixels = vec![Color32::TRANSPARENT; SIDE * SIDE * 8];
+    for (index, pixel) in pixels.iter_mut().enumerate() {
+        let (x, y) = (index % (SIDE * 8), index / (SIDE * 8));
         let power = (x / SIDE) as f32 / 7.0;
         let v = vec2((x % SIDE) as f32 - 23.5, y as f32 - 23.5) / 9.0;
         let r = v.length();
@@ -112,7 +113,7 @@ fn lenses() -> egui::ColorImage {
             glass.lerp_to_gamma(hot, (power * 1.5).min(1.0)).lerp_to_gamma(PAPER, 0.63 * glint)
         };
     }
-    image
+    egui::ColorImage::new([SIDE * 8, SIDE], pixels)
 }
 
 fn lamp(mesh: &mut Mesh, at: Pos2, diameter: f32, level: f32) {

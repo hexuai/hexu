@@ -6,7 +6,7 @@ use crate::protocol::{AgentPermissionRequest, PermissionAnswer, Question};
 use crate::state::tool_label;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, hover_fill, paint_icon, row_galley_top,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, paint_hover, paint_icon, row_galley_top,
     selected_fill, text_field, wrapped_galley,
 };
 use egui::{
@@ -258,10 +258,10 @@ fn show_tab(ui: &mut Ui, p: &Palette, label: &str, filled: bool, active: bool) -
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
     let radius = CornerRadius::same(6);
-    if active || hot {
-        let fill = if active { selected_fill(p) } else { hover_fill(p) };
-        ui.painter().rect_filled(rect, radius, fill);
+    if active {
+        ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
+    paint_hover(ui, p, resp.id, rect, radius, hot && !active);
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }
@@ -313,10 +313,10 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     }
 
     let radius = CornerRadius::same(6);
-    if picked || resp.hovered() || resp.has_focus() {
-        let fill = if picked { selected_fill(p) } else { hover_fill(p) };
-        ui.painter().rect_filled(rect, radius, fill);
+    if picked {
+        ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
+    paint_hover(ui, p, resp.id, rect, radius, !picked && (resp.hovered() || resp.has_focus()));
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }

@@ -1,6 +1,7 @@
 use crate::client::UiCommand;
 use crate::config::{AgentStepsLevel, AppConfig, SendBehavior, SendShortcut};
 use crate::icons::Icon;
+use crate::flow;
 use crate::motion;
 use crate::plugins::{
     DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
@@ -18,7 +19,7 @@ use crate::ui::completions::Completions;
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
 };
 use egui::{
     Align, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -1639,9 +1640,8 @@ fn toggle_pill(
             Stroke::new(1.0, p.accent.gamma_multiply(0.5)),
             StrokeKind::Inside,
         );
-    } else if hot {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
+    } else {
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
     }
     let cy = rect.center().y;
     let tint = pill.tint.unwrap_or(if active || hot {
@@ -2066,14 +2066,9 @@ pub fn dictation_disc(
             ui.input(|i| i.time),
         );
     } else {
-        if resp.hovered() || resp.has_focus() {
-            ui.painter().circle_filled(center, DISC * 0.5, hover_fill(p));
-        }
-        let tint = if resp.hovered() || resp.has_focus() {
-            p.foreground
-        } else {
-            p.foreground_muted
-        };
+        let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
+        ui.painter().circle_filled(center, DISC * 0.5, hover_fill(p).gamma_multiply(glow));
+        let tint = p.foreground_muted.lerp_to_gamma(p.foreground, glow);
         paint_icon(ui, Icon::MicVocal, center, 15.0, tint);
     }
 
@@ -2209,13 +2204,10 @@ pub fn send_disc(
 ) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("send"), Sense::click());
-    let (fill, tint) = if !enabled {
-        (neutral_fill(p), p.foreground_extra_muted)
-    } else if resp.hovered() || resp.has_focus() {
-        (p.accent_hover, p.accent_foreground)
-    } else {
-        (p.accent, p.accent_foreground)
-    };
+    let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
+    let ready = flow::presence(resp.id.with("ready"), enabled);
+    let fill = neutral_fill(p).lerp_to_gamma(p.accent.lerp_to_gamma(p.accent_hover, glow), ready);
+    let tint = p.foreground_extra_muted.lerp_to_gamma(p.accent_foreground, ready);
     motion::pressable(ui, &resp, || {
         ui.painter().circle_filled(center, DISC * 0.5, fill);
         paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
@@ -2227,11 +2219,9 @@ pub fn send_disc(
 fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("stop"), Sense::click());
-    let (fill, tint) = if resp.hovered() || resp.has_focus() {
-        (p.destructive, Color32::WHITE)
-    } else {
-        (p.surface3, p.foreground)
-    };
+    let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
+    let fill = p.surface3.lerp_to_gamma(p.destructive, glow);
+    let tint = p.foreground.lerp_to_gamma(Color32::WHITE, glow);
     motion::pressable(ui, &resp, || {
         ui.painter().circle_filled(center, DISC * 0.5, fill);
         let square = Rect::from_center_size(center, Vec2::splat(10.0));

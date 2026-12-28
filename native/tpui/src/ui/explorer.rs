@@ -1,5 +1,6 @@
+use crate::flow;
 use crate::client::UiCommand;
-use crate::motion::{self, Pill};
+use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ChangesLayout, DiffLineKind, DiffTreeRow, DiffViewMode, FileStatusBadge, FlatDiffRow,
@@ -16,9 +17,9 @@ use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill,
-    label_at, menu_row, menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon,
-    paint_icon, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
+    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
+    menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon,
+    paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
     scroll_with_key, search_field, segmented_control, show_with_end_fades, text_field, tooltip,
 };
 use egui::{
@@ -172,11 +173,7 @@ fn tab_button(
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
     let bare = !active || pill.select(ui, resp.id, rect);
-    let glow = motion::hover(resp.id, hovered && bare);
-    if glow > 0.0 {
-        let fill = hover_fill(p).gamma_multiply(glow);
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered && bare);
     let color = if active || hovered {
         p.foreground
     } else {
@@ -355,10 +352,7 @@ fn crumb(ui: &mut Ui, p: &Palette, name: &str, current: bool) -> Response {
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = !current && (resp.hovered() || resp.has_focus());
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(4), hovered);
     let color = if current || hovered {
         p.foreground
     } else {
@@ -377,10 +371,7 @@ fn file_row(ui: &mut Ui, p: &Palette, entry: &crate::protocol::FileEntry) -> Res
     let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &entry.name));
     let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
-    if resp.hovered() || resp.has_focus() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), resp.hovered() || resp.has_focus());
     let cy = rect.center().y;
     let icon_at = Pos2::new(rect.left() + 16.0, cy);
     if is_dir {
@@ -1024,10 +1015,7 @@ fn show_diff_tree_row(
             let id = ui.scope_id().with(("diff_tree_dir", dir_path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-            if hot {
-                ui.painter()
-                    .rect_filled(slot, CornerRadius::ZERO, hover_fill(p));
-            }
+            paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
             paint_tree_indent_guides(ui, slot, *depth, p);
 
             let cy = slot.center().y;
@@ -1091,6 +1079,7 @@ fn show_diff_tree_row(
                     action = Some(ChangeTreeAction::CopyRelative(dir_path.clone()));
                 }
             });
+            flow::opens(&resp);
             if resp.clicked() {
                 action = Some(ChangeTreeAction::ToggleFolder(dir_path.clone()));
             }
@@ -1107,10 +1096,7 @@ fn show_diff_tree_row(
             let id = ui.scope_id().with(("diff_tree_file", path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-            if hot {
-                ui.painter()
-                    .rect_filled(slot, CornerRadius::ZERO, hover_fill(p));
-            }
+            paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
             paint_tree_indent_guides(ui, slot, *depth, p);
 
             let cy = slot.center().y;
@@ -1411,6 +1397,7 @@ fn show_diff_rows(
                         };
                         let resp = ui.interact(rect, id, sense);
                         paint_diff_file_header(ui, p, rect, row, &resp, index > 0);
+                        flow::opens(&resp);
                         if resp.clicked() {
                             toggled = Some(*file_idx);
                         }
@@ -1476,9 +1463,7 @@ fn paint_diff_file_header(
         return;
     };
     let painter = ui.painter();
-    if resp.hovered() || resp.has_focus() {
-        painter.rect_filled(rect, CornerRadius::ZERO, hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
     if ruled {
         let y = rect.top() + 0.5;
         painter.hline(rect.x_range(), y, Stroke::new(1.0, p.border));

@@ -1,4 +1,5 @@
 use crate::config::{AgentStepsLevel, ChatDisplay};
+use crate::flow;
 use crate::motion;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
@@ -23,12 +24,10 @@ use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
-    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at, menu_row, muted, notice,
-    paint_cached_text, paint_file_icon, paint_hairline, paint_icon, paint_spinner, paint_status_indicator,
-    paint_text_fades,
-    paint_truncated_text,
-    painted_fill, pointer_in, row_galley_top, scroll_with_key, shimmer_color, single_line_summary,
-    tooltip, wrapped_galley,
+    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
+    menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
+    paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
+    row_galley_top, scroll_with_key, shimmer_color, single_line_summary, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rangef, Rect, Response, Sense,
@@ -335,6 +334,10 @@ pub fn show_timeline_for(
         (tl.stick_to_bottom, tl.to_end_seq, std::mem::take(&mut tl.to_end))
     };
 
+    let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
+    if jump_to_end && flow::go_to_end(list) {
+        jump_to_end = false;
+    }
     if jump_to_end && is_active_pane {
         ScrollKey::End(1.0).set(ui.ctx());
     }
@@ -346,9 +349,11 @@ pub fn show_timeline_for(
     .animated(!ScrollKey::jumps(ui.ctx()))
     .auto_shrink([false, false]);
     let can_restore = pane_id.is_none() || is_active_pane;
-    if can_restore && let Some(offset) = tl.restoring.as_mut().and_then(|r| r.offset.take()) {
+    let restored = can_restore.then(|| tl.restoring.as_mut().and_then(|r| r.offset.take())).flatten();
+    if let Some(offset) = restored.or_else(|| flow::trail(ui, list).filter(|_| pane_stick)) {
         area = area.vertical_scroll_offset(offset);
     }
+    let from = motion::mark(ui);
     let wheel_before = can_restore
         && tl.restoring.is_some()
         && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
@@ -393,6 +398,9 @@ pub fn show_timeline_for(
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     let offset = scroll.state.clamped_offset().y;
     let end = scroll.content_size.y - view.height();
+    flow::list(ui, list, from, &scroll);
+    // What is still to go to the end counts as gone.
+    let below = below - flow::trailed(ui, list, &scroll, pane_stick && !toggled.get());
     let wanted_top = wanted_top.get().map(|top| top - view.top());
     let wheeled = wheel_before && ui.rect_contains_pointer(view);
     let mut wants_older = false;
@@ -422,7 +430,7 @@ pub fn show_timeline_for(
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
-    if below > 80.0 && scroll_to_bottom_button(ui, &p, button_at) {
+    if scroll_to_bottom_button(ui, &p, button_at, below > 80.0) {
         if pane_state_id.is_some() {
             pane_stick = true;
             jump_to_end = true;
@@ -595,14 +603,19 @@ fn show_provider_subagent_timeline(
         first: &first,
         action: &timeline_action,
     };
-    if std::mem::take(&mut tl.to_end) {
+    let list = egui::Id::unique(("timeline_flow", parent_id, subagent_id));
+    if std::mem::take(&mut tl.to_end) && !flow::go_to_end(list) {
         ScrollKey::End(1.0).set(ui.ctx());
     }
-    let area = egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::vertical()
         .id_salt(("provider_subagent_scroll", parent_id, subagent_id))
         .stick_to_bottom(tl.stick_to_bottom)
         .animated(!ScrollKey::jumps(ui.ctx()))
         .auto_shrink([false, false]);
+    if let Some(offset) = flow::trail(ui, list).filter(|_| tl.stick_to_bottom) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let from = motion::mark(ui);
     let scroll = area.show(ui, |ui| {
         let top = ui.max_rect().min + Vec2::new(side_pad, 16.0);
         let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
@@ -623,6 +636,8 @@ fn show_provider_subagent_timeline(
     let view = scroll.inner_rect;
     let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
+    flow::list(ui, list, from, &scroll);
+    let below = below - flow::trailed(ui, list, &scroll, tl.stick_to_bottom && !toggled.get());
     tl.stick_to_bottom = below <= 40.0 && !toggled.get();
     let fade_left = view.left() + side_pad - ROW_OUTSET;
     let fade_right = (view.left() + side_pad + content_w + ROW_OUTSET)
@@ -630,7 +645,7 @@ fn show_provider_subagent_timeline(
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
-    if below > 80.0 && scroll_to_bottom_button(ui, &p, button_at) {
+    if scroll_to_bottom_button(ui, &p, button_at, below > 80.0) {
         tl.go_to_end();
         ui.ctx().request_repaint();
     }
@@ -667,10 +682,15 @@ fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
     ui.painter().add(Shape::mesh(mesh));
 }
 
-fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2) -> bool {
-    let rect = Rect::from_center_size(center, Vec2::splat(32.0));
+fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2, shown: bool) -> bool {
     let id = ui.scope_id().with("scroll_to_bottom");
-    let resp = ui.interact(rect, id, Sense::click());
+    let opacity = flow::presence(id.with("shown"), shown);
+    if opacity == 0.0 {
+        return false;
+    }
+    let from = motion::mark(ui);
+    let rect = Rect::from_center_size(center, Vec2::splat(32.0));
+    let resp = ui.interact(rect, id, if shown { Sense::click() } else { Sense::empty() });
     let painter = ui.painter();
     painter.circle(
         center,
@@ -678,13 +698,11 @@ fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2) -> bool {
         p.surface2,
         Stroke::new(1.0, p.border_accent),
     );
-    let tint = if resp.hovered() {
-        painter.circle_filled(center, 15.0, hover_fill(p));
-        p.foreground
-    } else {
-        p.foreground_muted
-    };
+    let glow = motion::hover(id, resp.hovered());
+    painter.circle_filled(center, 15.0, hover_fill(p).gamma_multiply(glow));
+    let tint = p.foreground_muted.lerp_to_gamma(p.foreground, glow);
     paint_icon(ui, Icon::ArrowDown, center, 16.0, tint);
+    flow::fade_since(ui, from, opacity);
     let clicked = resp.clicked();
     let tip = "Scroll to the latest message";
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
@@ -767,7 +785,8 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
     let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    let sent = motion::has_sent(ctx.agent_id).then(|| rows.iter().rposition(is_user)).flatten();
+    let last_user = rows.iter().rposition(is_user);
+    let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
             turn_start_secs = rows[i].ts_secs;
@@ -812,16 +831,20 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
         let top = ui.cursor().top();
         let flying = (sent == Some(i)).then(|| motion::mark(ui));
         let nested = i < nested_until;
+        let turn = Turn {
+            start_secs: turn_start_secs,
+            is_latest: last_user.is_none_or(|user| i >= user),
+        };
         let shown = if nested {
             let area = ui.available_rect_before_wrap();
             let area = area.with_min_x(area.left() + LABEL_X);
             let nested = egui::UiBuilder::new().max_rect(area);
             ui.scope_builder(nested, |ui| {
-                show_next_row(ui, rows, i, ctx, running, true, turn_start_secs)
+                show_next_row(ui, rows, i, ctx, running, true, turn)
             })
             .inner
         } else {
-            show_next_row(ui, rows, i, ctx, running, false, turn_start_secs)
+            show_next_row(ui, rows, i, ctx, running, false, turn)
         };
         if let Some(from) = flying
             && let Some(transform) = motion::sent_transform(ctx.agent_id, Pos2::new(ui.max_rect().right(), top))
@@ -872,6 +895,14 @@ fn hidden_by_steps(kind: &TimelineRowKind, level: Option<AgentStepsLevel>) -> bo
     }
 }
 
+/// The turn a row is part of.
+#[derive(Clone, Copy)]
+struct Turn {
+    start_secs: Option<i64>,
+    /// No message from the user comes after it.
+    is_latest: bool,
+}
+
 /// Shows the row at `i`, or the run of tool calls that starts there. Returns how many rows that was.
 fn show_next_row(
     ui: &mut Ui,
@@ -880,7 +911,7 @@ fn show_next_row(
     ctx: &RowContext<'_>,
     running: bool,
     nested: bool,
-    turn_start_secs: Option<i64>,
+    turn: Turn,
 ) -> usize {
     match ctx.opts.agent_steps {
         // Its tool calls are hidden.
@@ -936,8 +967,6 @@ fn show_next_row(
         )
     });
     let last = i + 1 == rows.len();
-    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    let latest = !rows[i + 1..].iter().any(is_user);
     let row = &mut rows[i];
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
@@ -948,11 +977,11 @@ fn show_next_row(
         find::skip_row(row.id, area);
         ui.add_space(row.last_height);
     } else {
-        let worked_secs = match (turn_start_secs, row.ts_secs) {
+        let worked_secs = match (turn.start_secs, row.ts_secs) {
             (Some(start), Some(end)) if end > start => Some(end - start),
             _ => None,
         };
-        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, latest);
+        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, turn.is_latest);
         row.last_height = (ui.cursor().top() - top).max(0.0);
     }
     1
@@ -1366,9 +1395,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         sw: if below { 0 } else { 8 },
         se: if below { 0 } else { 8 },
     };
-    if hovered {
-        ui.painter().rect_filled(row, radius, hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, row, radius, hovered);
     let cy = row.center().y;
     let slot = Pos2::new(row.left() + CARD_PAD + ICON_X, cy);
     if running.is_some() {
@@ -1457,6 +1484,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                 remember_flag(&files_key, listed);
                 ctx.toggled.set(true);
             }
+            flow::opens(&resp);
         }
         for (path, file) in files.iter().filter(|_| listed) {
             let shown = home_relative(Path::new(relative_path(path, ctx.cwd)));
@@ -1501,6 +1529,10 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         ui.add_space(4.0);
     }
 
+    if inline {
+        // The calls come below the files.
+        flow::opens_below(row.with_max_y(ui.cursor().top()), &resp);
+    }
     if open {
         hairline(ui, p);
         egui::Frame::new()
@@ -1535,10 +1567,7 @@ fn work_card_row(
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
     let resp = ui.interact(row, id, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        let fill = row.shrink2(Vec2::new(4.0, 0.0));
-        ui.painter().rect_filled(fill, CornerRadius::same(6), hover_fill(p));
-    }
+    paint_hover(ui, p, id, row.shrink2(Vec2::new(4.0, 0.0)), CornerRadius::same(6), hot);
     content(ui, row.shrink2(Vec2::new(CARD_PAD, 0.0)), hot);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     resp
@@ -1698,19 +1727,9 @@ fn row_header(
         .interact(row, slot.id.with("header"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-    if hovered || in_card {
-        let radius = if in_card {
-            CornerRadius {
-                nw: 8,
-                ne: 8,
-                sw: 0,
-                se: 0,
-            }
-        } else {
-            CornerRadius::same(8)
-        };
-        ui.painter().rect_filled(row, radius, hover_fill(ctx.p));
-    }
+    let bottom = if in_card { 0 } else { 8 };
+    let radius = CornerRadius { nw: 8, ne: 8, sw: bottom, se: bottom };
+    paint_hover(ui, ctx.p, resp.id, row, radius, hovered || in_card);
     let show_tail = !(has_button && pointer_in(ui, row));
     paint_row_header(ui, ctx, header, inner, hovered, open, show_tail);
     resp.widget_info(|| {
@@ -1721,6 +1740,7 @@ fn row_header(
             header.label,
         )
     });
+    flow::opens(&resp);
     resp
 }
 

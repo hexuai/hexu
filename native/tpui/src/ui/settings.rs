@@ -1,3 +1,4 @@
+use crate::motion::Pill;
 use crate::alerts;
 use crate::config::{
     AgentStepsLevel, AppConfig, BuiltinPluginUisConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE,
@@ -16,10 +17,10 @@ use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::processes::format_memory;
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card,
-    confirm_removal, hairline, hover_fill, menu_row, menu_separator, muted, page, page_header, paint_cached_text,
-    paint_icon, paint_truncated_text, segmented_control, select, selected_fill,
-    single_line_summary, text_field, text_tooltip, toggle_switch, wrapped_galley,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, confirm_removal,
+    hairline, menu_row, menu_separator, muted, page, page_header, paint_cached_text, paint_hover,
+    paint_icon, paint_truncated_text, segmented_control, select, single_line_summary, text_field,
+    text_tooltip, toggle_switch, wrapped_galley, selected_fill,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -239,18 +240,14 @@ pub fn show_settings_screen(
 
 fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     ui.spacing_mut().item_spacing.y = 2.0;
+    let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
     for item in SettingsSection::ALL {
         let selected = *active == item;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(NAV_WIDTH, ui_row(NAV_ROW_HEIGHT)), Sense::click());
-        if selected || resp.hovered() || resp.has_focus() {
-            let fill = if selected {
-                selected_fill(p)
-            } else {
-                hover_fill(p)
-            };
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-        }
+        let bare = !selected || pill.select(ui, resp.id, rect);
+        let hot = bare && (resp.hovered() || resp.has_focus());
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, item.label())
         });
@@ -273,6 +270,7 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
             *active = item;
         }
     }
+    pill.paint(ui, 6, selected_fill(p));
 }
 
 fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
@@ -915,7 +913,7 @@ fn show_appearance_section(
     section_heading(ui, p, "Motion", "Everything answers in the same frame either way.");
     card(ui, p, |ui| {
         let title = "Animate the interface";
-        let detail = "Selections, pages and menus glide into place, and a finished agent throws sparks.";
+        let detail = "Pages, rows, panels and menus glide into place, and a finished agent throws sparks.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });

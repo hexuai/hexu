@@ -964,15 +964,9 @@ impl DictationController {
             // Brief retryable glitch (e.g., empty audio segment): return to listening quietly.
             self.phase = DictationPhase::Listening;
         } else {
-            if !self.keep_mic_warm {
-                if let Some(cap) = self.capture.take() {
-                    cap.shutdown();
-                }
-                self.pre_roll.clear();
-                self.energy = 0.0;
-                self.bands = [0.0; BAND_COUNT];
-                self.last_poll = None;
-            }
+            // Nothing listens until the user tries again, so the microphone closes.
+            self.keep_mic_warm = false;
+            self.finish_session_state();
             self.phase = DictationPhase::Error(error);
         }
     }
@@ -1089,6 +1083,67 @@ mod tests {
         assert!(ctrl.ingest_frame(heard.clone(), true).is_empty());
         ctrl.playback = 0.0;
         assert!(!ctrl.ingest_frame(heard, true).is_empty());
+    }
+
+    /// An open microphone without a recorder behind it, and what tells it to stop.
+    fn open_mic() -> (MicCapture, Arc<AtomicBool>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        (MicCapture { stop: Arc::clone(&stop), child: Arc::default(), rx: bounded(1).1 }, stop)
+    }
+
+    #[test]
+    fn a_lasting_error_closes_the_microphone_in_hands_free_mode_too() {
+        let mut ctrl = DictationController::new();
+        ctrl.listen_mode = ListenMode::HandsFree;
+        for (retryable, closes) in [(true, false), (false, true)] {
+            let (mic, stopped) = open_mic();
+            (ctrl.capture, ctrl.keep_mic_warm) = (Some(mic), true);
+            let _ = ctrl.begin_recording(false);
+            let id = ctrl.stream.as_ref().unwrap().id.clone();
+            ctrl.on_error(&id, "no".to_owned(), retryable);
+            assert_eq!(stopped.load(Ordering::Acquire), closes);
+            assert_eq!(ctrl.capture.is_none(), closes);
+        }
+        assert_eq!(ctrl.phase, DictationPhase::Error("no".to_owned()));
+    }
+
+    #[test]
+    fn entering_or_leaving_vibe_mode_while_recording_closes_the_microphone_and_delivers_nothing() {
+        use crate::client::{DaemonClientHandle, DaemonEvent};
+        for leaves in [false, true] {
+            let ctx = egui::Context::default();
+            let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (events, event_rx) = crossbeam_channel::unbounded();
+            let mut state = crate::state::AppState::new(
+                "ws://127.0.0.1:1/ws".to_owned(),
+                None,
+                crate::theme::ThemeKind::PaseoDark,
+                fastframe_text::detect(),
+                Some(DaemonClientHandle { cmd_tx, event_rx }),
+                crate::config::AppConfig::default(),
+            );
+            state.selected_agent_id = Some("a".to_owned());
+            if leaves {
+                state.enter_vibe_mode(&ctx);
+            }
+            let (mic, stopped) = open_mic();
+            state.dictation.capture = Some(mic);
+            state.dictation.keep_mic_warm = leaves;
+            let _ = state.dictation.begin_recording(true);
+            let id = state.dictation.stream.as_ref().unwrap().id.clone();
+            while sent.try_recv().is_ok() {}
+
+            state.toggle_vibe_mode(&ctx);
+            assert!(stopped.load(Ordering::Acquire) && !state.dictation.is_active());
+            // The daemon had already finished it.
+            events.send(DaemonEvent::DictationFinal { dictation_id: id.clone(), text: "late".to_owned() }).unwrap();
+            state.drain_daemon_events(&ctx);
+            assert_eq!(state.composer_text, "");
+            let sent: Vec<UiCommand> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+            let canceled = |c: &&UiCommand| matches!(c, UiCommand::DictationStreamCancel { dictation_id } if *dictation_id == id);
+            assert_eq!(sent.iter().filter(canceled).count(), 1);
+            assert!(!sent.iter().any(|c| matches!(c, UiCommand::SendMessage { .. })));
+        }
     }
 
     #[test]

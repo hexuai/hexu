@@ -71,9 +71,9 @@ wrote to, or press Space to replay how it all grew.
 
 ![Agents as planets and stars, joined by the messages between them](docs/tpui-graph.png)
 
-Panels slide, the selection flows from row to row, and a new theme opens like a curtain from the
-pointer. Each change is in place and clickable in its first frame. **Settings > Motion** turns the
-movement off.
+Panels slide, folds open and close, rows and tabs glide to their places, a conversation glides along
+with text that streams in, and a new theme opens like a curtain from the pointer. Each change is in
+place and clickable in its first frame. **Settings > Motion** turns the movement off.
 
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
