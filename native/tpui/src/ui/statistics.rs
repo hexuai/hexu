@@ -547,9 +547,9 @@ fn show_tiles(ui: &mut Ui, p: &Palette, own: &StatisticsPage, report: &Report) {
             format!("In {}", plural(amount.edits, "edit")),
         ),
     ];
-    const MIN_WIDTH: f32 = 148.0;
+    let least = ui_row(148.0);
     let width = ui.available_width();
-    let fits = (((width + GAP) / (MIN_WIDTH + GAP)) as usize).clamp(2, tiles.len());
+    let fits = (((width + GAP) / (least + GAP)) as usize).clamp(2, tiles.len());
     for row in tiles.chunks(fits) {
         let tile = ((width - GAP * (fits - 1) as f32) / fits as f32).floor();
         let height = ui_row(84.0);
@@ -648,7 +648,7 @@ fn show_chart(
     let size = Vec2::new(ui.available_width(), CHART_HEIGHT + ui_row(20.0));
     let (area, slot) = ui.allocate_exact_size(size, Sense::hover());
     let plot = Rect::from_min_max(
-        area.min + Vec2::new(AXIS_WIDTH, 6.0),
+        area.min + Vec2::new(ui_row(AXIS_WIDTH), 6.0),
         Pos2::new(area.right(), area.top() + CHART_HEIGHT),
     );
     let most = report.bars.iter().map(|bar| bar.total().of(metric)).fold(0.0, f64::max);
@@ -669,7 +669,7 @@ fn show_chart(
     let pitch = plot.width() / count as f32;
     let gap = if pitch >= 5.0 { 2.0 } else { 1.0 };
     let width = (pitch - gap).clamp(1.0, MAX_BAR_WIDTH);
-    let label_width = if report.step == Step::Month { 62.0 } else { 52.0 };
+    let label_width = ui_row(if report.step == Step::Month { 62.0 } else { 52.0 });
     let every = (label_width / pitch).ceil().max(1.0) as usize;
     for (at, bar) in report.bars.iter().enumerate() {
         let left = plot.left() + pitch * at as f32;
@@ -748,7 +748,6 @@ fn show_calendar(
     shown: &Shown,
     action: &mut Option<Action>,
 ) {
-    const LABELS: f32 = 30.0;
     const CELL_GAP: f32 = 3.0;
     const MIN_CELL: f32 = 9.0;
     let report = &shown.report;
@@ -767,7 +766,7 @@ fn show_calendar(
     });
     ui.add_space(6.0);
     let Some(start) = report.calendar_start else { return };
-    let room = ui.available_width() - LABELS;
+    let room = ui.available_width() - ui_row(30.0);
     let weeks = (((room + CELL_GAP) / (MIN_CELL + CELL_GAP)) as usize).clamp(1, WEEKS);
     let cell = ((room + CELL_GAP) / weeks as f32 - CELL_GAP).min(16.0).floor();
     let pitch = cell + CELL_GAP;
@@ -794,10 +793,10 @@ fn show_calendar(
         if row == 0 && named != Some(day.month()) {
             // The first column names its month only when the next one leaves room.
             let is_named = named.is_some() || day.day() <= 14;
-            if is_named && min.x >= free_from && min.x + 24.0 < area.right() {
+            if is_named && min.x >= free_from && min.x + ui_row(24.0) < area.right() {
                 let at = Pos2::new(min.x, area.top() + months * 0.4);
                 text(at, Align2::LEFT_CENTER, &day.strftime("%b").to_string());
-                free_from = min.x + 30.0;
+                free_from = min.x + ui_row(30.0);
             }
             named = Some(day.month());
         }
@@ -871,13 +870,13 @@ fn show_kinds(ui: &mut Ui, p: &Palette, report: &Report) {
         };
         let meter = (rect.width() * 0.2).min(140.0);
         right(rect.right(), dollars(dollar), p.foreground);
-        let meter_right = rect.right() - 88.0;
+        let meter_right = rect.right() - ui_row(88.0);
         let bar = Rect::from_x_y_ranges(meter_right - meter..=meter_right, y - 2.0..=y + 2.0);
         paint_meter(ui, p, bar, (dollar / total) as f32, p.foreground_muted);
         if let Some(tokens) = tokens {
             right(bar.left() - 16.0, compact(tokens as f64), p.foreground);
         }
-        let room = bar.left() - 80.0 - rect.left();
+        let room = bar.left() - ui_row(80.0) - rect.left();
         paint_truncated_text(ui.painter(), rect.left(), y, room, &title, font.clone(), p.foreground_muted);
     }
 }
@@ -937,13 +936,13 @@ fn show_breakdown(
 
 /// The right edges of the columns that fit, from the right, and where the name has to end.
 fn columns(rect: Rect, current: Metric) -> (Vec<(Metric, &'static str, f32)>, f32) {
-    let narrow = rect.width() < 560.0;
+    let narrow = rect.width() < ui_row(560.0);
     let mut right = rect.right() - 14.0;
     let mut found = Vec::new();
     for (metric, name, width) in COLUMNS {
         if !narrow || metric == current {
             found.push((metric, name, right));
-            right -= width;
+            right -= ui_row(width);
         }
     }
     (found, right)

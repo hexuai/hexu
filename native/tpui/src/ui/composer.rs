@@ -2576,8 +2576,9 @@ fn shrink_to_fit(widths: &mut [f32], available: f32, gap: f32) {
     if excess > 0.0
         && let Some(first) = widths.first_mut()
     {
-        *first = (*first - excess).max(0.0);
-        if *first < 24.0 {
+        // The first letter or two of a name say nothing.
+        *first -= excess;
+        if *first < ui_row(48.0) {
             *first = 0.0;
         }
     }
@@ -3154,12 +3155,12 @@ mod tests {
         assert_eq!(widths, [60.0, 40.0, 0.0]);
 
         let mut widths = [60.0, 40.0, 70.0];
-        shrink_to_fit(&mut widths, 150.0, 2.0);
-        assert_eq!(widths, [34.0, 0.0, 0.0]);
+        shrink_to_fit(&mut widths, 170.0, 2.0);
+        assert_eq!(widths, [54.0, 0.0, 0.0]);
 
         let mut widths = [60.0, 40.0, 70.0];
-        shrink_to_fit(&mut widths, 100.0, 2.0);
-        assert_eq!(widths, [0.0, 0.0, 0.0]);
+        shrink_to_fit(&mut widths, 150.0, 2.0);
+        assert_eq!(widths, [0.0, 0.0, 0.0], "a few letters of the model say nothing");
     }
 
     #[test]

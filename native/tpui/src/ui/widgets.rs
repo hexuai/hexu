@@ -2361,7 +2361,7 @@ pub fn cached_no_wrap_galley(
 
 /// The top of a line of text on a row centred on `center_y`. Code, and other text up to 14 px,
 /// stands on the baseline of 13 px text, so that the texts of a row line up. Larger text is centred.
-fn row_text_top(painter: &egui::Painter, center_y: f32, font_id: &FontId, height: f32) -> f32 {
+pub fn row_text_top(painter: &egui::Painter, center_y: f32, font_id: &FontId, height: f32) -> f32 {
     if stands_on_row_baseline(font_id) {
         let galley = cached_no_wrap_galley(painter, "x", font_id.clone(), Color32::PLACEHOLDER);
         row_baseline(painter, center_y) - first_baseline(&galley)

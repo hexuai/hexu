@@ -141,7 +141,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
 
 fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
     egui::Frame::new().inner_margin(8).show(ui, |ui| {
-        ui.set_width(PANEL_WIDTH);
+        ui.set_width(ui_row(PANEL_WIDTH));
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let (dot, title, detail) = match &state.connection {
             ConnectionState::Connected(info) if info.hostname.is_empty() => {
@@ -166,7 +166,7 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
         if !detail.is_empty() {
             // A menu justifies its text, which pulls the words of a wrapped line apart.
             let font = ui_font(Weight::Regular, 13.0);
-            let galley = wrapped_galley(ui, detail, font, p.foreground_muted, PANEL_WIDTH);
+            let galley = wrapped_galley(ui, detail, font, p.foreground_muted, ui_row(PANEL_WIDTH));
             ui.label(galley);
         }
         ui.add_space(6.0);
@@ -187,7 +187,7 @@ fn show_fact(ui: &mut Ui, p: &Palette, fact: &Fact) {
         ui.add(egui::Label::new(value.color(p.foreground)).truncate());
     });
     let Some(trace) = &fact.trace else { return };
-    let left = rect.right() - VALUE_WIDTH - TRACE_SIZE.x;
+    let left = rect.right() - ui_row(VALUE_WIDTH) - TRACE_SIZE.x;
     let top = rect.center().y - TRACE_SIZE.y / 2.0;
     let area = Rect::from_min_size(Pos2::new(left, top), TRACE_SIZE);
     paint_trace(ui, p, area, &trace.shares);

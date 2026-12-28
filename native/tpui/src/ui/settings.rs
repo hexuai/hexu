@@ -20,7 +20,8 @@ use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, SelectStyle, TextButton, Tone, card, hairline, menu_row,
     muted, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
-    segmented_control, select, text_field, toggle_switch, selected_fill, tooltip,
+    row_text_top, segmented_control, select, selected_fill, text_field, toggle_switch, tooltip,
+    wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -951,7 +952,7 @@ fn show_skills_section(
                         .clicked();
             });
         };
-        if ui.available_width() >= 530.0 {
+        if ui.available_width() >= ui_row(530.0) {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.columns(2, |columns| {
                 // The layout of a column stretches its texts.
@@ -1642,10 +1643,21 @@ pub(super) fn setting_row_with(
     (title, subtitle, color): (&str, &str, Color32),
     control: impl FnOnce(&mut Ui),
 ) -> Rect {
+    /// Longer texts, such as errors, are cut after one line.
+    const MOST_LINES: usize = 3;
     let width = ui.available_width();
     let text_h = ui_row(36.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, text_h), Sense::hover());
+    let font = ui_font(Weight::Regular, 12.0);
+    // Takes the height that the description needs beyond its first line.
+    let wrap = |ui: &mut Ui, room: f32| {
+        let galley = wrapped_galley(ui, subtitle, font.clone(), color, room);
+        let lines = (2..=MOST_LINES).contains(&galley.rows.len());
+        lines.then(|| ui.add_space(galley.size().y - galley.rows[0].height()))?;
+        Some(galley)
+    };
     let mut text_right = rect.right();
+    let wrapped;
     if width >= STACK_ROW_WIDTH {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1654,7 +1666,9 @@ pub(super) fn setting_row_with(
         );
         control(&mut child);
         text_right = child.min_rect().left() - 16.0;
+        wrapped = wrap(ui, text_right - rect.left());
     } else {
+        wrapped = wrap(ui, width);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             // Controls are written for a right-to-left row, so keep that order here.
@@ -1682,14 +1696,12 @@ pub(super) fn setting_row_with(
         ui_font(Weight::Medium, 13.0),
         p.foreground,
     );
-    paint_truncated_text(
-        ui.painter(),
-        rect.left(),
-        cy + ui_row(9.0),
-        max_width,
-        subtitle,
-        ui_font(Weight::Regular, 12.0),
-        color,
-    );
+    let line = cy + ui_row(9.0);
+    if let Some(galley) = wrapped {
+        let top = row_text_top(ui.painter(), line, &font, galley.rows[0].height());
+        ui.painter().galley(Pos2::new(rect.left(), top), galley, color);
+    } else {
+        paint_truncated_text(ui.painter(), rect.left(), line, max_width, subtitle, font, color);
+    }
     rect.with_max_x(text_right)
 }

@@ -628,10 +628,7 @@ pub fn show_tabs(
         let after = if arrows { 2.0 * CONTROL } else { CONTROL };
         strip = left + before..=right - after;
     }
-    let row = Rect::from_x_y_ranges(
-        strip,
-        (cy - HEIGHT * 0.5).round()..=(cy + HEIGHT * 0.5).round(),
-    );
+    let row = Rect::from_x_y_ranges(strip, cy - HEIGHT * 0.5..=cy + HEIGHT * 0.5);
 
     // Bring the selected tab into view when it changes or the strip shrinks, not while the user scrolls.
     let reveal_id = Id::unique("tabs_revealed_mem");

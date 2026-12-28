@@ -861,7 +861,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             view.built_from = None;
         }
         ui.add_space(10.0);
-        let wide = ui.available_width() >= ui_row(640.0);
+        let wide = ui.available_width() >= ui_row(if view.mode == ResourceMode::Expert { 640.0 } else { 300.0 });
         let views = view.mode.tabs(here, remote, wide);
         if !views.iter().any(|(tab, _)| *tab == view.view) {
             view.view = ProcessView::Running;

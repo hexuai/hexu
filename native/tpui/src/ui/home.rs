@@ -2,10 +2,8 @@
 
 use crate::motion;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::widgets::{
-    hover_fill, muted, paint_icon_at, tooltip,
-};
 use crate::icons::Icon;
+use crate::ui::widgets::{cached_no_wrap_galley, hover_fill, muted, paint_icon_at, tooltip};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::f32::consts::TAU;
@@ -26,7 +24,6 @@ const REST_AFTER: f64 = 12.0;
 const FRAME: Duration = Duration::from_millis(33);
 const STARTER_GAP: f32 = 8.0;
 const STARTER_MARGIN: f32 = 12.0;
-const STARTER_WIDTH: f32 = 192.0;
 const STARTER_HEIGHT: f32 = 42.0;
 
 /// A prompt offered on the empty canvas.
@@ -137,12 +134,14 @@ pub fn show_home(
 ) -> Option<&'static str> {
     let area = ui.available_rect_before_wrap();
     let starter_width = (area.width() - 2.0 * STARTER_MARGIN).max(0.0);
-    let columns = (((starter_width + STARTER_GAP) / (STARTER_WIDTH + STARTER_GAP)) as usize)
+    let columns = (((starter_width + STARTER_GAP) / (card_width() + STARTER_GAP)) as usize)
         .clamp(1, STARTERS.len());
-    let rows = STARTERS.len().div_ceil(columns);
-    let starters_h = 24.0 + rows as f32 * ui_row(STARTER_HEIGHT)
-        + (rows - 1) as f32 * STARTER_GAP;
     let text_h = ui_row(34.0) + if detail.is_empty() { 0.0 } else { ui_row(20.0) + 8.0 };
+    let starter_row = ui_row(STARTER_HEIGHT) + STARTER_GAP;
+    let room = area.height() - text_h - 2.0 * STARTER_MARGIN - 24.0 + STARTER_GAP;
+    let rows = if starters { (room / starter_row).max(0.0) as usize } else { 0 };
+    let rows = rows.min(STARTERS.len().div_ceil(columns));
+    let starters_h = if rows > 0 { 24.0 + rows as f32 * starter_row - STARTER_GAP } else { 0.0 };
     let hero_h = if area.height() > HERO_H + text_h + starters_h + 32.0 { HERO_H } else { 0.0 };
     let block = hero_h + text_h + starters_h;
     let top = area.top() + ((area.height() - block) * 0.44).max(12.0);
@@ -155,11 +154,10 @@ pub fn show_home(
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(
-                egui::RichText::new(greeting)
-                    .font(ui_font(Weight::Medium, 25.0))
-                    .color(p.foreground),
-            );
+            let font = |size| ui_font(Weight::Medium, size);
+            let line = cached_no_wrap_galley(ui.painter(), greeting, font(25.0), p.foreground).size().x;
+            let size = (25.0 * starter_width / line.max(1.0)).clamp(16.0, 25.0);
+            ui.label(egui::RichText::new(greeting).font(font(size)).color(p.foreground));
             if !detail.is_empty() {
                 ui.add_space(8.0);
                 ui.scope(|ui| {
@@ -167,23 +165,33 @@ pub fn show_home(
                     ui.add(egui::Label::new(muted(p, detail)).selectable(true));
                 });
             }
-            if starters {
+            if rows > 0 {
                 ui.add_space(24.0);
-                picked = show_starters(ui, p, columns, starter_width);
+                picked = show_starters(ui, p, rows, columns, starter_width);
             }
         });
     });
     picked
 }
 
-fn show_starters(ui: &mut Ui, p: &Palette, columns: usize, available_width: f32) -> Option<&'static str> {
-    let width = STARTER_WIDTH.min(available_width);
+/// Three of them are at most as wide as the message box below.
+fn card_width() -> f32 {
+    ui_row(192.0).min(268.0)
+}
+
+fn show_starters(
+    ui: &mut Ui,
+    p: &Palette,
+    rows: usize,
+    columns: usize,
+    available_width: f32,
+) -> Option<&'static str> {
+    let width = card_width().min(available_width);
     let height = ui_row(STARTER_HEIGHT);
-    let rows = STARTERS.len().div_ceil(columns);
     let total_height = rows as f32 * (height + STARTER_GAP) - STARTER_GAP;
     let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), total_height), Sense::hover());
     let mut picked = None;
-    for (index, (icon, label, prompt)) in STARTERS.into_iter().enumerate() {
+    for (index, (icon, label, prompt)) in STARTERS.into_iter().take(rows * columns).enumerate() {
         let row = index / columns;
         let count = columns.min(STARTERS.len() - row * columns);
         let row_width = count as f32 * (width + STARTER_GAP) - STARTER_GAP;

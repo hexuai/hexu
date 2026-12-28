@@ -2082,7 +2082,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .map(|(title, _)| result_row_height(title))
         .fold(ui_row(34.0), f32::max);
     let (top_margin, list_max_h) = palette_vertical_budget(screen.height(), search_h, scope_h, footer_h, row_h);
-    let width = ((screen.width() - 32.0).max(240.0).min(PANEL_WIDTH)).round_to_pixels(ppp);
+    let width = ((screen.width() - 32.0).max(240.0).min(ui_row(PANEL_WIDTH))).round_to_pixels(ppp);
     let pos = Pos2::new(
         (screen.center().x - width * 0.5).round_to_pixels(ppp),
         (screen.top() + top_margin).round_to_pixels(ppp),

@@ -62,7 +62,7 @@ use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
 use crate::ui::settings::ConnectionTone;
-use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
+use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, tooltip,
@@ -830,7 +830,7 @@ fn show_tab_rail(
 ) -> egui::layers::ShapeIdx {
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-    let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
+    let cy = bar_center(ui, bar);
     let id = ui.scope_id();
     let mut left = bar.left() + 8.0;
     let sidebar_hidden = !state.show_left_sidebar || state.focus_mode;

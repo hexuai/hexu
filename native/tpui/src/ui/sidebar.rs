@@ -19,7 +19,7 @@ use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu, hairline,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu, hairline,
     has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
     paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
     select, menu_caption,
@@ -29,6 +29,13 @@ use fastframe_fonts::Weight;
 
 /// Height of the bar at the top of every panel, its bottom rule included.
 pub const BAR_HEIGHT: f32 = 40.0;
+
+/// The centre line of a header above its hairline. Controls around it start on whole pixels.
+pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
+    let scale = ui.pixels_per_point();
+    let half = CONTROL_HEIGHT * 0.5;
+    ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half) * scale).round() / scale + half
+}
 const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.
 const ROW_INSET_X: f32 = 8.0;
@@ -243,7 +250,7 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         Vec2::new(ui.available_width(), BAR_HEIGHT),
         Sense::hover(),
     );
-    let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
+    let cy = bar_center(ui, bar);
     let id = ui.scope_id();
     let toggle = IconButton::new(Icon::PanelLeft, "Hide sidebar").shortcut("Ctrl+B");
     let toggle_x = bar.left() + ICON_COLUMN_X;
