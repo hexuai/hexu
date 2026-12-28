@@ -570,6 +570,9 @@ pub enum PluginUiNode {
         disabled: bool,
     },
     Select {
+        /// Stays the same while the ids of the actions change, so that an open menu stays open.
+        #[serde(default)]
+        id: String,
         #[serde(default)]
         label: String,
         #[serde(default)]
@@ -632,6 +635,7 @@ impl PluginUiNode {
                 icon,
                 options,
                 disabled,
+                ..
             } => Some(ComposerSelect {
                 label: label.as_str(),
                 value: value.as_str(),
@@ -1094,12 +1098,14 @@ fn app_button<'a>(
     let danger = css(ink.as_ref().and_then(|s| s.color.as_deref()))
         .is_some_and(|c| c == opaque(p, p.status_danger));
     let fill = css(style.and_then(|s| s.background_color.as_deref())).filter(|c| c.a() > 0);
+    let outlined = style.and_then(|s| s.border_width).is_some_and(|w| w > 0.0);
     let kind = match fill {
-        None if danger => ButtonKind::Danger,
-        None if style.and_then(|s| s.border_width).is_some_and(|w| w > 0.0) => {
-            ButtonKind::Secondary
-        }
-        None => ButtonKind::Ghost,
+        None => match (danger, outlined) {
+            (true, true) => ButtonKind::Danger,
+            (true, false) => ButtonKind::GhostDanger,
+            (false, true) => ButtonKind::Secondary,
+            (false, false) => ButtonKind::Ghost,
+        },
         Some(c) if c == opaque(p, p.accent) => ButtonKind::Primary,
         Some(c) if c == opaque(p, p.status_danger) => ButtonKind::Danger,
         Some(c) if [p.surface0, p.surface1, p.surface2].contains(&c) => {
@@ -1288,7 +1294,7 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
                 stack_size(ui, p, children, style, row_gap(style), is_row(style), avail)
             } else if let Some((kind, lead, label)) = app_button(p, children, style) {
                 let icon_w = if lead.is_some() { 20.0 } else { 0.0 };
-                let pad = if kind == ButtonKind::Ghost { 16.0 } else { 24.0 };
+                let pad = 2.0 * kind.padding();
                 let text = text_size(ui, label, ui_font(Weight::Medium, 13.0));
                 Vec2::new((text.x + icon_w + pad).ceil(), ui_row(CONTROL_HEIGHT))
             } else {
@@ -1983,6 +1989,7 @@ fn render_opaque_node(
             });
         }
         PluginUiNode::Select {
+            id,
             label,
             value,
             display,
@@ -2014,11 +2021,10 @@ fn render_opaque_node(
                         menu_width: 220.0,
                         ..Default::default()
                     };
-                    let first_aid = options.first().map_or("", |o| o.action_id.as_str());
                     select(
                         ui,
                         p,
-                        ("aot_select", label.as_str(), first_aid),
+                        ("aot_select", id.as_str(), label.as_str()),
                         current_label,
                         style,
                         |ui| {
@@ -2234,8 +2240,12 @@ fn paint_composer_pill(
     (rect, clicked.then(|| press_event(action_id)).flatten())
 }
 
-/// Gives a field the focus in the first frame that shows it.
+/// Gives a field the focus in the first frame in which it can have it. In the first frame of a
+/// dialog egui takes the focus away again, since the dialog does not count as the top one yet.
 fn focus_when_new(ui: &Ui, id: egui::Id) {
+    if !ui.is_enabled() || !ui.memory(|m| m.allows_interaction(ui.layer_id())) {
+        return;
+    }
     let now = ui.ctx().cumulative_pass_nr();
     let key = id.with("shown");
     let before = ui.data_mut(|d| {
@@ -4397,7 +4407,7 @@ mod tests {
         let danger = hex(p.status_danger);
         assert!(kind(Some(&hex(p.accent)), "#ffffff") == Some(ButtonKind::Primary));
         assert!(kind(Some(&hex(p.surface2)), "#000000") == Some(ButtonKind::Secondary));
-        assert!(kind(None, &danger) == Some(ButtonKind::Danger));
+        assert!(kind(None, &danger) == Some(ButtonKind::GhostDanger));
         assert!(kind(None, "#000000") == Some(ButtonKind::Ghost));
         assert!(kind(Some("#ff00ff"), "#000000").is_none());
     }
@@ -4483,6 +4493,34 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         assert_eq!(frame(vec![escape]).0, Some(PluginUiEvent::Press("p_1".into())));
+    }
+
+    #[test]
+    fn the_first_field_of_a_dialog_has_the_focus_each_time_it_opens() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let dialog = |title: &str, children: serde_json::Value| {
+            node(serde_json::json!({ "kind": "dialog", "title": title, "closeId": "p_1", "children": children }))
+        };
+        let choice = dialog("Add account", serde_json::json!([{ "kind": "text", "text": "API key" }]));
+        let field = serde_json::json!([{ "kind": "input", "inputId": "i_name:1", "autoFocus": true }]);
+        let form = dialog("Add API account", field);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let show = |shown: Option<&PluginUiNode>| {
+            for _ in 0..4 {
+                red_boxes(&ctx, Vec::new(), |ui| {
+                    if let Some(shown) = shown {
+                        render_plugin_ui_tree(ui, &p, shown);
+                    }
+                });
+            }
+            ctx.memory(|m| m.focused()).is_some()
+        };
+        for _ in 0..2 {
+            assert!(!show(Some(&choice)));
+            assert!(show(Some(&form)));
+            assert!(!show(None));
+        }
     }
 
     #[test]
@@ -4691,6 +4729,40 @@ mod tests {
         assert_eq!(frame(vec![button(true)]).0, None);
         // The pill's own action would open the popover again.
         assert_eq!(frame(vec![button(false)]).0, Some(PluginUiEvent::Press("p_1".into())));
+    }
+
+    #[test]
+    fn a_menu_stays_open_when_the_plugin_draws_again() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let layout = |action: &str| {
+            node(serde_json::json!({
+                "kind": "select", "id": "screen:0/layout", "label": "Layout", "value": "cards",
+                "options": [
+                    { "value": "cards", "label": "Cards", "actionId": action },
+                    { "value": "table", "label": "Table", "actionId": "p_9" },
+                ],
+            }))
+        };
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let frame = |action: &str, events: Vec<egui::Event>| {
+            red_boxes(&ctx, events, |ui| {
+                render_plugin_ui_tree(ui, &p, &layout(action));
+            });
+            egui::Popup::is_any_open(&ctx)
+        };
+        let pos = Pos2::new(20.0, 14.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame("p_1", Vec::new());
+        frame("p_1", vec![egui::Event::PointerMoved(pos), button(true)]);
+        assert!(frame("p_1", vec![button(false)]));
+        frame("p_2", Vec::new());
+        assert!(frame("p_2", Vec::new()));
     }
 
     #[test]

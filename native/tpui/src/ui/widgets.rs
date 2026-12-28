@@ -781,6 +781,18 @@ pub enum ButtonKind {
     Ghost,
     /// An outlined destructive action.
     Danger,
+    /// A destructive action among quiet ones, such as in a menu.
+    GhostDanger,
+}
+
+impl ButtonKind {
+    /// The room between an end of the button and its content.
+    pub const fn padding(self) -> f32 {
+        match self {
+            Self::Ghost | Self::GhostDanger => 8.0,
+            Self::Primary | Self::Secondary | Self::Danger => 12.0,
+        }
+    }
 }
 
 /// A text button with an optional leading icon.
@@ -821,11 +833,7 @@ impl<'a> TextButton<'a> {
             Color32::PLACEHOLDER,
         );
         let icon_w = if self.busy || self.icon.is_some() { 20.0 } else { 0.0 };
-        let pad = if self.kind == ButtonKind::Ghost {
-            8.0
-        } else {
-            12.0
-        };
+        let pad = self.kind.padding();
         let size = Vec2::new(
             (galley.size().x + icon_w + 2.0 * pad).ceil(),
             ui_row(CONTROL_HEIGHT),
@@ -853,6 +861,11 @@ impl<'a> TextButton<'a> {
             ButtonKind::Danger => (
                 p.status_danger.gamma_multiply(0.14 * glow),
                 p.border_accent.lerp_to_gamma(p.status_danger.gamma_multiply(0.5), glow),
+                p.status_danger,
+            ),
+            ButtonKind::GhostDanger => (
+                p.status_danger.gamma_multiply(0.14 * glow),
+                Color32::TRANSPARENT,
                 p.status_danger,
             ),
         };

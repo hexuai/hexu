@@ -80,6 +80,7 @@ let __pendingEffects = [];
 let __pressCallbacks = {};
 let __inputCallbacks = {};
 let __cbSeq = 0;
+let __surfaceActions = 0;
 // The callbacks of the last runs. A click names the run that it was made in, as a later run may
 // have given its id to another button.
 const __KEPT_RUNS = 8;
@@ -100,6 +101,7 @@ let __stateChanged = false;
 let __layoutWidths = {};
 let __availWidthStack = [1000];
 let __onLayoutSeq = 0;
+let __inputCounts = {};
 let __comboboxCache = {};
 let __comboboxQueried = {};
 let __comboboxDirty = false;
@@ -266,7 +268,10 @@ export function __currentRun() {
   return __run;
 }
 
-export function __beginSurface(surfaceKey) {
+export function __beginSurface(surfaceKey, again) {
+  // An action has the same number however many passes its surface needs.
+  if (again) __cbSeq = __surfaceActions;
+  else __surfaceActions = __cbSeq;
   __visitedPaths = {};
   __pathStack = [surfaceKey];
   __childCounters = [0];
@@ -279,6 +284,14 @@ export function __beginSurface(surfaceKey) {
     : 1000;
   __availWidthStack = [baseW];
   __onLayoutSeq = 0;
+  __inputCounts = {};
+}
+
+/** The name of the next text field of a component. It stays the same, and with it the focus, when the plugin draws again. */
+function __nextInputId() {
+  const count = (__inputCounts[__activePath] || 0) + 1;
+  __inputCounts[__activePath] = count;
+  return "i_" + __activePath + ":" + count;
 }
 
 export function __runEffects() {
@@ -1181,7 +1194,7 @@ export const Button = Pressable;
 
 export function TextInput(props) {
   const style = flattenStyle(props && props.style);
-  let inputId = "i_" + (__cbSeq++);
+  const inputId = __nextInputId();
   if (typeof (props && props.onChangeText) === "function") {
     __inputCallbacks[inputId] = props.onChangeText;
   }
@@ -1482,6 +1495,7 @@ export function Select(props) {
   if (options.length === 0 && !display && !icon) return null;
   const node = {
     kind: "select",
+    id: __activePath,
     label: title,
     value: valueId,
     display,
@@ -1695,7 +1709,7 @@ export function SettingsInput(props) {
   const c = useTheme().colors;
   const val = (props && (props.value !== undefined ? props.value : props.initialValue));
   const textVal = val !== undefined && val !== null ? "" + val : "";
-  const inputId = "i_" + (__cbSeq++);
+  const inputId = __nextInputId();
   if (typeof (props && props.onChangeText) === "function") {
     __inputCallbacks[inputId] = props.onChangeText;
   }
@@ -1771,7 +1785,7 @@ export function SettingsSelect(props) {
     style: { flexDirection: "row", alignItems: "center", gap: 12, paddingTop: 8, paddingBottom: 8 },
     children: [
       { kind: "vstack", style: { flex: 1, gap: 2 }, children: left },
-      { kind: "select", label: "" + label, value: val, options, disabled: !!(props && props.disabled) },
+      { kind: "select", id: __activePath, label: "" + label, value: val, options, disabled: !!(props && props.disabled) },
     ],
   };
 }
@@ -2369,7 +2383,7 @@ function renderComponent(surfaceKey, Comp, props) {
   try {
     let tree = null;
     for (let pass = 0; pass < 3; pass++) {
-      __beginSurface(surfaceKey);
+      __beginSurface(surfaceKey, pass > 0);
       tree = __renderElement(Comp(props));
       if (Array.isArray(tree)) tree = { kind: "vstack", children: tree };
       __runEffects();
