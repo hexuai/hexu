@@ -1150,8 +1150,24 @@ fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
             ui.label(muted(&p, "Checking what would be lost"));
         }
         ui.spacing_mut().item_spacing.y = 8.0;
-        for loss in &question.losses {
-            widgets::icon_line(ui, &p, loss.icon, p.status_warning, &loss.text);
+        // Many workspaces can go with a project. The title and the buttons stay in the window.
+        let room = ui.ctx().viewport_rect().height() - ui_row(240.0);
+        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+            let mut workspace = None;
+            for loss in &question.losses {
+                if loss.workspace.as_deref() != workspace {
+                    workspace = loss.workspace.as_deref();
+                    ui.add_space(4.0);
+                    let name = egui::RichText::new(workspace.unwrap_or_default());
+                    let name = name.font(ui_font(Weight::Medium, 13.0)).color(p.foreground);
+                    ui.add(egui::Label::new(name).truncate());
+                }
+                widgets::icon_line(ui, &p, loss.icon, p.status_warning, &loss.text);
+            }
+        });
+        if let Some(kept) = question.kept {
+            ui.add_space(4.0);
+            ui.label(muted(&p, kept));
         }
     };
     let confirm = TextButton::new(ButtonKind::Danger, verb);

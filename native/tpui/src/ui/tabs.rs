@@ -2826,7 +2826,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     menu_separator(ui, p);
 
     // Tab group actions
-    if row(ui, Icon::Blocks, "Add tab to new group", "", false) {
+    if row(ui, Icon::Group, "Add tab to new group", "", false) {
         action = Some(Action::NewGroup(id.clone()));
     }
     let group_id = state.tab_groups.group_of(&id).map(|group| group.id.as_str());

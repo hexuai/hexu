@@ -3605,6 +3605,9 @@ impl AppState {
         let mut attached_imgs = 0usize;
         let mut attached_paths = 0usize;
         let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
+        let agent = self.selected_agent_id.as_ref().and_then(|id| self.agents.get(id)).filter(|_| !in_new_workspace);
+        // An agent knows the files of its own folder by a shorter path.
+        let home = agent.map(|agent| agent.snapshot.cwd.clone()).filter(|cwd| !cwd.is_empty());
 
         for path in paths {
             let ext = path
@@ -3620,7 +3623,8 @@ impl AppState {
                 attached_imgs += 1;
                 continue;
             }
-            let s = path.to_string_lossy();
+            let within = home.as_ref().and_then(|home| path.strip_prefix(home).ok());
+            let s = within.filter(|path| !path.as_os_str().is_empty()).unwrap_or(path).to_string_lossy();
             if !s.is_empty() {
                 let text = if in_new_workspace {
                     &mut self.new_workspace.prompt
@@ -4416,6 +4420,11 @@ impl AppState {
                 }
                 DaemonEvent::AttentionRequired { agent_id, reason, body } => {
                     self.alert(agent_id, reason, body);
+                }
+                DaemonEvent::FilesPicked(Ok(paths)) => self.handle_dropped_paths(&paths),
+                DaemonEvent::FilesPicked(Err(reason)) => {
+                    log::warn!("no file dialog: {reason}");
+                    self.show_toast("This desktop has no file dialog. Drop files here instead.");
                 }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
@@ -13049,5 +13058,17 @@ mod tests {
         assert!(state.composer_text.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_the_agents_folder_is_mentioned_by_its_path_there() {
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        let agent = serde_json::json!({ "id": "a", "title": "a", "status": "idle", "cwd": "/repo" });
+        let agent = AgentEntry::from_snapshot(serde_json::from_value(agent).expect("agent"), None);
+        state.agents.insert("a".into(), agent);
+        state.selected_agent_id = Some("a".into());
+        state.handle_dropped_paths(&["/repo/docs/plan.md".into(), "/elsewhere/plan.md".into()]);
+        assert_eq!(state.composer_text, "@docs/plan.md @/elsewhere/plan.md ");
     }
 }

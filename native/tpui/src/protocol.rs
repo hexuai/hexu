@@ -2119,6 +2119,7 @@ pub fn build_hello_with_options(
         "projectless_workspaces": true,
         "workspace_waiting_status": true,
         "background_agents": true,
+        "workspace_archive_warnings": true,
         "timeline_notifications": true,
         "timeline_replacement_invalidation": true,
         "timeline_rewind_operations": true,

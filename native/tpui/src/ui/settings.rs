@@ -106,10 +106,10 @@ impl SettingsSection {
             Self::Sidebar => Icon::PanelLeft,
             Self::Agents => Icon::Bot,
             Self::Voice => Icon::MicVocal,
-            Self::Skills => Icon::FileText,
+            Self::Skills => Icon::Blocks,
             Self::Budgets => Icon::Gauge,
             Self::Git => Icon::GitBranch,
-            Self::Plugins => Icon::Blocks,
+            Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
             Self::Updates => Icon::CircleArrowUp,
         }

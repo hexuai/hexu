@@ -5,7 +5,7 @@ use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
 use crate::protocol::{
     AgentMetric, AgentPermissionRequest, AgentStatus, AgentUsage, PermissionAction, PermissionAnswer,
-    ProviderSubagentDescriptor, TodoItem, ToolCallDetail, WorkspaceDescriptor,
+    ProviderSnapshotEntry, ProviderSubagentDescriptor, TodoItem, ToolCallDetail, WorkspaceDescriptor,
 };
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
@@ -294,6 +294,7 @@ pub(super) struct RowContext<'a> {
     agents: &'a HashMap<String, AgentEntry>,
     provider_subagents: &'a [ProviderSubagentDescriptor],
     cwd: Option<&'a str>,
+    providers: &'a [ProviderSnapshotEntry],
     provider: Option<&'a str>,
     model: Option<String>,
     thinking: Option<String>,
@@ -632,6 +633,7 @@ pub fn show_timeline_for(
         agents: &state.agents,
         provider_subagents,
         cwd: agent.map(|a| a.cwd.as_str()),
+        providers: &state.providers,
         provider: agent.map(|a| a.provider.as_str()),
         model: agent.and_then(|a| {
             Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).to_owned())
@@ -1040,6 +1042,7 @@ fn show_provider_subagent_timeline(
         agents: &state.agents,
         provider_subagents,
         cwd: sub_cwd.as_deref(),
+        providers: &state.providers,
         provider: sub_provider.as_deref(),
         model: None,
         thinking: None,
@@ -1958,7 +1961,7 @@ fn show_row(
     {
         ui.horizontal(|ui| {
             show_metrics_button(ui, ctx, row.id, &row.turn_metrics, latest && !ctx.live);
-            ui.label(time_text(ctx.p, &metric_summary(&row.turn_metrics)));
+            ui.label(time_text(ctx.p, &metric_summary(ctx, &row.turn_metrics)));
         });
     }
 }
@@ -2390,7 +2393,7 @@ fn show_message_footer(
         parts.push((None, format!("Worked for {}", format_duration_secs(secs))));
     }
     if measured {
-        parts.extend(summary_metrics(metrics).filter(|(_, text)| !text.is_empty()));
+        parts.extend(summary_metrics(ctx, metrics).filter(|(_, text)| !text.is_empty()));
     }
     let details = ctx.opts.rich_turn_footer && latest && !ctx.live
         && (!measured || metrics.iter().all(|m| m.label.eq_ignore_ascii_case("Model")));
@@ -2446,21 +2449,34 @@ fn show_message_footer(
     }
 }
 
-fn summary_metrics(metrics: &[AgentMetric]) -> impl Iterator<Item = (Option<Icon>, String)> + '_ {
+fn summary_metrics<'a>(
+    ctx: &'a RowContext<'_>,
+    metrics: &'a [AgentMetric],
+) -> impl Iterator<Item = (Option<Icon>, String)> + 'a {
     ["Elapsed", "Tokens", "Speed", "Cache", "Cost", "Model"]
         .into_iter()
         .filter_map(|label| {
             let metric = metrics.iter().find(|m| m.label.eq_ignore_ascii_case(label))?;
-            let value = match label {
-                "Cache" => format!("{} cached", metric.value),
-                _ => metric.value.clone(),
-            };
-            Some((None, value))
+            let value = metric_value(ctx.providers, ctx.provider, metric);
+            Some((None, if label == "Cache" { format!("{value} cached") } else { value.to_owned() }))
         })
 }
 
-fn metric_summary(metrics: &[AgentMetric]) -> String {
-    summary_metrics(metrics).map(|(_, value)| value).collect::<Vec<_>>().join(" · ")
+/// What a figure says. The daemon gives models by their id.
+fn metric_value<'a>(
+    providers: &'a [ProviderSnapshotEntry],
+    provider: Option<&str>,
+    metric: &'a AgentMetric,
+) -> &'a str {
+    if metric.label.eq_ignore_ascii_case("Model") {
+        model_name(providers, provider.unwrap_or_default(), &metric.value)
+    } else {
+        &metric.value
+    }
+}
+
+fn metric_summary(ctx: &RowContext<'_>, metrics: &[AgentMetric]) -> String {
+    summary_metrics(ctx, metrics).map(|(_, value)| value).collect::<Vec<_>>().join(" · ")
 }
 
 fn show_metrics_button(
@@ -2475,7 +2491,7 @@ fn show_metrics_button(
         ui.set_width(260.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         menu_caption(ui, ctx.p, "Turn statistics");
-        show_metric_table(ui, ctx.p, metrics);
+        show_metric_table(ui, ctx, metrics);
         if show_last_usage && let Some(usage) = ctx.usage {
             let context = match (usage.context_window_used_tokens, usage.context_window_max_tokens) {
                 (Some(used), Some(max)) => Some(format!("{} of {} tokens", format_tokens(used), format_tokens(max))),
@@ -2489,12 +2505,12 @@ fn show_metrics_button(
         if !ctx.session_metrics.is_empty() {
             menu_separator(ui, ctx.p);
             menu_caption(ui, ctx.p, "Session totals");
-            show_metric_table(ui, ctx.p, ctx.session_metrics);
+            show_metric_table(ui, ctx, ctx.session_metrics);
         }
     });
 }
 
-fn show_metric_table(ui: &mut Ui, p: &Palette, metrics: &[AgentMetric]) {
+fn show_metric_table(ui: &mut Ui, ctx: &RowContext<'_>, metrics: &[AgentMetric]) {
     for metric in metrics {
         let tone = match metric.tone.as_deref() {
             Some("ok") => Some(Tone::Success),
@@ -2502,7 +2518,8 @@ fn show_metric_table(ui: &mut Ui, p: &Palette, metrics: &[AgentMetric]) {
             Some("danger") => Some(Tone::Danger),
             _ => None,
         };
-        show_metric(ui, p, &metric.label, &metric.value, tone);
+        let value = metric_value(ctx.providers, ctx.provider, metric);
+        show_metric(ui, ctx.p, &metric.label, value, tone);
     }
 }
 
@@ -4155,6 +4172,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn figures_name_the_model_as_the_message_box_does() {
+        let providers: Vec<ProviderSnapshotEntry> = serde_json::from_value(serde_json::json!([{
+            "provider": "codex", "status": "ready",
+            "models": [{ "provider": "codex", "id": "gpt-9-sol", "label": "GPT-9 Sol" }],
+        }]))
+        .expect("providers");
+        let metric = |label: &str, value: &str| AgentMetric { label: label.into(), value: value.into(), tone: None };
+        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).to_owned();
+        assert_eq!(told(&metric("Model", "gpt-9-sol")), "GPT-9 Sol");
+        assert_eq!(told(&metric("Model", "older-model")), "older-model");
+        assert_eq!(told(&metric("Tokens", "gpt-9-sol")), "gpt-9-sol");
+    }
+
+    #[test]
     fn assistant_quote_uses_the_dragged_text_and_falls_back_to_the_row_source() {
         let ctx = egui::Context::default();
         ctx.add_plugin(AssistantQuoteSelection);
@@ -4711,6 +4742,7 @@ mod tests {
                     agents: &agents,
                     provider_subagents: subagents,
                     cwd: None,
+                    providers: &[],
                     provider: Some("codex"),
                     model: None,
                     thinking: None,

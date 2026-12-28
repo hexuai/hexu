@@ -117,6 +117,8 @@ pub enum UiCommand {
     /// Who hears what the agents do, besides the window. `None` ends that.
     PlayFor(Option<Arc<Band>>),
     ShowAlert(Alert),
+    /// Opens the file dialog of the desktop.
+    PickFiles,
     DismissAlert {
         agent_id: String,
     },
@@ -791,6 +793,8 @@ pub enum DaemonEvent {
         reason: AttentionReason,
         body: String,
     },
+    /// The files the user chose in the file dialog, or why there is none.
+    FilesPicked(Result<Vec<std::path::PathBuf>, String>),
     /// A notification was clicked. `token` lets the window come to the front.
     AlertOpened {
         target: AlertTarget,
@@ -1592,6 +1596,7 @@ async fn run_client_loop(
                                 }
                                 UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
+                                UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
                                 UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
@@ -2231,6 +2236,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::SetAlerts(_)
         | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
+        | UiCommand::PickFiles
         | UiCommand::DismissAlert { .. }
         | UiCommand::Presence(_) => None,
         UiCommand::SetModel { agent_id, model_id } => Some(build_set_model(

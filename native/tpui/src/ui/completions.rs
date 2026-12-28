@@ -447,7 +447,7 @@ fn show_list(
                     let ink = if i == selected { p.accent_bright } else { p.foreground_muted };
                     match offer.kind {
                         OfferKind::Alias => paint_icon(ui, Icon::SquareSlash, icon_at, 16.0, ink),
-                        OfferKind::Plugin => paint_icon(ui, Icon::Blocks, icon_at, 16.0, ink),
+                        OfferKind::Plugin => paint_icon(ui, Icon::Puzzle, icon_at, 16.0, ink),
                         OfferKind::Provider => paint_icon(ui, mark, icon_at, 16.0, ink),
                         OfferKind::Folder => paint_icon(ui, Icon::Folder, icon_at, 16.0, ink),
                         OfferKind::File(icon) => paint_file_icon(ui, icon, icon_at, 16.0),

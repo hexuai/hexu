@@ -1665,7 +1665,7 @@ fn ease(value: &mut f32, is_on: bool, by: f32) -> bool {
 fn write(painter: &Painter, at: Pos2, galley: Arc<Galley>, clear: f32) {
     let shadow = SKY.gamma_multiply(0.85 * clear);
     let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(7.0, 2.0));
-    let soft = egui::epaint::RectShape::filled(back, CornerRadius::same(8), SKY.gamma_multiply(0.45 * clear));
+    let soft = egui::epaint::RectShape::filled(back, CornerRadius::same(8), SKY.gamma_multiply(0.65 * clear));
     painter.add(soft.with_blur_width(9.0));
     for by in [Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)] {
         painter.galley_with_override_text_color(at + by, galley.clone(), shadow);

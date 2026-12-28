@@ -454,7 +454,7 @@ impl Command {
                 Icon::X
             }
             Self::ReopenClosedTabs => Icon::RotateCcw,
-            Self::NewTabGroup => Icon::Blocks,
+            Self::NewTabGroup => Icon::Group,
             Self::RemoveTabFromGroup => Icon::Unlink,
             Self::SplitHorizontal => Icon::Columns2,
             Self::SplitVertical => Icon::Rows2,

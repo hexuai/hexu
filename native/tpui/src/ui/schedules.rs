@@ -404,7 +404,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         }
 
         if state.schedules.items.is_empty() {
-            let detail = "Make one with New schedule, or ask an agent to do something on a timer.";
+            let detail = "Create one, or ask an agent to do something on a timer.";
             empty_state(ui, &p, Icon::Clock, "No schedules yet", detail, None);
             return;
         }

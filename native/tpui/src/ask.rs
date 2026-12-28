@@ -1,5 +1,6 @@
 //! Requests whose answers go back as the daemon sent them, together with what was asked.
 
+use crate::loss::Removal;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -32,11 +33,13 @@ pub enum Ask {
     /// Where the history of an agent has `query`, from `cursor` on.
     FindInHistory { agent_id: String, query: String, cursor: Option<u64> },
     SearchConversation { agent_id: String, query: String, generation: u64 },
-    /// What an archive of the workspace would stop or delete.
-    InspectArchive { workspace_id: String },
+    /// What an archive of the workspaces would stop or delete, for a removal that waits for it.
+    InspectArchive { removal: Removal, workspace_ids: Vec<String> },
     /// Archives a workspace. The warnings of the daemon stop it unless it is forced.
     ArchiveWorkspace { workspace_id: String, force: bool },
     UndoArchive { workspace_id: String },
+    /// Takes a project off the list and archives its workspaces, whatever that stops or deletes.
+    RemoveProject { project_id: String },
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
@@ -90,9 +93,9 @@ impl Ask {
                 "query": query,
                 "pageSize": 1,
             }),
-            Self::InspectArchive { workspace_id } => json!({
+            Self::InspectArchive { workspace_ids, .. } => json!({
                 "type": "workspace.archive.inspect.request",
-                "workspaceIds": [workspace_id],
+                "workspaceIds": workspace_ids,
             }),
             Self::ArchiveWorkspace { workspace_id, force } => json!({
                 "type": "archive_workspace_request",
@@ -102,6 +105,11 @@ impl Ask {
             Self::UndoArchive { workspace_id } => json!({
                 "type": "workspace.archive.undo.request",
                 "workspaceId": workspace_id,
+            }),
+            Self::RemoveProject { project_id } => json!({
+                "type": "project.remove.request",
+                "projectId": project_id,
+                "force": true,
             }),
             Self::BackgroundWork { agent_id } => json!({
                 "type": "agent.background_work.list.request",

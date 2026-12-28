@@ -49,6 +49,8 @@ struct ListActions {
     new_agent_in_workspace: Option<String>,
     new_workspace_in_dir: Option<String>,
     archive_workspace: Option<String>,
+    /// The ID and the name of a project.
+    remove_project: Option<(String, String)>,
     archive_agent: Option<String>,
     toggle_pin_workspace: Option<String>,
     toggle_pin_agent: Option<String>,
@@ -1072,6 +1074,9 @@ fn apply_actions(
     if let Some(ws_id) = actions.new_agent_in_workspace {
         state.open_new_agent_in_workspace(Some(ws_id));
     }
+    if let Some((id, name)) = actions.remove_project {
+        state.ask_to_remove_project(id, name);
+    }
     if let Some(dir) = actions.new_workspace_in_dir {
         state.open_new_workspace_in_dir(dir);
     }
@@ -1201,6 +1206,30 @@ fn draw_row(
                     label,
                 )
             });
+            if let Some(dir) = project_root {
+                context_menu(&resp, |ui| {
+                    let new_row = MenuRow { icon: Some(Icon::Plus), label: "New workspace", ..Default::default() };
+                    if menu_row(ui, p, new_row).clicked() {
+                        actions.new_workspace_in_dir = Some(dir.clone());
+                    }
+                    let copy_row = MenuRow { icon: Some(Icon::Copy), label: "Copy directory", ..Default::default() };
+                    if menu_row(ui, p, copy_row).clicked() {
+                        actions.copy_dir = Some(dir.clone());
+                    }
+                    if let Some(id) = state.project_by_root.get(dir.trim_end_matches('/')) {
+                        menu_separator(ui, p);
+                        let remove_row = MenuRow {
+                            icon: Some(Icon::Trash),
+                            label: "Remove project",
+                            danger: true,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, remove_row).clicked() {
+                            actions.remove_project = Some((id.clone(), label.clone()));
+                        }
+                    }
+                });
+            }
             if actions.new_workspace_in_dir.is_none() {
                 flow::opens(&resp);
             }

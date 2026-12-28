@@ -1806,7 +1806,7 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
                 AotLoadStatus::Loaded => ("Loading", "The plugin is starting."),
                 AotLoadStatus::Idle => ("Not loaded", "The plugin loads once the daemon has listed it."),
             };
-            empty_state(ui, &p, Icon::Blocks, title, detail, None);
+            empty_state(ui, &p, Icon::Puzzle, title, detail, None);
             return;
         };
 
@@ -1840,7 +1840,7 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
             },
             None => {
                 let detail = "The plugin has no screen.";
-                empty_state(ui, &p, Icon::Blocks, "Nothing to show", detail, None);
+                empty_state(ui, &p, Icon::Puzzle, "Nothing to show", detail, None);
             }
         }
     });

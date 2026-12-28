@@ -1844,15 +1844,16 @@ fn show_group_card(
                 let tables_s = db.tables.to_string();
                 let indexes_s = db.indexes.to_string();
                 let tv_s = format!("{} · {}", db.triggers, db.views);
-                let ver_s = format!("u{} · d{}", db.user_version, db.data_version);
+                let ver_s = db.user_version.to_string();
                 let extra_tip = format!(
-                    "SQLite {}\nEncoding: {}\nCache size: {}\nmmap size: {}\nSecure delete: {}\nWAL autocheckpoint: {} pages",
+                    "SQLite {}\nEncoding: {}\nCache size: {}\nmmap size: {}\nSecure delete: {}\nWAL autocheckpoint: {} pages\nData version: {}",
                     db.sqlite_version,
                     db.encoding,
                     format_cache_size(db.cache_size, db.page_size),
                     format_memory(db.mmap_size.max(0) as u64),
                     secure_delete_label(db.secure_delete),
                     db.wal_autocheckpoint,
+                    db.data_version,
                 );
                 paint_kpi_strip(
                     ui,
@@ -1877,7 +1878,7 @@ fn show_group_card(
                             tip: Some(&extra_tip),
                         },
                         KpiCell {
-                            label: "User · Data ver",
+                            label: "Schema version",
                             value: &ver_s,
                             color: p.foreground,
                             tip: Some(&extra_tip),
@@ -2357,11 +2358,11 @@ fn paint_read_source_header(ui: &mut Ui, p: &Palette) {
     let painter = ui.painter();
     paint_truncated_text(painter, left, cy, 180.0, "Lookup source", font.clone(), p.foreground_muted);
     for (offset, label) in [
-        (0.0, "Unavail"),
-        (62.0, "Errors"),
-        (124.0, "Misses"),
-        (188.0, "Hits"),
-        (256.0, "Hit rate"),
+        (0.0, "Unavailable"),
+        (80.0, "Errors"),
+        (142.0, "Misses"),
+        (206.0, "Hits"),
+        (274.0, "Hit rate"),
     ] {
         painter.text(
             Pos2::new(right - offset, cy),
@@ -2410,11 +2411,11 @@ fn paint_read_source_row(
         };
         (format!("{pct:.1}%"), color)
     };
-    let name_w = (right - 390.0 - left).clamp(80.0, 220.0);
+    let name_w = (right - 408.0 - left).clamp(80.0, 220.0);
     paint_truncated_text(painter, left, cy, name_w, label, name_font, p.foreground);
 
     // Hit rate bar between name and numeric columns
-    let bar_right = right - 310.0;
+    let bar_right = right - 328.0;
     let bar_left = left + 150.0;
     if bar_right - bar_left >= 40.0 {
         let bar = Rect::from_min_size(
@@ -2435,28 +2436,28 @@ fn paint_read_source_row(
     }
 
     painter.text(
-        Pos2::new(right - 256.0, cy),
+        Pos2::new(right - 274.0, cy),
         Align2::RIGHT_CENTER,
         &rate_str,
         num_font.clone(),
         rate_color,
     );
     painter.text(
-        Pos2::new(right - 188.0, cy),
+        Pos2::new(right - 206.0, cy),
         Align2::RIGHT_CENTER,
         row.hits.to_string(),
         num_font.clone(),
         p.foreground,
     );
     painter.text(
-        Pos2::new(right - 124.0, cy),
+        Pos2::new(right - 142.0, cy),
         Align2::RIGHT_CENTER,
         row.misses.to_string(),
         num_font.clone(),
         p.foreground_muted,
     );
     painter.text(
-        Pos2::new(right - 62.0, cy),
+        Pos2::new(right - 80.0, cy),
         Align2::RIGHT_CENTER,
         row.errors.to_string(),
         num_font.clone(),

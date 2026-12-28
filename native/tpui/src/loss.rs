@@ -11,6 +11,7 @@ use std::time::Instant;
 pub enum Removal {
     Agent(String),
     Workspace(String),
+    Project(String),
     Terminal(String),
 }
 
@@ -18,6 +19,7 @@ impl Removal {
     pub const fn verb(&self) -> &'static str {
         match self {
             Self::Agent(_) | Self::Workspace(_) => "Archive",
+            Self::Project(_) => "Remove",
             Self::Terminal(_) => "Close",
         }
     }
@@ -28,19 +30,25 @@ impl Removal {
 pub struct Loss {
     pub icon: Icon,
     pub text: String,
+    /// The workspace that loses it, if the question is about several.
+    pub workspace: Option<String>,
 }
 
 impl Loss {
-    fn work(text: String) -> Self {
-        Self { icon: Icon::CircleStop, text }
+    const fn new(icon: Icon, text: String) -> Self {
+        Self { icon, text, workspace: None }
     }
 
-    fn files(text: String) -> Self {
-        Self { icon: Icon::Trash, text }
+    const fn work(text: String) -> Self {
+        Self::new(Icon::CircleStop, text)
     }
 
-    fn other(text: String) -> Self {
-        Self { icon: Icon::TriangleAlert, text }
+    const fn files(text: String) -> Self {
+        Self::new(Icon::Trash, text)
+    }
+
+    const fn other(text: String) -> Self {
+        Self::new(Icon::TriangleAlert, text)
     }
 
     fn unchecked(reason: &str) -> Self {
@@ -107,6 +115,8 @@ pub struct LossQuestion {
     pub removal: Removal,
     pub name: String,
     pub losses: Vec<Loss>,
+    /// What the user may fear to lose, but keeps.
+    pub kept: Option<&'static str>,
     /// When the daemon was asked what would be lost, until it answers.
     pub checking: Option<Instant>,
 }
@@ -124,6 +134,7 @@ impl AppState {
             removal: Removal::Agent(agent_id),
             name: name.unwrap_or_default(),
             losses,
+            kept: None,
             checking: None,
         });
     }
@@ -141,15 +152,48 @@ impl AppState {
         let removal = Removal::Workspace(workspace_id.clone());
         if self.features().workspace_archive_warnings {
             let checking = Some(Instant::now());
-            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), checking });
-            self.ask(Ask::InspectArchive { workspace_id });
+            let ask = Ask::InspectArchive { removal: removal.clone(), workspace_ids: vec![workspace_id] };
+            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), kept: None, checking });
+            self.ask(ask);
             return;
         }
         let losses = self.seen_losses(&workspace_id);
         if losses.is_empty() {
             self.archive_workspace(workspace_id, false);
         } else {
-            self.loss_question = Some(LossQuestion { removal, name, losses, checking: None });
+            self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None });
+        }
+    }
+
+    /// Takes a project off the list after a question, as its workspaces go with it.
+    pub fn ask_to_remove_project(&mut self, project_id: String, name: String) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Remove unavailable: daemon is disconnected");
+            return;
+        }
+        let of_project = self.workspaces.values().filter(|w| w.project_id.as_deref() == Some(&project_id));
+        let mut workspace_ids: Vec<_> = of_project.map(|w| w.id.clone()).collect();
+        workspace_ids.sort_unstable();
+        let mut losses = Vec::new();
+        if !workspace_ids.is_empty() {
+            let text = format!("{} will be archived", plural(workspace_ids.len(), "workspace"));
+            losses.push(Loss::new(Icon::Archive, text));
+        }
+        let checks = self.features().workspace_archive_warnings && !workspace_ids.is_empty();
+        if !checks {
+            let working = workspace_ids.iter().map(|id| self.unfinished_in(id)).sum();
+            losses.extend((working > 0).then(|| Loss::work(running_agents(working))));
+        }
+        let removal = Removal::Project(project_id);
+        self.loss_question = Some(LossQuestion {
+            removal: removal.clone(),
+            name,
+            losses,
+            kept: Some("The project folder stays on disk."),
+            checking: checks.then(Instant::now),
+        });
+        if checks {
+            self.ask(Ask::InspectArchive { removal, workspace_ids });
         }
     }
 
@@ -159,25 +203,41 @@ impl AppState {
             removal: Removal::Terminal(terminal_id),
             name,
             losses: vec![Loss::work("What runs in this terminal will be stopped".to_owned())],
+            kept: None,
             checking: None,
         });
     }
 
-    pub(crate) fn take_inspection(&mut self, workspace_id: String, output: Result<Value, String>) {
-        let waits = |question: &&mut LossQuestion| {
-            question.checking.is_some() && question.removal == Removal::Workspace(workspace_id.clone())
-        };
+    pub(crate) fn take_inspection(
+        &mut self,
+        removal: &Removal,
+        workspace_ids: &[String],
+        output: Result<Value, String>,
+    ) {
+        let waits = |question: &&mut LossQuestion| question.checking.is_some() && question.removal == *removal;
         let Some(question) = self.loss_question.as_mut().filter(waits) else {
             return;
         };
         question.checking = None;
-        question.losses = match output {
-            Ok(answer) => read_losses(&answer, &workspace_id),
-            Err(reason) => vec![Loss::unchecked(&reason)],
-        };
-        if question.losses.is_empty() {
+        match output {
+            Ok(answer) => {
+                for id in workspace_ids {
+                    let mut losses = read_losses(&answer, id);
+                    if let (Removal::Project(_), Some(workspace)) = (removal, self.workspaces.get(id)) {
+                        for loss in &mut losses {
+                            loss.workspace = Some(workspace.display_name().to_owned());
+                        }
+                    }
+                    question.losses.append(&mut losses);
+                }
+            }
+            Err(reason) => question.losses.push(Loss::unchecked(&reason)),
+        }
+        if let Removal::Workspace(workspace_id) = removal
+            && question.losses.is_empty()
+        {
             self.loss_question = None;
-            self.archive_workspace(workspace_id, false);
+            self.archive_workspace(workspace_id.clone(), false);
         }
     }
 
@@ -190,6 +250,10 @@ impl AppState {
         match question.removal {
             Removal::Agent(agent_id) => self.archive_agent(agent_id),
             Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
+            Removal::Project(project_id) => {
+                self.show_toast(format!("Removing {}", question.name));
+                self.ask(Ask::RemoveProject { project_id });
+            }
             Removal::Terminal(terminal_id) => self.send_cmd(UiCommand::CloseTerminal { terminal_id }),
         }
         self.sidebar_tree.mark_dirty();
@@ -230,10 +294,14 @@ impl AppState {
             .sum()
     }
 
+    fn unfinished_in(&self, workspace_id: &str) -> usize {
+        let here = self.agents.values().filter(|a| a.snapshot.workspace_id.as_deref() == Some(workspace_id));
+        here.filter(|a| !a.snapshot.is_finished()).count()
+    }
+
     /// What this window knows would be lost with a workspace. An older daemon does not say.
     fn seen_losses(&self, workspace_id: &str) -> Vec<Loss> {
-        let here = self.agents.values().filter(|a| a.snapshot.workspace_id.as_deref() == Some(workspace_id));
-        let working = here.filter(|a| !a.snapshot.is_finished()).count();
+        let working = self.unfinished_in(workspace_id);
         let mut losses = Vec::new();
         if working > 0 {
             losses.push(Loss::work(running_agents(working)));
@@ -294,6 +362,10 @@ mod tests {
         question.losses.iter().map(|loss| loss.text.as_str()).collect()
     }
 
+    fn inspect_ws() -> Ask {
+        Ask::InspectArchive { removal: Removal::Workspace("ws".into()), workspace_ids: vec!["ws".into()] }
+    }
+
     fn inspected(warnings: Value) -> Result<Value, String> {
         Ok(json!({ "results": [{ "workspaceId": "ws", "warnings": warnings, "error": null }], "error": null }))
     }
@@ -319,7 +391,7 @@ mod tests {
     fn a_workspace_stays_until_what_it_loses_is_agreed_to() {
         let (mut state, mut sent) = state(true);
         state.ask_to_archive_workspace("ws".into());
-        let ask = Ask::InspectArchive { workspace_id: "ws".into() };
+        let ask = inspect_ws();
         assert!(matches!(sent.try_recv(), Ok(UiCommand::Ask(sent)) if sent == ask));
         state.answer_loss_question(true);
         assert!(state.loss_question.is_some(), "nothing is known yet");
@@ -352,8 +424,34 @@ mod tests {
     fn a_workspace_that_loses_nothing_goes_at_once() {
         let (mut state, _sent) = state(true);
         state.ask_to_archive_workspace("ws".into());
-        state.take_answer(Ask::InspectArchive { workspace_id: "ws".into() }, inspected(json!([])));
+        state.take_answer(inspect_ws(), inspected(json!([])));
         assert!(state.loss_question.is_none() && !state.workspaces.contains_key("ws"));
+    }
+
+    #[test]
+    fn a_project_goes_after_a_yes_with_what_its_workspaces_lose() {
+        let (mut state, mut sent) = state(true);
+        state.ask_to_remove_project("p".into(), "acme".into());
+        let ask = Ask::InspectArchive { removal: Removal::Project("p".into()), workspace_ids: vec!["ws".into()] };
+        assert!(matches!(&all(&mut sent)[..], [UiCommand::Ask(sent)] if *sent == ask));
+        let warnings = json!([{ "code": "agents.running", "message": "x", "params": { "count": 1 } }]);
+        state.take_answer(ask, inspected(warnings));
+        assert_eq!(texts(&state), ["1 workspace will be archived", "1 running agent will be stopped"]);
+        let losses = &state.loss_question.as_ref().expect("a question").losses;
+        let workspaces: Vec<_> = losses.iter().map(|loss| loss.workspace.as_deref()).collect();
+        assert_eq!(workspaces, [None, Some("tokens")]);
+        state.answer_loss_question(true);
+        let remove = Ask::RemoveProject { project_id: "p".into() };
+        assert!(matches!(&all(&mut sent)[..], [UiCommand::Ask(sent)] if *sent == remove));
+    }
+
+    #[test]
+    fn a_project_is_asked_about_even_if_nothing_is_lost() {
+        let (mut state, mut sent) = state(true);
+        state.workspaces.clear();
+        state.ask_to_remove_project("p".into(), "acme".into());
+        assert!(texts(&state).is_empty() && all(&mut sent).is_empty());
+        assert!(state.loss_question.as_ref().is_some_and(|q| q.checking.is_none() && q.kept.is_some()));
     }
 
     #[test]
@@ -371,7 +469,7 @@ mod tests {
         let (mut state, _sent) = state(true);
         state.ask_to_archive_workspace("ws".into());
         state.answer_loss_question(false);
-        state.take_answer(Ask::InspectArchive { workspace_id: "ws".into() }, inspected(json!([])));
+        state.take_answer(inspect_ws(), inspected(json!([])));
         assert!(state.workspaces.contains_key("ws"));
     }
 
@@ -379,7 +477,7 @@ mod tests {
     fn a_workspace_that_cannot_be_checked_is_asked_about() {
         let (mut state, _sent) = state(true);
         state.ask_to_archive_workspace("ws".into());
-        state.take_answer(Ask::InspectArchive { workspace_id: "ws".into() }, Err("git is missing".into()));
+        state.take_answer(inspect_ws(), Err("git is missing".into()));
         assert_eq!(texts(&state), ["The workspace could not be checked: git is missing"]);
     }
 

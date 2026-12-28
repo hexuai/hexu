@@ -133,7 +133,7 @@ impl AppState {
             Ask::SearchConversation { agent_id, generation, .. } => {
                 self.command_center.conversation_search.answer(agent_id, generation, output);
             }
-            Ask::InspectArchive { workspace_id } => self.take_inspection(workspace_id, output),
+            Ask::InspectArchive { removal, workspace_ids } => self.take_inspection(&removal, &workspace_ids, output),
             Ask::ArchiveWorkspace { .. } => match output {
                 Ok(answer) => {
                     if let Some(path) = answer.get("directoryLeftBehind").and_then(Value::as_str) {
@@ -154,6 +154,14 @@ impl AppState {
                 } else {
                     let reason = output.err().unwrap_or_else(|| "it is gone".to_owned());
                     self.show_toast(format!("Workspace not restored: {reason}"));
+                }
+            }
+            Ask::RemoveProject { .. } => {
+                // It may have archived some workspaces before it stopped.
+                self.send_cmd(UiCommand::RefreshAll);
+                match output {
+                    Ok(_) => self.show_toast("Project removed"),
+                    Err(reason) => self.show_toast(format!("Project not removed: {reason}")),
                 }
             }
             Ask::BackgroundWork { agent_id } => {

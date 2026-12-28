@@ -1554,8 +1554,9 @@ impl Engine {
                     && let Some(url) = event.params.pointer("/frame/url").and_then(Value::as_str)
                     && let Some(tab) = self.tabs.get_mut(&browser_id)
                 {
+                    // The refs stay: this may come after a snapshot of the new page, and the
+                    // page itself refuses refs of the one before.
                     tab.url = url.to_owned();
-                    tab.refs.clear();
                     self.emit_tabs();
                 }
             }
@@ -3444,6 +3445,20 @@ mod tests {
         assert_eq!(enter.text.as_deref(), Some("\r"));
     }
 
+    /// Stops the browser of a test, also when the test fails.
+    struct StopsBrowser {
+        handle: BrowserHandle,
+        profile: PathBuf,
+    }
+
+    impl Drop for StopsBrowser {
+        fn drop(&mut self) {
+            self.handle.send(BrowserCommand::Shutdown);
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = std::fs::remove_dir_all(&self.profile);
+        }
+    }
+
     #[test]
     fn cdp_automation_end_to_end_when_chromium_is_installed() {
         if find_browser_binary().is_none() {
@@ -3472,6 +3487,7 @@ mod tests {
         let test_profile = std::env::temp_dir().join(format!("tpui-cdp-test-{}", new_uuid_v4()));
         let (handle, _rx) =
             spawn_browser_engine_with_profile(egui::Context::default(), Some(test_profile.clone()));
+        let _stopped = StopsBrowser { handle: handle.clone(), profile: test_profile };
         let url = format!("http://{addr}/");
 
         let new_tab = handle
@@ -3612,9 +3628,5 @@ mod tests {
             .blocking_recv()
             .expect("close_tab reply");
         assert_eq!(closed["ok"], true);
-
-        handle.send(BrowserCommand::Shutdown);
-        std::thread::sleep(Duration::from_millis(100));
-        let _ = std::fs::remove_dir_all(&test_profile);
     }
 }

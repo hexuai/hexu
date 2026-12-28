@@ -2608,10 +2608,27 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
 
 pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, field: egui::Id) {
     let center = Pos2::new(bar.left() + DISC * 0.5, bar.center().y);
-    let attach = IconButton::new(Icon::Plus, "Attach an image from the clipboard")
-        .shortcut("Ctrl+V")
-        .show_at(ui, p, center, field.with("attach"));
-    if attach.clicked() {
+    let menu = field.with("attach_menu");
+    let open = egui::Popup::is_id_open(ui.ctx(), menu);
+    let button = IconButton::new(Icon::Plus, "Attach files and images").active(open);
+    let button = button.show_at(ui, p, center, field.with("attach"));
+    let mut paste = false;
+    egui::Popup::menu(&button).id(menu).gap(6.0).align(RectAlign::TOP_START).show(|ui| {
+        ui.set_width(210.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let files = MenuRow { icon: Some(Icon::File), label: "Choose files", ..Default::default() };
+        if crate::file_dialog::SUPPORTED && menu_row(ui, p, files).clicked() {
+            state.send_cmd(UiCommand::PickFiles);
+        }
+        let image = MenuRow {
+            icon: Some(Icon::ClipboardPaste),
+            label: "Paste image",
+            shortcut: "Ctrl+V",
+            ..Default::default()
+        };
+        paste = menu_row(ui, p, image).clicked();
+    });
+    if paste {
         if let Some(img) = crate::clipboard::read_clipboard_image(state.next_pasted_image_id) {
             state.paste_images([img]);
         } else {
