@@ -49,7 +49,7 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
         .resizable(true)
         .show_separator_line(false)
         .default_size(state.right_explorer_width)
-        .size_range(280.0..=920.0)
+        .size_range(310.0..=1200.0)
         .frame(
             egui::Frame::new()
                 .fill(p.surface_sidebar)

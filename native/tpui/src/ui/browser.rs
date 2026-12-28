@@ -168,7 +168,7 @@ fn show_browser_tab_strip(
                         );
                         let close_resp = ui.interact(
                             close_rect,
-                            ui.id().with(("bclose", &tab.browser_id)),
+                            ui.scope_id().with(("bclose", &tab.browser_id)),
                             Sense::click(),
                         );
                         paint_hover(
@@ -256,7 +256,7 @@ fn show_navigation_bar(
     p: &Palette,
     active: Option<&BrowserTabSummary>,
 ) {
-    let url_id = Id::new("paseo_browser_url_bar");
+    let url_id = Id::unique("paseo_browser_url_bar");
     let url_focused = ui.memory(|m| m.has_focus(url_id));
     if let Some(tab) = active {
         let sync_key = (tab.browser_id.clone(), tab.url.clone());
@@ -422,7 +422,7 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
     let vp_w = avail.x.max(240.0);
     let vp_h = avail.y.max(180.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::click_and_drag());
-    let vp_id = Id::new(("paseo_browser_viewport", &tab.browser_id));
+    let vp_id = Id::unique(("paseo_browser_viewport", &tab.browser_id));
     let interact = ui.interact(rect, vp_id, Sense::click_and_drag());
 
     let req_w = rect.width().round().max(240.0) as u32;

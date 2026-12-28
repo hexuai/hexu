@@ -255,7 +255,7 @@ const PENDING_OPEN_IN_BROWSER_KEY: &str = "tpui_pending_open_in_paseo_browser";
 /// Queues a URL or `file://` URI to be opened inside tpui's embedded Browser tab on the next pass.
 pub fn request_open_in_paseo_browser(ctx: &egui::Context, url: String) {
     ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::new(PENDING_OPEN_IN_BROWSER_KEY), url);
+        d.insert_temp(egui::Id::unique(PENDING_OPEN_IN_BROWSER_KEY), url);
     });
     ctx.request_repaint();
 }
@@ -263,7 +263,7 @@ pub fn request_open_in_paseo_browser(ctx: &egui::Context, url: String) {
 /// Consumes any URL queued via [`request_open_in_paseo_browser`].
 pub fn take_pending_open_in_paseo_browser(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| {
-        let id = egui::Id::new(PENDING_OPEN_IN_BROWSER_KEY);
+        let id = egui::Id::unique(PENDING_OPEN_IN_BROWSER_KEY);
         let url = d.get_temp::<String>(id);
         if url.is_some() {
             d.remove::<String>(id);
@@ -3235,5 +3235,175 @@ mod tests {
         let enter = parse_key_spec("Enter");
         assert_eq!(enter.key_code, 13);
         assert_eq!(enter.text.as_deref(), Some("\r"));
+    }
+
+    #[test]
+    fn cdp_automation_end_to_end_when_chromium_is_installed() {
+        if find_browser_binary().is_none() {
+            return;
+        }
+        // Serve a tiny local HTTP page so we exercise the real HTTP/CDP path without network access.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().unwrap();
+        let html = "<!doctype html><html><head><title>TPUI Test</title></head><body><h1>Hello TPUI</h1><input aria-label=\"Name\" id=\"n\"/><button id=\"go\" onclick=\"document.querySelector('h1').textContent='Hi '+document.getElementById('n').value; console.log('clicked-ok');\">Submit</button></body></html>";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        );
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming().take(6).flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let (handle, _rx) = spawn_browser_engine(egui::Context::default());
+        let url = format!("http://{addr}/");
+
+        let new_tab = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-1",
+                    "workspaceId": "ws-test",
+                    "command": { "command": "new_tab", "args": { "url": url } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("new_tab reply");
+        assert_eq!(new_tab["ok"], true, "new_tab failed: {new_tab}");
+        let browser_id = new_tab["result"]["browserId"]
+            .as_str()
+            .expect("browserId")
+            .to_owned();
+
+        let listed = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-2",
+                    "workspaceId": "ws-test",
+                    "command": { "command": "list_tabs", "args": {} }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("list_tabs reply");
+        assert_eq!(listed["ok"], true);
+        assert_eq!(listed["result"]["tabs"].as_array().unwrap().len(), 1);
+
+        let snap = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-3",
+                    "workspaceId": "ws-test",
+                    "command": { "command": "snapshot", "args": { "browserId": browser_id } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("snapshot reply");
+        assert_eq!(snap["ok"], true, "snapshot failed: {snap}");
+        let yaml = snap["result"]["snapshot"].as_str().unwrap();
+        assert!(yaml.contains("Hello TPUI"), "unexpected snapshot: {yaml}");
+        assert!(yaml.contains("ref=@e1") && yaml.contains("ref=@e2"), "missing refs: {yaml}");
+
+        let filled = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-4",
+                    "command": { "command": "fill", "args": { "browserId": browser_id, "ref": "@e1", "value": "Paseo" } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("fill reply");
+        assert_eq!(filled["ok"], true, "fill failed: {filled}");
+
+        let clicked = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-5",
+                    "command": { "command": "click", "args": { "browserId": browser_id, "ref": "@e2", "button": "left", "doubleClick": false, "modifiers": [] } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("click reply");
+        assert_eq!(clicked["ok"], true, "click failed: {clicked}");
+
+        let eval = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-6",
+                    "command": { "command": "evaluate", "args": { "browserId": browser_id, "function": "() => document.querySelector('h1').textContent" } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("eval reply");
+        assert_eq!(eval["ok"], true, "eval failed: {eval}");
+        assert_eq!(eval["result"]["resultJson"], "\"Hi Paseo\"");
+
+        let shot = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-7",
+                    "command": { "command": "screenshot", "args": { "browserId": browser_id, "fullPage": false } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("screenshot reply");
+        assert_eq!(shot["ok"], true, "screenshot failed: {shot}");
+        assert_eq!(shot["result"]["mimeType"], "image/png");
+        assert!(shot["result"]["width"].as_u64().unwrap_or(0) > 0);
+
+        let logs = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-8",
+                    "command": { "command": "logs", "args": { "browserId": browser_id, "maxEntries": 20 } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("logs reply");
+        assert_eq!(logs["ok"], true);
+        let console_msgs: String = logs["result"]["console"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.get("message").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(console_msgs.contains("clicked-ok"), "missing console log: {console_msgs}");
+
+        let closed = handle
+            .execute_automation(
+                json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": "req-9",
+                    "command": { "command": "close_tab", "args": { "browserId": browser_id } }
+                }),
+                None,
+            )
+            .blocking_recv()
+            .expect("close_tab reply");
+        assert_eq!(closed["ok"], true);
+
+        handle.send(BrowserCommand::Shutdown);
     }
 }

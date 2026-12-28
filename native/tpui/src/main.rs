@@ -359,6 +359,14 @@ impl eframe::App for PaseoApp {
             let stats = &mut self.state.frame_stats;
             stats.begin_frame(now, perf::cpu_time(), previous);
         }
+        #[cfg(target_os = "ios")]
+        {
+            let area = ui.max_rect().intersect(self.ctx.content_rect());
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            content.set_clip_rect(area.intersect(ui.clip_rect()));
+            ui::render_app(&mut content, &mut self.state);
+        }
+        #[cfg(not(target_os = "ios"))]
         ui::render_app(ui, &mut self.state);
         #[cfg(not(target_os = "ios"))]
         self.poll_update();

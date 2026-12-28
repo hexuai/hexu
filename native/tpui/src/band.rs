@@ -75,7 +75,7 @@ impl SoundStyle {
             Self::Orbit => "Organ, strings and deep swells",
             Self::Focus => "Soft keys and a quiet drone",
             Self::Drive => "Pulsing bass and sequenced synth",
-            Self::Reggae => "Offbeat chords and one-drop drums",
+            Self::Reggae => "Steelpan, offbeat chords and one-drop drums",
             Self::Classic => "Original bells, plucks and drums",
         }
     }
@@ -91,6 +91,7 @@ pub enum Mood {
 }
 
 /// Pitches are MIDI numbers.
+#[derive(Clone, Copy)]
 pub struct Key {
     pub bpm: f64,
     pub chords: [[u8; 4]; 4],
@@ -137,6 +138,14 @@ impl Mood {
             Self::Ember => &EMBER,
             Self::Mono => &MONO,
         }
+    }
+
+    pub fn key_for(self, style: SoundStyle) -> Key {
+        let mut key = *self.key();
+        if style == SoundStyle::Reggae {
+            key.bpm = (key.bpm * 4.0 / 3.0).round();
+        }
+        key
     }
 }
 
@@ -299,7 +308,7 @@ impl Stage {
 
     /// Puts a note on the next free place of the grid. `steps` is how long the agent then pauses.
     fn play(&mut self, seat: usize, now: f64, steps: f64, touch: Touch, weight: f32, hz: f32) {
-        let step = self.mood.key().step();
+        let step = self.mood.key_for(self.style).step();
         let seat = &mut self.seats[seat];
         let at = ((now + LEAD).max(seat.free_at) / step - 1e-6).ceil() * step;
         let is_signal = matches!(touch, Touch::Ask | Touch::Done | Touch::Fail | Touch::Start);
@@ -319,7 +328,7 @@ impl Stage {
     }
 
     fn hear(&mut self, now: f64, id: &str, item: &TimelineItem) {
-        let key = self.mood.key();
+        let key = self.mood.key_for(self.style);
         match item {
             TimelineItem::ToolCall { call_id, name, status, detail, .. } => {
                 let seat = self.seat(id, now);
@@ -393,7 +402,7 @@ impl Stage {
         let seat = &mut self.seats[at];
         let was_busy = was.is_some() && seat.is_busy();
         (seat.status, seat.since, seat.next_ask) = (status, now, now + ASK_AFTER);
-        let chord = self.mood.key().chord_at(now + LEAD).map(|midi| hz(f32::from(midi) + 12.0));
+        let chord = self.mood.key_for(self.style).chord_at(now + LEAD).map(|midi| hz(f32::from(midi) + 12.0));
         match status {
             AgentStatus::Running => {
                 self.play(at, now, 1.0, Touch::Start, 0.5, chord[1]);
@@ -416,7 +425,7 @@ impl Stage {
 
     /// Lets those who wait ask again, and drops those who have been quiet for a turn.
     fn tick(&mut self, now: f64) {
-        let key = self.mood.key();
+        let key = self.mood.key_for(self.style);
         for at in 0..self.seats.len() {
             let seat = &mut self.seats[at];
             if seat.status == AgentStatus::NeedsInput && now >= seat.next_ask {

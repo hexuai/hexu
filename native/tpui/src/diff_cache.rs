@@ -1829,4 +1829,30 @@ mod tests {
             assert_eq!(edits, dp_edit_distance(&old, &new), "old={old:?} new={new:?}");
         }
     }
+
+    #[test]
+    fn file_filter_cache_detects_middle_entry_changes() {
+        let entry = |name: &str, kind: &str| FileEntry {
+            name: name.to_owned(),
+            path: name.to_owned(),
+            kind: kind.to_owned(),
+            size: Some(10),
+        };
+        let mut cache = FileFilterCache::default();
+        let before = vec![
+            entry("alpha.rs", "file"),
+            entry("beta.rs", "file"),
+            entry("omega.rs", "file"),
+        ];
+        cache.ensure_fresh("/repo", ".", &before, "zeta");
+        assert!(cache.indices().is_empty());
+
+        let after = vec![
+            entry("alpha.rs", "file"),
+            entry("zeta.rs", "file"),
+            entry("omega.rs", "file"),
+        ];
+        cache.ensure_fresh("/repo", ".", &after, "zeta");
+        assert_eq!(cache.indices(), &[1]);
+    }
 }

@@ -41,6 +41,8 @@ enum Tone {
     Chank,
     Bass,
     Rim,
+    Steelpan,
+    Shaker,
 }
 
 struct Voice {
@@ -86,6 +88,8 @@ impl Voice {
             Tone::Chank => (0.050, 0.016, 0.25),
             Tone::Bass => (0.48, 0.10, 0.09),
             Tone::Rim => (0.038, 0.008, 0.26),
+            Tone::Steelpan => (0.38, 0.075, 0.32),
+            Tone::Shaker => (0.025, 0.012, 0.06),
         };
         let angle = (pan.clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
         Self {
@@ -192,6 +196,17 @@ impl Voice {
             Tone::Rim => {
                 let click = sine(self.phase + 0.51 * self.fast * sine(self.second));
                 (3.73, 1.0, click * rise(0.001) * self.slow)
+            }
+            Tone::Steelpan => {
+                // A short, inharmonic mallet strike above the tuned octave and twelfth.
+                let body = 0.80 * sine(self.phase) + 0.47 * sine(self.second) * self.slow;
+                let ring = 0.32 * sine(3.01 * self.hz * t) + 0.19 * sine(4.47 * self.hz * t);
+                let strike = ring + 0.14 * sine(6.22 * self.hz * t);
+                (2.006, 1.0 + 0.012 * self.fast, rise(0.002) * (body * self.slow + strike * self.fast))
+            }
+            Tone::Shaker => {
+                let grain = sine(self.phase + 2.2 * sine(self.second));
+                (1.413, 1.0, grain * rise(0.004) * self.slow)
             }
         };
         let step = self.hz * bend * DT;
@@ -326,12 +341,12 @@ impl Synth {
     }
 
     fn change_chord(&mut self, mood: Mood, style: SoundStyle, clock: f64) {
-        let key = mood.key();
+        let key = mood.key_for(style);
         let now = (mood, style, key.chord_index(clock));
         if self.chord == Some(now) {
             return;
         }
-        if self.chord.is_none_or(|(before, _, _)| before != mood) {
+        if self.chord.is_none_or(|(before, sound, _)| before.key_for(sound).bpm != key.bpm) {
             self.echo = Echo::new(key.step() * 3.0);
         }
         if self.chord.is_some_and(|(before, sound, _)| (before, sound) != (mood, style)) {
@@ -361,7 +376,7 @@ impl Synth {
         if score.working == 0 || score.style == SoundStyle::Classic {
             return;
         }
-        let key = score.mood.key();
+        let key = score.mood.key_for(score.style);
         let step = key.step() * 2.0;
         for beat in (clock / step).ceil() as usize..(end / step).ceil() as usize {
             let at = beat as f64 * step;
@@ -379,7 +394,29 @@ impl Synth {
             }
             match score.style {
                 SoundStyle::Reggae => {
-                    if n % 2 == 1 {
+                    let upbeat = n % 2 == 1;
+                    let shake = if upbeat { 0.026 } else { 0.014 };
+                    self.add(Voice::new(Tone::Shaker, 6730.0, shake, -pan, wait, 0.12));
+                    let pickup = wait + (step * RATE as f64 * 0.55).round() as usize;
+                    if matches!(n, 2 | 6 | 10 | 14) {
+                        self.add(Voice::new(Tone::Shaker, 7610.0, 0.012, pan, pickup, 0.09));
+                    }
+                    // Leave gaps between the two steelpan phrases for the agents' replies.
+                    let melody = match n {
+                        0 | 9 => Some((1, 2.0)),
+                        2 | 12 => Some((3, 2.0)),
+                        3 | 10 | 15 => Some((2, 2.0)),
+                        6 | 14 => Some((0, 4.0)),
+                        _ => None,
+                    };
+                    if let Some((degree, octave)) = melody {
+                        let hz = pitch(degree) * octave;
+                        self.add(Voice::new(Tone::Steelpan, hz, 0.136, pan * 0.48, wait, 1.1));
+                        if n == 3 || n == 12 {
+                            self.add(Voice::new(Tone::Steelpan, hz, 0.069, -pan, pickup, 0.65));
+                        }
+                    }
+                    if upbeat {
                         for i in 1..4 {
                             let pitch = pitch(i);
                             let hz = if pitch < 240.0 { pitch * 2.0 } else { pitch };
@@ -392,13 +429,13 @@ impl Synth {
                         self.add(Voice::new(Tone::Pedal, 55.0, 0.17, 0.0, wait, 0.54));
                         self.add(Voice::new(Tone::Rim, 510.0, 0.14, 0.2, wait, 0.20));
                     }
-                    if matches!(n, 1 | 3 | 6 | 8 | 11 | 13 | 15) {
+                    if matches!(n, 0 | 1 | 3 | 5 | 6 | 8 | 11 | 13 | 15) {
                         let ratio = match n {
                             3 | 13 => 1.5,
                             6 | 15 => 2.0,
                             _ => 1.0,
                         };
-                        let length = if n == 15 { 0.26 } else { 0.62 };
+                        let length = if matches!(n, 0 | 5 | 15) { 0.24 } else { 0.53 };
                         self.add(Voice::new(Tone::Bass, pitch(0) * 0.5 * ratio, 0.19, 0.0, wait, length));
                     }
                 }
@@ -458,7 +495,7 @@ impl Synth {
                 && self.last_swell.is_none_or(|last| note.at - last > 1.75)
             {
                 self.last_swell = Some(note.at);
-                let root = score.mood.key().chord_at(note.at)[0];
+                let root = score.mood.key_for(score.style).chord_at(note.at)[0];
                 self.add(Voice::new(Tone::Swell, hz(f32::from(root)) * 0.5, 0.18, 0.0, wait, 3.5));
             }
             let (tone, pitch, level) = match score.style {
@@ -467,6 +504,9 @@ impl Synth {
                 }
                 SoundStyle::Focus => (Tone::Note(note.touch), note.hz, 0.55),
                 SoundStyle::Drive if !is_signal => (Tone::Pulse, note.hz, 0.77),
+                SoundStyle::Reggae if matches!(note.touch, Touch::Edit | Touch::Look) => {
+                    (Tone::Steelpan, if note.hz < 350.0 { note.hz * 2.0 } else { note.hz }, 0.60)
+                }
                 SoundStyle::Reggae if !is_signal => (Tone::Chank, note.hz, 0.66),
                 SoundStyle::Orbit => (Tone::Note(note.touch), note.hz, 0.84),
                 _ => (Tone::Note(note.touch), note.hz, 1.0),

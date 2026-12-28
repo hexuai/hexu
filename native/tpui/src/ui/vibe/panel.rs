@@ -200,7 +200,8 @@ fn header(p: &Painter, mesh: &mut Mesh, rect: Rect, state: &AppState, c: &Colors
         lamp(mesh, pos2(meter + i as f32 * step, y), step * 0.61, (level.sqrt() * 12.0 - i as f32).clamp(0.0, 1.0));
     }
     if !banks || rect.width() >= 780.0 {
-        let mood = format!("{}   {} BPM", c.mood.label().to_uppercase(), c.mood.key().bpm);
+        let bpm = c.mood.key_for(state.vibe.band.style()).bpm;
+        let mood = format!("{}   {bpm} BPM", c.mood.label().to_uppercase());
         p.text(pos2(meter - step - 58.0, y), Align2::RIGHT_CENTER, mood, ui_mono(12.0), PAPER);
     }
 }

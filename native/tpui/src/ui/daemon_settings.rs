@@ -407,6 +407,26 @@ mod tests {
     }
 
     #[test]
+    fn legacy_browser_tools_config_normalizes_and_patches_both_fields() {
+        let cfg: DaemonConfig = serde_json::from_value(json!({
+            "browserTools": { "enabled": true }
+        }))
+        .unwrap()
+        .normalize();
+        assert_eq!(cfg.tools.unwrap().groups.browser, Some(true));
+        let mut page = Page::new(Some(cfg));
+        assert!(page.shows("Browser"));
+        page.click("Browser");
+        assert_eq!(
+            page.patches,
+            [json!({
+                "tools": { "groups": { "browser": false } },
+                "browserTools": { "enabled": false }
+            })]
+        );
+    }
+
+    #[test]
     fn a_provider_says_why_it_cannot_be_used() {
         let entry = |enabled, status: &str, error: Option<&str>| ProviderSnapshotEntry {
             enabled: Some(enabled),

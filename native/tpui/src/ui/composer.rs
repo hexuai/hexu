@@ -2390,7 +2390,7 @@ mod tests {
                 "options": [{
                     "value": "codex-main",
                     "label": "Work",
-                    "detail": "Weekly 50% ↻3d",
+                    "detail": "Weekly 50% (resets 3d)",
                     "actionId": "p_1"
                 }],
                 "disabled": false
@@ -2417,7 +2417,7 @@ mod tests {
         assert!(pills.is_empty(), "same-id pill should be suppressed when select renders");
         let sel = selects[0].2.as_select().expect("select");
         assert_eq!(sel.shown, "Work · 50%");
-        assert_eq!(aot_select_tooltip(&sel), "ChatGPT account · Weekly 50% ↻3d");
+        assert_eq!(aot_select_tooltip(&sel), "ChatGPT account · Weekly 50% (resets 3d)");
         assert_eq!(parse_trailing_percent("Work · 85%"), Some(85.0));
         assert_eq!(parse_trailing_percent("Work"), None);
 
@@ -2450,6 +2450,7 @@ mod tests {
         state.palette = Palette::for_theme(ThemeKind::AntigravityLight);
         state.config.experimental_aot_plugins = true;
         state.config.builtin_plugin_uis.subscriptions = false;
+        state.config.builtin_plugin_uis.yolo = false;
         state.config.builtin_plugin_uis.better_paseo = true;
         state.config.better_paseo.agent_steps = AgentStepsLevel::Standard;
         state.config.show_overview = false;
@@ -2513,8 +2514,8 @@ mod tests {
                             "display": "Work · 50%",
                             "icon": "CircleUserRound",
                             "options": [
-                                { "value": "codex-main", "label": "Work", "detail": "Weekly 50% ↻3d11h", "actionId": "p_1" },
-                                { "value": "codex-2", "label": "Continue on Personal", "detail": "Weekly 12% ↻4d11h", "actionId": "p_2" },
+                                { "value": "codex-main", "label": "Work", "detail": "Weekly 50% (resets 3d11h)", "actionId": "p_1" },
+                                { "value": "codex-2", "label": "Continue on Personal", "detail": "Weekly 12% (resets 4d11h)", "actionId": "p_2" },
                                 { "value": "manage", "label": "Manage accounts…", "detail": "", "actionId": "p_3" }
                             ],
                             "disabled": false
