@@ -95,7 +95,7 @@ pub fn update_insets(input: &mut egui::RawInput) {
     let mut insets = [0.0; 4];
     if unsafe { tpui_ios_safe_area(insets.as_mut_ptr()) } {
         let [top, left, bottom, right] = insets;
-        input.safe_area_insets = Some(egui::SafeAreaInsets(egui::MarginF32 {
+        input.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
             top,
             left,
             bottom: bottom.max(f32::from_bits(KEYBOARD_HEIGHT.load(Ordering::Relaxed))),
