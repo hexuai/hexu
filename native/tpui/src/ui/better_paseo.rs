@@ -2130,8 +2130,8 @@ fn show_board_telemetry(
         .sum();
     let filtered = !filter.trim().is_empty() || !provider_filter.is_empty();
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let font = ui_font(Weight::Medium, 11.5);
         for lane in KanbanLane::ALL {
             let count = lanes[lane as usize].len();
@@ -2191,16 +2191,16 @@ fn show_board_telemetry(
             }
         }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let small = ui_font(Weight::Regular, 11.5);
-            if total_cost > 0.0 && ui.available_width() >= 90.0 {
-                let text = format!("{} total", format_cost(total_cost));
-                let galley = cached_no_wrap_galley(ui.painter(), &text, small.clone(), p.foreground_extra_muted);
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x, ui_row(22.0)), Sense::hover());
-                let top = row_galley_top(ui.painter(), rect.center().y, &galley);
-                ui.painter().galley(Pos2::new(rect.left(), top), galley, p.foreground_extra_muted);
-            }
-        });
+        let room = ui.available_size_before_wrap().x;
+        if total_cost > 0.0 && room >= 90.0 {
+            let text = format!("{} total", format_cost(total_cost));
+            let font = ui_font(Weight::Regular, 11.5);
+            let galley = cached_no_wrap_galley(ui.painter(), &text, font, p.foreground_extra_muted);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(room, ui_row(22.0)), Sense::hover());
+            let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+            let left = rect.right() - galley.size().x;
+            ui.painter().galley(Pos2::new(left, top), galley, p.foreground_extra_muted);
+        }
     });
 
     ui.add_space(6.0);
@@ -2354,6 +2354,22 @@ pub fn thinking_name(providers: &[ProviderSnapshotEntry], agent: &AgentSnapshot)
 mod tests {
     use super::*;
     use crate::ui::tests::test_ctx_and_state;
+
+    #[test]
+    fn lane_pills_stay_inside_a_narrow_page() {
+        let (ctx, state) = test_ctx_and_state();
+        let lanes = std::array::from_fn(|_| vec!["agent".to_owned(); 12]);
+        let mut taken = Rect::NOTHING;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let column = Rect::from_min_size(ui.max_rect().min, Vec2::new(260.0, 400.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                show_board_telemetry(ui, &state, &state.palette, &lanes, &mut String::new(), &mut String::new());
+                taken = ui.min_rect();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(taken.width() <= 260.0, "{taken:?}");
+    }
 
     #[test]
     fn extracts_shell_programs_through_wrappers_and_runners() {

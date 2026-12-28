@@ -1783,7 +1783,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let host_y = bar.top() + 6.0 + ui_row(28.0) * 0.5;
     let cy = bar.bottom() - 18.0;
     let id = ui.scope_id();
-    let mut x = bar.right() - ROW_INSET_X - 12.0;
+    let mut x = bar.right() - ROW_INSET_X - 14.0;
     let button_step = 26.0;
     let utility_group = Rect::from_min_max(
         Pos2::new(x - 3.0 * button_step - 14.0, cy - 14.0),
@@ -1868,7 +1868,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
     }
 
-    let alert_x = bar.right() - ROW_INSET_X - 12.0;
+    let alert_x = bar.right() - ROW_INSET_X - 14.0;
     if crate::alerts::SUPPORTED {
         let enabled = state.config.desktop_alerts;
         let (icon, tooltip) = if enabled {

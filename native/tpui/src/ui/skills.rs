@@ -9,7 +9,7 @@ use crate::ui::widgets::{
     first_baseline, hairline, muted, notice, page, page_header, paint_hover, paint_icon,
     paint_truncated_text, search_field, segmented_control, selected_fill,
 };
-use egui::{Align, Color32, Layout, RichText, Stroke, Ui, Vec2};
+use egui::{Align, Color32, Layout, RichText, Stroke, TextWrapMode, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -296,6 +296,7 @@ fn overview(
         let gap = 12.0;
         ui.spacing_mut().item_spacing.x = gap;
         let card_width = ((width - 2.0 * gap) / 3.0).floor();
+        let last_width = width - 2.0 * (card_width + gap);
         for (filter, icon, label, count, tone) in [
             (Filter::All, Icon::Blocks, "Library", total, Tone::Accent),
             (
@@ -319,6 +320,7 @@ fn overview(
             } else {
                 p.foreground_muted
             };
+            let card_width = if filter == Filter::Hygiene { last_width } else { card_width };
             let size = Vec2::new(card_width, ui_row(56.0));
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
             let name = format!("{label}, {count}");
@@ -480,7 +482,7 @@ fn hygiene_heading(ui: &mut Ui, p: &Palette, title: &str, count: usize, tone: To
 
 fn hygiene_row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(14, 9))
+        .inner_margin(egui::Margin::symmetric(16, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -776,6 +778,7 @@ fn show_group_details<'a>(
                 for &other in others {
                     egui::CollapsingHeader::new(home_relative(&other.file))
                         .id_salt(&other.file)
+                        .wrap_mode(TextWrapMode::Truncate)
                         .show(ui, |ui| {
                             show_metadata(ui, p, other, None);
                             if show_skill_details(ui, p, other, busy, error) {
@@ -804,7 +807,7 @@ fn show_skill<'a>(
         } else {
             Color32::TRANSPARENT
         })
-        .inner_margin(egui::Margin::symmetric(14, 10))
+        .inner_margin(egui::Margin::symmetric(16, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
@@ -814,6 +817,7 @@ fn show_skill<'a>(
                     .color(p.foreground),
             )
             .id_salt(&skill.file)
+            .wrap_mode(TextWrapMode::Truncate)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 update = show_group_details(ui, p, group, busy, error);
@@ -839,4 +843,34 @@ fn update_button(ui: &mut Ui, p: &Palette, busy: bool, label: &str) -> bool {
             .clicked()
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_skill_name_stays_inside_the_column() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let skill = Skill {
+            name: "a-long-skill-name-".repeat(8),
+            description: String::new(),
+            version: String::new(),
+            file: "/skills/long/SKILL.md".into(),
+            locations: Vec::new(),
+            source: None,
+            status: Status::Local,
+            update: None,
+        };
+        let mut taken = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let column = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(300.0, 400.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                show_skill(ui, &state.palette, &[&skill], None, false, &mut None);
+                taken = ui.min_rect();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(taken.width() <= 300.0, "{taken:?}");
+    }
 }

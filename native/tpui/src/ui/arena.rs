@@ -2,6 +2,7 @@ use crate::arena::{self, ROLES, Round, Stage};
 use crate::protocol::AgentStatus;
 use crate::state::{AppState, provider_name};
 
+use super::plugins::PAGE_WIDTH;
 use super::widgets::{
     ButtonKind, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page, page_header, select,
 };
@@ -55,7 +56,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     } else {
         "arena_results"
     };
-    page(ui, page_id, if setup { 740. } else { 1000. }, |ui| {
+    page(ui, page_id, if setup { PAGE_WIDTH } else { 1000. }, |ui| {
         let mut reset = false;
         page_header(
             ui,
@@ -277,7 +278,7 @@ fn show_setup(ui: &mut egui::Ui, state: &mut AppState) {
             ui.ctx().request_repaint();
         }
         if let Some(reason) = reason {
-            ui.label(muted(&p, reason));
+            ui.add(egui::Label::new(muted(&p, reason)).wrap());
         }
     });
 }
@@ -385,6 +386,12 @@ mod tests {
                     "{label} at {width}"
                 );
                 previous = text.pos.y;
+            }
+            for item in &output.shapes {
+                if let egui::Shape::Text(text) = &item.shape {
+                    let right = text.pos.x + text.galley.size().x;
+                    assert!(right <= width - 16., "{} ends at {right} of {width}", text.galley.text());
+                }
             }
         }
     }

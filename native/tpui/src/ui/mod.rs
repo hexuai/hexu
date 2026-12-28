@@ -1952,6 +1952,29 @@ mod tests {
     }
 
     #[test]
+    fn pages_start_at_the_same_left_edge() {
+        type Show = fn(&mut Ui, &mut AppState);
+        let pages: [(&str, Show); 5] = [
+            ("Subscriptions", plugins::show_subscriptions_screen),
+            ("Aliases", plugins::show_aliases_screen),
+            ("Schedules", schedules::show_schedules_screen),
+            ("YOLO mode", plugins::show_yolo_screen),
+            ("Agent arena", arena::show),
+        ];
+        let (ctx, mut state) = test_ctx_and_state();
+        let lefts = pages.map(|(title, show)| {
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| show(ui, &mut state));
+            out.textures_delta.clear();
+            let left = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == title => Some(text.pos.x.round()),
+                _ => None,
+            });
+            left.unwrap_or_else(|| panic!("no title on {title}"))
+        });
+        assert_eq!(lefts, [lefts[0]; 5]);
+    }
+
+    #[test]
     fn escape_leaves_a_text_field_before_it_leaves_the_page() {
         let (ctx, mut state) = test_ctx_and_state();
         state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());

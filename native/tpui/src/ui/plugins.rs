@@ -47,7 +47,7 @@ pub fn list_card(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn section_title(ui: &mut Ui, p: &Palette, title: &str, count: Option<usize>) {
+pub fn section_title(ui: &mut Ui, p: &Palette, title: &str, count: Option<usize>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(

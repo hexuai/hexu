@@ -352,9 +352,14 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
     page(ui, "paseo_schedules_screen", PAGE_WIDTH, |ui| {
         let subtitle = "Agents that start or continue on a timer.";
         page_header(ui, &p, "Schedules", subtitle, |ui| {
-            let button = TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw);
+            let narrow = ui.available_width() < ui_row(250.0);
             ui.add_enabled_ui(connected, |ui| {
-                refresh = button.show(ui, &p).clicked();
+                refresh = if narrow {
+                    IconButton::new(Icon::RefreshCw, "Refresh").show(ui, &p).clicked()
+                } else {
+                    let button = TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw);
+                    button.show(ui, &p).clicked()
+                };
                 let new = TextButton::new(ButtonKind::Primary, "New schedule").icon(Icon::Plus);
                 if new.show(ui, &p).clicked() {
                     state.schedules.editor = Some(new_draft(state));
@@ -899,10 +904,14 @@ fn show_schedule_row(
         let galley = cached_no_wrap_galley(ui.painter(), text, badge_font.clone(), Color32::PLACEHOLDER);
         (galley.size().x + 12.0).ceil() + 6.0
     };
-    let badges_w: f32 = badges.iter().map(badge_w).sum();
     let left = rect.left() + 44.0;
+    let mut badges_w: f32 = badges.iter().map(badge_w).sum();
+    // In a narrow row the title needs the room more than the kind does.
+    if right - left - badges_w < 80.0 {
+        badges_w -= badges.pop().as_ref().map_or(0.0, badge_w);
+    }
     let font = ui_font(Weight::Medium, 13.0);
-    let title_w = (right - left - badges_w - 2.0).max(40.0);
+    let title_w = (right - left - badges_w - 2.0).max(24.0);
     let painter = ui.painter_at(rect.with_max_x(right.max(left)));
     let shown_w = paint_truncated_text(&painter, left, cy - line, title_w, &title, font, p.foreground);
     // A schedule without a name is titled by its prompt, which the details then need not repeat.
@@ -1662,6 +1671,37 @@ mod tests {
             }
         }
         remember("schedules/expanded", &None::<String>);
+    }
+
+    #[test]
+    fn a_narrow_page_covers_neither_its_title_nor_a_badge() {
+        let (ctx, mut state) = state_with_schedules();
+        let mut out = egui::FullOutput::default();
+        for _ in 0..4 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 800.0)));
+            let input = egui::RawInput { screen_rect, ..Default::default() };
+            out = ctx.run_ui(input, |ui| show_schedules_screen(ui, &mut state));
+            out.textures_delta.clear();
+        }
+        let mut badges = Vec::new();
+        for item in &out.shapes {
+            if let egui::Shape::Text(text) = &item.shape
+                && matches!(text.galley.text(), "Paused" | "Schedule")
+            {
+                let rect = text.visual_bounding_rect();
+                assert!(item.clip_rect.contains_rect(rect), "{} is cut", text.galley.text());
+                badges.push(text.galley.text());
+            }
+        }
+        assert!(badges.contains(&"Paused"), "{badges:?}");
+        let at = |name: &str| {
+            out.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+        };
+        let (title, button) = (at("Schedules").unwrap(), at("New schedule").unwrap());
+        assert!(title.right() < button.left(), "{title:?} {button:?}");
     }
 
     #[test]
