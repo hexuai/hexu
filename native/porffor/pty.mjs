@@ -78,7 +78,7 @@ export function spawn(file, args, options = {}) {
 
   const events = new EventEmitter();
   const decoder = new StringDecoder("utf8");
-  const output = Buffer.alloc(65536);
+  const output = Buffer.alloc(262144);
   const status = new Int32Array(2);
   let ended = false;
   const ready = isWindows ? undefined : new Socket({ fd: started, writable: false });
@@ -87,7 +87,11 @@ export function spawn(file, args, options = {}) {
 
   function read() {
     const size = functions.pty_poll(handle, output, output.length, status);
-    if (size > 0 || (size === 0 && isWindows)) setTimeout(read, READ_INTERVAL_MS);
+    if (isWindows) {
+      if (size >= 0) setTimeout(read, READ_INTERVAL_MS);
+    } else if (size >= 4096) {
+      setTimeout(read, 2);
+    }
     if (size > 0) {
       const text = decoder.write(output.subarray(0, size));
       if (text) events.emit("data", text);

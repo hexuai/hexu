@@ -439,6 +439,7 @@ struct pty_slot {
   int io_done;
   int waiter_done;
   uint8_t *wq; /* pending input not yet accepted by the master */
+  size_t wq_head;
   size_t wq_len;
   size_t wq_cap;
 };
@@ -764,18 +765,25 @@ int32_t pty_spawn_cstr(const char *file, const uint8_t *argv, size_t argv_len,
 /* Caller holds g_mu. Returns 0, or -1 when the master refuses input. */
 static int flush_queue_locked(struct pty_slot *s) {
   while (s->wq_len > 0) {
-    ssize_t w = write(s->master, s->wq, s->wq_len);
+    ssize_t w = write(s->master, s->wq + s->wq_head, s->wq_len);
     if (w > 0) {
-      memmove(s->wq, s->wq + w, s->wq_len - (size_t)w);
+      s->wq_head += (size_t)w;
       s->wq_len -= (size_t)w;
     } else if (w < 0 && errno == EINTR) {
       continue;
     } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
       return 0;
     } else {
+      s->wq_head = 0;
       s->wq_len = 0; /* EIO: the slave side is gone, input has no reader */
       return -1;
     }
+  }
+  s->wq_head = 0;
+  if (s->wq_cap > 65536) {
+    free(s->wq);
+    s->wq = NULL;
+    s->wq_cap = 0;
   }
   return 0;
 }
@@ -953,7 +961,10 @@ int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t status[2]) 
     s->master = -1;
     wake_io(s);
     result = -1;
-  } else if (size == 0) {
+  } else if (size < 4096) {
+    /* Small or empty read (idle / interactive echo): re-arm immediately so
+     * echoes do not incur an extra timer poll. Larger bursts (>= 4 KiB) let
+     * the caller coalesce briefly to keep event counts and CPU low. */
     s->armed = 1;
     wake_io(s);
   }
@@ -990,24 +1001,51 @@ int32_t pty_write(int32_t handle, const uint8_t *data, size_t len) {
   } else if (s->master < 0 || s->exited) {
     rc = -EIO;
   } else if (len > 0) {
-    if (s->wq_len + len > s->wq_cap) {
-      size_t cap = s->wq_cap ? s->wq_cap : 4096;
-      while (cap < s->wq_len + len)
-        cap *= 2;
-      uint8_t *grown = realloc(s->wq, cap);
-      if (!grown) {
-        pthread_mutex_unlock(&g_mu);
-        return -ENOMEM;
+    size_t off = 0;
+    if (s->wq_len == 0) {
+      while (off < len) {
+        ssize_t w = write(s->master, data + off, len - off);
+        if (w > 0) {
+          off += (size_t)w;
+        } else if (w < 0 && errno == EINTR) {
+          continue;
+        } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+          break;
+        } else {
+          rc = -EIO;
+          off = len;
+          break;
+        }
       }
-      s->wq = grown;
-      s->wq_cap = cap;
     }
-    memcpy(s->wq + s->wq_len, data, len);
-    s->wq_len += len;
-    if (flush_queue_locked(s) < 0)
-      rc = -EIO;
-    else if (s->wq_len > 0)
-      wake_io(s); /* io thread waits for POLLOUT and flushes the rest */
+    size_t rem = len - off;
+    if (rem > 0) {
+      if (s->wq_head > 0 && s->wq_head + s->wq_len + rem > s->wq_cap) {
+        if (s->wq_len > 0)
+          memmove(s->wq, s->wq + s->wq_head, s->wq_len);
+        s->wq_head = 0;
+      }
+      if (s->wq_head + s->wq_len + rem > s->wq_cap) {
+        size_t cap = s->wq_cap ? s->wq_cap : 4096;
+        while (cap < s->wq_head + s->wq_len + rem)
+          cap *= 2;
+        uint8_t *grown = realloc(s->wq, cap);
+        if (!grown) {
+          pthread_mutex_unlock(&g_mu);
+          return -ENOMEM;
+        }
+        s->wq = grown;
+        s->wq_cap = cap;
+      }
+      memcpy(s->wq + s->wq_head + s->wq_len, data + off, rem);
+      s->wq_len += rem;
+      if (off == 0) {
+        if (flush_queue_locked(s) < 0)
+          rc = -EIO;
+      }
+      if (rc == 0 && s->wq_len > 0)
+        wake_io(s); /* io thread waits for POLLOUT and flushes the rest */
+    }
   }
   pthread_mutex_unlock(&g_mu);
   return rc;
