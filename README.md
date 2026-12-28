@@ -2,12 +2,12 @@
 
 ![turbopaseo](docs/logo.png)
 
-A native [Paseo](https://github.com/getpaseo/paseo) v0.22.4 port using Porffor.
+A native [Paseo](https://github.com/getpaseo/paseo) v0.23.0 port using Porffor.
 
 The Porffor daemon started by `tp start` is experimental. You can run [tpui](#tpui)
 with regular Paseo or Paseo Bun.
 
-The `paseo` submodule tracks `maci0/paseo` (`0.22.4-bun`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
+The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
 
 ## Install
 
@@ -68,6 +68,121 @@ tp restart                # apply and keep terminals
 while `paseo daemon restart` keeps those of `tp start`. Without
 `loginctl enable-linger`, systemd stops the daemon at logout. `tp start` does not start it at boot.
 
+### Temporary filesystem
+
+On Linux, Paseo and its subprocesses can use a separate `/tmp` to avoid Btrfs metadata churn.
+Choose a RAM-backed tmpfs or bind a writable directory on an already mounted filesystem, such as a loopback-mounted ext4 volume.
+
+#### Existing systemd user service
+
+Run `systemctl --user edit paseo.service` with your unit's name. For a tmpfs, add:
+
+```ini
+[Service]
+TemporaryFileSystem=/tmp:mode=1777
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
+```
+
+For an existing loopback mount at `/mnt/paseo-tmp`, use this drop-in instead:
+
+```ini
+[Unit]
+AssertPathIsMountPoint=/mnt/paseo-tmp
+
+[Service]
+BindPaths=/mnt/paseo-tmp:/tmp
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
+```
+
+The mount must be writable by your user. `AssertPathIsMountPoint=` prevents startup if the backing filesystem is missing. The user service needs kernel support for unprivileged user namespaces. The [systemd execution environment reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) describes both mount directives.
+
+Restart with `systemctl --user restart paseo.service` and run `findmnt -T /tmp` from an agent shell to verify the backing filesystem. Restarting the unit closes its running terminals. Keep `PASEO_HOME` and projects outside `/tmp`.
+
+#### Daemon started by tp
+
+```sh
+tp config set tmp-mount tmpfs
+# Or use an existing mount:
+tp config set tmp-mount /mnt/paseo-tmp
+tp stop
+tp start
+```
+
+The override requires Bubblewrap, support for user namespaces, and a short, writable `XDG_RUNTIME_DIR` outside `/tmp` for local IPC. Keep `PASEO_HOME` and projects outside `/tmp`.
+Tmpfs uses memory from the daemon's cgroup budget. Use a full stop and start when changing the setting so terminal workers also pick up the new mount. This closes running terminals. `tp config unset tmp-mount` restores the host `/tmp` on the next full start.
+
+### Git executable
+
+Use **Settings → Git → Use ugit** in TPUI, or set the same Paseo option with
+`tp config set ugit true` or `tp config set ugit false`. Use `tp config unset ugit` to restore
+the daemon default. Pass `--home` when the service uses a separate Paseo home.
+
+### Workspace folders
+
+A workspace is a place to run agents and terminals together. In a managed workspace, Paseo
+creates the working directory and tracks it as belonging to that workspace. The folder choice
+in TPUI determines where the work happens.
+
+| Choice | Where the work happens |
+|---|---|
+| **New worktree** | Select a Git project and choose **New worktree** in the folder menu. Paseo creates a separate checkout of that repository and starts the workspace's agents there. This is a Paseo-managed Git worktree. |
+| **Project folder** | Agents work directly in the existing project directory. Edits appear in that checkout. |
+| **No project** | Paseo creates a standalone, managed folder under `<PASEO_HOME>/workspaces`. No Git checkout is created. |
+
+### Worktrees on XFS
+
+`worktrees.root` controls where Paseo puts checkouts created through **New worktree**. Existing worktrees
+stay at their original paths. An agent that runs its own `git worktree add` supplies its own
+destination.
+
+For a Btrfs host with heavy worktree churn, mount a fixed-size XFS volume or loopback image at
+`/mnt/paseo-xfs`. Keep the mount outside the worktree and temporary directories. Provision the
+filesystem and persistent host mount separately, then create writable `worktrees` and `tmp`
+directories for the service account. The fixed image size limits how much disk space the volume
+can consume. Leave free space on the host filesystem and monitor the XFS volume with
+`df -h /mnt/paseo-xfs`.
+
+For a loopback setup, create a new image file, allocate its final size, and format that file
+with `mkfs.xfs -m reflink=1`. Mount the image as XFS with the host's `loop` mount option and
+make that mount persistent before enabling the Paseo service. On Btrfs, `chattr +C` on the empty
+image before allocation is an option for disposable scratch storage. It disables Btrfs data
+checksums and compression for the image. [XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)
+
+Set **TPUI → Settings → Git → Worktrees → Worktree directory** or run:
+
+```sh
+tp config set worktrees-root /mnt/paseo-xfs/worktrees
+```
+
+Pass `--home` if the service uses a separate Paseo home. The CLI also supports `config get` and
+`config unset` for `worktrees-root`. Relative paths resolve from the Paseo home. A blank field in
+TPUI or an unset setting restores `<PASEO_HOME>/worktrees`.
+
+To send hard-coded `/tmp` writes to disk as well, add this drop-in to the existing systemd user
+service:
+
+```ini
+[Unit]
+AssertPathIsMountPoint=/mnt/paseo-xfs
+
+[Service]
+BindPaths=/mnt/paseo-xfs/tmp:/tmp
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
+```
+
+Put the same mount assertion in the unit even if you only redirect worktrees. It keeps Paseo
+from starting against the directory underneath a missing mount. Keep the unit's memory limits
+for Paseo and its agents.
+
+Restart the daemon after saving the root. With a user service, restart it with
+`systemctl --user restart paseo.service`. Create a managed workspace and run `findmnt -T "$PWD"`
+and `findmnt -T /tmp` from an agent shell to verify both paths. Keep existing worktrees available at
+their original paths while they are in use.
+
+Git reflinks are an optional optimization after the paths are on XFS. A reflink source and
+destination must be on the same mounted filesystem. Start with stock Git and measure checkout
+cost before replacing Git for every agent.
+
 ### Scripts and agents
 
 `tp` prints text in a terminal and JSON otherwise; `-o text` or `-o json` chooses. Results go to
@@ -98,6 +213,9 @@ Use `tpui` in place of `./builds/tpui/tpui` if the binary is on your PATH. For a
 another host or port, pass its WebSocket URL to `--url`.
 
 The workspace tab bar has buttons for a new libghostty-vt terminal or an embedded browser tab.
+Press the backtick key (`` ` ``) to open the workspace's Quick Terminal. Press it again to dock the
+same running shell in the tab bar. Each workspace can have one Quick Terminal. You can turn off
+the shortcut in **Settings → Plugins**.
 The screenshots show demo data.
 
 In **Settings → Skills**, use **Install TPUI skills** to install the
@@ -216,7 +334,27 @@ wrote to, or press Space to replay how it all grew.
 
 ![Agents as planets and stars, joined by the messages between them](docs/tpui-graph.png)
 
-Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. Changes are in place and clickable from the first frame. Disable animation in **Settings > Motion**.
+**spydr** takes a task that is too large for one agent. In **Tools → spydr**, describe it and choose
+a workspace. An agent decides whether to split it and into which subtasks, which can be split again,
+and workers do the parts. Another agent reviews each result and can send it back with notes. The
+results of the subtasks are merged into that of their parent, and you approve the last one. The run
+hangs in a web in which each agent is a spider at its task. Click a task for its result, review and
+chats, or go from task to task with the arrow keys.
+
+The form sets how many agents work at once, how many workers do each task, and how many tasks a run
+may have: 4, 1 and 40 by default, on up to three levels. The number of agents can also be changed
+beside the web while a run goes on. All agents work in the folder of the workspace with their normal
+permissions, and each can incur provider charges. Several workers on one task are told to reply
+without changing files. New agents start only while TPUI is open, and an interrupted run continues
+when you open it again. Chats of finished agents are archived unless **Keep chats** is on. Turn
+spydr off in **Settings → Plugins**.
+
+![A task split into subtasks in a spider web, with a spider for each agent at work](docs/tpui-spydr.png)
+
+Open the palette icon at the bottom of the sidebar and hover over a theme to preview it.
+Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amber buttons and ice-blue links.
+
+Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings > Motion**.
 
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
@@ -274,5 +412,6 @@ checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 
 ## Docs
 
+- [Ideas](docs/ideas.md) for model comparison, verified changes and configuration recovery
 - [Performance](docs/performance.md): benchmarks
 - [Upstream candidates](docs/upstream.md): fixes worth sending to other projects

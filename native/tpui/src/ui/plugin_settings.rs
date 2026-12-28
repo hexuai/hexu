@@ -157,6 +157,22 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: true,
     },
     BuiltinUi {
+        id: crate::spydr::PLUGIN_ID,
+        name: "spydr",
+        summary: "Sidebar page that splits a task into a tree and has agents do it.",
+        adds: &[(Place::Page, "Page with the tree of a task")],
+        page: Some(ActiveView::Spydr),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: "quick-terminal",
+        name: "Quick Terminal",
+        summary: "Press ` to open the workspace shell and press it again to dock it.",
+        adds: &[(Place::Curtain, "Shell of the workspace")],
+        page: None,
+        standalone: true,
+    },
+    BuiltinUi {
         id: "paseo-statistics",
         name: "Statistics",
         summary: "Tokens, cost and lines written, from the transcripts of your agents.",
@@ -347,6 +363,7 @@ pub(super) fn show(
     });
     let standalone = BUILTIN_UIS.iter().filter(|ui| {
         ui.standalone
+            && (cfg!(tpui_ghostty) || ui.id != "quick-terminal")
             && !installed.iter().any(|entry| entry.id == ui.id)
     });
     let standalone: Vec<Entry<'_>> = standalone.map(Entry::standalone).collect();
@@ -1199,6 +1216,8 @@ mod tests {
             "better-paseo",
             "paseo-daybreak",
             "nested-workspaces",
+            "spydr",
+            "quick-terminal",
             "paseo-statistics",
             "windows-2000-theme",
         ] {

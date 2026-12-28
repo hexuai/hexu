@@ -1519,6 +1519,11 @@ function AnimatedValueXY(v) {
   this.getLayout = () => ({ left: this.x._v, top: this.y._v });
   this.getTranslateTransform = () => [];
 }
+export const Easing = {
+  linear: (t) => t,
+  cubic: (t) => t * t * t,
+  out: (ease) => (t) => 1 - ease(1 - t),
+};
 export const Animated = {
   View,
   Text,
@@ -2916,6 +2921,10 @@ void paseo_plugin_free(char* ptr) {
   fs.utimesSync(absOut, startedAt, startedAt);
   const stat = fs.statSync(absOut);
   console.log(`Built ${absOut} (${(stat.size / 1024).toFixed(1)} KB)`);
+} catch (error) {
+  const reason = error.signal || (error.status == null ? error.message : `exit code ${error.status}`);
+  console.error(`Plugin build failed: ${reason}`);
+  process.exitCode = 1;
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

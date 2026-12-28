@@ -7,6 +7,7 @@ use std::time::Duration;
 pub const FRAMES: usize = 240;
 /// How many seconds are kept.
 pub const SECONDS: usize = 60;
+pub const TRAFFIC_PREVIEW_SECONDS: usize = 16;
 
 /// CPU time of a frame that was drawn, in microseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]

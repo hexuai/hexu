@@ -53,6 +53,7 @@ mod session;
 mod sidebar_tree;
 mod smooth_scroll;
 mod sound;
+mod spydr;
 mod startup_perf;
 mod statistics;
 mod skills;
@@ -252,6 +253,7 @@ impl PaseoApp {
         let session = session.map(|(dir, session)| {
             let window = session.window;
             session.restore(&cc.egui_ctx, &mut state, &dir);
+            state.spydr.dir = Some(dir.clone());
             SessionKeeper::new(dir, window)
         });
         startup_perf::mark("after_session_restore");
@@ -318,6 +320,7 @@ impl PaseoApp {
     }
 
     fn save_session(&mut self) {
+        AppConfig::flush_saves();
         if let Some(session) = &mut self.session {
             session.save(&self.ctx, &self.state);
         }
@@ -602,6 +605,7 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
                     plugin_id,
                     method,
                     output,
+                    ..
                 } => {
                     if plugin_id == "paseo-subscriptions" && method == "subscriptions.state" {
                         let n = output
@@ -1085,6 +1089,9 @@ fn main() -> eframe::Result {
     let is_wayland = cfg!(target_os = "linux")
         && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
     if !is_wayland {
+        if let Some(position) = window.position.filter(|_| args.size.is_none()) {
+            viewport = viewport.with_position(position);
+        }
         viewport = viewport.with_icon(Arc::new(icon_data::app_icon()));
     }
     startup_perf::mark("after_app_icon");

@@ -44,6 +44,7 @@ fastframe_icons::icons! {
         Columns2 => "lucide/columns-2",
         Copy => "lucide/copy",
         Cpu => "lucide/cpu",
+        Database => "lucide/database",
         Disc3 => "lucide/disc-3",
         Ellipsis => "lucide/ellipsis",
         ExternalLink => "lucide/external-link",

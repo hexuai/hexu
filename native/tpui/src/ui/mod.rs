@@ -8,6 +8,7 @@ pub mod command_center;
 pub mod completions;
 pub mod daemon_settings;
 pub mod composer;
+pub mod composer_light;
 pub mod curtain;
 pub mod explorer;
 mod execution_timeline;
@@ -32,13 +33,16 @@ pub mod scratch;
 pub mod settings;
 pub mod sidebar;
 pub mod split;
+pub mod spydr;
 pub mod statistics;
+mod storage;
 pub mod stroll;
 pub mod subagents;
 pub mod suggestions;
 pub mod tab_drag;
 pub mod tabs;
 mod terminal;
+pub(crate) mod quick_terminal;
 mod workspace_tab;
 pub mod timeline;
 pub mod turn_rail;
@@ -101,6 +105,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     had_events |= std::mem::take(&mut state.changed_while_hidden);
     crate::arena::tick(state, &ctx);
+    crate::spydr::tick(state, &ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
@@ -112,6 +117,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let p = state.palette;
         vibe::render_vibe_mode(ui, state);
         show_yolo_confirm_modal(&ctx, state);
+        show_detach_confirm_modal(&ctx, state);
         media::show_lightbox_if_open(&ctx, &p);
         mermaid::show_fullscreen_if_open(&ctx, &p);
         // Below the controls and the YOLO badge.
@@ -131,6 +137,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
+    if state.show_left_sidebar
+        && (phone || !state.focus_mode)
+        && matches!(state.connection, crate::state::ConnectionState::Connected(_))
+    {
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
 
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     if !phone
@@ -200,6 +213,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // 3. Clipboard shortcuts (image + text paste), active tab drag, and global keyboard shortcuts
     tab_drag::begin_frame(&ctx, state);
     state.sync_terminal_tabs();
+    quick_terminal::handle_shortcut(&ctx, state);
     handle_clipboard_events(&ctx, state);
     handle_shortcuts(&ctx, state);
 
@@ -212,6 +226,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     let ground = ui.painter().add(egui::Shape::Noop);
     let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode;
+    if !state.command_center.open && (!state.show_left_sidebar || (!phone && state.focus_mode)) {
+        state.restore_theme_preview(&ctx);
+    }
     let tabs_on_left = !phone && !sidebar_open && !state.focus_mode && state.config.tabs_on_left;
     let explorer_open = !phone && state.show_right_explorer && !state.focus_mode;
     let sidebar_from = motion::mark(ui);
@@ -303,6 +320,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 motion::shift_range(ui, tabs_from, rail_to, left, window);
             }
             paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
+            quick_terminal::show(ui.ctx(), state, shown);
             toast_anchor
         });
     let toast_anchor = center.inner;
@@ -313,6 +331,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     command_center::show_command_center(&ctx, state);
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
+    show_detach_confirm_modal(&ctx, state);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -524,7 +543,9 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::Arena => arena::show(ui, state),
-        ActiveView::Terminal => terminal::show(ui, state),
+        ActiveView::Spydr => spydr::show(ui, state),
+        ActiveView::Terminal if state.quick_terminal.open_id().is_none() => terminal::show(ui, state),
+        ActiveView::Terminal => {}
         ActiveView::Processes => processes::show_processes_screen(ui, state),
         ActiveView::Skills => skills::show(ui, state),
         ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
@@ -642,7 +663,17 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .filter(|(pid, _)| state.lists_compiled(pid))
         .collect();
     let previous_budgets = state.config.budgets;
-    let paseo_skills_supported = state.features().skill_management;
+    let previous_desktop_alerts = state.config.desktop_alerts;
+    let paseo_skills_host = match &state.connection {
+        ConnectionState::Connected(info) if info.features.skill_management => {
+            Some(if info.hostname.is_empty() {
+                "Connected daemon"
+            } else {
+                info.hostname.as_str()
+            })
+        }
+        _ => None,
+    };
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -663,7 +694,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_statuses: &aot_statuses,
             aot_themes: &aot_themes,
         },
-        paseo_skills_supported,
+        paseo_skills_host,
     );
     state.restart_requested |= action.restart;
     if let Some(patch) = action.daemon_patch {
@@ -740,6 +771,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
         state.config.save();
+        if previous_desktop_alerts != state.config.desktop_alerts {
+            crate::config::AppConfig::flush_saves();
+        }
     }
     if let Some((url, password)) = action.reconnect {
         state.connect_to(url, password);
@@ -949,48 +983,36 @@ fn show_tab_rail(
         }
     }
 
-    // The new-tab controls follow the last tab and stay put once the tabs overflow.
     let tabs_from = motion::mark(ui);
-    const NEW_TAB_WIDTH: f32 = 56.0;
+    const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
-    let browser_width = browser::rail_width(state, room);
-    let terminal_width = terminal::rail_width(state, room - browser_width);
+    let arena_width = arena::rail_width(state, room);
+    let browser_width = browser::rail_width(state, (room - arena_width).max(0.0));
+    let terminal_width = terminal::rail_width(state, (room - arena_width - browser_width).max(0.0));
     let reserve = terminal_width + browser_width;
+    let arena_right = arena::show_rail(ui, state, p, left, arena_width, cy);
     let agent_right = if tabs_on_left {
-        left
+        arena_right
     } else {
-        tabs::show_tabs(ui, state, p, bar, left..=right - NEW_TAB_WIDTH - reserve, cy)
+        tabs::show_tabs(ui, state, p, bar, arena_right..=right - NEW_TAB_WIDTH - reserve, cy)
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, terminal_width, cy);
     let tabs_right = browser::show_rail(ui, state, p, terminal_right, browser_width, cy);
-    let (new_tip, new_shortcut) = if state.selected_workspace_id.is_some() {
-        ("New agent in workspace", "Ctrl+T")
+    let (agent_icon, agent_label, agent_shortcut) = if state.selected_workspace_id.is_some() {
+        (Icon::Bot, "New agent", "Ctrl+T")
     } else {
-        ("New workspace", "Ctrl+N")
+        (Icon::FolderPlus, "New workspace", "Ctrl+N")
     };
-    let new = IconButton::new(Icon::Plus, new_tip)
-        .shortcut(new_shortcut)
-        .active(state.starts_agent_in().is_some());
-    let new_x = if tabs_right > left {
-        tabs_right + 4.0 + 14.0
-    } else {
-        left + 14.0
-    };
+    let new_x = tabs_right + 18.0;
     let from = motion::mark(ui);
-    let clicked = new.show_at(ui, p, Pos2::new(new_x, cy), id.with("new")).clicked();
     let menu_id = id.with("new_tab_menu");
-    let menu = IconButton::new(Icon::ChevronDown, "New tab options")
-        .small()
+    let menu = IconButton::new(Icon::Plus, "New tab")
         .active(egui::Popup::is_id_open(ui.ctx(), menu_id))
-        .show_at(ui, p, Pos2::new(new_x + 26.0, cy), id.with("new_tab_options"));
+        .show_at(ui, p, Pos2::new(new_x, cy), id.with("new"));
     let glide = id.with(("new", &state.selected_workspace_id));
     let by = flow::toward(glide, new_x - left, 0.3) - (new_x - left);
     if by != 0.0 {
         motion::shift(ui, from, across(by), ui.clip_rect());
-    }
-    if clicked {
-        let ws = state.selected_workspace_id.clone();
-        state.open_new_agent_in_workspace(ws);
     }
     let can_create_terminal = cfg!(tpui_ghostty)
         && matches!(state.connection, ConnectionState::Connected(_))
@@ -1000,7 +1022,28 @@ fn show_tab_rail(
         .id(menu_id)
         .gap(4.0)
         .show(|ui| {
-            ui.set_width(150.0);
+            ui.set_width(192.0);
+            let agent = widgets::menu_row(
+                ui,
+                p,
+                widgets::MenuRow {
+                    icon: Some(agent_icon),
+                    label: agent_label,
+                    shortcut: agent_shortcut,
+                    ..Default::default()
+                },
+            );
+            let browser = ui.add_enabled_ui(state.browser.handle.is_some(), |ui| {
+                widgets::menu_row(
+                    ui,
+                    p,
+                    widgets::MenuRow {
+                        icon: Some(Icon::Globe),
+                        label: "New browser tab",
+                        ..Default::default()
+                    },
+                )
+            });
             let terminal = ui.add_enabled_ui(can_create_terminal, |ui| {
                 widgets::menu_row(
                     ui,
@@ -1012,12 +1055,47 @@ fn show_tab_rail(
                     },
                 )
             });
-            if terminal.inner.clicked() {
+            if agent.clicked() {
+                ui.close();
+                let ws = state.selected_workspace_id.clone();
+                state.open_new_agent_in_workspace(ws);
+            } else if browser.inner.clicked() {
+                ui.close();
+                browser::open_blank_tab(state);
+            } else if terminal.inner.clicked() {
                 ui.close();
                 state.create_terminal_tab();
             }
         });
     tabs_from
+}
+
+fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
+    let Some(agent_id) = state.detach_confirm_agent.clone() else {
+        return;
+    };
+    if !state.can_detach_subagent(&agent_id) {
+        state.detach_confirm_agent = None;
+        return;
+    }
+    let p = state.palette;
+    let mut detach = false;
+    let mut cancel = false;
+    let dialog = egui::Modal::new(egui::Id::unique("detach_subagent")).show(ctx, |ui| {
+        ui.heading("Detach subagent?");
+        ui.label("The subagent will leave its parent and continue in its own tab.");
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            detach = TextButton::new(ButtonKind::Primary, "Detach").show(ui, &p).clicked();
+            cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, &p).clicked();
+        });
+    });
+    if detach || cancel || dialog.should_close() {
+        state.detach_confirm_agent = None;
+    }
+    if detach {
+        state.detach_subagent(agent_id);
+    }
 }
 
 /// Warns the user before enabling YOLO mode.
@@ -1124,6 +1202,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     if state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
+        || state.detach_confirm_agent.is_some()
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
@@ -1311,6 +1390,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     // An open menu closes itself on Escape.
     let covered = state.add_project.open
         || state.yolo_confirm_open
+        || state.detach_confirm_agent.is_some()
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
@@ -1475,6 +1555,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 // Only the details closed.
             } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
                 // Back from the past, or from the chosen agent.
+            } else if state.active_view == ActiveView::Spydr && state.spydr.view.step_back() {
+                // Back to the tree.
             } else if state.active_view != ActiveView::Conversation {
                 if !was_editing {
                     state.active_view = ActiveView::Conversation;
@@ -1869,6 +1951,7 @@ mod tests {
         ] {
             run_pass(&ctx, &mut state, vec![event]);
         }
+        assert!(egui::DragAndDrop::has_payload_of_type::<composer::DraggedSession>(&ctx));
         assert_eq!(state.composer_text, "Compare with this");
         run_pass(&ctx, &mut state, vec![button(to, false)]);
         run_pass(&ctx, &mut state, Vec::new());
@@ -1878,6 +1961,15 @@ mod tests {
             "Compare with this Paseo session \"Source session\" (agent ID: sidebar-source) "
         );
         assert!(ctx.memory(|m| m.has_focus(composer::composer_id())));
+
+        for event in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            button(from, false),
+        ] {
+            run_pass(&ctx, &mut state, vec![event]);
+        }
+        assert_eq!(state.selected_agent_id.as_deref(), Some("sidebar-source"));
     }
 
     fn key_press(key: Key) -> Vec<egui::Event> {
@@ -2791,6 +2883,44 @@ mod tests {
             _ => false,
         });
         assert!(last, "the end is in view");
+    }
+
+    #[test]
+    fn switching_to_a_conversation_with_new_history_keeps_the_latest_message_in_place() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let other = AgentSnapshot {
+            id: "other-agent".into(),
+            provider: "claude".into(),
+            cwd: "/tmp/repo".into(),
+            ..Default::default()
+        };
+        state.agents.insert(other.id.clone(), AgentEntry::from_snapshot(other, None));
+        state.rebuild_sorted_agents();
+        state.select_agent("other-agent".into());
+        run_pass(&ctx, &mut state, Vec::new());
+        state.select_agent("agent-0".into());
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+
+        let tl = state.timelines.get_mut("agent-0").unwrap();
+        for i in 0..100 {
+            tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+        }
+
+        let mut first_top = None;
+        for _ in 0..8 {
+            let (shapes, _) = shapes_and_page(&mut state, &ctx);
+            let top = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Message 99" => {
+                    let pos = shape.transform_after_tessellation * t.pos;
+                    shape.clip_rect.contains(pos + Vec2::splat(1.0)).then_some(pos.y)
+                }
+                _ => None,
+            }).expect("the latest message is visible");
+            let expected = *first_top.get_or_insert(top);
+            assert!((top - expected).abs() <= 2.0, "latest message moved from {expected} to {top}");
+        }
     }
 
     #[test]

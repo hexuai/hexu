@@ -27,6 +27,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub agent_history_search: bool,
     #[serde(default)]
+    pub agent_detach: bool,
+    #[serde(default)]
     pub agent_background_work: bool,
     #[serde(default)]
     pub agent_background_work_stop: bool,
@@ -34,6 +36,8 @@ pub struct ServerFeatures {
     pub workspace_archive_undo: bool,
     #[serde(default)]
     pub skill_management: bool,
+    #[serde(default)]
+    pub terminal_create_with_id: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -121,6 +125,23 @@ pub struct ServerInfo {
     pub password_configured: bool,
     #[serde(default)]
     pub features: ServerFeatures,
+    #[serde(default)]
+    pub tp3_shm: Option<Tp3ShmHint>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tp3ShmHint {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub fd_pass: bool,
+}
+
+impl ServerInfo {
+    pub fn wire_protocol_version(&self) -> u8 {
+        crate::turbopaseo::negotiate_protocol_version(self.features.turbopaseo)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1904,6 +1925,25 @@ pub fn build_hello(
     password: Option<&str>,
     browser_host: Option<(&str, &str)>,
 ) -> String {
+    build_hello_with_resume(client_id, password, browser_host, None)
+}
+
+pub fn build_hello_with_resume(
+    client_id: &str,
+    password: Option<&str>,
+    browser_host: Option<(&str, &str)>,
+    resume: Option<(&str, u64)>,
+) -> String {
+    build_hello_with_options(client_id, password, browser_host, resume, false)
+}
+
+pub fn build_hello_with_options(
+    client_id: &str,
+    password: Option<&str>,
+    browser_host: Option<(&str, &str)>,
+    resume: Option<(&str, u64)>,
+    tp3_shm: bool,
+) -> String {
     let mut capabilities = json!({
         "hello_rejection": true,
         "evolvable_hello_rejection": true,
@@ -1926,6 +1966,13 @@ pub fn build_hello(
         "turbopaseo": crate::turbopaseo::TURBOPASEO_PROTOCOL_VERSION_V1,
         "turbopaseo_version": crate::turbopaseo::TURBOPASEO_PROTOCOL_VERSION
     });
+    if tp3_shm {
+        capabilities["tp3_shm"] = json!(true);
+        #[cfg(unix)]
+        {
+            capabilities["tp3_shm_fd"] = json!(true);
+        }
+    }
     if let Some((label, instance_id)) = browser_host {
         capabilities["browser_host"] = json!({
             "hostKind": "desktop app",
@@ -1956,6 +2003,12 @@ pub fn build_hello(
         },
         "capabilities": capabilities
     });
+    if let Some((epoch, seq)) = resume {
+        msg["resume"] = json!({
+            "epoch": epoch,
+            "seq": seq
+        });
+    }
     if let Some(pw) = password
         && !pw.is_empty()
     {
@@ -2439,6 +2492,10 @@ pub struct CreateAgentParams {
     pub subscription_account_id: Option<String>,
     pub initial_prompt: Option<String>,
     pub images: Vec<(String, String)>,
+    /// The id the agent gets. The daemon picks one otherwise.
+    pub agent_id: Option<String>,
+    /// The daemon derives a title from the prompt otherwise.
+    pub title: Option<String>,
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
@@ -2455,12 +2512,18 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     if let Some(ref thinking) = params.thinking_option_id {
         config["thinkingOptionId"] = json!(thinking);
     }
+    if let Some(ref title) = params.title {
+        config["title"] = json!(title);
+    }
     let mut msg = json!({
         "type": "agent.create.request",
         "requestId": request_id,
         "config": config,
         "subscribe": true
     });
+    if let Some(ref agent_id) = params.agent_id {
+        msg["agentId"] = json!(agent_id);
+    }
     if let Some(ref ws_id) = params.workspace_id
         && !ws_id.trim().is_empty()
     {
@@ -2851,13 +2914,31 @@ pub fn build_list_terminals(request_id: &str, cwd: Option<&str>) -> String {
     wrap_session(msg)
 }
 
-pub fn build_create_terminal(request_id: &str, cwd: &str, rows: u16, cols: u16) -> String {
-    wrap_session(json!({
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickTerminalTarget {
+    pub workspace: String,
+    pub id: String,
+}
+
+pub fn build_create_terminal(
+    request_id: &str,
+    cwd: &str,
+    rows: u16,
+    cols: u16,
+    quick: Option<&QuickTerminalTarget>,
+) -> String {
+    let mut message = json!({
         "type": "create_terminal_request",
         "requestId": request_id,
         "cwd": cwd,
         "size": { "rows": rows, "cols": cols }
-    }))
+    });
+    if let Some(quick) = quick {
+        message["terminalId"] = json!(quick.id);
+        message["workspaceId"] = json!(quick.workspace);
+        message["name"] = json!("Quick Terminal");
+    }
+    wrap_session(message)
 }
 
 pub fn build_subscribe_terminal(request_id: &str, terminal_id: &str, rows: u16, cols: u16) -> String {
@@ -3292,10 +3373,14 @@ mod tests {
                 subscription_account_id: Some("work".into()),
                 initial_prompt: Some("Hi".into()),
                 images: vec![("YWJj".into(), "image/png".into())],
+                agent_id: Some("id".into()),
+                title: Some("Greeting".into()),
             },
         );
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let msg = &parsed["message"];
+        assert_eq!(msg["agentId"], "id");
+        assert_eq!(msg["config"]["title"], "Greeting");
         assert_eq!(msg["config"]["thinkingOptionId"], "high");
         assert_eq!(msg["metadata"]["subscriptions.account"], "work");
         assert_eq!(msg["images"], json!([{ "data": "YWJj", "mimeType": "image/png" }]));
@@ -3312,9 +3397,13 @@ mod tests {
                 subscription_account_id: None,
                 initial_prompt: None,
                 images: Vec::new(),
+                agent_id: None,
+                title: None,
             },
         ))
         .unwrap();
+        assert!(bare["message"].get("agentId").is_none());
+        assert!(bare["message"]["config"].get("title").is_none());
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());
         assert!(bare["message"].get("images").is_none());

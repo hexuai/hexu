@@ -21,12 +21,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// Active wire transport identifier reported to the telemetry HUD.
+pub const TP_TRANSPORT_WS: u8 = 0;
+pub const TP_TRANSPORT_UNIX: u8 = 1;
+pub const TP_TRANSPORT_SHM: u8 = 2;
+pub const TP_TRANSPORT_WT: u8 = 3;
+
 /// Lock-free live wire telemetry sampled by the performance HUD.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WireTelemetrySnapshot {
     pub tp1_active: bool,
     pub protocol_version: u8,
+    pub transport_kind: u8,
     pub rx_wire_bytes: u64,
+    pub rx_uncompressed_bytes: u64,
     pub tx_wire_bytes: u64,
     pub rx_frames: u64,
     pub tx_frames: u64,
@@ -36,7 +44,9 @@ pub struct WireTelemetrySnapshot {
 
 static TELEM_TP1: AtomicBool = AtomicBool::new(false);
 static TELEM_VERSION: AtomicU8 = AtomicU8::new(0);
+static TELEM_TRANSPORT: AtomicU8 = AtomicU8::new(TP_TRANSPORT_WS);
 static TELEM_RX_BYTES: AtomicU64 = AtomicU64::new(0);
+static TELEM_RX_UNCOMP_BYTES: AtomicU64 = AtomicU64::new(0);
 static TELEM_TX_BYTES: AtomicU64 = AtomicU64::new(0);
 static TELEM_RX_FRAMES: AtomicU64 = AtomicU64::new(0);
 static TELEM_TX_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -46,12 +56,23 @@ static TELEM_RX_DECODE_NS: AtomicU64 = AtomicU64::new(0);
 pub fn wire_telemetry_reset() {
     TELEM_TP1.store(false, Ordering::Relaxed);
     TELEM_VERSION.store(0, Ordering::Relaxed);
+    TELEM_TRANSPORT.store(TP_TRANSPORT_WS, Ordering::Relaxed);
     TELEM_RX_BYTES.store(0, Ordering::Relaxed);
+    TELEM_RX_UNCOMP_BYTES.store(0, Ordering::Relaxed);
     TELEM_TX_BYTES.store(0, Ordering::Relaxed);
     TELEM_RX_FRAMES.store(0, Ordering::Relaxed);
     TELEM_TX_FRAMES.store(0, Ordering::Relaxed);
     TELEM_RX_MSGS.store(0, Ordering::Relaxed);
     TELEM_RX_DECODE_NS.store(0, Ordering::Relaxed);
+}
+
+pub fn wire_telemetry_set_transport(kind: u8) {
+    TELEM_TRANSPORT.store(kind, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn wire_telemetry_record_uncompressed(bytes: usize) {
+    TELEM_RX_UNCOMP_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
 pub fn wire_telemetry_set_tp1(active: bool) {
@@ -91,7 +112,9 @@ pub fn wire_telemetry_snapshot() -> WireTelemetrySnapshot {
     WireTelemetrySnapshot {
         tp1_active: TELEM_TP1.load(Ordering::Relaxed) || protocol_version > 0,
         protocol_version,
+        transport_kind: TELEM_TRANSPORT.load(Ordering::Relaxed),
         rx_wire_bytes: TELEM_RX_BYTES.load(Ordering::Relaxed),
+        rx_uncompressed_bytes: TELEM_RX_UNCOMP_BYTES.load(Ordering::Relaxed),
         tx_wire_bytes: TELEM_TX_BYTES.load(Ordering::Relaxed),
         rx_frames: TELEM_RX_FRAMES.load(Ordering::Relaxed),
         tx_frames: TELEM_TX_FRAMES.load(Ordering::Relaxed),
@@ -106,15 +129,38 @@ pub const TP_MAGIC: u8 = 0x54;
 const TP_COMP_NONE: u8 = 0x00;
 const TP_COMP_DEFLATE_RAW: u8 = 0x01;
 const TP_COMP_LZ4: u8 = 0x02;
+const TP_COMP_DEFLATE_DICT: u8 = 0x03;
 const TP_COMP_MASK: u8 = 0x03;
 const TP_FLAG_BATCH: u8 = 0x04;
 const TP_FLAG_V3: u8 = 0x08;
+const TP_FLAG_STREAM_DICT: u8 = 0x10;
+const TP_FLAG_STATELESS_INTERN: u8 = 0x20;
 const TP_MIN_COMPRESS_BYTES: usize = 128;
 const TP_LZ4_MAX_BYTES: usize = 65536;
 const TP3_MIN_COMPRESS_BYTES: usize = 1536;
+const TP3_STREAM_LZ4_MIN_BYTES: usize = 320;
+const TP3_STREAM_HIST_MIN_BYTES: usize = 48;
 const TP3_LZ4_MAX_BYTES: usize = 262144;
+const TP3_STREAM_DICT_WINDOW: usize = 65536;
 const TP_MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTITY_SLOTS: usize = 65535;
+
+/// Shared preset dictionary pre-seeded at the start of every TP3 rolling LZ4 history window.
+/// Byte-for-byte identical to `TP3_STATIC_DICT_STR` in `turbopaseo.ts`.
+const TP3_STATIC_DICT: &[u8] = concat!(
+    "https://github.com/pull/main/feature/origin/worktree/workspace/project/session/",
+    "claude-opus-4-6claude-sonnet-4-6gpt-5.4codex-miniantigravityopencode",
+    "assistant_messageuser_messagereasoningtool_callpermission_requestedpermission_resolved",
+    "runningidlewaitingcompletedfailedpendingarchivedcancelledaborted",
+    "MERGEABLECONFLICTINGUNKNOWNAPPROVEDCHANGES_REQUESTEDSUCCESSFAILURE",
+    "Default permissionsPlan modeFull accesscontextWindowUsedTokenscontextWindowMaxTokens",
+    "src/lib.rssrc/main.rssrc/index.tspackage.jsonCargo.tomlCargo.lockREADME.md",
+    "pub fn impl struct enum trait match Result Option Vec String Arc Box async await",
+    "export function interface const return import from type Record unknown Uint8Array",
+    "diff --git a/ b/index --- a/+++ b/@@ -+,+ @@\r\n\x1b[0m\x1b[32m\x1b[31m\x1b[33m\x1b[1m",
+    "test result: ok. passed; 0 failed; cargo test bun test tsc --noEmit git status"
+)
+.as_bytes();
 
 /// Negotiate supported Turbopaseo binary wire protocol version (`0`, `1`, or `3`).
 #[inline]
@@ -177,6 +223,8 @@ pub mod s2c {
     pub const TERMINAL_OUTPUT: u8 = 0x23;
     pub const RAW_BINARY: u8 = 0x24;
     pub const TURN_COMPLETED: u8 = 0x25;
+    pub const JOURNAL_SYNC: u8 = 0x26;
+    pub const DIFF_CHUNK: u8 = 0x27;
 }
 
 pub mod c2s {
@@ -707,6 +755,14 @@ pub enum TpInboundMessage {
         turn_id: Option<String>,
         turn_metrics: Vec<AgentMetric>,
     },
+    /// TP3 daemon journal checkpoint for transient reconnect delta resync.
+    JournalSync(u64),
+    /// TP3 native binary diff chunk payload.
+    DiffChunk {
+        path: String,
+        hunks: Vec<u8>,
+        done: bool,
+    },
     AgentUpsert {
         agent: Box<AgentSnapshot>,
         project: Option<Box<ProjectPlacement>>,
@@ -837,7 +893,255 @@ pub enum TpInboundRef<'a> {
         data: &'a [u8],
     },
     RawBinary(&'a [u8]),
+    JournalSync(u64),
+    DiffChunk {
+        path: &'a str,
+        hunks: &'a [u8],
+        done: bool,
+    },
     Owned(TpInboundMessage),
+}
+
+/// Typed outbound C2S operation for zero-double-JSON batching on desktop/mobile clients.
+#[derive(Clone, Debug)]
+pub enum TpC2sOp {
+    Ping {
+        request_id: String,
+        client_sent_at: u64,
+    },
+    Heartbeat {
+        focused_agent_id: Option<String>,
+        app_visible: bool,
+        last_activity_at: String,
+    },
+    PingHeartbeat {
+        request_id: String,
+        client_sent_at: u64,
+        focused_agent_id: Option<String>,
+        app_visible: bool,
+        last_activity_at: Option<String>,
+    },
+    FetchWorkspaces {
+        request_id: String,
+    },
+    FetchAgents {
+        request_id: String,
+    },
+    FetchArchivedAgents {
+        request_id: String,
+        cursor: Option<String>,
+    },
+    SimpleReq {
+        kind: u8,
+        request_id: String,
+    },
+    SubscribeTimeline {
+        request_id: String,
+        agent_ids: Vec<String>,
+    },
+    FetchTimeline {
+        request_id: String,
+        agent_id: String,
+        direction: u8,
+        cursor: Option<TimelineCursor>,
+        limit: usize,
+        canonical: bool,
+    },
+    ReleaseSub {
+        request_id: String,
+        subscription_id: String,
+    },
+    SetEventSubs {
+        request_id: String,
+        notifications: bool,
+        events: Vec<String>,
+    },
+    AgentAction {
+        action: u8,
+        request_id: String,
+        agent_id: String,
+    },
+    TerminalInput {
+        terminal_id: String,
+        data: String,
+    },
+    TerminalResize {
+        terminal_id: String,
+        rows: u16,
+        cols: u16,
+        claim: bool,
+    },
+    SetAgentOpt {
+        /// 0 = model, 1 = mode, 2 = thinking
+        kind: u8,
+        request_id: String,
+        agent_id: String,
+        value: Option<String>,
+    },
+    WorkspaceAction {
+        /// 0 = archive, 1 = pin, 2 = unpin, 3 = force archive
+        kind: u8,
+        request_id: String,
+        workspace_id: String,
+    },
+    SendMessage {
+        request_id: String,
+        agent_id: String,
+        text: String,
+        message_id: String,
+        active_turn_behavior: String,
+        images: Vec<(String, String)>,
+    },
+    FileExplorer {
+        request_id: String,
+        cwd: String,
+        path: Option<String>,
+        is_file: bool,
+    },
+    RawJson(String),
+}
+
+impl TpC2sOp {
+    /// Serialize to legacy Paseo JSON text frame (used only when connected to non-TP daemons).
+    pub fn to_legacy_json(&self) -> String {
+        match self {
+            Self::Ping { request_id, client_sent_at } => {
+                crate::protocol::build_session_ping(request_id, *client_sent_at)
+            }
+            Self::Heartbeat { focused_agent_id, app_visible, last_activity_at } => {
+                crate::protocol::build_heartbeat(
+                    focused_agent_id.as_deref(),
+                    *app_visible,
+                    last_activity_at,
+                )
+            }
+            Self::PingHeartbeat { request_id, client_sent_at, .. } => {
+                crate::protocol::build_session_ping(request_id, *client_sent_at)
+            }
+            Self::FetchWorkspaces { request_id } => crate::protocol::build_fetch_workspaces(request_id),
+            Self::FetchAgents { request_id } => crate::protocol::build_fetch_agents(request_id),
+            Self::FetchArchivedAgents { request_id, cursor } => {
+                crate::protocol::build_fetch_archived_agents(request_id, cursor.as_deref())
+            }
+            Self::SimpleReq { kind, request_id } => match *kind {
+                simple_req::PROJECT_LIST => crate::protocol::build_project_list(request_id),
+                simple_req::GET_PROVIDERS_SNAPSHOT => crate::protocol::build_get_providers_snapshot(request_id),
+                simple_req::DAEMON_GET_STATUS => crate::protocol::build_daemon_get_status(request_id),
+                simple_req::GET_DAEMON_CONFIG => crate::protocol::build_get_daemon_config(request_id),
+                simple_req::PLUGIN_LIST => crate::protocol::build_plugin_list(request_id),
+                simple_req::PLUGIN_CATALOG_GET => crate::protocol::build_plugin_catalog_get(request_id),
+                simple_req::SCHEDULE_LIST => crate::protocol::build_schedule_list(request_id),
+                _ => crate::protocol::build_daemon_get_status(request_id),
+            },
+            Self::SubscribeTimeline { request_id, agent_ids } => {
+                crate::protocol::build_subscribe_timeline(request_id, agent_ids)
+            }
+            Self::FetchTimeline { request_id, agent_id, direction, cursor, limit, canonical } => {
+                let lim = *limit as u32;
+                if *canonical {
+                    crate::protocol::build_fetch_timeline(request_id, agent_id, cursor.as_ref(), lim)
+                } else if *direction == 2 {
+                    crate::protocol::build_read_history(request_id, agent_id, cursor.as_ref(), lim)
+                } else {
+                    crate::protocol::build_read_history(request_id, agent_id, None, lim)
+                }
+            }
+            Self::ReleaseSub { request_id, subscription_id } => {
+                crate::protocol::build_release_subscription(request_id, subscription_id)
+            }
+            Self::SetEventSubs { request_id, notifications, .. } => {
+                crate::protocol::build_set_event_subscriptions(request_id, *notifications)
+            }
+            Self::AgentAction { action, request_id, agent_id } => match *action {
+                agent_action::CLEAR_ATTENTION => crate::protocol::build_clear_attention(agent_id),
+                agent_action::CANCEL => crate::protocol::build_cancel_agent(request_id, agent_id),
+                agent_action::ARCHIVE => crate::protocol::build_archive_agent(request_id, agent_id),
+                agent_action::DELETE => crate::protocol::build_delete_agent(request_id, agent_id),
+                _ => crate::protocol::build_reload_agent(request_id, agent_id),
+            },
+            Self::TerminalInput { terminal_id, data } => {
+                crate::protocol::build_terminal_input(terminal_id, data)
+            }
+            Self::TerminalResize { terminal_id, rows, cols, claim } => {
+                crate::protocol::build_terminal_resize(terminal_id, *rows, *cols, *claim)
+            }
+            Self::SetAgentOpt { kind, request_id, agent_id, value } => match *kind {
+                0 => crate::protocol::build_set_model(request_id, agent_id, value.as_deref()),
+                1 => crate::protocol::build_set_mode(request_id, agent_id, value.as_deref().unwrap_or("")),
+                _ => crate::protocol::build_set_thinking(request_id, agent_id, value.as_deref()),
+            },
+            Self::WorkspaceAction { kind, request_id, workspace_id } => match *kind {
+                0 => crate::protocol::build_archive_workspace(request_id, workspace_id),
+                1 => crate::protocol::build_set_workspace_pin(request_id, workspace_id, true),
+                2 => crate::protocol::build_set_workspace_pin(request_id, workspace_id, false),
+                _ => serde_json::json!({
+                    "type": "session",
+                    "message": {
+                        "type": "archive_workspace_request",
+                        "requestId": request_id,
+                        "workspaceId": workspace_id,
+                        "force": true
+                    }
+                })
+                .to_string(),
+            },
+            Self::SendMessage {
+                request_id,
+                agent_id,
+                text,
+                message_id,
+                active_turn_behavior,
+                images,
+            } => {
+                let mut msg = serde_json::json!({
+                    "type": "send_agent_message_request",
+                    "requestId": request_id,
+                    "agentId": agent_id,
+                    "text": text,
+                    "messageId": message_id,
+                    "activeTurnBehavior": active_turn_behavior
+                });
+                if !images.is_empty() {
+                    let arr: Vec<Value> = images
+                        .iter()
+                        .map(|(mime, data)| serde_json::json!({ "data": data, "mimeType": mime }))
+                        .collect();
+                    msg["images"] = Value::Array(arr);
+                }
+                serde_json::json!({ "type": "session", "message": msg }).to_string()
+            }
+            Self::FileExplorer { request_id, cwd, path, is_file } => {
+                if *is_file {
+                    serde_json::json!({
+                        "type": "session",
+                        "message": {
+                            "type": "file_explorer_request",
+                            "requestId": request_id,
+                            "cwd": cwd,
+                            "path": path.as_deref().unwrap_or(""),
+                            "mode": "file",
+                            "maxBytes": 262144
+                        }
+                    })
+                    .to_string()
+                } else {
+                    let mut msg = serde_json::json!({
+                        "type": "file_explorer_request",
+                        "requestId": request_id,
+                        "cwd": cwd,
+                        "mode": "list"
+                    });
+                    if let Some(p) = path.as_deref()
+                        && !p.is_empty()
+                    {
+                        msg["path"] = serde_json::json!(p);
+                    }
+                    serde_json::json!({ "type": "session", "message": msg }).to_string()
+                }
+            }
+            Self::RawJson(s) => s.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -856,6 +1160,16 @@ impl<'a> TpTimestampRef<'a> {
             Self::EpochMs(ms) => format_iso_ms(ms),
             Self::EpochSec(sec) => format_iso_sec(sec),
             Self::Text(s) => s.to_owned(),
+        }
+    }
+
+    #[inline]
+    pub fn to_owned_tp(self) -> TpTimestamp {
+        match self {
+            Self::Empty => TpTimestamp::Empty,
+            Self::EpochMs(ms) => TpTimestamp::EpochMs(ms),
+            Self::EpochSec(sec) => TpTimestamp::EpochSec(sec),
+            Self::Text(s) => TpTimestamp::Text(Arc::from(s)),
         }
     }
 }
@@ -921,17 +1235,7 @@ fn lz4_decompress_block(
             return Err("lz4 output overflow");
         }
         let match_start = dst.len() - offset;
-        if offset >= match_len {
-            dst.extend_from_within(match_start..match_start + match_len);
-        } else {
-            // Overlapping RLE copy
-            let mut m = match_start;
-            for _ in 0..match_len {
-                let byte = dst[m];
-                dst.push(byte);
-                m += 1;
-            }
-        }
+        lz4_copy_match(dst, match_start, offset, match_len);
     }
     if dst.len() != expected_len {
         return Err("lz4 decompressed length mismatch");
@@ -958,10 +1262,7 @@ fn lz4_compress_block(src: &[u8], out: &mut Vec<u8>) {
             let r = ref_pos as usize;
             let offset = ip - r;
             if offset < 65535 && src[r..r + 4] == src[ip..ip + 4] {
-                let mut mlen = 4usize;
-                while ip + mlen < matchlimit && src[r + mlen] == src[ip + mlen] {
-                    mlen += 1;
-                }
+                let mlen = lz4_match_len(src, r, ip, matchlimit);
                 let lit_len = ip - anchor;
                 let token_pos = out.len();
                 let mut tok = (lit_len.min(15) as u8) << 4;
@@ -1009,6 +1310,310 @@ fn lz4_compress_block(src: &[u8], out: &mut Vec<u8>) {
     }
     if lit_len > 0 {
         out.extend_from_slice(&src[anchor..src_len]);
+    }
+}
+
+/// Word-wide 8-byte match length extension for LZ4 compression.
+#[inline(always)]
+fn lz4_match_len(buf: &[u8], r: usize, ip: usize, matchlimit: usize) -> usize {
+    let mut mlen = 4usize;
+    while ip + mlen + 8 <= matchlimit {
+        let a = u64::from_ne_bytes(buf[r + mlen..r + mlen + 8].try_into().unwrap());
+        let b = u64::from_ne_bytes(buf[ip + mlen..ip + mlen + 8].try_into().unwrap());
+        let diff = a ^ b;
+        if diff != 0 {
+            #[cfg(target_endian = "little")]
+            let matched = (diff.trailing_zeros() >> 3) as usize;
+            #[cfg(target_endian = "big")]
+            let matched = (diff.leading_zeros() >> 3) as usize;
+            return mlen + matched;
+        }
+        mlen += 8;
+    }
+    while ip + mlen < matchlimit && buf[r + mlen] == buf[ip + mlen] {
+        mlen += 1;
+    }
+    mlen
+}
+
+/// Fast overlapping/non-overlapping LZ4 match append using slice doubling when offset < match_len.
+#[inline(always)]
+fn lz4_copy_match(dst: &mut Vec<u8>, match_start: usize, offset: usize, mut match_len: usize) {
+    if offset >= match_len {
+        dst.extend_from_within(match_start..match_start + match_len);
+        return;
+    }
+    if offset == 1 {
+        let b = dst[match_start];
+        dst.resize(dst.len() + match_len, b);
+        return;
+    }
+    // Doubling slice copy: O(log(match_len)) memcpy calls instead of byte-by-byte loop
+    let mut copied = offset;
+    dst.extend_from_within(match_start..match_start + offset);
+    match_len -= offset;
+    while match_len > 0 {
+        let chunk = copied.min(match_len);
+        dst.extend_from_within(match_start..match_start + chunk);
+        copied += chunk;
+        match_len -= chunk;
+    }
+}
+
+/// Rolling 64 KiB LZ4 stream decoder backed by a 128 KiB double-buffer so compaction
+/// runs once per 64 KiB instead of `memmove`ing 64 KiB on every live frame.
+struct Lz4StreamDecoder {
+    hist: Vec<u8>,
+}
+
+const TP3_STREAM_DICT_CAP: usize = TP3_STREAM_DICT_WINDOW * 2;
+
+impl Lz4StreamDecoder {
+    fn new() -> Self {
+        let mut hist = Vec::with_capacity(TP3_STREAM_DICT_CAP);
+        hist.extend_from_slice(TP3_STATIC_DICT);
+        Self { hist }
+    }
+
+    #[inline]
+    fn append_history(&mut self, data: &[u8]) {
+        let len = data.len();
+        if len == 0 {
+            return;
+        }
+        if len >= TP3_STREAM_DICT_WINDOW {
+            self.hist.clear();
+            self.hist
+                .extend_from_slice(&data[len - TP3_STREAM_DICT_WINDOW..]);
+            return;
+        }
+        if self.hist.len() + len > TP3_STREAM_DICT_CAP {
+            let cur = self.hist.len();
+            let keep = cur.min(TP3_STREAM_DICT_WINDOW);
+            self.hist.copy_within(cur - keep..cur, 0);
+            self.hist.truncate(keep);
+        }
+        self.hist.extend_from_slice(data);
+    }
+
+    fn decompress_and_advance(
+        &mut self,
+        src: &[u8],
+        dst: &mut Vec<u8>,
+        expected_len: usize,
+    ) -> Result<(), &'static str> {
+        dst.clear();
+        dst.reserve(expected_len);
+        let hist = &self.hist;
+        let hist_len = hist.len();
+        let src_len = src.len();
+        let mut ip = 0usize;
+
+        while ip < src_len {
+            let token = src[ip];
+            ip += 1;
+            let mut lit_len = (token >> 4) as usize;
+            if lit_len == 15 {
+                loop {
+                    if ip >= src_len {
+                        return Err("truncated lz4 literal length");
+                    }
+                    let b = src[ip] as usize;
+                    ip += 1;
+                    lit_len += b;
+                    if b != 255 {
+                        break;
+                    }
+                }
+            }
+            if ip + lit_len > src_len || dst.len() + lit_len > expected_len {
+                return Err("lz4 literal out of bounds");
+            }
+            if lit_len > 0 {
+                dst.extend_from_slice(&src[ip..ip + lit_len]);
+                ip += lit_len;
+            }
+            if ip >= src_len {
+                break;
+            }
+            if ip + 2 > src_len {
+                return Err("truncated lz4 offset");
+            }
+            let offset = u16::from_le_bytes([src[ip], src[ip + 1]]) as usize;
+            ip += 2;
+            if offset == 0 || offset > dst.len() + hist_len {
+                return Err("invalid lz4 dict offset");
+            }
+            let mut match_len = (token & 0x0f) as usize + 4;
+            if (token & 0x0f) == 15 {
+                loop {
+                    if ip >= src_len {
+                        return Err("truncated lz4 match length");
+                    }
+                    let b = src[ip] as usize;
+                    ip += 1;
+                    match_len += b;
+                    if b != 255 {
+                        break;
+                    }
+                }
+            }
+            if dst.len() + match_len > expected_len {
+                return Err("lz4 output overflow");
+            }
+            let op = dst.len();
+            if offset <= op {
+                lz4_copy_match(dst, op - offset, offset, match_len);
+            } else {
+                let from_hist = offset - op;
+                let hist_start = hist_len - from_hist;
+                let copy_from_hist = match_len.min(from_hist);
+                dst.extend_from_slice(&hist[hist_start..hist_start + copy_from_hist]);
+                let rem = match_len - copy_from_hist;
+                if rem > 0 {
+                    lz4_copy_match(dst, 0, dst.len(), rem);
+                }
+            }
+        }
+        if dst.len() != expected_len {
+            return Err("lz4 dict decompressed length mismatch");
+        }
+        self.append_history(dst);
+        Ok(())
+    }
+}
+
+/// Rolling 64 KiB LZ4 stream encoder pre-seeded with `TP3_STATIC_DICT`.
+struct Lz4StreamEncoder {
+    win: Vec<u8>,
+    hash: [u32; 4096],
+}
+
+impl Lz4StreamEncoder {
+    fn new() -> Self {
+        let mut enc = Self {
+            win: Vec::with_capacity(TP3_STREAM_DICT_WINDOW + 16384),
+            hash: [0u32; 4096],
+        };
+        enc.win.extend_from_slice(TP3_STATIC_DICT);
+        enc.seed_range(0, enc.win.len(), 1);
+        enc
+    }
+
+    fn seed_range(&mut self, from: usize, to: usize, stride: usize) {
+        if to < 4 {
+            return;
+        }
+        let limit = to - 4;
+        let mut p = from;
+        while p <= limit {
+            let v = u32::from_le_bytes([
+                self.win[p],
+                self.win[p + 1],
+                self.win[p + 2],
+                self.win[p + 3],
+            ]);
+            let h = ((v.wrapping_mul(2654435761)) >> 20) as usize & 4095;
+            self.hash[h] = (p + 1) as u32;
+            p += stride;
+        }
+    }
+
+    fn ensure_space(&mut self, src_len: usize) {
+        if self.win.len() + src_len <= TP3_STREAM_DICT_WINDOW + TP3_LZ4_MAX_BYTES {
+            return;
+        }
+        let keep = self.win.len().min(TP3_STREAM_DICT_WINDOW);
+        let drop_n = self.win.len() - keep;
+        self.win.drain(..drop_n);
+        self.hash.fill(0);
+        let start = keep.saturating_sub(8192);
+        self.seed_range(start, keep, 2);
+    }
+
+    fn record_uncompressed(&mut self, src: &[u8]) {
+        if src.is_empty() || src.len() > TP3_LZ4_MAX_BYTES {
+            return;
+        }
+        self.ensure_space(src.len());
+        let start = self.win.len();
+        self.win.extend_from_slice(src);
+        let end = self.win.len();
+        self.seed_range(start, end, if src.len() <= 256 { 2 } else { 4 });
+    }
+
+    fn compress_and_advance(&mut self, src: &[u8], out: &mut Vec<u8>) {
+        out.clear();
+        self.ensure_space(src.len());
+        let start = self.win.len();
+        self.win.extend_from_slice(src);
+        let end = self.win.len();
+        out.reserve(src.len() + (src.len() >> 8) + 16);
+
+        let win = &self.win;
+        let mut ip = start;
+        let mut anchor = start;
+        let mflimit = end.saturating_sub(12);
+        let matchlimit = end.saturating_sub(5);
+
+        while ip < mflimit {
+            let v = u32::from_le_bytes([win[ip], win[ip + 1], win[ip + 2], win[ip + 3]]);
+            let h = ((v.wrapping_mul(2654435761)) >> 20) as usize & 4095;
+            let entry = self.hash[h];
+            self.hash[h] = (ip + 1) as u32;
+            if entry != 0 {
+                let r = (entry - 1) as usize;
+                if r < ip && ip - r <= 65535 && win[r..r + 4] == win[ip..ip + 4] {
+                    let mlen = lz4_match_len(win, r, ip, matchlimit);
+                    let lit_len = ip - anchor;
+                    let offset = ip - r;
+                    let token_pos = out.len();
+                    let mut tok = (lit_len.min(15) as u8) << 4;
+                    out.push(0);
+                    if lit_len >= 15 {
+                        let mut rem = lit_len - 15;
+                        while rem >= 255 {
+                            out.push(255);
+                            rem -= 255;
+                        }
+                        out.push(rem as u8);
+                    }
+                    if lit_len > 0 {
+                        out.extend_from_slice(&win[anchor..ip]);
+                    }
+                    out.extend_from_slice(&(offset as u16).to_le_bytes());
+                    let ml = mlen - 4;
+                    tok |= ml.min(15) as u8;
+                    out[token_pos] = tok;
+                    if ml >= 15 {
+                        let mut rem = ml - 15;
+                        while rem >= 255 {
+                            out.push(255);
+                            rem -= 255;
+                        }
+                        out.push(rem as u8);
+                    }
+                    ip += mlen;
+                    anchor = ip;
+                    continue;
+                }
+            }
+            ip += 1 + ((ip - anchor) >> 6);
+        }
+
+        let lit_len = end - anchor;
+        out.push((lit_len.min(15) as u8) << 4);
+        if lit_len >= 15 {
+            let mut rem = lit_len - 15;
+            while rem >= 255 {
+                out.push(255);
+                rem -= 255;
+            }
+            out.push(rem as u8);
+        }
+        if lit_len > 0 {
+            out.extend_from_slice(&win[anchor..end]);
+        }
     }
 }
 
@@ -1138,6 +1743,7 @@ struct InternDecoder {
     dyn_arcs: Vec<Option<Arc<str>>>,
     static_arcs: Vec<Option<Arc<str>>>,
     next_slot: usize,
+    stateless: bool,
 }
 
 fn empty_arc() -> Arc<str> {
@@ -1154,6 +1760,7 @@ impl InternDecoder {
             dyn_arcs: Vec::new(),
             static_arcs: Vec::new(),
             next_slot: INTERN_DYNAMIC_START,
+            stateless: false,
         }
     }
 
@@ -1199,7 +1806,7 @@ impl InternDecoder {
                     self.static_arcs[id].get_or_insert_with(|| Arc::from(STATIC_INTERN[id])),
                 ));
             }
-            if id >= INTERN_DYNAMIC_START {
+            if !self.stateless && id >= INTERN_DYNAMIC_START {
                 let idx = id - INTERN_DYNAMIC_START;
                 if let Some(&(start, end)) = self.dyn_ranges.get(idx) {
                     if self.dyn_arcs.len() <= idx {
@@ -1220,7 +1827,7 @@ impl InternDecoder {
         let byte_len = tag >> 1;
         let raw = r.utf8_str(byte_len)?;
         let arc: Arc<str> = Arc::from(raw);
-        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+        if !self.stateless && (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
             let idx = self.push_dynamic(raw);
             if self.dyn_arcs.len() <= idx {
                 self.dyn_arcs.resize(self.dyn_ranges.len(), None);
@@ -1241,7 +1848,7 @@ impl InternDecoder {
             if id < STATIC_INTERN.len() {
                 return Ok(STATIC_INTERN[id].to_owned());
             }
-            if id >= INTERN_DYNAMIC_START {
+            if !self.stateless && id >= INTERN_DYNAMIC_START {
                 let idx = id - INTERN_DYNAMIC_START;
                 if let Some(&(start, end)) = self.dyn_ranges.get(idx) {
                     // SAFETY: only valid UTF-8 slices are ever pushed into `arena`.
@@ -1255,7 +1862,7 @@ impl InternDecoder {
         }
         let byte_len = tag >> 1;
         let raw = r.utf8_str(byte_len)?;
-        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+        if !self.stateless && (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
             self.push_dynamic(raw);
         }
         Ok(raw.to_owned())
@@ -1273,7 +1880,7 @@ impl InternDecoder {
             if id < STATIC_INTERN.len() {
                 return Ok(InternSlotRef::Static(STATIC_INTERN[id]));
             }
-            if id >= INTERN_DYNAMIC_START {
+            if !self.stateless && id >= INTERN_DYNAMIC_START {
                 let idx = id - INTERN_DYNAMIC_START;
                 if let Some(&(start, end)) = self.dyn_ranges.get(idx) {
                     return Ok(InternSlotRef::Arena(start, end));
@@ -1283,7 +1890,7 @@ impl InternDecoder {
         }
         let byte_len = tag >> 1;
         let raw = r.utf8_str(byte_len)?;
-        if (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
+        if !self.stateless && (INTERN_MIN_BYTES..=INTERN_MAX_BYTES).contains(&byte_len) {
             let idx = self.push_dynamic(raw);
             let (start, end) = self.dyn_ranges[idx];
             return Ok(InternSlotRef::Arena(start, end));
@@ -1610,7 +2217,7 @@ fn format_iso_sec_buf(secs: i64) -> [u8; 20] {
 }
 
 #[inline]
-fn format_iso_ms(ms: i64) -> String {
+pub(crate) fn format_iso_ms(ms: i64) -> String {
     let buf = format_iso_ms_buf(ms);
     // SAFETY: all 24 bytes are ASCII digits and punctuation.
     unsafe { std::str::from_utf8_unchecked(&buf) }.to_owned()
@@ -2353,6 +2960,8 @@ pub struct TurbopaseoClientSession {
     // Lazy zlib engines (only initialized if a deflate frame is ever sent/received)
     inflater: Option<Decompress>,
     deflater: Option<Compress>,
+    rx_lz4_stream: Option<Lz4StreamDecoder>,
+    tx_lz4_stream: Option<Lz4StreamEncoder>,
     decomp_buf: Vec<u8>,
     tx_buf: Vec<u8>,
     comp_buf: Vec<u8>,
@@ -2393,6 +3002,8 @@ impl TurbopaseoClientSession {
             last_stream_msg_id: empty,
             inflater: None,
             deflater: None,
+            rx_lz4_stream: None,
+            tx_lz4_stream: None,
             decomp_buf: Vec::new(),
             tx_buf: Vec::new(),
             comp_buf: Vec::new(),
@@ -2420,15 +3031,34 @@ impl TurbopaseoClientSession {
             return Err("invalid TP frame header");
         }
         let flags = frame[1];
-        let allowed = if self.version >= 3 { 0x0f } else { 0x07 };
+        let allowed = if self.version >= 3 { 0x3f } else { 0x07 };
         if (flags & !allowed) != 0 {
             return Err("unknown TP frame flags");
         }
         let comp = flags & TP_COMP_MASK;
         let is_batch = (flags & TP_FLAG_BATCH) != 0;
+        let use_dict = (flags & TP_FLAG_STREAM_DICT) != 0;
+        let is_stateless = (flags & TP_FLAG_STATELESS_INTERN) != 0;
 
-        match comp {
+        let saved_stateless = self.rx_intern.stateless;
+        let saved_req = if is_stateless {
+            self.rx_intern.stateless = true;
+            Some(std::mem::take(&mut self.rx_req_id))
+        } else {
+            None
+        };
+        let saved_ts = if is_stateless {
+            Some(std::mem::take(&mut self.rx_ts))
+        } else {
+            None
+        };
+        let res = match comp {
             TP_COMP_NONE => {
+                if use_dict {
+                    self.rx_lz4_stream
+                        .get_or_insert_with(Lz4StreamDecoder::new)
+                        .append_history(&frame[2..]);
+                }
                 let mut r = ByteReader::new(&frame[2..]);
                 self.decode_payload(&mut r, is_batch, out)
             }
@@ -2440,21 +3070,33 @@ impl TurbopaseoClientSession {
                 }
                 let compressed = &frame[2 + hdr.pos..];
                 let mut buf = std::mem::take(&mut self.decomp_buf);
-                let result = lz4_decompress_block(compressed, &mut buf, raw_len).and_then(|()| {
+                let decomp_res = if use_dict {
+                    self.rx_lz4_stream
+                        .get_or_insert_with(Lz4StreamDecoder::new)
+                        .decompress_and_advance(compressed, &mut buf, raw_len)
+                } else {
+                    lz4_decompress_block(compressed, &mut buf, raw_len)
+                };
+                let result = decomp_res.and_then(|()| {
                     let mut r = ByteReader::new(&buf[..raw_len]);
                     self.decode_payload(&mut r, is_batch, out)
                 });
                 self.decomp_buf = buf;
                 result
             }
-            TP_COMP_DEFLATE_RAW => {
+            TP_COMP_DEFLATE_RAW | TP_COMP_DEFLATE_DICT => {
                 let mut hdr = ByteReader::new(&frame[2..]);
                 let raw_len = hdr.varuint()? as usize;
                 if raw_len > TP_MAX_FRAME_BYTES {
                     return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
-                self.inflate_raw(compressed, raw_len)?;
+                if comp == TP_COMP_DEFLATE_DICT {
+                    self.inflate_raw_dict(compressed, raw_len)?;
+                } else {
+                    self.inflate_raw(compressed, raw_len)?;
+                }
+                wire_telemetry_record_uncompressed(raw_len);
                 let buf = std::mem::take(&mut self.decomp_buf);
                 let result = {
                     let mut r = ByteReader::new(&buf[..raw_len]);
@@ -2464,7 +3106,15 @@ impl TurbopaseoClientSession {
                 result
             }
             _ => Err("unsupported TP compression"),
+        };
+        if let Some(prev) = saved_req {
+            self.rx_req_id = prev;
         }
+        if let Some(prev) = saved_ts {
+            self.rx_ts = prev;
+        }
+        self.rx_intern.stateless = saved_stateless;
+        res
     }
 
     fn inflate_raw(&mut self, input: &[u8], expected_len: usize) -> Result<(), &'static str> {
@@ -2478,6 +3128,23 @@ impl TurbopaseoClientSession {
             .map_err(|_| "TP1 raw inflate failed")?;
         if status != Status::StreamEnd || self.decomp_buf.len() != expected_len {
             return Err("TP1 raw inflate size mismatch");
+        }
+        Ok(())
+    }
+
+    fn inflate_raw_dict(&mut self, input: &[u8], expected_len: usize) -> Result<(), &'static str> {
+        let inflater = self.inflater.get_or_insert_with(|| Decompress::new(false));
+        inflater.reset(false);
+        inflater
+            .set_dictionary(TP3_STATIC_DICT)
+            .map_err(|_| "TP3 dict inflate set_dictionary failed")?;
+        self.decomp_buf.clear();
+        self.decomp_buf.reserve(expected_len);
+        let status = inflater
+            .decompress_vec(input, &mut self.decomp_buf, FlushDecompress::Finish)
+            .map_err(|_| "TP3 dict inflate failed")?;
+        if status != Status::StreamEnd || self.decomp_buf.len() != expected_len {
+            return Err("TP3 dict inflate size mismatch");
         }
         Ok(())
     }
@@ -2521,15 +3188,35 @@ impl TurbopaseoClientSession {
             return Err("invalid TP frame header");
         }
         let flags = frame[1];
-        let allowed = if self.version >= 3 { 0x0f } else { 0x07 };
+        let allowed = if self.version >= 3 { 0x3f } else { 0x07 };
         if (flags & !allowed) != 0 {
             return Err("unknown TP frame flags");
         }
         let comp = flags & TP_COMP_MASK;
         let is_batch = (flags & TP_FLAG_BATCH) != 0;
+        let use_dict = (flags & TP_FLAG_STREAM_DICT) != 0;
+        let is_stateless = (flags & TP_FLAG_STATELESS_INTERN) != 0;
 
-        match comp {
+        let saved_stateless = self.rx_intern.stateless;
+        let saved_req = if is_stateless {
+            self.rx_intern.stateless = true;
+            Some(std::mem::take(&mut self.rx_req_id))
+        } else {
+            None
+        };
+        let saved_ts = if is_stateless {
+            Some(std::mem::take(&mut self.rx_ts))
+        } else {
+            None
+        };
+        let res = match comp {
             TP_COMP_NONE => {
+                wire_telemetry_record_uncompressed(frame.len().saturating_sub(2));
+                if use_dict {
+                    self.rx_lz4_stream
+                        .get_or_insert_with(Lz4StreamDecoder::new)
+                        .append_history(&frame[2..]);
+                }
                 let mut r = ByteReader::new(&frame[2..]);
                 self.decode_payload_ref(&mut r, is_batch, &mut on_msg)
             }
@@ -2541,21 +3228,34 @@ impl TurbopaseoClientSession {
                 }
                 let compressed = &frame[2 + hdr.pos..];
                 let mut buf = std::mem::take(&mut self.decomp_buf);
-                let result = lz4_decompress_block(compressed, &mut buf, raw_len).and_then(|()| {
+                let decomp_res = if use_dict {
+                    self.rx_lz4_stream
+                        .get_or_insert_with(Lz4StreamDecoder::new)
+                        .decompress_and_advance(compressed, &mut buf, raw_len)
+                } else {
+                    lz4_decompress_block(compressed, &mut buf, raw_len)
+                };
+                let result = decomp_res.and_then(|()| {
+                    wire_telemetry_record_uncompressed(raw_len);
                     let mut r = ByteReader::new(&buf[..raw_len]);
                     self.decode_payload_ref(&mut r, is_batch, &mut on_msg)
                 });
                 self.decomp_buf = buf;
                 result
             }
-            TP_COMP_DEFLATE_RAW => {
+            TP_COMP_DEFLATE_RAW | TP_COMP_DEFLATE_DICT => {
                 let mut hdr = ByteReader::new(&frame[2..]);
                 let raw_len = hdr.varuint()? as usize;
                 if raw_len > TP_MAX_FRAME_BYTES {
                     return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
-                self.inflate_raw(compressed, raw_len)?;
+                if comp == TP_COMP_DEFLATE_DICT {
+                    self.inflate_raw_dict(compressed, raw_len)?;
+                } else {
+                    self.inflate_raw(compressed, raw_len)?;
+                }
+                wire_telemetry_record_uncompressed(raw_len);
                 let buf = std::mem::take(&mut self.decomp_buf);
                 let result = {
                     let mut r = ByteReader::new(&buf[..raw_len]);
@@ -2565,7 +3265,15 @@ impl TurbopaseoClientSession {
                 result
             }
             _ => Err("unsupported TP compression"),
+        };
+        if let Some(prev) = saved_req {
+            self.rx_req_id = prev;
         }
+        if let Some(prev) = saved_ts {
+            self.rx_ts = prev;
+        }
+        self.rx_intern.stateless = saved_stateless;
+        res
     }
 
     #[inline]
@@ -3014,6 +3722,24 @@ impl TurbopaseoClientSession {
                 on_msg(TpInboundRef::RawBinary(data));
                 Ok(())
             }
+            s2c::JOURNAL_SYNC => {
+                let seq = r.varuint()?;
+                on_msg(TpInboundRef::JournalSync(seq));
+                Ok(())
+            }
+            s2c::DIFF_CHUNK => {
+                let flags = r.u8()?;
+                let path_slot = self.rx_intern.read_ref(r)?;
+                let len = r.varuint()? as usize;
+                let hunks = r.slice(len)?;
+                let path = self.rx_intern.resolve(path_slot);
+                on_msg(TpInboundRef::DiffChunk {
+                    path,
+                    hunks,
+                    done: (flags & 1) != 0,
+                });
+                Ok(())
+            }
             _ => {
                 r.pos -= 1;
                 let msg = self.read_s2c_message(r)?;
@@ -3291,6 +4017,18 @@ impl TurbopaseoClientSession {
                     timestamp: self.last_stream_ts.clone(),
                     turn_id,
                     turn_metrics,
+                })
+            }
+            s2c::JOURNAL_SYNC => Ok(TpInboundMessage::JournalSync(r.varuint()?)),
+            s2c::DIFF_CHUNK => {
+                let flags = r.u8()?;
+                let path = self.rx_intern.read_str(r)?;
+                let len = r.varuint()? as usize;
+                let hunks = r.slice(len)?.to_vec();
+                Ok(TpInboundMessage::DiffChunk {
+                    path,
+                    hunks,
+                    done: (flags & 1) != 0,
                 })
             }
             _ => Err("unknown TP S2C opcode"),
@@ -3984,10 +4722,36 @@ impl TurbopaseoClientSession {
     fn finalize_tx(&mut self, is_batch: bool) -> Vec<u8> {
         let raw_len = self.tx_buf.len() - 2;
         let v3_bit = if self.version >= 3 { TP_FLAG_V3 } else { 0 };
-        let min_comp = if self.version >= 3 { TP3_MIN_COMPRESS_BYTES } else { TP_MIN_COMPRESS_BYTES };
+        let batch_bit = if is_batch { TP_FLAG_BATCH } else { 0 };
         let max_lz4 = if self.version >= 3 { TP3_LZ4_MAX_BYTES } else { TP_LZ4_MAX_BYTES };
+
+        // TP3 rolling 64 KiB stream-dictionary LZ4 path (pre-seeded with TP3_STATIC_DICT)
+        if self.version >= 3 && raw_len <= max_lz4 {
+            if raw_len >= TP3_STREAM_LZ4_MIN_BYTES {
+                let enc = self.tx_lz4_stream.get_or_insert_with(Lz4StreamEncoder::new);
+                enc.compress_and_advance(&self.tx_buf[2..], &mut self.comp_buf);
+                let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
+                hdr.push(TP_MAGIC);
+                hdr.push(TP_COMP_LZ4 | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT);
+                write_varuint(&mut hdr, raw_len as u64);
+                if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
+                    hdr.extend_from_slice(&self.comp_buf);
+                    return hdr;
+                }
+                self.tx_buf[1] = TP_COMP_NONE | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT;
+                return self.tx_buf.clone();
+            }
+            if raw_len >= TP3_STREAM_HIST_MIN_BYTES {
+                self.tx_lz4_stream
+                    .get_or_insert_with(Lz4StreamEncoder::new)
+                    .record_uncompressed(&self.tx_buf[2..]);
+                self.tx_buf[1] = TP_COMP_NONE | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT;
+                return self.tx_buf.clone();
+            }
+        }
+
+        let min_comp = if self.version >= 3 { TP3_MIN_COMPRESS_BYTES } else { TP_MIN_COMPRESS_BYTES };
         if raw_len >= min_comp {
-            let batch_bit = if is_batch { TP_FLAG_BATCH } else { 0 };
             if raw_len <= max_lz4 {
                 lz4_compress_block(&self.tx_buf[2..], &mut self.comp_buf);
                 let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
@@ -4022,6 +4786,268 @@ impl TurbopaseoClientSession {
             }
         }
         self.tx_buf.clone()
+    }
+
+    /// Encode a batch of typed `TpC2sOp` commands directly into one TP1/TP3 binary frame,
+    /// avoiding intermediate JSON serialization and re-parsing.
+    pub fn encode_ops_batch(&mut self, ops: &[TpC2sOp]) -> Option<Vec<u8>> {
+        if ops.is_empty() {
+            return None;
+        }
+        // On TP1, a PingHeartbeat expands into 2 ops (Heartbeat + Ping)
+        let logical_count: usize = ops
+            .iter()
+            .map(|op| {
+                if self.version < 3 && matches!(op, TpC2sOp::PingHeartbeat { .. }) {
+                    2
+                } else {
+                    1
+                }
+            })
+            .sum();
+        let is_batch = logical_count > 1;
+        self.tx_buf.clear();
+        self.tx_buf.push(TP_MAGIC);
+        self.tx_buf.push(
+            TP_COMP_NONE
+                | if is_batch { TP_FLAG_BATCH } else { 0 }
+                | if self.version >= 3 { TP_FLAG_V3 } else { 0 },
+        );
+        if is_batch {
+            write_varuint(&mut self.tx_buf, logical_count as u64);
+        }
+        for op in ops {
+            self.write_c2s_op(op)?;
+        }
+        Some(self.finalize_tx(is_batch))
+    }
+
+    fn write_c2s_op(&mut self, op: &TpC2sOp) -> Option<()> {
+        match op {
+            TpC2sOp::Ping { request_id, client_sent_at } => {
+                self.tx_buf.push(c2s::PING);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                write_varuint(&mut self.tx_buf, *client_sent_at);
+            }
+            TpC2sOp::Heartbeat { focused_agent_id, app_visible, last_activity_at } => {
+                self.tx_buf.push(c2s::HEARTBEAT);
+                self.tx_buf.push(
+                    u8::from(*app_visible) | if focused_agent_id.is_some() { 2 } else { 0 },
+                );
+                if let Some(id) = focused_agent_id {
+                    self.tx_intern.write(&mut self.tx_buf, id);
+                }
+                self.tx_ts
+                    .write(&mut self.tx_buf, &mut self.tx_intern, last_activity_at);
+            }
+            TpC2sOp::PingHeartbeat {
+                request_id,
+                client_sent_at,
+                focused_agent_id,
+                app_visible,
+                last_activity_at,
+            } => {
+                if self.version >= 3 {
+                    self.tx_buf.push(c2s::PING_HEARTBEAT);
+                    let mut flags = u8::from(*app_visible);
+                    if focused_agent_id.is_some() {
+                        flags |= 2;
+                    }
+                    if last_activity_at.is_some() {
+                        flags |= 4;
+                    }
+                    self.tx_buf.push(flags);
+                    self.tx_req_id.write(&mut self.tx_buf, request_id);
+                    write_varuint(&mut self.tx_buf, *client_sent_at);
+                    if let Some(id) = focused_agent_id {
+                        self.tx_intern.write(&mut self.tx_buf, id);
+                    }
+                    if let Some(ts) = last_activity_at {
+                        self.tx_ts.write(&mut self.tx_buf, &mut self.tx_intern, ts);
+                    }
+                } else {
+                    self.tx_buf.push(c2s::HEARTBEAT);
+                    self.tx_buf.push(
+                        u8::from(*app_visible) | if focused_agent_id.is_some() { 2 } else { 0 },
+                    );
+                    if let Some(id) = focused_agent_id {
+                        self.tx_intern.write(&mut self.tx_buf, id);
+                    }
+                    let ts_owned;
+                    let ts_str = match last_activity_at.as_deref() {
+                        Some(s) => s,
+                        None => {
+                            ts_owned = format_iso_ms(*client_sent_at as i64);
+                            &ts_owned
+                        }
+                    };
+                    self.tx_ts.write(&mut self.tx_buf, &mut self.tx_intern, ts_str);
+                    self.tx_buf.push(c2s::PING);
+                    self.tx_req_id.write(&mut self.tx_buf, request_id);
+                    write_varuint(&mut self.tx_buf, *client_sent_at);
+                }
+            }
+            TpC2sOp::FetchWorkspaces { request_id } => {
+                self.tx_buf.push(c2s::FETCH_WORKSPACES);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+            }
+            TpC2sOp::FetchAgents { request_id } => {
+                self.tx_buf.push(c2s::FETCH_AGENTS);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_buf.push(0);
+            }
+            TpC2sOp::FetchArchivedAgents { request_id, cursor } => {
+                self.tx_buf.push(c2s::FETCH_AGENTS);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                let flags = 1 | if cursor.is_some() { 2 } else { 0 };
+                self.tx_buf.push(flags);
+                if let Some(c) = cursor {
+                    self.tx_intern.write(&mut self.tx_buf, c);
+                }
+            }
+            TpC2sOp::SimpleReq { kind, request_id } => {
+                self.tx_buf.push(c2s::SIMPLE_REQ);
+                self.tx_buf.push(*kind);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+            }
+            TpC2sOp::SubscribeTimeline { request_id, agent_ids } => {
+                self.tx_buf.push(c2s::SUBSCRIBE_TIMELINE);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                write_varuint(&mut self.tx_buf, agent_ids.len() as u64);
+                for id in agent_ids {
+                    self.tx_intern.write(&mut self.tx_buf, id);
+                }
+            }
+            TpC2sOp::FetchTimeline {
+                request_id,
+                agent_id,
+                direction,
+                cursor,
+                limit,
+                canonical,
+            } => {
+                let mut flags = *direction & 3;
+                if *canonical {
+                    flags |= 4;
+                }
+                if cursor.is_some() {
+                    flags |= 16;
+                }
+                self.tx_buf.push(c2s::FETCH_TIMELINE);
+                self.tx_buf.push(flags);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_intern.write(&mut self.tx_buf, agent_id);
+                write_varuint(&mut self.tx_buf, *limit as u64);
+                if let Some(c) = cursor {
+                    self.tx_intern.write(&mut self.tx_buf, &c.epoch);
+                    write_varuint(&mut self.tx_buf, c.seq);
+                }
+            }
+            TpC2sOp::ReleaseSub { request_id, subscription_id } => {
+                self.tx_buf.push(c2s::RELEASE_SUB);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_intern.write(&mut self.tx_buf, subscription_id);
+            }
+            TpC2sOp::SetEventSubs { request_id, notifications, events } => {
+                self.tx_buf.push(c2s::SET_EVENT_SUBS);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_buf.push(u8::from(*notifications));
+                write_varuint(&mut self.tx_buf, events.len() as u64);
+                for ev in events {
+                    self.tx_intern.write(&mut self.tx_buf, ev);
+                }
+            }
+            TpC2sOp::AgentAction { action, request_id, agent_id } => {
+                self.tx_buf.push(c2s::AGENT_ACTION);
+                self.tx_buf.push(*action);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_intern.write(&mut self.tx_buf, agent_id);
+            }
+            TpC2sOp::TerminalInput { terminal_id, data } => {
+                self.tx_buf.push(c2s::TERMINAL_INPUT);
+                self.tx_intern.write(&mut self.tx_buf, terminal_id);
+                write_raw_str(&mut self.tx_buf, data);
+            }
+            TpC2sOp::TerminalResize { terminal_id, rows, cols, claim } => {
+                if self.version >= 3 {
+                    self.tx_buf.push(c2s::TERMINAL_RESIZE);
+                    self.tx_buf.push(u8::from(*claim));
+                    self.tx_intern.write(&mut self.tx_buf, terminal_id);
+                    write_varuint(&mut self.tx_buf, *rows as u64);
+                    write_varuint(&mut self.tx_buf, *cols as u64);
+                } else {
+                    let val: Value = serde_json::from_str(&op.to_legacy_json()).ok()?;
+                    self.tx_buf.push(c2s::GENERIC);
+                    write_tpv(&mut self.tx_buf, &mut self.tx_intern, &val);
+                }
+            }
+            TpC2sOp::SetAgentOpt { kind, request_id, agent_id, value } => {
+                if self.version >= 3 {
+                    self.tx_buf.push(c2s::SET_AGENT_OPT);
+                    self.tx_buf
+                        .push((*kind & 0x7f) | if value.is_some() { 0x80 } else { 0 });
+                    self.tx_req_id.write(&mut self.tx_buf, request_id);
+                    self.tx_intern.write(&mut self.tx_buf, agent_id);
+                    if let Some(v) = value {
+                        self.tx_intern.write(&mut self.tx_buf, v);
+                    }
+                } else {
+                    let val: Value = serde_json::from_str(&op.to_legacy_json()).ok()?;
+                    self.tx_buf.push(c2s::GENERIC);
+                    write_tpv(&mut self.tx_buf, &mut self.tx_intern, &val);
+                }
+            }
+            TpC2sOp::WorkspaceAction { kind, request_id, workspace_id } => {
+                if self.version >= 3 {
+                    self.tx_buf.push(c2s::WORKSPACE_ACTION);
+                    self.tx_buf.push(*kind);
+                    self.tx_req_id.write(&mut self.tx_buf, request_id);
+                    self.tx_intern.write(&mut self.tx_buf, workspace_id);
+                } else {
+                    let val: Value = serde_json::from_str(&op.to_legacy_json()).ok()?;
+                    self.tx_buf.push(c2s::GENERIC);
+                    write_tpv(&mut self.tx_buf, &mut self.tx_intern, &val);
+                }
+            }
+            TpC2sOp::SendMessage {
+                request_id,
+                agent_id,
+                text,
+                message_id,
+                active_turn_behavior,
+                images,
+            } => {
+                self.tx_buf.push(c2s::SEND_MESSAGE);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_intern.write(&mut self.tx_buf, agent_id);
+                self.tx_intern.write(&mut self.tx_buf, message_id);
+                self.tx_intern.write(&mut self.tx_buf, active_turn_behavior);
+                write_raw_str(&mut self.tx_buf, text);
+                write_varuint(&mut self.tx_buf, images.len() as u64);
+                for (mime, data) in images {
+                    self.tx_intern.write(&mut self.tx_buf, mime);
+                    write_raw_str(&mut self.tx_buf, data);
+                }
+            }
+            TpC2sOp::FileExplorer { request_id, cwd, path, is_file } => {
+                let mut flags = u8::from(*is_file);
+                if path.as_deref().is_some_and(|p| !p.is_empty()) {
+                    flags |= 2;
+                }
+                self.tx_buf.push(c2s::FILE_EXPLORER);
+                self.tx_buf.push(flags);
+                self.tx_req_id.write(&mut self.tx_buf, request_id);
+                self.tx_intern.write(&mut self.tx_buf, cwd);
+                if let Some(p) = path.as_deref().filter(|p| !p.is_empty()) {
+                    self.tx_intern.write(&mut self.tx_buf, p);
+                }
+            }
+            TpC2sOp::RawJson(raw) => {
+                let val: Value = serde_json::from_str(raw).ok()?;
+                self.write_c2s_value(&val);
+            }
+        }
+        Some(())
     }
 
     fn begin_single(&mut self) {
@@ -5282,6 +6308,8 @@ mod tests {
                     TpInboundRef::Pong { client_sent_at, .. } => lr_sink = lr_sink.wrapping_add(client_sent_at as usize),
                     TpInboundRef::TerminalOutput { data, .. } => lr_sink = lr_sink.wrapping_add(data.len()),
                     TpInboundRef::RawBinary(data) => lr_sink = lr_sink.wrapping_add(data.len()),
+                    TpInboundRef::JournalSync(seq) => lr_sink = lr_sink.wrapping_add(seq as usize),
+                    TpInboundRef::DiffChunk { hunks, .. } => lr_sink = lr_sink.wrapping_add(hunks.len()),
                     TpInboundRef::Owned(_) => {}
                 }).unwrap();
             }
@@ -5450,6 +6478,80 @@ mod tests {
         // TP1 decoder rejects TP3-marked frames
         let mut out = Vec::new();
         assert!(tp1.decode_frame(&[TP_MAGIC, TP_FLAG_V3, s2c::PONG, 0, 0, 0], &mut out).is_err());
+
+        // Rolling 64 KiB stream-dict LZ4 roundtrips across consecutive frames
+        let mut enc = Lz4StreamEncoder::new();
+        let mut dec = Lz4StreamDecoder::new();
+        let mut comp = Vec::new();
+        let mut decomp = Vec::new();
+        let f1 = b"https://github.com/acme/project/pull/42 assistant_message running claude-opus-4-6 src/lib.rs ".repeat(6);
+        let f2 = b"https://github.com/acme/project/pull/43 assistant_message running claude-opus-4-6 src/main.rs ".repeat(6);
+        enc.compress_and_advance(&f1, &mut comp);
+        assert!(comp.len() < f1.len());
+        dec.decompress_and_advance(&comp, &mut decomp, f1.len()).unwrap();
+        assert_eq!(decomp, f1);
+        enc.compress_and_advance(&f2, &mut comp);
+        assert!(comp.len() < f2.len() / 3);
+        dec.decompress_and_advance(&comp, &mut decomp, f2.len()).unwrap();
+        assert_eq!(decomp, f2);
+
+        // Typed TpC2sOp batch encodes directly without intermediate JSON on TP3 and TP1
+        let ops = vec![
+            TpC2sOp::PingHeartbeat {
+                request_id: "p-1".into(),
+                client_sent_at: 1_798_491_600_000,
+                focused_agent_id: Some("ag-1".into()),
+                app_visible: true,
+                last_activity_at: None,
+            },
+            TpC2sOp::TerminalInput {
+                terminal_id: "t-1".into(),
+                data: "cargo test\r".into(),
+            },
+            TpC2sOp::SetAgentOpt {
+                kind: 0,
+                request_id: "m-1".into(),
+                agent_id: "ag-1".into(),
+                value: Some("claude-opus-4-6".into()),
+            },
+            TpC2sOp::WorkspaceAction {
+                kind: 3,
+                request_id: "w-1".into(),
+                workspace_id: "ws-1".into(),
+            },
+        ];
+        let b3 = tp3.encode_ops_batch(&ops).unwrap();
+        assert_eq!(b3[0], TP_MAGIC);
+        assert_ne!(b3[1] & TP_FLAG_V3, 0);
+        let b1 = tp1.encode_ops_batch(&ops).unwrap();
+        assert_eq!(b1[0], TP_MAGIC);
+        assert_eq!(b1[1] & TP_FLAG_V3, 0);
+        assert_ne!(b1[1] & TP_FLAG_BATCH, 0);
+
+        // JournalSync decodes cleanly in both decode_frame and decode_frame_ref
+        let js_frame = [TP_MAGIC, TP_FLAG_V3, s2c::JOURNAL_SYNC, 77];
+        out.clear();
+        tp3.decode_frame(&js_frame, &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [TpInboundMessage::JournalSync(77)]));
+        let mut seen_seq = 0u64;
+        tp3.decode_frame_ref(&js_frame, |m| {
+            if let TpInboundRef::JournalSync(s) = m {
+                seen_seq = s;
+            }
+        })
+        .unwrap();
+        assert_eq!(seen_seq, 77);
+
+        // build_hello_with_resume embeds resume cursor cleanly
+        let rh: Value = serde_json::from_str(&crate::protocol::build_hello_with_resume(
+            "c1",
+            None,
+            None,
+            Some(("ep-9", 42)),
+        ))
+        .unwrap();
+        assert_eq!(rh["resume"]["epoch"], "ep-9");
+        assert_eq!(rh["resume"]["seq"], 42);
     }
 
     #[test]
@@ -5896,6 +6998,8 @@ mod tests {
                     TpInboundRef::WorkspaceFastDelta { id, .. } => rsink = rsink.wrapping_add(id.len()),
                     TpInboundRef::TerminalOutput { data, .. } => rsink = rsink.wrapping_add(data.len()),
                     TpInboundRef::RawBinary(data) => rsink = rsink.wrapping_add(data.len()),
+                    TpInboundRef::JournalSync(seq) => rsink = rsink.wrapping_add(seq as usize),
+                    TpInboundRef::DiffChunk { hunks, .. } => rsink = rsink.wrapping_add(hunks.len()),
                     TpInboundRef::Pong { client_sent_at, .. } => rsink = rsink.wrapping_add(client_sent_at as usize),
                     TpInboundRef::Owned(o) => match o {
                         TpInboundMessage::FetchWorkspacesResponse { workspaces, .. } => rsink = rsink.wrapping_add(workspaces.len()),
@@ -6004,5 +7108,90 @@ mod tests {
             live_leg_us / live_tp3_ref_us,
             (1.0 - live_tp3_ref_us / live_leg_us) * 100.0,
         );
+    }
+
+    #[test]
+    fn tp3_dict_deflate_roundtrips_with_static_dict() {
+        let mut payload = Vec::new();
+        payload.push(s2c::DIFF_CHUNK);
+        payload.push(1); // done = true
+        let mut enc_intern = InternEncoder::new();
+        enc_intern.write(&mut payload, "src/lib.rs");
+        let hunks = b"https://github.com/pull/main/feature/ diff --git a/src/lib.rs b/src/lib.rs\n+pub fn ok() {}\n".repeat(80);
+        write_varuint(&mut payload, hunks.len() as u64);
+        payload.extend_from_slice(&hunks);
+
+        let mut comp = Compress::new(Compression::new(5), false);
+        comp.set_dictionary(TP3_STATIC_DICT).unwrap();
+        let mut compressed = Vec::with_capacity(payload.len());
+        let status = comp
+            .compress_vec(&payload, &mut compressed, FlushCompress::Finish)
+            .unwrap();
+        assert_eq!(status, Status::StreamEnd);
+        assert!(compressed.len() < payload.len() / 5);
+
+        let mut frame = Vec::new();
+        frame.push(TP_MAGIC);
+        frame.push(TP_COMP_DEFLATE_DICT | TP_FLAG_V3);
+        write_varuint(&mut frame, payload.len() as u64);
+        frame.extend_from_slice(&compressed);
+
+        let mut dec = TurbopaseoClientSession::with_version(3);
+        let mut decoded_path = String::new();
+        let mut decoded_len = 0usize;
+        let mut decoded_done = false;
+        dec.decode_frame_ref(&frame, |msg| {
+            if let TpInboundRef::DiffChunk { path, hunks, done } = msg {
+                decoded_path = path.to_owned();
+                decoded_len = hunks.len();
+                decoded_done = done;
+            }
+        })
+        .unwrap();
+        assert_eq!(decoded_path, "src/lib.rs");
+        assert_eq!(decoded_len, hunks.len());
+        assert!(decoded_done);
+    }
+
+    #[test]
+    fn tp3_stateless_broadcast_preserves_stateful_intern_and_cursors() {
+        let mut dec = TurbopaseoClientSession::with_version(3);
+        // Frame 1: stateful DIFF_CHUNK interns "src/alpha.rs" into dynamic slot 128
+        let mut f1 = vec![TP_MAGIC, TP_FLAG_V3, s2c::DIFF_CHUNK, 0];
+        let mut enc = InternEncoder::new();
+        enc.write(&mut f1, "src/alpha.rs");
+        write_varuint(&mut f1, 2);
+        f1.extend_from_slice(b"hi");
+        dec.decode_frame_ref(&f1, |_| {}).unwrap();
+
+        // Frame 2: stateless broadcast carries inline string "src/broadcast.rs" without mutating slot 129
+        let mut f2 = vec![TP_MAGIC, TP_FLAG_V3 | TP_FLAG_STATELESS_INTERN, s2c::DIFF_CHUNK, 1];
+        let raw_b = b"src/broadcast.rs";
+        write_varuint(&mut f2, (raw_b.len() as u64) << 1);
+        f2.extend_from_slice(raw_b);
+        write_varuint(&mut f2, 2);
+        f2.extend_from_slice(b"ok");
+        let mut bcast_path = String::new();
+        dec.decode_frame_ref(&f2, |m| {
+            if let TpInboundRef::DiffChunk { path, .. } = m {
+                bcast_path = path.to_owned();
+            }
+        })
+        .unwrap();
+        assert_eq!(bcast_path, "src/broadcast.rs");
+
+        // Frame 3: stateful frame referencing slot 128 must still resolve to "src/alpha.rs"
+        let mut f3 = vec![TP_MAGIC, TP_FLAG_V3, s2c::DIFF_CHUNK, 1];
+        enc.write(&mut f3, "src/alpha.rs");
+        write_varuint(&mut f3, 2);
+        f3.extend_from_slice(b"ok");
+        let mut resolved = String::new();
+        dec.decode_frame_ref(&f3, |m| {
+            if let TpInboundRef::DiffChunk { path, .. } = m {
+                resolved = path.to_owned();
+            }
+        })
+        .unwrap();
+        assert_eq!(resolved, "src/alpha.rs");
     }
 }

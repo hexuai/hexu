@@ -13,7 +13,7 @@ export function daemonHome(value = process.env.PASEO_HOME ?? "~/.paseo"): string
 
 export function daemonConfig(home: string) {
   const path = join(home, "config.json");
-  let config: { daemon?: { listen?: string }; log?: { file?: { path?: string } } } = {};
+  let config: { daemon?: { listen?: string; git?: { useUgit?: boolean } }; log?: { file?: { path?: string } }; worktrees?: { root?: string } } = {};
   let configError: string | null = null;
   try {
     config = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) ?? {};
@@ -26,6 +26,8 @@ export function daemonConfig(home: string) {
   return {
     endpoint: typeof listen === "string" ? listen.split(",")[0].trim() : "127.0.0.1:6767",
     logPath: resolve(home, typeof log === "string" && log.length ? log : "daemon.log"),
+    useUgit: config.daemon?.git?.useUgit,
+    worktreesRoot: config.worktrees?.root,
     configError,
   };
 }

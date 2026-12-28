@@ -88,6 +88,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
         }
         Some(Action::Browser) => state.open_browser_view(),
         Some(Action::Link(Link::Open(id))) => state.select_agent(id),
+        Some(Action::Link(Link::Detach(id))) => state.detach_confirm_agent = Some(id),
         Some(Action::Link(Link::Archive(id))) => state.archive_agent(id),
         Some(Action::Link(Link::ArchiveFinished(id))) => state.archive_finished_subagents(&id),
         Some(Action::Link(Link::OpenProvider { parent_id, id })) => {

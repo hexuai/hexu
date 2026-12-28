@@ -11,7 +11,7 @@ use crate::protocol::{AgentStatus, AgentUsage};
 use crate::session::{kept_scroll, recall, remember};
 use crate::state::{
     ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
-    provider_name, relative_time,
+    plural, provider_name, relative_time,
 };
 use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_row};
@@ -44,6 +44,7 @@ const NARROWEST: f32 = 140.0;
 const MARK_W: f32 = 30.0;
 const CLOSE_W: f32 = 29.0;
 const PIN_W: f32 = 15.0;
+const BACKGROUND_W: f32 = 24.0;
 /// Width of the fade where tabs continue past an edge.
 const FADE: f32 = 24.0;
 /// How much of the next tab shows beside the selected one.
@@ -590,7 +591,9 @@ pub fn show_tabs(
                         let title = state.agents[id].snapshot.display_title();
                         let text =
                             cached_no_wrap_galley(ui.painter(), title, font.clone(), p.foreground);
-                        let w = (MARK_W + text.size().x + CLOSE_W).ceil().min(ui_row(WIDEST));
+                        let w = (MARK_W + text.size().x + tab_trailing_width(state, id))
+                            .ceil()
+                            .min(ui_row(WIDEST));
                         let tab_idx = tab_widths.len();
                         tab_widths.push(w);
                         slots.push(StripSlot::Tab {
@@ -1057,7 +1060,12 @@ fn paint_floating_tab(
         paint_icon_at(ctx, &painter, icon, mark_pos, 14.0, p.foreground_muted);
     }
     let title = entry.snapshot.display_title();
-    let tail = if in_broadcast || in_split { 18.0 } else { 10.0 };
+    let mut tail = if in_broadcast || in_split { 18.0 } else { 10.0 };
+    if entry.snapshot.background_tasks() > 0 {
+        let center = Pos2::new(rect.right() - tail - BACKGROUND_W * 0.5, cy);
+        paint_background_badge(ctx, &painter, p, center);
+        tail += BACKGROUND_W;
+    }
     paint_truncated_text(
         &painter,
         rect.left() + MARK_W,
@@ -1751,12 +1759,17 @@ fn paint_tab_preview_card(
         meta_parts.push(leaf.to_owned());
     }
     let meta_text = meta_parts.join(" · ");
-    let mut extra_tags: Vec<(&'static str, Color32)> = Vec::new();
+    let mut extra_tags = Vec::new();
+    let background = entry.snapshot.background_tasks();
+    if background > 0 {
+        let label = format!("{} running", plural(background, "background task"));
+        extra_tags.push((label, p.dot_running));
+    }
     if in_split {
-        extra_tags.push(("Split", p.border_accent));
+        extra_tags.push(("Split".to_owned(), p.border_accent));
     }
     if in_broadcast {
-        extra_tags.push(("Multi-send", p.accent_bright));
+        extra_tags.push(("Multi-send".to_owned(), p.accent_bright));
     }
 
     // Context usage
@@ -1909,7 +1922,7 @@ fn paint_tab_preview_card(
         y += 4.0;
         let mut tx = x0;
         for (tag, color) in extra_tags {
-            let g = painter.layout_no_wrap(tag.to_owned(), ui_font(Weight::Medium, 10.5), color);
+            let g = painter.layout_no_wrap(tag, ui_font(Weight::Medium, 10.5), color);
             let tw = g.size().x + 10.0;
             let pill = Rect::from_min_size(Pos2::new(tx, y), Vec2::new(tw, 16.0));
             painter.rect_filled(pill, CornerRadius::same(4), color.gamma_multiply(0.14));
@@ -2577,7 +2590,19 @@ struct Tab<'a> {
 }
 
 fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
-    CLOSE_W + if state.tab_groups.is_pinned(id) { PIN_W } else { 0.0 }
+    let pin = if state.tab_groups.is_pinned(id) { PIN_W } else { 0.0 };
+    let background = if state.agents[id].snapshot.background_tasks() > 0 {
+        BACKGROUND_W
+    } else {
+        0.0
+    };
+    CLOSE_W + pin + background
+}
+
+fn paint_background_badge(ctx: &egui::Context, painter: &egui::Painter, p: &Palette, center: Pos2) {
+    let badge = Rect::from_center_size(center, Vec2::splat(20.0));
+    painter.rect_filled(badge, CornerRadius::same(5), p.dot_running.gamma_multiply(0.18));
+    paint_icon_at(ctx, painter, Icon::SquareTerminal, center, 15.0, p.dot_running);
 }
 
 fn show_tab(
@@ -2674,11 +2699,12 @@ fn show_tab(
         }
     }
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
-    // A clipped top tab title extends under the close button to keep its width stable.
+    let background = entry.snapshot.background_tasks();
     let pinned = state.tab_groups.is_pinned(id);
-    let tail = if pinned {
-        CLOSE_W + PIN_W
+    let tail = if pinned || background > 0 {
+        tab_trailing_width(state, id)
     } else if tab.cut && !tab.vertical {
+        // Let the title extend under the close button to keep its width stable.
         8.0
     } else {
         CLOSE_W
@@ -2696,7 +2722,11 @@ fn show_tab(
             p.foreground_muted
         },
     );
-    if !pinned && hot && tab.cut && !tab.vertical && !(active && bare) {
+    if background > 0 {
+        let center = Pos2::new(rect.right() - tail + BACKGROUND_W * 0.5, cy);
+        paint_background_badge(ui.ctx(), ui.painter(), p, center);
+    }
+    if background == 0 && !pinned && hot && tab.cut && !tab.vertical && !(active && bare) {
         let solid = rect.with_min_x(rect.right() - CLOSE_W + 3.0);
         let radius = CornerRadius {
             ne: 6,
@@ -2725,8 +2755,11 @@ fn show_tab(
         let dot = Pos2::new(rect.right() - 10.0, cy);
         ui.painter().circle_filled(dot, 3.0, p.accent_bright);
     }
+    let status_label = (background > 0)
+        .then(|| format!("{title} · {} running", plural(background, "background task")));
+    let accessible_title = status_label.as_deref().unwrap_or(title);
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, title)
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, accessible_title)
     });
     context_menu(&resp, |ui| {
         if let Some(asked) = show_tab_menu(ui, state, p, tab) {
@@ -2752,8 +2785,8 @@ fn show_tab(
                 .hover_pos()
                 .is_some_and(|pos| close_rect.contains(pos))
         });
-    if active && (tab.cut || tab.in_broadcast || tab.in_split) {
-        let mut tip = title.to_owned();
+    if active && (background > 0 || tab.cut || tab.in_broadcast || tab.in_split) {
+        let mut tip = accessible_title.to_owned();
         if tab.in_broadcast {
             tip.push_str(" (in multi-send; Ctrl+Click to toggle)");
         } else if tab.in_split {

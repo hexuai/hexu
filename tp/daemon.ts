@@ -1,6 +1,6 @@
 // Starts Paseo with resource limits for the daemon and its descendants.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { note, warn } from "./cli.ts";
@@ -98,7 +98,7 @@ function ulimit(limits: Limits): Sandbox {
   return { name: "ulimit", command: ["sh", "-c", 'ulimit -d "$0" && exec "$@"', kib] };
 }
 
-function sandboxFor(config: Config): Sandbox {
+function resourceSandbox(config: Config): Sandbox {
   const wanted = config.sandbox ?? SETTINGS.sandbox.default;
   const unlimited = { name: "none", command: [] };
   if (wanted === "none") return unlimited;
@@ -111,6 +111,49 @@ function sandboxFor(config: Config): Sandbox {
   if (wanted === "auto") return systemdScope(limits) ?? cgroup(limits) ?? ulimit(limits);
   const found = wanted === "systemd" ? systemdScope(limits) : wanted === "cgroup" ? cgroup(limits) : ulimit(limits);
   return found ?? fail("unsupported", `sandbox ${wanted} does not work here`, "run: tp config unset sandbox");
+}
+
+function underTmp(path: string): boolean {
+  return path === "/tmp" || path.startsWith("/tmp/");
+}
+
+function tmpMount(config: Config, home: string): string[] {
+  const source = config["tmp-mount"] ?? SETTINGS["tmp-mount"].default;
+  if (source === "none") return [];
+  if (process.platform !== "linux") fail("unsupported", "tmp-mount needs Linux");
+  if (underTmp(home)) fail("unsupported", "tmp-mount needs a Paseo home outside /tmp");
+
+  // Paseo publishes its owner socket here so clients outside the mount namespace can reach it.
+  const runtime = process.env.XDG_RUNTIME_DIR ?? "";
+  let runtimePath = "";
+  try {
+    if (runtime.startsWith("/")) runtimePath = realpathSync(runtime);
+  } catch {
+    // The path is checked below.
+  }
+  if (!runtimePath || underTmp(runtime) || underTmp(runtimePath) ||
+    Buffer.byteLength(join(runtime, "paseo", "owner-0000000000000000.sock")) > 103) {
+    fail("unsupported", "tmp-mount needs a short XDG_RUNTIME_DIR outside /tmp for Paseo IPC");
+  }
+
+  const mount = source === "tmpfs" ? ["--perms", "01777", "--tmpfs", "/tmp"] : ["--bind", source, "/tmp"];
+  const command = ["bwrap", "--dev-bind", "/", "/", ...mount,
+    "--setenv", "TMPDIR", "/tmp", "--setenv", "TMP", "/tmp", "--setenv", "TEMP", "/tmp", "--"];
+  const probe = spawnSync(command[0], [...command.slice(1), "sh", "-c",
+    'test -d /tmp && test -w /tmp && test -x /tmp && test -d "$XDG_RUNTIME_DIR" && test -w "$XDG_RUNTIME_DIR"'],
+    { encoding: "utf8" });
+  if (probe.status !== 0) {
+    const detail = probe.error?.message ?? (probe.stderr ?? "").trim();
+    fail("unsupported", `cannot mount ${source} at /tmp${detail ? `: ${detail}` : ""}`,
+      "check Bubblewrap, user namespaces and directory permissions; or run: tp config unset tmp-mount");
+  }
+  return command;
+}
+
+function sandboxFor(config: Config, home: string[]): Sandbox {
+  const mount = tmpMount(config, home[1]);
+  const sandbox = resourceSandbox(config);
+  return { name: sandbox.name, command: [...sandbox.command, ...mount] };
 }
 
 function gib(size: number): string {
@@ -196,7 +239,7 @@ export function daemonText({ pid, listen, limits }: Daemon): string {
 export function start(binary: string, home: string[]): { changed: boolean; daemon: Daemon } {
   const current = paseo([], binary, ["status", ...home]);
   if (current.pid !== null) return { changed: false, daemon: daemonFromReply(current) };
-  const reply = launch(binary, home, sandboxFor(savedConfig()));
+  const reply = launch(binary, home, sandboxFor(savedConfig(), home));
   return { changed: true, daemon: daemonFromReply(reply) };
 }
 
@@ -234,7 +277,7 @@ export function restart(binary: string, home: string[], check: (target: Reply) =
     }
     parent = Number(/^PPid:\s+(\d+)/m.exec(read(`/proc/${parent}/status`) ?? "")?.[1] ?? 0);
   }
-  const sandbox = sandboxFor(savedConfig());
+  const sandbox = sandboxFor(savedConfig(), home);
   if (pid !== null) {
     note("saving daemon state and leaving terminals running");
     paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);

@@ -103,12 +103,12 @@ fn show_blank_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &BrowserTabSu
 }
 
 pub fn rail_width(state: &AppState, available: f32) -> f32 {
-    if state.browser.handle.is_none() && state.browser.tabs.is_empty() {
-        return 0.0;
-    }
-    (visible_tabs(state).count() as f32 * (workspace_tab::WIDTH + workspace_tab::GAP))
-        .min((available * 0.5 - 36.0).max(0.0))
-        + workspace_tab::NEW_CONTROL_WIDTH
+    workspace_tab::rail_width(visible_tabs(state).count(), available)
+}
+
+pub fn open_blank_tab(state: &mut AppState) {
+    state.open_in_paseo_browser("about:blank".into());
+    state.browser.focus_url_bar = state.browser.handle.is_some();
 }
 
 pub fn show_rail(
@@ -119,7 +119,7 @@ pub fn show_rail(
     width: f32,
     cy: f32,
 ) -> f32 {
-    if width < 30.0 {
+    if width == 0.0 {
         return left;
     }
     let inner = Rect::from_min_size(
@@ -137,8 +137,6 @@ pub fn show_rail(
     child.spacing_mut().item_spacing.x = 4.0;
 
     child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
-    let open_new =
-        workspace_tab::new_control(&mut child, p, Icon::Globe, "New browser tab").clicked();
     let strip_w = child.available_width();
     if strip_w > 0.0 {
         child.allocate_ui_with_layout(
@@ -160,6 +158,7 @@ pub fn show_rail(
                                 icon: Icon::Globe,
                                 selected: is_active,
                                 loading: tab.is_loading,
+                                pinned: false,
                                 close_label: "Close browser tab",
                             };
                             match entry.show(ui, p, workspace_tab::WIDTH.min(strip_w.max(48.0))) {
@@ -181,9 +180,6 @@ pub fn show_rail(
         if let Some(ref handle) = state.browser.handle {
             handle.send(BrowserCommand::SelectTab { browser_id: id });
         }
-    } else if open_new {
-        state.open_in_paseo_browser("about:blank".into());
-        state.browser.focus_url_bar = true;
     }
     left + width
 }
@@ -361,7 +357,7 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         })
         .inner;
     if open_web {
-        state.open_in_paseo_browser("about:blank".into());
+        open_blank_tab(state);
     } else if open_local {
         state.open_in_paseo_browser("http://localhost:3000".into());
     }
@@ -532,13 +528,13 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
 }
 
 fn tab_label(tab: &BrowserTabSummary) -> String {
+    let url = tab.url.trim();
+    if url.is_empty() || url == "about:blank" {
+        return "Blank page".to_owned();
+    }
     let title = tab.title.trim();
     if !title.is_empty() {
         return title.to_owned();
-    }
-    let url = tab.url.trim();
-    if url.is_empty() || url == "about:blank" {
-        return "New tab".to_owned();
     }
     url.strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

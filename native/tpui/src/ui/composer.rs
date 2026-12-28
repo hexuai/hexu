@@ -14,7 +14,7 @@ use crate::state::{
 };
 use crate::tabs_layout::SplitPreset;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::{overview, pull_request, queue};
+use crate::ui::{composer_light, overview, pull_request, queue};
 use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
@@ -89,6 +89,9 @@ pub fn composer_column(ui: &Ui, state: &AppState) -> Rect {
     )
 }
 
+/// The corner radius of the message box.
+const BOX_RADIUS: u8 = 18;
+
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
     let border = if focused { p.border_focus } else { p.border_accent };
@@ -100,7 +103,7 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface1)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(18))
+        .corner_radius(CornerRadius::same(BOX_RADIUS))
         .shadow(egui::Shadow {
             offset: [0, 0],
             blur: if focused { 6 } else { 0 },
@@ -309,6 +312,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     }
                 }
             }
+            if let Some(action) = show_cpu_pill(&mut pills, state, &p, &agent_id) {
+                pill_action = Some(action);
+            }
             let height = pills.min_rect().height();
             if height > 0.0 {
                 ui.add_space(height + 6.0);
@@ -352,16 +358,24 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         trigger_cancel = stop_disc(ui, &p, disc_at, composer_id);
                     } else {
                         let keys = state.config.send_shortcut.label();
-                        let send_label = if state.broadcast.active && broadcast_count > 1 {
-                            format!("Send to {}", plural(broadcast_count, "tab"))
+                        let (icon, label) = if state.broadcast.active && broadcast_count > 1 {
+                            (Icon::ArrowUp, format!("Send to {}", plural(broadcast_count, "tab")))
                         } else {
-                            match &target_provider_label {
-                                Some(target) if queue_switch => format!("Queue switch to {target}"),
-                                Some(target) => format!("Send and switch to {target}"),
-                                None => "Send".to_owned(),
+                            match (&target_provider_label, is_running && can_send) {
+                                (Some(target), _) if queue_switch => (Icon::Clock, format!("Queue switch to {target}")),
+                                (Some(target), _) => (Icon::ArrowUp, format!("Send and switch to {target}")),
+                                (None, true) => {
+                                    let (icon, label) = match state.config.send_behavior {
+                                        SendBehavior::Steer => (Icon::ArrowRight, "Send into the current turn"),
+                                        SendBehavior::Queue => (Icon::Clock, "Send after the current turn"),
+                                        SendBehavior::Interrupt => (Icon::Zap, "Interrupt and send now"),
+                                    };
+                                    (icon, label.to_owned())
+                                }
+                                (None, false) => (Icon::ArrowUp, "Send".to_owned()),
                             }
                         };
-                        if send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send) {
+                        if send_action_disc(ui, &p, disc_at, composer_id, (icon, &label), keys, can_send) {
                             trigger_send = Some(state.config.send_behavior);
                         }
                     }
@@ -471,6 +485,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut aot_event,
                     );
                 });
+            let status = state.agent_status(&agent_id);
+            let edge = frame.response.rect;
+            composer_light::show(ui, &p, &agent_id, status, edge, BOX_RADIUS, state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();
@@ -544,6 +561,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     }
     match link {
         Some(Link::Open(id)) => state.select_agent(id),
+        Some(Link::Detach(id)) => state.detach_confirm_agent = Some(id),
         Some(Link::Archive(id)) => state.archive_agent(id),
         Some(Link::ArchiveFinished(id)) => state.archive_finished_subagents(&id),
         Some(Link::OpenProvider { parent_id, id }) => {
@@ -1178,16 +1196,6 @@ fn show_status_pills(
     in_overview: bool,
 ) -> Option<PillAction> {
     let mut action = None;
-    if let Some(cpu) = state.busy_agents.get(agent_id).filter(|cpu| **cpu >= 100.0)
-        && state.sees_processes()
-    {
-        let label = format!("{cpu:.0}% CPU");
-        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Cpu), label)], false);
-        if resp.clicked() {
-            action = Some(PillAction::Resources);
-        }
-        tooltip(resp, p, "Inspect running processes", None);
-    }
     if let Some(items) = latest_todos(state, agent_id).filter(|items| !in_overview && items.iter().any(|item| !item.is_done())) {
         let label = format!("{}/{} tasks", items.iter().filter(|t| t.is_done()).count(), items.len());
         let popup_id = ui.make_persistent_id("composer_tasks");
@@ -1288,13 +1296,33 @@ fn show_status_pills(
     action
 }
 
+fn show_cpu_pill(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &str) -> Option<PillAction> {
+    if let Some(cpu) = state.busy_agents.get(agent_id).filter(|cpu| **cpu >= 100.0)
+        && state.sees_processes()
+    {
+        let label = format!("{cpu:.0}% CPU");
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Cpu), label)], false);
+        if tooltip(resp, p, "Inspect running processes", None).clicked() {
+            return Some(PillAction::Resources);
+        }
+    }
+    None
+}
+
 /// How many commands and watches the agent left running, with a list of them in daemons that have it.
 fn show_background_work(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &str, count: usize) -> Option<PillAction> {
     let mut action = None;
-    let label = plural(count, "background task");
+    let label = format!("{} running", plural(count, "background task"));
     let popup_id = ui.make_persistent_id("composer_background");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let resp = pill(ui, state, p, &[(Mark::Icon(Icon::SquareTerminal), label.clone())], open);
+    let mark = Mark::Tinted(Icon::SquareTerminal, p.dot_running);
+    let resp = pill(ui, state, p, &[(mark, label.clone())], open);
+    ui.painter().rect_stroke(
+        resp.rect,
+        CornerRadius::same((resp.rect.height() * 0.5) as u8),
+        Stroke::new(1.0, p.dot_running.gamma_multiply(0.65)),
+        StrokeKind::Inside,
+    );
     let features = state.features();
     if !features.agent_background_work {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
@@ -1455,8 +1483,8 @@ fn show_agent_settings(
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
     let model_text = match (model, agent.model) {
-        (_, None) if agent.staged => "Default model",
-        (Some(m), _) if !m.label.is_empty() => m.label.as_str(),
+        (None, None) if agent.staged => "Provider default",
+        (Some(m), _) => m.name(),
         (_, Some(id)) => id.rsplit('/').next().unwrap_or(id),
         _ => "Default model",
     };
@@ -1487,7 +1515,11 @@ fn show_agent_settings(
                 Icon::for_provider(agent.provider)
             },
             text: std::borrow::Cow::Borrowed(model_text),
-            tooltip: format!("Model, from {provider_name_label}"),
+            tooltip: if agent.staged && agent.model.is_none() && model.is_some() {
+                format!("{model_text} · Provider default")
+            } else {
+                format!("Choose model · {provider_name_label}")
+            },
             tint: None,
             gauge: None,
         });
@@ -1676,30 +1708,10 @@ fn show_agent_settings(
     let mut model_style = style(model_at);
     let model_popup_id = ui.make_persistent_id("composer_model");
     if egui::Popup::is_id_open(ui.ctx(), model_popup_id) || may_open_menu {
-        model_style.menu_width = model_menu_width(ui, models);
+        model_style.menu_width = model_menu_width(ui, models, agent.staged);
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
-        if models.is_empty() {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(muted(p, "No models reported"));
-            });
-            ui.add_space(6.0);
-        }
-        if agent.staged {
-            let row = MenuRow {
-                label: "Default model",
-                selected: agent.model.is_none(),
-                ..Default::default()
-            };
-            if menu_row(ui, p, row).clicked() {
-                *new_model = Some(None);
-            }
-        }
-        if let Some(id) = model_menu(ui, p, models, agent.model) {
-            *new_model = Some(Some(id));
-        }
+        *new_model = model_menu(ui, p, models, agent.model, agent.staged);
     });
     if let Some(i) = thinking_at {
         select(ui, p, "composer_thinking", text(i), style(i), |ui| {
@@ -2631,6 +2643,18 @@ pub fn send_disc(
     keys: &str,
     enabled: bool,
 ) -> bool {
+    send_action_disc(ui, p, center, id, (Icon::ArrowUp, label), keys, enabled)
+}
+
+fn send_action_disc(
+    ui: &Ui,
+    p: &Palette,
+    center: Pos2,
+    id: egui::Id,
+    (icon, label): (Icon, &str),
+    keys: &str,
+    enabled: bool,
+) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("send"), Sense::click());
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
@@ -2639,7 +2663,7 @@ pub fn send_disc(
     let tint = p.foreground_extra_muted.lerp_to_gamma(p.accent_foreground, ready);
     motion::pressable(ui, &resp, || {
         ui.painter().circle_filled(center, DISC * 0.5, fill);
-        paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
+        paint_icon(ui, icon, center, 16.0, tint);
     });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     tooltip(resp, p, label, Some(keys)).clicked() && enabled

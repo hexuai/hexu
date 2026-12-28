@@ -11,6 +11,7 @@
 
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::state::{ActiveView, AppState, ConnectionState, TimelineRowKind};
+use crate::ui::composer_light::Circling;
 use egui::epaint::{ClippedPrimitive, ClippedShape, Primitive, Vertex};
 use egui::{Color32, Id, LayerId, Mesh, Order, Pos2, Rect, Response, Sense, Shape, TextureId, Ui, Vec2};
 use std::cell::RefCell;
@@ -91,6 +92,14 @@ struct BakedShimmer {
     mesh: Arc<Mesh>,
 }
 
+/// The light on the border of the message box. Only its vertex positions change.
+#[derive(Clone)]
+struct BakedLight {
+    clip_rect: Rect,
+    light: Circling,
+    mesh: Arc<Mesh>,
+}
+
 /// Pre-allocated spinner group sharing one `clip_rect` so vertex positions update in place
 /// with zero heap allocations and zero index/color rewrites.
 struct BakedSpinnerGroup {
@@ -111,6 +120,7 @@ struct FrameRecorder {
     excluded: Vec<ExcludedShape>,
     spinners: Vec<SpinnerSlot>,
     shimmers: Vec<PendingShimmer>,
+    light: Option<(Rect, Circling)>,
     widgets: Vec<RecordedWidget>,
     tooltip_rects: Vec<Rect>,
     scrub_rects: Vec<Rect>,
@@ -187,6 +197,24 @@ pub fn record_shimmer_text(
                 base,
                 bright,
             });
+        }
+    });
+}
+
+/// Records the light on the border of the message box, painted at `shape_idx`, so that cached
+/// frames leave it out of the static meshes and move it.
+pub fn record_composer_light(
+    painter: &egui::Painter,
+    shape_idx: egui::layers::ShapeIdx,
+    light: Circling,
+) {
+    RECORDER.with(|r| {
+        if let Some(rec) = r.borrow_mut().as_mut() {
+            rec.excluded.push(ExcludedShape {
+                layer: painter.layer_id(),
+                idx: shape_idx.0,
+            });
+            rec.light = Some((painter.clip_rect(), light));
         }
     });
 }
@@ -732,6 +760,7 @@ struct BakedFrame {
     static_meshes: Vec<(Rect, Shape)>,
     spinner_groups: Vec<BakedSpinnerGroup>,
     shimmers: Vec<BakedShimmer>,
+    light: Option<BakedLight>,
     click_widgets: Vec<RecordedWidget>,
     hover_targets: Vec<Rect>,
     tooltip_targets: Vec<Rect>,
@@ -755,6 +784,7 @@ struct RetainedPrimitives {
     primitives: Vec<ClippedPrimitive>,
     spinner_slots: Vec<(usize, Vec<SpinnerSlot>)>,
     shimmer_slots: Vec<(usize, f32, f32, Color32, Box<[Color32; 257]>)>,
+    light_slot: Option<(usize, Circling)>,
     hud_slot_idx: Option<usize>,
     hud_patch: crate::ui::frame_stats::HudPatchState,
     hover_targets: Vec<Rect>,
@@ -958,8 +988,17 @@ pub fn compute_frame_key(
         ActiveView::Terminal => 14,
         ActiveView::Browser => 15,
         ActiveView::Arena => 16,
-        ActiveView::Statistics => 17,
+        ActiveView::Spydr => 17,
+        ActiveView::Statistics => 18,
     };
+    h = hash_u64(
+        h,
+        u64::from(
+            state
+                .arena
+                .is_pinned_for_active(state.selected_workspace_id.as_deref()),
+        ),
+    );
     h = hash_u64(h, u64::from(state.terminal_tabs.creating));
     for terminal in &state.terminal_tabs.entries {
         h = hash_opt_str(h, Some(&terminal.id));
@@ -1013,8 +1052,10 @@ pub fn compute_frame_key(
         | (u64::from(state.working_open) << 1)
         | (u64::from(state.tools_open) << 2)
         | (u64::from(state.config.tabs_on_left) << 3)
-        | (u64::from(state.filter_open_tabs) << 4);
+        | (u64::from(state.filter_open_tabs) << 4)
+        | (u64::from(state.config.builtin_plugin_uis.spydr) << 5);
     h = hash_u64(h, sections);
+    h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
         h = fnv_bytes(h, id.as_bytes());
@@ -1050,6 +1091,14 @@ pub fn compute_frame_key(
         ConnectionState::Disconnected(_) => 3,
     };
     h = hash_u64(h, conn_tag | (u64::from(state.rtt_ms.unwrap_or(0)) << 4));
+    if state.show_left_sidebar && !state.focus_mode && conn_tag == 1 {
+        let wire = crate::turbopaseo::wire_telemetry_snapshot();
+        h = hash_u64(h, wire.rx_frames);
+        h = hash_u64(h, wire.tx_frames);
+        for sample in state.frame_stats.seconds.iter().rev().take(crate::frame_stats::TRAFFIC_PREVIEW_SECONDS) {
+            h = hash_u64(h, u64::from(sample.wire_bytes.to_bits()));
+        }
+    }
 
     // Collection & tree counts + draft/filter strings
     h = hash_u64(h, state.agents.len() as u64);
@@ -1066,6 +1115,10 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.providers.len() as u64);
     h = hash_u64(h, state.schedules.items.len() as u64);
     h = hash_u64(h, state.subscriptions.accounts.len() as u64);
+    h = hash_u64(
+        h,
+        (state.subscriptions_revision << 1) | u64::from(state.subscriptions_refreshing),
+    );
     h = hash_u64(h, state.aliases.aliases.len() as u64);
     h = hash_opt_str(h, (!state.sidebar_filter.is_empty()).then_some(state.sidebar_filter.as_str()));
     h = hash_opt_str(h, (!state.composer_text.is_empty()).then_some(state.composer_text.as_str()));
@@ -1210,6 +1263,7 @@ fn processes_view_cache_eligible(state: &AppState) -> bool {
         return true;
     }
     if state.process_page.has_prompt()
+        || state.process_page.is_database_open()
         || !state.has_resources_view()
         || state.processes.snapshot.cores == 0
     {
@@ -1274,10 +1328,12 @@ pub fn check_cache_eligibility(
         || state.scrolling.is_active()
         || state.active_view == ActiveView::Skills
         || state.active_view == ActiveView::Terminal
+        || state.quick_terminal.open_id().is_some()
         || state.active_view == ActiveView::Browser
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena
+        || state.active_view == ActiveView::Spydr
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::Statistics
         || state.active_view == ActiveView::AotPlugin
@@ -1440,6 +1496,9 @@ pub fn try_replay(
         let mesh = Arc::make_mut(&mut sh.mesh);
         update_shimmer_colors_in_place(mesh, sh.pos.x, sh.width, sh.base, &sh.lut, anim_time);
     }
+    if let Some(baked) = &mut baked.light {
+        baked.light.advance(Arc::make_mut(&mut baked.mesh), anim_time);
+    }
 
     let layer = LayerId::background();
     let hud_layer = hud_layer_id();
@@ -1453,6 +1512,9 @@ pub fn try_replay(
         }
         for sh in &baked.shimmers {
             pl.add(sh.clip_rect, Shape::Mesh(Arc::clone(&sh.mesh)));
+        }
+        if let Some(light) = &baked.light {
+            pl.add(light.clip_rect, Shape::Mesh(Arc::clone(&light.mesh)));
         }
         if let Some(hud) = hud_shape {
             g.entry(hud_layer).add(snap.screen_rect, hud);
@@ -1668,6 +1730,12 @@ pub fn finish_full_frame(
         grp.mesh = Arc::new(build_spinner_group_mesh(&grp.slots, anim_time, feather));
     }
 
+    let light = rec.light.map(|(clip, light)| BakedLight {
+        clip_rect: clip.intersect(light.bounds()).intersect(screen_rect),
+        light,
+        mesh: Arc::new(light.mesh(anim_time)),
+    });
+
     // Deduplicate recorded clickable widgets (keep last rect per Id) clipped to screen.
     let mut click_widgets: Vec<RecordedWidget> = Vec::with_capacity(rec.widgets.len());
     for w in rec.widgets {
@@ -1707,7 +1775,10 @@ pub fn finish_full_frame(
     let last_hover_hash = hover_targets_hash(&hover_targets, pointer_pos);
     let now_time = ctx.input(|i| i.time);
     let cursor_icon = ctx.output(|o| o.cursor_icon);
-    let has_any_running = state.has_any_running_agent();
+    let has_any_running = state.has_any_running_agent()
+        || !spinner_groups.is_empty()
+        || !shimmers.is_empty()
+        || light.is_some();
 
     state.render_cache.baked = Some(BakedFrame {
         key,
@@ -1720,6 +1791,7 @@ pub fn finish_full_frame(
         static_meshes,
         spinner_groups,
         shimmers,
+        light,
         click_widgets,
         hover_targets,
         tooltip_targets,
@@ -1845,6 +1917,7 @@ fn try_retained_frame_in_place(
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena
+        || state.active_view == ActiveView::Spydr
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::Statistics
         || state.active_view == ActiveView::AotPlugin
@@ -1940,6 +2013,14 @@ fn try_retained_frame_in_place(
             update_shimmer_colors_in_place(mesh, *pos_x, *width, *base, lut, anim_time);
         }
     }
+    if let Some((prim_idx, light)) = &ret.light_slot
+        && let Some(ClippedPrimitive {
+            primitive: Primitive::Mesh(mesh),
+            ..
+        }) = ret.primitives.get_mut(*prim_idx)
+    {
+        light.advance(mesh, anim_time);
+    }
     if show_hud && let Some(hud_idx) = ret.hud_slot_idx {
         let display_key = crate::ui::frame_stats::hud_display_key(ema_us, fps);
         let rect = if ret.hud_patch.display_key == display_key && ret.hud_patch.pill_rect.is_positive() {
@@ -2010,6 +2091,13 @@ fn materialize_retained_primitives(ctx: &egui::Context, state: &mut AppState) {
         });
         shimmer_slots.push((idx, sh.pos.x, sh.width, sh.base, sh.lut.clone()));
     }
+    let light_slot = baked.light.as_ref().map(|baked| {
+        primitives.push(ClippedPrimitive {
+            clip_rect: baked.clip_rect,
+            primitive: Primitive::Mesh((*baked.mesh).clone()),
+        });
+        (primitives.len() - 1, baked.light)
+    });
     let mut hud_patch = crate::ui::frame_stats::HudPatchState::default();
     let hud_slot_idx = if state.frame_stats.show_hud {
         let mut hud_mesh = Mesh::default();
@@ -2046,6 +2134,7 @@ fn materialize_retained_primitives(ctx: &egui::Context, state: &mut AppState) {
         primitives,
         spinner_slots,
         shimmer_slots,
+        light_slot,
         hud_slot_idx,
         hud_patch,
         hover_targets: baked.hover_targets.clone(),
@@ -2342,6 +2431,38 @@ mod tests {
             );
         }
         (ctx, state)
+    }
+
+    #[test]
+    fn replayed_frames_move_the_light_on_the_message_box() {
+        let (ctx, mut state) = make_test_ctx_and_state();
+        state.start_instant -= std::time::Duration::from_secs(60);
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            let mut out = ctx.run_ui(raw_input.clone(), |ui| {
+                begin_recording();
+                crate::ui::render_app(ui, &mut state);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(state.render_cache.baked.is_some(), "the frame bakes");
+        materialize_retained_primitives(&ctx, &mut state);
+        let light = |state: &AppState| -> Vec<Vertex> {
+            let ret = state.render_cache.retained.as_ref().unwrap();
+            let (at, _) = ret.light_slot.as_ref().expect("the agent works");
+            match &ret.primitives[*at].primitive {
+                Primitive::Mesh(mesh) => mesh.vertices.clone(),
+                _ => Vec::new(),
+            }
+        };
+        let before = light(&state);
+        state.start_instant -= std::time::Duration::from_millis(100);
+        assert!(try_retained_frame_in_place(&ctx, &raw_input, &mut state));
+        let after = light(&state);
+        assert!(before.iter().zip(&after).all(|(a, b)| a.color == b.color && a.pos != b.pos));
     }
 
     #[test]

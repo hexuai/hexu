@@ -15,6 +15,21 @@ type Setting = { default: string; help: string; check: (value: string) => boolea
 
 const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || /^([1-9]\d?|100)%$/.test(value);
 
+export const DAEMON_SETTINGS = {
+  ugit: {
+    name: "ugit",
+    default: "auto",
+    description: "run ugit instead of git: true, false, or auto to use the daemon default",
+    path: "daemon.git.useUgit",
+  },
+  "worktrees-root": {
+    name: "worktrees-root",
+    default: "auto",
+    description: "directory for Paseo-managed worktrees, or auto for worktrees under the Paseo home",
+    path: "worktrees.root",
+  },
+};
+
 export const SETTINGS: Record<string, Setting> = {
   memory: {
     default: "80%",
@@ -40,6 +55,11 @@ export const SETTINGS: Record<string, Setting> = {
     default: "auto",
     help: "what sets the limits: auto, systemd, cgroup, ulimit (memory of each process only), or none",
     check: (value) => ["auto", "systemd", "cgroup", "ulimit", "none"].includes(value),
+  },
+  "tmp-mount": {
+    default: "none",
+    help: "the daemon's /tmp on Linux: tmpfs, an absolute path to a writable directory, or none",
+    check: (value) => value === "none" || value === "tmpfs" || value.startsWith("/"),
   },
 };
 

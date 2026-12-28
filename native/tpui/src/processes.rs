@@ -1,4 +1,4 @@
-//! CPU, memory, disk and GPU use of the processes that agents, terminals and scripts start, read from `/proc` and `/sys`.
+//! CPU, memory, disk and GPU use of the processes that agents, terminals and scripts start.
 //!
 //! The daemon puts the ids of the agent, workspace, terminal or script in the environment of what
 //! it starts, and children inherit them. A process therefore keeps its owner after its parent
@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", windows))]
+mod portable;
+
 /// Number of historical samples kept for live Resources performance graphs (~2 min at 2s).
 pub const PERF_HISTORY_LEN: usize = 60;
 /// Number of samples kept per agent/owner for inline row sparklines on the Running tab.
@@ -24,9 +27,9 @@ pub struct PerfSample {
     pub cpu: f32,
     /// Total resident memory in bytes.
     pub memory: u64,
-    /// Total disk read bytes/s.
+    /// Total read bytes/s. Windows counters include non-disk I/O.
     pub disk_read: u64,
-    /// Total disk write bytes/s.
+    /// Total written bytes/s. Windows counters include non-disk I/O.
     pub disk_write: u64,
     /// Latest home filesystem reading in this history bucket.
     pub disk_space: Option<(Instant, DiskSpace)>,
@@ -143,15 +146,15 @@ pub struct ProcessInfo {
     pub live_cwd: Option<String>,
     pub pid: u32,
     pub parent: u32,
-    /// Clock ticks from boot to its start. Tells a reused pid apart.
+    /// Platform-specific start timestamp used to detect a reused PID.
     pub started: u64,
     pub name: String,
     pub args: String,
     pub owner: Owner,
-    /// Percent of one core, including children that ended since the previous sample.
+    /// Percent of one core. Linux includes unreported usage from children that exited.
     pub cpu: f32,
     pub memory: u64,
-    /// Bytes per second, counted like `cpu`.
+    /// Read and write bytes per second. Windows counters include non-disk I/O.
     pub disk: DiskUse,
     /// Percent of one GPU (`0.0..=100.0` per GPU, summed across GPUs).
     pub gpu: f32,
@@ -209,8 +212,12 @@ struct Ids {
 
 impl Ids {
     fn parse(environ: &[u8]) -> Self {
+        Self::from_entries(environ.split(|b| *b == 0))
+    }
+
+    fn from_entries<'a>(entries: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let mut ids = Self::default();
-        for entry in environ.split(|b| *b == 0) {
+        for entry in entries {
             let Some(at) = entry.iter().position(|b| *b == b'=') else {
                 continue;
             };
@@ -299,6 +306,9 @@ fn parse_command(cmdline: &[u8], comm: &str) -> (String, String) {
     if program.is_empty() || (args.is_empty() && program.contains(' ')) {
         return (clean(comm), clean(program));
     }
+    #[cfg(windows)]
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    #[cfg(not(windows))]
     let name = program.rsplit('/').next().unwrap_or(program);
     (clean(name.trim_start_matches('-')), clean(args))
 }
@@ -623,7 +633,7 @@ fn inspect_tracked_pid_fds(
 
 /// Reads the file system that holds `path`.
 fn disk_space(path: &Path) -> Option<DiskSpace> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::ffi::OsStrExt;
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -641,7 +651,7 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
             free,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         None
@@ -729,6 +739,9 @@ pub struct ProcessMonitor {
 
 impl Default for ProcessMonitor {
     fn default() -> Self {
+        #[cfg(any(target_os = "macos", windows))]
+        let hostname = sysinfo::System::host_name().unwrap_or_default();
+        #[cfg(not(any(target_os = "macos", windows)))]
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
         Self {
             snapshot: ProcessSnapshot::default(),
@@ -928,13 +941,117 @@ impl ProcessMonitor {
     }
 }
 
-/// Sends SIGTERM to `pid` if it is still the process that started at `started`.
-fn terminate(pid: u32, started: u64) -> io::Result<()> {
-    let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
-    let same = parse_stat(&String::from_utf8_lossy(&stat)).is_some_and(|s| s.started == started);
-    if !same {
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[derive(Clone, Copy)]
+pub enum ProcessPriority {
+    #[cfg(unix)]
+    CpuNice(i32),
+    #[cfg(windows)]
+    CpuClass(u32),
+    #[cfg(windows)]
+    WindowsIo(i32),
+    #[cfg(target_os = "macos")]
+    Background(bool),
+    #[cfg(target_os = "linux")]
+    DiskDefault,
+    #[cfg(target_os = "linux")]
+    DiskBestEffort(i32),
+    #[cfg(target_os = "linux")]
+    DiskIdle,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+impl ProcessPriority {
+    pub fn label(self) -> &'static str {
+        match self {
+            #[cfg(unix)]
+            Self::CpuNice(_) => "CPU priority",
+            #[cfg(windows)]
+            Self::CpuClass(_) => "CPU priority",
+            #[cfg(windows)]
+            Self::WindowsIo(_) => "I/O priority",
+            #[cfg(target_os = "macos")]
+            Self::Background(_) => "Background scheduling",
+            #[cfg(target_os = "linux")]
+            _ => "Disk I/O priority",
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn apply(self, pid: u32, started: u64) -> io::Result<()> {
+        portable::set_priority(self, pid, started)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn apply(self, pid: u32, started: u64) -> io::Result<()> {
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        let tasks = std::fs::read_dir(process.join("task"))?;
+        check_process_start(&process, started)?;
+        let mut first_error = None;
+        for task in tasks {
+            let result = task.and_then(|task| {
+                let tid = task
+                    .file_name()
+                    .to_string_lossy()
+                    .parse::<libc::pid_t>()
+                    .ok()
+                    .filter(|tid| *tid > 0)
+                    .ok_or_else(|| io::Error::other("invalid thread ID"))?;
+                // Check that the thread still belongs to this process before using its ID.
+                std::fs::metadata(task.path())?;
+                self.apply_to_thread(tid)
+            });
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_to_thread(self, tid: libc::pid_t) -> io::Result<()> {
+        if let Self::CpuNice(nice) = self {
+            // SAFETY: setpriority takes only scalar arguments.
+            return if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, nice) } == 0
+            {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            };
+        }
+        const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+        const IOPRIO_CLASS_SHIFT: u32 = 13;
+        let priority = match self {
+            Self::DiskDefault => 0,
+            Self::DiskBestEffort(level) => (2 << IOPRIO_CLASS_SHIFT) | level,
+            Self::DiskIdle => 3 << IOPRIO_CLASS_SHIFT,
+            Self::CpuNice(_) => unreachable!(),
+        };
+        // SAFETY: ioprio_set takes only scalar arguments.
+        if unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid, priority) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn check_process_start(process: &Path, started: u64) -> io::Result<()> {
+    let stat = std::fs::read(process.join("stat"))?;
+    if !parse_stat(&String::from_utf8_lossy(&stat)).is_some_and(|s| s.started == started) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "it already ended"));
     }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+use portable::terminate;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+/// Sends SIGTERM to `pid` if it is still the process that started at `started`.
+fn terminate(pid: u32, started: u64) -> io::Result<()> {
+    check_process_start(Path::new(&format!("/proc/{pid}")), started)?;
     #[cfg(target_os = "linux")]
     {
         let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
@@ -948,6 +1065,9 @@ fn terminate(pid: u32, started: u64) -> io::Result<()> {
 
 fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::Context) {
     crate::perf::lower_worker_thread_priority();
+    #[cfg(any(target_os = "macos", windows))]
+    let mut sampler = portable::Sampler::new();
+    #[cfg(not(any(target_os = "macos", windows)))]
     let mut sampler = Sampler::new(PathBuf::from("/proc"));
     let mut sent = ProcessSnapshot::default();
     loop {

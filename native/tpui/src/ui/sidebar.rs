@@ -1,12 +1,17 @@
+mod themes;
+
 use crate::config::{DensityPreset, SidebarSort, SidebarTrailing};
+use crate::diff_cache::format_file_size;
 use crate::flow;
+use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
+use crate::fs_stats::format_compact_count;
 use crate::motion::{self, Pill};
 use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
-use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
 use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
@@ -14,13 +19,12 @@ use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, context_menu, hairline,
+    ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu, hairline,
     has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
-    theme_swatch,
     paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
     select,
 };
-use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 /// Height of the bar at the top of every panel, its bottom rule included.
@@ -108,7 +112,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         ui.add_space(if compact { 0.0 } else { 2.0 });
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-        let footer_height = ui_row(28.0) + FOOTER_CONTROLS_HEIGHT;
+        let footer_width = ui.max_rect().width();
+        let separate_status = footer_width < 188.0 + ui_row(185.0);
+        let footer_height = ui_row(28.0)
+            + FOOTER_CONTROLS_HEIGHT
+            + if separate_status { ui_row(22.0) } else { 0.0 };
         let list = Rect::from_min_max(
             ui.cursor().min,
             Pos2::new(
@@ -134,7 +142,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.max_rect().max,
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-            show_footer(ui, state, &p);
+            show_footer(ui, state, &p, separate_status);
         });
         if full_width && (open || state.active_view != initial_view) {
             state.show_left_sidebar = false;
@@ -514,13 +522,18 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
     row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
     row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
-    if state.sees_processes() {
-        let figure = NavFigure::Cpu {
+    if state.config.builtin_plugin_uis.use_spydr() {
+        row(ui, Icon::GitFork, "spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
+    }
+    let resource_figure = if state.sees_processes() {
+        NavFigure::Cpu {
             cpu: state.busy_total,
             cores: state.processes.snapshot.cores,
-        };
-        row(ui, Icon::Cpu, "Resources", figure, ActiveView::Processes);
-    }
+        }
+    } else {
+        count(0)
+    };
+    row(ui, Icon::Cpu, "Resources", resource_figure, ActiveView::Processes);
     if state.config.builtin_plugin_uis.use_statistics() {
         row(ui, Icon::ChartColumn, "Statistics", count(0), ActiveView::Statistics);
     }
@@ -1779,7 +1792,7 @@ fn draw_agent_row(
     }
 }
 
-fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool) {
     let bar = ui.max_rect();
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
@@ -1825,7 +1838,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .small()
         .shortcut("Ctrl+Alt+T")
         .show_at(ui, p, Pos2::new(x, cy), id.with("theme"));
-    show_theme_menu(&palette, state, p);
+    themes::show(&palette, bar.right() - ROW_INSET_X, state, p);
     x -= button_step;
     if IconButton::new(Icon::RefreshCw, "Refresh")
         .small()
@@ -1871,6 +1884,19 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
     }
 
+    let status = if separate_status {
+        Rect::from_min_max(
+            Pos2::new(bar.left() + ROW_INSET_X + 2.0, cy - 14.0 - ui_row(22.0)),
+            Pos2::new(bar.right() - ROW_INSET_X, cy - 14.0),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(bar.left() + ROW_INSET_X + 32.0, cy - 12.0),
+            Pos2::new(x - 17.0, cy + 12.0),
+        )
+    };
+    show_footer_status(ui, state, p, status);
+
     let alert_x = bar.right() - ROW_INSET_X - 14.0;
     if crate::alerts::SUPPORTED {
         let enabled = state.config.desktop_alerts;
@@ -1887,6 +1913,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         {
             state.config.desktop_alerts = !enabled;
             state.config.save();
+            crate::config::AppConfig::flush_saves();
         }
     }
 
@@ -1904,8 +1931,142 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     });
 }
 
+fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
+    let (color, label) = match &state.connection {
+        ConnectionState::Connected(_) => (p.dot_success, "Online"),
+        ConnectionState::Connecting(_) => (p.dot_warning, "Connecting"),
+        ConnectionState::Disconnected(_) => (p.dot_danger, "Offline"),
+    };
+    let cy = rect.center().y;
+    let status_font = ui_font(Weight::Medium, 12.0);
+    let label_pos = Pos2::new(rect.left() + 17.0, cy);
+    let galley = cached_no_wrap_galley(ui.painter(), label, status_font.clone(), p.foreground);
+    let badge = Rect::from_min_max(
+        Pos2::new(rect.left(), cy - ui_row(18.0) * 0.5),
+        Pos2::new(label_pos.x + galley.size().x + 6.0, cy + ui_row(18.0) * 0.5),
+    );
+    ui.painter().rect_filled(badge, CornerRadius::same(5), color.gamma_multiply(0.14));
+    ui.painter()
+        .circle_filled(Pos2::new(rect.left() + 8.0, cy), 3.0, color);
+    paint_cached_text(
+        ui.painter(),
+        label_pos,
+        Align2::LEFT_CENTER,
+        label,
+        status_font,
+        p.foreground,
+    );
+    if !matches!(state.connection, ConnectionState::Connected(_)) {
+        return;
+    }
+
+    let mut x = badge.right() + 7.0;
+    let font = ui_font(Weight::Regular, 12.0);
+    if let Some(rtt) = state.rtt_ms {
+        let latency = paint_cached_text(
+            ui.painter(),
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            format!("{rtt} ms"),
+            font.clone(),
+            p.foreground_muted,
+        );
+        x = latency.right() + 8.0;
+    }
+
+    let wire = crate::turbopaseo::wire_telemetry_snapshot();
+    let traffic = format!(
+        "↓ {}  ↑ {}",
+        format_compact_count(wire.rx_frames),
+        format_compact_count(wire.tx_frames),
+    );
+    let width = paint_truncated_text(
+        ui.painter(),
+        x,
+        cy,
+        rect.right() - x,
+        &traffic,
+        font,
+        p.foreground_muted,
+    );
+    let graph_left = x + width + 12.0;
+    let graph_width = (rect.right() - graph_left).min(112.0);
+    let traffic_right = if graph_width >= 52.0 {
+        let graph = Rect::from_min_size(
+            Pos2::new(graph_left, cy - 7.0),
+            Vec2::new(graph_width, 14.0),
+        );
+        paint_traffic_preview(ui, p, graph, &state.frame_stats);
+        graph.right()
+    } else {
+        x + width
+    };
+    let traffic_rect = Rect::from_min_max(
+        Pos2::new(x, rect.top()),
+        Pos2::new(traffic_right, rect.bottom()),
+    );
+    crate::render_cache::record_tooltip_rect(traffic_rect);
+    let response = ui.interact(traffic_rect, ui.scope_id().with("wire_traffic"), Sense::hover());
+    if response.contains_pointer() {
+        response.on_hover_ui(|ui| {
+            egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                ui.label(RichText::new("Daemon traffic").font(ui_font(Weight::SemiBold, 13.0)));
+                ui.add_space(6.0);
+                let (plot, _) = ui.allocate_exact_size(Vec2::new(200.0, 30.0), Sense::hover());
+                paint_traffic_preview(ui, p, plot, &state.frame_stats);
+                ui.label(muted(p, format!("Last {TRAFFIC_PREVIEW_SECONDS} seconds")));
+                if let Some(sample) = state.frame_stats.seconds.back() {
+                    ui.label(muted(p, format!(
+                        "Latest · {}/s",
+                        format_file_size(sample.wire_bytes.round() as u64),
+                    )));
+                }
+                ui.add_space(4.0);
+                ui.label(muted(p, format!(
+                    "Received {} frames · {}",
+                    wire.rx_frames,
+                    format_file_size(wire.rx_wire_bytes),
+                )));
+                ui.label(muted(p, format!(
+                    "Sent {} frames · {}",
+                    wire.tx_frames,
+                    format_file_size(wire.tx_wire_bytes),
+                )));
+            });
+        });
+    }
+}
+
+fn paint_traffic_preview(ui: &Ui, p: &Palette, rect: Rect, stats: &FrameStats) {
+    let samples = || stats.seconds.iter().rev().take(TRAFFIC_PREVIEW_SECONDS);
+    let peak = samples().map(|sample| sample.wire_bytes).fold(1.0, f32::max);
+    let step = rect.width() / TRAFFIC_PREVIEW_SECONDS as f32;
+    let painter = ui.painter();
+    painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.border));
+    for (index, sample) in samples().enumerate() {
+        if sample.wire_bytes > 0.0 {
+            let height = (rect.height() * sample.wire_bytes / peak).max(1.0);
+            let right = rect.right() - index as f32 * step;
+            let bar = Rect::from_min_max(
+                Pos2::new(right - step + 1.0, rect.bottom() - height),
+                Pos2::new(right, rect.bottom()),
+            );
+            painter.rect_filled(bar, CornerRadius::same(1), p.accent_bright);
+        }
+    }
+}
+
+fn footer_host_label(state: &AppState) -> &str {
+    state
+        .config
+        .hosts
+        .iter()
+        .find(|host| host.ws_url == state.daemon_url)
+        .map_or("Select host", |host| host.label.as_str())
+}
+
 fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f32) {
-    let (dot, label, tip) = match &state.connection {
+    let (label, tip) = match &state.connection {
         ConnectionState::Connected(info) => {
             let host = if info.hostname.is_empty() {
                 "local"
@@ -1916,21 +2077,18 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             if let Some(rtt) = state.rtt_ms {
                 tip.push_str(&format!(", {rtt} ms"));
             }
-            (p.dot_success, host.to_owned(), tip)
+            (host.to_owned(), tip)
         }
         ConnectionState::Connecting(url) => (
-            p.dot_warning,
-            "Connecting".to_owned(),
+            footer_host_label(state).to_owned(),
             format!("Connecting to {url}"),
         ),
-        ConnectionState::Disconnected(reason) => {
-            (p.dot_danger, "Offline".to_owned(), reason.clone())
-        }
+        ConnectionState::Disconnected(reason) => (footer_host_label(state).to_owned(), reason.clone()),
     };
     let mut switch_to = None;
     let mut open_settings = false;
     let style = SelectStyle {
-        dot: Some(dot),
+        icon: Some(Icon::Server),
         tooltip: &tip,
         width: Some(max_width),
         opens_up: true,
@@ -1966,50 +2124,5 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     if let Some(host) = switch_to {
         state.connect_to(host.ws_url, host.password);
         state.show_toast(format!("Switching to {}", host.label));
-    }
-}
-
-fn show_theme_menu(button: &egui::Response, state: &mut AppState, p: &Palette) {
-    let mut picked = None;
-    let mut picked_plugin = None;
-    egui::Popup::menu(button)
-        .align(egui::RectAlign::TOP_END)
-        .gap(4.0)
-        .show(|ui| {
-            ui.set_width(180.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for kind in ThemeKind::ALL {
-                let row = MenuRow {
-                    swatch: Some(theme_swatch(kind)),
-                    label: kind.name(),
-                    selected: state.shows_theme(kind),
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    picked = Some(kind);
-                }
-            }
-            for (_, theme) in state
-                .aot_plugins
-                .all_themes()
-                .into_iter()
-                .filter(|(pid, _)| state.lists_compiled(pid))
-            {
-                let row = MenuRow {
-                    swatch: Some([Palette::from_plugin_theme(&theme).swatch; 2]),
-                    label: &theme.name,
-                    selected: state.config.active_plugin_theme.as_ref() == Some(&theme.id),
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    picked_plugin = Some(theme.id);
-                }
-            }
-        });
-    if let Some(id) = picked_plugin {
-        state.set_plugin_theme(&button.ctx, id);
-    }
-    if let Some(kind) = picked {
-        state.set_theme(&button.ctx, kind);
     }
 }

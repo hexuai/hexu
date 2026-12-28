@@ -7,7 +7,8 @@
 use crate::clipboard::PastedImage;
 use crate::diff_cache::{ChangesLayout, DiffViewMode, FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::state::{
-    ActiveView, AppState, ComposerDraft, ExplorerTab, NewWorkspaceDraft, OnAgents, SidebarGrouping,
+    ActiveView, AddProjectTab, AppState, ComposerDraft, ExplorerTab, NewWorkspaceDraft, OnAgents,
+    SidebarGrouping,
 };
 use crate::tabs_layout::{SplitLayout, TabGroupsState};
 use crate::ui::explorer::view_id as explorer_view_id;
@@ -298,6 +299,8 @@ pub struct Session {
     closed_tabs: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     tab_groups: TabGroupsState,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pinned_arena_workspaces: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     split_layout: Option<SplitLayout>,
     selected: Option<String>,
@@ -312,11 +315,15 @@ pub struct Session {
     new_workspace: Option<NewWorkspaceDraft>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
     new_workspace_images: Vec<String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    add_project: Option<AddProjectDraft>,
     /// The search of the open command palette and its selected row.
     #[serde(deserialize_with = "lenient")]
     palette: Option<(String, usize)>,
     #[serde(deserialize_with = "lenient")]
     alias: AliasDraft,
+    find_open: bool,
+    find_query: String,
     #[serde(deserialize_with = "lenient")]
     processes: ProcessPage,
     settings_url: String,
@@ -324,11 +331,23 @@ pub struct Session {
     kept: BTreeMap<String, Kept>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AddProjectDraft {
+    tab: AddProjectTab,
+    folder_query: String,
+    repo_query: String,
+    name: String,
+    location: String,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowView {
     /// In logical pixels, when neither maximized nor full screen.
     pub size: Option<[f32; 2]>,
+    /// Outer window position in logical pixels.
+    pub position: Option<[f32; 2]>,
     pub maximized: bool,
     pub fullscreen: bool,
     pub focused: bool,
@@ -339,6 +358,7 @@ impl Default for WindowView {
     fn default() -> Self {
         Self {
             size: None,
+            position: None,
             maximized: false,
             fullscreen: false,
             focused: true,
@@ -446,12 +466,14 @@ impl Session {
 
     fn capture(ctx: &egui::Context, state: &AppState, previous: WindowView) -> Self {
         let zoom = ctx.zoom_factor();
-        let (maximized, fullscreen, focused) = ctx.input(|i| {
+        let (maximized, fullscreen, focused, minimized, outer_rect) = ctx.input(|i| {
             let view = i.viewport();
             (
                 view.maximized.unwrap_or(false),
                 view.fullscreen.unwrap_or(false),
                 view.focused.unwrap_or(true),
+                view.minimized.unwrap_or(false),
+                view.outer_rect,
             )
         });
         let saved_fullscreen = if state.vibe.active {
@@ -459,11 +481,16 @@ impl Session {
         } else {
             fullscreen
         };
-        let size = if maximized || fullscreen {
+        let size = if maximized || fullscreen || minimized {
             previous.size
         } else {
             let size = ctx.viewport_rect().size() * zoom;
             Some([size.x.round(), size.y.round()])
+        };
+        let position = if maximized || fullscreen || minimized {
+            previous.position
+        } else {
+            outer_rect.map(|rect| [(rect.min.x * zoom).round(), (rect.min.y * zoom).round()])
         };
         let explorer = &state.explorer;
         let (filter, changes_layout, diff_mode, folded_files, collapsed_folders) =
@@ -480,6 +507,7 @@ impl Session {
         Self {
             window: WindowView {
                 size,
+                position,
                 maximized,
                 fullscreen: saved_fullscreen,
                 focused,
@@ -530,6 +558,7 @@ impl Session {
                 closed
             },
             tab_groups: state.tab_groups.clone(),
+            pinned_arena_workspaces: state.arena.pinned_workspaces(),
             split_layout: state.split_layout.clone(),
             selected: state.selected_agent_id.clone(),
             selected_workspace: state.selected_workspace_id.clone(),
@@ -538,6 +567,13 @@ impl Session {
             drafts: BTreeMap::new(),
             new_workspace: Some(state.new_workspace.clone()),
             new_workspace_images: Vec::new(),
+            add_project: state.add_project.open.then(|| AddProjectDraft {
+                tab: state.add_project.tab,
+                folder_query: state.add_project.folders.query.clone(),
+                repo_query: state.add_project.repos.query.clone(),
+                name: state.add_project.name.clone(),
+                location: state.add_project.location.clone(),
+            }),
             palette: state.command_center.open.then(|| {
                 let palette = &state.command_center;
                 (palette.query.clone(), palette.selected_index)
@@ -547,6 +583,8 @@ impl Session {
                 expansion: state.aliases.new_expansion.clone(),
                 filter: state.aliases.filter.clone(),
             },
+            find_open: state.find.open,
+            find_query: state.find.query.clone(),
             processes: state.process_page.clone(),
             settings_url: state.settings_url_draft.clone(),
             kept: with_memory(|m| m.values.clone()),
@@ -602,10 +640,18 @@ impl Session {
         state.tab_order = self.tab_order;
         state.closed_tabs = self.closed_tabs.into_iter().collect();
         state.tab_groups = self.tab_groups;
+        state.arena.restore_pinned_workspaces(self.pinned_arena_workspaces);
         state.split_layout = self.split_layout;
         state.selected_agent_id = self.selected;
         state.selected_workspace_id = self.selected_workspace;
+        if self.view == ActiveView::Arena {
+            state
+                .arena
+                .open_in_workspace(state.selected_workspace_id.as_deref());
+        }
         state.viewing_provider_subagent = self.provider_subagent;
+        state.find.open = self.find_open;
+        state.find.query = self.find_query;
         state.explorer.current_cwd = self.explorer.cwd;
         state.explorer.current_path = self.explorer.path;
         state.explorer.preview_path = self.explorer.preview;
@@ -619,6 +665,22 @@ impl Session {
         if let Some(draft) = self.new_workspace {
             state.new_workspace = draft;
             state.new_workspace_images = restored_images(state, &self.new_workspace_images, dir);
+        }
+        if let Some(draft) = self.add_project {
+            let dialog = &mut state.add_project;
+            dialog.open = true;
+            dialog.tab = draft.tab;
+            dialog.folders.query = draft.folder_query;
+            dialog.repos.query = draft.repo_query;
+            dialog.name = draft.name;
+            dialog.location = draft.location;
+            match dialog.tab {
+                AddProjectTab::Existing if !dialog.folders.query.is_empty() => {
+                    dialog.folders.ask_now();
+                }
+                AddProjectTab::Clone => dialog.repos.ask_now(),
+                _ => {}
+            }
         }
         state.aliases.new_name = self.alias.name;
         state.aliases.new_expansion = self.alias.expansion;
@@ -1123,6 +1185,11 @@ mod tests {
     fn a_view_comes_back() {
         let dir = TempDir::new("round-trip");
         let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().outer_rect = Some(
+            egui::Rect::from_min_size(egui::pos2(80.0, 100.0), egui::vec2(1280.0, 820.0)),
+        );
+        ctx.run_ui(input, |_| {}).textures_delta.clear();
         let mut before = state();
         before.active_view = ActiveView::Aliases;
         before.yolo_mode = true;
@@ -1143,13 +1210,21 @@ mod tests {
         };
         before.drafts.insert("a".into(), draft);
         before.explorer.current_path = "src".into();
+        before.find.open = true;
+        before.find.query = "needle".into();
+        before.add_project.open = true;
+        before.add_project.tab = AddProjectTab::Clone;
+        before.add_project.repos.query = "example/repo".into();
+        before.add_project.location = "/projects".into();
         remember("open/1", true);
         let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
         keeper.save(&ctx, &before);
         forget("open/1");
 
         let mut after = state();
-        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        let saved = Session::load(&dir.0);
+        assert_eq!(saved.window.position, Some([80.0, 100.0]));
+        saved.restore(&ctx, &mut after, &dir.0);
         assert_eq!(after.active_view, ActiveView::Aliases);
         assert!(after.yolo_mode);
         assert_eq!(after.selected_aot_screen, before.selected_aot_screen);
@@ -1166,6 +1241,13 @@ mod tests {
         assert_eq!((after.pasted_images[0].width, after.pasted_images[0].height), (3, 2));
         assert_eq!(after.drafts["a"].text, "other");
         assert_eq!(after.explorer.current_path, "src");
+        assert!(after.find.open);
+        assert_eq!(after.find.query, "needle");
+        assert!(after.add_project.open);
+        assert_eq!(after.add_project.tab, AddProjectTab::Clone);
+        assert_eq!(after.add_project.repos.query, "example/repo");
+        assert_eq!(after.add_project.location, "/projects");
+        assert!(after.add_project.repos.is_pending());
         assert_eq!(after.on_agents, OnAgents::RestoreView);
         assert_eq!(recall("open/1"), Some(true));
 

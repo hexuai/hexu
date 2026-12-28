@@ -238,6 +238,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                         update.name, update.source(), update.scope(),
                     ), "Update",
                 ),
+                Action::Consolidate(copy) => (
+                    "Replace copy with symlink", format!(
+                        "Replace {} with a directory symlink to {}? Edits through either path will affect the same files.",
+                        home_relative(&copy.path), home_relative(&copy.target),
+                    ), "Create symlink",
+                ),
                 Action::Unlink(link) => (
                     "Remove broken link", format!("Remove the link at {}?", home_relative(&link.path)), "Remove link",
                 ),
@@ -460,7 +466,32 @@ fn show_hygiene(
                 hygiene_row(ui, |ui| {
                     ui.label(RichText::new(name).font(ui_font(Weight::Medium, 13.0)));
                     for skill in inventory.skills.iter().filter(|skill| skill.name == *name) {
-                        ui.label(muted(p, home_relative(&skill.file)));
+                        ui.label(muted(p, home_relative(&skill.directory)));
+                        if let Ok(index) = inventory
+                            .consolidations
+                            .binary_search_by(|copy| copy.path.cmp(&skill.directory))
+                        {
+                            let copy = &inventory.consolidations[index];
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(muted(
+                                    p,
+                                    format!("Identical to {}", home_relative(&copy.target)),
+                                ));
+                                if ui
+                                    .add_enabled_ui(!busy, |ui| {
+                                        TextButton::new(
+                                            ButtonKind::Secondary,
+                                            "Replace with symlink",
+                                        )
+                                        .show(ui, p)
+                                        .clicked()
+                                    })
+                                    .inner
+                                {
+                                    *pending = Some(Action::Consolidate(copy.clone()));
+                                }
+                            });
+                        }
                     }
                 });
             }
@@ -502,7 +533,7 @@ fn matches_query(skill: &Skill, query: &str) -> bool {
         || skill
             .locations
             .iter()
-            .any(|(path, _)| matches(&path.to_string_lossy()))
+            .any(|location| matches(&location.path.to_string_lossy()))
 }
 
 fn show_browser<'a>(
@@ -518,7 +549,7 @@ fn show_browser<'a>(
     let previous = ui.ctx().data(|data| data.get_temp::<PathBuf>(selection_id));
     let mut selected = skills
         .iter()
-        .find(|group| Some(&group[0].file) == previous.as_ref())
+        .find(|group| Some(&group[0].directory) == previous.as_ref())
         .unwrap_or(&skills[0]);
     // Less the borders of the cards and the space that ends a page, so that only the list scrolls.
     let viewport = (ui.clip_rect().bottom() - ui.cursor().top() - 44.0).max(ui_row(250.0));
@@ -549,12 +580,12 @@ fn show_browser<'a>(
                                     ui,
                                     p,
                                     skill,
-                                    selected[0].file == skill.file,
+                                    selected[0].directory == skill.directory,
                                     row_height,
                                 ) {
                                     selected = group;
                                     ui.ctx().data_mut(|data| {
-                                        data.insert_temp(selection_id, skill.file.clone())
+                                        data.insert_temp(selection_id, skill.directory.clone())
                                     });
                                 }
                             }
@@ -570,7 +601,7 @@ fn show_browser<'a>(
                 ui.set_width(right_width);
                 list_card(ui, p, |ui| {
                     egui::ScrollArea::vertical()
-                        .id_salt(("skills_inspector", &skill.file))
+                        .id_salt(("skills_inspector", &skill.directory))
                         .max_height(viewport)
                         .show(ui, |ui| {
                             egui::Frame::new()
@@ -605,7 +636,7 @@ fn show_browser<'a>(
 fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, height: f32) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui
-        .push_id(&skill.file, |ui| {
+        .push_id(&skill.directory, |ui| {
             ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click())
         })
         .inner;
@@ -624,7 +655,10 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         paint_hover(ui, p, response.id, rect, egui::CornerRadius::same(6), hot);
     }
     // The same skill can be there once per agent, and then only the folder tells them apart.
-    let folder = skill.locations.first().and_then(|(path, _)| path.parent());
+    let folder = skill
+        .locations
+        .first()
+        .and_then(|location| location.path.parent());
     let folder = folder.map(home_relative).unwrap_or_default();
     let meta = if skill.source.is_none() && !folder.is_empty() {
         folder
@@ -712,16 +746,27 @@ fn show_skill_details(
     }
     ui.add_space(4.0);
     ui.label(RichText::new("Installed locations").font(ui_font(Weight::SemiBold, 12.0)));
-    for (location, project) in &skill.locations {
-        let scope = if *project { "Workspace" } else { "User" };
-        ui.label(muted(p, format!("{scope} · {}", home_relative(location))));
+    for location in &skill.locations {
+        let scope = if location.project {
+            "Workspace"
+        } else {
+            "User"
+        };
+        let linked = if location.linked {
+            " · via symlink"
+        } else {
+            ""
+        };
+        ui.label(muted(
+            p,
+            format!("{scope} · {}{linked}", home_relative(&location.path)),
+        ));
     }
-    if skill
-        .locations
-        .iter()
-        .all(|(path, _)| path.join("SKILL.md") != skill.file)
-    {
-        ui.label(muted(p, format!("Target · {}", home_relative(&skill.file))));
+    if skill.locations.iter().any(|location| location.linked) {
+        ui.label(muted(
+            p,
+            format!("Resolved SKILL.md · {}", home_relative(&skill.file)),
+        ));
     }
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -773,11 +818,11 @@ fn show_group_details<'a>(
     let others = &group[1..];
     if !others.is_empty() {
         egui::CollapsingHeader::new("Other installations")
-            .id_salt(&skill.file)
+            .id_salt(&skill.directory)
             .show(ui, |ui| {
                 for &other in others {
-                    egui::CollapsingHeader::new(home_relative(&other.file))
-                        .id_salt(&other.file)
+                    egui::CollapsingHeader::new(home_relative(&other.directory))
+                        .id_salt(&other.directory)
                         .wrap_mode(TextWrapMode::Truncate)
                         .show(ui, |ui| {
                             show_metadata(ui, p, other, None);
@@ -816,7 +861,7 @@ fn show_skill<'a>(
                     .font(ui_font(Weight::SemiBold, 15.0))
                     .color(p.foreground),
             )
-            .id_salt(&skill.file)
+            .id_salt(&skill.directory)
             .wrap_mode(TextWrapMode::Truncate)
             .show(ui, |ui| {
                 ui.add_space(4.0);
@@ -857,6 +902,7 @@ mod tests {
             description: String::new(),
             version: String::new(),
             file: "/skills/long/SKILL.md".into(),
+            directory: "/skills/long".into(),
             locations: Vec::new(),
             source: None,
             status: Status::Local,

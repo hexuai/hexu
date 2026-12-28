@@ -4,12 +4,82 @@ use crate::state::{AppState, provider_name};
 
 use super::plugins::PAGE_WIDTH;
 use super::widgets::{
-    ButtonKind, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page, page_header, select,
+    ButtonKind, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page,
+    page_header, paint_icon, select,
 };
+use super::workspace_tab::{self, Action, Tab};
 use crate::icons::Icon;
+use crate::state::ActiveView;
 use crate::theme::{Palette, ui_font};
-use egui::{RichText, Stroke, Ui, pos2, vec2};
+use egui::{Align, Layout, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
 use fastframe_fonts::Weight;
+
+const RAIL_HEIGHT: f32 = 30.0;
+
+pub fn rail_width(state: &AppState, available: f32) -> f32 {
+    let pinned = state
+        .arena
+        .is_pinned_for_active(state.selected_workspace_id.as_deref());
+    workspace_tab::rail_width(usize::from(pinned), available)
+}
+
+pub fn show_rail(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    left: f32,
+    width: f32,
+    cy: f32,
+) -> f32 {
+    if width == 0.0 {
+        return left;
+    }
+    let Some(workspace_id) = state
+        .selected_workspace_id
+        .clone()
+        .filter(|id| state.arena.is_pinned_to(id))
+    else {
+        return left;
+    };
+    let tab_width = workspace_tab::WIDTH.min((width - workspace_tab::GAP).max(82.0));
+    let rect = Rect::from_min_size(
+        pos2(left, cy - RAIL_HEIGHT * 0.5),
+        vec2(tab_width, RAIL_HEIGHT),
+    );
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
+    let entry = Tab {
+        id: "workspace_arena_tab",
+        title: "Agent arena",
+        icon: Icon::Swords,
+        selected: state.active_view == ActiveView::Arena,
+        loading: state
+            .arena
+            .session(Some(&workspace_id))
+            .round
+            .as_ref()
+            .is_some_and(Round::active),
+        pinned: true,
+        close_label: "Close Agent arena",
+    };
+    match entry.show(&mut child, p, tab_width) {
+        Some(Action::Select) => state.active_view = ActiveView::Arena,
+        Some(Action::Close) => {
+            for command in state.arena.close_workspace(&workspace_id) {
+                state.send_cmd(command);
+            }
+            if state.active_view == ActiveView::Arena {
+                state.active_view = ActiveView::Conversation;
+            }
+        }
+        None => {}
+    }
+    left + width
+}
 
 fn role_label(ui: &mut Ui, p: &Palette, index: usize) -> egui::Pos2 {
     let color = [p.accent, p.status_merged, p.foreground][index];
@@ -49,8 +119,10 @@ fn role_label(ui: &mut Ui, p: &Palette, index: usize) -> egui::Pos2 {
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let active = state.arena.round.as_ref().is_some_and(Round::active);
-    let setup = state.arena.round.is_none();
+    let ws_id = state.selected_workspace_id.clone();
+    let session = state.arena.session(ws_id.as_deref());
+    let active = session.round.as_ref().is_some_and(Round::active);
+    let setup = session.round.is_none();
     let page_id = if setup {
         "arena_setup"
     } else {
@@ -73,7 +145,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                         .show(ui, &p)
                         .clicked()
                     {
-                        for command in state.arena.stop() {
+                        for command in state.arena.stop_for(ws_id.as_deref()) {
                             state.send_cmd(command);
                         }
                     }
@@ -85,10 +157,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             },
         );
         if reset {
-            state.arena.round = None;
+            state.arena.session_mut(ws_id.as_deref()).round = None;
             return;
         }
-        let Some(round) = &state.arena.round else {
+        let Some(round) = &state.arena.session(ws_id.as_deref()).round else {
             show_setup(ui, state);
             return;
         };
@@ -162,32 +234,60 @@ fn pick<T: Clone + PartialEq>(
 
 fn show_setup(ui: &mut egui::Ui, state: &mut AppState) {
     let p = state.palette;
+    let ws_id = state.selected_workspace_id.clone();
+    let pinned_ws = ws_id.as_deref().filter(|id| state.arena.is_pinned_to(id));
     ui.spacing_mut().item_spacing.y = 0.;
     field_label(ui, &p, "Workspace");
-    if state.arena.workspace.is_none() {
-        state.arena.workspace = state.selected_workspace_id.clone();
-    }
-    let workspace_name = state
-        .arena
-        .workspace
-        .as_ref()
-        .and_then(|id| state.workspaces.get(id))
-        .map_or("Choose workspace", |workspace| workspace.display_name());
-    let workspaces = state
-        .sorted_workspace_ids
-        .iter()
-        .filter_map(|id| Some((id, state.workspaces.get(id)?)))
-        .filter(|(_, workspace)| !workspace.directory().is_empty())
-        .map(|(id, workspace)| (Some(id.clone()), workspace.display_name().to_owned()));
     let width = ui.available_width();
-    let current = &state.arena.workspace;
-    if let Some(picked) = pick(ui, &p, "arena-workspace", workspace_name, width, current, workspaces) {
-        state.arena.workspace = picked;
+    if let Some(id) = pinned_ws {
+        let workspace_name = state
+            .workspaces
+            .get(id)
+            .map_or(id, |workspace| workspace.display_name());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let (rect, _) = ui.allocate_exact_size(vec2(14., 18.), egui::Sense::hover());
+            paint_icon(ui, Icon::Pin, rect.center(), 12., p.accent_bright);
+            ui.label(
+                RichText::new(workspace_name)
+                    .font(ui_font(Weight::Medium, 13.))
+                    .color(p.foreground),
+            );
+            ui.label(muted(&p, "· Pinned to this workspace"));
+        });
+    } else {
+        if state.arena.session(ws_id.as_deref()).workspace.is_none() {
+            state.arena.session_mut(ws_id.as_deref()).workspace = ws_id.clone();
+        }
+        let workspace_name = state
+            .arena
+            .session(ws_id.as_deref())
+            .workspace
+            .as_ref()
+            .and_then(|id| state.workspaces.get(id))
+            .map_or("Choose workspace", |workspace| workspace.display_name());
+        let workspaces = state
+            .sorted_workspace_ids
+            .iter()
+            .filter_map(|id| Some((id, state.workspaces.get(id)?)))
+            .filter(|(_, workspace)| !workspace.directory().is_empty())
+            .map(|(id, workspace)| (Some(id.clone()), workspace.display_name().to_owned()));
+        let current = &state.arena.session(ws_id.as_deref()).workspace;
+        if let Some(picked) = pick(ui, &p, "arena-workspace", workspace_name, width, current, workspaces) {
+            state.arena.session_mut(ws_id.as_deref()).workspace = picked;
+        }
     }
     ui.add_space(16.);
     field_label(ui, &p, "Question");
     let hint = "What should the agents solve?";
-    growing_field(ui, &p, "arena-question", &mut state.arena.prompt, hint, width);
+    growing_field(
+        ui,
+        &p,
+        "arena-question",
+        &mut state.arena.session_mut(ws_id.as_deref()).prompt,
+        hint,
+        width,
+    );
     ui.add_space(24.);
 
     let mut anchors = [egui::Pos2::ZERO; 3];
@@ -195,7 +295,7 @@ fn show_setup(ui: &mut egui::Ui, state: &mut AppState) {
     let column = ui.available_rect_before_wrap();
     let column = column.with_min_x(column.left() + bracket);
     let providers = &state.providers;
-    let choices = &mut state.arena.choices;
+    let choices = &mut state.arena.session_mut(ws_id.as_deref()).choices;
     ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
         for (index, choice) in choices.iter_mut().enumerate() {
             if choice.provider.is_empty()
@@ -265,7 +365,7 @@ fn show_setup(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.label(muted(&p, "The judge gets your question and both replies. All three chats stay in this workspace and use your normal agent permissions."));
     ui.add_space(16.);
-    let reason = state.arena.start_error(state);
+    let reason = state.arena.session(ws_id.as_deref()).start_error(state);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.;
         let button = TextButton::new(ButtonKind::Primary, "Start round").icon(Icon::Swords);
@@ -394,5 +494,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn opening_arena_pins_it_to_the_active_workspace() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        for (id, name) in [("ws-a", "Alpha"), ("ws-b", "Beta")] {
+            state.workspaces.insert(
+                id.into(),
+                crate::protocol::WorkspaceDescriptor {
+                    id: id.into(),
+                    name: name.into(),
+                    workspace_directory: Some(format!("/{id}")),
+                    ..Default::default()
+                },
+            );
+        }
+        state.selected_workspace_id = Some("ws-a".into());
+        state.open_view(ActiveView::Arena);
+        assert!(state.arena.is_pinned_to("ws-a"));
+        assert!(!state.arena.is_pinned_to("ws-b"));
+        assert!(rail_width(&state, 600.) > 0.);
+
+        state.selected_workspace_id = Some("ws-b".into());
+        assert_eq!(rail_width(&state, 600.), 0.);
+
+        state.selected_workspace_id = Some("ws-a".into());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 900.))),
+            ..Default::default()
+        };
+        let p = state.palette;
+        let width = rail_width(&state, 600.);
+        let mut output = ctx.run_ui(input, |ui| {
+            assert_eq!(show_rail(ui, &mut state, &p, 0., width, 20.), width);
+            show(ui, &mut state);
+        });
+        output.textures_delta.clear();
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Alpha"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Pinned to this workspace")),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "Choose workspace"), "{texts:?}");
     }
 }

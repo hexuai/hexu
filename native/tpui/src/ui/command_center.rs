@@ -103,6 +103,7 @@ enum Page {
     Schedules,
     AgentGraph,
     Arena,
+    Spydr,
     Processes,
     Skills,
     Subscriptions,
@@ -119,6 +120,7 @@ impl Page {
             Self::Schedules => ActiveView::Schedules,
             Self::AgentGraph => ActiveView::AgentGraph,
             Self::Arena => ActiveView::Arena,
+            Self::Spydr => ActiveView::Spydr,
             Self::Processes => ActiveView::Processes,
             Self::Skills => ActiveView::Skills,
             Self::Subscriptions => ActiveView::Subscriptions,
@@ -141,13 +143,14 @@ impl Page {
             Self::Aliases => state.use_builtin_aliases() && state.has_plugin("paseo-alias"),
             Self::Cleanup => state.use_builtin_cleanup() && state.has_plugin("paseo-cleanup"),
             Self::Yolo => state.config.builtin_plugin_uis.use_yolo(),
+            Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
         }
     }
 }
 
 impl Command {
-    const ALL: [Self; 64] = [
+    const ALL: [Self; 65] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -174,6 +177,7 @@ impl Command {
         Self::Open(Page::Schedules),
         Self::Open(Page::AgentGraph),
         Self::Open(Page::Arena),
+        Self::Open(Page::Spydr),
         Self::Open(Page::Processes),
         Self::Open(Page::Skills),
         Self::Open(Page::Subscriptions),
@@ -320,6 +324,7 @@ impl Command {
             Self::Open(Page::Schedules) => "Schedules",
             Self::Open(Page::AgentGraph) => "Agent graph",
             Self::Open(Page::Arena) => "Agent arena",
+            Self::Open(Page::Spydr) => "spydr",
             Self::Open(Page::Processes) => "Resources",
             Self::Open(Page::Skills) => "Skills",
             Self::Open(Page::Subscriptions) => "Subscriptions",
@@ -397,6 +402,7 @@ impl Command {
             Self::Open(Page::Schedules) => "cron timer automation",
             Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Arena) => "proposals judge debate verdict",
+            Self::Open(Page::Spydr) => "split task tree decompose subtasks plan spider",
             Self::Open(Page::Processes) => "cpu memory disk monitor system task manager processes",
             Self::Open(Page::Skills) => "installed agent skills library sources updates",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
@@ -462,6 +468,7 @@ impl Command {
             Self::Open(Page::Schedules) => Icon::Clock,
             Self::Open(Page::AgentGraph) => Icon::Waypoints,
             Self::Open(Page::Arena) => Icon::Columns2,
+            Self::Open(Page::Spydr) => Icon::GitFork,
             Self::Open(Page::Processes) => Icon::Cpu,
             Self::Open(Page::Skills) => Icon::Blocks,
             Self::Open(Page::Subscriptions) => Icon::Gauge,
@@ -947,7 +954,8 @@ impl PaletteStateKey {
             | (u32::from(state.use_builtin_aliases()) << 8)
             | (u32::from(state.use_builtin_cleanup()) << 9)
             | (u32::from(state.config.builtin_plugin_uis.use_yolo()) << 10)
-            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 11);
+            | (u32::from(state.config.builtin_plugin_uis.use_spydr()) << 11)
+            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 12);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()

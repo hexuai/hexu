@@ -43,7 +43,7 @@ pub fn ui_mono(size: f32) -> FontId {
     FontId::monospace(ui_px(size))
 }
 
-/// Built-in Paseo themes matching the official app's `THEME_OPTIONS`.
+/// Built-in themes, starting with Paseo's `THEME_OPTIONS`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThemeKind {
@@ -62,11 +62,12 @@ pub enum ThemeKind {
     PureBlack,
     Antigravity,
     AntigravityLight,
+    Afterburner,
 }
 
 impl ThemeKind {
     /// The 9 official Paseo theme options in `THEME_OPTIONS` order, then the added ones.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -78,6 +79,7 @@ impl ThemeKind {
         Self::PureBlack,
         Self::Antigravity,
         Self::AntigravityLight,
+        Self::Afterburner,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -93,6 +95,7 @@ impl ThemeKind {
             Self::PureBlack => "Pure Black",
             Self::Antigravity => "Antigravity",
             Self::AntigravityLight => "Antigravity Light",
+            Self::Afterburner => "Afterburner",
         }
     }
 
@@ -108,7 +111,8 @@ impl ThemeKind {
             Self::Nikus => Self::PureBlack,
             Self::PureBlack => Self::Antigravity,
             Self::Antigravity => Self::AntigravityLight,
-            Self::AntigravityLight => Self::Light,
+            Self::AntigravityLight => Self::Afterburner,
+            Self::Afterburner => Self::Light,
         }
     }
 
@@ -125,11 +129,12 @@ impl ThemeKind {
             "black" | "pure-black" | "pureblack" => Some(Self::PureBlack),
             "antigravity" => Some(Self::Antigravity),
             "antigravity-light" | "antigravitylight" => Some(Self::AntigravityLight),
+            "afterburner" => Some(Self::Afterburner),
             _ => None,
         }
     }
 
-    /// Official swatch color from `THEME_OPTIONS` in `theme.ts`.
+    /// Swatch color, matching `theme.ts` for Paseo themes.
     pub const fn swatch(self) -> Color32 {
         match self {
             Self::Light => Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -143,6 +148,7 @@ impl ThemeKind {
             Self::PureBlack => Color32::from_rgb(0x00, 0x00, 0x00),
             Self::Antigravity => Color32::from_rgb(0x2F, 0x71, 0xE3),
             Self::AntigravityLight => Color32::from_rgb(0xD5, 0xE3, 0xF5),
+            Self::Afterburner => Color32::from_rgb(0xFF, 0xAE, 0x42),
         }
     }
 
@@ -240,6 +246,7 @@ impl Palette {
             ThemeKind::PureBlack => Self::pure_black(),
             ThemeKind::Antigravity => Self::antigravity(),
             ThemeKind::AntigravityLight => Self::antigravity_light(),
+            ThemeKind::Afterburner => Self::afterburner(),
         }
     }
 
@@ -436,6 +443,41 @@ impl Palette {
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x52);
         p.dot_idle = Color32::from_rgb(0x58, 0x5C, 0x71);
+        p
+    }
+
+    const fn afterburner() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Afterburner.swatch();
+        p.surface_sidebar = Color32::from_rgb(0x0B, 0x10, 0x1C);
+        p.surface0 = Color32::from_rgb(0x10, 0x17, 0x26);
+        p.surface1 = Color32::from_rgb(0x17, 0x21, 0x34);
+        p.surface2 = Color32::from_rgb(0x20, 0x2D, 0x44);
+        p.surface3 = Color32::from_rgb(0x30, 0x41, 0x5A);
+        p.surface4 = Color32::from_rgb(0x45, 0x59, 0x73);
+        p.surface_hover = Color32::from_rgb(0x1C, 0x2A, 0x41);
+        p.surface_selected = Color32::from_rgb(0x24, 0x39, 0x54);
+        p.surface_sidebar_hover = p.surface1;
+        p.surface_sidebar_selected = Color32::from_rgb(0x1C, 0x30, 0x49);
+        p.foreground = Color32::from_rgb(0xF3, 0xF7, 0xFF);
+        p.foreground_muted = Color32::from_rgb(0xB4, 0xC4, 0xDC);
+        p.foreground_extra_muted = Color32::from_rgb(0x90, 0xA4, 0xC0);
+        p.border = rgba_translucent(0xAE, 0xD4, 0xFF, 28);
+        p.border_accent = rgba_translucent(0xAE, 0xD4, 0xFF, 51);
+        p.border_focus = rgba_translucent(0x6D, 0xCB, 0xFF, 184);
+        p.tree_guide = p.border_accent;
+        p.accent = p.swatch;
+        p.accent_hover = Color32::from_rgb(0xFF, 0xC7, 0x6E);
+        p.accent_foreground = p.surface_sidebar;
+        p.accent_bright = Color32::from_rgb(0x72, 0xD3, 0xFF);
+        p.dot_running = p.accent_bright;
+        p.dot_idle = Color32::from_rgb(0x61, 0x76, 0x93);
+        p.dot_warning = Color32::from_rgb(0xFF, 0xD9, 0x69);
+        p.status_warning = p.dot_warning;
+        p.status_success = Color32::from_rgb(0x62, 0xDC, 0xB0);
+        p.status_danger = Color32::from_rgb(0xFF, 0x87, 0x91);
+        p.diff_add_text = p.status_success;
+        p.diff_del_text = p.status_danger;
         p
     }
 
@@ -845,6 +887,18 @@ mod tests {
         assert_eq!(p.accent, Color32::from_rgb(0x1c, 0x4f, 0x7c));
         assert!(contrast(p.accent_bright, p.surface1) >= 3.0);
         assert!(contrast(p.surface3, p.surface1) >= 1.1);
+    }
+
+    #[test]
+    fn afterburner_actions_and_links_are_readable() {
+        let p = Palette::for_theme(ThemeKind::Afterburner);
+        for fill in [p.accent, p.accent_hover] {
+            assert!(contrast(p.accent_foreground, fill) >= 4.5);
+        }
+        for surface in [p.surface0, p.surface1, p.surface_selected, p.surface_sidebar] {
+            assert!(contrast(p.accent_bright, surface) >= 4.5);
+            assert!(contrast(surface.blend(p.border_focus), surface) >= 3.0);
+        }
     }
 
     #[test]

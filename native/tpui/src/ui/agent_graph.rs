@@ -2,7 +2,7 @@
 //! and a resting one a planet, its size is the length of its history, and messages fly between
 //! them. The same picture turns between 3D and 2D, and the time line replays how it came about.
 
-mod atlas;
+pub(in crate::ui) mod atlas;
 mod skybox;
 
 use crate::agent_graph::{
@@ -220,7 +220,7 @@ impl View {
     }
 
     /// Prepare the graph atlas and skybox off the UI thread on first open.
-    fn texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
+    pub(in crate::ui) fn texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
         if self.texture.is_none() {
             let done = self.drawing.take_if(|drawing| drawing.is_finished()).map(JoinHandle::join);
             let images = match done {

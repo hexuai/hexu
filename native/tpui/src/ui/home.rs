@@ -142,7 +142,7 @@ pub fn show_home(
     let rows = STARTERS.len().div_ceil(columns);
     let starters_h = 24.0 + rows as f32 * ui_row(STARTER_HEIGHT)
         + (rows - 1) as f32 * STARTER_GAP;
-    let text_h = ui_row(34.0) + ui_row(20.0) + 8.0;
+    let text_h = ui_row(34.0) + if detail.is_empty() { 0.0 } else { ui_row(20.0) + 8.0 };
     let hero_h = if area.height() > HERO_H + text_h + starters_h + 32.0 { HERO_H } else { 0.0 };
     let block = hero_h + text_h + starters_h;
     let top = area.top() + ((area.height() - block) * 0.44).max(12.0);
@@ -160,11 +160,13 @@ pub fn show_home(
                     .font(ui_font(Weight::Medium, 25.0))
                     .color(p.foreground),
             );
-            ui.add_space(8.0);
-            ui.scope(|ui| {
-                ui.set_max_width(ui.available_width().min(520.0));
-                ui.add(egui::Label::new(muted(p, detail)).selectable(true));
-            });
+            if !detail.is_empty() {
+                ui.add_space(8.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width().min(520.0));
+                    ui.add(egui::Label::new(muted(p, detail)).selectable(true));
+                });
+            }
             if starters {
                 ui.add_space(24.0);
                 picked = show_starters(ui, p, columns, starter_width);

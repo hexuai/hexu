@@ -184,7 +184,7 @@ pub fn show_settings_screen(
     build: (bool, Option<&str>),
     daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
-    paseo_skills_supported: bool,
+    paseo_skills_host: Option<&str>,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -214,7 +214,7 @@ pub fn show_settings_screen(
                 build,
                 daemon,
                 plugins_view,
-                paseo_skills_supported,
+                paseo_skills_host,
                 &mut action,
             );
             return;
@@ -244,7 +244,7 @@ pub fn show_settings_screen(
                 build,
                 daemon,
                 plugins_view,
-                paseo_skills_supported,
+                paseo_skills_host,
                 &mut action,
             );
         });
@@ -329,7 +329,7 @@ fn show_section_body(
     build: (bool, Option<&str>),
     daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
-    paseo_skills_supported: bool,
+    paseo_skills_host: Option<&str>,
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -344,7 +344,7 @@ fn show_section_body(
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
         SettingsSection::Skills => {
-            show_skills_section(ui, p, connection.0, paseo_skills_supported, action)
+            show_skills_section(ui, p, connection.0, paseo_skills_host, action)
         }
         SettingsSection::Budgets => show_budgets_section(ui, config, p, action),
         SettingsSection::Git => show_git_section(ui, p, &config.daemon_url, daemon.config, action),
@@ -435,7 +435,7 @@ fn show_appearance_section(
     section_heading(ui, p, "Motion", "Everything answers in the same frame either way.");
     card(ui, p, |ui| {
         let title = "Animate the interface";
-        let detail = "Pages, rows, panels and menus glide into place, and a finished agent throws sparks.";
+        let detail = "Pages, rows, panels and menus glide into place, a light circles the message box while the agent works, and a finished agent throws sparks.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });
@@ -867,36 +867,131 @@ fn show_skills_section(
     ui: &mut Ui,
     p: &Palette,
     connection: ConnectionTone,
-    paseo_skills_supported: bool,
+    paseo_skills_host: Option<&str>,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Skills", "Install bundled skills for your agents.");
-    card(ui, p, |ui| {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            setting_row(ui, p, "TPUI", "Control tab groups on this computer.", |ui| {
-                action.install_tpui_skills |= TextButton::new(ButtonKind::Secondary, "Install TPUI skills")
-                    .show(ui, p)
-                    .clicked();
-            });
-            row_rule(ui, p);
-        }
-        let description = match connection {
-            ConnectionTone::Connecting | ConnectionTone::Offline => "Connect to a Paseo daemon to install.",
-            ConnectionTone::Connected if !paseo_skills_supported => "Requires a daemon with skill management.",
-            ConnectionTone::Connected => "Install help, plugin, and orchestration skills on the daemon.",
-        };
-        setting_row(ui, p, "Paseo", description, |ui| {
-            ui.add_enabled_ui(
-                connection == ConnectionTone::Connected && paseo_skills_supported,
-                |ui| {
-                    action.install_paseo_skills |= TextButton::new(ButtonKind::Secondary, "Install Paseo skills")
+    ui.label(
+        RichText::new("Skills")
+            .font(heading_font())
+            .color(p.foreground),
+    );
+    ui.add_space(14.0);
+
+    let (destination, status_color) = match connection {
+        ConnectionTone::Offline => ("Daemon offline", p.foreground_muted),
+        ConnectionTone::Connecting => ("Connecting to daemon", p.dot_warning),
+        ConnectionTone::Connected => match paseo_skills_host {
+            Some(host) => (host, p.dot_success),
+            None => ("Skill management unavailable", p.dot_warning),
+        },
+    };
+    let mut paseo_card = |ui: &mut Ui| {
+        card(ui, p, |ui| {
+            skill_card_heading(ui, p, "Paseo skills", Icon::Server, p.foreground_muted);
+            ui.label(muted(
+                p,
+                "Help, plugins, and orchestration for agents on the daemon.",
+            ));
+            skill_card_footer(ui, p, destination, status_color);
+            ui.add_enabled_ui(paseo_skills_host.is_some(), |ui| {
+                action.install_paseo_skills |=
+                    TextButton::new(ButtonKind::Secondary, "Install Paseo skills")
                         .show(ui, p)
                         .clicked();
-                },
-            );
+            });
         });
+    };
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let mut tpui_card = |ui: &mut Ui| {
+            card(ui, p, |ui| {
+                skill_card_heading(ui, p, "TPUI skills", Icon::Monitor, p.accent_bright);
+                ui.label(muted(
+                    p,
+                    "Let agents create, color, and organize groups of open tabs.",
+                ));
+                skill_card_footer(ui, p, "This computer", p.accent_bright);
+                action.install_tpui_skills |=
+                    TextButton::new(ButtonKind::Primary, "Install TPUI skills")
+                        .show(ui, p)
+                        .clicked();
+            });
+        };
+        if ui.available_width() >= 530.0 {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.columns(2, |columns| {
+                tpui_card(&mut columns[0]);
+                paseo_card(&mut columns[1]);
+            });
+        } else {
+            tpui_card(ui);
+            ui.add_space(12.0);
+            paseo_card(ui);
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    paseo_card(ui);
+}
+
+fn skill_card_heading(ui: &mut Ui, p: &Palette, title: &str, icon: Icon, color: Color32) {
+    ui.horizontal(|ui| {
+        let size = ui_row(34.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), color.gamma_multiply(0.12));
+        paint_icon(ui, icon, rect.center(), ui_row(17.0), color);
+        ui.label(
+            RichText::new(title)
+                .font(ui_font(Weight::SemiBold, 16.0))
+                .color(p.foreground),
+        );
+        if matches!(icon, Icon::Monitor) && ui.available_width() >= ui_row(56.0) {
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui_row(54.0), ui_row(20.0)), Sense::hover());
+                for (index, color) in [
+                    crate::tabs_layout::TabGroupColor::Cyan,
+                    crate::tabs_layout::TabGroupColor::Purple,
+                    crate::tabs_layout::TabGroupColor::Amber,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let left = rect.left() + ui_row(index as f32 * 19.0);
+                    let tab = Rect::from_min_size(
+                        Pos2::new(left, rect.top()),
+                        Vec2::new(ui_row(16.0), rect.height()),
+                    );
+                    let tint = color.color(p.dark);
+                    ui.painter()
+                        .rect_filled(tab, CornerRadius::same(4), tint.gamma_multiply(0.14));
+                    let y = tab.bottom() - ui_row(2.0);
+                    ui.painter().hline(
+                        tab.x_range().shrink(ui_row(3.0)),
+                        y,
+                        Stroke::new(ui_row(1.5), tint),
+                    );
+                }
+            });
+        }
     });
+    ui.add_space(9.0);
+}
+
+fn skill_card_footer(ui: &mut Ui, p: &Palette, destination: &str, color: Color32) {
+    ui.add_space(12.0);
+    hairline(ui, p);
+    ui.add_space(9.0);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(8.0)), Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), ui_row(2.5), color);
+        ui.add(egui::Label::new(muted(p, destination)).truncate())
+            .on_hover_text(destination);
+    });
+    ui.add_space(9.0);
 }
 
 fn show_budgets_section(
