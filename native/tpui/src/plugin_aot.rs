@@ -2692,6 +2692,8 @@ struct AotPluginEntry {
     /// When a timer of the plugin is due.
     wake: Option<Instant>,
     last_run: Option<Instant>,
+    /// Answers that the plugin got right away while nobody looked at it, since its last long rest.
+    quick_answers: u8,
     /// How long the last run took.
     cost: Duration,
     /// Typed texts that the output does not show yet.
@@ -2713,6 +2715,7 @@ impl Default for AotPluginEntry {
             hurry: false,
             wake: None,
             last_run: None,
+            quick_answers: 0,
             cost: Duration::ZERO,
             typed: BTreeMap::new(),
             cached_checked: false,
@@ -2732,6 +2735,7 @@ impl AotPluginEntry {
         self.running = 0;
         self.wake = None;
         self.last_run = None;
+        self.quick_answers = 0;
         self.typed.clear();
     }
 
@@ -2755,7 +2759,9 @@ impl AotPluginEntry {
 }
 
 const MIN_REST: Duration = Duration::from_millis(250);
-const MAX_REST: Duration = Duration::from_secs(3);
+const MAX_REST: Duration = Duration::from_secs(60);
+/// How often a plugin that nobody looks at gets the answers to its requests right away.
+const QUICK_ANSWERS: u8 = 8;
 /// The stack of the plugin thread. Porffor recurses deeply for large plugins.
 #[cfg(target_os = "linux")]
 const PLUGIN_STACK: usize = 64 * 1024 * 1024;
@@ -2917,6 +2923,29 @@ fn newest_cached_so(cache_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
         }
     }
     best.map(|(_, p)| p)
+}
+
+/// The input of a plugin run as JSON. `versions` tells the plugin which parts are as they were.
+pub fn input_with_versions(root: &serde_json::Value) -> String {
+    const PARTS: [&str; 8] = [
+        "agents", "hosts", "projects", "queries", "settings", "settingsRevisions", "theme", "workspaces",
+    ];
+    let mut versions = serde_json::Map::new();
+    let mut text = String::from("{");
+    for (key, value) in root.as_object().into_iter().flatten() {
+        let value = value.to_string();
+        if PARTS.contains(&key.as_str()) {
+            versions.insert(key.clone(), format!("{:x}", hash_str(&value)).into());
+        }
+        text.push_str(&serde_json::Value::from(key.as_str()).to_string());
+        text.push(':');
+        text.push_str(&value);
+        text.push(',');
+    }
+    text.push_str("\"versions\":");
+    text.push_str(&serde_json::Value::from(versions).to_string());
+    text.push('}');
+    text
 }
 
 fn is_so_older_than_compiler(so_path: &Path) -> bool {
@@ -3236,6 +3265,23 @@ impl AotPluginHost {
         next
     }
 
+    /// How long the answers to a plugin's requests wait. The page on screen gets them at once, and
+    /// so do the first ones of any plugin, with which it fills its pages.
+    pub fn answer_wait(&mut self, plugin_id: &str, open: bool) -> Duration {
+        let Some(entry) = self.entries.get_mut(plugin_id) else {
+            return Duration::ZERO;
+        };
+        let rested = entry.last_run.map_or(Duration::MAX, |at| at.elapsed());
+        if open || rested >= MAX_REST {
+            entry.quick_answers = 0;
+        }
+        if open || entry.quick_answers < QUICK_ANSWERS {
+            entry.quick_answers += 1;
+            return Duration::ZERO;
+        }
+        entry.rest().saturating_sub(rested)
+    }
+
     /// Runs one loaded plugin with `input`, such as after a click or typed text.
     pub fn run_now(
         &mut self,
@@ -3381,6 +3427,35 @@ impl AotPluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_plugin_that_keeps_asking_waits_for_its_answers() {
+        let mut registry = AotPluginHost::default();
+        let entry = registry.entries.entry("a".into()).or_default();
+        entry.cost = Duration::from_millis(200);
+        entry.last_run = Some(Instant::now());
+        for _ in 0..QUICK_ANSWERS {
+            assert_eq!(registry.answer_wait("a", false), Duration::ZERO);
+        }
+        assert!(registry.answer_wait("a", false) > Duration::from_secs(3));
+        assert_eq!(registry.answer_wait("a", true), Duration::ZERO, "its page is on screen");
+        assert_eq!(registry.answer_wait("a", false), Duration::ZERO, "it was just looked at");
+        assert_eq!(registry.answer_wait("unknown", false), Duration::ZERO);
+    }
+
+    #[test]
+    fn versions_change_only_with_their_part() {
+        let read = |root: serde_json::Value| {
+            serde_json::from_str::<serde_json::Value>(&input_with_versions(&root)).unwrap()
+        };
+        let before = read(serde_json::json!({"agents": [1], "theme": {"a": "\"x\""}, "now": 1}));
+        let after = read(serde_json::json!({"agents": [2], "theme": {"a": "\"x\""}, "now": 2}));
+        assert_eq!(before["theme"], serde_json::json!({"a": "\"x\""}));
+        assert_eq!(before["versions"]["theme"], after["versions"]["theme"]);
+        assert_ne!(before["versions"]["agents"], after["versions"]["agents"]);
+        assert!(before["versions"].get("now").is_none());
+        assert_eq!(read(serde_json::json!({})), serde_json::json!({"versions": {}}));
+    }
 
     fn node(value: serde_json::Value) -> PluginUiNode {
         serde_json::from_value(value).expect("node")

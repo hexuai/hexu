@@ -1943,7 +1943,7 @@ impl AppState {
             };
             obj.insert("event".into(), ev_json);
         }
-        root.to_string()
+        crate::plugin_aot::input_with_versions(&root)
     }
 
     /// Dispatches an interactive UI event into a loaded AOT plugin and executes returned host effects.
@@ -2136,11 +2136,18 @@ impl AppState {
         } else if feed.stale {
             ctx.request_repaint_after(LEAST_WAIT - waited);
         }
+        let open = self.open_aot_screen_id().map(|(plugin_id, _)| plugin_id.to_owned());
         for (plugin_id, answers) in std::mem::take(&mut self.aot_answers) {
+            // A plugin that asks again after each answer would never pause.
+            let wait = self.aot_plugins.answer_wait(&plugin_id, open.as_deref() == Some(&plugin_id));
+            if wait > Duration::ZERO {
+                ctx.request_repaint_after(wait);
+                self.aot_answers.insert(plugin_id, answers);
+                continue;
+            }
             let input = self.build_aot_input_json(None, &answers);
             self.aot_plugins.run_now(&plugin_id, input.into(), None, ctx);
         }
-        let open = self.open_aot_screen_id().map(|(plugin_id, _)| plugin_id.to_owned());
         let input = &self.aot_feed.input;
         if let Some(wait) = self.aot_plugins.run_due(input, urgent, open.as_deref(), ctx) {
             ctx.request_repaint_after(wait);

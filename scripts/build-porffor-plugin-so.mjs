@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+const startedAt = new Date();
 const [, , inputPath, outputPath] = process.argv;
 if (!inputPath || !outputPath) {
   console.error("Usage: node scripts/build-porffor-plugin-so.mjs <input.tsx> <output.so>");
@@ -136,8 +137,23 @@ export function __flushTimers() {
   }
 }
 
+/**
+ * A part of the input that is as it was keeps its identity, so that what depends on it is not done
+ * again in each run.
+ */
+function __keepUnchanged(input, before) {
+  const versions = input.versions || {};
+  const known = before.versions || {};
+  const keys = Object.keys(versions);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (known[k] === versions[k] && before[k] !== undefined) input[k] = before[k];
+  }
+  return input;
+}
+
 export function __beginFrame(input) {
-  __hostInput = input || {};
+  __hostInput = __keepUnchanged(input || {}, __hostInput);
   __requestedSubscriptions.length = 0;
   __hostEffects.length = 0;
   __comboboxQueried = {};
@@ -350,25 +366,45 @@ export function useState(initial) {
   const hooks = __currentHooks();
   const idx = __hookCursor++;
   if (hooks.length <= idx) {
-    hooks.push(typeof initial === "function" ? initial() : initial);
+    const slot = { value: typeof initial === "function" ? initial() : initial, set: null };
+    slot.set = (next) => {
+      const value = typeof next === "function" ? next(slot.value) : next;
+      if (Object.is(value, slot.value)) return;
+      slot.value = value;
+      __stateChanged = true;
+    };
+    hooks.push(slot);
   }
-  const setState = (next) => {
-    hooks[idx] = typeof next === "function" ? next(hooks[idx]) : next;
-    __stateChanged = true;
-  };
-  return [hooks[idx], setState];
+  return [hooks[idx].value, hooks[idx].set];
 }
 export function useReducer(reducer, initialArg, init) {
   const [val, setVal] = useState(() => (typeof init === "function" ? init(initialArg) : initialArg));
-  return [val, (action) => setVal((prev) => reducer(prev, action))];
+  const latest = useRef(reducer);
+  latest.current = reducer;
+  const dispatch = useCallback((action) => setVal((prev) => latest.current(prev, action)), []);
+  return [val, dispatch];
 }
-export function useMemo(fn, _deps) { return fn(); }
-export function useCallback(fn, _deps) { return fn; }
+export function useMemo(fn, deps) {
+  const hooks = __currentHooks();
+  const idx = __hookCursor++;
+  if (hooks.length > idx && !__depsChanged(hooks[idx].deps, deps)) return hooks[idx].value;
+  const slot = { deps: deps ? deps.slice() : null, value: undefined };
+  if (hooks.length <= idx) hooks.push(slot);
+  else hooks[idx] = slot;
+  try {
+    slot.value = fn();
+  } catch (e) {
+    slot.deps = null;
+    throw e;
+  }
+  return slot.value;
+}
+export function useCallback(fn, deps) { return useMemo(() => fn, deps); }
 function __depsChanged(prev, next) {
   if (!prev || !next) return true;
   if (prev.length !== next.length) return true;
   for (let i = 0; i < prev.length; i++) {
-    if (prev[i] !== next[i]) return true;
+    if (!Object.is(prev[i], next[i])) return true;
   }
   return false;
 }
@@ -1314,14 +1350,13 @@ export function openExternalUrl(url) {
   return syncPromise(undefined);
 }
 
-export function useToast() {
-  return {
-    show(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-    success(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-    error(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-    info(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-  };
-}
+const __toastApi = {
+  show(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
+  success(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
+  error(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
+  info(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
+};
+export function useToast() { return __toastApi; }
 
 export function useWindowDimensions() {
   const w = (__hostInput.layout && typeof __hostInput.layout.width === "number" && __hostInput.layout.width > 0)
@@ -1650,12 +1685,11 @@ export function useSubscription(def, input, onEvent) {
   return { status: "connecting" };
 }
 
+const __rpcs = {};
 export function useRpc(def) {
   const name = (def && def.name) || "";
   const data = __lastAnswers[name];
-  const invoke = (input) => {
-    return __call(name, input);
-  };
+  const invoke = __rpcs[name] || (__rpcs[name] = (input) => __call(name, input));
   invoke.invoke = invoke;
   invoke.status = data !== undefined ? "success" : "idle";
   invoke.data = data;
@@ -1771,7 +1805,8 @@ export function useWorkspaceLayout() {
     : 1280;
   return { compact: !!(w < 640 || (__hostInput.layout && __hostInput.layout.compact)), width: w, height: 820 };
 }
-export function useModal() { return { open: () => {}, close: () => {} }; }
+const __modalApi = { open: () => {}, close: () => {} };
+export function useModal() { return __modalApi; }
 export function useComposer() {
   const aid = __hostInput.agentId || "";
   const agent = (aid && __hostInput.agents && __hostInput.agents[aid]) || __hostInput.agent || { id: aid, provider: "", metadata: {} };
@@ -1784,12 +1819,19 @@ export function useComposer() {
     agent,
   };
 }
+const __noHosts = [];
 export function useHosts() {
-  return __hostInput.hosts || [];
+  return __hostInput.hosts || __noHosts;
 }
 export function usePaseo() {
+  if (!__paseoApi) __paseoApi = __createPaseoApi();
+  __paseoApi.hosts = useHosts();
+  return __paseoApi;
+}
+let __paseoApi = null;
+function __createPaseoApi() {
   return {
-    hosts: __hostInput.hosts || [],
+    hosts: __noHosts,
     agents: {
       list: () => {
         const map = __hostInput.agents || {};
@@ -2141,8 +2183,8 @@ function renderComponent(surfaceKey, Comp, props) {
       __beginSurface(surfaceKey);
       tree = __renderElement(Comp(props));
       if (Array.isArray(tree)) tree = { kind: "vstack", children: tree };
-      const ranEffects = __runEffects();
-      if (!ranEffects && !__didSubTrigger()) break;
+      __runEffects();
+      if (!__takeStateChanged() && !__didSubTrigger()) break;
     }
     __endSurface(surfaceKey);
     return tree || null;
@@ -2729,6 +2771,8 @@ void paseo_plugin_free(char* ptr) {
     { stdio: "inherit" },
   );
 
+  // tpui compares this time with the one of this script, which can change during the build.
+  fs.utimesSync(absOut, startedAt, startedAt);
   const stat = fs.statSync(absOut);
   console.log(`Built ${absOut} (${(stat.size / 1024).toFixed(1)} KB)`);
 } finally {
