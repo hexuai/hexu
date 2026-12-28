@@ -1,10 +1,12 @@
 use crate::config::WorkspaceNames;
 use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
-use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name};
+use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name_cow};
 use crate::subagents::parent_id;
 use crate::theme::identity_color;
 use egui::Color32;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 const HOST_KEY_PREFIX: &str = "host:";
 pub const OWN_HOST_SCOPE: &str = "own-host";
@@ -26,10 +28,6 @@ pub enum SidebarRowKind {
         label: String,
         /// Pre-formatted item count badge.
         count_label: String,
-        /// Every workspace in the group and nested groups inside it.
-        workspace_ids: Vec<String>,
-        /// Every agent in the group (used in agent-only fallback mode).
-        agent_ids: Vec<String>,
         /// Whether this group is currently folded.
         collapsed: bool,
         /// Pre-computed `(fill_color, initial)` for project headers (`None` for Pinned/Status).
@@ -47,7 +45,7 @@ pub enum SidebarRowKind {
         /// Pre-computed display title.
         title: String,
         /// Pre-computed truncated meta line (branch / agent count / provider).
-        meta: String,
+        meta: Cow<'static, str>,
         /// Pre-computed project identity color.
         identity_color: Color32,
         /// Pre-computed project identity initial.
@@ -89,6 +87,32 @@ pub enum SidebarRowKind {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutKey {
+    row_h_bits: u32,
+    header_h_bits: u32,
+    row_spacing_bits: u32,
+    group_gap_bits: u32,
+    tail_pad_bits: u32,
+}
+
+/// Pre-computed row geometry for O(log R + visible) virtualized sidebar rendering.
+#[derive(Clone, Debug)]
+pub struct SidebarLayout {
+    key: LayoutKey,
+    pub row_tops: Vec<f32>,
+    pub row_bottoms: Vec<f32>,
+    pub total: f32,
+}
+
+/// Location of a workspace row inside a contiguous sorted slice of `SidebarTree::rows`.
+#[derive(Clone, Debug)]
+pub struct WorkspaceRowLoc {
+    range: Range<usize>,
+    row_idx: usize,
+    inside_project_group: bool,
+}
+
 /// Zero-allocation-per-frame cached sidebar tree.
 ///
 /// Rebuilds the flat `Vec<SidebarRow>` only when marked dirty or when the
@@ -98,6 +122,13 @@ pub struct SidebarTree {
     rows: Vec<SidebarRow>,
     fingerprint: Option<u64>,
     dirty: bool,
+    /// Parent collapse key for nested project groups (used for folded CPU rollup).
+    project_parents: HashMap<String, String>,
+    /// Contiguous workspace-row slices per group (populated when `!show_agents` and no filter)
+    /// for O(log(W/P)) incremental workspace updates.
+    ws_group_ranges: HashMap<String, (Range<usize>, bool)>,
+    /// Cached vertical row layout for O(log R) viewport binary search.
+    layout: Option<SidebarLayout>,
 }
 
 impl SidebarTree {
@@ -107,6 +138,281 @@ impl SidebarTree {
 
     pub fn rows(&self) -> &[SidebarRow] {
         &self.rows
+    }
+
+    /// Returns `(&[SidebarRow], &SidebarLayout)` with cached geometry for O(log R) viewport culling.
+    pub fn rows_and_layout(
+        &mut self,
+        row_h: f32,
+        header_h: f32,
+        row_spacing: f32,
+        group_gap: f32,
+        tail_pad: f32,
+    ) -> (&[SidebarRow], &SidebarLayout) {
+        let _ = self.layout_for(row_h, header_h, row_spacing, group_gap, tail_pad);
+        (&self.rows, self.layout.as_ref().expect("layout initialized"))
+    }
+
+    /// Returns cached row tops/bottoms/total height for the current row geometry.
+    pub fn layout_for(
+        &mut self,
+        row_h: f32,
+        header_h: f32,
+        row_spacing: f32,
+        group_gap: f32,
+        tail_pad: f32,
+    ) -> &SidebarLayout {
+        let key = LayoutKey {
+            row_h_bits: row_h.to_bits(),
+            header_h_bits: header_h.to_bits(),
+            row_spacing_bits: row_spacing.to_bits(),
+            group_gap_bits: group_gap.to_bits(),
+            tail_pad_bits: tail_pad.to_bits(),
+        };
+        if self.layout.as_ref().is_none_or(|l| l.key != key || l.row_tops.len() != self.rows.len()) {
+            let mut row_tops = Vec::with_capacity(self.rows.len());
+            let mut row_bottoms = Vec::with_capacity(self.rows.len());
+            let mut y = 0.0_f32;
+            for row in &self.rows {
+                let (gap, h) = match &row.kind {
+                    SidebarRowKind::GroupHeader { has_top_gap, .. } => {
+                        (if *has_top_gap { group_gap } else { 0.0 }, header_h)
+                    }
+                    SidebarRowKind::Workspace { .. } | SidebarRowKind::Agent { .. } => (0.0, row_h),
+                };
+                y += gap;
+                row_tops.push(y);
+                row_bottoms.push(y + h);
+                y += h + row_spacing;
+            }
+            self.layout = Some(SidebarLayout {
+                key,
+                row_tops,
+                row_bottoms,
+                total: y + tail_pad,
+            });
+        }
+        self.layout.as_ref().expect("layout initialized")
+    }
+
+    /// Locates an existing workspace row in O(log(W/P)) before mutating `state.workspaces`.
+    pub fn locate_workspace_for_update(
+        &self,
+        state: &AppState,
+        ws_id: &str,
+    ) -> Option<WorkspaceRowLoc> {
+        if self.dirty
+            || self.fingerprint.is_none()
+            || state.config.sidebar_show_agents
+            || !state.sidebar_filter.trim().is_empty()
+        {
+            return None;
+        }
+        let ws = state.workspaces.get(ws_id)?;
+        let group_key: Cow<'_, str> = match state.sidebar_grouping {
+            SidebarGrouping::Flat => Cow::Borrowed(""),
+            SidebarGrouping::ByStatus => Cow::Borrowed(match status_bucket(state.workspace_status(ws_id)) {
+                0 => "Needs attention",
+                1 => "Running",
+                _ => "Idle",
+            }),
+            SidebarGrouping::ByProject => {
+                if state.workspace_is_pinned(ws_id) {
+                    Cow::Borrowed("Pinned")
+                } else {
+                    let has_project = ws.project_id.as_deref().is_some_and(|p| !p.is_empty())
+                        || ws.project_root_path.as_deref().is_some_and(|p| !p.is_empty());
+                    if !has_project {
+                        Cow::Borrowed("Other workspaces")
+                    } else {
+                        workspace_collapse_key(state, ws)
+                    }
+                }
+            }
+        };
+        let &(ref range, inside_project_group) = self.ws_group_ranges.get(group_key.as_ref())?;
+        let slice = self.rows.get(range.clone())?;
+        let rel = slice
+            .binary_search_by(|row| match &row.kind {
+                SidebarRowKind::Workspace { workspace_id, .. } => {
+                    state.compare_workspace_ids(workspace_id, ws_id)
+                }
+                _ => std::cmp::Ordering::Less,
+            })
+            .ok()?;
+        Some(WorkspaceRowLoc {
+            range: range.clone(),
+            row_idx: range.start + rel,
+            inside_project_group,
+        })
+    }
+
+    /// Completes an in-place workspace row update after `state.workspaces` and `sorted_workspace_ids`
+    /// have been updated. Returns `false` if a full rebuild is needed (e.g. status bucket changed).
+    pub fn finish_workspace_update(
+        &mut self,
+        state: &AppState,
+        ws_id: &str,
+        old_status: AgentStatus,
+        new_status: AgentStatus,
+        loc: WorkspaceRowLoc,
+    ) -> bool {
+        if state.sidebar_grouping == SidebarGrouping::ByStatus
+            && status_bucket(old_status) != status_bucket(new_status)
+        {
+            return false;
+        }
+        let Some(ws) = state.workspaces.get(ws_id) else {
+            return false;
+        };
+        if loc.range.end > self.rows.len() || loc.row_idx < loc.range.start || loc.row_idx >= loc.range.end {
+            return false;
+        }
+        let agents = state.agents_in(ws_id);
+        let meta = build_workspace_meta(state, ws, agents, loc.inside_project_group);
+        let name = ws.sidebar_name(state.config.workspace_names);
+        let title_str = if loc.inside_project_group || !is_main_name(name) {
+            name
+        } else {
+            ws.effective_project_name()
+        };
+        if let SidebarRowKind::Workspace {
+            workspace_id,
+            title,
+            meta: row_meta,
+            agent_count,
+            ..
+        } = &mut self.rows[loc.row_idx].kind
+        {
+            if workspace_id != ws_id {
+                return false;
+            }
+            if title != title_str {
+                title.clear();
+                title.push_str(title_str);
+            }
+            *row_meta = meta;
+            *agent_count = agents.len();
+        } else {
+            return false;
+        }
+        // Reposition within the contiguous group slice via O(log(W/P)) binary search + single rotate.
+        let slice = &mut self.rows[loc.range.clone()];
+        let rel = loc.row_idx - loc.range.start;
+        let cmp_row = |row: &SidebarRow| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id, .. } => {
+                state.compare_workspace_ids(workspace_id, ws_id)
+            }
+            _ => std::cmp::Ordering::Less,
+        };
+        if rel > 0 && cmp_row(&slice[rel - 1]) == std::cmp::Ordering::Greater {
+            let new_rel = slice[..rel].partition_point(|r| cmp_row(r) == std::cmp::Ordering::Less);
+            slice[new_rel..=rel].rotate_right(1);
+        } else if rel + 1 < slice.len() && cmp_row(&slice[rel + 1]) == std::cmp::Ordering::Less {
+            let offset = slice[rel + 1..].partition_point(|r| cmp_row(r) == std::cmp::Ordering::Less);
+            slice[rel..=rel + offset].rotate_left(1);
+        }
+        true
+    }
+
+    /// Computes per-group CPU totals only when `busy_workspaces` or `busy_agents` is non-empty.
+    pub fn compute_group_busy(&self, state: &AppState) -> HashMap<String, f32> {
+        let mut sums: HashMap<String, f32> = HashMap::new();
+        let filter_trimmed = state.sidebar_filter.trim();
+        let has_filter = !filter_trimmed.is_empty();
+        let filter_lower = if has_filter {
+            filter_trimmed.to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        if !state.workspaces.is_empty() || !state.empty_projects.is_empty() {
+            if state.busy_workspaces.is_empty() {
+                return sums;
+            }
+            for (ws_id, &cpu) in &state.busy_workspaces {
+                let Some(ws) = state.workspaces.get(ws_id) else {
+                    continue;
+                };
+                if has_filter
+                    && !ws.matches(&filter_lower)
+                    && state.workspace_agents_matching(ws_id, &filter_lower).is_empty()
+                {
+                    continue;
+                }
+                let key: Cow<'_, str> = match state.sidebar_grouping {
+                    SidebarGrouping::Flat => continue,
+                    SidebarGrouping::ByStatus => Cow::Borrowed(match status_bucket(state.workspace_status(ws_id)) {
+                        0 => "Needs attention",
+                        1 => "Running",
+                        _ => "Idle",
+                    }),
+                    SidebarGrouping::ByProject => {
+                        if state.workspace_is_pinned(ws_id) {
+                            Cow::Borrowed("Pinned")
+                        } else {
+                            let has_project = ws.project_id.as_deref().is_some_and(|p| !p.is_empty())
+                                || ws.project_root_path.as_deref().is_some_and(|p| !p.is_empty());
+                            if !has_project {
+                                Cow::Borrowed("Other workspaces")
+                            } else {
+                                workspace_collapse_key(state, ws)
+                            }
+                        }
+                    }
+                };
+                let mut cur = key.as_ref();
+                loop {
+                    *sums.entry(cur.to_owned()).or_insert(0.0) += cpu;
+                    match self.project_parents.get(cur) {
+                        Some(parent) => cur = parent.as_str(),
+                        None => break,
+                    }
+                }
+            }
+        } else if !state.busy_agents.is_empty() {
+            let nested = state.use_builtin_nested_workspaces();
+            for (agent_id, &cpu) in &state.busy_agents {
+                let Some(entry) = state.agents.get(agent_id) else {
+                    continue;
+                };
+                if has_filter && !entry.title_lower.contains(&filter_lower) {
+                    continue;
+                }
+                let key: Cow<'_, str> = match state.sidebar_grouping {
+                    SidebarGrouping::Flat => continue,
+                    SidebarGrouping::ByStatus => Cow::Borrowed(match status_bucket(state.agent_status(agent_id)) {
+                        0 => "Needs attention",
+                        1 => "Running",
+                        _ => "Idle",
+                    }),
+                    SidebarGrouping::ByProject => {
+                        if state.pinned_ids.contains(agent_id) {
+                            Cow::Borrowed("Pinned")
+                        } else if !nested {
+                            Cow::Borrowed(entry.project_label.as_str())
+                        } else {
+                            let (scope, norm_dir) = project_location(entry);
+                            if norm_dir.is_empty() {
+                                Cow::Borrowed(entry.project_label.as_str())
+                            } else if scope == OWN_HOST_SCOPE {
+                                Cow::Owned(norm_dir)
+                            } else {
+                                Cow::Owned(format!("{HOST_KEY_PREFIX}{scope}:{norm_dir}"))
+                            }
+                        }
+                    }
+                };
+                let mut cur = key.as_ref();
+                loop {
+                    *sums.entry(cur.to_owned()).or_insert(0.0) += cpu;
+                    match self.project_parents.get(cur) {
+                        Some(parent) => cur = parent.as_str(),
+                        None => break,
+                    }
+                }
+            }
+        }
+        sums
     }
 
     /// Count of primary items (workspaces when present, else agents in fallback mode).
@@ -149,10 +455,15 @@ impl SidebarTree {
 
     fn rebuild(&mut self, state: &AppState, nested: bool) {
         self.rows.clear();
+        self.project_parents.clear();
+        self.ws_group_ranges.clear();
+        self.layout = None;
 
         if !state.workspaces.is_empty() || !state.empty_projects.is_empty() {
+            self.rows.reserve(state.sorted_workspace_ids.len() + 32);
             self.rebuild_from_workspaces(state, nested);
         } else {
+            self.rows.reserve(state.listed_agent_ids.len() + 32);
             self.rebuild_from_agents(state, nested);
         }
     }
@@ -183,12 +494,16 @@ impl SidebarTree {
 
         match state.sidebar_grouping {
             SidebarGrouping::Flat => {
+                let start = self.rows.len();
                 let ids: Vec<&String> = state
                     .sorted_workspace_ids
                     .iter()
                     .filter(|id| matches_ws(id))
                     .collect();
-                self.push_workspace_rows(state, &ids, false, 0);
+                self.push_workspace_rows(state, &ids, false, 0, None, None);
+                if !has_filter && !state.config.sidebar_show_agents {
+                    self.ws_group_ranges.insert(String::new(), (start..self.rows.len(), false));
+                }
             }
             SidebarGrouping::ByStatus => {
                 let buckets = [
@@ -214,8 +529,6 @@ impl SidebarTree {
                             collapse_key: label.to_owned(),
                             label: label.to_owned(),
                             count_label: bucket_ids.len().to_string(),
-                            workspace_ids: owned(&bucket_ids),
-                            agent_ids: Vec::new(),
                             collapsed,
                             identity: None,
                             project_root: None,
@@ -225,7 +538,11 @@ impl SidebarTree {
                     });
                     first_section = false;
                     if !collapsed {
-                        self.push_workspace_rows(state, &bucket_ids, false, 0);
+                        let start = self.rows.len();
+                        self.push_workspace_rows(state, &bucket_ids, false, 0, None, None);
+                        if !has_filter && !state.config.sidebar_show_agents {
+                            self.ws_group_ranges.insert(label.to_owned(), (start..self.rows.len(), false));
+                        }
                     }
                 }
             }
@@ -246,8 +563,6 @@ impl SidebarTree {
                             collapse_key: "Pinned".to_owned(),
                             label: "Pinned".to_owned(),
                             count_label: pinned_ids.len().to_string(),
-                            workspace_ids: owned(&pinned_ids),
-                            agent_ids: Vec::new(),
                             collapsed,
                             identity: None,
                             project_root: None,
@@ -257,7 +572,11 @@ impl SidebarTree {
                     });
                     first_section = false;
                     if !collapsed {
-                        self.push_workspace_rows(state, &pinned_ids, false, 1);
+                        let start = self.rows.len();
+                        self.push_workspace_rows(state, &pinned_ids, false, 1, Some(true), None);
+                        if !has_filter && !state.config.sidebar_show_agents {
+                            self.ws_group_ranges.insert("Pinned".to_owned(), (start..self.rows.len(), false));
+                        }
                     }
                 }
 
@@ -277,7 +596,7 @@ impl SidebarTree {
     ) where
         F: Fn(&str) -> bool,
     {
-        let mut group_map: HashMap<(String, String), usize> = HashMap::new();
+        let mut group_map: HashMap<String, usize> = HashMap::new();
         let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
         let mut unowned: Vec<&String> = Vec::new();
 
@@ -294,12 +613,13 @@ impl SidebarTree {
                 unowned.push(id);
                 continue;
             }
-            let (key, label, norm_dir, collapse_key) = workspace_project_identity(state, ws);
-            if let Some(&idx) = group_map.get(&key) {
+            let key = workspace_group_key(state, ws);
+            if let Some(&idx) = group_map.get(key.as_ref()) {
                 projects[idx].item_ids.push(id);
             } else {
+                let (label, norm_dir, collapse_key) = workspace_project_meta(state, ws);
                 let idx = projects.len();
-                group_map.insert(key, idx);
+                group_map.insert(key.into_owned(), idx);
                 projects.push(ProjectGroup {
                     label,
                     main_dir: None,
@@ -315,16 +635,13 @@ impl SidebarTree {
         if !has_filter {
             for prj in &state.empty_projects {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
-                let key = (OWN_HOST_SCOPE.to_owned(), prj.project_id.clone());
-                let dir_key = (!norm_dir.is_empty())
-                    .then(|| (OWN_HOST_SCOPE.to_owned(), norm_dir.clone()));
-                if group_map.contains_key(&key)
-                    || dir_key.as_ref().is_some_and(|k| group_map.contains_key(k))
+                if group_map.contains_key(prj.project_id.as_str())
+                    || (!norm_dir.is_empty() && group_map.contains_key(norm_dir.as_str()))
                 {
                     continue;
                 }
                 let idx = projects.len();
-                group_map.insert(key, idx);
+                group_map.insert(prj.project_id.clone(), idx);
                 let collapse_key = if !prj.project_id.is_empty() {
                     format!("prj:{}", prj.project_id)
                 } else if !norm_dir.is_empty() {
@@ -357,9 +674,8 @@ impl SidebarTree {
             (0..projects.len()).map(|i| (i, 0u8)).collect()
         };
 
-        // Roll up workspace IDs to ancestors for folded counts & CPU aggregation.
-        let mut subtree_ids: Vec<Vec<String>> =
-            projects.iter().map(|p| owned(&p.item_ids)).collect();
+        // Roll up workspace counts (and parent links for folded CPU aggregation) without cloning IDs.
+        let mut subtree_counts: Vec<usize> = projects.iter().map(|p| p.item_ids.len()).collect();
         let mut depth_stack: Vec<(usize, u8)> = Vec::new();
         let mut parent_of = vec![None; projects.len()];
         for &(proj_idx, depth) in &ordered_nodes {
@@ -372,13 +688,16 @@ impl SidebarTree {
             }
             if let Some(&(parent_idx, _)) = depth_stack.last() {
                 parent_of[proj_idx] = Some(parent_idx);
+                self.project_parents.insert(
+                    projects[proj_idx].collapse_key.clone(),
+                    projects[parent_idx].collapse_key.clone(),
+                );
             }
             depth_stack.push((proj_idx, depth));
         }
         for &(proj_idx, _) in ordered_nodes.iter().rev() {
             if let Some(p_idx) = parent_of[proj_idx] {
-                let ids = subtree_ids[proj_idx].clone();
-                subtree_ids[p_idx].extend(ids);
+                subtree_counts[p_idx] += subtree_counts[proj_idx];
             }
         }
 
@@ -393,7 +712,7 @@ impl SidebarTree {
             let proj = &projects[proj_idx];
             let collapsed = is_folded(state, &proj.collapse_key);
             let display_count = if collapsed {
-                subtree_ids[proj_idx].len()
+                subtree_counts[proj_idx]
             } else {
                 proj.item_ids.len()
             };
@@ -404,8 +723,6 @@ impl SidebarTree {
                     collapse_key: proj.collapse_key.clone(),
                     label: proj.label.clone(),
                     count_label: display_count.to_string(),
-                    workspace_ids: std::mem::take(&mut subtree_ids[proj_idx]),
-                    agent_ids: Vec::new(),
                     collapsed,
                     identity: Some((id_color, id_char)),
                     project_root: (!proj.norm_dir.is_empty()).then(|| proj.norm_dir.clone()),
@@ -418,7 +735,19 @@ impl SidebarTree {
                 hidden_above_depth = Some(depth);
                 continue;
             }
-            self.push_workspace_rows(state, &proj.item_ids, true, depth.saturating_add(1));
+            let start = self.rows.len();
+            self.push_workspace_rows(
+                state,
+                &proj.item_ids,
+                true,
+                depth.saturating_add(1),
+                Some(false),
+                Some((id_color, id_char)),
+            );
+            if !has_filter && !state.config.sidebar_show_agents {
+                self.ws_group_ranges
+                    .insert(proj.collapse_key.clone(), (start..self.rows.len(), true));
+            }
         }
 
         if !unowned.is_empty() {
@@ -429,8 +758,6 @@ impl SidebarTree {
                     collapse_key: label.to_owned(),
                     label: label.to_owned(),
                     count_label: unowned.len().to_string(),
-                    workspace_ids: owned(&unowned),
-                    agent_ids: Vec::new(),
                     collapsed,
                     identity: None,
                     project_root: None,
@@ -439,7 +766,12 @@ impl SidebarTree {
                 },
             });
             if !collapsed {
-                self.push_workspace_rows(state, &unowned, false, 1);
+                let start = self.rows.len();
+                self.push_workspace_rows(state, &unowned, false, 1, Some(false), None);
+                if !has_filter && !state.config.sidebar_show_agents {
+                    self.ws_group_ranges
+                        .insert(label.to_owned(), (start..self.rows.len(), false));
+                }
             }
         }
     }
@@ -450,6 +782,8 @@ impl SidebarTree {
         ids: &[&String],
         inside_project_group: bool,
         guide_depth: u8,
+        known_pinned: Option<bool>,
+        group_identity: Option<(Color32, char)>,
     ) {
         let show_agents = state.config.sidebar_show_agents;
         let show_subagents = state.lists_subagents();
@@ -457,31 +791,47 @@ impl SidebarTree {
             let Some(ws) = state.workspaces.get(ws_id) else {
                 continue;
             };
-            let agents = state.workspace_agents(ws_id);
+            let agents = state.agents_in(ws_id);
             let agent_count = agents.len();
-            let collapse_key = format!("ws:{ws_id}");
-            let below = state.agents_below(ws, &agents, show_subagents);
-            let expandable = show_agents && !below.is_empty();
-            let below_subagent = state.agent_in_row(ws, &agents).is_some();
-            let collapsed = expandable && is_folded(state, &collapse_key);
+            let (below, expandable, below_subagent, collapse_key, collapsed) = if show_agents {
+                let below = state.agents_below(ws, agents, show_subagents);
+                let expandable = !below.is_empty();
+                let below_subagent = expandable && state.agent_in_row(ws, agents).is_some();
+                let collapse_key = if expandable {
+                    format!("ws:{ws_id}")
+                } else {
+                    String::new()
+                };
+                let collapsed = expandable && is_folded(state, &collapse_key);
+                (below, expandable, below_subagent, collapse_key, collapsed)
+            } else {
+                (&[][..], false, false, String::new(), false)
+            };
 
-            let project_name = ws.effective_project_name();
-            let meta = build_workspace_meta(state, ws, &agents, inside_project_group);
+            let meta = build_workspace_meta(state, ws, agents, inside_project_group);
             let name = ws.sidebar_name(state.config.workspace_names);
             let title = if inside_project_group || !is_main_name(name) {
                 name
             } else {
                 ws.effective_project_name()
             };
+            let (id_color, id_initial) = match group_identity {
+                Some(pair) => pair,
+                None => {
+                    let project_name = ws.effective_project_name();
+                    (identity_color(project_name), identity_initial(project_name))
+                }
+            };
+            let pinned = known_pinned.unwrap_or_else(|| state.workspace_is_pinned(ws_id));
 
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::Workspace {
                     workspace_id: ws.id.clone(),
                     title: title.to_owned(),
                     meta,
-                    identity_color: identity_color(project_name),
-                    identity_initial: identity_initial(project_name),
-                    pinned: state.workspace_is_pinned(ws_id),
+                    identity_color: id_color,
+                    identity_initial: id_initial,
+                    pinned,
                     inside_project_group,
                     guide_depth,
                     expandable,
@@ -582,8 +932,6 @@ impl SidebarTree {
                             collapse_key: label.to_owned(),
                             label: label.to_owned(),
                             count_label: bucket_ids.len().to_string(),
-                            workspace_ids: Vec::new(),
-                            agent_ids: owned(&bucket_ids),
                             collapsed,
                             identity: None,
                             project_root: None,
@@ -616,8 +964,6 @@ impl SidebarTree {
                             collapse_key: "Pinned".to_owned(),
                             label: "Pinned".to_owned(),
                             count_label: pinned_ids.len().to_string(),
-                            workspace_ids: Vec::new(),
-                            agent_ids: owned(&pinned_ids),
                             collapsed,
                             identity: None,
                             project_root: None,
@@ -672,8 +1018,6 @@ impl SidebarTree {
                     collapse_key: project_name.to_owned(),
                     label: project_name.to_owned(),
                     count_label: ids.len().to_string(),
-                    workspace_ids: Vec::new(),
-                    agent_ids: owned(&ids),
                     collapsed,
                     identity: Some((id_color, id_char)),
                     project_root: None,
@@ -757,8 +1101,7 @@ impl SidebarTree {
 
         let nested_nodes = nest_projects(&projects);
 
-        let mut subtree_ids: Vec<Vec<String>> =
-            projects.iter().map(|p| owned(&p.item_ids)).collect();
+        let mut subtree_counts: Vec<usize> = projects.iter().map(|p| p.item_ids.len()).collect();
         let mut depth_stack: Vec<(usize, u8)> = Vec::new();
         let mut parent_of = vec![None; projects.len()];
         for &(proj_idx, depth) in &nested_nodes {
@@ -771,13 +1114,16 @@ impl SidebarTree {
             }
             if let Some(&(parent_idx, _)) = depth_stack.last() {
                 parent_of[proj_idx] = Some(parent_idx);
+                self.project_parents.insert(
+                    projects[proj_idx].collapse_key.clone(),
+                    projects[parent_idx].collapse_key.clone(),
+                );
             }
             depth_stack.push((proj_idx, depth));
         }
         for &(proj_idx, _) in nested_nodes.iter().rev() {
             if let Some(p_idx) = parent_of[proj_idx] {
-                let ids = subtree_ids[proj_idx].clone();
-                subtree_ids[p_idx].extend(ids);
+                subtree_counts[p_idx] += subtree_counts[proj_idx];
             }
         }
 
@@ -795,7 +1141,7 @@ impl SidebarTree {
             let proj = &projects[proj_idx];
             let collapsed = is_folded(state, &proj.collapse_key);
             let display_count = if collapsed {
-                subtree_ids[proj_idx].len()
+                subtree_counts[proj_idx]
             } else {
                 proj.item_ids.len()
             };
@@ -811,8 +1157,6 @@ impl SidebarTree {
                     collapse_key: proj.collapse_key.clone(),
                     label: folder.unwrap_or(&proj.label).to_owned(),
                     count_label: display_count.to_string(),
-                    workspace_ids: Vec::new(),
-                    agent_ids: std::mem::take(&mut subtree_ids[proj_idx]),
                     collapsed,
                     identity: Some((id_color, id_char)),
                     project_root: (!proj.norm_dir.is_empty()).then(|| proj.norm_dir.clone()),
@@ -854,10 +1198,56 @@ impl SidebarTree {
     }
 }
 
-fn workspace_project_identity(
+fn workspace_group_key<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> Cow<'a, str> {
+    if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
+        return Cow::Borrowed(pid);
+    }
+    let project_desc = ws
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.projects.get(pid));
+    let raw_root = project_desc
+        .map(|p| p.project_root_path.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| ws.project_root_path.as_deref().filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let norm_dir = normalize_folder_path_cow(raw_root);
+    if !norm_dir.is_empty() {
+        return norm_dir;
+    }
+    let label = project_desc
+        .map(|p| p.effective_name())
+        .unwrap_or_else(|| ws.effective_project_name());
+    Cow::Owned(format!("label:{label}"))
+}
+
+fn workspace_collapse_key<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> Cow<'a, str> {
+    if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
+        return Cow::Owned(format!("prj:{pid}"));
+    }
+    let project_desc = ws
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.projects.get(pid));
+    let raw_root = project_desc
+        .map(|p| p.project_root_path.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| ws.project_root_path.as_deref().filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let norm_dir = normalize_folder_path_cow(raw_root);
+    if !norm_dir.is_empty() {
+        return norm_dir;
+    }
+    let label = project_desc
+        .map(|p| p.effective_name())
+        .unwrap_or_else(|| ws.effective_project_name());
+    Cow::Borrowed(label)
+}
+
+fn workspace_project_meta(
     state: &AppState,
     ws: &WorkspaceDescriptor,
-) -> ((String, String), String, String, String) {
+) -> (String, String, String) {
     let project_desc = ws
         .project_id
         .as_deref()
@@ -872,14 +1262,14 @@ fn workspace_project_identity(
         .map(|p| p.effective_name().to_owned())
         .unwrap_or_else(|| ws.effective_project_name().to_owned());
 
-    let (group_id, collapse_key) = if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
-        (pid.to_owned(), format!("prj:{pid}"))
+    let collapse_key = if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
+        format!("prj:{pid}")
     } else if !norm_dir.is_empty() {
-        (norm_dir.clone(), norm_dir.clone())
+        norm_dir.clone()
     } else {
-        (format!("label:{label}"), label.clone())
+        label.clone()
     };
-    ((OWN_HOST_SCOPE.to_owned(), group_id), label, norm_dir, collapse_key)
+    (label, norm_dir, collapse_key)
 }
 
 fn build_workspace_meta(
@@ -887,17 +1277,56 @@ fn build_workspace_meta(
     ws: &WorkspaceDescriptor,
     agents: &[String],
     inside_project_group: bool,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if !inside_project_group {
+) -> Cow<'static, str> {
+    let first: Option<&str> = if !inside_project_group {
         let name = ws.sidebar_name(state.config.workspace_names);
-        parts.push(if is_main_name(name) { name } else { ws.effective_project_name() }.to_owned());
+        Some(if is_main_name(name) { name } else { ws.effective_project_name() })
+    } else {
+        None
+    };
+    let branch: Option<&str> = if state.config.workspace_names == WorkspaceNames::Title {
+        ws.telling_branch()
+    } else {
+        None
+    };
+    let summary = state.agents_summary_cow(agents);
+
+    // Zero-allocation fast path when inside a project group with no branch and a built-in provider.
+    if first.is_none() && branch.is_none() {
+        return match summary {
+            None => Cow::Borrowed(""),
+            Some(Cow::Borrowed(s)) if s.len() <= MAX_META_CHARS => {
+                // Borrowed from `state.providers` or static; check if static via `provider_label_cow`
+                // or copy only when custom provider label.
+                if let [id] = agents
+                    && state.providers.is_empty()
+                {
+                    return crate::state::provider_label_cow(&state.agents[id].snapshot.provider);
+                }
+                Cow::Owned(s.to_owned())
+            }
+            Some(Cow::Owned(mut s)) => {
+                truncate_chars_in_place(&mut s, MAX_META_CHARS);
+                Cow::Owned(s)
+            }
+            Some(Cow::Borrowed(s)) => Cow::Owned(truncate_chars(s, MAX_META_CHARS)),
+        };
     }
-    if state.config.workspace_names == WorkspaceNames::Title {
-        parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+
+    let summary_ref = summary.as_deref();
+    let cap = first.map_or(0, str::len)
+        + branch.map_or(0, str::len)
+        + summary_ref.map_or(0, str::len)
+        + 8;
+    let mut out = String::with_capacity(cap.min(MAX_META_CHARS * 2 + 8));
+    for part in [first, branch, summary_ref].into_iter().flatten() {
+        if !out.is_empty() {
+            out.push_str(" · ");
+        }
+        out.push_str(part);
     }
-    parts.extend(state.agents_summary(agents));
-    truncate_chars(&parts.join(" · "), MAX_META_CHARS)
+    truncate_chars_in_place(&mut out, MAX_META_CHARS);
+    Cow::Owned(out)
 }
 
 /// Moves every subagent below the agent that started it and counts the levels between them. One
@@ -925,10 +1354,6 @@ fn place_subagents<'a>(state: &AppState, ids: &[&'a String]) -> Vec<(&'a String,
         }
     }
     placed
-}
-
-fn owned(ids: &[&String]) -> Vec<String> {
-    ids.iter().map(|id| (*id).clone()).collect()
 }
 
 /// Whether a group hides its rows. A filter opens every group, so no match stays hidden.
@@ -1021,9 +1446,8 @@ fn find_owning_parent(
     None
 }
 
-/// Normalizes directory paths for containment checks.
-/// Converts Windows backslashes to `/` (leaving POSIX backslashes intact) and strips trailing `/`.
-pub fn normalize_folder_path(path: &str) -> String {
+/// Normalizes directory paths for containment checks without allocating on POSIX paths.
+fn normalize_folder_path_cow(path: &str) -> Cow<'_, str> {
     let bytes = path.as_bytes();
     let is_windows = (bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -1031,12 +1455,23 @@ pub fn normalize_folder_path(path: &str) -> String {
         && (bytes[2] == b'/' || bytes[2] == b'\\'))
         || path.starts_with("\\\\");
 
-    let normalized = if is_windows {
-        path.replace('\\', "/")
+    if is_windows {
+        let replaced = path.replace('\\', "/");
+        let trimmed = replaced.trim_end_matches('/');
+        if trimmed.len() == replaced.len() {
+            Cow::Owned(replaced)
+        } else {
+            Cow::Owned(trimmed.to_owned())
+        }
     } else {
-        path.to_owned()
-    };
-    normalized.trim_end_matches('/').to_owned()
+        Cow::Borrowed(path.trim_end_matches('/'))
+    }
+}
+
+/// Normalizes directory paths for containment checks.
+/// Converts Windows backslashes to `/` (leaving POSIX backslashes intact) and strips trailing `/`.
+pub fn normalize_folder_path(path: &str) -> String {
+    normalize_folder_path_cow(path).into_owned()
 }
 
 /// Parses a Paseo host project key (`host:<serverId>:<absolute_directory>`).
@@ -1092,12 +1527,12 @@ fn build_agent_row(
     is_subagent: bool,
 ) -> SidebarRow {
     let provider = &entry.snapshot.provider;
-    let mut meta = provider_name(&state.providers, provider);
+    let mut meta = provider_name_cow(&state.providers, provider).into_owned();
     if let Some(model) = entry.snapshot.model.as_deref().filter(|id| !id.is_empty()) {
         meta.push_str(" · ");
         meta.push_str(model_name(&state.providers, provider, model));
     }
-    let meta = truncate_chars(&meta, MAX_META_CHARS);
+    truncate_chars_in_place(&mut meta, MAX_META_CHARS);
 
     SidebarRow {
         kind: SidebarRowKind::Agent {
@@ -1114,19 +1549,23 @@ fn build_agent_row(
     }
 }
 
+fn truncate_chars_in_place(s: &mut String, max_chars: usize) {
+    if s.len() <= max_chars {
+        return;
+    }
+    let mut indices = s.char_indices();
+    let Some((last_idx, _)) = indices.nth(max_chars.saturating_sub(1)) else {
+        return;
+    };
+    if indices.nth(1).is_some() {
+        s.truncate(last_idx);
+        s.push('…');
+    }
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let mut out = String::new();
-    for _ in 0..max_chars {
-        match chars.next() {
-            Some(c) => out.push(c),
-            None => return out,
-        }
-    }
-    if chars.next().is_some() {
-        out.pop();
-        out.push('…');
-    }
+    let mut out = s.to_owned();
+    truncate_chars_in_place(&mut out, max_chars);
     out
 }
 
