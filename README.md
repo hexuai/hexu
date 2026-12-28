@@ -4,6 +4,9 @@
 
 A native [Paseo](https://github.com/getpaseo/paseo) v0.22.4 port using Porffor.
 
+The Porffor daemon started by `tp start` is experimental. You can run [tpui](#tpui)
+with regular Paseo or Paseo Bun.
+
 The `paseo` submodule tracks `maci0/paseo` (`0.22.4-bun`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
 
 ## Install
@@ -76,9 +79,25 @@ text errors, not JSON ones. `make tp-check` tests a build.
 ## tpui
 
 `tpui` is a native desktop client for Paseo, in development. It is in the Linux x64 release and
-needs OpenGL and Wayland or X11. It connects to the daemon on port 6767, which `tp start` starts.
-`make tpui` builds it from [native/tpui](native/tpui) with Rust 1.98 and Zig 0.17 or newer.
-The **New terminal** button in the workspace tab bar opens a libghostty-vt terminal tab.
+needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui` with Rust 1.98
+and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
+`builds/tpui/tpui`.
+
+If your daemon is already running, skip the start command. Otherwise, start one of these daemons.
+
+- Regular [Paseo](https://github.com/getpaseo/paseo): `paseo daemon start`
+- [Paseo Bun](https://github.com/maci0/paseo-bun): `paseo-bun daemon start`
+
+Launch the client to connect to the local daemon on port 6767.
+
+```sh
+./builds/tpui/tpui --url ws://127.0.0.1:6767/ws
+```
+
+Use `tpui` in place of `./builds/tpui/tpui` if the binary is on your PATH. For a daemon on
+another host or port, pass its WebSocket URL to `--url`.
+
+The workspace tab bar has buttons for a new libghostty-vt terminal or an embedded browser tab.
 The screenshots show demo data.
 
 [TPUI mobile](native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.

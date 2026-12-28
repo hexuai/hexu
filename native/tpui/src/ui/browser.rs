@@ -47,10 +47,8 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
         state.browser.selected_tab_id = Some(tab.browser_id.clone());
     }
 
-    // 2. Navigation bar (Back / Forward / Reload / URL bar / Open externally)
     show_navigation_bar(ui, state, &p, active_tab.as_ref());
 
-    // 3. Error banner if Chromium failed or is missing
     if let Some(err) = state.browser.error.clone() {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(10, 8))
@@ -59,7 +57,6 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
             });
     }
 
-    // 4. Viewport or empty state
     let Some(tab) = active_tab else {
         state.sync_browser_screencast(false);
         show_empty_browser(ui, state, &p);
@@ -242,7 +239,12 @@ fn show_navigation_bar(
     let url_focused = ui.memory(|m| m.has_focus(url_id));
     if let Some(tab) = active {
         let sync_key = (tab.browser_id.clone(), tab.url.clone());
-        if !url_focused && state.browser.url_synced_for.as_ref() != Some(&sync_key) {
+        let new_tab = state
+            .browser
+            .url_synced_for
+            .as_ref()
+            .is_none_or(|(id, _)| id != &tab.browser_id);
+        if new_tab || (!url_focused && state.browser.url_synced_for.as_ref() != Some(&sync_key)) {
             state.browser.url_draft = if tab.url == "about:blank" {
                 String::new()
             } else {
@@ -400,7 +402,7 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         })
         .inner;
     if open_web {
-        state.open_in_paseo_browser("https://example.com".into());
+        state.open_in_paseo_browser("about:blank".into());
     } else if open_local {
         state.open_in_paseo_browser("http://localhost:3000".into());
     }

@@ -1273,7 +1273,7 @@ impl ReqIdState {
     }
 
     #[inline(always)]
-    fn read_ref<'a>(&'a mut self, r: &mut ByteReader<'a>) -> Result<&'a str, &'static str> {
+    fn read_ref<'s, 'b: 's>(&'s mut self, r: &mut ByteReader<'b>) -> Result<&'s str, &'static str> {
         match r.u8()? {
             0x00 => Ok(""),
             0x01 => {
@@ -3377,7 +3377,7 @@ impl TurbopaseoClientSession {
     pub fn encode_ping(&mut self, request_id: &str, client_sent_at: u64) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::PING);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         write_varuint(&mut self.tx_buf, client_sent_at);
         self.finalize_tx(false)
     }
@@ -3406,7 +3406,7 @@ impl TurbopaseoClientSession {
     ) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::SEND_MESSAGE);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.tx_intern.write(&mut self.tx_buf, agent_id);
         self.tx_intern.write(&mut self.tx_buf, client_message_id);
         self.tx_intern.write(&mut self.tx_buf, active_turn_behavior);
@@ -3434,7 +3434,7 @@ impl TurbopaseoClientSession {
         if whole_turns { flags |= 8; }
         if cursor.is_some() { flags |= 16; }
         self.tx_buf.push(flags);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.tx_intern.write(&mut self.tx_buf, agent_id);
         write_varuint(&mut self.tx_buf, limit as u64);
         if let Some(c) = cursor {
@@ -3447,7 +3447,7 @@ impl TurbopaseoClientSession {
     pub fn encode_subscribe_timeline(&mut self, request_id: &str, agent_ids: &[String]) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::SUBSCRIBE_TIMELINE);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         write_varuint(&mut self.tx_buf, agent_ids.len() as u64);
         for id in agent_ids {
             self.tx_intern.write(&mut self.tx_buf, id);
@@ -3458,7 +3458,7 @@ impl TurbopaseoClientSession {
     pub fn encode_fetch_agents(&mut self, request_id: &str) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::FETCH_AGENTS);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.tx_buf.push(0);
         self.finalize_tx(false)
     }
@@ -3466,7 +3466,7 @@ impl TurbopaseoClientSession {
     pub fn encode_fetch_archived_agents(&mut self, request_id: &str, cursor: Option<&str>) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::FETCH_AGENTS);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         let flags = 1 | if cursor.is_some() { 2 } else { 0 };
         self.tx_buf.push(flags);
         if let Some(c) = cursor {
@@ -3478,7 +3478,7 @@ impl TurbopaseoClientSession {
     pub fn encode_fetch_workspaces(&mut self, request_id: &str) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::FETCH_WORKSPACES);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.finalize_tx(false)
     }
 
@@ -3486,14 +3486,14 @@ impl TurbopaseoClientSession {
         self.begin_single();
         self.tx_buf.push(c2s::SIMPLE_REQ);
         self.tx_buf.push(kind);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.finalize_tx(false)
     }
 
     pub fn encode_release_sub(&mut self, request_id: &str, sub_id: &str) -> Vec<u8> {
         self.begin_single();
         self.tx_buf.push(c2s::RELEASE_SUB);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.tx_intern.write(&mut self.tx_buf, sub_id);
         self.finalize_tx(false)
     }
@@ -3510,7 +3510,7 @@ impl TurbopaseoClientSession {
         let mut flags = u8::from(is_file);
         if path.is_some_and(|p| !p.is_empty()) { flags |= 2; }
         self.tx_buf.push(flags);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.tx_intern.write(&mut self.tx_buf, cwd);
         if let Some(p) = path.filter(|p| !p.is_empty()) {
             self.tx_intern.write(&mut self.tx_buf, p);
@@ -3522,7 +3522,7 @@ impl TurbopaseoClientSession {
         self.begin_single();
         self.tx_buf.push(c2s::AGENT_ACTION);
         self.tx_buf.push(action);
-        self.tx_intern.write(&mut self.tx_buf, request_id);
+        self.tx_req_id.write(&mut self.tx_buf, request_id);
         self.tx_intern.write(&mut self.tx_buf, agent_id);
         self.finalize_tx(false)
     }
@@ -3572,7 +3572,7 @@ impl TurbopaseoClientSession {
                         msg.get("clientSentAt").and_then(Value::as_u64),
                     ) {
                         self.tx_buf.push(c2s::PING);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         write_varuint(&mut self.tx_buf, ts);
                         return;
                     }
@@ -3593,7 +3593,7 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::PROJECT_LIST);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3601,7 +3601,7 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::GET_PROVIDERS_SNAPSHOT);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3609,7 +3609,7 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::DAEMON_GET_STATUS);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3617,7 +3617,7 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::GET_DAEMON_CONFIG);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3625,7 +3625,7 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::PLUGIN_LIST);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3633,7 +3633,7 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::PLUGIN_CATALOG_GET);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3641,14 +3641,14 @@ impl TurbopaseoClientSession {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::SIMPLE_REQ);
                         self.tx_buf.push(simple_req::SCHEDULE_LIST);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
                 "fetch_agents_request" => {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::FETCH_AGENTS);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         self.tx_buf.push(0);
                         return;
                     }
@@ -3656,7 +3656,7 @@ impl TurbopaseoClientSession {
                 "fetch_workspaces_request" => {
                     if let Some(req) = msg.get("requestId").and_then(Value::as_str) {
                         self.tx_buf.push(c2s::FETCH_WORKSPACES);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         return;
                     }
                 }
@@ -3666,7 +3666,7 @@ impl TurbopaseoClientSession {
                         msg.get("subscriptionId").and_then(Value::as_str),
                     ) {
                         self.tx_buf.push(c2s::RELEASE_SUB);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         self.tx_intern.write(&mut self.tx_buf, sub);
                         return;
                     }
@@ -3678,7 +3678,7 @@ impl TurbopaseoClientSession {
                     ) {
                         let notifs = msg.get("notifications").and_then(Value::as_bool).unwrap_or(false);
                         self.tx_buf.push(c2s::SET_EVENT_SUBS);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         self.tx_buf.push(u8::from(notifs));
                         write_varuint(&mut self.tx_buf, events.len() as u64);
                         for ev in events {
@@ -3693,7 +3693,7 @@ impl TurbopaseoClientSession {
                         msg.get("agentIds").and_then(Value::as_array),
                     ) {
                         self.tx_buf.push(c2s::SUBSCRIBE_TIMELINE);
-                        self.tx_intern.write(&mut self.tx_buf, req);
+                        self.tx_req_id.write(&mut self.tx_buf, req);
                         write_varuint(&mut self.tx_buf, ids.len() as u64);
                         for id in ids {
                             self.tx_intern.write(&mut self.tx_buf, id.as_str().unwrap_or(""));
@@ -3773,6 +3773,73 @@ mod tests {
             assert_eq!(dec.read_str(&mut r).unwrap(), expected);
         }
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn req_id_codec_roundtrips_and_compacts() {
+        let mut enc = ReqIdState::default();
+        let mut dec = ReqIdState::default();
+        let mut buf = Vec::new();
+        let ids: Vec<String> = [
+            "ping-1", "ping-2", "ping-3", "ping-10", "req-01", "req-100", "req-101", "plain", "",
+            "42", "43",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for id in &ids {
+            enc.write(&mut buf, id);
+        }
+        let mut r = ByteReader::new(&buf);
+        for id in &ids {
+            assert_eq!(dec.read_str(&mut r).unwrap(), *id);
+        }
+        assert_eq!(r.remaining(), 0);
+
+        // Verify C2S fixture export if TP1_C2S_OUT is set
+        if let Ok(out_path) = std::env::var("TP1_C2S_OUT") {
+            let mut client = TurbopaseoClientSession::new();
+            let mut out = Vec::new();
+            let mut push = |json: String, tp: Vec<u8>| {
+                out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+                out.extend_from_slice(json.as_bytes());
+                out.extend_from_slice(&(tp.len() as u32).to_le_bytes());
+                out.extend_from_slice(&tp);
+            };
+            for i in 0..50u64 {
+                let req = format!("ping-{}", i + 1);
+                let ts = 1_798_491_720_000 + i * 1000;
+                push(build_session_ping(&req, ts), client.encode_ping(&req, ts));
+            }
+            for i in 0..40u64 {
+                let ts = format!("2026-12-28T21:00:{:02}.000Z", i % 60);
+                let ag = format!("agent-{}", i % 5);
+                push(
+                    build_heartbeat(Some(&ag), true, &ts),
+                    client.encode_heartbeat(Some(&ag), true, &ts),
+                );
+            }
+            for i in 0..30u64 {
+                let req = format!("tl-{}", i + 1);
+                let ag = format!("agent-{}", i % 5);
+                let cur = TimelineCursor { epoch: "ep-1".into(), seq: 100 + i * 20 };
+                push(
+                    build_fetch_timeline(&req, &ag, Some(&cur), 100),
+                    client.encode_fetch_timeline(&req, &ag, 1, Some(&cur), 100, true),
+                );
+            }
+            for i in 0..20u64 {
+                let req = format!("msg-{}", i + 1);
+                let ag = format!("agent-{}", i % 5);
+                let cm = format!("cm-{}", i + 1);
+                let txt = format!("Please inspect module {i} and run the unit tests.");
+                push(
+                    build_send_message(&req, &ag, &txt, &cm, "queue", &[]),
+                    client.encode_send_message(&req, &ag, &txt, &cm, "queue", &[]),
+                );
+            }
+            std::fs::write(&out_path, &out).expect("write c2s fixture");
+        }
     }
 
     #[test]
@@ -4146,6 +4213,32 @@ mod tests {
         let live_tp_us = t_live_tp.elapsed().as_secs_f64() * 1e6 / iters as f64;
         std::hint::black_box(lts);
 
+        // Also measure zero-copy `decode_frame_ref` on steady-state live traffic
+        let mut live_ref_decoders: Vec<TurbopaseoClientSession> = (0..iters).map(|_| {
+            let mut d = TurbopaseoClientSession::new();
+            let mut tmp = Vec::new();
+            for (_, f) in &records[..5] {
+                tmp.clear();
+                d.decode_frame(f, &mut tmp).unwrap();
+            }
+            d
+        }).collect();
+        let mut lr_sink = 0usize;
+        let t_live_ref = Instant::now();
+        for dec in &mut live_ref_decoders {
+            for (_, tp_frame) in live_records {
+                dec.decode_frame_ref(tp_frame, |m| match m {
+                    TpInboundRef::AgentStreamText { text, .. } => lr_sink = lr_sink.wrapping_add(text.len()),
+                    TpInboundRef::AgentFastDelta { id, .. } => lr_sink = lr_sink.wrapping_add(id.len()),
+                    TpInboundRef::WorkspaceFastDelta { id, .. } => lr_sink = lr_sink.wrapping_add(id.len()),
+                    TpInboundRef::Pong { client_sent_at, .. } => lr_sink = lr_sink.wrapping_add(client_sent_at as usize),
+                    TpInboundRef::Owned(_) => {}
+                }).unwrap();
+            }
+        }
+        let live_ref_us = t_live_ref.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        std::hint::black_box(lr_sink);
+
         println!(
             "RUST_SIZES TpInboundMessage={} AgentFastDelta={} WorkspaceFastDelta={}",
             std::mem::size_of::<TpInboundMessage>(),
@@ -4233,6 +4326,12 @@ mod tests {
             live_records.len(), live_json_bytes, live_tp_bytes,
             (1.0 - live_tp_bytes as f64 / live_json_bytes as f64) * 100.0,
             live_json_us, live_tp_us, live_json_us / live_tp_us, (1.0 - live_tp_us / live_json_us) * 100.0,
+        );
+        println!(
+            "RUST_LIVE_REF records={} json_bytes={} tp_bytes={} wire_red={:.2}% json_us={:.1} tp_us={:.1} speedup={:.2}x cpu_red={:.2}%",
+            live_records.len(), live_json_bytes, live_tp_bytes,
+            (1.0 - live_tp_bytes as f64 / live_json_bytes as f64) * 100.0,
+            live_json_us, live_ref_us, live_json_us / live_ref_us, (1.0 - live_ref_us / live_json_us) * 100.0,
         );
     }
 }
