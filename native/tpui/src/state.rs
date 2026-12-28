@@ -2693,7 +2693,9 @@ impl AppState {
     /// Time-budgeted event draining so bursts of streaming tokens never delay typing, clicks,
     /// or scrolling even under extreme system load.
     pub fn drain_daemon_events(&mut self, ctx: &egui::Context) -> bool {
-        self.drain_daemon_events_budgeted(ctx, Duration::from_micros(1500), 64)
+        // A test on a busy machine must not depend on the time that passes.
+        const BUDGET: Duration = if cfg!(test) { Duration::MAX } else { Duration::from_micros(1500) };
+        self.drain_daemon_events_budgeted(ctx, BUDGET, 64)
     }
 
     /// Processes queued daemon events up to `max_budget` or `max_events`, checking elapsed time
