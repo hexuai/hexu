@@ -1,19 +1,22 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
-use crate::icons::Icon;
+use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{DaemonConfig, ProviderSnapshotEntry};
 use crate::state::plural;
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, growing_field, menu_row,
-    muted, notice, select, text_field, toggle_switch,
+    muted, notice, paint_brand_icon, paint_icon, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
 
 /// What the daemon tells an agent that it resumes, unless it is set.
 const RESUME_PROMPT: &str = "Resume working.";
+
+/// Width of the provider's mark in front of its name.
+const ICON_COLUMN: f32 = 30.0;
 
 /// Prompts and custom fields that are typed and not saved yet.
 #[derive(Clone, Debug, Default)]
@@ -378,8 +381,17 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
                 let name = entry.label.as_deref().unwrap_or(&entry.provider);
                 let mut on = entry.enabled.unwrap_or(true);
                 let mut toggled = false;
-                setting_row_with(rows.ui, p, (name, &note, color), |ui| {
-                    toggled = toggle_switch(ui, p, &mut on, name);
+                let row = rows.ui.available_rect_before_wrap();
+                let beside_icon = egui::UiBuilder::new().max_rect(row.with_min_x(row.left() + ICON_COLUMN));
+                rows.ui.scope_builder(beside_icon, |ui| {
+                    let text = setting_row_with(ui, p, (name, &note, color), |ui| {
+                        toggled = toggle_switch(ui, p, &mut on, name);
+                    });
+                    let center = egui::Pos2::new(row.left() + 9.0, text.center().y);
+                    match BrandIcon::for_provider(&entry.provider) {
+                        Some(brand) => paint_brand_icon(ui, brand, center, 18.0),
+                        None => paint_icon(ui, Icon::for_provider(&entry.provider), center, 18.0, p.foreground_muted),
+                    }
                 });
                 if toggled {
                     entry.enabled = Some(on);
@@ -403,7 +415,7 @@ fn provider_note(entry: &ProviderSnapshotEntry) -> (String, Option<Tone>) {
         (None, Some("unavailable")) => ("Not installed".to_owned(), None),
         _ => {
             let models = entry.models.as_ref().map_or(0, Vec::len);
-            (plural(models, "model"), None)
+            (if models == 0 { "No models".to_owned() } else { plural(models, "model") }, None)
         }
     }
 }

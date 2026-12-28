@@ -1545,6 +1545,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 // Back from the past, or from the chosen agent.
             } else if state.active_view == ActiveView::Processes && state.process_page.step_back() {
                 // Only the details of a figure closed.
+            } else if state.active_view == ActiveView::Schedules && state.schedules.editor.is_some() {
+                if !was_editing {
+                    state.schedules.editor = None;
+                }
             } else if state.active_view == ActiveView::Spydr && state.spydr.view.step_back() {
                 // Back to the tree.
             } else if state.active_view != ActiveView::Conversation {
@@ -1980,6 +1984,24 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn escape_leaves_the_schedule_form_before_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::Schedules;
+        state.schedules.editor = Some(crate::state::ScheduleDraft { wants_focus: true, ..Default::default() });
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(ctx.text_edit_focused(), "the cursor starts in the task");
+
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(state.schedules.editor.is_some(), "the first press only leaves the field");
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(state.schedules.editor.is_none());
+        assert_eq!(state.active_view, ActiveView::Schedules);
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert_eq!(state.active_view, ActiveView::Conversation);
     }

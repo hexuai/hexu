@@ -2122,7 +2122,7 @@ fn show_single_file_diff(
                 view.diff_mode = mode;
             }
             let review_tip = if is_reviewed {
-                "Reviewed (click to unmark)"
+                "Mark file as not reviewed"
             } else {
                 "Mark file as reviewed"
             };
@@ -2438,7 +2438,7 @@ fn show_diff_rows(
                     check_resp.clone(),
                     p,
                     if is_reviewed {
-                        "Reviewed (click to unmark)"
+                        "Mark file as not reviewed"
                     } else {
                         "Mark file as reviewed"
                     },

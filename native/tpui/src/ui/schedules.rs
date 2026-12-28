@@ -15,7 +15,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SUMMARY_LENGTH, SelectStyle, growing_field, menu_row, select,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SUMMARY_LENGTH, SelectStyle, growing_field, menu_row, select,
     text_field, TextButton, Tone, badge, cached_no_wrap_galley,
     confirm_removal, copy_icon, empty_state, hairline, mark_copied, muted, notice, page,
     page_header, paint_cached_text, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
@@ -362,7 +362,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
                 };
                 let new = TextButton::new(ButtonKind::Primary, "New schedule").icon(Icon::Plus);
                 if new.show(ui, &p).clicked() {
-                    state.schedules.editor = Some(new_draft(state));
+                    state.schedules.editor = Some(ScheduleDraft { wants_focus: true, ..new_draft(state) });
                 }
             });
         });
@@ -709,17 +709,51 @@ fn chosen(draft: &ScheduleDraft) -> Result<String, String> {
     }
 }
 
-/// A button that is filled while it is on.
+/// A row of the form: what is asked at the left, and the answer beside it. In a narrow page the
+/// answer goes below.
+fn form_row(ui: &mut Ui, p: &Palette, label: &str, answer: impl FnOnce(&mut Ui)) {
+    const LABEL: f32 = 92.0;
+    let height = ui_row(CONTROL_HEIGHT);
+    if ui.available_width() < 460.0 {
+        if !label.is_empty() {
+            ui.label(muted(p, label));
+        }
+        answer(ui);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui_row(LABEL), height), Sense::hover());
+        let font = ui_font(Weight::Regular, 13.0);
+        paint_truncated_text(ui.painter(), rect.left(), rect.center().y, rect.width(), label, font, p.foreground_muted);
+        ui.vertical(answer);
+    });
+}
+
+/// A button that stays tinted while it is on.
 fn chip(ui: &mut Ui, p: &Palette, label: &str, on: bool) -> bool {
-    let kind = if on { ButtonKind::Primary } else { ButtonKind::Secondary };
-    TextButton::new(kind, label).show(ui, p).clicked()
+    let font = ui_font(Weight::Medium, 13.0);
+    let color = if on { p.foreground } else { p.foreground_muted };
+    let galley = cached_no_wrap_galley(ui.painter(), label, font, color);
+    let size = Vec2::new((galley.size().x + 20.0).ceil(), ui_row(CONTROL_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let radius = CornerRadius::same(6);
+    if on {
+        ui.painter().rect_filled(rect, radius, p.accent_bright.gamma_multiply(0.16));
+    }
+    paint_hover(ui, p, resp.id, rect, radius, resp.hovered() || resp.has_focus());
+    let edge = if on { p.accent_bright.gamma_multiply(0.6) } else { p.border };
+    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let at = Pos2::new(rect.center().x - galley.size().x * 0.5, row_galley_top(ui.painter(), rect.center().y, &galley));
+    ui.painter().galley(at, galley, color);
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, label));
+    resp.clicked()
 }
 
 /// A row of chips, one of which is `value`.
-fn chips(ui: &mut Ui, p: &Palette, lead: &str, choices: &[(u32, &str)], value: &mut u32) {
+fn chips(ui: &mut Ui, p: &Palette, choices: &[(u32, &str)], value: &mut u32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(muted(p, lead));
         for &(choice, label) in choices {
             if chip(ui, p, label, *value == choice) {
                 *value = choice;
@@ -728,9 +762,12 @@ fn chips(ui: &mut Ui, p: &Palette, lead: &str, choices: &[(u32, &str)], value: &
     });
 }
 
+const fn plain_field() -> FieldStyle {
+    FieldStyle { mono: false, password: false, inset: 0.0 }
+}
+
 /// The buttons that pick when to run, and a sentence that says it back.
 fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Option<&str>) {
-    ui.label(muted(p, "How often?"));
     let repeats = [
         (Repeat::Minutes, "Minutes"),
         (Repeat::Hourly, "Hourly"),
@@ -739,30 +776,28 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Opti
         (Repeat::Monthly, "Monthly"),
         (Repeat::Custom, "Other"),
     ];
-    if let Some(repeat) = segmented_control(ui, p, &repeats, draft.picked.repeat) {
-        // What was picked so far is where typing starts.
-        if repeat == Repeat::Custom
-            && let Ok(expression) = draft.picked.expression()
-        {
-            draft.when = cron::plain(&expression);
+    form_row(ui, p, "Repeat", |ui| {
+        if let Some(repeat) = segmented_control(ui, p, &repeats, draft.picked.repeat) {
+            // What was picked so far is where typing starts.
+            if repeat == Repeat::Custom
+                && let Ok(expression) = draft.picked.expression()
+            {
+                draft.when = cron::plain(&expression);
+            }
+            draft.picked.repeat = repeat;
         }
-        draft.picked.repeat = repeat;
-    }
-    let width = ui.available_width();
+    });
     let picked = &mut draft.picked;
     match picked.repeat {
-        Repeat::Minutes => {
-            let every = [(5, "5"), (10, "10"), (15, "15"), (30, "30")];
-            chips(ui, p, "Every how many minutes?", &every, &mut picked.every);
-        }
-        Repeat::Hourly => {
-            let past = [(0, ":00"), (15, ":15"), (30, ":30"), (45, ":45")];
-            chips(ui, p, "At which minute?", &past, &mut picked.past);
-        }
-        Repeat::Weekly => {
+        Repeat::Minutes => form_row(ui, p, "Every", |ui| {
+            chips(ui, p, &[(5, "5 min"), (10, "10 min"), (15, "15 min"), (30, "30 min")], &mut picked.every);
+        }),
+        Repeat::Hourly => form_row(ui, p, "At minute", |ui| {
+            chips(ui, p, &[(0, ":00"), (15, ":15"), (30, ":30"), (45, ":45")], &mut picked.past);
+        }),
+        Repeat::Weekly => form_row(ui, p, "On", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(muted(p, "On which days?"));
                 // Monday first; bit 0 is Sunday.
                 for (day, label) in [(1, "Mon"), (2, "Tue"), (3, "Wed"), (4, "Thu"), (5, "Fri"), (6, "Sat"), (0, "Sun")] {
                     if chip(ui, p, label, picked.days & (1 << day) != 0) {
@@ -770,10 +805,10 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Opti
                     }
                 }
             });
-        }
-        Repeat::Monthly => {
+        }),
+        Repeat::Monthly => form_row(ui, p, "On day", |ui| {
             ui.horizontal(|ui| {
-                ui.label(muted(p, "On which day of the month?"));
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
                 let style = SelectStyle {
                     width: Some(80.0),
                     max_text_width: 60.0,
@@ -791,55 +826,59 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Opti
                         }
                     });
                 });
+                if picked.date > 28 {
+                    ui.label(muted(p, "Months without that day are skipped."));
+                }
             });
-            if picked.date > 28 {
-                ui.label(muted(p, "Months without that day are skipped."));
-            }
-        }
+        }),
         Repeat::Daily => {}
-        Repeat::Custom => {
+        Repeat::Custom => form_row(ui, p, "When", |ui| {
             let hint = "weekdays at 9:30, every 2 hours, on the 1st at noon";
-            let style = FieldStyle { mono: false, password: false, inset: 0.0 };
-            text_field(ui, p, "schedule_when", &mut draft.when, hint, width, style);
-        }
+            let width = ui.available_width();
+            text_field(ui, p, "schedule_when", &mut draft.when, hint, width, plain_field());
+        }),
     }
     if matches!(draft.picked.repeat, Repeat::Daily | Repeat::Weekly | Repeat::Monthly) {
-        ui.horizontal(|ui| {
-            ui.label(muted(p, "At what time?"));
-            let style = FieldStyle { mono: false, password: false, inset: 0.0 };
-            text_field(ui, p, "schedule_time", &mut draft.picked.time, "9:00 or 5 pm", 120.0, style);
+        form_row(ui, p, "At", |ui| {
+            text_field(ui, p, "schedule_time", &mut draft.picked.time, "9:00 or 5 pm", 120.0, plain_field());
         });
     }
 
-    ui.add_space(4.0);
     let zone = draft.timezone.trim();
-    match (interval, chosen(draft)) {
-        (Some(interval), _) if draft.picked.repeat == Repeat::Custom && draft.when.trim().is_empty() => {
-            ui.label(muted(p, &format!("Runs {}. Pick how often to change that.", interval.to_lowercase())));
+    let untold = draft.picked.repeat == Repeat::Custom && draft.when.trim().is_empty();
+    let (said, color) = match (interval, chosen(draft)) {
+        (Some(interval), _) if untold => {
+            (format!("Runs {}. Pick how often to change that.", interval.to_lowercase()), p.foreground_muted)
         }
         (_, Ok(expression)) => {
             let said = cron::describe(&expression, &format!("({zone} time)")).unwrap_or_default();
-            ui.label(muted(p, &format!("Runs: {said}")).color(p.foreground));
+            (format!("Runs: {said}"), p.foreground)
         }
-        (_, Err(reason)) => {
-            ui.label(muted(p, &reason).color(p.status_danger));
+        (_, Err(reason)) if untold => (reason, p.foreground_muted),
+        (_, Err(reason)) => (reason, p.status_danger),
+    };
+    form_row(ui, p, "", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(ui_row(CONTROL_HEIGHT));
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(muted(p, &said).color(color));
+            let toggle = if draft.details { "Hide details" } else { "Time zone and cron" };
+            if TextButton::new(ButtonKind::Ghost, toggle).show(ui, p).clicked() {
+                draft.details = !draft.details;
+            }
+        });
+        if draft.details {
+            show_details(ui, p, draft);
         }
-    }
-    let toggle = if draft.details { "Hide details" } else { "Time zone and cron details" };
-    if TextButton::new(ButtonKind::Secondary, toggle).show(ui, p).clicked() {
-        draft.details = !draft.details;
-    }
-    if draft.details {
-        show_details(ui, p, draft, width);
-    }
+    });
 }
 
 /// The time zone, and the cron expression with what each of its fields means.
-fn show_details(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, width: f32) {
+fn show_details(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft) {
     let small = ui_font(Weight::Regular, 12.0);
-    let style = FieldStyle { mono: false, password: false, inset: 0.0 };
+    let width = ui.available_width().min(260.0);
     ui.label(muted(p, "Time zone"));
-    text_field(ui, p, "schedule_zone", &mut draft.timezone, "Such as UTC or Europe/Paris", width.min(260.0), style);
+    text_field(ui, p, "schedule_zone", &mut draft.timezone, "Such as UTC or Europe/Paris", width, plain_field());
     if let Ok(expression) = chosen(draft) {
         ui.label(egui::RichText::new(&expression).font(ui_mono(12.0)).color(p.accent_bright));
         egui::Grid::new("schedule_cron_fields").num_columns(3).spacing([14.0, 2.0]).show(ui, |ui| {
@@ -867,38 +906,48 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
     list_card(ui, p, |ui| {
         egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let width = ui.available_width();
-            let plain = || FieldStyle { mono: false, password: false, inset: 0.0 };
+            ui.spacing_mut().item_spacing.y = 8.0;
             let title = if draft.id.is_some() { "Edit schedule" } else { "New schedule" };
-            ui.label(muted(p, title).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
-            ui.label(muted(p, "What should the agent do?"));
-            let example = "Such as: check for new bug reports and summarize them";
-            growing_field(ui, p, "schedule_prompt_edit", &mut draft.prompt, example, width);
-            text_field(ui, p, "schedule_name", &mut draft.name, "Give it a name (optional)", width, plain());
-            if draft.id.is_none() {
-                show_target(ui, state, p, &mut draft);
-            }
-            ui.add_space(4.0);
-            show_when(ui, p, &mut draft, interval.as_deref());
-            // What is wrong with the time is already said above.
-            let problem = draft.error.clone().or_else(|| {
-                let timed = draft.picked.repeat == Repeat::Custom && draft.when.trim().is_empty();
-                let unread = !timed && chosen(&draft).is_err();
-                fields.as_ref().err().filter(|_| !unread).cloned()
+            ui.label(muted(p, title).font(ui_font(Weight::SemiBold, 14.0)).color(p.foreground));
+            form_row(ui, p, "Task", |ui| {
+                let example = "Such as: check for new bug reports and summarize them";
+                let width = ui.available_width();
+                let field = growing_field(ui, p, "schedule_prompt_edit", &mut draft.prompt, example, width);
+                if std::mem::take(&mut draft.wants_focus) {
+                    field.request_focus();
+                }
             });
-            if let Some(problem) = problem {
-                ui.label(muted(p, &problem).color(p.status_danger));
+            form_row(ui, p, "Name", |ui| {
+                let width = ui.available_width();
+                text_field(ui, p, "schedule_name", &mut draft.name, "Optional", width, plain_field());
+            });
+            if draft.id.is_none() {
+                form_row(ui, p, "Runs in", |ui| show_target(ui, state, p, &mut draft));
+            }
+            show_when(ui, p, &mut draft, interval.as_deref());
+            if let Some(problem) = &draft.error {
+                form_row(ui, p, "", |ui| {
+                    ui.label(muted(p, problem).color(p.status_danger));
+                });
             }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let ready = connected && !draft.saving && fields.is_ok();
-                ui.add_enabled_ui(ready, |ui| {
-                    let label = if draft.saving { "Saving" } else { "Save" };
-                    save = TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked();
+            form_row(ui, p, "", |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(ui_row(CONTROL_HEIGHT));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let ready = connected && !draft.saving && fields.is_ok();
+                    ui.add_enabled_ui(ready, |ui| {
+                        let label = if draft.saving { "Saving" } else { "Save" };
+                        save = TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked();
+                    });
+                    cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
+                    // What is wrong with the time is already said above.
+                    if let Err(missing) = &fields
+                        && chosen(&draft).is_ok()
+                    {
+                        ui.label(muted(p, missing));
+                    }
                 });
-                cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
             });
         });
     });

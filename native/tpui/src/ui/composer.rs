@@ -751,11 +751,11 @@ fn show_broadcast_bar(
 
     // Leading status badge with live cohort pulse
     let header_text = if asking_count > 0 {
-        format!("Multi-send · {} ({asking_count} waiting)", targets.len())
+        format!("Multi-send · {}, {asking_count} waiting", plural(targets.len(), "tab"))
     } else if running_count > 0 {
-        format!("Multi-send · {} ({running_count} running)", targets.len())
+        format!("Multi-send · {}, {running_count} running", plural(targets.len(), "tab"))
     } else {
-        format!("Multi-send · {}", targets.len())
+        format!("Multi-send · {}", plural(targets.len(), "tab"))
     };
     let font = ui_font(Weight::Medium, 12.0);
     let galley = row
@@ -981,7 +981,7 @@ fn show_broadcast_picker(
     }
 
     let tip = if active {
-        format!("Multi-send to {} (click to edit targets)", plural(broadcast_count, "tab"))
+        format!("Multi-send to {}, click to choose", plural(broadcast_count, "tab"))
     } else {
         "Send to multiple tabs at once".to_owned()
     };
@@ -998,14 +998,16 @@ fn show_broadcast_picker(
 
             let open_tabs = state.visual_workspace_tabs();
             let open_count = open_tabs.len();
-            let all_label = format!("All open tabs ({open_count})");
-            if open_count > 0
+            let all_count = plural(open_count, "tab");
+            if open_count > 1
                 && menu_row(
                     ui,
                     p,
                     MenuRow {
                         icon: Some(Icon::Users),
-                        label: &all_label,
+                        label: "All open tabs",
+                        detail: &all_count,
+                        detail_at_edge: true,
                         ..Default::default()
                     },
                 )
@@ -1016,13 +1018,15 @@ fn show_broadcast_picker(
 
             if state.is_split() {
                 let split_count = state.split_visible_agents().len();
-                let split_label = format!("All panes ({split_count})");
+                let split_count = plural(split_count, "pane");
                 if menu_row(
                     ui,
                     p,
                     MenuRow {
                         icon: Some(Icon::Columns2),
-                        label: &split_label,
+                        label: "All panes",
+                        detail: &split_count,
+                        detail_at_edge: true,
                         ..Default::default()
                     },
                 )
@@ -1046,14 +1050,16 @@ fn show_broadcast_picker(
                 } else {
                     group.name.trim()
                 };
-                let glabel = format!("Group: {gname} ({count})");
+                let tabs = plural(count, "tab");
                 let color = group.color.color(p.dark);
                 if menu_row(
                     ui,
                     p,
                     MenuRow {
                         swatch: Some([color, color]),
-                        label: &glabel,
+                        label: gname,
+                        detail: &tabs,
+                        detail_at_edge: true,
                         ..Default::default()
                     },
                 )

@@ -2789,9 +2789,9 @@ fn show_tab(
     if active && (background > 0 || tab.cut || tab.in_broadcast || tab.in_split) {
         let mut tip = accessible_title.to_owned();
         if tab.in_broadcast {
-            tip.push_str(" (in multi-send; Ctrl+Click to toggle)");
+            tip.push_str("\nGets multi-send messages. Ctrl+Click takes it out.");
         } else if tab.in_split {
-            tip.push_str(" (in another pane)");
+            tip.push_str("\nOpen in another pane");
         }
         tooltip(resp, p, &tip, None);
     }

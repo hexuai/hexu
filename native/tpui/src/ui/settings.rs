@@ -1033,38 +1033,36 @@ fn show_budgets_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Budgets", "Limits for each agent session on the connected daemon.");
+    section_heading(ui, p, "Budgets", "Limits for each agent session on this daemon. Empty means unlimited.");
     let id = ui.make_persistent_id("budget_draft");
     let mut draft = ui.data(|data| data.get_temp::<BudgetDraft>(id))
         .filter(|draft| draft.saved == config.budgets)
         .unwrap_or_else(|| BudgetDraft::new(config.budgets));
 
     card(ui, p, |ui| {
-        let width = ui.available_width();
-        field_label(ui, p, "Session tokens");
-        text_field(
-            ui, p, "budget_tokens", &mut draft.tokens, "Unlimited", width, FieldStyle::default(),
-        );
-        ui.add_space(14.0);
-        field_label(ui, p, "Session cost (USD)");
-        text_field(
-            ui, p, "budget_usd", &mut draft.usd, "Unlimited", width, FieldStyle::default(),
-        );
+        const WIDTH: f32 = 140.0;
+        setting_row(ui, p, "Session tokens", "Input and output together.", |ui| {
+            text_field(ui, p, "budget_tokens", &mut draft.tokens, "Unlimited", WIDTH, FieldStyle::default());
+        });
         row_rule(ui, p);
-        setting_row(ui, p, "Stop the active turn", "Request a stop in addition to showing a warning.", |ui| {
+        setting_row(ui, p, "Session cost", "In US dollars.", |ui| {
+            text_field(ui, p, "budget_usd", &mut draft.usd, "Unlimited", WIDTH, FieldStyle::default());
+        });
+        row_rule(ui, p);
+        setting_row(ui, p, "Stop the active turn", "Off only shows a warning.", |ui| {
             toggle_switch(ui, p, &mut draft.stop_running, "Stop the active turn");
         });
         row_rule(ui, p);
         ui.label(muted(
             p,
-            "Blank or zero means unlimited. Usage can be missing, rounded or reported after a turn ends. \
-             A stop requires TPUI to stay connected and may arrive after additional usage.",
+            "Usage can arrive late, rounded or not at all, so a session can go over its limit. \
+             Only a connected window can stop a turn.",
         ));
         ui.add_space(14.0);
         let pending = draft.settings();
         if pending.is_none() {
-            ui.label(muted(p, "Enter a whole token count and a nonnegative cost."));
-            ui.add_space(6.0);
+            ui.label(muted(p, "Enter a whole number of tokens and a cost of zero or more.").color(p.status_danger));
+            ui.add_space(10.0);
         }
         ui.add_enabled_ui(pending.is_some_and(|settings| settings != config.budgets), |ui| {
             if TextButton::new(ButtonKind::Primary, "Apply budgets").show(ui, p).clicked()

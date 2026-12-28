@@ -175,6 +175,8 @@ pub struct ScheduleDraft {
     pub provider: String,
     pub saving: bool,
     pub error: Option<String>,
+    /// Puts the cursor into the task once.
+    pub wants_focus: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4188,9 +4190,9 @@ impl AppState {
         self.fs_stats = fs_stats;
         if let Some(res) = prune_done {
             let msg = if !res.errors.is_empty() {
-                format!("Pruned {} ghost worktrees ({} error(s))", res.pruned, res.errors.len())
+                format!("Pruned {}, {}", plural(res.pruned, "ghost worktree"), plural(res.errors.len(), "error"))
             } else if res.pruned > 0 {
-                format!("Pruned {} ghost worktrees", res.pruned)
+                format!("Pruned {}", plural(res.pruned, "ghost worktree"))
             } else {
                 "No ghost worktrees pruned".to_owned()
             };

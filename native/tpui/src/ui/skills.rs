@@ -1,9 +1,10 @@
 use crate::browser::{open_external_file, open_external_url};
 use crate::icons::Icon;
 use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
-use crate::state::{AppState, home_relative};
+use crate::state::{AppState, home_relative, plural};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
+use crate::ui::settings::setting_row;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, cached_no_wrap_galley, confirm_dialog, empty_state,
     first_baseline, fold_icon, hairline, muted, notice, page, page_header, paint_hover, paint_icon,
@@ -50,7 +51,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         page_header(ui, &p, "Skills", subtitle, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 let check =
-                    TextButton::new(ButtonKind::Primary, "Check updates").icon(Icon::RefreshCw);
+                    TextButton::new(ButtonKind::Primary, "Check for updates").icon(Icon::RefreshCw);
                 let check = if busy && library.checking && !library.applying {
                     check.busy()
                 } else {
@@ -103,7 +104,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 Tone::Warning,
                 &format!(
                     "Couldn't verify {}.",
-                    crate::state::plural(unavailable, "skill")
+                    plural(unavailable, "skill")
                 ),
             );
             ui.add_space(10.0);
@@ -169,7 +170,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 let detail = if library.checking {
                     "Verified updates appear here."
                 } else {
-                    "Check updates to compare tracked skills with their sources."
+                    "Check for updates to compare tracked skills with their sources."
                 };
                 ("No updates to show", detail)
             } else if total == 0 {
@@ -183,7 +184,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     "Try a different name, source, or path.",
                 )
             };
-            empty_state(ui, &p, Icon::Blocks, title, detail, None);
+            let updates = library.filter == Filter::Updates && updates == 0 && !busy;
+            let icon = if updates { Icon::CircleArrowUp } else { Icon::Blocks };
+            empty_state(ui, &p, icon, title, detail, None);
         } else if ui.available_width() >= ui_row(680.0) {
             let view = if library.filter == Filter::Updates {
                 "updates"
@@ -382,21 +385,13 @@ fn show_hygiene(
                     hairline(ui, p);
                 }
                 hygiene_row(ui, |ui| {
-                    ui.label(
-                        RichText::new(home_relative(&link.path))
-                            .font(ui_font(Weight::Medium, 13.0)),
-                    );
-                    ui.label(muted(p, format!("Target · {}", link.target.display())));
-                    if ui
-                        .add_enabled_ui(!busy, |ui| {
-                            TextButton::new(ButtonKind::Danger, "Remove link")
-                                .show(ui, p)
-                                .clicked()
-                        })
-                        .inner
-                    {
-                        *pending = Some(Action::Unlink(link.clone()));
-                    }
+                    let target = format!("Leads to {}, which is gone", link.target.display());
+                    setting_row(ui, p, &home_relative(&link.path), &target, |ui| {
+                        let button = TextButton::new(ButtonKind::Danger, "Remove link");
+                        if ui.add_enabled_ui(!busy, |ui| button.show(ui, p).clicked()).inner {
+                            *pending = Some(Action::Unlink(link.clone()));
+                        }
+                    });
                 });
             }
         });
@@ -416,10 +411,8 @@ fn show_hygiene(
                     hairline(ui, p);
                 }
                 hygiene_row(ui, |ui| {
-                    ui.label(RichText::new(name).font(ui_font(Weight::Medium, 13.0)));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(muted(p, home_relative(lock)));
-                        if ui.link("Open lockfile").clicked()
+                    setting_row(ui, p, name, &home_relative(lock), |ui| {
+                        if TextButton::new(ButtonKind::Secondary, "Open lockfile").show(ui, p).clicked()
                             && let Err(reason) = open_external_file(lock)
                         {
                             *error = Some(reason);
@@ -443,42 +436,48 @@ fn show_hygiene(
                 if index > 0 {
                     hairline(ui, p);
                 }
+                let copies: Vec<_> = inventory.skills.iter().filter(|skill| skill.name == *name).collect();
                 hygiene_row(ui, |ui| {
-                    ui.label(RichText::new(name).font(ui_font(Weight::Medium, 13.0)));
-                    for skill in inventory.skills.iter().filter(|skill| skill.name == *name) {
-                        ui.label(muted(p, home_relative(&skill.directory)));
-                        if !inventory.consolidations_ready {
-                            ui.label(muted(p, "Checking identical copies…"));
-                        } else if let Ok(index) = inventory
-                            .consolidations
-                            .binary_search_by(|copy| copy.path.cmp(&skill.directory))
-                        {
-                            let copy = &inventory.consolidations[index];
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(muted(
-                                    p,
-                                    format!("Identical to {}", home_relative(&copy.target)),
-                                ));
-                                if ui
-                                    .add_enabled_ui(!busy, |ui| {
-                                        TextButton::new(
-                                            ButtonKind::Secondary,
-                                            "Replace with symlink",
-                                        )
-                                        .show(ui, p)
-                                        .clicked()
-                                    })
-                                    .inner
-                                {
-                                    *pending = Some(Action::Consolidate(copy.clone()));
-                                }
-                            });
-                        }
+                    ui.label(muted(p, format!("{name} · {}", plural(copies.len(), "folder"))));
+                    for skill in copies {
+                        show_copy(ui, p, inventory, skill, busy, pending);
                     }
                 });
             }
         });
     }
+}
+
+/// One of the folders that hold a skill of the same name.
+fn show_copy(
+    ui: &mut Ui,
+    p: &Palette,
+    inventory: &Inventory,
+    skill: &Skill,
+    busy: bool,
+    pending: &mut Option<Action>,
+) {
+    let same = inventory.consolidations.binary_search_by(|copy| copy.path.cmp(&skill.directory));
+    let same = same.ok().and_then(|index| inventory.consolidations.get(index));
+    let version = if skill.version.is_empty() {
+        "No version".to_owned()
+    } else {
+        format!("Version {}", skill.version)
+    };
+    let detail = match same {
+        Some(copy) => format!("{version} · identical to {}", home_relative(&copy.target)),
+        None if !inventory.consolidations_ready => format!("{version} · checking for identical copies…"),
+        None => version,
+    };
+    setting_row(ui, p, &home_relative(&skill.directory), &detail, |ui| {
+        let Some(copy) = same else {
+            return;
+        };
+        let button = TextButton::new(ButtonKind::Secondary, "Replace with symlink");
+        if ui.add_enabled_ui(!busy, |ui| button.show(ui, p).clicked()).inner {
+            *pending = Some(Action::Consolidate(copy.clone()));
+        }
+    });
 }
 
 fn hygiene_heading(ui: &mut Ui, p: &Palette, title: &str, count: usize, tone: Tone) {
@@ -498,7 +497,7 @@ fn hygiene_row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
         .inner_margin(egui::Margin::symmetric(16, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = 8.0;
             content(ui);
         });
 }
@@ -684,7 +683,9 @@ fn status_tone(status: Status) -> Tone {
 fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str>) {
     ui.horizontal_wrapped(|ui| {
         badge(ui, p, status_tone(skill.status), skill.status.label());
-        ui.label(muted(p, origin(skill)));
+        if skill.source.is_some() {
+            ui.label(muted(p, origin(skill)));
+        }
         if !skill.version.is_empty() {
             ui.label(muted(p, &skill.version));
         }
@@ -711,7 +712,7 @@ fn show_skill_details(
         let recorded = source.updated_at.get(..10).unwrap_or(&source.updated_at);
         ui.label(muted(p, format!("Revision recorded {recorded}")));
     }
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.label(RichText::new("Installed locations").font(ui_font(Weight::SemiBold, 12.0)));
     for location in &skill.locations {
         let scope = if location.project {
@@ -729,7 +730,8 @@ fn show_skill_details(
             format!("{scope} · {}{linked}", home_relative(&location.path)),
         ));
     }
-    if skill.locations.iter().any(|location| location.linked) {
+    // A folder of its own already says where the file is.
+    if skill.locations.iter().all(|location| location.linked) {
         ui.label(muted(
             p,
             format!("Resolved SKILL.md · {}", home_relative(&skill.file)),
