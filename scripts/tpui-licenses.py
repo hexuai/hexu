@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Prints the licenses of the crates and icons that tpui contains."""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent / "native" / "tpui"
+NAME = re.compile(r"(.*licen[sc]e|copying|notice|ofl)(?!.*\.(rs|py|json)$)", re.IGNORECASE)
+
+
+def texts(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.iterdir() if path.is_file() and NAME.match(path.name))
+
+
+def main() -> None:
+    command = ["cargo", "metadata", "--locked", "--format-version", "1"]
+    command += ["--filter-platform", "x86_64-unknown-linux-gnu"]
+    packages = json.loads(
+        subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    )["packages"]
+    seen: dict[str, str] = {}
+
+    def show(path: Path, owner: str) -> None:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        if text in seen:
+            print(f"{path.name}: same text as {seen[text]}\n")
+            return
+        seen[text] = f"{owner} {path.name}"
+        print(f"{path.name}:\n\n{text}\n")
+
+    for package in sorted(packages, key=lambda package: (package["name"], package["version"])):
+        if package["source"] is None:
+            continue
+        owner = f"{package['name']} {package['version']}"
+        print(
+            f"{'=' * 80}\n{owner} ({package['license'] or 'see below'}) {package['repository'] or ''}\n"
+        )
+        folder = Path(package["manifest_path"]).parent
+        # Crates of a workspace often keep the license at its top.
+        files = texts(folder) or [path for parent in folder.parents[:2] for path in texts(parent)]
+        files += [path for fonts in [folder / "fonts"] if fonts.is_dir() for path in texts(fonts)]
+        for path in files:
+            show(path, owner)
+        if not files:
+            print("The package has no license file.\n")
+    for path in sorted((ROOT / "assets" / "icons").glob("*/LICENSE*")):
+        print(f"{'=' * 80}\nicons/{path.parent.name}\n")
+        show(path, f"icons/{path.parent.name}")
+
+
+main()

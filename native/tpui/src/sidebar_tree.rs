@@ -1,0 +1,1568 @@
+use crate::protocol::{AgentStatus, WorkspaceDescriptor};
+use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name};
+use crate::subagents::parent_id;
+use crate::theme::identity_color;
+use egui::Color32;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const HOST_KEY_PREFIX: &str = "host:";
+pub const OWN_HOST_SCOPE: &str = "own-host";
+const MAX_META_CHARS: usize = 42;
+
+/// Pre-computed flat row for virtualized `ScrollArea::show_rows` rendering.
+#[derive(Clone, Debug)]
+pub struct SidebarRow {
+    pub kind: SidebarRowKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum SidebarRowKind {
+    /// Collapsible project or status group header.
+    GroupHeader {
+        /// Stable key stored in `AppState::collapsed_groups`.
+        collapse_key: String,
+        /// Display name shown in the sidebar.
+        label: String,
+        /// Pre-formatted item count badge.
+        count_label: String,
+        /// Every workspace in the group and nested groups inside it.
+        workspace_ids: Vec<String>,
+        /// Every agent in the group (used in agent-only fallback mode).
+        agent_ids: Vec<String>,
+        /// Whether this group is currently folded.
+        collapsed: bool,
+        /// Pre-computed `(fill_color, initial)` for project headers (`None` for Pinned/Status).
+        identity: Option<(Color32, char)>,
+        /// Project root directory for the `+` new-workspace button (`None` for Pinned/Status).
+        project_root: Option<String>,
+        /// Nesting depth (0 = root project, 1 = child project, ...).
+        depth: u8,
+        /// Whether a visual gap should appear above this header.
+        has_top_gap: bool,
+    },
+    /// Real workspace row under a project (or status/flat list).
+    Workspace {
+        workspace_id: String,
+        /// Pre-computed display title.
+        title: String,
+        /// Pre-computed truncated meta line (branch / agent count / provider).
+        meta: String,
+        /// Pre-computed project identity color.
+        identity_color: Color32,
+        /// Pre-computed project identity initial.
+        identity_initial: char,
+        /// Whether this workspace is pinned.
+        pinned: bool,
+        /// Whether the row above it already tells its project.
+        inside_project_group: bool,
+        /// Number of 1px vertical `tree_guide` lines to paint on the left.
+        guide_depth: u8,
+        /// Whether this workspace has expandable agent children in the sidebar.
+        expandable: bool,
+        /// Stable collapse key (`ws:<workspace_id>`) when `expandable` is true.
+        collapse_key: String,
+        /// Whether its agent children are currently folded.
+        collapsed: bool,
+        /// Number of top-level agents in this workspace.
+        agent_count: usize,
+    },
+    /// Individual agent or subagent row (shown when `sidebar_show_agents` is on, or fallback).
+    Agent {
+        agent_id: String,
+        /// Pre-computed display title.
+        title: String,
+        /// Pre-computed truncated meta line (`provider · model`).
+        meta: String,
+        /// Pre-computed project identity color.
+        identity_color: Color32,
+        /// Pre-computed project identity initial.
+        identity_initial: char,
+        /// Whether this agent is pinned (fallback mode).
+        pinned: bool,
+        /// Whether the row above it already tells its project/workspace.
+        inside_project_group: bool,
+        /// Number of 1px vertical `tree_guide` lines to paint on the left.
+        guide_depth: u8,
+        /// Whether this row is a subagent nested below its parent agent.
+        is_subagent: bool,
+    },
+}
+
+/// Zero-allocation-per-frame cached sidebar tree.
+///
+/// Rebuilds the flat `Vec<SidebarRow>` only when marked dirty or when the
+/// lightweight state fingerprint changes.
+#[derive(Clone, Debug, Default)]
+pub struct SidebarTree {
+    rows: Vec<SidebarRow>,
+    fingerprint: Option<u64>,
+    dirty: bool,
+}
+
+impl SidebarTree {
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn rows(&self) -> &[SidebarRow] {
+        &self.rows
+    }
+
+    /// Count of primary items (workspaces when present, else agents in fallback mode).
+    pub fn workspace_count(&self) -> usize {
+        let ws_count = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row.kind, SidebarRowKind::Workspace { .. }))
+            .count();
+        if ws_count > 0 {
+            ws_count
+        } else {
+            self.rows
+                .iter()
+                .filter(|row| matches!(row.kind, SidebarRowKind::Agent { .. }))
+                .count()
+        }
+    }
+
+    /// Rebuilds the cached flat row list only when dirty or when structural counts/options change.
+    /// Steady-state frames do O(1) work and zero heap allocations.
+    pub fn ensure_fresh(&mut self, state: &AppState, nested: bool) {
+        let fast_fp = ((state.sorted_workspace_ids.len() as u64) << 44)
+            ^ ((state.listed_agent_ids.len() as u64) << 32)
+            ^ ((state.empty_projects.len() as u64) << 24)
+            ^ ((state.collapsed_groups.len() as u64) << 16)
+            ^ ((state.pinned_ids.len() as u64) << 8)
+            ^ ((state.sidebar_grouping as u64) << 4)
+            ^ ((state.config.sidebar_show_agents as u64) << 3)
+            ^ ((state.config.list_subagents as u64) << 2)
+            ^ ((nested as u64) << 1)
+            ^ (state.sidebar_filter.len() as u64);
+        if !self.dirty && self.fingerprint == Some(fast_fp) {
+            return;
+        }
+        self.rebuild(state, nested);
+        self.fingerprint = Some(fast_fp);
+        self.dirty = false;
+    }
+
+    fn rebuild(&mut self, state: &AppState, nested: bool) {
+        self.rows.clear();
+
+        if !state.workspaces.is_empty() || !state.empty_projects.is_empty() {
+            self.rebuild_from_workspaces(state, nested);
+        } else {
+            self.rebuild_from_agents(state, nested);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Primary mode: Project -> Workspace (-> Agents -> Subagents when enabled)
+    // -----------------------------------------------------------------------
+
+    fn rebuild_from_workspaces(&mut self, state: &AppState, nested: bool) {
+        let filter_trimmed = state.sidebar_filter.trim();
+        let has_filter = !filter_trimmed.is_empty();
+        let filter_lower = if has_filter {
+            filter_trimmed.to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+
+        let matches_ws = |ws_id: &str| -> bool {
+            if !has_filter {
+                return true;
+            }
+            let Some(ws) = state.workspaces.get(ws_id) else {
+                return false;
+            };
+            ws.matches(&filter_lower)
+                || !state.workspace_agents_matching(ws_id, &filter_lower).is_empty()
+        };
+
+        match state.sidebar_grouping {
+            SidebarGrouping::Flat => {
+                let ids: Vec<&String> = state
+                    .sorted_workspace_ids
+                    .iter()
+                    .filter(|id| matches_ws(id))
+                    .collect();
+                self.push_workspace_rows(state, &ids, false, 0);
+            }
+            SidebarGrouping::ByStatus => {
+                let buckets = [
+                    ("Needs attention", 0u8),
+                    ("Running", 1u8),
+                    ("Idle", 2u8),
+                ];
+                let mut first_section = true;
+                for (label, bucket_id) in buckets {
+                    let mut bucket_ids: Vec<&String> = Vec::new();
+                    for id in &state.sorted_workspace_ids {
+                        if matches_ws(id) && status_bucket(state.workspace_status(id)) == bucket_id
+                        {
+                            bucket_ids.push(id);
+                        }
+                    }
+                    if bucket_ids.is_empty() {
+                        continue;
+                    }
+                    let collapsed = is_folded(state, label);
+                    self.rows.push(SidebarRow {
+                        kind: SidebarRowKind::GroupHeader {
+                            collapse_key: label.to_owned(),
+                            label: label.to_owned(),
+                            count_label: bucket_ids.len().to_string(),
+                            workspace_ids: owned(&bucket_ids),
+                            agent_ids: Vec::new(),
+                            collapsed,
+                            identity: None,
+                            project_root: None,
+                            depth: 0,
+                            has_top_gap: !first_section,
+                        },
+                    });
+                    first_section = false;
+                    if !collapsed {
+                        self.push_workspace_rows(state, &bucket_ids, false, 0);
+                    }
+                }
+            }
+            SidebarGrouping::ByProject => {
+                let mut first_section = true;
+
+                // 1. Pinned workspaces first
+                let mut pinned_ids: Vec<&String> = Vec::new();
+                for id in &state.sorted_workspace_ids {
+                    if state.workspace_is_pinned(id) && matches_ws(id) {
+                        pinned_ids.push(id);
+                    }
+                }
+                if !pinned_ids.is_empty() {
+                    let collapsed = is_folded(state, "Pinned");
+                    self.rows.push(SidebarRow {
+                        kind: SidebarRowKind::GroupHeader {
+                            collapse_key: "Pinned".to_owned(),
+                            label: "Pinned".to_owned(),
+                            count_label: pinned_ids.len().to_string(),
+                            workspace_ids: owned(&pinned_ids),
+                            agent_ids: Vec::new(),
+                            collapsed,
+                            identity: None,
+                            project_root: None,
+                            depth: 0,
+                            has_top_gap: false,
+                        },
+                    });
+                    first_section = false;
+                    if !collapsed {
+                        self.push_workspace_rows(state, &pinned_ids, false, 0);
+                    }
+                }
+
+                // 2. Group remaining workspaces by real project
+                self.build_workspace_projects(state, &matches_ws, has_filter, nested, first_section);
+            }
+        }
+    }
+
+    fn build_workspace_projects<F>(
+        &mut self,
+        state: &AppState,
+        matches_ws: &F,
+        has_filter: bool,
+        nested: bool,
+        mut first_section: bool,
+    ) where
+        F: Fn(&str) -> bool,
+    {
+        let mut group_map: HashMap<(String, String), usize> = HashMap::new();
+        let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
+        let mut unowned: Vec<&String> = Vec::new();
+
+        for id in &state.sorted_workspace_ids {
+            if state.workspace_is_pinned(id) || !matches_ws(id) {
+                continue;
+            }
+            let Some(ws) = state.workspaces.get(id) else {
+                continue;
+            };
+            let has_project = ws.project_id.as_deref().is_some_and(|p| !p.is_empty())
+                || ws.project_root_path.as_deref().is_some_and(|p| !p.is_empty());
+            if !has_project {
+                unowned.push(id);
+                continue;
+            }
+            let (key, label, norm_dir, collapse_key) = workspace_project_identity(state, ws);
+            if let Some(&idx) = group_map.get(&key) {
+                projects[idx].item_ids.push(id);
+            } else {
+                let idx = projects.len();
+                group_map.insert(key, idx);
+                projects.push(ProjectGroup {
+                    label,
+                    main_dir: None,
+                    scope: OWN_HOST_SCOPE.to_owned(),
+                    norm_dir,
+                    collapse_key,
+                    item_ids: vec![id],
+                });
+            }
+        }
+
+        // Include empty projects when not filtering.
+        if !has_filter {
+            for prj in &state.empty_projects {
+                let norm_dir = normalize_folder_path(&prj.project_root_path);
+                let key = (OWN_HOST_SCOPE.to_owned(), prj.project_id.clone());
+                let dir_key = (!norm_dir.is_empty())
+                    .then(|| (OWN_HOST_SCOPE.to_owned(), norm_dir.clone()));
+                if group_map.contains_key(&key)
+                    || dir_key.as_ref().is_some_and(|k| group_map.contains_key(k))
+                {
+                    continue;
+                }
+                let idx = projects.len();
+                group_map.insert(key, idx);
+                let collapse_key = if !prj.project_id.is_empty() {
+                    format!("prj:{}", prj.project_id)
+                } else if !norm_dir.is_empty() {
+                    norm_dir.clone()
+                } else {
+                    prj.effective_name().to_owned()
+                };
+                projects.push(ProjectGroup {
+                    label: prj.effective_name().to_owned(),
+                    main_dir: None,
+                    scope: OWN_HOST_SCOPE.to_owned(),
+                    norm_dir,
+                    collapse_key,
+                    item_ids: Vec::new(),
+                });
+            }
+        }
+
+        projects.sort_by(|a, b| {
+            a.label
+                .to_ascii_lowercase()
+                .cmp(&b.label.to_ascii_lowercase())
+                .then_with(|| a.norm_dir.cmp(&b.norm_dir))
+                .then_with(|| a.collapse_key.cmp(&b.collapse_key))
+        });
+
+        let ordered_nodes: Vec<(usize, u8)> = if nested {
+            nest_projects(&projects)
+        } else {
+            (0..projects.len()).map(|i| (i, 0u8)).collect()
+        };
+
+        // Roll up workspace IDs to ancestors for folded counts & CPU aggregation.
+        let mut subtree_ids: Vec<Vec<String>> =
+            projects.iter().map(|p| owned(&p.item_ids)).collect();
+        let mut depth_stack: Vec<(usize, u8)> = Vec::new();
+        let mut parent_of = vec![None; projects.len()];
+        for &(proj_idx, depth) in &ordered_nodes {
+            while let Some(&(_, d)) = depth_stack.last() {
+                if d >= depth {
+                    depth_stack.pop();
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(parent_idx, _)) = depth_stack.last() {
+                parent_of[proj_idx] = Some(parent_idx);
+            }
+            depth_stack.push((proj_idx, depth));
+        }
+        for &(proj_idx, _) in ordered_nodes.iter().rev() {
+            if let Some(p_idx) = parent_of[proj_idx] {
+                let ids = subtree_ids[proj_idx].clone();
+                subtree_ids[p_idx].extend(ids);
+            }
+        }
+
+        let mut hidden_above_depth: Option<u8> = None;
+        for (proj_idx, depth) in ordered_nodes {
+            if let Some(fold_depth) = hidden_above_depth {
+                if depth > fold_depth {
+                    continue;
+                }
+                hidden_above_depth = None;
+            }
+            let proj = &projects[proj_idx];
+            let collapsed = is_folded(state, &proj.collapse_key);
+            let display_count = if collapsed {
+                subtree_ids[proj_idx].len()
+            } else {
+                proj.item_ids.len()
+            };
+            let id_color = identity_color(&proj.label);
+            let id_char = identity_initial(&proj.label);
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::GroupHeader {
+                    collapse_key: proj.collapse_key.clone(),
+                    label: proj.label.clone(),
+                    count_label: display_count.to_string(),
+                    workspace_ids: std::mem::take(&mut subtree_ids[proj_idx]),
+                    agent_ids: Vec::new(),
+                    collapsed,
+                    identity: Some((id_color, id_char)),
+                    project_root: (!proj.norm_dir.is_empty()).then(|| proj.norm_dir.clone()),
+                    depth,
+                    has_top_gap: !first_section && depth == 0,
+                },
+            });
+            first_section = false;
+            if collapsed {
+                hidden_above_depth = Some(depth);
+                continue;
+            }
+            self.push_workspace_rows(state, &proj.item_ids, true, depth.saturating_add(1));
+        }
+
+        if !unowned.is_empty() {
+            let label = "Other workspaces";
+            let collapsed = is_folded(state, label);
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::GroupHeader {
+                    collapse_key: label.to_owned(),
+                    label: label.to_owned(),
+                    count_label: unowned.len().to_string(),
+                    workspace_ids: owned(&unowned),
+                    agent_ids: Vec::new(),
+                    collapsed,
+                    identity: None,
+                    project_root: None,
+                    depth: 0,
+                    has_top_gap: !first_section,
+                },
+            });
+            if !collapsed {
+                self.push_workspace_rows(state, &unowned, false, 1);
+            }
+        }
+    }
+
+    fn push_workspace_rows(
+        &mut self,
+        state: &AppState,
+        ids: &[&String],
+        inside_project_group: bool,
+        guide_depth: u8,
+    ) {
+        let show_agents = state.config.sidebar_show_agents;
+        let show_subagents = state.lists_subagents();
+        for &ws_id in ids {
+            let Some(ws) = state.workspaces.get(ws_id) else {
+                continue;
+            };
+            let agents = state.workspace_agents(ws_id);
+            let agent_count = agents.len();
+            let collapse_key = format!("ws:{ws_id}");
+            let below = state.agents_below(ws, &agents, show_subagents);
+            let expandable = show_agents && !below.is_empty();
+            let below_subagent = state.agent_in_row(ws, &agents).is_some();
+            let collapsed = expandable && is_folded(state, &collapse_key);
+
+            let project_name = ws.effective_project_name();
+            let meta = build_workspace_meta(state, ws, &agents, inside_project_group);
+            let title = if inside_project_group {
+                ws.display_name()
+            } else {
+                ws.title_across_projects()
+            };
+
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::Workspace {
+                    workspace_id: ws.id.clone(),
+                    title: title.to_owned(),
+                    meta,
+                    identity_color: identity_color(project_name),
+                    identity_initial: identity_initial(project_name),
+                    pinned: state.workspace_is_pinned(ws_id),
+                    inside_project_group,
+                    guide_depth,
+                    expandable,
+                    collapse_key,
+                    collapsed,
+                    agent_count,
+                },
+            });
+
+            if expandable && !collapsed {
+                let agent_depth = guide_depth.saturating_add(1);
+                for agent_id in below {
+                    self.push_agent_with_subagents(
+                        state,
+                        agent_id,
+                        agent_depth,
+                        show_subagents,
+                        below_subagent,
+                    );
+                }
+            }
+        }
+    }
+
+    fn push_agent_with_subagents(
+        &mut self,
+        state: &AppState,
+        agent_id: &str,
+        guide_depth: u8,
+        show_subagents: bool,
+        is_subagent: bool,
+    ) {
+        let Some(entry) = state.agents.get(agent_id) else {
+            return;
+        };
+        self.rows.push(build_agent_row(
+            state,
+            entry,
+            false,
+            true,
+            guide_depth,
+            is_subagent,
+        ));
+        if show_subagents {
+            let child_depth = guide_depth.saturating_add(1);
+            for child_id in state.subagents.of(agent_id) {
+                self.push_agent_with_subagents(state, child_id, child_depth, true, true);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Fallback mode: when daemon has not sent workspaces (legacy / tests)
+    // -----------------------------------------------------------------------
+
+    fn rebuild_from_agents(&mut self, state: &AppState, nested: bool) {
+        let filter_trimmed = state.sidebar_filter.trim();
+        let has_filter = !filter_trimmed.is_empty();
+        let filter_lower = if has_filter {
+            filter_trimmed.to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+
+        let matches_filter = |entry: &AgentEntry| -> bool {
+            !has_filter || entry.title_lower.contains(&filter_lower)
+        };
+
+        match state.sidebar_grouping {
+            SidebarGrouping::Flat => {
+                let matching = |id: &&String| state.agents.get(*id).is_some_and(&matches_filter);
+                let ids: Vec<_> = state.listed_agent_ids.iter().filter(matching).collect();
+                self.push_fallback_agents(state, &ids, false, 0);
+            }
+            SidebarGrouping::ByStatus => {
+                let buckets = [
+                    ("Needs attention", 0u8),
+                    ("Running", 1u8),
+                    ("Idle", 2u8),
+                ];
+                let mut first_section = true;
+                for (label, bucket_id) in buckets {
+                    let mut bucket_ids: Vec<&String> = Vec::new();
+                    for id in &state.listed_agent_ids {
+                        if let Some(entry) = state.agents.get(id)
+                            && matches_filter(entry)
+                            && status_bucket(state.agent_status(id)) == bucket_id
+                        {
+                            bucket_ids.push(id);
+                        }
+                    }
+                    if bucket_ids.is_empty() {
+                        continue;
+                    }
+                    let collapsed = is_folded(state, label);
+                    self.rows.push(SidebarRow {
+                        kind: SidebarRowKind::GroupHeader {
+                            collapse_key: label.to_owned(),
+                            label: label.to_owned(),
+                            count_label: bucket_ids.len().to_string(),
+                            workspace_ids: Vec::new(),
+                            agent_ids: owned(&bucket_ids),
+                            collapsed,
+                            identity: None,
+                            project_root: None,
+                            depth: 0,
+                            has_top_gap: !first_section,
+                        },
+                    });
+                    first_section = false;
+                    if !collapsed {
+                        self.push_fallback_agents(state, &bucket_ids, false, 0);
+                    }
+                }
+            }
+            SidebarGrouping::ByProject => {
+                let mut first_section = true;
+
+                let mut pinned_ids: Vec<&String> = Vec::new();
+                for id in &state.listed_agent_ids {
+                    if state.pinned_ids.contains(id)
+                        && let Some(entry) = state.agents.get(id)
+                        && matches_filter(entry)
+                    {
+                        pinned_ids.push(id);
+                    }
+                }
+                if !pinned_ids.is_empty() {
+                    let collapsed = is_folded(state, "Pinned");
+                    self.rows.push(SidebarRow {
+                        kind: SidebarRowKind::GroupHeader {
+                            collapse_key: "Pinned".to_owned(),
+                            label: "Pinned".to_owned(),
+                            count_label: pinned_ids.len().to_string(),
+                            workspace_ids: Vec::new(),
+                            agent_ids: owned(&pinned_ids),
+                            collapsed,
+                            identity: None,
+                            project_root: None,
+                            depth: 0,
+                            has_top_gap: false,
+                        },
+                    });
+                    first_section = false;
+                    if !collapsed {
+                        self.push_fallback_agents(state, &pinned_ids, false, 0);
+                    }
+                }
+
+                if nested {
+                    self.build_nested_agent_projects(state, &matches_filter, first_section);
+                } else {
+                    self.build_flat_agent_projects(state, &matches_filter, first_section);
+                }
+            }
+        }
+    }
+
+    fn build_flat_agent_projects<F>(
+        &mut self,
+        state: &AppState,
+        matches_filter: &F,
+        mut first_section: bool,
+    ) where
+        F: Fn(&AgentEntry) -> bool,
+    {
+        let mut groups: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for id in &state.listed_agent_ids {
+            if state.pinned_ids.contains(id) {
+                continue;
+            }
+            if let Some(entry) = state.agents.get(id)
+                && matches_filter(entry)
+            {
+                groups
+                    .entry(entry.project_label.as_str())
+                    .or_default()
+                    .push(id);
+            }
+        }
+
+        for (project_name, ids) in groups {
+            let collapsed = is_folded(state, project_name);
+            let id_color = identity_color(project_name);
+            let id_char = identity_initial(project_name);
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::GroupHeader {
+                    collapse_key: project_name.to_owned(),
+                    label: project_name.to_owned(),
+                    count_label: ids.len().to_string(),
+                    workspace_ids: Vec::new(),
+                    agent_ids: owned(&ids),
+                    collapsed,
+                    identity: Some((id_color, id_char)),
+                    project_root: None,
+                    depth: 0,
+                    has_top_gap: !first_section,
+                },
+            });
+            first_section = false;
+            if !collapsed {
+                self.push_fallback_agents(state, &ids, true, 1);
+            }
+        }
+    }
+
+    fn build_nested_agent_projects<F>(
+        &mut self,
+        state: &AppState,
+        matches_filter: &F,
+        first_section: bool,
+    ) where
+        F: Fn(&AgentEntry) -> bool,
+    {
+        let mut group_map: HashMap<(String, String), usize> = HashMap::new();
+        let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
+
+        for id in &state.listed_agent_ids {
+            if state.pinned_ids.contains(id) {
+                continue;
+            }
+            let Some(entry) = state.agents.get(id) else {
+                continue;
+            };
+            if !matches_filter(entry) {
+                continue;
+            }
+
+            let (scope, norm_dir) = project_location(entry);
+            let key = if norm_dir.is_empty() {
+                (scope.clone(), format!("label:{}", entry.project_label))
+            } else {
+                (scope.clone(), norm_dir.clone())
+            };
+
+            if let Some(&idx) = group_map.get(&key) {
+                projects[idx].item_ids.push(id);
+            } else {
+                let idx = projects.len();
+                let collapse_key = if norm_dir.is_empty() {
+                    entry.project_label.clone()
+                } else if scope == OWN_HOST_SCOPE {
+                    norm_dir.clone()
+                } else {
+                    format!("{HOST_KEY_PREFIX}{scope}:{norm_dir}")
+                };
+                group_map.insert(key, idx);
+                let checkout = entry.project.as_ref().and_then(|p| p.checkout.as_ref());
+                projects.push(ProjectGroup {
+                    label: entry.project_label.clone(),
+                    main_dir: checkout
+                        .and_then(|c| c.main_repo_root.as_deref())
+                        .map(normalize_folder_path),
+                    scope,
+                    norm_dir,
+                    collapse_key,
+                    item_ids: vec![id],
+                });
+            }
+        }
+
+        if projects.is_empty() {
+            return;
+        }
+
+        projects.sort_by(|a, b| {
+            a.label
+                .to_ascii_lowercase()
+                .cmp(&b.label.to_ascii_lowercase())
+                .then_with(|| a.norm_dir.cmp(&b.norm_dir))
+                .then_with(|| a.scope.cmp(&b.scope))
+        });
+
+        let nested_nodes = nest_projects(&projects);
+
+        let mut subtree_ids: Vec<Vec<String>> =
+            projects.iter().map(|p| owned(&p.item_ids)).collect();
+        let mut depth_stack: Vec<(usize, u8)> = Vec::new();
+        let mut parent_of = vec![None; projects.len()];
+        for &(proj_idx, depth) in &nested_nodes {
+            while let Some(&(_, d)) = depth_stack.last() {
+                if d >= depth {
+                    depth_stack.pop();
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(parent_idx, _)) = depth_stack.last() {
+                parent_of[proj_idx] = Some(parent_idx);
+            }
+            depth_stack.push((proj_idx, depth));
+        }
+        for &(proj_idx, _) in nested_nodes.iter().rev() {
+            if let Some(p_idx) = parent_of[proj_idx] {
+                let ids = subtree_ids[proj_idx].clone();
+                subtree_ids[p_idx].extend(ids);
+            }
+        }
+
+        let mut hidden_above_depth: Option<u8> = None;
+        let mut is_first = first_section;
+
+        for (proj_idx, depth) in nested_nodes {
+            if let Some(fold_depth) = hidden_above_depth {
+                if depth > fold_depth {
+                    continue;
+                }
+                hidden_above_depth = None;
+            }
+
+            let proj = &projects[proj_idx];
+            let collapsed = is_folded(state, &proj.collapse_key);
+            let display_count = if collapsed {
+                subtree_ids[proj_idx].len()
+            } else {
+                proj.item_ids.len()
+            };
+            let id_color = identity_color(&proj.label);
+            let id_char = identity_initial(&proj.label);
+            let folder = parent_of[proj_idx]
+                .filter(|&above: &usize| projects[above].label == proj.label)
+                .and_then(|_| proj.norm_dir.rsplit('/').next())
+                .filter(|folder| !folder.is_empty());
+
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::GroupHeader {
+                    collapse_key: proj.collapse_key.clone(),
+                    label: folder.unwrap_or(&proj.label).to_owned(),
+                    count_label: display_count.to_string(),
+                    workspace_ids: Vec::new(),
+                    agent_ids: std::mem::take(&mut subtree_ids[proj_idx]),
+                    collapsed,
+                    identity: Some((id_color, id_char)),
+                    project_root: (!proj.norm_dir.is_empty()).then(|| proj.norm_dir.clone()),
+                    depth,
+                    has_top_gap: !is_first && depth == 0,
+                },
+            });
+            is_first = false;
+
+            if collapsed {
+                hidden_above_depth = Some(depth);
+                continue;
+            }
+
+            self.push_fallback_agents(state, &proj.item_ids, true, depth.saturating_add(1));
+        }
+    }
+
+    fn push_fallback_agents(
+        &mut self,
+        state: &AppState,
+        ids: &[&String],
+        inside_project_group: bool,
+        guide_depth: u8,
+    ) {
+        for (id, level) in place_subagents(state, ids) {
+            let Some(entry) = state.agents.get(id) else {
+                continue;
+            };
+            self.rows.push(build_agent_row(
+                state,
+                entry,
+                state.pinned_ids.contains(id),
+                inside_project_group || level > 0,
+                guide_depth.saturating_add(level),
+                level > 0,
+            ));
+        }
+    }
+}
+
+fn workspace_project_identity(
+    state: &AppState,
+    ws: &WorkspaceDescriptor,
+) -> ((String, String), String, String, String) {
+    let project_desc = ws
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.projects.get(pid));
+    let raw_root = project_desc
+        .map(|p| p.project_root_path.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| ws.project_root_path.as_deref().filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let norm_dir = normalize_folder_path(raw_root);
+    let label = project_desc
+        .map(|p| p.effective_name().to_owned())
+        .unwrap_or_else(|| ws.effective_project_name().to_owned());
+
+    let (group_id, collapse_key) = if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
+        (pid.to_owned(), format!("prj:{pid}"))
+    } else if !norm_dir.is_empty() {
+        (norm_dir.clone(), norm_dir.clone())
+    } else {
+        (format!("label:{label}"), label.clone())
+    };
+    ((OWN_HOST_SCOPE.to_owned(), group_id), label, norm_dir, collapse_key)
+}
+
+fn build_workspace_meta(
+    state: &AppState,
+    ws: &WorkspaceDescriptor,
+    agents: &[String],
+    inside_project_group: bool,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !inside_project_group {
+        parts.push(ws.name_beside_title().to_owned());
+    }
+    parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+    parts.extend(state.agents_summary(agents));
+    truncate_chars(&parts.join(" · "), MAX_META_CHARS)
+}
+
+/// Moves every subagent below the agent that started it and counts the levels between them. One
+/// whose agent is not among `ids` stays where it is.
+fn place_subagents<'a>(state: &AppState, ids: &[&'a String]) -> Vec<(&'a String, u8)> {
+    let among: HashSet<&str> = ids.iter().map(|id| id.as_str()).collect();
+    let mut children: HashMap<&str, Vec<&'a String>> = HashMap::new();
+    let mut stack = Vec::new();
+    for &id in ids.iter().rev() {
+        let parent = state
+            .subagents
+            .owner(id)
+            .and_then(|_| parent_id(&state.agents.get(id)?.snapshot))
+            .filter(|parent| among.contains(parent));
+        match parent {
+            Some(parent) => children.entry(parent).or_default().push(id),
+            None => stack.push((id, 0u8)),
+        }
+    }
+    let mut placed = Vec::with_capacity(ids.len());
+    while let Some((id, level)) = stack.pop() {
+        placed.push((id, level));
+        for child in children.remove(id.as_str()).into_iter().flatten() {
+            stack.push((child, level.saturating_add(1)));
+        }
+    }
+    placed
+}
+
+fn owned(ids: &[&String]) -> Vec<String> {
+    ids.iter().map(|id| (*id).clone()).collect()
+}
+
+/// Whether a group hides its rows. A filter opens every group, so no match stays hidden.
+fn is_folded(state: &AppState, key: &str) -> bool {
+    state.sidebar_filter.trim().is_empty() && state.collapsed_groups.contains(key)
+}
+
+struct ProjectGroup<'a> {
+    label: String,
+    /// The folder of the repository that this folder is a worktree of (fallback mode only).
+    main_dir: Option<String>,
+    scope: String,
+    norm_dir: String,
+    collapse_key: String,
+    item_ids: Vec<&'a String>,
+}
+
+/// Depth-first directory containment nesting matching the Paseo `nested-workspaces` plugin.
+fn nest_projects(projects: &[ProjectGroup<'_>]) -> Vec<(usize, u8)> {
+    let mut scopes: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
+    for (idx, proj) in projects.iter().enumerate() {
+        if proj.norm_dir.is_empty() {
+            continue;
+        }
+        scopes
+            .entry(proj.scope.as_str())
+            .or_default()
+            .entry(proj.norm_dir.as_str())
+            .or_insert(idx);
+    }
+
+    let mut roots: Vec<usize> = Vec::new();
+    let mut children_of: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    for (idx, proj) in projects.iter().enumerate() {
+        let parent = if proj.norm_dir.is_empty() {
+            None
+        } else {
+            scopes.get(proj.scope.as_str()).and_then(|owners| {
+                let main = proj.main_dir.as_deref().and_then(|dir| owners.get(dir).copied());
+                main.filter(|&main| main != idx && !is_inside(&projects[main].norm_dir, &proj.norm_dir))
+                    .or_else(|| find_owning_parent(&proj.norm_dir, owners, idx))
+            })
+        };
+        match parent {
+            Some(p_idx) => children_of.entry(p_idx).or_default().push(idx),
+            None => roots.push(idx),
+        }
+    }
+
+    let mut result = Vec::with_capacity(projects.len());
+    let mut stack: Vec<(usize, u8)> = Vec::new();
+    for &r in roots.iter().rev() {
+        stack.push((r, 0));
+    }
+    while let Some((idx, depth)) = stack.pop() {
+        result.push((idx, depth));
+        if let Some(children) = children_of.get(&idx) {
+            let child_depth = depth.saturating_add(1);
+            for &c in children.iter().rev() {
+                stack.push((c, child_depth));
+            }
+        }
+    }
+    result
+}
+
+fn is_inside(dir: &str, outer: &str) -> bool {
+    dir.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn find_owning_parent(
+    norm_dir: &str,
+    owners: &HashMap<&str, usize>,
+    self_idx: usize,
+) -> Option<usize> {
+    let mut search_end = norm_dir.len();
+    while let Some(slash) = norm_dir[..search_end].rfind('/') {
+        let candidate = &norm_dir[..slash];
+        if let Some(&owner_idx) = owners.get(candidate)
+            && owner_idx != self_idx
+        {
+            return Some(owner_idx);
+        }
+        if slash == 0 {
+            break;
+        }
+        search_end = slash;
+    }
+    None
+}
+
+/// Normalizes directory paths for containment checks.
+/// Converts Windows backslashes to `/` (leaving POSIX backslashes intact) and strips trailing `/`.
+pub fn normalize_folder_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let is_windows = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\'))
+        || path.starts_with("\\\\");
+
+    let normalized = if is_windows {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    normalized.trim_end_matches('/').to_owned()
+}
+
+/// Parses a Paseo host project key (`host:<serverId>:<absolute_directory>`).
+pub fn parse_host_scope(project_id: &str) -> Option<(&str, &str)> {
+    let rest = project_id.strip_prefix(HOST_KEY_PREFIX)?;
+    let cut = rest.find(':')?;
+    if cut == 0 {
+        return None;
+    }
+    let scope = &rest[..cut];
+    let dir = &rest[cut + 1..];
+    let bytes = dir.as_bytes();
+    let is_abs = dir.starts_with('/')
+        || dir.starts_with("\\\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'/' || bytes[2] == b'\\'));
+    if is_abs { Some((scope, dir)) } else { None }
+}
+
+/// The host a project is on and its directory there.
+pub fn project_location(entry: &AgentEntry) -> (String, String) {
+    let mut scope = OWN_HOST_SCOPE.to_owned();
+    let mut raw_dir: Option<&str> = None;
+
+    if let Some(ref proj) = entry.project {
+        if let Some(ref pid) = proj.id
+            && let Some((parsed_scope, parsed_dir)) = parse_host_scope(pid)
+        {
+            scope = parsed_scope.to_owned();
+            raw_dir = Some(parsed_dir);
+        }
+        if let Some(p) = proj.path.as_deref().filter(|s| !s.is_empty()) {
+            raw_dir = Some(p);
+        } else if let Some(c) = proj.cwd.as_deref().filter(|s| !s.is_empty()) {
+            raw_dir = Some(c);
+        }
+    }
+
+    let dir = raw_dir
+        .or_else(|| (!entry.snapshot.cwd.is_empty()).then_some(entry.snapshot.cwd.as_str()))
+        .unwrap_or("");
+    (scope, normalize_folder_path(dir))
+}
+
+fn build_agent_row(
+    state: &AppState,
+    entry: &AgentEntry,
+    pinned: bool,
+    inside_project_group: bool,
+    guide_depth: u8,
+    is_subagent: bool,
+) -> SidebarRow {
+    let provider = &entry.snapshot.provider;
+    let mut meta = provider_name(&state.providers, provider);
+    if let Some(model) = entry.snapshot.model.as_deref().filter(|id| !id.is_empty()) {
+        meta.push_str(" · ");
+        meta.push_str(model_name(&state.providers, provider, model));
+    }
+    let meta = truncate_chars(&meta, MAX_META_CHARS);
+
+    SidebarRow {
+        kind: SidebarRowKind::Agent {
+            agent_id: entry.snapshot.id.clone(),
+            title: entry.snapshot.display_title().to_owned(),
+            meta,
+            identity_color: identity_color(&entry.project_label),
+            identity_initial: identity_initial(&entry.project_label),
+            pinned,
+            inside_project_group,
+            guide_depth,
+            is_subagent,
+        },
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        match chars.next() {
+            Some(c) => out.push(c),
+            None => return out,
+        }
+    }
+    if chars.next().is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+pub fn identity_initial(name: &str) -> char {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or('W')
+}
+
+fn status_bucket(status: AgentStatus) -> u8 {
+    match status {
+        AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Unread => 0,
+        AgentStatus::Running => 1,
+        AgentStatus::Idle => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AgentSnapshot, ProjectPlacement};
+    use crate::theme::ThemeKind;
+
+    fn make_state(entries: Vec<(&str, &str, Option<&str>, Option<&str>)>) -> AppState {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        for (id, cwd, proj_id, proj_name) in entries {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                cwd: cwd.into(),
+                status: "idle".into(),
+                title: Some(format!("Task {id}")),
+                ..Default::default()
+            };
+            let proj = proj_id.or(proj_name).map(|_| ProjectPlacement {
+                id: proj_id.map(ToOwned::to_owned),
+                project_key: None,
+                name: proj_name.map(ToOwned::to_owned),
+                project_name: None,
+                workspace_name: None,
+                path: Some(cwd.into()),
+                cwd: None,
+                checkout: None,
+            });
+            state
+                .agents
+                .insert(id.into(), AgentEntry::from_snapshot(snap, proj));
+        }
+        state.rebuild_sorted_agents();
+        state
+    }
+
+    fn make_workspace_state() -> AppState {
+        let mut state = make_state(vec![
+            ("a1", "/home/u/app", None, Some("App")),
+            ("a2", "/home/u/app", None, Some("App")),
+            ("sub1", "/home/u/app", None, Some("App")),
+            ("a3", "/home/u/.paseo/worktrees/x/fix-login", None, Some("App")),
+        ]);
+        for (aid, ws_id, parent) in [
+            ("a1", "ws_main", None),
+            ("a2", "ws_main", None),
+            ("sub1", "ws_main", Some("a1")),
+            ("a3", "ws_wt", None),
+        ] {
+            let snap = &mut state.agents.get_mut(aid).unwrap().snapshot;
+            snap.workspace_id = Some(ws_id.into());
+            snap.created_at = Some(format!("2026-01-01T00:00:0{}Z", aid.len()));
+            if let Some(p) = parent {
+                snap.labels = Some([("paseo.parent-agent-id".to_owned(), p.to_owned())].into());
+            }
+        }
+        state.workspaces.insert(
+            "ws_main".into(),
+            WorkspaceDescriptor {
+                id: "ws_main".into(),
+                project_id: Some("prj_app".into()),
+                project_display_name: Some("App".into()),
+                project_root_path: Some("/home/u/app".into()),
+                workspace_directory: Some("/home/u/app".into()),
+                workspace_kind: "checkout".into(),
+                name: "Main".into(),
+                branch: Some("main".into()),
+                status: "done".into(),
+                ..Default::default()
+            },
+        );
+        state.workspaces.insert(
+            "ws_wt".into(),
+            WorkspaceDescriptor {
+                id: "ws_wt".into(),
+                project_id: Some("prj_app".into()),
+                project_display_name: Some("App".into()),
+                project_root_path: Some("/home/u/app".into()),
+                workspace_directory: Some("/home/u/.paseo/worktrees/x/fix-login".into()),
+                workspace_kind: "worktree".into(),
+                name: "fix-login".into(),
+                branch: Some("fix-login".into()),
+                status: "done".into(),
+                ..Default::default()
+            },
+        );
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state
+    }
+
+    #[test]
+    fn option_a_groups_worktrees_as_workspaces_under_project() {
+        let state = make_workspace_state();
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let summary: Vec<(&str, &str, u8)> = tree
+            .rows()
+            .iter()
+            .map(|r| match &r.kind {
+                SidebarRowKind::GroupHeader { label, depth, .. } => ("prj", label.as_str(), *depth),
+                SidebarRowKind::Workspace {
+                    workspace_id,
+                    guide_depth,
+                    ..
+                } => ("ws", workspace_id.as_str(), *guide_depth),
+                SidebarRowKind::Agent {
+                    agent_id,
+                    guide_depth,
+                    ..
+                } => ("agent", agent_id.as_str(), *guide_depth),
+            })
+            .collect();
+
+        assert_eq!(
+            summary,
+            vec![
+                ("prj", "App", 0),
+                ("ws", "ws_main", 1),
+                ("ws", "ws_wt", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn option_b_shows_agents_and_subagents_under_workspaces() {
+        let mut state = make_workspace_state();
+        state.config.sidebar_show_agents = true;
+        state.config.list_subagents = true;
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let summary: Vec<(&str, &str, u8)> = tree
+            .rows()
+            .iter()
+            .map(|r| match &r.kind {
+                SidebarRowKind::GroupHeader { label, depth, .. } => ("prj", label.as_str(), *depth),
+                SidebarRowKind::Workspace {
+                    workspace_id,
+                    guide_depth,
+                    ..
+                } => ("ws", workspace_id.as_str(), *guide_depth),
+                SidebarRowKind::Agent {
+                    agent_id,
+                    guide_depth,
+                    is_subagent,
+                    ..
+                } => (
+                    if *is_subagent { "sub" } else { "agent" },
+                    agent_id.as_str(),
+                    *guide_depth,
+                ),
+            })
+            .collect();
+
+        assert_eq!(
+            summary,
+            vec![
+                ("prj", "App", 0),
+                ("ws", "ws_main", 1),
+                ("agent", "a1", 2),
+                ("sub", "sub1", 3),
+                ("agent", "a2", 2),
+                ("ws", "ws_wt", 1),
+                ("agent", "a3", 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lone_agent_shows_only_when_it_tells_more_than_its_workspace() {
+        let mut state = make_workspace_state();
+        state.config.sidebar_show_agents = true;
+        let title = state.agents["a3"].snapshot.display_title().to_owned();
+        state.workspaces.get_mut("ws_wt").unwrap().name = title;
+        let shown = |state: &AppState, id: &str| {
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(state, true);
+            tree.rows().iter().any(
+                |row| matches!(&row.kind, SidebarRowKind::Agent { agent_id, .. } if agent_id == id),
+            )
+        };
+        assert!(shown(&state, "a1"));
+        assert!(!shown(&state, "a3"));
+
+        let labels = [("paseo.parent-agent-id".to_owned(), "a3".to_owned())].into();
+        state.agents.get_mut("sub1").unwrap().snapshot.labels = Some(labels);
+        state.rebuild_sorted_agents();
+        assert!(!shown(&state, "a3"));
+        assert!(!shown(&state, "sub1"));
+        state.config.list_subagents = true;
+        assert!(!shown(&state, "a3"));
+        assert!(shown(&state, "sub1"));
+    }
+
+    #[test]
+    fn a_list_without_projects_names_them_in_its_rows() {
+        let mut state = make_workspace_state();
+        state.sidebar_grouping = SidebarGrouping::Flat;
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        let rows = tree.rows().iter().filter_map(|row| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id, title, meta, .. } => {
+                Some((workspace_id.as_str(), title.as_str(), meta.split(" · ").next()?))
+            }
+            _ => None,
+        });
+        let mut rows: Vec<_> = rows.collect();
+        rows.sort_unstable();
+        assert_eq!(rows, [("ws_main", "App", "Main"), ("ws_wt", "fix-login", "App")]);
+    }
+
+    #[test]
+    fn nests_child_project_after_parent_workspaces() {
+        let state = make_state(vec![
+            ("a1", "/home/u/app", None, Some("app")),
+            ("a2", "/home/u/app/api", None, Some("api")),
+            ("a3", "/home/u/app/api/v2", None, Some("v2")),
+        ]);
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let summary: Vec<(&str, u8)> = tree
+            .rows()
+            .iter()
+            .map(|r| match &r.kind {
+                SidebarRowKind::GroupHeader { label, depth, .. } => (label.as_str(), *depth),
+                SidebarRowKind::Agent {
+                    agent_id,
+                    guide_depth,
+                    ..
+                } => (agent_id.as_str(), *guide_depth),
+                SidebarRowKind::Workspace {
+                    workspace_id,
+                    guide_depth,
+                    ..
+                } => (workspace_id.as_str(), *guide_depth),
+            })
+            .collect();
+
+        assert_eq!(
+            summary,
+            vec![
+                ("app", 0),
+                ("a1", 1),
+                ("api", 1),
+                ("a2", 2),
+                ("v2", 2),
+                ("a3", 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn subagents_are_left_out_wherever_their_agent_is() {
+        let mut state = make_state(vec![
+            ("main", "/w/app", None, Some("app")),
+            ("elsewhere", "/w/lib", None, Some("lib")),
+            ("orphan", "/w/lib", None, Some("lib")),
+        ]);
+        for (id, parent, workspace) in [
+            ("main", "", "w1"),
+            ("elsewhere", "main", "w2"),
+            ("orphan", "archived", "w1"),
+        ] {
+            let agent = &mut state.agents.get_mut(id).expect("known").snapshot;
+            agent.workspace_id = Some(workspace.into());
+            agent.labels = Some([("paseo.parent-agent-id".to_owned(), parent.to_owned())].into());
+        }
+        state.rebuild_sorted_agents();
+        assert_eq!(state.listed_agent_ids, ["main"]);
+        let request = serde_json::from_value(serde_json::json!({ "id": "p" })).expect("request");
+        let orphan = &mut state.agents.get_mut("orphan").expect("known").snapshot;
+        orphan.pending_permissions = Some(vec![request]);
+        state.rebuild_sorted_agents();
+        assert_eq!(state.listed_agent_ids, ["orphan", "main"]);
+        state.archive_agent("main".into());
+        assert!(!state.agents.contains_key("main") && state.agents.contains_key("elsewhere"));
+    }
+
+    #[test]
+    fn listed_subagents_sit_below_their_agent() {
+        let mut state = make_state(vec![
+            ("a1", "/w/app", None, Some("app")),
+            ("a2", "/w/app", None, Some("app")),
+            ("b1", "/w/app", None, Some("app")),
+            ("b2", "/w/app", None, Some("app")),
+            ("c1", "/w/app", None, Some("app")),
+        ]);
+        for (id, parent) in [("b1", "a1"), ("c1", "b1"), ("b2", "a2")] {
+            let agent = state.agents.get_mut(id).expect("listed");
+            let label = ("paseo.parent-agent-id".to_owned(), parent.to_owned());
+            agent.snapshot.labels = Some([label].into());
+        }
+        let summary = |state: &AppState| -> Vec<(String, u8)> {
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(state, true);
+            tree.rows()
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    SidebarRowKind::Agent {
+                        agent_id,
+                        guide_depth,
+                        ..
+                    } => Some((agent_id.clone(), *guide_depth)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let expect = |rows: &[(&str, u8)]| -> Vec<(String, u8)> {
+            rows.iter().map(|(id, depth)| ((*id).to_owned(), *depth)).collect()
+        };
+        state.rebuild_sorted_agents();
+        assert_eq!(summary(&state), expect(&[("a1", 1), ("a2", 1)]));
+
+        state.config.list_subagents = true;
+        state.rebuild_sorted_agents();
+        let all = [("a1", 1), ("b1", 2), ("c1", 3), ("a2", 1), ("b2", 2)];
+        assert_eq!(summary(&state), expect(&all));
+
+        state.pinned_ids.insert("a2".into());
+        state.rebuild_sorted_agents();
+        let pinned = [("a2", 0), ("a1", 1), ("b1", 2), ("c1", 3), ("b2", 1)];
+        assert_eq!(summary(&state), expect(&pinned));
+    }
+
+    #[test]
+    fn folding_parent_hides_workspaces_and_descendants() {
+        let mut state = make_state(vec![
+            ("a1", "/home/u/app", None, Some("app")),
+            ("a2", "/home/u/app/api", None, Some("api")),
+            ("a3", "/home/u/other", None, Some("other")),
+        ]);
+        state.collapsed_groups.insert("/home/u/app".into());
+
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let labels: Vec<&str> = tree
+            .rows()
+            .iter()
+            .map(|r| match &r.kind {
+                SidebarRowKind::GroupHeader { label, .. } => label.as_str(),
+                SidebarRowKind::Agent { agent_id, .. } => agent_id.as_str(),
+                SidebarRowKind::Workspace { workspace_id, .. } => workspace_id.as_str(),
+            })
+            .collect();
+
+        assert_eq!(labels, vec!["app", "other", "a3"]);
+    }
+
+    #[test]
+    fn filter_opens_folded_groups() {
+        let mut state = make_state(vec![
+            ("a1", "/home/u/app", None, Some("app")),
+            ("a2", "/home/u/other", None, Some("other")),
+        ]);
+        state.collapsed_groups.insert("/home/u/app".into());
+        state.sidebar_filter = "a1".into();
+
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let shown = tree.rows().iter().any(
+            |r| matches!(&r.kind, SidebarRowKind::Agent { agent_id, .. } if agent_id == "a1"),
+        );
+        assert!(shown);
+        assert_eq!(tree.workspace_count(), 1);
+    }
+
+    #[test]
+    fn meta_line_names_the_provider_and_model() {
+        let mut state = make_state(vec![("a1", "/home/u/app", None, None)]);
+        let meta = |state: &AppState| {
+            let row = build_agent_row(state, &state.agents["a1"], false, false, 0, false);
+            let SidebarRowKind::Agent { meta, .. } = row.kind else {
+                panic!("not an agent row");
+            };
+            meta
+        };
+        assert_eq!(meta(&state), "Claude");
+
+        state.agents.get_mut("a1").unwrap().snapshot.model = Some("vendor/opus-9".into());
+        assert_eq!(meta(&state), "Claude · opus-9");
+
+        state.providers = serde_json::from_str(
+            r#"[{"provider":"claude","label":"Claude Code",
+                "models":[{"id":"vendor/opus-9","label":"Opus 9"}]}]"#,
+        )
+        .unwrap();
+        assert_eq!(meta(&state), "Claude Code · Opus 9");
+    }
+
+    #[test]
+    fn different_host_scopes_never_nest() {
+        let state = make_state(vec![
+            ("a1", "/srv/app", Some("host:host-a:/srv/app"), Some("app")),
+            (
+                "a2",
+                "/srv/app/api",
+                Some("host:host-b:/srv/app/api"),
+                Some("api"),
+            ),
+        ]);
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let depths: Vec<(&str, u8)> = tree
+            .rows()
+            .iter()
+            .filter_map(|r| match &r.kind {
+                SidebarRowKind::GroupHeader { label, depth, .. } => Some((label.as_str(), *depth)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(depths, vec![("api", 0), ("app", 0)]);
+    }
+}

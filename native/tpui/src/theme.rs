@@ -1,0 +1,913 @@
+use crate::config::DEFAULT_UI_FONT_SIZE;
+use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
+use fastframe_fonts::Weight;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// `AppConfig::ui_font_size` as `f32` bits, published once per frame by the shell.
+static UI_FONT_SIZE: AtomicU32 = AtomicU32::new(DEFAULT_UI_FONT_SIZE.to_bits());
+
+pub fn set_ui_font_size(size: f32) {
+    UI_FONT_SIZE.store(size.to_bits(), Ordering::Relaxed);
+}
+
+fn ui_scale() -> f32 {
+    f32::from_bits(UI_FONT_SIZE.load(Ordering::Relaxed)) / DEFAULT_UI_FONT_SIZE
+}
+
+/// An interface text size at the configured UI font scale, in half-point steps.
+pub fn ui_px(size: f32) -> f32 {
+    (size * ui_scale() * 2.0).round() * 0.5
+}
+
+/// A row or control height that grows with larger interface text and never shrinks below `height`.
+pub fn ui_row(height: f32) -> f32 {
+    (height * ui_scale().max(1.0)).round()
+}
+
+/// The size of an icon beside interface text, in even steps that stay sharp. Icons keep to the
+/// boxes and columns drawn for them, so they follow the text only part of the way.
+pub fn icon_px(size: f32) -> f32 {
+    scaled_icon(size, ui_scale())
+}
+
+fn scaled_icon(size: f32, scale: f32) -> f32 {
+    (size * scale.clamp(0.85, 1.17) * 0.5).round() * 2.0
+}
+
+pub fn ui_font(weight: Weight, size: f32) -> FontId {
+    weight.font_id(ui_px(size))
+}
+
+pub fn ui_mono(size: f32) -> FontId {
+    FontId::monospace(ui_px(size))
+}
+
+/// Built-in Paseo themes matching the official app's `THEME_OPTIONS`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeKind {
+    Light,
+    #[default]
+    #[serde(alias = "dark", alias = "paseo", alias = "paseo-dark")]
+    PaseoDark,
+    #[serde(alias = "system")]
+    Auto,
+    Zinc,
+    Midnight,
+    Claude,
+    Ghostty,
+    Nikus,
+    #[serde(alias = "pure-black", alias = "black")]
+    PureBlack,
+    Antigravity,
+    AntigravityLight,
+}
+
+impl ThemeKind {
+    /// The 9 official Paseo theme options in `THEME_OPTIONS` order, then the added ones.
+    pub const ALL: [Self; 11] = [
+        Self::Light,
+        Self::PaseoDark,
+        Self::Auto,
+        Self::Zinc,
+        Self::Midnight,
+        Self::Claude,
+        Self::Ghostty,
+        Self::Nikus,
+        Self::PureBlack,
+        Self::Antigravity,
+        Self::AntigravityLight,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::PaseoDark => "Paseo Dark",
+            Self::Auto => "Auto",
+            Self::Zinc => "Zinc",
+            Self::Midnight => "Midnight",
+            Self::Claude => "Claude",
+            Self::Ghostty => "Ghostty",
+            Self::Nikus => "Nikus",
+            Self::PureBlack => "Pure Black",
+            Self::Antigravity => "Antigravity",
+            Self::AntigravityLight => "Antigravity Light",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Light => Self::PaseoDark,
+            Self::PaseoDark => Self::Auto,
+            Self::Auto => Self::Zinc,
+            Self::Zinc => Self::Midnight,
+            Self::Midnight => Self::Claude,
+            Self::Claude => Self::Ghostty,
+            Self::Ghostty => Self::Nikus,
+            Self::Nikus => Self::PureBlack,
+            Self::PureBlack => Self::Antigravity,
+            Self::Antigravity => Self::AntigravityLight,
+            Self::AntigravityLight => Self::Light,
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "light" => Some(Self::Light),
+            "dark" | "paseo" | "paseo-dark" | "paseodark" => Some(Self::PaseoDark),
+            "auto" | "system" => Some(Self::Auto),
+            "zinc" => Some(Self::Zinc),
+            "midnight" => Some(Self::Midnight),
+            "claude" => Some(Self::Claude),
+            "ghostty" => Some(Self::Ghostty),
+            "nikus" => Some(Self::Nikus),
+            "black" | "pure-black" | "pureblack" => Some(Self::PureBlack),
+            "antigravity" => Some(Self::Antigravity),
+            "antigravity-light" | "antigravitylight" => Some(Self::AntigravityLight),
+            _ => None,
+        }
+    }
+
+    /// Official swatch color from `THEME_OPTIONS` in `theme.ts`.
+    pub const fn swatch(self) -> Color32 {
+        match self {
+            Self::Light => Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            Self::PaseoDark => Color32::from_rgb(0x2D, 0x8B, 0x62),
+            Self::Auto => Color32::from_rgb(0x71, 0x75, 0x74),
+            Self::Zinc => Color32::from_rgb(0x80, 0x80, 0x80),
+            Self::Midnight => Color32::from_rgb(0x4A, 0x6B, 0xA8),
+            Self::Claude => Color32::from_rgb(0xD9, 0x77, 0x57),
+            Self::Ghostty => Color32::from_rgb(0x8C, 0xAA, 0xEE),
+            Self::Nikus => Color32::from_rgb(0xE1, 0xCD, 0x81),
+            Self::PureBlack => Color32::from_rgb(0x00, 0x00, 0x00),
+            Self::Antigravity => Color32::from_rgb(0x2F, 0x71, 0xE3),
+            Self::AntigravityLight => Color32::from_rgb(0xD5, 0xE3, 0xF5),
+        }
+    }
+
+    /// Resolves `ThemeKind::Auto` into `PaseoDark` or `Light` based on system dark mode.
+    pub const fn resolve(self, system_dark: bool) -> Self {
+        match self {
+            Self::Auto => {
+                if system_dark {
+                    Self::PaseoDark
+                } else {
+                    Self::Light
+                }
+            }
+            other => other,
+        }
+    }
+
+    pub const fn is_dark(self) -> bool {
+        !matches!(self, Self::Light | Self::AntigravityLight)
+    }
+}
+
+const fn premul(c: u8, a: u8) -> u8 {
+    ((c as u16 * a as u16 + 127) / 255) as u8
+}
+
+const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
+}
+
+/// Complete semantic color palette matching Paseo's `src/styles/theme.ts` and `derive-colors.ts`.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub dark: bool,
+    pub swatch: Color32,
+    // Surfaces
+    pub surface0: Color32,
+    pub surface_sidebar: Color32,
+    pub surface1: Color32,
+    pub surface2: Color32,
+    pub surface3: Color32,
+    pub surface4: Color32,
+    pub surface_hover: Color32,
+    pub surface_selected: Color32,
+    pub surface_sidebar_hover: Color32,
+    pub surface_sidebar_selected: Color32,
+    // 3-rung translucent border ladder + tree guide
+    pub border: Color32,
+    pub border_accent: Color32,
+    pub border_focus: Color32,
+    pub tree_guide: Color32,
+    // Text
+    pub foreground: Color32,
+    pub foreground_muted: Color32,
+    pub foreground_extra_muted: Color32,
+    // Accents
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_bright: Color32,
+    pub accent_foreground: Color32,
+    pub destructive: Color32,
+    // Inline status
+    pub status_success: Color32,
+    pub status_danger: Color32,
+    pub status_warning: Color32,
+    pub status_merged: Color32,
+    // Sidebar status dots (higher chroma)
+    pub dot_running: Color32,
+    pub dot_warning: Color32,
+    pub dot_danger: Color32,
+    pub dot_success: Color32,
+    pub dot_idle: Color32,
+    // Diff colors
+    pub diff_add_text: Color32,
+    pub diff_del_text: Color32,
+    pub diff_add_bg: Color32,
+    pub diff_del_bg: Color32,
+}
+
+impl Palette {
+    pub const fn for_theme(kind: ThemeKind) -> Self {
+        Self::for_theme_resolved(kind, true)
+    }
+
+    pub const fn for_theme_resolved(kind: ThemeKind, system_dark: bool) -> Self {
+        match kind.resolve(system_dark) {
+            ThemeKind::Light => Self::light(),
+            ThemeKind::PaseoDark | ThemeKind::Auto => Self::paseo_dark(),
+            ThemeKind::Zinc => Self::zinc(),
+            ThemeKind::Midnight => Self::midnight(),
+            ThemeKind::Claude => Self::claude(),
+            ThemeKind::Ghostty => Self::ghostty(),
+            ThemeKind::Nikus => Self::nikus(),
+            ThemeKind::PureBlack => Self::pure_black(),
+            ThemeKind::Antigravity => Self::antigravity(),
+            ThemeKind::AntigravityLight => Self::antigravity_light(),
+        }
+    }
+
+    /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
+    pub fn from_plugin_theme(theme: &crate::plugin_aot::AotPluginTheme) -> Self {
+        let dark = !theme.appearance.eq_ignore_ascii_case("light");
+        let mut p = if dark { Self::dark_base() } else { Self::light() };
+        let pick = |keys: &[&str]| {
+            keys.iter().find_map(|k| {
+                theme
+                    .colors
+                    .get(*k)
+                    .and_then(|v| crate::plugin_aot::parse_css_color(v))
+            })
+        };
+        if let Some(c) = pick(&["background", "surface0"]) {
+            p.surface0 = c;
+            p.swatch = c;
+        }
+        if let Some(c) = pick(&["raised", "surface1"]) {
+            p.surface1 = c;
+        }
+        if let Some(c) = pick(&["control", "surface2"]) {
+            p.surface2 = c;
+        }
+        if let Some(c) = pick(&["surface3"]) {
+            p.surface3 = c;
+        }
+        if let Some(c) = pick(&["surface4"]) {
+            p.surface4 = c;
+        }
+        if let Some(c) = pick(&["sidebar", "surfaceSidebar"]) {
+            p.surface_sidebar = c;
+        }
+        if let Some(c) = pick(&["sidebarHover", "surfaceSidebarHover"]) {
+            p.surface_sidebar_hover = c;
+            p.surface_hover = c;
+        }
+        if let Some(c) = pick(&["sidebarSelected", "surfaceSidebarSelected"]) {
+            p.surface_sidebar_selected = c;
+            p.surface_selected = c;
+        }
+        if let Some(c) = pick(&["border"]) {
+            p.border = c;
+            p.border_accent = c;
+        }
+        if let Some(c) = pick(&["ring", "borderFocus"]) {
+            p.border_focus = c;
+        }
+        if let Some(c) = pick(&["foreground"]) {
+            p.foreground = c;
+        }
+        if let Some(c) = pick(&["mutedForeground", "foregroundMuted"]) {
+            p.foreground_muted = c;
+        }
+        if let Some(c) = pick(&["foregroundExtraMuted"]) {
+            p.foreground_extra_muted = c;
+        }
+        if let Some(c) = pick(&["accent"]) {
+            p.accent = c;
+            p.accent_hover = c;
+            p.accent_bright = c;
+        }
+        if let Some(c) = pick(&["accentForeground"]) {
+            p.accent_foreground = c;
+        }
+        // The app paints check marks in the bright accent and discs in `surface3`, both on cards.
+        let toward_text = |c: Color32, share: f32| c.lerp_to_gamma(p.foreground, share);
+        for step in 1..=10 {
+            if contrast(p.accent_bright, p.surface1) >= 3.0 {
+                break;
+            }
+            p.accent_bright = toward_text(p.accent, step as f32 * 0.1);
+        }
+        if contrast(p.surface3, p.surface1) < 1.1 {
+            p.surface3 = toward_text(p.surface1, 0.12);
+        }
+        p
+    }
+
+    /// The fill of a meter that is far from its limit: the accent, unless that reads as a warning.
+    pub fn meter(&self) -> Color32 {
+        let close = |to: Color32| {
+            let pairs = self.accent_bright.to_array().into_iter().zip(to.to_array());
+            pairs.into_iter().all(|(a, b)| a.abs_diff(b) < 48)
+        };
+        if close(self.dot_danger) || close(self.dot_warning) {
+            self.foreground_muted
+        } else {
+            self.accent_bright
+        }
+    }
+
+    /// Whether links need an underline because their colour is close to that of the text.
+    pub fn underlines_links(&self) -> bool {
+        let (link, text) = (self.accent_bright.to_array(), self.foreground.to_array());
+        link.iter().zip(text).all(|(a, b)| a.abs_diff(b) < 48)
+    }
+
+    const fn dark_base() -> Self {
+        Self {
+            dark: true,
+            swatch: ThemeKind::PaseoDark.swatch(),
+            surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
+            surface_sidebar: Color32::from_rgb(0x14, 0x17, 0x16),
+            surface1: Color32::from_rgb(0x1E, 0x21, 0x20),
+            surface2: Color32::from_rgb(0x27, 0x2A, 0x29),
+            surface3: Color32::from_rgb(0x43, 0x46, 0x45),
+            surface4: Color32::from_rgb(0x59, 0x5B, 0x5B),
+            surface_hover: Color32::from_rgb(0x22, 0x24, 0x23),
+            surface_selected: Color32::from_rgb(0x2B, 0x2D, 0x2C),
+            surface_sidebar_hover: Color32::from_rgb(0x1F, 0x21, 0x20),
+            surface_sidebar_selected: Color32::from_rgb(0x28, 0x2A, 0x29),
+            border: rgba_translucent(0xFA, 0xFA, 0xFA, 18),
+            border_accent: rgba_translucent(0xFA, 0xFA, 0xFA, 30),
+            border_focus: rgba_translucent(0xFA, 0xFA, 0xFA, 56),
+            tree_guide: rgba_translucent(0xFA, 0xFA, 0xFA, 28),
+            foreground: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            foreground_muted: Color32::from_rgb(0xA1, 0xA5, 0xA4),
+            foreground_extra_muted: Color32::from_rgb(0x8B, 0x8F, 0x8E),
+            accent: Color32::from_rgb(0x20, 0x74, 0x4A),
+            accent_hover: Color32::from_rgb(0x27, 0x89, 0x58),
+            accent_bright: Color32::from_rgb(0x7C, 0xCB, 0xA0),
+            accent_foreground: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            destructive: Color32::from_rgb(0xC6, 0x4F, 0x43),
+            status_success: Color32::from_rgb(0x6C, 0xB1, 0x7B),
+            status_danger: Color32::from_rgb(0xD8, 0x84, 0x7B),
+            status_warning: Color32::from_rgb(0xC0, 0x96, 0x64),
+            status_merged: Color32::from_rgb(0xA8, 0x90, 0xD5),
+            dot_running: Color32::from_rgb(0x5C, 0xAA, 0xF6),
+            dot_warning: Color32::from_rgb(0xDB, 0x93, 0x2E),
+            dot_danger: Color32::from_rgb(0xF7, 0x79, 0x6D),
+            dot_success: Color32::from_rgb(0x35, 0xC2, 0x64),
+            dot_idle: Color32::from_rgb(0x5B, 0x5E, 0x5D),
+            diff_add_text: Color32::from_rgb(0x4A, 0xDE, 0x80),
+            diff_del_text: Color32::from_rgb(0xF8, 0x71, 0x71),
+            diff_add_bg: Color32::from_rgba_premultiplied(7, 24, 10, 38),
+            diff_del_bg: Color32::from_rgba_premultiplied(27, 9, 8, 28),
+        }
+    }
+
+    /// Paseo Dark: subtle teal-green tint (default).
+    const fn paseo_dark() -> Self {
+        Self::dark_base()
+    }
+
+    /// Zinc: neutral gray, no tint.
+    const fn zinc() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Zinc.swatch();
+        p.surface0 = Color32::from_rgb(0x18, 0x18, 0x1B);
+        p.surface_sidebar = Color32::from_rgb(0x13, 0x13, 0x16);
+        p.surface1 = Color32::from_rgb(0x1F, 0x1F, 0x22);
+        p.surface2 = Color32::from_rgb(0x27, 0x27, 0x2A);
+        p.surface3 = Color32::from_rgb(0x3F, 0x3F, 0x46);
+        p.surface4 = Color32::from_rgb(0x52, 0x52, 0x5B);
+        p.surface_hover = Color32::from_rgb(0x22, 0x22, 0x24);
+        p.surface_selected = Color32::from_rgb(0x2B, 0x2B, 0x2C);
+        p.surface_sidebar_hover = Color32::from_rgb(0x1E, 0x1E, 0x20);
+        p.surface_sidebar_selected = Color32::from_rgb(0x27, 0x27, 0x29);
+        p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 29);
+        p.foreground_muted = Color32::from_rgb(0xA1, 0xA1, 0xAA);
+        p.foreground_extra_muted = Color32::from_rgb(0x87, 0x87, 0x8F);
+        p.accent = Color32::from_rgb(0xE4, 0xE4, 0xE7);
+        p.accent_hover = Color32::from_rgb(0xF4, 0xF4, 0xF5);
+        p.accent_bright = Color32::from_rgb(0xFA, 0xFA, 0xFA);
+        p.accent_foreground = Color32::from_rgb(0x18, 0x18, 0x1B);
+        p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x4A);
+        p.dot_idle = Color32::from_rgb(0x5B, 0x5B, 0x65);
+        p
+    }
+
+    /// Midnight: subtle blue tint.
+    const fn midnight() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Midnight.swatch();
+        p.surface0 = Color32::from_rgb(0x16, 0x18, 0x20);
+        p.surface_sidebar = Color32::from_rgb(0x12, 0x14, 0x20);
+        p.surface1 = Color32::from_rgb(0x1C, 0x1E, 0x27);
+        p.surface2 = Color32::from_rgb(0x25, 0x27, 0x31);
+        p.surface3 = Color32::from_rgb(0x3C, 0x3E, 0x4C);
+        p.surface4 = Color32::from_rgb(0x53, 0x55, 0x64);
+        p.surface_hover = Color32::from_rgb(0x20, 0x22, 0x28);
+        p.surface_selected = Color32::from_rgb(0x29, 0x2B, 0x2F);
+        p.surface_sidebar_hover = Color32::from_rgb(0x1D, 0x1E, 0x27);
+        p.surface_sidebar_selected = Color32::from_rgb(0x27, 0x28, 0x2F);
+        p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 29);
+        p.foreground_muted = Color32::from_rgb(0x9A, 0x9D, 0xB0);
+        p.foreground_extra_muted = Color32::from_rgb(0x81, 0x84, 0x9A);
+        p.accent = Color32::from_rgb(0x3B, 0x6F, 0xCF);
+        p.accent_hover = Color32::from_rgb(0x4B, 0x7F, 0xE0);
+        p.accent_bright = Color32::from_rgb(0x7E, 0xAA, 0xEB);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x52);
+        p.dot_idle = Color32::from_rgb(0x58, 0x5C, 0x71);
+        p
+    }
+
+    /// Claude: warm neutral with subtle orange undertone.
+    const fn claude() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Claude.swatch();
+        p.surface0 = Color32::from_rgb(0x1F, 0x1F, 0x1E);
+        p.surface_sidebar = Color32::from_rgb(0x1A, 0x19, 0x18);
+        p.surface1 = Color32::from_rgb(0x26, 0x25, 0x23);
+        p.surface2 = Color32::from_rgb(0x2F, 0x2D, 0x2B);
+        p.surface3 = Color32::from_rgb(0x4A, 0x47, 0x45);
+        p.surface4 = Color32::from_rgb(0x60, 0x5D, 0x5B);
+        p.surface_hover = Color32::from_rgb(0x27, 0x27, 0x27);
+        p.surface_selected = Color32::from_rgb(0x30, 0x30, 0x2F);
+        p.surface_sidebar_hover = Color32::from_rgb(0x23, 0x22, 0x22);
+        p.surface_sidebar_selected = Color32::from_rgb(0x2C, 0x2B, 0x2B);
+        p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 27);
+        p.foreground_muted = Color32::from_rgb(0xAD, 0xA9, 0xA5);
+        p.foreground_extra_muted = Color32::from_rgb(0x90, 0x8C, 0x87);
+        p.accent = Color32::from_rgb(0xD9, 0x77, 0x57);
+        p.accent_hover = Color32::from_rgb(0xE2, 0x88, 0x6B);
+        p.accent_bright = Color32::from_rgb(0xE8, 0x9A, 0x7F);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xCF, 0x51, 0x3E);
+        p.dot_idle = Color32::from_rgb(0x64, 0x60, 0x5C);
+        p
+    }
+
+    /// Ghostty: blue-tinted dark based on Ghostty default background.
+    const fn ghostty() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Ghostty.swatch();
+        p.surface0 = Color32::from_rgb(0x28, 0x2C, 0x34);
+        p.surface_sidebar = Color32::from_rgb(0x21, 0x25, 0x2D);
+        p.surface1 = Color32::from_rgb(0x2F, 0x33, 0x3D);
+        p.surface2 = Color32::from_rgb(0x38, 0x3C, 0x48);
+        p.surface3 = Color32::from_rgb(0x4A, 0x4F, 0x5E);
+        p.surface4 = Color32::from_rgb(0x5B, 0x61, 0x75);
+        p.surface_hover = Color32::from_rgb(0x30, 0x33, 0x3A);
+        p.surface_selected = Color32::from_rgb(0x38, 0x3B, 0x41);
+        p.surface_sidebar_hover = Color32::from_rgb(0x2A, 0x2D, 0x33);
+        p.surface_sidebar_selected = Color32::from_rgb(0x32, 0x35, 0x3A);
+        p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 26);
+        p.foreground_muted = Color32::from_rgb(0xC8, 0xCC, 0xD8);
+        p.foreground_extra_muted = Color32::from_rgb(0xA0, 0xA4, 0xB2);
+        p.accent = Color32::from_rgb(0x35, 0x70, 0xE0);
+        p.accent_hover = Color32::from_rgb(0x4A, 0x82, 0xEB);
+        p.accent_bright = Color32::from_rgb(0xB4, 0xD0, 0xFC);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x55);
+        p.dot_idle = Color32::from_rgb(0x68, 0x6F, 0x86);
+        p
+    }
+
+    /// Nikus: warm charcoal with warm cream text and muted gold accent.
+    const fn nikus() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Nikus.swatch();
+        p.surface0 = Color32::from_rgb(0x22, 0x22, 0x22);
+        p.surface_sidebar = Color32::from_rgb(0x22, 0x22, 0x22);
+        p.surface1 = Color32::from_rgb(0x26, 0x26, 0x26);
+        p.surface2 = Color32::from_rgb(0x2F, 0x2E, 0x2C);
+        p.surface3 = Color32::from_rgb(0x42, 0x40, 0x3C);
+        p.surface4 = Color32::from_rgb(0x58, 0x55, 0x4F);
+        p.surface_hover = Color32::from_rgb(0x2A, 0x2A, 0x29);
+        p.surface_selected = Color32::from_rgb(0x33, 0x32, 0x31);
+        p.surface_sidebar_hover = Color32::from_rgb(0x2A, 0x2A, 0x29);
+        p.surface_sidebar_selected = Color32::from_rgb(0x33, 0x32, 0x31);
+        p.border = rgba_translucent(0xDA, 0xD7, 0xCB, 18);
+        p.border_accent = rgba_translucent(0xDA, 0xD7, 0xCB, 30);
+        p.border_focus = rgba_translucent(0xDA, 0xD7, 0xCB, 58);
+        p.tree_guide = rgba_translucent(0xDA, 0xD7, 0xCB, 31);
+        p.foreground = Color32::from_rgb(0xDA, 0xD7, 0xCB);
+        p.foreground_muted = Color32::from_rgb(0xA8, 0xA3, 0x99);
+        p.foreground_extra_muted = Color32::from_rgb(0x91, 0x8C, 0x83);
+        p.accent = Color32::from_rgb(0xE1, 0xCD, 0x81);
+        p.accent_hover = Color32::from_rgb(0xEC, 0xDC, 0xA0);
+        p.accent_bright = Color32::from_rgb(0xEC, 0xDC, 0xA0);
+        p.accent_foreground = Color32::from_rgb(0x1E, 0x1D, 0x1B);
+        p.destructive = Color32::from_rgb(0xC7, 0x50, 0x44);
+        p.dot_idle = Color32::from_rgb(0x68, 0x65, 0x5E);
+        p
+    }
+
+    /// Pure Black: zero-luminance OLED background with high-contrast surfaces.
+    const fn pure_black() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::PureBlack.swatch();
+        p.surface0 = Color32::from_rgb(0x00, 0x00, 0x00);
+        p.surface_sidebar = Color32::from_rgb(0x00, 0x00, 0x00);
+        p.surface1 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
+        p.surface2 = Color32::from_rgb(0x18, 0x18, 0x18);
+        p.surface3 = Color32::from_rgb(0x30, 0x30, 0x30);
+        p.surface4 = Color32::from_rgb(0x45, 0x45, 0x45);
+        p.surface_hover = Color32::from_rgb(0x11, 0x11, 0x11);
+        p.surface_selected = Color32::from_rgb(0x1D, 0x1D, 0x1D);
+        p.surface_sidebar_hover = Color32::from_rgb(0x11, 0x11, 0x11);
+        p.surface_sidebar_selected = Color32::from_rgb(0x1D, 0x1D, 0x1D);
+        p.border = rgba_translucent(0xFA, 0xFA, 0xFA, 24);
+        p.border_accent = rgba_translucent(0xFA, 0xFA, 0xFA, 38);
+        p.border_focus = rgba_translucent(0xFA, 0xFA, 0xFA, 64);
+        p.tree_guide = rgba_translucent(0xFA, 0xFA, 0xFA, 37);
+        p.foreground_muted = Color32::from_rgb(0xA1, 0xA1, 0xAA);
+        p.foreground_extra_muted = Color32::from_rgb(0x7E, 0x7E, 0x87);
+        p.accent = Color32::from_rgb(0x20, 0x74, 0x4A);
+        p.accent_hover = Color32::from_rgb(0x27, 0x89, 0x58);
+        p.accent_bright = Color32::from_rgb(0x7C, 0xCB, 0xA0);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xC4, 0x4A, 0x4A);
+        p.dot_idle = Color32::from_rgb(0x54, 0x54, 0x54);
+        p
+    }
+
+    /// The Onyx dark palette of Google Antigravity: a near-black page in a lighter shell.
+    const fn antigravity() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::Antigravity.swatch();
+        p.surface0 = Color32::from_rgb(0x07, 0x07, 0x08);
+        p.surface_sidebar = Color32::from_rgb(0x11, 0x11, 0x14);
+        p.surface1 = Color32::from_rgb(0x13, 0x13, 0x17);
+        p.surface2 = Color32::from_rgb(0x1C, 0x1C, 0x20);
+        p.surface3 = Color32::from_rgb(0x2A, 0x2A, 0x30);
+        p.surface4 = Color32::from_rgb(0x42, 0x42, 0x4B);
+        p.surface_hover = Color32::from_rgb(0x15, 0x15, 0x18);
+        p.surface_selected = Color32::from_rgb(0x22, 0x22, 0x27);
+        p.surface_sidebar_hover = Color32::from_rgb(0x1B, 0x1B, 0x1F);
+        p.surface_sidebar_selected = Color32::from_rgb(0x26, 0x26, 0x2B);
+        p.foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.foreground_muted = Color32::from_rgb(0xB0, 0xB1, 0xBA);
+        p.foreground_extra_muted = Color32::from_rgb(0x8B, 0x8C, 0x96);
+        p.accent = Color32::from_rgb(0x2F, 0x71, 0xE3);
+        p.accent_hover = Color32::from_rgb(0x45, 0x82, 0xEC);
+        p.accent_bright = Color32::from_rgb(0x7F, 0xB0, 0xF0);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xC9, 0x48, 0x48);
+        p.status_success = Color32::from_rgb(0x7A, 0xAE, 0x66);
+        p.status_danger = Color32::from_rgb(0xF0, 0x81, 0x81);
+        p.status_warning = Color32::from_rgb(0xF3, 0xC9, 0x49);
+        p.dot_running = Color32::from_rgb(0x5C, 0x9D, 0xF6);
+        p.dot_warning = Color32::from_rgb(0xF3, 0xC9, 0x49);
+        p.dot_idle = Color32::from_rgb(0x59, 0x5A, 0x64);
+        p
+    }
+
+    /// The Onyx light palette of Google Antigravity.
+    const fn antigravity_light() -> Self {
+        let mut p = Self::light();
+        p.swatch = ThemeKind::AntigravityLight.swatch();
+        p.surface0 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.surface_sidebar = Color32::from_rgb(0xF7, 0xF7, 0xF8);
+        p.surface1 = Color32::from_rgb(0xFC, 0xFC, 0xFD);
+        p.surface2 = Color32::from_rgb(0xF3, 0xF3, 0xF5);
+        p.surface3 = Color32::from_rgb(0xEA, 0xEA, 0xED);
+        p.surface4 = Color32::from_rgb(0xD6, 0xD6, 0xDB);
+        p.surface_hover = Color32::from_rgb(0xF5, 0xF5, 0xF6);
+        p.surface_selected = Color32::from_rgb(0xEA, 0xEA, 0xEC);
+        p.surface_sidebar_hover = Color32::from_rgb(0xEE, 0xEE, 0xF0);
+        p.surface_sidebar_selected = Color32::from_rgb(0xE4, 0xE4, 0xE7);
+        p.foreground = Color32::from_rgb(0x0A, 0x0A, 0x0C);
+        p.foreground_muted = Color32::from_rgb(0x52, 0x52, 0x5B);
+        p.foreground_extra_muted = Color32::from_rgb(0x6A, 0x6A, 0x73);
+        p.accent = Color32::from_rgb(0x2F, 0x75, 0xC3);
+        p.accent_hover = Color32::from_rgb(0x26, 0x64, 0xAC);
+        p.accent_bright = Color32::from_rgb(0x1F, 0x63, 0xB5);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p
+    }
+
+    /// Light: crisp white surfaces with forest green accent.
+    const fn light() -> Self {
+        Self {
+            dark: false,
+            swatch: ThemeKind::Light.swatch(),
+            surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            surface_sidebar: Color32::from_rgb(0xF4, 0xF4, 0xF5),
+            surface1: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            surface2: Color32::from_rgb(0xF4, 0xF4, 0xF5),
+            surface3: Color32::from_rgb(0xE4, 0xE4, 0xE7),
+            surface4: Color32::from_rgb(0xD4, 0xD4, 0xD8),
+            surface_hover: Color32::from_rgb(0xF3, 0xF3, 0xF3),
+            surface_selected: Color32::from_rgb(0xE9, 0xE9, 0xE9),
+            surface_sidebar_hover: Color32::from_rgb(0xE5, 0xE5, 0xE6),
+            surface_sidebar_selected: Color32::from_rgb(0xD4, 0xD4, 0xD5),
+            border: rgba_translucent(0x1A, 0x1A, 0x1E, 22),
+            border_accent: rgba_translucent(0x1A, 0x1A, 0x1E, 36),
+            border_focus: rgba_translucent(0x1A, 0x1A, 0x1E, 68),
+            tree_guide: rgba_translucent(0x1A, 0x1A, 0x1E, 48),
+            foreground: Color32::from_rgb(0x1A, 0x1A, 0x1E),
+            foreground_muted: Color32::from_rgb(0x5C, 0x5C, 0x65),
+            foreground_extra_muted: Color32::from_rgb(0x6C, 0x6C, 0x75),
+            accent: Color32::from_rgb(0x20, 0x74, 0x4A),
+            accent_hover: Color32::from_rgb(0x1B, 0x62, 0x3E),
+            accent_bright: Color32::from_rgb(0x23, 0x99, 0x56),
+            accent_foreground: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            destructive: Color32::from_rgb(0xB0, 0x41, 0x38),
+            status_success: Color32::from_rgb(0x3E, 0x70, 0x4A),
+            status_danger: Color32::from_rgb(0x9D, 0x43, 0x3B),
+            status_warning: Color32::from_rgb(0x7B, 0x5D, 0x39),
+            status_merged: Color32::from_rgb(0x73, 0x47, 0xAF),
+            dot_running: Color32::from_rgb(0x26, 0x8A, 0xE0),
+            dot_warning: Color32::from_rgb(0xB3, 0x78, 0x24),
+            dot_danger: Color32::from_rgb(0xF1, 0x2E, 0x2F),
+            dot_success: Color32::from_rgb(0x29, 0x9F, 0x51),
+            dot_idle: Color32::from_rgb(0x94, 0x94, 0x9D),
+            diff_add_text: Color32::from_rgb(0x15, 0x80, 0x3D),
+            diff_del_text: Color32::from_rgb(0xB9, 0x1C, 0x1C),
+            diff_add_bg: Color32::from_rgba_premultiplied(5, 18, 7, 28),
+            diff_del_bg: Color32::from_rgba_premultiplied(23, 8, 7, 24),
+        }
+    }
+}
+
+/// 10 deterministic project/host identity colors from `src/styles/identity-colors.ts`.
+pub const IDENTITY_SQUARE_FILLS: [Color32; 10] = [
+    Color32::from_rgb(0x7A, 0x6A, 0xA8), // violet
+    Color32::from_rgb(0x3D, 0x7E, 0xA6), // sky
+    Color32::from_rgb(0x38, 0x80, 0x68), // emerald
+    Color32::from_rgb(0xA4, 0x67, 0x3A), // orange
+    Color32::from_rgb(0xB0, 0x5C, 0x80), // pink
+    Color32::from_rgb(0x6A, 0x70, 0xB8), // indigo
+    Color32::from_rgb(0x36, 0x80, 0x80), // teal
+    Color32::from_rgb(0xB0, 0x62, 0x60), // red
+    Color32::from_rgb(0x8F, 0x78, 0x38), // amber
+    Color32::from_rgb(0x51, 0x79, 0xB0), // blue
+];
+
+/// Deterministic hash matching project/host name to one of the 10 Paseo identity colors.
+pub fn identity_color(key: &str) -> Color32 {
+    let mut hash: u32 = 2166136261;
+    for b in key.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16777619);
+    }
+    IDENTITY_SQUARE_FILLS[(hash as usize) % IDENTITY_SQUARE_FILLS.len()]
+}
+
+/// Applies the Paseo palette to `egui::Context` and `fastframe_ui`.
+/// Resolves `ThemeKind::Auto` against the OS theme reported by `egui::Context`.
+pub fn apply_theme(
+    ctx: &egui::Context,
+    kind: ThemeKind,
+    text_rendering: &fastframe_text::TextRendering,
+) {
+    let system_dark = !matches!(ctx.system_theme(), Some(egui::Theme::Light));
+    apply_theme_resolved(ctx, kind, system_dark, text_rendering);
+}
+
+/// Applies the Paseo palette with an explicit `system_dark` resolution for `ThemeKind::Auto`.
+pub fn apply_theme_resolved(
+    ctx: &egui::Context,
+    kind: ThemeKind,
+    system_dark: bool,
+    text_rendering: &fastframe_text::TextRendering,
+) {
+    let p = Palette::for_theme_resolved(kind, system_dark);
+    apply_palette(ctx, kind.name(), p, text_rendering);
+}
+
+/// Applies an arbitrary resolved `Palette` (built-in or plugin-contributed) to the egui context.
+pub fn apply_palette(
+    ctx: &egui::Context,
+    name: &str,
+    p: Palette,
+    text_rendering: &fastframe_text::TextRendering,
+) {
+    // Sync fastframe-ui look + theme appearance.
+    let ff_theme = fastframe_ui::Theme::new(
+        name,
+        fastframe_ui::Theme::neutral().light,
+        fastframe_ui::Theme::studio().dark,
+    );
+    fastframe_ui::set_look(ctx, fastframe_ui::Look::fastframe().with_theme(ff_theme));
+    ctx.set_theme(if p.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+
+    ctx.all_styles_mut(|style| {
+        let mut v = if p.dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+
+        v.panel_fill = p.surface0;
+        v.window_fill = p.surface1;
+        v.extreme_bg_color = p.surface_sidebar;
+        v.faint_bg_color = p.surface1;
+        v.override_text_color = Some(p.foreground);
+
+        // Solid, so what lies under a menu's edge does not show through.
+        v.window_stroke = Stroke::new(1.0, p.surface1.blend(p.border));
+        v.window_corner_radius = CornerRadius::same(8);
+        v.menu_corner_radius = CornerRadius::same(8);
+        let shadow = egui::Shadow {
+            offset: [0, 6],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.dark { 110 } else { 36 }),
+        };
+        v.window_shadow = shadow;
+        v.popup_shadow = shadow;
+
+        v.widgets.noninteractive.bg_fill = p.surface0;
+        v.widgets.noninteractive.weak_bg_fill = p.surface1;
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.foreground);
+        v.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+
+        v.widgets.inactive.bg_fill = p.surface1;
+        v.widgets.inactive.weak_bg_fill = p.surface1;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.foreground_muted);
+        v.widgets.inactive.corner_radius = CornerRadius::same(6);
+
+        v.widgets.hovered.bg_fill = p.surface2;
+        v.widgets.hovered.weak_bg_fill = p.surface_hover;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_accent);
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.foreground);
+        v.widgets.hovered.corner_radius = CornerRadius::same(6);
+
+        v.widgets.active.bg_fill = p.surface3;
+        v.widgets.active.weak_bg_fill = p.surface_selected;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, p.border_focus);
+        v.widgets.active.fg_stroke = Stroke::new(1.0, p.foreground);
+        v.widgets.active.corner_radius = CornerRadius::same(6);
+
+        // An accent as bright as the text needs a fainter tint behind it.
+        let tint = match (p.dark, contrast(p.accent, p.foreground) < 2.0) {
+            (true, true) => 48,
+            (true, false) => 105,
+            (false, _) => 64,
+        };
+        v.selection.bg_fill =
+            Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), tint);
+        // The colour of selected text.
+        v.selection.stroke = Stroke::new(1.0, p.foreground);
+        v.text_cursor.stroke = Stroke::new(1.0, p.foreground);
+        v.hyperlink_color = p.accent_bright;
+        v.warn_fg_color = p.status_warning;
+        v.error_fg_color = p.status_danger;
+
+        text_rendering.apply_to_visuals(&mut v);
+        style.visuals = v;
+
+        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.menu_margin = egui::Margin::same(4);
+        // Bars float over the margin, so rows keep their place when a list starts to scroll.
+        style.spacing.scroll = egui::style::ScrollStyle {
+            floating_allocated_width: 0.0,
+            // Leaves a panel's resize edge free to grab.
+            bar_outer_margin: 3.0,
+            // A translucent handle without a track shows on every surface.
+            foreground_color: true,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            dormant_handle_opacity: 0.2,
+            active_handle_opacity: 0.3,
+            interact_handle_opacity: 0.35,
+            ..egui::style::ScrollStyle::thin()
+        };
+        style.interaction.tooltip_delay = 0.25;
+        // Only text worth copying opts in, so a selection leaves out times and headings.
+        style.interaction.selectable_labels = false;
+        style.animation_time = 0.08;
+        style.scroll_animation =
+            egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18));
+    });
+}
+
+/// The WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let luminance = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    };
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_theme_keeps_checks_and_discs_visible_on_cards() {
+        let theme = |colors: &[(&str, &str)]| crate::plugin_aot::AotPluginTheme {
+            appearance: "dark".into(),
+            colors: colors
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            ..Default::default()
+        };
+        let p = Palette::from_plugin_theme(&theme(&[
+            ("raised", "#1b1e22"),
+            ("surface3", "#1b1e22"),
+            ("accent", "#1c4f7c"),
+            ("foreground", "#ffffff"),
+        ]));
+        assert_eq!(p.accent, Color32::from_rgb(0x1c, 0x4f, 0x7c));
+        assert!(contrast(p.accent_bright, p.surface1) >= 3.0);
+        assert!(contrast(p.surface3, p.surface1) >= 1.1);
+    }
+
+    #[test]
+    fn text_is_readable_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            for surface in [p.surface0, p.surface1, p.surface_sidebar] {
+                let quiet = contrast(p.foreground_extra_muted, surface);
+                let muted = contrast(p.foreground_muted, surface);
+                assert!(quiet >= 4.5, "{kind:?}: {quiet}");
+                assert!(muted > quiet, "{kind:?}: {muted} is quieter than {quiet}");
+            }
+        }
+    }
+
+    #[test]
+    fn links_are_underlined_where_their_colour_is_close_to_the_text() {
+        let underlined: Vec<_> = ThemeKind::ALL
+            .into_iter()
+            .filter(|kind| Palette::for_theme(*kind).underlines_links())
+            .collect();
+        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus]);
+    }
+
+    #[test]
+    fn a_calm_meter_does_not_look_like_a_warning() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            for warning in [p.dot_danger, p.dot_warning] {
+                let pairs = p.meter().to_array().into_iter().zip(warning.to_array());
+                let apart = pairs.map(|(a, b)| a.abs_diff(b)).max();
+                assert!(apart >= Some(48), "{kind:?}: {apart:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_follow_the_text_in_even_steps() {
+        let sizes = |scale| [12.0, 14.0, 16.0].map(|size| scaled_icon(size, scale));
+        assert_eq!(sizes(1.0), [12.0, 14.0, 16.0]);
+        assert_eq!(sizes(1.5), [14.0, 16.0, 18.0]);
+        assert_eq!(sizes(0.7), [10.0, 12.0, 14.0]);
+    }
+
+    #[test]
+    fn idle_dots_show_on_a_selected_row_and_on_a_card() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let selected = p.surface_sidebar.blend(p.surface_sidebar_selected);
+            for surface in [selected, p.surface2] {
+                let ratio = contrast(p.dot_idle, surface);
+                assert!(ratio >= 2.0, "{kind:?}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn selected_text_is_readable_in_every_theme() {
+        let ctx = egui::Context::default();
+        for kind in ThemeKind::ALL {
+            apply_theme_resolved(&ctx, kind, true, &Default::default());
+            let p = Palette::for_theme(kind);
+            let selection = ctx.global_style().visuals.selection;
+            for surface in [p.surface0, p.surface1, p.surface3, p.surface_sidebar] {
+                let ratio = contrast(selection.stroke.color, surface.blend(selection.bg_fill));
+                assert!(ratio >= 4.5, "{kind:?}: {ratio}");
+            }
+        }
+    }
+}

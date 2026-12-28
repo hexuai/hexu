@@ -1,0 +1,2394 @@
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerFeatures {
+    #[serde(default)]
+    pub provider_switching: bool,
+    #[serde(default)]
+    pub agent_message_queue: bool,
+}
+
+/// Server info delivered upon successful `hello` handshake.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    #[serde(default)]
+    pub server_id: String,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub machine_kind: Option<String>,
+    #[serde(default)]
+    pub desktop_managed: bool,
+    #[serde(default)]
+    pub password_configured: bool,
+    #[serde(default)]
+    pub features: ServerFeatures,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDescriptor {
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub project_display_name: String,
+    #[serde(default)]
+    pub project_custom_name: Option<String>,
+    #[serde(default)]
+    pub project_icon_revision: Option<String>,
+    #[serde(default)]
+    pub project_custom_icon_revision: Option<String>,
+    #[serde(default)]
+    pub project_root_path: String,
+    #[serde(default)]
+    pub project_kind: Option<String>,
+}
+
+impl ProjectDescriptor {
+    /// Whether worktrees can be made of it, as far as the daemon says.
+    pub fn is_git(&self) -> bool {
+        self.project_kind.as_deref().is_none_or(|kind| kind == "git")
+    }
+
+    pub fn effective_name(&self) -> &str {
+        self.project_custom_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.project_display_name)
+    }
+
+    pub fn has_icon(&self) -> bool {
+        self.project_icon_revision
+            .as_deref()
+            .is_some_and(|r| !r.is_empty() && r != "none")
+            || self
+                .project_custom_icon_revision
+                .as_deref()
+                .is_some_and(|r| !r.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPlacement {
+    #[serde(default)]
+    pub project_key: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub workspace_name: Option<String>,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub checkout: Option<Checkout>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDiffStat {
+    #[serde(default)]
+    pub additions: usize,
+    #[serde(default)]
+    pub deletions: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDescriptor {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_display_name: Option<String>,
+    #[serde(default)]
+    pub project_custom_name: Option<String>,
+    #[serde(default)]
+    pub project_root_path: Option<String>,
+    #[serde(default)]
+    pub workspace_directory: Option<String>,
+    #[serde(default)]
+    pub worktree_slug: Option<String>,
+    #[serde(default)]
+    pub project_kind: Option<String>,
+    #[serde(default)]
+    pub workspace_kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub pinned_at: Option<String>,
+    #[serde(default)]
+    pub background: Option<bool>,
+    #[serde(default)]
+    pub archiving_at: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub activity_at: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub last_user_message_at: Option<String>,
+    #[serde(default)]
+    pub diff_stat: Option<WorkspaceDiffStat>,
+    #[serde(default)]
+    pub project: Option<ProjectPlacement>,
+}
+
+impl WorkspaceDescriptor {
+    pub fn directory(&self) -> &str {
+        self.workspace_directory
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.project_root_path.as_deref().filter(|s| !s.is_empty()))
+            .unwrap_or("")
+    }
+
+    pub fn display_name(&self) -> &str {
+        if let Some(t) = self.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return t;
+        }
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return name;
+        }
+        if let Some(b) = self.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return b;
+        }
+        self.directory()
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    /// Whether this is the project's own checkout, which every project has under the same name.
+    pub fn is_main(&self) -> bool {
+        is_main_name(self.display_name())
+    }
+
+    /// The name in a list that mixes projects, where the main workspace goes by its project.
+    pub fn title_across_projects(&self) -> &str {
+        if self.is_main() {
+            self.effective_project_name()
+        } else {
+            self.display_name()
+        }
+    }
+
+    /// What a second line says below [`Self::title_across_projects`]: the name or the project.
+    pub fn name_beside_title(&self) -> &str {
+        if self.is_main() {
+            self.display_name()
+        } else {
+            self.effective_project_name()
+        }
+    }
+
+    /// Whether a filter in lower case finds this workspace by name, project or branch.
+    pub fn matches(&self, query: &str) -> bool {
+        [Some(self.display_name()), Some(self.effective_project_name()), self.branch.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_ascii_lowercase().contains(query))
+    }
+
+    /// The branch, when it adds something to the name.
+    pub fn telling_branch(&self) -> Option<&str> {
+        let branch = self.branch.as_deref().map(str::trim)?;
+        let told = branch.is_empty() || branch == self.display_name() || is_main_name(branch);
+        (!told).then_some(branch)
+    }
+
+    pub fn effective_project_name(&self) -> &str {
+        self.project_custom_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.project_display_name.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| self.project.as_ref().and_then(ProjectPlacement::effective_name))
+            .or_else(|| {
+                self.project_root_path
+                    .as_deref()
+                    .or(self.workspace_directory.as_deref())
+                    .and_then(|p| p.rsplit('/').find(|s| !s.is_empty()))
+            })
+            .unwrap_or("Workspace")
+    }
+
+    pub fn workspace_status(&self) -> AgentStatus {
+        match self.status.as_str() {
+            "needs_input" => AgentStatus::NeedsInput,
+            "failed" => AgentStatus::Failed,
+            "running" | "waiting" => AgentStatus::Running,
+            "attention" => AgentStatus::Unread,
+            _ => AgentStatus::Idle,
+        }
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.pinned_at.as_deref().is_some_and(|s| !s.is_empty())
+    }
+
+    pub fn is_worktree(&self) -> bool {
+        self.workspace_kind == "worktree"
+    }
+}
+
+fn is_main_name(name: &str) -> bool {
+    ["main", "master"].iter().any(|main| name.eq_ignore_ascii_case(main))
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkout {
+    /// The repository's own folder, when this is another worktree of it.
+    #[serde(default)]
+    pub main_repo_root: Option<String>,
+}
+
+impl ProjectPlacement {
+    pub fn effective_name(&self) -> Option<&str> {
+        self.project_name
+            .as_deref()
+            .or(self.name.as_deref())
+            .filter(|s| !s.trim().is_empty())
+    }
+}
+
+/// A mode or thinking level as the daemon sends it.
+#[derive(Deserialize)]
+struct RawChoice {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "RawChoice")]
+pub struct AgentMode {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+impl From<RawChoice> for AgentMode {
+    fn from(raw: RawChoice) -> Self {
+        let label = match raw.label.as_deref() {
+            Some(label) => sentence_label(label, false),
+            None => sentence_label(&raw.id, true),
+        };
+        Self { id: raw.id, label, description: raw.description }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "RawChoice")]
+pub struct ThinkingOption {
+    pub id: String,
+    pub label: String,
+}
+
+impl From<RawChoice> for ThinkingOption {
+    fn from(raw: RawChoice) -> Self {
+        let label = thinking_label(raw.label.as_deref().unwrap_or(&raw.id));
+        Self { id: raw.id, label }
+    }
+}
+
+/// A thinking level's label or id as a name. Providers send `xhigh`, `high` and `Extra High`.
+/// Port of `formatThinkingOptionLabel` in `src/agent-controls/labels.ts`.
+pub fn thinking_label(raw: &str) -> String {
+    let compact: String =
+        raw.chars().filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).collect();
+    if compact.eq_ignore_ascii_case("xhigh") || compact.eq_ignore_ascii_case("extrahigh") {
+        return "Extra high".to_owned();
+    }
+    sentence_label(raw, true)
+}
+
+/// Splits a snake, camel or kebab case label into words in sentence case.
+fn sentence_label(raw: &str, split_hyphen: bool) -> String {
+    let mut words = String::with_capacity(raw.len() + 4);
+    let mut after_lower = false;
+    for c in raw.trim().chars() {
+        let space = c.is_whitespace() || c == '_' || (split_hyphen && c == '-');
+        if (space || (after_lower && c.is_uppercase())) && !words.ends_with(' ') {
+            words.push(' ');
+        }
+        if !space {
+            if words.is_empty() {
+                words.extend(c.to_uppercase());
+            } else {
+                words.extend(c.to_lowercase());
+            }
+        }
+        after_lower = c.is_lowercase();
+    }
+    words
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelDefinition {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_default: Option<bool>,
+    #[serde(default)]
+    pub is_selectable: Option<bool>,
+    #[serde(default)]
+    pub thinking_options: Option<Vec<ThinkingOption>>,
+    #[serde(default)]
+    pub default_thinking_option_id: Option<String>,
+}
+
+impl AgentModelDefinition {
+    pub fn name(&self) -> &str {
+        if self.label.is_empty() { &self.id } else { &self.label }
+    }
+
+    /// What tells models with the same name apart: the service in front of the id, or all of it.
+    pub fn source(&self) -> &str {
+        self.id.split_once('/').map_or(&self.id, |(service, _)| service)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSnapshotEntry {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub default_mode_id: Option<String>,
+    #[serde(default)]
+    pub models: Option<Vec<AgentModelDefinition>>,
+    #[serde(default)]
+    pub modes: Option<Vec<AgentMode>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionAction {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub behavior: String, // "allow" | "deny"
+    #[serde(default)]
+    pub variant: Option<String>, // "primary" | "secondary" | "danger"
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPermissionRequest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub input: Option<Value>,
+    #[serde(default)]
+    pub detail: Option<ToolCallDetail>,
+    #[serde(default)]
+    pub actions: Option<Vec<PermissionAction>>,
+    #[serde(default)]
+    pub metadata: Option<Value>,
+}
+
+impl AgentPermissionRequest {
+    /// The tool call that waits for the answer, where the provider names it.
+    pub fn call_id(&self) -> Option<&str> {
+        let metadata = self.metadata.as_ref()?;
+        ["toolUseId", "itemId", "callID"].iter().find_map(|key| metadata.get(key)?.as_str())
+    }
+
+    /// The plan that a request asks to approve, as markdown.
+    pub fn plan(&self) -> Option<&str> {
+        let kept = self.metadata.as_ref().and_then(|metadata| metadata.get("planText")?.as_str());
+        let given = || self.input.as_ref()?.get("plan")?.as_str();
+        kept.or_else(given).filter(|plan| self.kind == "plan" && !plan.trim().is_empty())
+    }
+
+    /// The questions of a request that asks some. `None` for other requests, and for a list this
+    /// version cannot read.
+    pub fn questions(&self) -> Option<Vec<Question>> {
+        let list = self.input.as_ref()?.get("questions").filter(|_| self.kind == "question")?;
+        let questions = Vec::<Question>::deserialize(list).ok()?;
+        (!questions.is_empty()).then_some(questions)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+    /// Takes an answer in the user's own words next to the options.
+    #[serde(default, alias = "isOther")]
+    pub allow_other: bool,
+    #[serde(default)]
+    pub allow_empty: bool,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub dismiss_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+/// The user's answer to a permission request.
+#[derive(Clone, Debug)]
+pub enum PermissionAnswer {
+    Allow {
+        action_id: Option<String>,
+        /// Replaces the input of the request. Carries the answers to questions.
+        updated_input: Option<Value>,
+    },
+    Deny {
+        action_id: Option<String>,
+        message: Option<String>,
+    },
+}
+
+impl PermissionAnswer {
+    /// The answer of a plain button. Everything but "allow" denies.
+    pub fn from_behavior(behavior: &str, action_id: Option<String>) -> Self {
+        if behavior == "allow" {
+            Self::Allow { action_id, updated_input: None }
+        } else {
+            Self::Deny { action_id, message: None }
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let (behavior, action_id) = match self {
+            Self::Allow { action_id, .. } => ("allow", action_id),
+            Self::Deny { action_id, .. } => ("deny", action_id),
+        };
+        let mut response = json!({ "behavior": behavior });
+        if let Some(action_id) = action_id {
+            response["selectedActionId"] = json!(action_id);
+        }
+        match self {
+            Self::Allow { updated_input: Some(input), .. } => response["updatedInput"] = input.clone(),
+            Self::Deny { message: Some(message), .. } => response["message"] = json!(message),
+            _ => {}
+        }
+        response
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsage {
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default, alias = "cachedInputTokens")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub total_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub context_window_used_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_window_max_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSnapshot {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub effective_thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub last_user_message_at: Option<String>,
+    #[serde(default)]
+    pub status: String, // "initializing" | "idle" | "running" | "error" | "closed"
+    #[serde(default)]
+    pub background_work: Option<BackgroundWorkSummary>,
+    #[serde(default)]
+    pub current_mode_id: Option<String>,
+    #[serde(default)]
+    pub available_modes: Option<Vec<AgentMode>>,
+    #[serde(default)]
+    pub pending_permissions: Option<Vec<AgentPermissionRequest>>,
+    #[serde(default)]
+    pub persistence: Option<Value>,
+    #[serde(default)]
+    pub last_usage: Option<AgentUsage>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub labels: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub requires_attention: Option<bool>,
+    #[serde(default)]
+    pub attention_reason: Option<String>,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub background: Option<bool>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, Value>,
+}
+
+/// The shells, watches and heartbeats an agent started that go on without it.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundWorkSummary {
+    pub count: usize,
+    /// Absent when all of them run.
+    #[serde(default)]
+    pub running_count: Option<usize>,
+}
+
+impl AgentSnapshot {
+    /// How many background tasks run.
+    pub fn background_tasks(&self) -> usize {
+        self.background_work.map_or(0, |work| work.running_count.unwrap_or(work.count))
+    }
+
+    pub fn display_title(&self) -> &str {
+        if let Some(ref t) = self.title {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        }
+        self.cwd
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    pub fn project_name(&self) -> &str {
+        self.cwd
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or("Workspace")
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "initializing")
+    }
+
+    pub fn has_pending_permissions(&self) -> bool {
+        self.pending_permissions
+            .as_ref()
+            .is_some_and(|p| !p.is_empty())
+    }
+
+    pub fn agent_status(&self) -> AgentStatus {
+        if self.has_pending_permissions() {
+            AgentStatus::NeedsInput
+        } else if self.is_running() {
+            AgentStatus::Running
+        } else if self.status == "error" {
+            AgentStatus::Failed
+        } else if self.requires_attention.unwrap_or(false) {
+            AgentStatus::Unread
+        } else {
+            AgentStatus::Idle
+        }
+    }
+}
+
+/// What the mark of an agent shows, in the order lists sort by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentStatus {
+    /// Waits for an answer to a permission request.
+    NeedsInput,
+    Running,
+    Failed,
+    /// Finished, and nobody has looked at it since.
+    Unread,
+    Idle,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallDetail {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default, deserialize_with = "readable_text")]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub old_string: Option<String>,
+    #[serde(default)]
+    pub new_string: Option<String>,
+    #[serde(default)]
+    pub unified_diff: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub sub_agent_type: Option<String>,
+    #[serde(default)]
+    pub child_session_id: Option<String>,
+    #[serde(default)]
+    pub branch_name: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub input: Option<ToolInput>,
+}
+
+/// What a tool of no known kind was called with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "Value")]
+pub struct ToolInput {
+    pub text: String,
+    /// The part that tells this call from the next one of the same tool.
+    pub brief: String,
+}
+
+impl From<Value> for ToolInput {
+    fn from(value: Value) -> Self {
+        Self {
+            brief: brief_input(&value),
+            text: readable(&value),
+        }
+    }
+}
+
+fn brief_input(input: &Value) -> String {
+    const TELLING: [&str; 21] = [
+        "title", "name", "summary", "description", "caption", "query", "prompt", "initialPrompt",
+        "message", "url", "scriptName", "keys", "text", "command", "file_path", "filename", "path",
+        "code", "function", "agentId", "workspaceId",
+    ];
+    let Value::Object(fields) = input else {
+        return input.as_str().unwrap_or_default().to_owned();
+    };
+    let text = |value: &Value| {
+        let text = value.as_str().unwrap_or_default().trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
+    if let Some(text) = TELLING.iter().find_map(|key| text(fields.get(*key)?)) {
+        return text;
+    }
+    let mut shown: Vec<_> = fields.iter().filter_map(|(key, value)| Some((key, text(value)?))).collect();
+    if shown.is_empty() {
+        let plain = fields.iter().filter(|(_, value)| value.is_number() || value.is_boolean());
+        shown = plain.map(|(key, value)| (key, value.to_string())).collect();
+    } else if let [(_, only)] = shown.as_slice() {
+        return only.clone();
+    }
+    let pairs: Vec<_> = shown.iter().map(|(key, text)| format!("{key}: {text}")).collect();
+    pairs.join(", ")
+}
+
+/// Tool input or output as text: a line for each field, strings without quotes and escapes, and
+/// JSON inside a string laid out.
+fn readable(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => match serde_json::from_str(text) {
+            Ok(inner @ (Value::Object(_) | Value::Array(_))) => readable(&inner),
+            _ => text.clone(),
+        },
+        Value::Object(fields) => {
+            // What MCP servers wrap their answers in.
+            if let [(key, inner)] = fields.iter().collect::<Vec<_>>()[..]
+                && key == "output"
+            {
+                return readable(inner);
+            }
+            if let Some(Value::Array(blocks)) = fields.get("content") {
+                let texts: Option<Vec<_>> = blocks
+                    .iter()
+                    .map(|block| block.get("text").map(readable))
+                    .collect();
+                if let Some(texts) = texts.filter(|texts| !texts.is_empty()) {
+                    return texts.join("\n");
+                }
+            }
+            let line = |(key, value): (&String, &Value)| {
+                let text = match value {
+                    Value::String(text) => text.clone(),
+                    other => format!("{other:#}"),
+                };
+                let gap = if text.contains('\n') && value.is_string() { '\n' } else { ' ' };
+                format!("{key}:{gap}{text}")
+            };
+            fields.iter().map(line).collect::<Vec<_>>().join("\n")
+        }
+        other => format!("{other:#}"),
+    }
+}
+
+fn readable_text<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(value)? {
+        Value::Null => None,
+        // What a command printed stays as it was.
+        Value::String(text) => Some(text),
+        other => Some(readable(&other)),
+    })
+}
+
+impl ToolCallDetail {
+    /// The markdown of a plan the agent proposed.
+    pub fn plan(&self) -> Option<&str> {
+        self.text.as_deref().filter(|_| self.kind == "plan")
+    }
+
+    pub fn primary_summary(&self) -> Option<&str> {
+        self.command
+            .as_deref()
+            .or(self.file_path.as_deref())
+            .or(self.path.as_deref())
+            .or(self.pattern.as_deref())
+            .or(self.query.as_deref())
+            .or(self.url.as_deref())
+            .or(self.summary.as_deref())
+            .or(self.label.as_deref())
+            .or(self.description.as_deref())
+            .or(self.branch_name.as_deref())
+            .or(self.input.as_ref().map(|input| input.brief.as_str()))
+    }
+
+    /// Lines this edit adds and removes.
+    pub fn diff_stats(&self) -> (usize, usize) {
+        if let Some(diff) = &self.unified_diff {
+            let count = |sign: char, header: &str| {
+                diff.lines()
+                    .filter(|l| l.starts_with(sign) && !l.starts_with(header))
+                    .count()
+            };
+            return (count('+', "+++"), count('-', "---"));
+        }
+        let lines = |text: &Option<String>| text.as_deref().map_or(0, |t| t.lines().count());
+        (lines(&self.new_string), lines(&self.old_string))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TimelineItem {
+    UserMessage {
+        #[serde(default)]
+        text: String,
+        #[serde(rename = "messageId", default)]
+        message_id: Option<String>,
+        #[serde(rename = "clientMessageId", default)]
+        client_message_id: Option<String>,
+        #[serde(default)]
+        images: Vec<serde::de::IgnoredAny>,
+    },
+    AssistantMessage {
+        #[serde(default)]
+        text: String,
+        #[serde(rename = "messageId", default)]
+        message_id: Option<String>,
+    },
+    Reasoning {
+        #[serde(default)]
+        text: String,
+    },
+    ToolCall {
+        #[serde(rename = "callId", default)]
+        call_id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        mcp: Option<McpTool>,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        error: Option<Value>,
+        #[serde(default)]
+        detail: Option<ToolCallDetail>,
+        #[serde(default)]
+        metadata: Option<Value>,
+    },
+    Todo {
+        #[serde(default)]
+        items: Vec<TodoItem>,
+    },
+    Error {
+        #[serde(default)]
+        message: String,
+    },
+    Notification {
+        #[serde(default)]
+        level: String,
+        #[serde(default)]
+        message: String,
+    },
+    Compaction {
+        #[serde(default)]
+        status: String,
+    },
+    ProviderSwitch {
+        #[serde(rename = "fromProvider", default)]
+        from_provider: String,
+        #[serde(rename = "toProvider", default)]
+        to_provider: String,
+    },
+    Plugin {
+        #[serde(default)]
+        id: String,
+        #[serde(rename = "pluginId", default)]
+        plugin_id: String,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        data: Value,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct McpTool {
+    pub server: String,
+    pub tool: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+impl TodoItem {
+    pub fn is_done(&self) -> bool {
+        self.completed || self.status.as_deref() == Some("completed")
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.is_done() && self.status.as_deref() == Some("in_progress")
+    }
+}
+
+/// A place in an agent's history. Numbers of different epochs do not compare.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineCursor {
+    pub epoch: String,
+    pub seq: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSubagentDescriptor {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub parent_agent_id: String,
+    #[serde(default)]
+    pub parent_subagent_id: Option<String>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+}
+
+impl ProviderSubagentDescriptor {
+    pub fn display_title(&self) -> &str {
+        if let Some(title) = self.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return title;
+        }
+        if let Some(desc) = self
+            .description
+            .as_deref()
+            .and_then(|d| d.lines().find(|l| !l.trim().is_empty()))
+            .map(str::trim)
+        {
+            return desc;
+        }
+        &self.id
+    }
+
+    pub fn agent_status(&self) -> AgentStatus {
+        match self.status.as_str() {
+            "running" => AgentStatus::Running,
+            "failed" => AgentStatus::Failed,
+            _ => AgentStatus::Idle,
+        }
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.as_deref().is_some_and(|s| !s.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntryPayload {
+    #[serde(default)]
+    pub provider: String,
+    pub item: TimelineItem,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub seq_start: u64,
+    #[serde(default)]
+    pub seq_end: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub kind: String, // "file" | "directory"
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    #[serde(rename = "type", default)]
+    pub kind: String, // "add" | "remove" | "context" | "normal"
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub old_line_number: Option<u32>,
+    #[serde(default)]
+    pub new_line_number: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    #[serde(default)]
+    pub header: Option<String>,
+    #[serde(default)]
+    pub old_start: Option<u32>,
+    #[serde(default)]
+    pub new_start: Option<u32>,
+    #[serde(default)]
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedDiffFile {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub is_new: bool,
+    #[serde(default)]
+    pub is_deleted: bool,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
+    #[serde(default)]
+    pub is_binary: bool,
+    #[serde(default)]
+    pub hunks: Vec<DiffHunk>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalInfo {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub is_script: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonProviderStatus {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatus {
+    #[serde(default)]
+    pub server_id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u64>,
+    #[serde(default)]
+    pub listen: Option<String>,
+    #[serde(default)]
+    pub providers: Vec<DaemonProviderStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ScheduleCadence {
+    Every {
+        #[serde(rename = "everyMs")]
+        every_ms: u64,
+    },
+    Cron {
+        expression: String,
+        #[serde(default)]
+        timezone: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleNewAgentConfig {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub mode_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub archive_on_finish: Option<bool>,
+    #[serde(default)]
+    pub isolation: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ScheduleTarget {
+    Agent {
+        #[serde(rename = "agentId")]
+        agent_id: String,
+    },
+    NewAgent {
+        config: ScheduleNewAgentConfig,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRun {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub scheduled_for: String,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub ended_at: Option<String>,
+    #[serde(default)]
+    pub status: String, // "running" | "succeeded" | "failed"
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSummary {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub prompt: String,
+    pub cadence: ScheduleCadence,
+    pub target: ScheduleTarget,
+    #[serde(default)]
+    pub status: String, // "active" | "paused" | "completed"
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub next_run_at: Option<String>,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub paused_at: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub max_runs: Option<u64>,
+}
+
+impl ScheduleSummary {
+    pub const fn is_heartbeat(&self) -> bool {
+        matches!(self.target, ScheduleTarget::Agent { .. })
+    }
+
+    pub fn display_title(&self) -> String {
+        if let Some(name) = self.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return name.to_owned();
+        }
+        if let ScheduleTarget::NewAgent { config } = &self.target
+            && let Some(title) = config.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            return title.to_owned();
+        }
+        if let Some(first_line) = self.prompt.lines().map(str::trim).find(|line| !line.is_empty()) {
+            return first_line.to_owned();
+        }
+        if self.is_heartbeat() {
+            "Untitled heartbeat".to_owned()
+        } else {
+            "Untitled schedule".to_owned()
+        }
+    }
+}
+
+/// Outbound JSON message builders.
+pub fn build_hello(client_id: &str, password: Option<&str>) -> String {
+    let mut msg = json!({
+        "type": "hello",
+        "clientId": client_id,
+        "clientType": "cli",
+        "protocolVersion": 1,
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "clientInfo": {
+            "name": "tpui",
+            "platform": if cfg!(target_os = "macos") {
+                "macos"
+            } else if cfg!(windows) {
+                "windows"
+            } else {
+                "linux"
+            }
+        },
+        "capabilities": {
+            "hello_rejection": true,
+            "evolvable_hello_rejection": true,
+            "explicit_event_subscriptions": true,
+            "selective_agent_timeline": true,
+            "owned_subscriptions": true,
+            "all_providers": true,
+            "projectless_workspaces": true,
+            "workspace_waiting_status": true,
+            "background_agents": true,
+            "timeline_notifications": true,
+            "timeline_replacement_invalidation": true,
+            "timeline_rewind_operations": true,
+            "timeline_provider_switches": true,
+            "custom_mode_icons": true
+        }
+    });
+    if let Some(pw) = password
+        && !pw.is_empty()
+    {
+        msg["auth"] = json!({ "kind": "password", "password": pw });
+    }
+    msg.to_string()
+}
+
+pub fn wrap_session(message: Value) -> String {
+    json!({
+        "type": "session",
+        "message": message,
+    })
+    .to_string()
+}
+
+pub fn build_set_event_subscriptions(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "session.events.set_subscription.request",
+        "requestId": request_id,
+        "events": [
+            "providers_snapshot_update",
+            "agent_attention_required",
+            "agent_permission_request",
+            "agent_permission_resolved",
+            "checkout_status_update",
+            "agent.provider_subagents.update",
+            "status.server_info",
+            "status.plugin_catalog_changed",
+            "status.plugin_settings_changed",
+            "plugin.notification"
+        ]
+    }))
+}
+
+pub fn build_plugin_list(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.list.request",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_plugin_enable(request_id: &str, plugin_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.enable.request",
+        "requestId": request_id,
+        "pluginId": plugin_id
+    }))
+}
+
+pub fn build_plugin_disable(request_id: &str, plugin_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.disable.request",
+        "requestId": request_id,
+        "pluginId": plugin_id
+    }))
+}
+
+pub fn build_plugin_reload(request_id: &str, plugin_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.reload.request",
+        "requestId": request_id,
+        "pluginId": plugin_id
+    }))
+}
+
+pub fn build_plugin_remove(request_id: &str, plugin_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.remove.request",
+        "requestId": request_id,
+        "pluginId": plugin_id
+    }))
+}
+
+pub fn build_plugin_logs_get(request_id: &str, plugin_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.logs.get.request",
+        "requestId": request_id,
+        "pluginId": plugin_id
+    }))
+}
+
+pub fn build_plugin_catalog_get(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "plugin.catalog.get.request",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_plugin_rpc_subscribe(
+    request_id: &str,
+    plugin_id: &str,
+    method: &str,
+    input: Value,
+) -> String {
+    wrap_session(json!({
+        "type": "plugin.rpc.subscribe.request",
+        "requestId": request_id,
+        "pluginId": plugin_id,
+        "method": method,
+        "input": input
+    }))
+}
+
+pub fn build_project_list(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "project.list.request",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_project_icon_get(request_id: &str, project_id: &str) -> String {
+    wrap_session(json!({
+        "type": "project.icon.get.request",
+        "requestId": request_id,
+        "projectId": project_id
+    }))
+}
+
+pub fn build_plugin_rpc_invoke(
+    request_id: &str,
+    plugin_id: &str,
+    method: &str,
+    input: Value,
+) -> String {
+    wrap_session(json!({
+        "type": "plugin.rpc.invoke.request",
+        "requestId": request_id,
+        "pluginId": plugin_id,
+        "method": method,
+        "input": input
+    }))
+}
+
+pub fn build_fetch_agents(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "fetch_agents_request",
+        "requestId": request_id,
+        "scope": "active",
+        "includeBackground": false,
+        "page": { "limit": 200 },
+        "subscribe": {}
+    }))
+}
+
+pub fn build_fetch_workspaces(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "fetch_workspaces_request",
+        "requestId": request_id,
+        "includeBackground": false,
+        "page": { "limit": 200 },
+        "subscribe": {}
+    }))
+}
+
+pub fn build_archive_workspace(request_id: &str, workspace_id: &str) -> String {
+    wrap_session(json!({
+        "type": "archive_workspace_request",
+        "requestId": request_id,
+        "workspaceId": workspace_id
+    }))
+}
+
+pub fn build_set_workspace_pin(request_id: &str, workspace_id: &str, pinned: bool) -> String {
+    wrap_session(json!({
+        "type": "workspace.pin.set.request",
+        "requestId": request_id,
+        "workspaceId": workspace_id,
+        "pinned": pinned
+    }))
+}
+
+pub fn build_get_providers_snapshot(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "get_providers_snapshot_request",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_daemon_get_status(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "daemon.get_status.request",
+        "requestId": request_id,
+        "includeProviders": true
+    }))
+}
+
+/// Asks for the last entries, or the last ones before `before`. The daemon adds entries until the
+/// first turn is whole.
+pub fn build_fetch_timeline(
+    request_id: &str,
+    agent_id: &str,
+    before: Option<&TimelineCursor>,
+    limit: u32,
+) -> String {
+    let mut msg = json!({
+        "type": "fetch_agent_timeline_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "direction": "tail",
+        "limit": limit,
+        "projection": "projected",
+        "wholeTurns": true
+    });
+    if let Some(before) = before {
+        msg["direction"] = json!("before");
+        msg["cursor"] = json!(before);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_release_subscription(request_id: &str, subscription_id: &str) -> String {
+    wrap_session(json!({
+        "type": "subscription.release.request",
+        "requestId": request_id,
+        "subscriptionId": subscription_id
+    }))
+}
+
+pub fn build_subscribe_timeline(request_id: &str, agent_ids: &[String]) -> String {
+    wrap_session(json!({
+        "type": "agent.timeline.set_subscription.request",
+        "requestId": request_id,
+        "agentIds": agent_ids
+    }))
+}
+
+pub fn build_list_provider_subagents(request_id: &str, parent_agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "agent.provider_subagents.list.request",
+        "requestId": request_id,
+        "parentAgentId": parent_agent_id,
+        "includeArchived": false
+    }))
+}
+
+pub fn build_fetch_provider_subagent_timeline(
+    request_id: &str,
+    parent_agent_id: &str,
+    subagent_id: &str,
+    limit: u32,
+) -> String {
+    wrap_session(json!({
+        "type": "agent.provider_subagents.timeline.get.request",
+        "requestId": request_id,
+        "parentAgentId": parent_agent_id,
+        "subagentId": subagent_id,
+        "direction": "tail",
+        "limit": limit
+    }))
+}
+
+pub fn build_archive_provider_subagents(
+    request_id: &str,
+    parent_agent_id: &str,
+    subagent_ids: &[String],
+) -> String {
+    wrap_session(json!({
+        "type": "agent.provider_subagents.archive.request",
+        "requestId": request_id,
+        "parentAgentId": parent_agent_id,
+        "subagentIds": subagent_ids
+    }))
+}
+
+pub fn build_send_message(
+    request_id: &str,
+    agent_id: &str,
+    text: &str,
+    client_message_id: &str,
+    active_turn_behavior: &str,
+    images: &[(String, String)], // (base64_data, mime_type)
+) -> String {
+    let mut msg = json!({
+        "type": "send_agent_message_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "text": text,
+        "messageId": client_message_id,
+        "activeTurnBehavior": active_turn_behavior
+    });
+    if !images.is_empty() {
+        let arr: Vec<Value> = images
+            .iter()
+            .map(|(data, mime)| json!({ "data": data, "mimeType": mime }))
+            .collect();
+        msg["images"] = Value::Array(arr);
+    }
+    wrap_session(msg)
+}
+
+#[derive(Clone, Debug)]
+pub struct SwitchProviderParams {
+    pub agent_id: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+    pub text: String,
+    pub client_message_id: String,
+    pub images: Vec<(String, String)>,
+    pub queue_if_running: bool,
+}
+
+pub fn build_switch_provider(request_id: &str, params: &SwitchProviderParams) -> String {
+    let mut msg = json!({
+        "type": "agent.provider.switch.request",
+        "requestId": request_id,
+        "agentId": params.agent_id,
+        "provider": params.provider,
+        "text": params.text,
+        "messageId": params.client_message_id,
+    });
+    if let Some(ref model) = params.model {
+        msg["model"] = json!(model);
+    }
+    if let Some(ref mode_id) = params.mode_id {
+        msg["modeId"] = json!(mode_id);
+    }
+    if let Some(ref thinking) = params.thinking_option_id {
+        msg["thinkingOptionId"] = json!(thinking);
+    }
+    if !params.images.is_empty() {
+        let arr: Vec<Value> = params
+            .images
+            .iter()
+            .map(|(data, mime)| json!({ "data": data, "mimeType": mime }))
+            .collect();
+        msg["images"] = Value::Array(arr);
+    }
+    if params.queue_if_running {
+        msg["activeTurnBehavior"] = json!("queue");
+    }
+    wrap_session(msg)
+}
+
+pub fn build_clear_attention(agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "clear_agent_attention",
+        "agentId": agent_id
+    }))
+}
+
+pub fn build_get_daemon_config(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "get_daemon_config_request",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_set_daemon_git_use_ugit(request_id: &str, use_ugit: bool) -> String {
+    wrap_session(json!({
+        "type": "set_daemon_config_request",
+        "requestId": request_id,
+        "config": {
+            "git": {
+                "useUgit": use_ugit
+            }
+        }
+    }))
+}
+
+pub fn build_cancel_agent(request_id: &str, agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "cancel_agent_request",
+        "requestId": request_id,
+        "agentId": agent_id
+    }))
+}
+
+pub fn build_archive_agent(request_id: &str, agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "archive_agent_request",
+        "requestId": request_id,
+        "agentId": agent_id
+    }))
+}
+
+pub fn build_delete_agent(request_id: &str, agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "delete_agent_request",
+        "requestId": request_id,
+        "agentId": agent_id
+    }))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CreateAgentParams {
+    pub provider: String,
+    pub cwd: String,
+    pub workspace_id: Option<String>,
+    pub model: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+    pub subscription_account_id: Option<String>,
+    pub initial_prompt: Option<String>,
+}
+
+pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
+    let mut config = json!({
+        "provider": params.provider,
+        "cwd": params.cwd,
+    });
+    if let Some(ref m) = params.model {
+        config["model"] = json!(m);
+    }
+    if let Some(ref mode) = params.mode_id {
+        config["modeId"] = json!(mode);
+    }
+    if let Some(ref thinking) = params.thinking_option_id {
+        config["thinkingOptionId"] = json!(thinking);
+    }
+    let mut msg = json!({
+        "type": "agent.create.request",
+        "requestId": request_id,
+        "config": config,
+        "subscribe": true
+    });
+    if let Some(ref ws_id) = params.workspace_id
+        && !ws_id.trim().is_empty()
+    {
+        msg["workspaceId"] = json!(ws_id);
+    }
+    if let Some(ref account_id) = params.subscription_account_id
+        && !account_id.trim().is_empty()
+    {
+        msg["metadata"] = json!({ "subscriptions.account": account_id });
+    }
+    if let Some(ref prompt) = params.initial_prompt
+        && !prompt.trim().is_empty()
+    {
+        msg["initialPrompt"] = json!(prompt);
+    }
+    wrap_session(msg)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeAction {
+    #[default]
+    BranchOff,
+    Checkout,
+}
+
+impl WorktreeAction {
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::BranchOff => "branch-off",
+            Self::Checkout => "checkout",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BranchOff => "Branch off",
+            Self::Checkout => "Check out",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum WorkspaceSource {
+    Directory {
+        path: String,
+        project_id: Option<String>,
+    },
+    Worktree {
+        cwd: String,
+        project_id: Option<String>,
+        action: WorktreeAction,
+        ref_name: Option<String>,
+        branch_name: Option<String>,
+    },
+    ManagedDirectory,
+}
+
+#[derive(Clone, Debug)]
+pub struct CreateWorkspaceParams {
+    pub source: WorkspaceSource,
+    pub title: Option<String>,
+    pub agent: Option<CreateAgentParams>,
+}
+
+/// A branch a new worktree can start from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchItem {
+    pub name: String,
+    /// Seconds since 1970.
+    #[serde(default)]
+    pub committer_date: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_with_owner: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub clone_url: String,
+}
+
+pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) -> String {
+    let source = match &params.source {
+        WorkspaceSource::Directory { path, project_id } => {
+            let mut s = json!({
+                "kind": "directory",
+                "path": path,
+            });
+            if let Some(pid) = project_id.as_deref().filter(|s| !s.is_empty()) {
+                s["projectId"] = json!(pid);
+            }
+            s
+        }
+        WorkspaceSource::Worktree {
+            cwd,
+            project_id,
+            action,
+            ref_name,
+            branch_name,
+        } => {
+            let mut s = json!({
+                "kind": "worktree",
+                "action": action.as_wire(),
+            });
+            if !cwd.is_empty() {
+                s["cwd"] = json!(cwd);
+            }
+            if let Some(pid) = project_id.as_deref().filter(|s| !s.is_empty()) {
+                s["projectId"] = json!(pid);
+            }
+            if let Some(r) = ref_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                s["refName"] = json!(r);
+            }
+            if *action == WorktreeAction::BranchOff
+                && let Some(b) = branch_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                s["branchName"] = json!(b);
+            }
+            s
+        }
+        WorkspaceSource::ManagedDirectory => json!({ "kind": "managed_directory" }),
+    };
+
+    let mut msg = json!({
+        "type": "workspace.create.request",
+        "requestId": request_id,
+        "subscribe": true,
+        "source": source,
+    });
+    if let Some(title) = params.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        msg["title"] = json!(title);
+    }
+    if let Some(ref ag) = params.agent {
+        let mut config = json!({
+            "provider": ag.provider,
+            "cwd": ag.cwd,
+        });
+        if let Some(ref m) = ag.model {
+            config["model"] = json!(m);
+        }
+        if let Some(ref mode) = ag.mode_id {
+            config["modeId"] = json!(mode);
+        }
+        if let Some(ref thinking) = ag.thinking_option_id {
+            config["thinkingOptionId"] = json!(thinking);
+        }
+        let mut agent_obj = json!({ "config": config });
+        if let Some(ref account_id) = ag.subscription_account_id
+            && !account_id.trim().is_empty()
+        {
+            agent_obj["metadata"] = json!({ "subscriptions.account": account_id });
+        }
+        if let Some(ref prompt) = ag.initial_prompt
+            && !prompt.trim().is_empty()
+        {
+            agent_obj["initialPrompt"] = json!(prompt);
+            msg["firstAgentContext"] = json!({ "prompt": prompt });
+        }
+        msg["agent"] = agent_obj;
+    }
+    wrap_session(msg)
+}
+
+pub fn build_project_add(request_id: &str, cwd: &str) -> String {
+    wrap_session(json!({
+        "type": "project.add.request",
+        "requestId": request_id,
+        "cwd": cwd,
+    }))
+}
+
+pub fn build_project_create_directory(
+    request_id: &str,
+    parent_path: &str,
+    name: &str,
+) -> String {
+    wrap_session(json!({
+        "type": "project.create_directory.request",
+        "requestId": request_id,
+        "parentPath": parent_path,
+        "name": name,
+    }))
+}
+
+pub fn build_project_github_clone(
+    request_id: &str,
+    repo: &str,
+    clone_protocol: Option<&str>,
+    target_directory: &str,
+) -> String {
+    let mut msg = json!({
+        "type": "project.github.clone.request",
+        "requestId": request_id,
+        "repo": repo,
+        "targetDirectory": target_directory,
+    });
+    if let Some(proto) = clone_protocol {
+        msg["cloneProtocol"] = json!(proto);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_github_search_repositories(request_id: &str, query: &str, limit: u32) -> String {
+    wrap_session(json!({
+        "type": "workspace.github.search_repositories.request",
+        "requestId": request_id,
+        "query": query,
+        "limit": limit,
+    }))
+}
+
+/// Without a `cwd`, the daemon searches the home folder and answers with absolute paths.
+pub fn build_directory_suggestions(request_id: &str, query: &str) -> String {
+    wrap_session(json!({
+        "type": "directory_suggestions_request",
+        "requestId": request_id,
+        "query": query,
+        "includeFiles": false,
+        "includeDirectories": true,
+        "limit": 30,
+    }))
+}
+
+pub fn build_branch_suggestions(request_id: &str, cwd: &str, query: &str) -> String {
+    let mut msg = json!({
+        "type": "branch_suggestions_request",
+        "requestId": request_id,
+        "cwd": cwd,
+        "limit": 50,
+    });
+    if !query.is_empty() {
+        msg["query"] = json!(query);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_set_model(request_id: &str, agent_id: &str, model_id: Option<&str>) -> String {
+    wrap_session(json!({
+        "type": "set_agent_model_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "modelId": model_id
+    }))
+}
+
+pub fn build_set_mode(request_id: &str, agent_id: &str, mode_id: &str) -> String {
+    wrap_session(json!({
+        "type": "set_agent_mode_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "modeId": mode_id
+    }))
+}
+
+pub fn build_set_thinking(
+    request_id: &str,
+    agent_id: &str,
+    thinking_option_id: Option<&str>,
+) -> String {
+    wrap_session(json!({
+        "type": "set_agent_thinking_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "thinkingOptionId": thinking_option_id
+    }))
+}
+
+pub fn build_permission_response(
+    agent_id: &str,
+    request_id: &str,
+    answer: &PermissionAnswer,
+) -> String {
+    wrap_session(json!({
+        "type": "agent_permission_response",
+        "agentId": agent_id,
+        "requestId": request_id,
+        "response": answer.to_json()
+    }))
+}
+
+pub fn build_file_explorer_list(request_id: &str, cwd: &str, path: Option<&str>) -> String {
+    let mut msg = json!({
+        "type": "file_explorer_request",
+        "requestId": request_id,
+        "cwd": cwd,
+        "mode": "list"
+    });
+    if let Some(p) = path
+        && !p.is_empty()
+    {
+        msg["path"] = json!(p);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_file_explorer_read(request_id: &str, cwd: &str, path: &str) -> String {
+    wrap_session(json!({
+        "type": "file_explorer_request",
+        "requestId": request_id,
+        "cwd": cwd,
+        "path": path,
+        "mode": "file",
+        "maxBytes": 262144
+    }))
+}
+
+pub fn build_checkout_diff(request_id: &str, cwd: &str) -> String {
+    wrap_session(json!({
+        "type": "checkout.diff.get.request",
+        "requestId": request_id,
+        "cwd": cwd,
+        "compare": { "mode": "uncommitted" }
+    }))
+}
+
+pub fn build_list_terminals(request_id: &str, cwd: Option<&str>) -> String {
+    let mut msg = json!({
+        "type": "list_terminals_request",
+        "requestId": request_id
+    });
+    if let Some(c) = cwd {
+        msg["cwd"] = json!(c);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_capture_terminal(request_id: &str, terminal_id: &str) -> String {
+    wrap_session(json!({
+        "type": "capture_terminal_request",
+        "requestId": request_id,
+        "terminalId": terminal_id,
+        "stripAnsi": true
+    }))
+}
+
+pub fn build_terminal_input(terminal_id: &str, data: &str) -> String {
+    wrap_session(json!({
+        "type": "terminal_input",
+        "terminalId": terminal_id,
+        "message": {
+            "type": "input",
+            "data": data
+        }
+    }))
+}
+
+pub fn build_session_ping(request_id: &str, client_sent_at: u64) -> String {
+    wrap_session(json!({
+        "type": "ping",
+        "requestId": request_id,
+        "clientSentAt": client_sent_at
+    }))
+}
+
+pub fn build_schedule_list(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "schedule/list",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_schedule_logs(request_id: &str, schedule_id: &str) -> String {
+    wrap_session(json!({
+        "type": "schedule/logs",
+        "requestId": request_id,
+        "scheduleId": schedule_id
+    }))
+}
+
+pub fn build_schedule_pause(request_id: &str, schedule_id: &str) -> String {
+    wrap_session(json!({
+        "type": "schedule/pause",
+        "requestId": request_id,
+        "scheduleId": schedule_id
+    }))
+}
+
+pub fn build_schedule_resume(request_id: &str, schedule_id: &str) -> String {
+    wrap_session(json!({
+        "type": "schedule/resume",
+        "requestId": request_id,
+        "scheduleId": schedule_id
+    }))
+}
+
+pub fn build_schedule_run_once(request_id: &str, schedule_id: &str) -> String {
+    wrap_session(json!({
+        "type": "schedule/run-once",
+        "requestId": request_id,
+        "scheduleId": schedule_id
+    }))
+}
+
+pub fn build_schedule_delete(request_id: &str, schedule_id: &str) -> String {
+    wrap_session(json!({
+        "type": "schedule/delete",
+        "requestId": request_id,
+        "scheduleId": schedule_id
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_and_thinking_levels_read_as_names() {
+        let mode = |value: Value| serde_json::from_value::<AgentMode>(value).unwrap().label;
+        assert_eq!(mode(json!({"id": "auto", "label": "Default Permissions"})), "Default permissions");
+        assert_eq!(mode(json!({"id": "auto-review", "label": "Auto-review"})), "Auto-review");
+        assert_eq!(mode(json!({"id": "full-access"})), "Full access");
+        assert_eq!(mode(json!({"id": "bypassPermissions"})), "Bypass permissions");
+        let level = |value: Value| serde_json::from_value::<ThinkingOption>(value).unwrap().label;
+        assert_eq!(level(json!({"id": "high", "label": "high"})), "High");
+        assert_eq!(level(json!({"id": "xhigh", "label": "xhigh"})), "Extra high");
+        assert_eq!(level(json!({"id": "xhigh", "label": "Extra High"})), "Extra high");
+        assert_eq!(level(json!({"id": "very_high"})), "Very high");
+        assert_eq!(level(json!({"id": ""})), "");
+    }
+
+    #[test]
+    fn tool_input_has_a_brief_and_reads_as_text() {
+        let input = |value: Value| ToolInput::from(value);
+        let sent = input(json!({"agentId": "a1", "prompt": "Fix it.\nThen test."}));
+        assert_eq!(sent.brief, "Fix it.\nThen test.");
+        assert_eq!(sent.text, "agentId: a1\nprompt:\nFix it.\nThen test.");
+        assert_eq!(input(json!({"agentId": "a1", "limit": 100})).brief, "a1");
+        assert_eq!(input(json!({"task_id": "b7"})).brief, "b7");
+        assert_eq!(input(json!({"scale": "css", "wait": 2, "list": [1]})).brief, "css");
+        assert_eq!(input(json!({"scale": "css", "type": "png"})).brief, "scale: css, type: png");
+        assert_eq!(input(json!({"limit": 5})).brief, "limit: 5");
+        assert_eq!(input(json!({})), ToolInput::default());
+    }
+
+    #[test]
+    fn tool_output_is_shown_without_its_wrapping() {
+        let output = |value: Value| {
+            let detail = json!({"type": "unknown", "output": value});
+            let detail: ToolCallDetail = serde_json::from_value(detail).unwrap();
+            detail.output
+        };
+        assert_eq!(output(json!("{\"a\":1}")).as_deref(), Some("{\"a\":1}"));
+        assert_eq!(output(json!({"output": "{\"a\": 1}"})).as_deref(), Some("a: 1"));
+        let blocks = json!({"content": [{"type": "text", "text": "done"}], "_meta": {}});
+        assert_eq!(output(blocks).as_deref(), Some("done"));
+        assert_eq!(output(json!({"content": [{"type": "image"}]})).as_deref(),
+            Some("content: [\n  {\n    \"type\": \"image\"\n  }\n]"));
+        assert_eq!(output(Value::Null), None);
+    }
+
+    #[test]
+    fn workspace_status_maps_all_daemon_state_buckets() {
+        let status_for = |raw: &str| {
+            WorkspaceDescriptor {
+                status: raw.to_owned(),
+                ..Default::default()
+            }
+            .workspace_status()
+        };
+        assert_eq!(status_for("needs_input"), AgentStatus::NeedsInput);
+        assert_eq!(status_for("failed"), AgentStatus::Failed);
+        assert_eq!(status_for("running"), AgentStatus::Running);
+        assert_eq!(status_for("waiting"), AgentStatus::Running);
+        assert_eq!(status_for("attention"), AgentStatus::Unread);
+        assert_eq!(status_for("done"), AgentStatus::Idle);
+        assert_eq!(status_for(""), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn a_main_workspace_goes_by_its_project_among_others() {
+        let named = |name: &str, branch: &str| WorkspaceDescriptor {
+            name: name.into(),
+            branch: Some(branch.into()),
+            project_display_name: Some("App".into()),
+            ..Default::default()
+        };
+        let texts = |ws: &WorkspaceDescriptor| {
+            let branch = ws.telling_branch().map(ToOwned::to_owned);
+            (ws.title_across_projects().to_owned(), ws.name_beside_title().to_owned(), branch)
+        };
+        let told = |title: &str, beside: &str, branch: Option<&str>| {
+            (title.to_owned(), beside.to_owned(), branch.map(ToOwned::to_owned))
+        };
+        assert_eq!(texts(&named("Main", "main")), told("App", "Main", None));
+        assert_eq!(texts(&named("master", "dev")), told("App", "master", Some("dev")));
+        assert_eq!(texts(&named("Fix login", "main")), told("Fix login", "App", None));
+        assert_eq!(texts(&named("Fix login", "fix")), told("Fix login", "App", Some("fix")));
+        assert_eq!(texts(&named("fix", "fix")), told("fix", "App", None));
+    }
+
+    #[test]
+    fn schedules_and_heartbeats_deserialize_from_daemon_wire_format() {
+        let heartbeat: ScheduleSummary = serde_json::from_value(json!({
+            "id": "sched-hb",
+            "name": "PR check",
+            "prompt": "Check CI status",
+            "cadence": { "type": "every", "everyMs": 300000 },
+            "target": { "type": "agent", "agentId": "agent-1" },
+            "status": "active",
+            "createdAt": "2026-12-28T00:00:00Z",
+            "updatedAt": "2026-12-28T00:00:00Z",
+            "nextRunAt": "2026-12-28T00:05:00Z",
+            "lastRunAt": null,
+            "pausedAt": null,
+            "expiresAt": null,
+            "maxRuns": 10
+        }))
+        .unwrap();
+        assert!(heartbeat.is_heartbeat());
+        assert_eq!(heartbeat.display_title(), "PR check");
+        assert_eq!(heartbeat.cadence, ScheduleCadence::Every { every_ms: 300_000 });
+        assert_eq!(heartbeat.max_runs, Some(10));
+
+        let cron: ScheduleSummary = serde_json::from_value(json!({
+            "id": "sched-cron",
+            "name": null,
+            "prompt": "Run nightly sweep\nCheck dependencies",
+            "cadence": { "type": "cron", "expression": "0 9 * * 1-5", "timezone": "UTC" },
+            "target": {
+                "type": "new-agent",
+                "config": {
+                    "provider": "claude",
+                    "cwd": "/repo/app",
+                    "model": "sonnet",
+                    "isolation": "worktree",
+                    "archiveOnFinish": true
+                }
+            },
+            "status": "paused",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-28T00:00:00Z",
+            "nextRunAt": null,
+            "lastRunAt": "2026-12-27T09:00:00Z",
+            "pausedAt": "2026-12-28T00:00:00Z",
+            "expiresAt": null,
+            "maxRuns": null
+        }))
+        .unwrap();
+        assert!(!cron.is_heartbeat());
+        assert_eq!(cron.display_title(), "Run nightly sweep");
+        assert!(matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app"));
+    }
+
+    #[test]
+    fn parses_server_features_and_builds_provider_switch_request() {
+        let info: ServerInfo = serde_json::from_value(json!({
+            "serverId": "srv-1",
+            "hostname": "devbox",
+            "version": "0.24.0",
+            "features": {
+                "providerSwitching": true,
+                "agentMessageQueue": true
+            }
+        }))
+        .unwrap();
+        assert!(info.features.provider_switching);
+        assert!(info.features.agent_message_queue);
+
+        let legacy: ServerInfo = serde_json::from_value(json!({
+            "serverId": "srv-old",
+            "hostname": "old",
+            "version": "0.17.0"
+        }))
+        .unwrap();
+        assert!(!legacy.features.provider_switching);
+        assert!(!legacy.features.agent_message_queue);
+
+        let raw = build_switch_provider(
+            "sw-1",
+            &SwitchProviderParams {
+                agent_id: "a1".into(),
+                provider: "codex".into(),
+                model: Some("gpt-5.4".into()),
+                mode_id: Some("auto".into()),
+                thinking_option_id: Some("high".into()),
+                text: "Continue here".into(),
+                client_message_id: "ui-msg-1".into(),
+                images: vec![("YWJj".into(), "image/png".into())],
+                queue_if_running: true,
+            },
+        );
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["type"], "session");
+        let msg = &parsed["message"];
+        assert_eq!(msg["type"], "agent.provider.switch.request");
+        assert_eq!(msg["requestId"], "sw-1");
+        assert_eq!(msg["agentId"], "a1");
+        assert_eq!(msg["provider"], "codex");
+        assert_eq!(msg["model"], "gpt-5.4");
+        assert_eq!(msg["modeId"], "auto");
+        assert_eq!(msg["thinkingOptionId"], "high");
+        assert_eq!(msg["text"], "Continue here");
+        assert_eq!(msg["messageId"], "ui-msg-1");
+        assert_eq!(msg["activeTurnBehavior"], "queue");
+        assert_eq!(msg["images"][0]["mimeType"], "image/png");
+
+        let minimal: Value = serde_json::from_str(&build_switch_provider(
+            "sw-2",
+            &SwitchProviderParams {
+                agent_id: "a1".into(),
+                provider: "claude".into(),
+                model: None,
+                mode_id: None,
+                thinking_option_id: None,
+                text: "Go".into(),
+                client_message_id: "ui-msg-2".into(),
+                images: Vec::new(),
+                queue_if_running: false,
+            },
+        ))
+        .unwrap();
+        assert!(minimal["message"].get("model").is_none());
+        assert!(minimal["message"].get("modeId").is_none());
+        assert!(minimal["message"].get("thinkingOptionId").is_none());
+        assert!(minimal["message"].get("images").is_none());
+        assert!(minimal["message"].get("activeTurnBehavior").is_none());
+    }
+
+    #[test]
+    fn build_create_agent_includes_thinking_and_subscription_account() {
+        let raw = build_create_agent(
+            "create-1",
+            &CreateAgentParams {
+                provider: "claude".into(),
+                cwd: "/repo".into(),
+                workspace_id: None,
+                model: Some("claude-opus-4".into()),
+                mode_id: None,
+                thinking_option_id: Some("high".into()),
+                subscription_account_id: Some("work".into()),
+                initial_prompt: Some("Hi".into()),
+            },
+        );
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let msg = &parsed["message"];
+        assert_eq!(msg["config"]["thinkingOptionId"], "high");
+        assert_eq!(msg["metadata"]["subscriptions.account"], "work");
+
+        let bare: Value = serde_json::from_str(&build_create_agent(
+            "create-2",
+            &CreateAgentParams {
+                provider: "claude".into(),
+                cwd: "/repo".into(),
+                workspace_id: None,
+                model: None,
+                mode_id: None,
+                thinking_option_id: None,
+                subscription_account_id: None,
+                initial_prompt: None,
+            },
+        ))
+        .unwrap();
+        assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
+        assert!(bare["message"].get("metadata").is_none());
+    }
+}

@@ -1,0 +1,1573 @@
+use crate::client::UiCommand;
+use crate::config::{AgentStepsLevel, SendShortcut};
+use crate::icons::Icon;
+use crate::plugins::{
+    DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
+    expand_draft_alias,
+};
+use crate::protocol::{AgentMode, ProviderSnapshotEntry, TodoItem, thinking_label};
+use crate::session::{kept_scroll, restore_focus};
+use crate::state::{
+    AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name,
+};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::{alias_list, overview};
+use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
+use crate::ui::timeline::show_todo_items;
+use crate::ui::widgets::{
+    CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, Tone, hover_fill, menu_row,
+    menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width,
+    muted, neutral_fill, paint_icon, paint_truncated_text, row_galley_top, select, text_tooltip, tooltip,
+};
+use egui::{
+    Align, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
+};
+use fastframe_fonts::Weight;
+use serde_json::json;
+
+/// Diameter of the send disc and least height of the toolbar.
+pub const DISC: f32 = 28.0;
+/// Side margin between the composer and its panel.
+pub const SIDE_MARGIN: f32 = 16.0;
+
+/// One toolbar select: what it shows, and what it says when there is only room for its icon.
+pub struct Pill<'a> {
+    pub icon: Icon,
+    pub text: std::borrow::Cow<'a, str>,
+    pub tooltip: String,
+    pub tint: Option<Color32>,
+}
+
+/// Where the message box goes in the panel: centred, at most as wide as the conversation.
+pub fn composer_column(ui: &Ui, state: &AppState) -> Rect {
+    let avail_w = ui.available_width();
+    let max_w = state.config.content_width.max_width_px().unwrap_or(avail_w);
+    let width = (avail_w - 2.0 * SIDE_MARGIN).max(200.0).min(max_w).floor();
+    let side_pad = ((avail_w - width) * 0.5).floor();
+    let origin = ui.cursor().min;
+    Rect::from_min_size(
+        Pos2::new(origin.x + side_pad, origin.y + 4.0),
+        Vec2::new(width, f32::INFINITY),
+    )
+}
+
+/// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
+pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
+    let border = if focused { p.border_focus } else { p.border_accent };
+    let ring = if focused {
+        p.accent_bright.gamma_multiply(if p.dark { 0.20 } else { 0.16 })
+    } else {
+        p.foreground.gamma_multiply(0.035)
+    };
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(18))
+        .shadow(egui::Shadow {
+            offset: [0, 0],
+            blur: if focused { 6 } else { 0 },
+            spread: 4,
+            color: ring,
+        })
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: pad_v,
+            bottom: 8,
+        })
+}
+
+/// Space under the message box, more of it when the frame time counter sits there.
+pub fn space_below_composer(ui: &mut Ui, state: &AppState) {
+    ui.add_space(if state.frame_stats.show_hud {
+        28.0
+    } else {
+        SIDE_MARGIN
+    });
+}
+
+/// Whether the shortcut that sends a message was pressed. Takes the key.
+pub fn take_send_key(ui: &Ui, shortcut: SendShortcut) -> bool {
+    ui.input_mut(|i| match shortcut {
+        SendShortcut::Enter => take_enter(&mut i.events, |m| !(m.shift || m.command || m.alt)),
+        SendShortcut::ModEnter => take_enter(&mut i.events, |m| m.command),
+    })
+}
+
+/// Persistent widget ID of the conversation composer text editor.
+pub fn composer_id() -> egui::Id {
+    egui::Id::unique("paseo_composer_textarea")
+}
+
+/// The message box: pasted images, the text, and a toolbar of agent settings with Send or Stop.
+pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
+    let Some(agent_id) = state.selected_agent_id.clone() else {
+        return;
+    };
+    let p = state.palette;
+    let pad_v = state.config.density.composer_pad_v();
+
+    let (is_running, live_provider, live_model, live_mode, live_thinking, live_modes) = state
+        .agents
+        .get(&agent_id)
+        .map(|a| {
+            (
+                a.snapshot.is_running(),
+                a.snapshot.provider.clone(),
+                a.snapshot.model.clone(),
+                a.snapshot.current_mode_id.clone(),
+                a.snapshot
+                    .effective_thinking_option_id
+                    .clone()
+                    .or_else(|| a.snapshot.thinking_option_id.clone()),
+                a.snapshot.available_modes.clone().unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    let can_switch = state.supports_provider_switching() && !state.providers.is_empty();
+    let staged_switch = state.staged_switches.get(&agent_id).cloned();
+    let (provider, current_model, current_mode, current_thinking, modes) =
+        if let Some(ref sw) = staged_switch {
+            let target_modes = state
+                .providers
+                .iter()
+                .find(|e| e.provider == sw.provider)
+                .and_then(|e| e.modes.clone())
+                .unwrap_or_default();
+            (
+                sw.provider.clone(),
+                sw.model.clone(),
+                sw.mode_id.clone(),
+                sw.thinking_option_id.clone(),
+                target_modes,
+            )
+        } else {
+            (
+                live_provider.clone(),
+                live_model,
+                live_mode,
+                live_thinking,
+                live_modes,
+            )
+        };
+    let is_staged = staged_switch.is_some();
+    let queue_switch = is_staged && is_running && state.supports_agent_message_queue();
+    let target_provider_label = staged_switch
+        .as_ref()
+        .map(|sw| provider_name(&state.providers, &sw.provider));
+
+    let composer_id = composer_id();
+    let is_focused = ui.memory(|m| m.has_focus(composer_id));
+
+    let mut link = None;
+    let mut trigger_send = false;
+    let mut trigger_cancel = false;
+    let mut cancel_staged_switch = false;
+    let mut new_provider: Option<String> = None;
+    let mut new_model: Option<Option<String>> = None;
+    let mut new_mode: Option<String> = None;
+    let mut new_thinking: Option<Option<String>> = None;
+    let mut new_sub_account: Option<Option<String>> = None;
+    let mut toggle_daybreak: Option<bool> = None;
+    let mut remove_image_idx: Option<usize> = None;
+
+    // Live alias expansion preview (from `paseo-alias`)
+    let alias_preview = state
+        .use_builtin_aliases()
+        .then(|| expand_draft_alias(&state.aliases.aliases, &state.composer_text))
+        .flatten();
+
+    // Current agent's subscription route (from `paseo-subscriptions`)
+    let agent_route = (!is_staged && state.use_builtin_subscriptions())
+        .then(|| {
+            state
+                .subscriptions
+                .agents
+                .iter()
+                .find(|r| r.agent_id == agent_id)
+                .cloned()
+        })
+        .flatten();
+    let route_family = if !is_staged && state.use_builtin_subscriptions() {
+        agent_route
+            .as_ref()
+            .map(|r| r.family.clone())
+            .or_else(|| state.subscriptions.providers.get(&provider).cloned())
+    } else {
+        None
+    };
+
+    let mut pill_action = None;
+
+    let in_overview = overview::is_shown(state, ui.available_width());
+    let column = composer_column(ui, state);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(column)
+            .layout(egui::Layout::top_down(Align::Min)),
+        |ui| {
+            ui.set_width(column.width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let area = ui.available_rect_before_wrap();
+            let mut pills = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(area)
+                    .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
+            );
+            pills.spacing_mut().item_spacing = Vec2::splat(6.0);
+            link = show_agent_links(&mut pills, state, &p, &agent_id, in_overview);
+            pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
+            if let Some(ref sw) = staged_switch {
+                cancel_staged_switch =
+                    show_staged_switch_pill(&mut pills, &p, &sw.provider, target_provider_label.as_deref().unwrap_or(&sw.provider), queue_switch);
+            }
+            let mut aot_event: Option<(String, crate::plugin_aot::PluginUiEvent)> = None;
+            let mut aot_selects: Vec<(String, String, crate::plugin_aot::PluginUiNode)> =
+                Vec::new();
+            if state.config.experimental_aot_plugins {
+                let mut select_keys: std::collections::HashSet<(String, String)> =
+                    std::collections::HashSet::new();
+                for (pid, out) in state.aot_plugins.loaded_outputs() {
+                    for item in &out.composer_items {
+                        if item.tree.render_error().is_none()
+                            && !item.tree.is_effectively_empty()
+                            && item.tree.as_select().is_some()
+                        {
+                            select_keys.insert((pid.to_owned(), item.id.clone()));
+                            aot_selects.push((
+                                pid.to_owned(),
+                                item.id.clone(),
+                                item.tree.clone(),
+                            ));
+                        }
+                    }
+                }
+                let pill_items: Vec<(String, crate::plugin_aot::PluginUiNode)> = state
+                    .aot_plugins
+                    .loaded_outputs()
+                    .flat_map(|(pid, out)| {
+                        let non_select_composer = out.composer_items.iter().filter(|item| {
+                            item.tree.render_error().is_none()
+                                && !item.tree.is_effectively_empty()
+                                && item.tree.as_select().is_none()
+                                && !select_keys.contains(&(pid.to_owned(), item.id.clone()))
+                        });
+                        let footers = out.chat_footers.iter().filter(|item| {
+                            item.tree.render_error().is_none()
+                                && !item.tree.is_effectively_empty()
+                        });
+                        non_select_composer
+                            .chain(footers)
+                            .map(move |item| (pid.to_owned(), item.tree.clone()))
+                    })
+                    .collect();
+                let pill_h = ui_row(CONTROL_HEIGHT);
+                for (pid, tree) in pill_items {
+                    let ev = pills
+                        .allocate_ui_with_layout(
+                            Vec2::new(0.0, pill_h),
+                            egui::Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_min_height(pill_h);
+                                crate::plugin_aot::render_plugin_ui_tree(ui, &p, &tree)
+                            },
+                        )
+                        .inner;
+                    if let Some(ev) = ev {
+                        aot_event = Some((pid, ev));
+                    }
+                }
+            }
+            let height = pills.min_rect().height();
+            if height > 0.0 {
+                ui.add_space(height + 6.0);
+            }
+            if let Some(preview) = &alias_preview {
+                show_alias_preview(ui, &p, preview);
+            }
+            let frame = composer_frame(&p, is_focused, pad_v)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    remove_image_idx = show_attachments(ui, state, &p);
+                    trigger_send |= show_text(ui, state, &p, composer_id, is_focused, &agent_id);
+                    ui.add_space(8.0);
+
+                    let bar_size =
+                        Vec2::new(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
+                    let (bar, _) = ui.allocate_exact_size(bar_size, Sense::hover());
+                    let cy = bar.center().y;
+                    let attach = IconButton::new(Icon::Plus, "Attach an image from the clipboard")
+                        .shortcut("Ctrl+V")
+                        .show_at(
+                            ui,
+                            &p,
+                            Pos2::new(bar.left() + 14.0, cy),
+                            composer_id.with("attach"),
+                        );
+                    if attach.clicked() {
+                        let next_id = state.next_pasted_image_id;
+                        if let Some(img) = crate::clipboard::read_clipboard_image(next_id) {
+                            state.next_pasted_image_id += 1;
+                            state.pasted_images.push(img);
+                        } else {
+                            state.show_toast("No image on the clipboard. Drop files here instead.");
+                        }
+                    }
+
+                    let can_send =
+                        !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty();
+                    let disc_at = Pos2::new(bar.right() - DISC * 0.5, cy);
+                    if is_running && !can_send {
+                        trigger_cancel = stop_disc(ui, &p, disc_at, composer_id);
+                    } else {
+                        let keys = state.config.send_shortcut.label();
+                        let send_label = match &target_provider_label {
+                            Some(target) if queue_switch => format!("Queue switch to {target}"),
+                            Some(target) => format!("Send and switch to {target}"),
+                            None => "Send".to_owned(),
+                        };
+                        trigger_send |= send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send);
+                    }
+
+                    let entry = state.providers.iter().find(|e| e.provider == provider);
+                    let account_id = agent_route.as_ref().map(|r| r.account_id.as_str());
+                    let accounts: Vec<&SubscriptionAccount> = route_family
+                        .as_ref()
+                        .map(|family| {
+                            state
+                                .subscriptions
+                                .accounts
+                                .iter()
+                                .filter(|a| a.family == *family && (!a.disabled || account_id == Some(a.id.as_str())))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let active_codex_account = if provider == "codex" {
+                        account_id
+                            .and_then(|id| accounts.iter().find(|a| a.id == id).copied())
+                            .or_else(|| accounts.iter().find(|a| a.is_default).copied())
+                    } else {
+                        None
+                    };
+                    let daybreak = if !is_staged
+                        && state.use_builtin_daybreak()
+                        && provider == "codex"
+                        && state.has_plugin("paseo-daybreak")
+                    {
+                        let meta = state
+                            .agents
+                            .get(&agent_id)
+                            .map(|a| &a.snapshot.metadata);
+                        let db_state = meta.map(daybreak_state).unwrap_or_default();
+                        let elig = check_codex_daybreak_eligibility(
+                            active_codex_account.map(|a| a.id.as_str()),
+                            active_codex_account.map(|a| a.kind.as_str()),
+                            current_model.as_deref(),
+                        );
+                        // Show when the account has Daybreak + hardware-key login (and model
+                        // supports it), or when a pending/error state needs to be visible.
+                        if elig.is_eligible() || db_state.pending || db_state.error.is_some() {
+                            Some(db_state)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let settings = Rect::from_min_max(
+                        Pos2::new(bar.left() + DISC + 2.0, bar.top()),
+                        Pos2::new(bar.right() - DISC - 8.0, bar.bottom()),
+                    );
+                    let mut toolbar = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(settings)
+                            .layout(egui::Layout::left_to_right(Align::Center)),
+                    );
+                    toolbar.spacing_mut().item_spacing.x = 2.0;
+                    show_agent_settings(
+                        &mut toolbar,
+                        &p,
+                        &AgentSettings {
+                            provider: &provider,
+                            live_provider: &live_provider,
+                            providers: &state.providers,
+                            can_switch,
+                            staged: is_staged,
+                            entry,
+                            model: current_model.as_deref(),
+                            thinking: current_thinking.as_deref(),
+                            modes: &modes,
+                            mode: current_mode.as_deref(),
+                            accounts: &accounts,
+                            account: account_id,
+                            follows_default: agent_route.as_ref().is_none_or(|r| !r.pinned),
+                            daybreak: daybreak.as_ref(),
+                            aot_selects: &aot_selects,
+                        },
+                        &mut new_provider,
+                        &mut new_model,
+                        &mut new_thinking,
+                        &mut new_mode,
+                        &mut new_sub_account,
+                        &mut toggle_daybreak,
+                        &mut aot_event,
+                    );
+                });
+            if let Some((pid, ev)) = aot_event {
+                let ctx = ui.ctx().clone();
+                state.dispatch_aot_event(&pid, Some(&ev), &ctx);
+            }
+            if is_focused && state.use_builtin_aliases() {
+                let (aliases, draft) = (&state.aliases.aliases, &mut state.composer_text);
+                let at = frame.response.rect;
+                if alias_list::show(ui, &p, aliases, draft, composer_id, at) {
+                    state.focus_composer = true;
+                    state.cursor_to_end = true;
+                }
+            }
+        },
+    );
+    space_below_composer(ui, state);
+
+    if let Some(idx) = remove_image_idx
+        && idx < state.pasted_images.len()
+    {
+        state.pasted_images.remove(idx);
+    }
+
+    match pill_action {
+        Some(PillAction::Steps(level)) => {
+            state.config.better_paseo.agent_steps = level;
+            state.config.save();
+        }
+        Some(PillAction::Changes) => {
+            state.focus_mode = false;
+            state.show_right_explorer = true;
+            state.explorer.active_tab = ExplorerTab::Changes;
+            state.refresh_explorer_for_selected();
+        }
+        None => {}
+    }
+    if trigger_send {
+        state.send_composer_message();
+    }
+    match link {
+        Some(Link::Open(id)) => state.select_agent(id),
+        Some(Link::Archive(id)) => state.archive_agent(id),
+        Some(Link::OpenProvider { parent_id, id }) => {
+            state.open_provider_subagent(parent_id, id);
+        }
+        Some(Link::ArchiveProvider { parent_id, id }) => {
+            state.archive_provider_subagent(parent_id, id);
+        }
+        None => {}
+    }
+    if trigger_cancel {
+        state.stop_agent(agent_id.clone());
+    }
+    if cancel_staged_switch {
+        state.clear_staged_provider_switch(&agent_id);
+    }
+    if let Some(provider_id) = new_provider {
+        state.stage_provider_switch(&agent_id, provider_id);
+    }
+    if let Some(model_id) = new_model {
+        if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
+            sw.model = model_id;
+            sw.thinking_option_id = None;
+        } else {
+            if let Some(entry) = state.agents.get_mut(&agent_id) {
+                entry.snapshot.model = model_id.clone();
+            }
+            state.send_cmd(UiCommand::SetModel {
+                agent_id: agent_id.clone(),
+                model_id,
+            });
+        }
+    }
+    if let Some(mode_id) = new_mode {
+        if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
+            sw.mode_id = Some(mode_id);
+        } else {
+            if let Some(entry) = state.agents.get_mut(&agent_id) {
+                entry.snapshot.current_mode_id = Some(mode_id.clone());
+            }
+            state.send_cmd(UiCommand::SetMode {
+                agent_id: agent_id.clone(),
+                mode_id,
+            });
+        }
+    }
+    if let Some(thinking_option_id) = new_thinking {
+        if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
+            sw.thinking_option_id = thinking_option_id;
+        } else {
+            if let Some(entry) = state.agents.get_mut(&agent_id) {
+                entry.snapshot.thinking_option_id = thinking_option_id.clone();
+                entry.snapshot.effective_thinking_option_id = thinking_option_id.clone();
+            }
+            state.send_cmd(UiCommand::SetThinking {
+                agent_id: agent_id.clone(),
+                thinking_option_id,
+            });
+        }
+    }
+    if let Some(account_id) = new_sub_account {
+        state.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-subscriptions".into(),
+            method: "subscriptions.agents.account".into(),
+            input: json!({
+                "agentId": agent_id,
+                "accountId": account_id
+            }),
+        });
+        state.show_toast("Switching account");
+    }
+    if let Some(value) = toggle_daybreak {
+        state.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-daybreak".into(),
+            method: "daybreak.toggle".into(),
+            input: json!({
+                "agentId": agent_id,
+                "value": value,
+            }),
+        });
+        state.show_toast(if value {
+            "Turning Daybreak on"
+        } else {
+            "Turning Daybreak off"
+        });
+    }
+}
+
+/// Where the pills above the composer lead.
+enum PillAction {
+    Steps(AgentStepsLevel),
+    Changes,
+}
+
+/// The newest task list of an agent.
+pub fn latest_todos<'a>(state: &'a AppState, agent_id: &str) -> Option<&'a [TodoItem]> {
+    state.timelines.get(agent_id)?.rows.iter().rev().find_map(|row| match &row.kind {
+        TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
+        _ => None,
+    })
+}
+
+/// The lines added and removed in the selected workspace.
+pub fn changed_lines(state: &AppState) -> (usize, usize) {
+    let listed = || {
+        // The panel keeps the files of the workspace it last showed.
+        let here = state.selected_directory() == Some(state.explorer.current_cwd.as_str());
+        let files = if here { state.explorer.diff_files.as_slice() } else { &[] };
+        let added = files.iter().map(|f| f.additions as usize).sum();
+        (added, files.iter().map(|f| f.deletions as usize).sum())
+    };
+    state
+        .selected_workspace_id
+        .as_ref()
+        .and_then(|id| state.workspaces.get(id)?.diff_stat)
+        .map_or_else(listed, |d| (d.additions, d.deletions))
+}
+
+/// The agent's tasks, how much of its work shows, and the workspace's changed lines. The tasks and
+/// the changes are left to the overview card when that is on screen.
+fn show_status_pills(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    agent_id: &str,
+    in_overview: bool,
+) -> Option<PillAction> {
+    let mut action = None;
+    if let Some(items) = latest_todos(state, agent_id).filter(|_| !in_overview) {
+        let label = format!("{}/{} tasks", items.iter().filter(|t| t.is_done()).count(), items.len());
+        let popup_id = ui.make_persistent_id("composer_tasks");
+        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::ListChecks), label.clone())], open);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        egui::Popup::menu(&resp)
+            .id(popup_id)
+            .gap(4.0)
+            .align(egui::RectAlign::TOP_START)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(320.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| show_todo_items(ui, p, items, 14.0));
+                });
+            });
+        if !open {
+            let now = items.iter().find(|t| t.is_active());
+            tooltip(resp, p, now.map_or("Tasks", |t| t.text.as_str()), None);
+        }
+    }
+
+    let background = state.agents.get(agent_id).map_or(0, |a| a.snapshot.background_tasks());
+    if background > 0 {
+        let label = plural(background, "background task");
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::SquareTerminal), label.clone())], false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        tooltip(resp, p, "Still running in the background", None);
+    }
+
+    if let Some(current) = state.config.use_better_paseo_agent_steps() {
+        let popup_id = ui.make_persistent_id("composer_steps");
+        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        let part = (Mark::Icon(Icon::Summary), current.label().to_owned());
+        let resp = pill(ui, state, p, &[part], open);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, current.label()));
+        egui::Popup::menu(&resp)
+            .id(popup_id)
+            .gap(4.0)
+            .align(egui::RectAlign::TOP_START)
+            .show(|ui| {
+                ui.set_width(140.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for choice in AgentStepsLevel::ALL {
+                    let row = MenuRow {
+                        label: choice.label(),
+                        selected: current == choice,
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, row).clicked() {
+                        action = Some(PillAction::Steps(choice));
+                    }
+                }
+            });
+        if !open {
+            tooltip(resp, p, &format!("Agent steps: {}", current.description()), None);
+        }
+    }
+
+    let changed = changed_lines(state);
+    if changed != (0, 0) && !in_overview {
+        let parts: Vec<_> = [('+', changed.0, p.diff_add_text), ('−', changed.1, p.diff_del_text)]
+            .into_iter()
+            .filter(|(_, count, _)| *count > 0)
+            .map(|(sign, count, color)| {
+                let text = format!("{sign}{}", format_compact_count(count));
+                ui.painter().layout_no_wrap(text, ui_font(Weight::Medium, 12.0), color)
+            })
+            .collect();
+        let gap = 6.0;
+        let width = parts.iter().map(|g| g.size().x + gap).sum::<f32>() - gap;
+        let (rect, resp, _) = pill_frame(ui, p, width, false);
+        let mut x = rect.left();
+        for galley in parts {
+            let at = Pos2::new(x, row_galley_top(ui.painter(), rect.center().y, &galley));
+            x += galley.size().x + gap;
+            ui.painter().galley(at, galley, p.foreground);
+        }
+        let name = "Changes in this workspace";
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        if tooltip(resp, p, name, Some("Ctrl+E")).clicked() {
+            action = Some(PillAction::Changes);
+        }
+    }
+    action
+}
+
+/// What the toolbar needs to know about the selected agent.
+struct AgentSettings<'a> {
+    provider: &'a str,
+    live_provider: &'a str,
+    providers: &'a [ProviderSnapshotEntry],
+    can_switch: bool,
+    staged: bool,
+    entry: Option<&'a ProviderSnapshotEntry>,
+    model: Option<&'a str>,
+    thinking: Option<&'a str>,
+    modes: &'a [AgentMode],
+    mode: Option<&'a str>,
+    accounts: &'a [&'a SubscriptionAccount],
+    account: Option<&'a str>,
+    follows_default: bool,
+    daybreak: Option<&'a DaybreakState>,
+    aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
+}
+
+/// Draws a dismissible pill above the composer when a provider switch is staged.
+fn show_staged_switch_pill(
+    ui: &mut Ui,
+    p: &Palette,
+    provider_id: &str,
+    provider_label: &str,
+    queued: bool,
+) -> bool {
+    let text = if queued {
+        format!("Switch to {provider_label} after turn")
+    } else {
+        format!("Switch to {provider_label} on send")
+    };
+    let font = ui_font(Weight::Medium, 12.0);
+    let galley = ui.painter().layout_no_wrap(text, font, p.accent_bright);
+    let width = 14.0 + 6.0 + galley.size().x + 6.0 + 12.0;
+    let (rect, resp, _) = pill_frame(ui, p, width, true);
+    let cy = rect.center().y;
+    paint_icon(ui, Icon::for_provider(provider_id), Pos2::new(rect.left() + 7.0, cy), 14.0, p.accent_bright);
+    let at = Pos2::new(rect.left() + 20.0, row_galley_top(ui.painter(), cy, &galley));
+    ui.painter().galley(at, galley, p.accent_bright);
+    paint_icon(ui, Icon::X, Pos2::new(rect.right() - 6.0, cy), 12.0, p.foreground_muted);
+    let tip = "Cancel staged provider switch";
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    tooltip(resp, p, tip, None).clicked()
+}
+
+/// Draws the provider, model, thinking, mode and account selects. When they do not fit, later pills
+/// lose their text in order, and the first pill's text is cut last.
+#[allow(clippy::too_many_arguments)]
+fn show_agent_settings(
+    ui: &mut Ui,
+    p: &Palette,
+    agent: &AgentSettings<'_>,
+    new_provider: &mut Option<String>,
+    new_model: &mut Option<Option<String>>,
+    new_thinking: &mut Option<Option<String>>,
+    new_mode: &mut Option<String>,
+    new_account: &mut Option<Option<String>>,
+    toggle_daybreak: &mut Option<bool>,
+    aot_event: &mut Option<(String, crate::plugin_aot::PluginUiEvent)>,
+) {
+    let models = agent.entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
+    let model = match agent.model {
+        Some(id) => models.iter().find(|m| m.id == id),
+        None => models.iter().find(|m| m.is_default == Some(true)),
+    };
+    let model_text = match (model, agent.model) {
+        (_, None) if agent.staged => "Default model",
+        (Some(m), _) if !m.label.is_empty() => m.label.as_str(),
+        (_, Some(id)) => id.rsplit('/').next().unwrap_or(id),
+        _ => "Default model",
+    };
+    let provider_name_label = agent
+        .entry
+        .and_then(|e| e.label.as_deref())
+        .unwrap_or(agent.provider);
+    let mut pills = Vec::new();
+    let provider_at = agent.can_switch.then(|| {
+        pills.push(Pill {
+            icon: Icon::for_provider(agent.provider),
+            text: std::borrow::Cow::Borrowed(provider_name_label),
+            tooltip: if agent.staged {
+                format!("Switching to {provider_name_label} on next message")
+            } else {
+                format!("Switch provider (current: {provider_name_label})")
+            },
+            tint: agent.staged.then_some(p.accent_bright),
+        });
+        pills.len() - 1
+    });
+    let model_at = {
+        pills.push(Pill {
+            icon: if agent.can_switch {
+                Icon::Sparkles
+            } else {
+                Icon::for_provider(agent.provider)
+            },
+            text: std::borrow::Cow::Borrowed(model_text),
+            tooltip: format!("Model, from {provider_name_label}"),
+            tint: None,
+        });
+        pills.len() - 1
+    };
+
+    let thinking = model
+        .and_then(|m| m.thinking_options.as_deref())
+        .unwrap_or(&[]);
+    let thinking_at = (!thinking.is_empty()).then(|| {
+        let text = match agent.thinking {
+            Some(id) => match thinking.iter().find(|o| o.id == id) {
+                Some(option) => std::borrow::Cow::Borrowed(option.label.as_str()),
+                None => std::borrow::Cow::Owned(thinking_label(id)),
+            },
+            None => std::borrow::Cow::Borrowed("Default"),
+        };
+        pills.push(Pill {
+            icon: Icon::Brain,
+            tooltip: format!("Thinking: {text}"),
+            text,
+            tint: None,
+        });
+        pills.len() - 1
+    });
+    let mode_at = (!agent.modes.is_empty()).then(|| {
+        let text = agent
+            .mode
+            .and_then(|id| agent.modes.iter().find(|m| m.id == id))
+            .map(|m| m.label.as_str())
+            .or(agent.mode)
+            .unwrap_or("Default");
+        pills.push(Pill {
+            icon: Icon::ShieldCheck,
+            text: std::borrow::Cow::Borrowed(text),
+            tooltip: format!("Mode: {text}"),
+            tint: None,
+        });
+        pills.len() - 1
+    });
+    let account = match agent.account {
+        Some(id) => agent.accounts.iter().find(|a| a.id == id),
+        None => agent.accounts.iter().find(|a| a.is_default),
+    };
+    let account_at = (!agent.accounts.is_empty()).then(|| {
+        let used = account.and_then(|a| a.max_used_percent());
+        let base = account.map_or("Account", |a| a.label.as_str());
+        let text = match used {
+            Some(pct) => std::borrow::Cow::Owned(format!("{base} ({pct:.0}%)")),
+            None => std::borrow::Cow::Borrowed(base),
+        };
+        pills.push(Pill {
+            icon: Icon::CircleUserRound,
+            text,
+            tooltip: match used {
+                Some(used) => format!("Account: {base}, {used:.0}% used"),
+                None => format!("Account: {base}"),
+            },
+            tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
+        });
+        pills.len() - 1
+    });
+    let aot_select_entries: Vec<(usize, &str, &str, crate::plugin_aot::ComposerSelect<'_>)> =
+        agent
+            .aot_selects
+            .iter()
+            .filter_map(|(pid, item_id, tree)| {
+                let sel = tree.as_select()?;
+                let icon = sel.icon.unwrap_or(Icon::CircleUserRound);
+                let label_text = if sel.shown.is_empty() {
+                    sel.label
+                } else {
+                    sel.shown
+                };
+                pills.push(Pill {
+                    icon,
+                    text: std::borrow::Cow::Borrowed(label_text),
+                    tooltip: sel.label.to_owned(),
+                    tint: (icon == Icon::CircleAlert).then_some(p.status_warning),
+                });
+                Some((pills.len() - 1, pid.as_str(), item_id.as_str(), sel))
+            })
+            .collect();
+    let daybreak_at = agent.daybreak.map(|db| {
+        let label = if db.pending {
+            "Daybreak (next turn)"
+        } else if db.error.is_some() {
+            "Daybreak (unconfirmed)"
+        } else {
+            "Daybreak"
+        };
+        let tip = if db.pending {
+            "Daybreak change queued for the next turn"
+        } else if let Some(err) = &db.error {
+            err.as_str()
+        } else if db.enabled {
+            "Daybreak is on for this Codex chat (click to turn off)"
+        } else {
+            "Daybreak is off for this Codex chat (click to turn on)"
+        };
+        pills.push(Pill {
+            icon: Icon::Sunrise,
+            text: std::borrow::Cow::Borrowed(label),
+            tooltip: tip.to_owned(),
+            tint: if db.error.is_some() {
+                Some(p.status_warning)
+            } else if db.enabled {
+                Some(p.accent_bright)
+            } else {
+                None
+            },
+        });
+        pills.len() - 1
+    });
+    let widths = fit_pills(ui, &pills);
+    let style = |i: usize| SelectStyle {
+        icon: Some(pills[i].icon),
+        tooltip: &pills[i].tooltip,
+        max_text_width: widths[i],
+        menu_width: 220.0,
+        tint: pills[i].tint,
+        ..Default::default()
+    };
+    let text = |i: usize| if widths[i] > 0.0 { pills[i].text.as_ref() } else { "" };
+
+    if let Some(i) = provider_at {
+        let mut provider_style = style(i);
+        provider_style.menu_width = 220.0;
+        select(ui, p, "composer_provider", text(i), provider_style, |ui| {
+            for entry in agent.providers {
+                let usable = entry.enabled.unwrap_or(true) && entry.error.is_none();
+                let label = provider_name(agent.providers, &entry.provider);
+                let detail = if !usable {
+                    "Unavailable"
+                } else if agent.staged && entry.provider == agent.live_provider {
+                    "current"
+                } else {
+                    ""
+                };
+                let row = MenuRow {
+                    icon: Some(Icon::for_provider(&entry.provider)),
+                    label: &label,
+                    detail,
+                    selected: agent.provider == entry.provider,
+                    ..Default::default()
+                };
+                let clicked = ui
+                    .add_enabled_ui(usable || entry.provider == agent.live_provider, |ui| {
+                        menu_row(ui, p, row).clicked()
+                    })
+                    .inner;
+                if clicked && agent.provider != entry.provider {
+                    *new_provider = Some(entry.provider.clone());
+                }
+            }
+        });
+    }
+    let mut model_style = style(model_at);
+    model_style.menu_width = model_menu_width(ui, models);
+    select(ui, p, "composer_model", text(model_at), model_style, |ui| {
+        if models.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(muted(p, "No models reported"));
+            });
+            ui.add_space(6.0);
+        }
+        if agent.staged {
+            let row = MenuRow {
+                label: "Default model",
+                selected: agent.model.is_none(),
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                *new_model = Some(None);
+            }
+        }
+        if let Some(id) = model_menu(ui, p, models, agent.model) {
+            *new_model = Some(Some(id));
+        }
+    });
+    if let Some(i) = thinking_at {
+        select(ui, p, "composer_thinking", text(i), style(i), |ui| {
+            for option in thinking {
+                let row = MenuRow {
+                    label: &option.label,
+                    selected: agent.thinking == Some(option.id.as_str()),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    *new_thinking = Some(Some(option.id.clone()));
+                }
+            }
+        });
+    }
+    if let Some(i) = mode_at {
+        select(ui, p, "composer_mode", text(i), style(i), |ui| {
+            for mode in agent.modes {
+                let row = MenuRow {
+                    label: &mode.label,
+                    selected: agent.mode == Some(mode.id.as_str()),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    *new_mode = Some(mode.id.clone());
+                }
+            }
+        });
+    }
+    if let Some(i) = account_at {
+        let details: Vec<_> = agent.accounts.iter().map(|a| account_detail(a)).collect();
+        let rows = agent.accounts.iter().zip(&details);
+        let mut account_style = style(i);
+        account_style.menu_width = menu_width(ui, rows.clone().map(|(a, d)| (&*a.label, &**d)));
+        select(ui, p, "composer_account", text(i), account_style, |ui| {
+            let row = MenuRow {
+                label: "Follow the default",
+                selected: agent.follows_default,
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                *new_account = Some(None);
+            }
+            menu_separator(ui, p);
+            for (account, detail) in rows {
+                let row = MenuRow {
+                    label: &account.label,
+                    detail,
+                    selected: !agent.follows_default && agent.account == Some(account.id.as_str()),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    *new_account = Some(Some(account.id.clone()));
+                }
+            }
+        });
+    }
+    for (i, pid, item_id, sel) in aot_select_entries {
+        let mut sel_style = style(i);
+        if !sel.options.is_empty() {
+            sel_style.menu_width = menu_width(
+                ui,
+                sel.options
+                    .iter()
+                    .map(|o| (o.label.as_str(), o.detail.as_str())),
+            );
+        }
+        ui.add_enabled_ui(!sel.disabled, |ui| {
+            select(
+                ui,
+                p,
+                ("composer_aot_select", pid, item_id),
+                text(i),
+                sel_style,
+                |ui| {
+                    if sel.options.is_empty() {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(muted(p, sel.label));
+                        });
+                        ui.add_space(6.0);
+                    }
+                    for opt in sel.options {
+                        let row = MenuRow {
+                            label: &opt.label,
+                            detail: &opt.detail,
+                            selected: opt.value == sel.value,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked()
+                            && opt.value != sel.value
+                            && !opt.action_id.is_empty()
+                        {
+                            *aot_event = Some((
+                                pid.to_owned(),
+                                crate::plugin_aot::PluginUiEvent::Press(opt.action_id.clone()),
+                            ));
+                        }
+                    }
+                },
+            );
+        });
+    }
+    if let (Some(i), Some(db)) = (daybreak_at, agent.daybreak) {
+        if toggle_pill(ui, p, "composer_daybreak", &pills[i], widths[i], db.enabled).clicked() {
+            *toggle_daybreak = Some(!db.enabled);
+        }
+    }
+}
+
+/// A compact pill toggle button matching the toolbar's select buttons.
+fn toggle_pill(
+    ui: &mut Ui,
+    p: &Palette,
+    id: &str,
+    pill: &Pill<'_>,
+    max_text_width: f32,
+    active: bool,
+) -> egui::Response {
+    let font = ui_font(Weight::Regular, 13.0);
+    let label = if max_text_width > 0.0 {
+        pill.text.as_ref()
+    } else {
+        ""
+    };
+    let text_w = if label.is_empty() {
+        0.0
+    } else {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+        galley.size().x.min(max_text_width)
+    };
+    let width = if label.is_empty() {
+        ui_row(CONTROL_HEIGHT)
+    } else {
+        8.0 + 16.0 + 6.0 + text_w + 8.0
+    };
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, ui_row(CONTROL_HEIGHT)),
+        Sense::click(),
+    );
+    let _ = id;
+    let hot = resp.hovered() || resp.has_focus();
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.16));
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.accent.gamma_multiply(0.5)),
+            StrokeKind::Inside,
+        );
+    } else if hot {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
+    }
+    let cy = rect.center().y;
+    let tint = pill.tint.unwrap_or(if active || hot {
+        p.foreground
+    } else {
+        p.foreground_muted
+    });
+    let icon_x = if label.is_empty() {
+        rect.center().x
+    } else {
+        rect.left() + 16.0
+    };
+    paint_icon(ui, pill.icon, Pos2::new(icon_x, cy), 14.0, tint);
+    if !label.is_empty() {
+        paint_truncated_text(
+            ui.painter(),
+            rect.left() + 28.0,
+            cy,
+            text_w + 2.0,
+            label,
+            font,
+            tint,
+        );
+    }
+    tooltip(resp.clone(), p, &pill.tooltip, None);
+    resp
+}
+
+/// What a menu says next to an account.
+pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
+    if let Some(problem) = account.problem() {
+        return problem;
+    }
+    match account.max_used_percent() {
+        Some(used) => format!("{used:.0}% used"),
+        None => account.plan.clone().unwrap_or_else(|| "No usage data".to_owned()),
+    }
+}
+
+/// Amber from 75% of a limit, red from 90%.
+pub fn usage_tone(used_percent: f64) -> Option<Tone> {
+    if used_percent >= 90.0 {
+        Some(Tone::Danger)
+    } else if used_percent >= 75.0 {
+        Some(Tone::Warning)
+    } else {
+        None
+    }
+}
+
+/// The text width each pill gets, zero for icon only.
+pub fn fit_pills(ui: &Ui, pills: &[Pill<'_>]) -> Vec<f32> {
+    let font = ui_font(Weight::Regular, 13.0);
+    let painter = ui.painter();
+    let mut widths: Vec<f32> = pills
+        .iter()
+        .map(|pill| {
+            let galley = crate::ui::widgets::cached_no_wrap_galley(
+                painter,
+                pill.text.as_ref(),
+                font.clone(),
+                Color32::WHITE,
+            );
+            galley.size().x.ceil() + 1.0
+        })
+        .collect();
+    shrink_to_fit(&mut widths, ui.available_width(), ui.spacing().item_spacing.x);
+    widths
+}
+
+/// Drops texts from the last pill backwards until the row fits `available`, then cuts the first.
+fn shrink_to_fit(widths: &mut [f32], available: f32, gap: f32) {
+    // Side padding with the icon, and what a text adds beside its own width: a gap and a chevron.
+    const ICON_ONLY: f32 = 30.0;
+    const TEXT_EXTRA: f32 = 22.0;
+    let row = |widths: &[f32]| {
+        widths
+            .iter()
+            .map(|w| ICON_ONLY + if *w > 0.0 { w + TEXT_EXTRA } else { 0.0 })
+            .sum::<f32>()
+            + gap * widths.len().saturating_sub(1) as f32
+    };
+    for i in (1..widths.len()).rev() {
+        if row(widths) <= available {
+            return;
+        }
+        widths[i] = 0.0;
+    }
+    let excess = row(widths) - available;
+    if excess > 0.0
+        && let Some(first) = widths.first_mut()
+    {
+        *first = (*first - excess).max(0.0);
+        if *first < 24.0 {
+            *first = 0.0;
+        }
+    }
+}
+
+/// Shows what an alias in the draft expands to, above the composer.
+pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, String>) {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(28.0)), Sense::hover());
+    let (icon, tint, text) = match preview {
+        Ok(text) => (Icon::SquareSlash, p.foreground_muted, text),
+        Err(error) => (Icon::CircleAlert, p.status_danger, error),
+    };
+    let cy = rect.center().y - 2.0;
+    paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, cy), 14.0, tint);
+    let line = crate::ui::widgets::single_line_summary(text, 400);
+    paint_truncated_text(
+        ui.painter(),
+        rect.left() + 36.0,
+        cy,
+        rect.width() - 52.0,
+        &line,
+        ui_font(Weight::Regular, 12.0),
+        tint,
+    );
+    text_tooltip(resp, p, text, ui_font(Weight::Regular, 12.0));
+}
+
+/// Shows pasted images as thumbnails. Returns the one whose remove button was clicked.
+fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize> {
+    const SIZE: f32 = 56.0;
+    if state.pasted_images.is_empty() {
+        return None;
+    }
+    let mut remove = None;
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 0))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                for (idx, img) in state.pasted_images.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::click());
+                    let radius = CornerRadius::same(8);
+                    egui::Image::from_bytes(
+                        std::borrow::Cow::Owned(img.uri.clone()),
+                        egui::load::Bytes::Shared(std::sync::Arc::clone(&img.png_bytes)),
+                    )
+                    .uv(cover_uv(img.width as f32, img.height as f32))
+                    .corner_radius(radius)
+                    .paint_at(ui, rect);
+                    ui.painter().rect_stroke(
+                        rect,
+                        radius,
+                        Stroke::new(1.0, p.border_accent),
+                        StrokeKind::Inside,
+                    );
+                    let center = Pos2::new(rect.right() - 11.0, rect.top() + 11.0);
+                    ui.painter()
+                        .circle_filled(center, 9.0, Color32::from_gray(24));
+                    paint_icon(ui, Icon::X, center, 12.0, Color32::WHITE);
+                    let close = Rect::from_center_size(center, Vec2::splat(18.0));
+                    let id = ui.scope_id().with(("remove_image", idx));
+                    let close = ui
+                        .interact(close, id, Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if tooltip(close, p, "Remove", None).clicked() {
+                        remove = Some(idx);
+                    }
+                    let copy = || crate::media::copy_image(ui.ctx(), &img.uri, Some(&img.png_bytes));
+                    crate::media::image_menu(&resp, p, copy);
+                    let size = format!("{} × {}", img.width, img.height);
+                    tooltip(resp, p, &size, None);
+                }
+            });
+        });
+    ui.add_space(10.0);
+    remove
+}
+
+/// The centred square crop of a `w` by `h` image.
+fn cover_uv(w: f32, h: f32) -> Rect {
+    if w <= 0.0 || h <= 0.0 {
+        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    }
+    let side = w.min(h);
+    Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(side / w, side / h))
+}
+
+/// Takes a plain key press out of `events` when `wanted` accepts the modifiers it was pressed with.
+pub fn take_key(events: &mut Vec<egui::Event>, key: Key, wanted: impl Fn(Modifiers) -> bool) -> bool {
+    let before = events.len();
+    events.retain(|event| {
+        !matches!(
+            event,
+            egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && wanted(*modifiers)
+        )
+    });
+    events.len() != before
+}
+
+/// Takes a press of Enter out of `events` when `wanted` accepts the modifiers it was pressed with.
+/// Those of the whole frame may have changed since.
+pub fn take_enter(events: &mut Vec<egui::Event>, wanted: impl Fn(Modifiers) -> bool) -> bool {
+    take_key(events, Key::Enter, wanted)
+}
+
+fn cursor_char_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
+    egui::TextEdit::load_state(ctx, id)
+        .and_then(|s| s.cursor.char_range())
+        .map(|r| r.primary.index.into())
+}
+
+pub fn set_cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut edit_state) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        edit_state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        edit_state.store(ctx, id);
+    }
+}
+
+fn cursor_on_first_line(text: &str, cursor: Option<usize>) -> bool {
+    match (text.find('\n'), cursor) {
+        (None, _) => true,
+        (Some(nl_byte), Some(char_idx)) => char_idx <= text[..nl_byte].chars().count(),
+        (Some(_), None) => text.is_empty(),
+    }
+}
+
+fn cursor_on_last_line(text: &str, cursor: Option<usize>) -> bool {
+    match (text.rfind('\n'), cursor) {
+        (None, _) => true,
+        (Some(nl_byte), Some(char_idx)) => char_idx > text[..nl_byte].chars().count(),
+        (Some(_), None) => true,
+    }
+}
+
+/// Steps through sent message history when ArrowUp/ArrowDown is pressed at the edge of the editor.
+/// Returns `true` if the composer text was replaced from history.
+fn handle_history_keys(
+    ui: &mut Ui,
+    state: &mut AppState,
+    id: egui::Id,
+    is_focused: bool,
+    agent_id: &str,
+) -> bool {
+    if !is_focused {
+        return false;
+    }
+    let plain = |m: Modifiers| !(m.shift || m.command || m.alt);
+    let cursor = cursor_char_index(ui.ctx(), id);
+    let can_up = state.composer_text.is_empty()
+        || state.history_cursor.is_some()
+        || cursor_on_first_line(&state.composer_text, cursor);
+    let can_down = state.history_cursor.is_some()
+        && (state.composer_text.is_empty() || cursor_on_last_line(&state.composer_text, cursor));
+
+    let up = can_up && ui.input_mut(|i| take_key(&mut i.events, Key::ArrowUp, plain));
+    let down = !up && can_down && ui.input_mut(|i| take_key(&mut i.events, Key::ArrowDown, plain));
+    if !up && !down {
+        return false;
+    }
+
+    let history = state.composer_history_for(agent_id);
+    if history.is_empty() {
+        return false;
+    }
+    if up {
+        let next_idx = match state.history_cursor {
+            None => {
+                state.history_saved_draft = state.composer_text.clone();
+                history.len() - 1
+            }
+            Some(idx) => idx.saturating_sub(1),
+        };
+        state.history_cursor = Some(next_idx);
+        state.composer_text = history[next_idx].clone();
+        set_cursor_to_end(ui.ctx(), id, &state.composer_text);
+        return true;
+    }
+    if down && let Some(idx) = state.history_cursor {
+        if idx + 1 < history.len() {
+            let next_idx = idx + 1;
+            state.history_cursor = Some(next_idx);
+            state.composer_text = history[next_idx].clone();
+        } else {
+            state.history_cursor = None;
+            state.composer_text = std::mem::take(&mut state.history_saved_draft);
+        }
+        set_cursor_to_end(ui.ctx(), id, &state.composer_text);
+        return true;
+    }
+    false
+}
+
+/// The message editor. Returns whether the send shortcut was pressed.
+fn show_text(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    id: egui::Id,
+    is_focused: bool,
+    agent_id: &str,
+) -> bool {
+    if is_focused
+        && state.use_builtin_aliases()
+        && alias_list::take_keys(ui, &state.aliases.aliases, &mut state.composer_text)
+    {
+        state.cursor_to_end = true;
+    }
+    // Intercept send shortcut (Shift+Enter NEVER sends when Enter mode is active!)
+    let send = is_focused && take_send_key(ui, state.config.send_shortcut);
+    let stepped_history = handle_history_keys(ui, state, id, is_focused, agent_id);
+    // Without text these keys have nothing to do here, so they scroll the conversation.
+    if is_focused && state.composer_text.is_empty() {
+        if ui.input(|i| i.key_pressed(Key::Home)) {
+            ScrollKey::End(-1.0).set(ui.ctx());
+        } else if ui.input(|i| i.key_pressed(Key::End)) {
+            ScrollKey::End(1.0).set(ui.ctx());
+        }
+    }
+    let font = egui::FontId::proportional(state.config.content_font_size);
+    let max_height = message_box_height(ui, font.size);
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            restore_focus(ui.ctx(), id);
+            let area = egui::ScrollArea::vertical().max_height(max_height);
+            let hint = if state.viewing_provider_subagent.is_some() {
+                "Message the main agent"
+            } else {
+                "Message the agent"
+            };
+            kept_scroll(ui, "composer", area, |ui, area| {
+                area.show(ui, |ui| {
+                    let to_end = std::mem::take(&mut state.cursor_to_end);
+                    if to_end {
+                        set_cursor_to_end(ui.ctx(), id, &state.composer_text);
+                    }
+                    let resp = message_editor(
+                        ui,
+                        p,
+                        &mut state.composer_text,
+                        id,
+                        font,
+                        hint,
+                        2,
+                    );
+                    if to_end {
+                        resp.scroll_to_me(Some(Align::BOTTOM));
+                    }
+                    if resp.changed() && !stepped_history {
+                        state.history_cursor = None;
+                    }
+                    if state.focus_composer {
+                        resp.request_focus();
+                        state.focus_composer = false;
+                    }
+                })
+            });
+        });
+    send
+}
+
+/// The round button that sends the message. `label` says what it does.
+pub fn send_disc(
+    ui: &Ui,
+    p: &Palette,
+    center: Pos2,
+    id: egui::Id,
+    label: &str,
+    keys: &str,
+    enabled: bool,
+) -> bool {
+    let rect = Rect::from_center_size(center, Vec2::splat(DISC));
+    let resp = ui.interact(rect, id.with("send"), Sense::click());
+    let (fill, tint) = if !enabled {
+        (neutral_fill(p), p.foreground_extra_muted)
+    } else if resp.hovered() || resp.has_focus() {
+        (p.accent_hover, p.accent_foreground)
+    } else {
+        (p.accent, p.accent_foreground)
+    };
+    ui.painter().circle_filled(center, DISC * 0.5, fill);
+    paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    tooltip(resp, p, label, Some(keys)).clicked() && enabled
+}
+
+fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
+    let rect = Rect::from_center_size(center, Vec2::splat(DISC));
+    let resp = ui.interact(rect, id.with("stop"), Sense::click());
+    let (fill, tint) = if resp.hovered() || resp.has_focus() {
+        (p.destructive, Color32::WHITE)
+    } else {
+        (p.surface3, p.foreground)
+    };
+    ui.painter().circle_filled(center, DISC * 0.5, fill);
+    ui.painter().rect_filled(
+        Rect::from_center_size(center, Vec2::splat(10.0)),
+        CornerRadius::same(2),
+        tint,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+    tooltip(resp, p, "Stop", Some("Esc")).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pills_keep_their_text_when_the_row_fits() {
+        let mut widths = [60.0, 40.0, 70.0];
+        shrink_to_fit(&mut widths, 500.0, 2.0);
+        assert_eq!(widths, [60.0, 40.0, 70.0]);
+    }
+
+    #[test]
+    fn pills_lose_text_from_the_end_before_the_model_is_cut() {
+        let mut widths = [60.0, 40.0, 70.0];
+        shrink_to_fit(&mut widths, 250.0, 2.0);
+        assert_eq!(widths, [60.0, 40.0, 0.0]);
+
+        let mut widths = [60.0, 40.0, 70.0];
+        shrink_to_fit(&mut widths, 150.0, 2.0);
+        assert_eq!(widths, [34.0, 0.0, 0.0]);
+
+        let mut widths = [60.0, 40.0, 70.0];
+        shrink_to_fit(&mut widths, 100.0, 2.0);
+        assert_eq!(widths, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn cover_uv_crops_the_long_side() {
+        let uv = cover_uv(200.0, 100.0);
+        assert_eq!(uv.x_range(), egui::Rangef::new(0.25, 0.75));
+        assert_eq!(uv.y_range(), egui::Rangef::new(0.0, 1.0));
+    }
+
+    #[test]
+    fn enter_counts_with_the_modifiers_it_was_pressed_with() {
+        let press = |modifiers| egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let plain = |m: Modifiers| !(m.shift || m.command || m.alt);
+        let mut events = vec![press(Modifiers::SHIFT)];
+        assert!(!take_enter(&mut events, plain));
+        assert_eq!(events.len(), 1);
+        events.push(press(Modifiers::NONE));
+        assert!(take_enter(&mut events, plain));
+        assert_eq!(events, [press(Modifiers::SHIFT)]);
+    }
+
+    #[test]
+    fn history_edge_detection_respects_multiline_cursor() {
+        assert!(cursor_on_first_line("single line", Some(5)));
+        assert!(cursor_on_last_line("single line", Some(5)));
+        assert!(cursor_on_first_line("first\nsecond", Some(3)));
+        assert!(!cursor_on_first_line("first\nsecond", Some(7)));
+        assert!(!cursor_on_last_line("first\nsecond", Some(3)));
+        assert!(cursor_on_last_line("first\nsecond", Some(7)));
+    }
+}

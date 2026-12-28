@@ -58,7 +58,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
-          cache: npm
+          # Saving this cache hung on Windows until the job timed out.
+          cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
           cache-dependency-path: paseo/package-lock.json
       - name: Check release version
         if: github.ref_type == 'tag'
@@ -74,6 +75,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
             libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
       - name: Install native build dependencies (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -150,6 +153,7 @@ jobs:
           make porffor-deps
           make dist
           make tp-check
+          if [ "$RUNNER_OS" = Linux ]; then make tpui-check; fi
       - name: Verify the installed archive
         id: archive_verification
         shell: bash
@@ -179,6 +183,11 @@ jobs:
             else
               PATH=/usr/bin:/bin TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
               test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
+              if [ "$HOST_NAME" = linux-x64 ]; then
+                # Without a display it has to start, load its libraries and say so.
+                (env -u DISPLAY -u WAYLAND_DISPLAY "$prefix/bin/tpui" 2>&1 || true) | tee "$RUNNER_TEMP/tpui.log"
+                grep -qi display "$RUNNER_TEMP/tpui.log"
+              fi
               candidate=$(readlink -f "$prefix/bin/paseo")
             fi
             cd ..

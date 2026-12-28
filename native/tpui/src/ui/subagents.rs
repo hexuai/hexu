@@ -1,0 +1,374 @@
+//! The pills above the message box that link an agent to the subagents it started and back.
+
+use crate::icons::Icon;
+use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
+use crate::state::{AppState, plural, relative_time};
+use crate::subagents::parent_id;
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::widgets::{
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, hover_fill, paint_cached_text, paint_icon,
+    paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, tooltip,
+    truncated_galley,
+};
+use egui::{
+    Align2, CornerRadius, Pos2, PopupCloseBehavior, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo,
+};
+use fastframe_fonts::Weight;
+
+const PAD: f32 = 10.0;
+const MARK: f32 = 14.0;
+const MARK_GAP: f32 = 6.0;
+const PART_GAP: f32 = 10.0;
+const MAX_TITLE: f32 = 240.0;
+const MENU_WIDTH: f32 = 340.0;
+
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Icon(Icon),
+    Status(AgentStatus),
+}
+
+impl Mark {
+    /// The width it is drawn in. A dot is smaller than the icons and the rings around it.
+    const fn width(self) -> f32 {
+        match self {
+            Self::Status(AgentStatus::Failed | AgentStatus::Unread | AgentStatus::Idle) => 8.0,
+            _ => MARK,
+        }
+    }
+}
+
+pub enum Link {
+    Open(String),
+    Archive(String),
+    OpenProvider { parent_id: String, id: String },
+    ArchiveProvider { parent_id: String, id: String },
+}
+
+/// Shows the pills when agent `id` is a subagent or has some. The overview card lists those it has.
+pub fn show_agent_links(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    id: &str,
+    in_overview: bool,
+) -> Option<Link> {
+    let parent = state
+        .agents
+        .get(id)
+        .and_then(|a| parent_id(&a.snapshot))
+        .and_then(|parent| state.agents.get(parent));
+    let children = state.subagents.of(id);
+    let provider_children = state.provider_subagents_of(id);
+    if parent.is_none() && children.is_empty() && provider_children.is_empty() {
+        return None;
+    }
+    let mut link = None;
+    if let Some(parent) = parent {
+        let id = parent.snapshot.id.as_str();
+        let title = parent.snapshot.display_title();
+        let parts = [
+            (Mark::Icon(Icon::ArrowLeft), String::new()),
+            (Mark::Status(state.agent_status(id)), title.to_owned()),
+        ];
+        let resp = pill(ui, state, p, &parts, false);
+        let tip = format!("Back to {title}");
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &tip));
+        if tooltip(resp, p, &tip, None).clicked() {
+            link = Some(Link::Open(id.to_owned()));
+        }
+    }
+    if (!children.is_empty() || !provider_children.is_empty()) && !in_overview {
+        show_children(ui, state, p, children, provider_children, &mut link);
+    }
+    link
+}
+
+fn show_children(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    children: &[String],
+    provider_children: &[ProviderSubagentDescriptor],
+    link: &mut Option<Link>,
+) {
+    let popup_id = ui.make_persistent_id("subagents");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let total = children.len() + provider_children.len();
+    let mut statuses: Vec<_> = children.iter().map(|id| state.agent_status(id)).collect();
+    statuses.extend(provider_children.iter().map(ProviderSubagentDescriptor::agent_status));
+    let mut parts = vec![(Mark::Icon(Icon::Bot), String::new())];
+    let busy = busy_parts(&statuses);
+    if busy.is_empty() {
+        parts[0].1 = plural(total, "subagent");
+    }
+    parts.extend(busy.into_iter().map(|(s, text)| (Mark::Status(s), text)));
+    let resp = pill(ui, state, p, &parts, open);
+    let name = plural(total, "subagent");
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(4.0)
+        .align(egui::RectAlign::TOP_START)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(MENU_WIDTH);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                // The newest are at the end.
+                for id in children.iter().rev() {
+                    if let Some(picked) = child_row(ui, state, p, id) {
+                        if matches!(picked, Link::Open(_)) {
+                            ui.close();
+                        }
+                        *link = Some(picked);
+                    }
+                }
+                for desc in provider_children.iter().rev() {
+                    if let Some(picked) = provider_child_row(ui, state, p, desc) {
+                        if matches!(picked, Link::OpenProvider { .. }) {
+                            ui.close();
+                        }
+                        *link = Some(picked);
+                    }
+                }
+            });
+        });
+    if !open {
+        tooltip(resp, p, &name, None);
+    }
+}
+
+/// How many subagents wait, failed or work. Empty when all of them are done.
+fn busy_parts(statuses: &[AgentStatus]) -> Vec<(AgentStatus, String)> {
+    [
+        (AgentStatus::NeedsInput, "needs input", "need input"),
+        (AgentStatus::Failed, "failed", "failed"),
+        (AgentStatus::Running, "working", "working"),
+    ]
+    .into_iter()
+    .filter_map(|(status, one, many)| {
+        let count = statuses.iter().filter(|s| **s == status).count();
+        let text = if count == 1 { one } else { many };
+        (count > 0).then(|| (status, format!("{count} {text}")))
+    })
+    .collect()
+}
+
+/// A bordered button around marks with their texts.
+pub fn pill(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    parts: &[(Mark, String)],
+    open: bool,
+) -> Response {
+    let font = ui_font(Weight::Regular, 12.0);
+    let texts: Vec<_> = parts
+        .iter()
+        .map(|(_, text)| {
+            let color = egui::Color32::PLACEHOLDER;
+            (!text.is_empty())
+                .then(|| truncated_galley(ui.painter(), text, font.clone(), color, MAX_TITLE))
+        })
+        .collect();
+    let widths: Vec<f32> = parts
+        .iter()
+        .zip(&texts)
+        .map(|((mark, _), text)| {
+            mark.width() + text.as_ref().map_or(0.0, |g| MARK_GAP + g.size().x)
+        })
+        .collect();
+    let gaps = PART_GAP * (parts.len() - 1) as f32;
+    let (rect, resp, color) = pill_frame(ui, p, gaps + widths.iter().sum::<f32>(), open);
+    let cy = rect.center().y;
+    let mut x = rect.left();
+    for (((mark, _), text), width) in parts.iter().zip(texts).zip(widths) {
+        let at = Pos2::new(x + mark.width() * 0.5, cy);
+        match *mark {
+            Mark::Icon(icon) => paint_icon(ui, icon, at, MARK, color),
+            Mark::Status(status) => {
+                paint_status_indicator(ui.painter(), at, status, p, state.anim_time());
+            }
+        }
+        if let Some(text) = text {
+            let at = Pos2::new(x + mark.width() + MARK_GAP, row_galley_top(ui.painter(), cy, &text));
+            ui.painter().galley_with_override_text_color(at, text, color);
+        }
+        x += width + PART_GAP;
+    }
+    resp
+}
+
+/// The border and fill of a pill whose content is `width` wide. Returns where the content goes and
+/// the colour of its text.
+pub fn pill_frame(ui: &mut Ui, p: &Palette, width: f32, open: bool) -> (Rect, Response, egui::Color32) {
+    let size = Vec2::new((2.0 * PAD + width).ceil(), ui_row(CONTROL_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hot = resp.hovered() || resp.has_focus() || open;
+    let fill = if hot {
+        p.surface1.blend(hover_fill(p))
+    } else {
+        p.surface1
+    };
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    let stroke = Stroke::new(1.0, p.border_accent);
+    ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    let color = if hot { p.foreground } else { p.foreground_muted };
+    (rect.shrink2(Vec2::new(PAD, 0.0)), resp, color)
+}
+
+/// A subagent in a list, with a button that archives it.
+pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option<Link> {
+    let entry = state.agents.get(id)?;
+    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.has_focus() || pointer_in(ui, rect);
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
+    }
+    let cy = rect.center().y;
+    let mark_at = Pos2::new(rect.left() + 15.0, cy);
+    let status = state.agent_status(id);
+    paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
+    let mut right = rect.right() - 8.0;
+    let mut archive = false;
+    if hovered {
+        archive = IconButton::new(Icon::Archive, "Archive")
+            .small()
+            .danger()
+            .show_at(ui, p, Pos2::new(right - 6.0, cy), resp.id.with("archive"))
+            .clicked();
+        right -= 26.0;
+    } else if let Some(secs) = entry.updated_secs {
+        let text = relative_time(secs, jiff::Timestamp::now().as_second());
+        let font = ui_font(Weight::Regular, 12.0);
+        let at = Pos2::new(right, cy);
+        let color = p.foreground_extra_muted;
+        let painted = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font, color);
+        right -= painted.width() + 10.0;
+    }
+    let left = rect.left() + 30.0;
+    let title = entry.snapshot.display_title();
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        right - left,
+        title,
+        ui_font(Weight::Regular, 13.0),
+        p.foreground,
+    );
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
+    if archive {
+        Some(Link::Archive(id.to_owned()))
+    } else {
+        resp.clicked().then(|| Link::Open(id.to_owned()))
+    }
+}
+
+/// A provider-owned subagent (e.g. Antigravity subagent or swarm worker) in a list.
+pub fn provider_child_row(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    desc: &ProviderSubagentDescriptor,
+) -> Option<Link> {
+    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.has_focus() || pointer_in(ui, rect);
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
+    }
+    let cy = rect.center().y;
+    let mark_at = Pos2::new(rect.left() + 15.0, cy);
+    paint_status_indicator(ui.painter(), mark_at, desc.agent_status(), p, state.anim_time());
+    let mut right = rect.right() - 8.0;
+    let mut archive = false;
+    if hovered {
+        archive = IconButton::new(Icon::Archive, "Archive")
+            .small()
+            .danger()
+            .show_at(ui, p, Pos2::new(right - 6.0, cy), resp.id.with("archive"))
+            .clicked();
+        right -= 26.0;
+    } else if let Ok(ts) = desc.updated_at.parse::<jiff::Timestamp>() {
+        let text = relative_time(ts.as_second(), jiff::Timestamp::now().as_second());
+        let font = ui_font(Weight::Regular, 12.0);
+        let at = Pos2::new(right, cy);
+        let color = p.foreground_extra_muted;
+        let painted = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font, color);
+        right -= painted.width() + 10.0;
+    }
+    let left = rect.left() + 30.0;
+    let title = desc.display_title();
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        right - left,
+        title,
+        ui_font(Weight::Regular, 13.0),
+        p.foreground,
+    );
+    let resp = match desc
+        .subtitle
+        .as_deref()
+        .or(desc.description.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(tip) => tooltip(resp, p, tip, None),
+        None => resp,
+    };
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
+    if archive {
+        Some(Link::ArchiveProvider {
+            parent_id: desc.parent_agent_id.clone(),
+            id: desc.id.clone(),
+        })
+    } else {
+        resp.clicked().then(|| Link::OpenProvider {
+            parent_id: desc.parent_agent_id.clone(),
+            id: desc.id.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_counts_each_state_and_skips_finished_ones() {
+        use AgentStatus::{Failed, Idle, NeedsInput, Running, Unread};
+        assert!(busy_parts(&[Idle, Unread]).is_empty());
+        let parts = busy_parts(&[Running, Failed, NeedsInput, Idle, Running]);
+        let texts: Vec<_> = parts.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts, ["1 needs input", "1 failed", "2 working"]);
+        assert_eq!(busy_parts(&[NeedsInput, NeedsInput])[0].1, "2 need input");
+    }
+
+    #[test]
+    fn provider_subagent_descriptor_maps_title_status_and_archive() {
+        let desc: ProviderSubagentDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "sub-1",
+            "parentAgentId": "parent-1",
+            "provider": "antigravity",
+            "title": "docs-writer",
+            "description": "Write README.md",
+            "status": "running",
+            "createdAt": "2026-12-28T00:00:00Z",
+            "updatedAt": "2026-12-28T00:00:01Z",
+            "toolCallId": "call-1",
+            "archivedAt": null
+        }))
+        .unwrap();
+        assert_eq!(desc.display_title(), "docs-writer");
+        assert_eq!(desc.agent_status(), AgentStatus::Running);
+        assert!(!desc.is_archived());
+    }
+}

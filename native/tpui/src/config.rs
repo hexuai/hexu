@@ -1,0 +1,1063 @@
+use crate::theme::ThemeKind;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const DEFAULT_DAEMON_URL: &str = "ws://127.0.0.1:6767/ws";
+pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
+pub const DEFAULT_CONTENT_FONT_SIZE: f32 = 15.0;
+pub const DEFAULT_CODE_FONT_SIZE: f32 = 12.0;
+
+pub const UI_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
+pub const CONTENT_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
+pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentWidthPreset {
+    Narrow,
+    #[default]
+    Default,
+    Wide,
+    Full,
+}
+
+impl ContentWidthPreset {
+    pub const ALL: [Self; 4] = [Self::Narrow, Self::Default, Self::Wide, Self::Full];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Narrow => "Focus",
+            Self::Default => "Default",
+            Self::Wide => "Wide",
+            Self::Full => "Full",
+        }
+    }
+
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::Narrow => "680 px",
+            Self::Default => "820 px",
+            Self::Wide => "1200 px",
+            Self::Full => "100%",
+        }
+    }
+
+    pub const fn max_width_px(self) -> Option<f32> {
+        match self {
+            Self::Narrow => Some(680.0),
+            Self::Default => Some(820.0),
+            Self::Wide => Some(1200.0),
+            Self::Full => None,
+        }
+    }
+}
+
+/// Gmail / Simplify-style layout density presets controlling row heights, margins, and spacing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DensityPreset {
+    #[default]
+    Compact,
+    Default,
+    Comfortable,
+}
+
+impl DensityPreset {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Default, Self::Comfortable];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Default => "Default",
+            Self::Comfortable => "Comfortable",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Compact => "Short rows and tight message gaps.",
+            Self::Default => "Taller rows and wider message gaps.",
+            Self::Comfortable => "Two-line rows and the widest message gaps.",
+        }
+    }
+
+    pub const fn sidebar_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 22.0,
+            Self::Default => 32.0,
+            Self::Comfortable => 44.0,
+        }
+    }
+
+    pub const fn sidebar_nav_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 22.0,
+            Self::Default => 28.0,
+            Self::Comfortable => 30.0,
+        }
+    }
+
+    pub const fn sidebar_row_spacing(self) -> f32 {
+        match self {
+            Self::Compact => 0.0,
+            Self::Default => 1.0,
+            Self::Comfortable => 1.0,
+        }
+    }
+
+    pub const fn sidebar_group_gap(self) -> f32 {
+        match self {
+            Self::Compact => 2.0,
+            Self::Default => 8.0,
+            Self::Comfortable => 8.0,
+        }
+    }
+
+    pub const fn sidebar_section_gap(self) -> f32 {
+        match self {
+            Self::Compact => 4.0,
+            Self::Default => 8.0,
+            Self::Comfortable => 8.0,
+        }
+    }
+
+    pub const fn message_gap(self) -> f32 {
+        match self {
+            Self::Compact => 12.0,
+            Self::Default => 16.0,
+            Self::Comfortable => 20.0,
+        }
+    }
+
+    pub const fn tool_gap(self) -> f32 {
+        match self {
+            Self::Compact => 2.0,
+            Self::Default => 4.0,
+            Self::Comfortable => 6.0,
+        }
+    }
+
+    pub const fn composer_pad_v(self) -> i8 {
+        match self {
+            Self::Compact => 10,
+            Self::Default => 14,
+            Self::Comfortable => 18,
+        }
+    }
+
+    pub const fn is_two_line_sidebar(self) -> bool {
+        matches!(self, Self::Comfortable)
+    }
+}
+
+/// Where a new workspace of a project works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceIsolation {
+    #[default]
+    ProjectFolder,
+    NewWorktree,
+}
+
+impl WorkspaceIsolation {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProjectFolder => "Project folder",
+            Self::NewWorktree => "New worktree",
+        }
+    }
+}
+
+/// Official Paseo workspace sort modes plus Alphabetical A–Z / Z–A.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarSort {
+    #[default]
+    StatusPriority,
+    UpdatedAt,
+    CreatedAt,
+    AlphabeticalAsc,
+    AlphabeticalDesc,
+}
+
+impl SidebarSort {
+    pub const ALL: [Self; 5] = [
+        Self::StatusPriority,
+        Self::UpdatedAt,
+        Self::CreatedAt,
+        Self::AlphabeticalAsc,
+        Self::AlphabeticalDesc,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::StatusPriority => "Status",
+            Self::UpdatedAt => "Recent",
+            Self::CreatedAt => "Created",
+            Self::AlphabeticalAsc => "A–Z",
+            Self::AlphabeticalDesc => "Z–A",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::StatusPriority => Self::UpdatedAt,
+            Self::UpdatedAt => Self::CreatedAt,
+            Self::CreatedAt => Self::AlphabeticalAsc,
+            Self::AlphabeticalAsc => Self::AlphabeticalDesc,
+            Self::AlphabeticalDesc => Self::StatusPriority,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarTrailing {
+    #[default]
+    Timestamp,
+    Provider,
+    None,
+}
+
+impl SidebarTrailing {
+    pub const ALL: [Self; 3] = [Self::Timestamp, Self::Provider, Self::None];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Timestamp => "Timestamp",
+            Self::Provider => "Provider",
+            Self::None => "None",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendShortcut {
+    #[default]
+    Enter,
+    ModEnter,
+}
+
+impl SendShortcut {
+    pub const ALL: [Self; 2] = [Self::Enter, Self::ModEnter];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Enter => "Enter",
+            Self::ModEnter => "Ctrl+Enter",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Enter => "Enter sends, Shift+Enter inserts a newline.",
+            Self::ModEnter => "Ctrl+Enter sends, Enter inserts a newline.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendBehavior {
+    #[default]
+    Steer,
+    Queue,
+    Interrupt,
+}
+
+impl SendBehavior {
+    pub const ALL: [Self; 3] = [Self::Steer, Self::Queue, Self::Interrupt];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Steer => "Steer",
+            Self::Queue => "Queue",
+            Self::Interrupt => "Interrupt",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Steer => "Adds the message to the running turn.",
+            Self::Queue => "Sends it once the current turn finishes.",
+            Self::Interrupt => "Cancels the running turn and sends it now.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatDisplay {
+    #[default]
+    Full,
+    CollapseToolCalls,
+    CollapseTurns,
+}
+
+impl ChatDisplay {
+    pub const ALL: [Self; 3] = [Self::Full, Self::CollapseToolCalls, Self::CollapseTurns];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::CollapseToolCalls => "Collapse tools",
+            Self::CollapseTurns => "Collapse turns",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Full => "Every message and tool call inline.",
+            Self::CollapseToolCalls => "Runs of tool calls fold into one row.",
+            Self::CollapseTurns => "Each finished turn folds into one row.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentStepsLevel {
+    Simple,
+    #[default]
+    Standard,
+    Detailed,
+}
+
+impl AgentStepsLevel {
+    pub const ALL: [Self; 3] = [Self::Simple, Self::Standard, Self::Detailed];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Simple => "Simple",
+            Self::Standard => "Standard",
+            Self::Detailed => "Detailed",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Simple => "Only messages. Tool calls, reasoning and task lists are hidden.",
+            Self::Standard => "Runs of tool calls fold into one card. Reasoning is hidden.",
+            Self::Detailed => "Every tool call, thought and task list has a row.",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Simple => Self::Standard,
+            Self::Standard => Self::Detailed,
+            Self::Detailed => Self::Simple,
+        }
+    }
+}
+
+fn default_details_zoom() -> u16 {
+    100
+}
+
+/// Toggleable Better Paseo enhancements for the timeline and Tasks board.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BetterPaseoConfig {
+    /// Master toggle for all Better Paseo features.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// How much of each turn's tool activity is shown.
+    #[serde(default)]
+    pub agent_steps: AgentStepsLevel,
+    /// Show program and MCP service icons on shell and MCP tool rows.
+    #[serde(default = "default_true")]
+    pub tool_icons: bool,
+    /// Automatically expand failed tool calls unless toggled closed.
+    #[serde(default = "default_true")]
+    pub open_failed_calls: bool,
+    /// Open tool calls, work cards, and edited files in a side Block Details panel.
+    #[serde(default = "default_true")]
+    pub block_details_panel: bool,
+    /// Show provider, model, thinking level, and token/cost details in reply footers.
+    #[serde(default = "default_true")]
+    pub rich_turn_footer: bool,
+    /// Add Quote buttons on replies and tool rows to insert excerpts into the composer.
+    #[serde(default = "default_true")]
+    pub quote_actions: bool,
+    /// Multi-lane Kanban Tasks board with details sidebar and keyboard shortcuts.
+    #[serde(default = "default_true")]
+    pub kanban_tasks_board: bool,
+    /// Automatically collapse empty lanes on the Kanban Tasks board.
+    #[serde(default)]
+    pub auto_collapse_empty_lanes: bool,
+    /// Block Details text zoom percentage (60..=190).
+    #[serde(default = "default_details_zoom")]
+    pub details_zoom_percent: u16,
+}
+
+impl Default for BetterPaseoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            agent_steps: AgentStepsLevel::Standard,
+            tool_icons: true,
+            open_failed_calls: true,
+            block_details_panel: true,
+            rich_turn_footer: true,
+            quote_actions: true,
+            kanban_tasks_board: true,
+            auto_collapse_empty_lanes: false,
+            details_zoom_percent: 100,
+        }
+    }
+}
+
+impl BetterPaseoConfig {
+    pub const fn use_agent_steps(&self) -> Option<AgentStepsLevel> {
+        if self.enabled {
+            Some(self.agent_steps)
+        } else {
+            None
+        }
+    }
+
+    pub const fn use_tool_icons(&self) -> bool {
+        self.enabled && self.tool_icons
+    }
+
+    pub const fn use_open_failed(&self) -> bool {
+        self.enabled && self.open_failed_calls
+    }
+
+    pub const fn use_block_details(&self) -> bool {
+        self.enabled && self.block_details_panel
+    }
+
+    pub const fn use_rich_footer(&self) -> bool {
+        self.enabled && self.rich_turn_footer
+    }
+
+    pub const fn use_quote_actions(&self) -> bool {
+        self.enabled && self.quote_actions
+    }
+
+    pub const fn use_kanban_board(&self) -> bool {
+        self.enabled && self.kanban_tasks_board
+    }
+}
+
+/// Controls which built-in native Rust plugin UIs are active.
+/// Disable individual entries (or all) to test AOT-compiled TSX plugins instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BuiltinPluginUisConfig {
+    /// Master toggle: when false, every built-in plugin UI below is disabled.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub subscriptions: bool,
+    #[serde(default = "default_true")]
+    pub aliases: bool,
+    #[serde(default = "default_true")]
+    pub cleanup: bool,
+    #[serde(default = "default_true")]
+    pub better_paseo: bool,
+    #[serde(default = "default_true")]
+    pub daybreak: bool,
+    #[serde(default = "default_true")]
+    pub nested_workspaces: bool,
+}
+
+impl Default for BuiltinPluginUisConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            subscriptions: true,
+            aliases: true,
+            cleanup: true,
+            better_paseo: true,
+            daybreak: true,
+            nested_workspaces: true,
+        }
+    }
+}
+
+impl BuiltinPluginUisConfig {
+    pub const fn use_subscriptions(&self) -> bool {
+        self.enabled && self.subscriptions
+    }
+
+    pub const fn use_aliases(&self) -> bool {
+        self.enabled && self.aliases
+    }
+
+    pub const fn use_cleanup(&self) -> bool {
+        self.enabled && self.cleanup
+    }
+
+    pub const fn use_better_paseo(&self) -> bool {
+        self.enabled && self.better_paseo
+    }
+
+    pub const fn use_daybreak(&self) -> bool {
+        self.enabled && self.daybreak
+    }
+
+    pub const fn use_nested_workspaces(&self) -> bool {
+        self.enabled && self.nested_workspaces
+    }
+}
+
+fn default_ui_font_size() -> f32 {
+    DEFAULT_UI_FONT_SIZE
+}
+
+fn default_content_font_size() -> f32 {
+    DEFAULT_CONTENT_FONT_SIZE
+}
+
+fn default_code_font_size() -> f32 {
+    DEFAULT_CODE_FONT_SIZE
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_daemon_url() -> String {
+    DEFAULT_DAEMON_URL.to_owned()
+}
+
+/// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppConfig {
+    pub theme: ThemeKind,
+    /// Optional active theme ID contributed by a loaded AOT plugin (e.g. `"windows-2000"`).
+    #[serde(default)]
+    pub active_plugin_theme: Option<String>,
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: f32,
+    #[serde(default = "default_content_font_size")]
+    pub content_font_size: f32,
+    #[serde(default = "default_code_font_size")]
+    pub code_font_size: f32,
+    pub content_width: ContentWidthPreset,
+    #[serde(default)]
+    pub density: DensityPreset,
+    #[serde(default = "default_true")]
+    pub nested_workspaces: bool,
+    #[serde(default)]
+    pub sidebar_sort: SidebarSort,
+    pub sidebar_trailing: SidebarTrailing,
+    /// Lists agents under each workspace in the sidebar.
+    #[serde(default)]
+    pub sidebar_show_agents: bool,
+    /// Lists subagents below the agents that started them.
+    #[serde(default)]
+    pub list_subagents: bool,
+    /// Marks workspaces and projects whose processes keep the processor busy.
+    #[serde(default = "default_true")]
+    pub show_cpu_use: bool,
+    /// The last choice on the New workspace page.
+    #[serde(default)]
+    pub new_workspace_isolation: WorkspaceIsolation,
+    /// The folder that got the last cloned or created project.
+    #[serde(default)]
+    pub project_location: String,
+    pub send_shortcut: SendShortcut,
+    pub send_behavior: SendBehavior,
+    pub chat_display: ChatDisplay,
+    pub auto_expand_reasoning: bool,
+    #[serde(default)]
+    pub better_paseo: BetterPaseoConfig,
+    /// Per-plugin switches for built-in Rust reimplementations of Paseo plugins.
+    #[serde(default)]
+    pub builtin_plugin_uis: BuiltinPluginUisConfig,
+    #[serde(default = "default_true")]
+    pub show_fps_hud: bool,
+    /// Shows the overview card beside a conversation when the window has room for it.
+    #[serde(default = "default_true")]
+    pub show_overview: bool,
+    /// Moves the dust and the mark on the empty page of a new conversation.
+    #[serde(default = "default_true")]
+    pub animate_home: bool,
+    /// Restarts into a new build of the app without asking.
+    #[serde(default = "default_true")]
+    pub restart_on_update: bool,
+    /// Experimental: fetch the official daemon plugin catalog.
+    #[serde(default)]
+    pub experimental_plugin_catalog: bool,
+    /// Experimental: compile real plugin `.tsx`/`.ts` sources to `.so` via Porffor and load them.
+    #[serde(default)]
+    pub experimental_aot_plugins: bool,
+    #[serde(default = "default_daemon_url")]
+    pub daemon_url: String,
+    #[serde(default)]
+    pub hosts: Vec<SavedHost>,
+}
+
+/// A known Paseo host (imported from official Paseo client `@paseo:daemon-registry`,
+/// `~/.paseo/hosts.json`, or added manually).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedHost {
+    pub id: String,
+    pub label: String,
+    pub ws_url: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub is_relay: bool,
+    #[serde(default)]
+    pub status: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeKind::PaseoDark,
+            active_plugin_theme: None,
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
+            content_font_size: DEFAULT_CONTENT_FONT_SIZE,
+            code_font_size: DEFAULT_CODE_FONT_SIZE,
+            content_width: ContentWidthPreset::Default,
+            density: DensityPreset::Compact,
+            nested_workspaces: true,
+            sidebar_sort: SidebarSort::StatusPriority,
+            sidebar_trailing: SidebarTrailing::Timestamp,
+            sidebar_show_agents: false,
+            list_subagents: false,
+            show_cpu_use: true,
+            new_workspace_isolation: WorkspaceIsolation::default(),
+            project_location: String::new(),
+            send_shortcut: SendShortcut::Enter,
+            send_behavior: SendBehavior::Steer,
+            chat_display: ChatDisplay::Full,
+            auto_expand_reasoning: false,
+            better_paseo: BetterPaseoConfig::default(),
+            builtin_plugin_uis: BuiltinPluginUisConfig::default(),
+            show_fps_hud: true,
+            show_overview: true,
+            animate_home: true,
+            restart_on_update: true,
+            experimental_plugin_catalog: false,
+            experimental_aot_plugins: false,
+            daemon_url: DEFAULT_DAEMON_URL.to_owned(),
+            hosts: vec![SavedHost {
+                id: "local".into(),
+                label: "Local Daemon".into(),
+                ws_url: DEFAULT_DAEMON_URL.to_owned(),
+                password: None,
+                is_relay: false,
+                status: "local".into(),
+            }],
+        }
+    }
+}
+
+impl AppConfig {
+    pub const fn use_better_paseo_kanban(&self) -> bool {
+        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_kanban_board()
+    }
+
+    pub const fn use_better_paseo_block_details(&self) -> bool {
+        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_block_details()
+    }
+
+    pub const fn use_better_paseo_agent_steps(&self) -> Option<AgentStepsLevel> {
+        if self.builtin_plugin_uis.use_better_paseo() {
+            self.better_paseo.use_agent_steps()
+        } else {
+            None
+        }
+    }
+
+    pub const fn effective_nested_workspaces(&self) -> bool {
+        self.builtin_plugin_uis.use_nested_workspaces() && self.nested_workspaces
+    }
+
+    /// Resolves `$XDG_CACHE_HOME/tpui/aot-plugins` for Porffor-compiled plugin `.so` artifacts.
+    pub fn aot_cache_dir() -> PathBuf {
+        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+            && !xdg.trim().is_empty()
+            && !xdg.contains("paseo-subscriptions")
+        {
+            return PathBuf::from(xdg).join("tpui").join("aot-plugins");
+        }
+        crate::plugins::real_user_home().join(".cache/tpui/aot-plugins")
+    }
+
+    /// Resolves `$XDG_CONFIG_HOME/tpui/config.json`, falling back to
+    /// `~/.config/tpui/config.json` of the real home when `$HOME` is overridden by `paseo-subscriptions`.
+    pub fn config_path() -> PathBuf {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.trim().is_empty()
+            && !xdg.contains("paseo-subscriptions")
+        {
+            return PathBuf::from(xdg).join("tpui").join("config.json");
+        }
+        crate::plugins::real_user_home().join(".config/tpui/config.json")
+    }
+
+    /// Clamps numeric fields to valid Paseo bounds.
+    pub fn clamp(&mut self) {
+        self.ui_font_size = self
+            .ui_font_size
+            .clamp(*UI_FONT_RANGE.start(), *UI_FONT_RANGE.end());
+        self.content_font_size = self
+            .content_font_size
+            .clamp(*CONTENT_FONT_RANGE.start(), *CONTENT_FONT_RANGE.end());
+        self.code_font_size = self
+            .code_font_size
+            .clamp(*CODE_FONT_RANGE.start(), *CODE_FONT_RANGE.end());
+        self.better_paseo.details_zoom_percent =
+            self.better_paseo.details_zoom_percent.clamp(60, 190);
+        if self.daemon_url.trim().is_empty() {
+            self.daemon_url = DEFAULT_DAEMON_URL.to_owned();
+        }
+    }
+
+    /// Loads config from disk. If no `tpui` config exists yet, automatically imports
+    /// settings from the official Paseo client UI (`@paseo:app-settings`), and always
+    /// merges discovered hosts from `@paseo:daemon-registry` and `~/.paseo/hosts.json`.
+    #[allow(dead_code)]
+    pub fn load() -> Self {
+        let mut cfg = Self::load_fast();
+        cfg.merge_discovered_hosts();
+        cfg.clamp();
+        cfg
+    }
+
+    /// Loads `config.json` without scanning external host registries (call `merge_discovered_hosts`
+    /// or `merge_hosts` asynchronously off the startup critical path).
+    pub fn load_fast() -> Self {
+        let path = Self::config_path();
+        let mut cfg = if let Ok(raw) = std::fs::read_to_string(&path) {
+            serde_json::from_str::<Self>(&raw).unwrap_or_default()
+        } else {
+            let mut imported = Self::default();
+            imported.import_official_paseo_settings();
+            imported
+        };
+        if cfg.hosts.is_empty() {
+            cfg.hosts.push(SavedHost {
+                id: "local".into(),
+                label: "Local Daemon".into(),
+                ws_url: cfg.daemon_url.clone(),
+                password: None,
+                is_relay: false,
+                status: "local".into(),
+            });
+        }
+        cfg.clamp();
+        cfg
+    }
+
+    /// Discovers external hosts from `@paseo:daemon-registry` and `~/.paseo/hosts.json`.
+    pub fn discover_hosts(daemon_url: &str) -> Vec<SavedHost> {
+        let mut tmp = Self {
+            daemon_url: daemon_url.to_owned(),
+            ..Self::default()
+        };
+        tmp.merge_discovered_hosts();
+        tmp.hosts
+    }
+
+    /// Merges asynchronously discovered hosts into `self.hosts` without duplicating entries.
+    pub fn merge_hosts(&mut self, discovered: Vec<SavedHost>) {
+        for host in discovered {
+            if let Some(existing) = self
+                .hosts
+                .iter_mut()
+                .find(|h| h.id == host.id || h.ws_url == host.ws_url)
+            {
+                if existing.status == "saved" && host.status != "saved" {
+                    existing.status = host.status;
+                }
+                continue;
+            }
+            self.hosts.push(host);
+        }
+    }
+
+    /// Reads `@paseo:app-settings` from the official Paseo GPUI client storage directory.
+    pub fn import_official_paseo_settings(&mut self) -> bool {
+        let Some(val) = read_official_storage_key("@paseo:app-settings") else {
+            return false;
+        };
+        if let Some(t) = val.get("theme").and_then(|v| v.as_str())
+            && let Some(kind) = ThemeKind::from_name(t)
+        {
+            self.theme = kind;
+        }
+        if let Some(n) = val.get("uiBaseFontSize").and_then(|v| v.as_f64()) {
+            self.ui_font_size = n as f32;
+        }
+        if let Some(n) = val.get("contentFontSize").and_then(|v| v.as_f64()) {
+            self.content_font_size = n as f32;
+        }
+        if let Some(n) = val.get("codeFontSize").and_then(|v| v.as_f64()) {
+            self.code_font_size = n as f32;
+        }
+        if let Some(cw) = val.get("contentWidth").and_then(|v| v.as_str()) {
+            self.content_width = match cw {
+                "wide" => ContentWidthPreset::Wide,
+                "full" => ContentWidthPreset::Full,
+                _ => ContentWidthPreset::Default,
+            };
+        }
+        if let Some(sc) = val.get("sendShortcut").and_then(|v| v.as_str()) {
+            self.send_shortcut = if sc == "mod-enter" {
+                SendShortcut::ModEnter
+            } else {
+                SendShortcut::Enter
+            };
+        }
+        if let Some(sb) = val.get("sendBehavior").and_then(|v| v.as_str()) {
+            self.send_behavior = match sb {
+                "queue" => SendBehavior::Queue,
+                "interrupt" => SendBehavior::Interrupt,
+                _ => SendBehavior::Steer,
+            };
+        }
+        if let Some(cd) = val.get("chatDisplay").and_then(|v| v.as_str()) {
+            self.chat_display = match cd {
+                "collapseToolCalls" => ChatDisplay::CollapseToolCalls,
+                "collapseTurns" => ChatDisplay::CollapseTurns,
+                _ => ChatDisplay::Full,
+            };
+        }
+        if let Some(ae) = val.get("autoExpandReasoning").and_then(|v| v.as_bool()) {
+            self.auto_expand_reasoning = ae;
+        }
+        if let Some(tr) = val.get("sidebarWorkspaceTrailing").and_then(|v| v.as_str()) {
+            self.sidebar_trailing = match tr {
+                "none" => SidebarTrailing::None,
+                "diff" => SidebarTrailing::Provider,
+                _ => SidebarTrailing::Timestamp,
+            };
+        }
+        true
+    }
+
+    /// Merges hosts from official Paseo client `@paseo:daemon-registry` and `~/.paseo/hosts.json`.
+    pub fn merge_discovered_hosts(&mut self) {
+        if self.hosts.is_empty() {
+            self.hosts.push(SavedHost {
+                id: "local".into(),
+                label: "Local Daemon".into(),
+                ws_url: self.daemon_url.clone(),
+                password: None,
+                is_relay: false,
+                status: "local".into(),
+            });
+        }
+        // 1. Official client `@paseo:daemon-registry`
+        if let Some(arr) = read_official_storage_key("@paseo:daemon-registry")
+            .and_then(|v| v.as_array().cloned())
+        {
+            for entry in arr {
+                let server_id = entry
+                    .get("serverId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let label = entry
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&server_id)
+                    .to_owned();
+                if server_id.is_empty() {
+                    continue;
+                }
+                let mut ws_url = String::new();
+                let mut is_relay = false;
+                if let Some(conns) = entry.get("connections").and_then(|v| v.as_array()) {
+                    for c in conns {
+                        let ctype = c.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if ctype == "directTcp"
+                            && let Some(ep) = c.get("endpoint").and_then(|v| v.as_str())
+                        {
+                            ws_url = format!("ws://{ep}/ws");
+                            is_relay = false;
+                            break;
+                        } else if ctype == "relay"
+                            && ws_url.is_empty()
+                            && let Some(ep) = c.get("relayEndpoint").and_then(|v| v.as_str())
+                        {
+                            ws_url = format!("wss://{ep}/ws?serverId={server_id}&role=client&v=2");
+                            is_relay = true;
+                        }
+                    }
+                }
+                if ws_url.is_empty() {
+                    continue;
+                }
+                if !self.hosts.iter().any(|h| h.id == server_id || h.ws_url == ws_url) {
+                    self.hosts.push(SavedHost {
+                        id: server_id,
+                        label,
+                        ws_url,
+                        password: None,
+                        is_relay,
+                        status: "saved".into(),
+                    });
+                }
+            }
+        }
+        // 2. Daemon `~/.paseo/hosts.json`
+        let hosts_path = crate::plugins::real_user_home().join(".paseo/hosts.json");
+        if let Ok(raw) = std::fs::read_to_string(hosts_path)
+            && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+        {
+            for entry in arr {
+                let server_id = entry
+                    .get("serverId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let label = entry
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&server_id)
+                    .to_owned();
+                let status = entry
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_owned();
+                let target = entry
+                    .get("targetDescription")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if server_id.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = self.hosts.iter_mut().find(|h| h.id == server_id) {
+                    existing.status = status;
+                    continue;
+                }
+                let is_relay = target.starts_with("relay://");
+                let ws_url = if is_relay {
+                    let rest = target.trim_start_matches("relay://");
+                    let ep = rest.split('/').next().unwrap_or("relay.paseo.sh:443");
+                    format!("wss://{ep}/ws?serverId={server_id}&role=client&v=2")
+                } else if !target.is_empty() {
+                    format!("ws://{target}/ws")
+                } else {
+                    continue;
+                };
+                self.hosts.push(SavedHost {
+                    id: server_id,
+                    label,
+                    ws_url,
+                    password: None,
+                    is_relay,
+                    status,
+                });
+            }
+        }
+    }
+
+    /// Atomically persists config to disk via a sibling temp file + rename.
+    /// Offloaded to a single idle-priority background writer so UI toggles never stall on disk.
+    /// Never panics; silently ignores filesystem errors.
+    pub fn save(&self) {
+        let path = Self::config_path();
+        let Ok(json) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            write_config_atomic(&path, &json);
+            return;
+        }
+        #[cfg(not(test))]
+        {
+            use std::sync::{Condvar, Mutex, OnceLock};
+            static WRITER: OnceLock<std::sync::Arc<(Mutex<Option<(PathBuf, String)>>, Condvar)>> =
+                OnceLock::new();
+            let slot = WRITER.get_or_init(|| {
+                let pair = std::sync::Arc::new((
+                    Mutex::new(None::<(PathBuf, String)>),
+                    Condvar::new(),
+                ));
+                let worker_pair = std::sync::Arc::clone(&pair);
+                let _ = std::thread::Builder::new()
+                    .name("paseo-config-save".into())
+                    .spawn(move || {
+                        crate::perf::make_thread_idle();
+                        let (lock, cvar) = &*worker_pair;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            while guard.is_none() {
+                                guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                            let Some((path, json)) = guard.take() else {
+                                continue;
+                            };
+                            drop(guard);
+                            write_config_atomic(&path, &json);
+                            guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                    });
+                pair
+            });
+            let (lock, cvar) = &**slot;
+            if let Ok(mut guard) = lock.lock() {
+                *guard = Some((path, json));
+                cvar.notify_one();
+            }
+        }
+    }
+}
+
+fn write_config_atomic(path: &PathBuf, json: &str) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let tmp_name = format!("config.json.tmp.{}", std::process::id());
+    let tmp_path = parent.join(tmp_name);
+    if std::fs::write(&tmp_path, json).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return;
+    }
+    if std::fs::rename(&tmp_path, path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+}
+
+/// Scans the official Paseo GPUI client storage directory for a specific storage key
+/// (e.g. `@paseo:app-settings` or `@paseo:daemon-registry`) and parses its JSON `value`.
+fn read_official_storage_key(target_key: &str) -> Option<serde_json::Value> {
+    let storage_dir = crate::plugins::real_user_home()
+        .join(".local/share/react-native-gpui-paseo-gpui/paseo-gpui/storage");
+    let entries = std::fs::read_dir(&storage_dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        if !raw.contains(target_key) {
+            continue;
+        }
+        let Ok(wrapper) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if wrapper.get("key").and_then(|v| v.as_str()) != Some(target_key) {
+            continue;
+        }
+        if let Some(val_str) = wrapper.get("value").and_then(|v| v.as_str())
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(val_str)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}

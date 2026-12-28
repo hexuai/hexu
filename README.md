@@ -18,7 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | 
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
 `.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
-`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`.
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 the release
+includes [tpui](#tpui), which `tp` links as `bin/tpui` and adds to the desktop's menu.
 
 ```
 tp status        # installed release, link target, daemon and its limits
@@ -26,7 +27,7 @@ tp update        # update tp and Paseo to the latest release; also tp upgrade
 tp start         # start the daemon within limits; also tp stop, tp restart
 tp config        # show the limits; change one with tp config set
 tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
-tp remove        # delete the release and the paseo link; ~/.paseo and tp stay
+tp remove        # delete the release and its links; ~/.paseo and tp stay
 ```
 
 `tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
@@ -66,8 +67,10 @@ text errors, not JSON ones. `make tp-check` tests a build.
 
 ## tpui
 
-`tpui` is a native desktop client for Paseo, in development and not in the releases yet. The
-screenshots show demo data.
+`tpui` is a native desktop client for Paseo, in development. It is in the Linux x64 release and
+needs OpenGL and Wayland or X11. It connects to the daemon on port 6767, which `tp start` starts.
+`make tpui` builds it from [native/tpui](native/tpui) with Rust 1.98 or newer. The screenshots show
+demo data.
 
 ![A conversation with its tool calls, tasks and background work](docs/tpui-chat.png)
 
@@ -101,7 +104,7 @@ git submodule update --init paseo
 make porffor-deps     # npm dependencies of the pinned Paseo
 make                  # the CLI
 make daemon           # supervisor, daemon, terminal and speech workers
-make dist             # everything, packed as a candidate archive
+make dist             # everything, packed as a candidate archive; UI= leaves out tpui
 ```
 
 The first build fetches Porffor at the commit in `porffor-revision`, applies

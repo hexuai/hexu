@@ -1,0 +1,1715 @@
+use crate::highlight::{LineHighlighter, append_line, is_ready, prepare};
+use crate::icons::Icon;
+use crate::session::kept_scroll;
+use crate::theme::Palette;
+use crate::ui::widgets::{
+    copy_button, hairline, hover_fill, paint_edge_fade, paint_icon, titled_block, tooltip,
+};
+use egui::{
+    Align, Color32, CornerRadius, FontFamily, FontId, Galley, Layout, Margin, Rect, Response, Sense,
+    Stroke, StrokeKind, TextFormat, Ui, UiBuilder, Vec2, pos2,
+    text::{ByteIndex, LayoutJob, LayoutSection},
+    vec2,
+};
+use fastframe_fonts::Weight;
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Lays out `code` in the colours of its language.
+/// Callers should cache the job per block so steady-state frames do no work.
+fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let format = TextFormat {
+        font_id: FontId::new(font_size, FontFamily::Monospace),
+        color: p.foreground,
+        line_height: Some(line_height(font_size, 1.45)),
+        ..Default::default()
+    };
+    let mut highlighter = LineHighlighter::new(lang);
+    for (i, line) in code.split('\n').enumerate() {
+        if i > 0 {
+            job.append("\n", 0.0, format.clone());
+        }
+        let spans = highlighter.as_mut().map(|h| h.next_line(line));
+        append_line(&mut job, line, &spans.unwrap_or_default(), &format, p);
+    }
+    job
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutCacheKey {
+    dark: bool,
+    surface0: Color32,
+    foreground: Color32,
+    accent: Color32,
+    font_size_bits: u32,
+}
+
+impl LayoutCacheKey {
+    fn new(p: &Palette, font_size: f32) -> Self {
+        Self {
+            dark: p.dark,
+            surface0: p.surface0,
+            foreground: p.foreground,
+            accent: p.accent_bright,
+            font_size_bits: font_size.to_bits(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GalleyCacheKey {
+    layout: LayoutCacheKey,
+    wrap_width_px: u32,
+    ppp_bits: u32,
+    /// Glyph positions are lost when egui clears a full atlas, which this value reveals.
+    atlas_fill_bits: u32,
+}
+
+/// Caches both the built `LayoutJob` and the shaped `Arc<Galley>` per block.
+/// Steady-state frames perform zero allocations and zero font shaping.
+#[derive(Clone, Debug, Default)]
+pub struct CachedJob {
+    job_key: Option<LayoutCacheKey>,
+    job: Option<Arc<LayoutJob>>,
+    galley_key: Option<GalleyCacheKey>,
+    galley: Option<Arc<Galley>>,
+    /// Holds code without colours, as its grammar was not ready.
+    plain: bool,
+}
+
+impl CachedJob {
+    fn code_galley(&mut self, ui: &Ui, p: &Palette, size: f32, lang: &str, code: &str) -> Arc<Galley> {
+        if self.job.is_none() || self.plain {
+            let plain = !is_ready(lang, code, ui.ctx());
+            if self.plain != plain {
+                *self = Self { plain, ..Self::default() };
+            }
+        }
+        let lang = if self.plain { "" } else { lang };
+        self.get_or_build_galley(ui, p, size, f32::INFINITY, || {
+            highlight_code_job(code, lang, p, size)
+        })
+    }
+
+    fn get_or_build_galley(
+        &mut self,
+        ui: &Ui,
+        p: &Palette,
+        font_size: f32,
+        max_width: f32,
+        build: impl FnOnce() -> LayoutJob,
+    ) -> Arc<Galley> {
+        let layout_key = LayoutCacheKey::new(p, font_size);
+        let max_width = max_width.max(24.0);
+        let (ppp_bits, atlas_fill_bits) = crate::ui::widgets::frame_render_metrics(ui.ctx());
+        let gkey = GalleyCacheKey {
+            layout: layout_key,
+            wrap_width_px: if max_width.is_finite() {
+                max_width.round() as u32
+            } else {
+                u32::MAX
+            },
+            ppp_bits,
+            atlas_fill_bits,
+        };
+
+        if self.galley_key == Some(gkey)
+            && let Some(ref g) = self.galley
+        {
+            return Arc::clone(g);
+        }
+
+        if self.job_key != Some(layout_key) || self.job.is_none() {
+            self.job = Some(Arc::new(build()));
+            self.job_key = Some(layout_key);
+        }
+
+        let mut job = (**self.job.as_ref().expect("job initialized")).clone();
+        job.wrap.max_width = max_width;
+        job.wrap.break_anywhere = false;
+
+        let mut galley = ui.painter().layout_job(job);
+        if let Some(job) = without_fill_at_wraps(&galley) {
+            galley = ui.painter().layout_job(job);
+        }
+        align_filled_rows(&mut galley);
+        self.galley_key = Some(gkey);
+        self.galley = Some(Arc::clone(&galley));
+        galley
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineSpan {
+    Text(String),
+    Bold(String),
+    Italic(String),
+    BoldItalic(String),
+    Strikethrough(String),
+    Code(String),
+    Link { label: String, url: String },
+}
+
+impl InlineSpan {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(t)
+            | Self::Bold(t)
+            | Self::Italic(t)
+            | Self::BoldItalic(t)
+            | Self::Strikethrough(t)
+            | Self::Code(t) => t,
+            Self::Link { label, .. } => label,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListMarker {
+    Bullet,
+    Number(u64),
+    Task(bool),
+}
+
+#[derive(Clone, Debug)]
+pub struct TableCell {
+    spans: Vec<InlineSpan>,
+    cache: CachedJob,
+    natural_width: Option<(LayoutCacheKey, f32)>,
+}
+
+impl TableCell {
+    pub fn new(spans: Vec<InlineSpan>) -> Self {
+        Self {
+            spans,
+            cache: CachedJob::default(),
+            natural_width: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum BlockKind {
+    Heading {
+        level: u8,
+        spans: Vec<InlineSpan>,
+    },
+    Paragraph {
+        spans: Vec<InlineSpan>,
+    },
+    CodeBlock {
+        lang: String,
+        code: String,
+    },
+    Image {
+        alt: String,
+        src: String,
+    },
+    ListItem {
+        /// Lists around this item, itself included.
+        depth: u8,
+        /// Whether this is the first item of its list.
+        opens_list: bool,
+        marker: ListMarker,
+        spans: Vec<InlineSpan>,
+    },
+    Table {
+        alignments: Vec<Alignment>,
+        /// Whether the first row is a header.
+        has_header: bool,
+        rows: Vec<Vec<TableCell>>,
+    },
+    Rule,
+}
+
+#[derive(Clone, Debug)]
+struct MdBlock {
+    kind: BlockKind,
+    /// Left offset in ems, from the lists around the block.
+    indent: f32,
+    quoted: bool,
+    cache: CachedJob,
+    /// Height when last drawn, or 0 before the first time.
+    height: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockGapKind {
+    Rule,
+    Heading,
+    ListItem { depth: u8, opens_list: bool },
+    Other,
+}
+
+impl BlockGapKind {
+    const fn of(kind: &BlockKind) -> Self {
+        match kind {
+            BlockKind::Rule => Self::Rule,
+            BlockKind::Heading { .. } => Self::Heading,
+            BlockKind::ListItem {
+                depth, opens_list, ..
+            } => Self::ListItem {
+                depth: *depth,
+                opens_list: *opens_list,
+            },
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Space above a block that follows `prev` (stack-only, zero heap allocation).
+fn gap_between_kinds(prev: (BlockGapKind, f32), block: (BlockGapKind, f32)) -> f32 {
+    match (prev.0, block.0) {
+        (_, BlockGapKind::Rule) | (BlockGapKind::Rule, _) => 16.0,
+        (_, BlockGapKind::Heading) => 20.0,
+        (BlockGapKind::Heading, _) => 8.0,
+        (
+            BlockGapKind::ListItem { .. },
+            BlockGapKind::ListItem {
+                opens_list: true,
+                depth: 1,
+            },
+        ) => 12.0,
+        (_, BlockGapKind::ListItem { depth, .. }) if prev.1 > 0.0 && depth >= 1 => 4.0,
+        (BlockGapKind::ListItem { .. }, _) if block.1 > 0.0 => 6.0,
+        _ => 12.0,
+    }
+}
+
+fn block_kind_eq(a: &BlockKind, b: &BlockKind) -> bool {
+    match (a, b) {
+        (
+            BlockKind::Heading {
+                level: l1,
+                spans: s1,
+            },
+            BlockKind::Heading {
+                level: l2,
+                spans: s2,
+            },
+        ) => l1 == l2 && s1 == s2,
+        (BlockKind::Paragraph { spans: s1 }, BlockKind::Paragraph { spans: s2 }) => s1 == s2,
+        (
+            BlockKind::CodeBlock { lang: l1, code: c1 },
+            BlockKind::CodeBlock { lang: l2, code: c2 },
+        ) => l1 == l2 && c1 == c2,
+        (BlockKind::Image { alt: a1, src: s1 }, BlockKind::Image { alt: a2, src: s2 }) => {
+            a1 == a2 && s1 == s2
+        }
+        (
+            BlockKind::ListItem {
+                depth: d1,
+                opens_list: o1,
+                marker: m1,
+                spans: s1,
+            },
+            BlockKind::ListItem {
+                depth: d2,
+                opens_list: o2,
+                marker: m2,
+                spans: s2,
+            },
+        ) => d1 == d2 && o1 == o2 && m1 == m2 && s1 == s2,
+        (
+            BlockKind::Table {
+                alignments: a1,
+                has_header: h1,
+                rows: r1,
+            },
+            BlockKind::Table {
+                alignments: a2,
+                has_header: h2,
+                rows: r2,
+            },
+        ) => {
+            a1 == a2
+                && h1 == h2
+                && r1.len() == r2.len()
+                && r1.iter().zip(r2).all(|(row1, row2)| {
+                    row1.len() == row2.len()
+                        && row1
+                            .iter()
+                            .zip(row2)
+                            .all(|(c1, c2)| c1.spans == c2.spans)
+                })
+        }
+        (BlockKind::Rule, BlockKind::Rule) => true,
+        _ => false,
+    }
+}
+
+/// Text sizes and tint of a rendered document.
+#[derive(Clone, Copy, Debug)]
+pub struct MdStyle {
+    pub font_size: f32,
+    pub code_font_size: f32,
+    pub muted: bool,
+}
+
+/// Pre-parsed markdown with per-block `LayoutJob` and `Galley` caching and height culling.
+#[derive(Clone, Debug, Default)]
+pub struct CachedMarkdown {
+    pub source: String,
+    blocks: Vec<MdBlock>,
+    parsed_len: usize,
+}
+
+impl CachedMarkdown {
+    pub fn from_text(text: String) -> Self {
+        Self {
+            blocks: parse_markdown(&text),
+            parsed_len: text.len(),
+            source: text,
+        }
+    }
+
+    pub fn append(&mut self, delta: &str) {
+        self.source.push_str(delta);
+    }
+
+    /// Adds a block parsed from another format. The document must not have markdown source.
+    pub fn push_block(&mut self, kind: BlockKind, quoted: bool) {
+        let indent = if matches!(kind, BlockKind::ListItem { .. }) {
+            LIST_INDENT_EMS
+        } else {
+            0.0
+        };
+        self.blocks.push(MdBlock::new(kind, indent, quoted));
+    }
+
+    /// The prose at the start without its markup, code, tables and images, cut at `max_chars`.
+    pub fn excerpt(&self, max_chars: usize) -> String {
+        let parsed;
+        let blocks = if self.parsed_len == self.source.len() {
+            &self.blocks
+        } else {
+            parsed = parse_markdown(&self.source);
+            &parsed
+        };
+        let mut out = String::new();
+        for block in blocks {
+            let (mark, spans) = match &block.kind {
+                BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } => ("", spans),
+                BlockKind::ListItem { spans, .. } => ("• ", spans),
+                _ => continue,
+            };
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(mark);
+            out.extend(spans.iter().map(InlineSpan::text));
+            if let Some((end, _)) = out.char_indices().nth(max_chars) {
+                out.truncate(end);
+                out.truncate(out.trim_end().len());
+                out.push('…');
+                break;
+            }
+        }
+        out
+    }
+
+    fn ensure_parsed(&mut self) {
+        if self.parsed_len != self.source.len() {
+            let mut blocks = parse_markdown(&self.source);
+            let old_blocks = std::mem::take(&mut self.blocks);
+            for (block, mut old) in blocks.iter_mut().zip(old_blocks) {
+                block.height = old.height;
+                if block.indent == old.indent
+                    && block.quoted == old.quoted
+                    && block_kind_eq(&block.kind, &old.kind)
+                {
+                    block.cache = old.cache;
+                    if let (
+                        BlockKind::Table { rows: new_rows, .. },
+                        BlockKind::Table { rows: old_rows, .. },
+                    ) = (&mut block.kind, &mut old.kind)
+                    {
+                        for (nr, or) in new_rows.iter_mut().zip(old_rows.iter_mut()) {
+                            for (nc, oc) in nr.iter_mut().zip(or.iter_mut()) {
+                                nc.cache = std::mem::take(&mut oc.cache);
+                                nc.natural_width = oc.natural_width;
+                            }
+                        }
+                    }
+                }
+            }
+            self.blocks = blocks;
+            self.parsed_len = self.source.len();
+        }
+    }
+
+    pub fn render(&mut self, ui: &mut Ui, p: &Palette, style: MdStyle, cwd: Option<&str>) {
+        const QUOTE_INSET: f32 = 16.0;
+        self.ensure_parsed();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let clip = ui.clip_rect();
+        let origin_x = ui.cursor().left();
+        let width = ui.available_width();
+        // The first and last blocks of a quote share one bar, drawn when the quote ends.
+        let mut quote_top: Option<f32> = None;
+        let mut prev_gap: Option<(BlockGapKind, f32)> = None;
+        for (idx, block) in self.blocks.iter_mut().enumerate() {
+            let bottom = ui.cursor().top();
+            if !block.quoted
+                && let Some(top) = quote_top.take()
+            {
+                paint_quote_bar(ui, p, origin_x, top, bottom);
+            }
+            let cur_gap = (BlockGapKind::of(&block.kind), block.indent);
+            if let Some(prev) = prev_gap {
+                ui.add_space(gap_between_kinds(prev, cur_gap));
+            }
+            prev_gap = Some(cur_gap);
+            let _ = idx;
+            let top = ui.cursor().top();
+            if block.quoted && quote_top.is_none() {
+                quote_top = Some(top);
+            }
+            if block.height > 0.0
+                && (top + block.height < clip.top() - 240.0 || top > clip.bottom() + 240.0)
+            {
+                ui.add_space(block.height);
+                continue;
+            }
+            let mut left = (block.indent * style.font_size).round();
+            if block.quoted {
+                left += QUOTE_INSET;
+            }
+            let block_style = MdStyle {
+                muted: style.muted || block.quoted,
+                ..style
+            };
+            if left > 0.0 {
+                let rect = Rect::from_min_size(
+                    pos2(origin_x + left, top),
+                    vec2((width - left).max(60.0), f32::INFINITY),
+                );
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| block.render(ui, p, idx, block_style, cwd),
+                );
+            } else {
+                block.render(ui, p, idx, block_style, cwd);
+            }
+            block.height = (ui.cursor().top() - top).max(1.0);
+        }
+        if let Some(top) = quote_top {
+            paint_quote_bar(ui, p, origin_x, top, ui.cursor().top());
+        }
+    }
+}
+
+fn paint_quote_bar(ui: &Ui, p: &Palette, x: f32, top: f32, bottom: f32) {
+    let bar = Rect::from_min_max(pos2(x, top), pos2(x + 3.0, bottom));
+    ui.painter()
+        .rect_filled(bar, CornerRadius::same(2), p.border_accent);
+}
+
+impl MdBlock {
+    fn new(kind: BlockKind, indent: f32, quoted: bool) -> Self {
+        Self {
+            kind,
+            indent,
+            quoted,
+            cache: CachedJob::default(),
+            height: 0.0,
+        }
+    }
+
+    fn render(&mut self, ui: &mut Ui, p: &Palette, idx: usize, style: MdStyle, cwd: Option<&str>) {
+        let cache = &mut self.cache;
+        let size = style.font_size;
+        let color = if style.muted {
+            p.foreground_muted
+        } else {
+            p.foreground
+        };
+        match &mut self.kind {
+            BlockKind::Heading { level, spans } => {
+                let scale = [1.6, 1.4, 1.2, 1.1, 1.0, 1.0][usize::from(level.saturating_sub(1).min(5))];
+                let size = (size * scale).round();
+                let color = if *level == 6 {
+                    p.foreground_muted
+                } else {
+                    color
+                };
+                let width = ui.available_width();
+                let galley = cache.get_or_build_galley(ui, p, size, width, || {
+                    build_inline_job(spans, p, size, Weight::SemiBold, color)
+                });
+                inline_text(ui, p, galley, spans);
+            }
+            BlockKind::Paragraph { spans } => {
+                let width = ui.available_width();
+                let galley = cache.get_or_build_galley(ui, p, size, width, || {
+                    build_inline_job(spans, p, size, Weight::Regular, color)
+                });
+                inline_text(ui, p, galley, spans);
+            }
+            BlockKind::Image { alt, src } => {
+                let width = ui.available_width();
+                crate::media::show_inline_image(ui, alt, src, cwd, p, width);
+            }
+            BlockKind::CodeBlock { lang, code } if lang.eq_ignore_ascii_case("svg") => {
+                crate::media::show_inline_svg(ui, ("md_svg", idx), code, p, style.code_font_size);
+            }
+            BlockKind::CodeBlock { lang, code }
+                if lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd") =>
+            {
+                crate::mermaid::show_mermaid_viewer(
+                    ui,
+                    ("md_mermaid", idx),
+                    code,
+                    None,
+                    p,
+                    style.code_font_size,
+                );
+            }
+            BlockKind::CodeBlock { lang, code }
+                if lang.eq_ignore_ascii_case("html") || lang.eq_ignore_ascii_case("htm") =>
+            {
+                crate::media::show_html_viewer(
+                    ui,
+                    ("md_html", idx),
+                    code,
+                    None,
+                    p,
+                    style.code_font_size,
+                );
+            }
+            BlockKind::CodeBlock { lang, code } => {
+                let title = if lang.is_empty() { "text" } else { lang.as_str() };
+                titled_block(
+                    ui,
+                    p,
+                    title,
+                    |ui| copy_button(ui, p, "Copy code", code),
+                    |ui| {
+                        let size = style.code_font_size;
+                        let galley = cache.code_galley(ui, p, size, lang, code);
+                        code_area(ui, ("code_block", idx), galley);
+                    },
+                );
+            }
+            BlockKind::ListItem {
+                depth,
+                marker,
+                spans,
+                ..
+            } => {
+                let color = if *marker == ListMarker::Task(true) {
+                    p.foreground_muted
+                } else {
+                    color
+                };
+                let width = ui.available_width();
+                let galley = cache.get_or_build_galley(ui, p, size, width, || {
+                    build_inline_job(spans, p, size, Weight::Regular, color)
+                });
+                let first_row = galley.rows.first().map_or(size, |row| row.size.y);
+                let pos = ui.cursor().left_top();
+                paint_list_marker(ui, p, *marker, *depth, pos, first_row, size);
+                inline_text(ui, p, galley, spans);
+            }
+            BlockKind::Table {
+                alignments,
+                has_header,
+                rows,
+            } => {
+                let size = style.font_size - 1.0;
+                render_table(ui, idx, alignments, *has_header, rows, p, size, color);
+            }
+            BlockKind::Rule => hairline(ui, p),
+        }
+    }
+}
+
+/// Paints a marker to the left of an item's text, whose first row starts at `pos`.
+fn paint_list_marker(
+    ui: &Ui,
+    p: &Palette,
+    marker: ListMarker,
+    depth: u8,
+    pos: egui::Pos2,
+    row_height: f32,
+    size: f32,
+) {
+    let painter = ui.painter();
+    // Lowercase letters sit below the middle of the row.
+    let center = pos2(pos.x - (size * 0.8).round(), pos.y + row_height * 0.5 + 0.5);
+    match marker {
+        ListMarker::Bullet => {
+            let radius = size / 6.0;
+            if depth % 2 == 1 {
+                painter.circle_filled(center, radius, p.foreground_muted);
+            } else {
+                painter.circle_stroke(
+                    center,
+                    radius - 0.25,
+                    Stroke::new(1.0, p.foreground_muted),
+                );
+            }
+        }
+        ListMarker::Number(n) => {
+            let galley = painter.layout_job(LayoutJob::single_section(
+                format!("{n}."),
+                TextFormat {
+                    font_id: Weight::Regular.font_id(size),
+                    color: p.foreground_muted,
+                    line_height: Some(line_height(size, 1.4)),
+                    ..Default::default()
+                },
+            ));
+            let x = pos.x - (size * 0.4).round() - galley.size().x;
+            painter.galley(pos2(x, pos.y), galley, p.foreground_muted);
+        }
+        ListMarker::Task(done) => {
+            let side = 14.0;
+            let min = pos2(pos.x - side - 7.0, pos.y + (row_height - side) * 0.5);
+            let rect = Rect::from_min_size(min.round(), vec2(side, side));
+            if done {
+                painter.rect_filled(rect, CornerRadius::same(3), p.accent);
+                paint_icon(ui, Icon::Check, rect.center(), 12.0, p.accent_foreground);
+            } else {
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, p.foreground_extra_muted),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+    }
+}
+
+/// Shows selectable text whose links open on click and carry their address as a tooltip.
+fn inline_text(ui: &mut Ui, p: &Palette, galley: Arc<Galley>, spans: &[InlineSpan]) {
+    let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
+    let has_lines =
+        |s: &InlineSpan| matches!(s, InlineSpan::Link { .. } | InlineSpan::Strikethrough(_));
+    if !spans.iter().any(has_lines) {
+        return;
+    }
+    let origin = resp.rect.min.to_vec2();
+    let pointer = resp.hover_pos().map(|pointer| pointer - origin);
+    let hit = pointer.and_then(|pointer| char_at(&galley, pointer));
+    let line = |part: Rect, y: f32, color: Color32| {
+        let part = part.translate(origin);
+        let y = (y + origin.y).round() + 0.5;
+        ui.painter()
+            .hline(part.x_range(), y, Stroke::new(1.0, color));
+    };
+    let mut start = 0;
+    let mut target = None;
+    for span in spans {
+        let range = start..start + span.text().chars().count();
+        start = range.end;
+        match span {
+            InlineSpan::Strikethrough(_) => {
+                let size = galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size);
+                for (part, baseline) in row_parts(&galley, range) {
+                    // Half the height of a lowercase letter.
+                    line(part, baseline - size * 0.27 - 0.5, p.foreground_muted);
+                }
+            }
+            InlineSpan::Link { url, .. } => {
+                let hot = hit.is_some_and(|hit| range.contains(&hit));
+                let color = if hot {
+                    p.accent_bright
+                } else if p.underlines_links() {
+                    p.foreground_extra_muted
+                } else {
+                    continue;
+                };
+                for (part, baseline) in row_parts(&galley, range) {
+                    line(part, baseline + 2.0, color);
+                    if hot && pointer.is_some_and(|pointer| part.y_range().contains(pointer.y)) {
+                        target = Some((part.translate(origin), url));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some((part, url)) = target else {
+        return;
+    };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    // A tooltip is placed by `interact_rect`.
+    let link = Response {
+        rect: part,
+        interact_rect: part,
+        ..resp
+    };
+    tooltip(link, p, url, None);
+}
+
+/// The area and baseline of the characters in `range` on each row they cover, relative to the
+/// galley. The area is as high as its row and leaves out the space the row wraps at.
+fn row_parts(galley: &Galley, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> {
+    let mut next = 0;
+    galley.rows.iter().filter_map(move |row| {
+        let first = next;
+        next += row.glyphs.len() + usize::from(row.ends_with_newline);
+        let from = range.start.saturating_sub(first);
+        let to = range.end.saturating_sub(first).min(row.glyphs.len());
+        let part = row.glyphs.get(from..to)?;
+        let end = part.iter().rfind(|g| !g.chr.is_whitespace())?;
+        let x = part.first()?.pos.x..=end.max_x();
+        let area = Rect::from_x_y_ranges(x, 0.0..=row.size.y);
+        Some((area.translate(row.pos.to_vec2()), row.pos.y + end.pos.y))
+    })
+}
+
+/// The index of the character drawn at `pos`, relative to the galley.
+fn char_at(galley: &Galley, pos: egui::Pos2) -> Option<usize> {
+    let mut index = 0;
+    for row in &galley.rows {
+        if row.rect().y_range().contains(pos.y) {
+            let x = pos.x - row.pos.x;
+            return row
+                .glyphs
+                .iter()
+                .position(|g| (g.pos.x..g.max_x()).contains(&x))
+                .map(|column| index + column);
+        }
+        index += row.glyphs.len() + usize::from(row.ends_with_newline);
+    }
+    None
+}
+
+/// Highlighted source for a viewer that has no block to cache it in.
+pub fn highlighted_source(
+    ui: &Ui,
+    p: &Palette,
+    source: &str,
+    lang: &str,
+    font_size: f32,
+) -> Arc<LayoutJob> {
+    let key = LayoutCacheKey::new(p, font_size);
+    let id = egui::Id::unique(("highlighted_source", lang, source));
+    let cached = ui.data(|d| d.get_temp::<(LayoutCacheKey, Arc<LayoutJob>)>(id));
+    if let Some((_, job)) = cached.filter(|(k, _)| *k == key) {
+        return job;
+    }
+    if !is_ready(lang, source, ui.ctx()) {
+        return Arc::new(highlight_code_job(source, "", p, font_size));
+    }
+    let job = Arc::new(highlight_code_job(source, lang, p, font_size));
+    ui.data_mut(|d| d.insert_temp(id, (key, Arc::clone(&job))));
+    job
+}
+
+/// Code that scrolls sideways inside a [`titled_block`].
+pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, text: impl Into<egui::WidgetText>) {
+    /// Radius of the block's corners, which the scroll bar and the fades stay clear of.
+    const CORNER: f32 = 8.0;
+    let key = format!("code/{:016x}", ui.make_persistent_id(id_salt).value());
+    let bar = ui.available_rect_before_wrap().shrink2(vec2(CORNER, 0.0));
+    let area = egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_rect(bar);
+    ui.scope(|ui| {
+        let fade = std::mem::take(&mut ui.spacing_mut().scroll.fade.strength);
+        let output = kept_scroll(ui, &key, area, |ui, area| {
+            area.show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(text).selectable(true).extend());
+                    });
+            })
+        });
+        ui.spacing_mut().scroll.fade.strength = fade;
+        // The area has no end on a page that scrolls.
+        let mut view = output.inner_rect.intersect(ui.min_rect());
+        view.max.y -= CORNER;
+        let left = output.state.clamped_offset().x;
+        let right = output.content_size.x - view.width() - left;
+        let fill = ui.stack().bg_color();
+        paint_edge_fade(ui, view, egui::Direction::LeftToRight, left, fill);
+        paint_edge_fade(ui, view, egui::Direction::RightToLeft, right, fill);
+    });
+}
+
+/// Gives each column its natural width, or shares `available` out when they do not all fit:
+/// narrow columns keep their width and the rest split what is left, down to `min` each.
+fn column_widths(natural: &[f32], available: f32, min: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= available {
+        return natural.to_vec();
+    }
+    let mut widths = vec![0.0; natural.len()];
+    let mut open: Vec<usize> = (0..natural.len()).collect();
+    let mut left = available;
+    while !open.is_empty() {
+        let share = (left / open.len() as f32).max(min).floor();
+        let fits: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&i| natural[i] <= share)
+            .collect();
+        if fits.is_empty() {
+            for i in open {
+                widths[i] = share;
+            }
+            break;
+        }
+        for i in fits {
+            widths[i] = natural[i];
+            left -= natural[i];
+        }
+        open.retain(|&i| widths[i] == 0.0);
+    }
+    widths
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_table(
+    ui: &mut Ui,
+    idx: usize,
+    alignments: &[Alignment],
+    has_header: bool,
+    rows: &mut [Vec<TableCell>],
+    p: &Palette,
+    font_size: f32,
+    color: Color32,
+) {
+    const PAD_X: f32 = 12.0;
+    const PAD_Y: f32 = 7.0;
+    const MIN_COLUMN: f32 = 88.0;
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return;
+    }
+    let weight_of = |row: usize| {
+        if row == 0 && has_header {
+            Weight::SemiBold
+        } else {
+            Weight::Regular
+        }
+    };
+    let key = LayoutCacheKey::new(p, font_size);
+    let mut natural = vec![0.0_f32; columns];
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (cell, widest) in row.iter_mut().zip(&mut natural) {
+            let width = match cell.natural_width {
+                Some((k, width)) if k == key => width,
+                _ => {
+                    let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
+                    job.wrap.max_width = f32::INFINITY;
+                    let width = ui.painter().layout_job(job).size().x.ceil() + 1.0;
+                    cell.natural_width = Some((key, width));
+                    width
+                }
+            };
+            *widest = widest.max(width + 2.0 * PAD_X);
+        }
+    }
+    let widths = column_widths(&natural, ui.available_width() - 2.0, MIN_COLUMN);
+    let total: f32 = widths.iter().sum();
+
+    let framed = |ui: &mut Ui| {
+        let key = format!("table/{:016x}", ui.make_persistent_id(idx).value());
+        kept_scroll(ui, &key, egui::ScrollArea::horizontal(), |ui, area| {
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.set_width(total);
+                let row_count = rows.len();
+                for (r, row) in rows.iter_mut().enumerate() {
+                    let galleys: Vec<_> = row
+                        .iter_mut()
+                        .zip(&widths)
+                        .map(|(cell, width)| {
+                            let spans = &cell.spans;
+                            cell.cache.get_or_build_galley(
+                                ui,
+                                p,
+                                font_size,
+                                width - 2.0 * PAD_X,
+                                || build_inline_job(spans, p, font_size, weight_of(r), color),
+                            )
+                        })
+                        .collect();
+                    let height = galleys
+                        .iter()
+                        .map(|g| g.size().y)
+                        .fold(line_height(font_size, 1.4), f32::max)
+                        + 2.0 * PAD_Y;
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(total, height.round()), Sense::hover());
+                    if r == 0 && has_header {
+                        let last = row_count == 1;
+                        let bottom = if last { 7 } else { 0 };
+                        let radius = CornerRadius {
+                            nw: 7,
+                            ne: 7,
+                            sw: bottom,
+                            se: bottom,
+                        };
+                        ui.painter().rect_filled(rect, radius, hover_fill(p));
+                    }
+                    let mut x = rect.left();
+                    for (c, (galley, width)) in galleys.into_iter().zip(&widths).enumerate() {
+                        let slack = width - 2.0 * PAD_X - galley.size().x;
+                        let shift = match alignments.get(c) {
+                            Some(Alignment::Right) => slack,
+                            Some(Alignment::Center) => slack * 0.5,
+                            _ => 0.0,
+                        };
+                        let min = pos2((x + PAD_X + shift).round(), rect.top() + PAD_Y);
+                        let mut cell_ui = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt((r, c))
+                                .max_rect(Rect::from_min_size(min, galley.size()))
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        inline_text(&mut cell_ui, p, galley, &row[c].spans);
+                        x += width;
+                    }
+                    if r + 1 < row_count {
+                        hairline(ui, p);
+                    }
+                }
+            })
+        });
+    };
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .show(ui, framed);
+}
+
+/// A line height on whole even points, so rows land on pixels and text stays centred in them.
+pub fn line_height(font_size: f32, factor: f32) -> f32 {
+    (font_size * factor * 0.5).round() * 2.0
+}
+
+/// Moves the rows that start with inline code to the right, so that the fill and not the text in it
+/// starts where the other rows do.
+fn align_filled_rows(galley: &mut Arc<Galley>) {
+    let mut chars = galley.job.text.char_indices();
+    let mut moves = Vec::new();
+    for (i, row) in galley.rows.iter().enumerate() {
+        let first = chars.clone().next().map(|(at, _)| ByteIndex(at));
+        let count = row.char_count_including_newline().0;
+        if count > 0 {
+            chars.nth(count - 1);
+        }
+        let section = |at| galley.job.sections.iter().find(|s| s.byte_range.contains(&at));
+        let (Some(section), Some(glyph)) = (first.and_then(section), row.glyphs.first()) else {
+            continue;
+        };
+        let missing = f32::from(section.format.background_margin.left) - glyph.pos.x;
+        if section.format.background != Color32::TRANSPARENT && missing > 0.0 {
+            moves.push((i, missing));
+        }
+    }
+    if moves.is_empty() {
+        return;
+    }
+    let galley = Arc::make_mut(galley);
+    for (i, by) in moves {
+        let row = &mut galley.rows[i];
+        row.pos.x += by;
+        galley.rect = galley.rect.union(row.rect());
+        let drawn = row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+        galley.mesh_bounds = galley.mesh_bounds.union(drawn);
+    }
+}
+
+/// The job of `galley` with no fill behind the space that a row of inline code wraps at, or `None`
+/// when there is no such space.
+fn without_fill_at_wraps(galley: &Galley) -> Option<LayoutJob> {
+    let filled = |format: &TextFormat| format.background != Color32::TRANSPARENT;
+    if !galley.job.sections.iter().any(|s| filled(&s.format)) {
+        return None;
+    }
+    let mut job: Option<LayoutJob> = None;
+    let mut bytes = galley.job.text.char_indices().map(|(at, _)| ByteIndex(at));
+    let (_, rows) = galley.rows.split_last()?;
+    for row in rows {
+        let last = row.char_count_including_newline().0.checked_sub(1);
+        let Some(at) = last.and_then(|last| bytes.nth(last)) else {
+            continue;
+        };
+        if row.glyphs.last().is_none_or(|glyph| glyph.chr != ' ') {
+            continue;
+        }
+        let job = job.get_or_insert_with(|| (*galley.job).clone());
+        let Some(i) = job.sections.iter().position(|s| s.byte_range.contains(&at)) else {
+            continue;
+        };
+        let code = job.sections[i].clone();
+        if !filled(&code.format) {
+            continue;
+        }
+        let after = ByteIndex(at.0 + 1);
+        let part = |range: Range<ByteIndex>, format: TextFormat| LayoutSection {
+            byte_range: range,
+            format,
+            ..code.clone()
+        };
+        let space = TextFormat {
+            background: Color32::TRANSPARENT,
+            background_margin: Margin::ZERO,
+            ..code.format.clone()
+        };
+        let parts = [
+            part(code.byte_range.start..at, code.format.clone()),
+            part(at..after, space),
+            part(after..code.byte_range.end, code.format.clone()),
+        ];
+        let parts = parts.into_iter().filter(|s| !s.byte_range.is_empty());
+        job.sections.splice(i..=i, parts);
+    }
+    job
+}
+
+fn build_inline_job(
+    spans: &[InlineSpan],
+    p: &Palette,
+    size: f32,
+    weight: Weight,
+    color: Color32,
+) -> LayoutJob {
+    let factor = if weight == Weight::Regular { 1.4 } else { 1.3 };
+    let base = TextFormat {
+        font_id: weight.font_id(size),
+        color,
+        line_height: Some(line_height(size, factor)),
+        ..Default::default()
+    };
+    let bold = TextFormat {
+        font_id: Weight::SemiBold.font_id(size),
+        ..base.clone()
+    };
+    let mut job = LayoutJob::default();
+    for span in spans {
+        let format = match span {
+            InlineSpan::Text(_) => base.clone(),
+            InlineSpan::Bold(_) => bold.clone(),
+            InlineSpan::Italic(_) => TextFormat {
+                italics: true,
+                ..base.clone()
+            },
+            InlineSpan::BoldItalic(_) => TextFormat {
+                italics: true,
+                ..bold.clone()
+            },
+            InlineSpan::Strikethrough(_) => TextFormat {
+                color: p.foreground_muted,
+                ..base.clone()
+            },
+            InlineSpan::Code(_) => TextFormat {
+                font_id: FontId::monospace((size * 0.86 * 2.0).round() * 0.5),
+                background: p.surface2,
+                background_margin: Margin::symmetric(4, 1),
+                background_corner_radius: CornerRadius::same(4),
+                expand_bg: 0.0,
+                ..base.clone()
+            },
+            InlineSpan::Link { .. } => TextFormat {
+                color: p.accent_bright,
+                ..base.clone()
+            },
+        };
+        job.append(span.text(), 0.0, format);
+    }
+    job
+}
+
+/// A list being parsed.
+struct OpenList {
+    next_number: Option<u64>,
+    first_block: usize,
+    has_items: bool,
+}
+
+/// An item whose first text has not been seen yet.
+#[derive(Clone, Copy)]
+struct PendingItem {
+    depth: u8,
+    opens_list: bool,
+    marker: ListMarker,
+}
+
+/// Collects blocks while `parse_markdown` walks the event stream.
+#[derive(Default)]
+struct BlockBuilder {
+    blocks: Vec<MdBlock>,
+    spans: Vec<InlineSpan>,
+    heading: Option<u8>,
+    quote_depth: usize,
+    lists: Vec<OpenList>,
+    item: Option<PendingItem>,
+}
+
+impl BlockBuilder {
+    fn push(&mut self, kind: BlockKind) {
+        let indent = LIST_INDENT_EMS * self.lists.len() as f32;
+        self.blocks
+            .push(MdBlock::new(kind, indent, self.quote_depth > 0));
+    }
+
+    /// Ends the current run of inline text as a heading, list item or paragraph.
+    fn flush(&mut self) {
+        while matches!(self.spans.last(), Some(InlineSpan::Text(t)) if t.trim().is_empty()) {
+            self.spans.pop();
+        }
+        if self.spans.is_empty() {
+            return;
+        }
+        let spans = link_addresses(std::mem::take(&mut self.spans));
+        let kind = if let Some(level) = self.heading {
+            BlockKind::Heading { level, spans }
+        } else if let Some(item) = self.item.take() {
+            BlockKind::ListItem {
+                depth: item.depth,
+                opens_list: item.opens_list,
+                marker: item.marker,
+                spans,
+            }
+        } else {
+            BlockKind::Paragraph { spans }
+        };
+        self.push(kind);
+    }
+
+    /// Pushes a block that is not inline text. An item that starts with one still gets its marker.
+    fn push_standalone(&mut self, kind: BlockKind) {
+        self.flush();
+        if let Some(item) = self.item.take() {
+            self.push(BlockKind::ListItem {
+                depth: item.depth,
+                opens_list: item.opens_list,
+                marker: item.marker,
+                spans: vec![InlineSpan::Text(" ".to_owned())],
+            });
+        }
+        self.push(kind);
+    }
+
+    fn start_item(&mut self) {
+        let depth = self.lists.len().min(usize::from(u8::MAX)) as u8;
+        let Some(list) = self.lists.last_mut() else {
+            return;
+        };
+        let marker = match &mut list.next_number {
+            Some(n) => {
+                *n += 1;
+                ListMarker::Number(*n - 1)
+            }
+            None => ListMarker::Bullet,
+        };
+        self.item = Some(PendingItem {
+            depth,
+            opens_list: !list.has_items,
+            marker,
+        });
+        list.has_items = true;
+    }
+
+    /// Widens the indent of an ordered list whose numbers have more than one digit.
+    fn end_list(&mut self) {
+        let Some(list) = self.lists.pop() else {
+            return;
+        };
+        let digits = list
+            .next_number
+            .map_or(1, |next| next.saturating_sub(1).max(1).ilog10() + 1);
+        if digits > 1 {
+            let extra = 0.62 * (digits - 1) as f32;
+            for block in &mut self.blocks[list.first_block..] {
+                block.indent += extra;
+            }
+        }
+    }
+}
+
+const LIST_INDENT_EMS: f32 = 1.5;
+
+/// The first paragraph, heading or list item of `source`, without its markup.
+pub fn first_text(source: &str) -> Option<String> {
+    parse_markdown(source).iter().find_map(|block| {
+        let (BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. }) =
+            &block.kind
+        else {
+            return None;
+        };
+        let text: String = spans.iter().map(InlineSpan::text).collect();
+        (!text.trim().is_empty()).then_some(text)
+    })
+}
+
+fn parse_markdown(input: &str) -> Vec<MdBlock> {
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut out = BlockBuilder::default();
+    let mut code: Option<(String, String)> = None; // (language, text)
+    let mut bold_depth: usize = 0;
+    let mut italic_depth: usize = 0;
+    let mut strike_depth: usize = 0;
+    let mut link: Option<(String, String)> = None; // (url, label)
+    let mut image: Option<(String, String)> = None; // (src, alt)
+    let mut table: Option<(Vec<Alignment>, Vec<Vec<TableCell>>)> = None;
+
+    for event in Parser::new_ext(input, opts) {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Heading { level, .. } => {
+                    out.flush();
+                    out.heading = Some(level as u8);
+                }
+                Tag::Paragraph => out.flush(),
+                Tag::BlockQuote(_) => {
+                    out.flush();
+                    out.quote_depth += 1;
+                }
+                Tag::CodeBlock(kind) => {
+                    let lang = match kind {
+                        CodeBlockKind::Fenced(info) => {
+                            info.split_whitespace().next().unwrap_or("").to_owned()
+                        }
+                        CodeBlockKind::Indented => String::new(),
+                    };
+                    code = Some((lang, String::new()));
+                }
+                Tag::List(start) => {
+                    out.flush();
+                    out.lists.push(OpenList {
+                        next_number: start,
+                        first_block: out.blocks.len(),
+                        has_items: false,
+                    });
+                }
+                Tag::Item => out.start_item(),
+                Tag::Strong => bold_depth += 1,
+                Tag::Emphasis => italic_depth += 1,
+                Tag::Strikethrough => strike_depth += 1,
+                Tag::Link { dest_url, .. } => link = Some((dest_url.into_string(), String::new())),
+                Tag::Image { dest_url, .. } => {
+                    image = Some((dest_url.into_string(), String::new()));
+                }
+                Tag::Table(alignments) => {
+                    out.flush();
+                    table = Some((alignments, Vec::new()));
+                }
+                Tag::TableHead | Tag::TableRow => {
+                    if let Some((_, rows)) = &mut table {
+                        rows.push(Vec::new());
+                    }
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Heading(_) => {
+                    out.flush();
+                    out.heading = None;
+                }
+                TagEnd::Paragraph => out.flush(),
+                TagEnd::BlockQuote(_) => {
+                    out.flush();
+                    out.quote_depth = out.quote_depth.saturating_sub(1);
+                }
+                TagEnd::CodeBlock => {
+                    if let Some((lang, text)) = code.take() {
+                        prepare(&lang, &text, None);
+                        out.push_standalone(BlockKind::CodeBlock {
+                            lang,
+                            code: text.trim_end_matches('\n').to_owned(),
+                        });
+                    }
+                }
+                TagEnd::List(_) => out.end_list(),
+                TagEnd::Item => {
+                    out.flush();
+                    out.item = None;
+                }
+                TagEnd::Strong => bold_depth = bold_depth.saturating_sub(1),
+                TagEnd::Emphasis => italic_depth = italic_depth.saturating_sub(1),
+                TagEnd::Strikethrough => strike_depth = strike_depth.saturating_sub(1),
+                TagEnd::Link => {
+                    if let Some((url, label)) = link.take() {
+                        let label = if label.is_empty() { url.clone() } else { label };
+                        out.spans.push(InlineSpan::Link { label, url });
+                    }
+                }
+                TagEnd::Image => {
+                    if let Some((src, alt)) = image.take() {
+                        if table.is_some() {
+                            let label = if alt.is_empty() { src.clone() } else { alt };
+                            out.spans.push(InlineSpan::Link { label, url: src });
+                        } else {
+                            out.push_standalone(BlockKind::Image { alt, src });
+                        }
+                    }
+                }
+                TagEnd::TableCell => {
+                    let cell = TableCell::new(link_addresses(std::mem::take(&mut out.spans)));
+                    if let Some(row) = table.as_mut().and_then(|(_, rows)| rows.last_mut()) {
+                        row.push(cell);
+                    }
+                }
+                TagEnd::Table => {
+                    if let Some((alignments, rows)) = table.take() {
+                        out.push_standalone(BlockKind::Table {
+                            alignments,
+                            has_header: true,
+                            rows,
+                        });
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(text) => {
+                if let Some((_, buf)) = &mut code {
+                    buf.push_str(&text);
+                } else if let Some((_, alt)) = &mut image {
+                    alt.push_str(&text);
+                } else if let Some((_, label)) = &mut link {
+                    label.push_str(&text);
+                } else {
+                    push_styled_span(
+                        &mut out.spans,
+                        text.into_string(),
+                        bold_depth > 0,
+                        italic_depth > 0,
+                        strike_depth > 0,
+                    );
+                }
+            }
+            Event::Code(text) => {
+                if let Some((_, buf)) = image.as_mut().or(link.as_mut()) {
+                    buf.push_str(&text);
+                } else {
+                    out.spans.push(InlineSpan::Code(text.into_string()));
+                }
+            }
+            Event::SoftBreak => {
+                if let Some((_, buf)) = image.as_mut().or(link.as_mut()) {
+                    buf.push(' ');
+                } else {
+                    out.spans.push(InlineSpan::Text(" ".to_owned()));
+                }
+            }
+            Event::HardBreak => out.spans.push(InlineSpan::Text("\n".to_owned())),
+            Event::Rule => out.push_standalone(BlockKind::Rule),
+            Event::TaskListMarker(done) => {
+                if let Some(item) = &mut out.item {
+                    item.marker = ListMarker::Task(done);
+                }
+            }
+            Event::Html(html) | Event::InlineHtml(html) => {
+                out.spans.push(InlineSpan::Text(html.into_string()));
+            }
+            _ => {}
+        }
+    }
+    out.flush();
+    out.blocks
+}
+
+/// Makes links of the web addresses written out in plain text.
+fn link_addresses(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
+    // The parser splits text at characters that could have been markup, such as "_".
+    let mut merged: Vec<InlineSpan> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match (merged.last_mut(), span) {
+            (Some(InlineSpan::Text(text)), InlineSpan::Text(more)) => text.push_str(&more),
+            (_, span) => merged.push(span),
+        }
+    }
+    let mut out = Vec::with_capacity(merged.len());
+    for span in merged {
+        let InlineSpan::Text(text) = span else {
+            out.push(span);
+            continue;
+        };
+        let mut rest = text.as_str();
+        while let Some(range) = web_address(rest) {
+            if range.start > 0 {
+                out.push(InlineSpan::Text(rest[..range.start].to_owned()));
+            }
+            let url = rest[range.clone()].to_owned();
+            out.push(InlineSpan::Link { label: url.clone(), url });
+            rest = &rest[range.end..];
+        }
+        if !rest.is_empty() {
+            out.push(InlineSpan::Text(rest.to_owned()));
+        }
+    }
+    out
+}
+
+/// Where the first web address in `text` is, without the punctuation of the sentence around it.
+fn web_address(text: &str) -> Option<Range<usize>> {
+    let starts = text.match_indices("http").filter(|(at, _)| {
+        !text[..*at].ends_with(char::is_alphanumeric)
+    });
+    for (start, _) in starts {
+        let address = &text[start..];
+        let Some(host) = ["https://", "http://"].iter().find_map(|s| address.strip_prefix(s)) else {
+            continue;
+        };
+        let scheme = address.len() - host.len();
+        let ends = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`');
+        let mut address = &address[..address.find(ends).unwrap_or(address.len())];
+        loop {
+            let unopened = |open, close| {
+                address.ends_with(close) && address.matches(close).count() > address.matches(open).count()
+            };
+            let outside = address.ends_with(['.', ',', ':', ';', '!', '?', '\'', '*', '…'])
+                || unopened('(', ')')
+                || unopened('[', ']')
+                || unopened('{', '}');
+            if !outside {
+                break;
+            }
+            address = &address[..address.char_indices().next_back()?.0];
+        }
+        if address.len() > scheme {
+            return Some(start..start + address.len());
+        }
+    }
+    None
+}
+
+fn push_styled_span(
+    spans: &mut Vec<InlineSpan>,
+    text: String,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+) {
+    if text.is_empty() {
+        return;
+    }
+    spans.push(if strike {
+        InlineSpan::Strikethrough(text)
+    } else if bold && italic {
+        InlineSpan::BoldItalic(text)
+    } else if bold {
+        InlineSpan::Bold(text)
+    } else if italic {
+        InlineSpan::Italic(text)
+    } else {
+        InlineSpan::Text(text)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_that_goes_on_sideways_fades_out() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+        for (width, fades) in [(10, false), (200, true)] {
+            let mut shown = 0;
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        egui::Frame::new().fill(Color32::DARK_GRAY).show(ui, |ui| {
+                            code_area(ui, "code", "x".repeat(width));
+                        });
+                    });
+                });
+                output.textures_delta.clear();
+                let is_fade = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
+                    egui::Shape::Mesh(mesh) => {
+                        mesh.calc_bounds().is_finite() && mesh.vertices.iter().any(|v| v.color.a() > 0)
+                    }
+                    _ => false,
+                };
+                shown = output.shapes.iter().filter(is_fade).count();
+            }
+            assert_eq!(shown > 0, fades, "{width}");
+        }
+    }
+
+    fn text_of(spans: &[InlineSpan]) -> String {
+        spans.iter().map(InlineSpan::text).collect()
+    }
+
+    #[test]
+    fn an_excerpt_has_the_prose_only() {
+        let text = "# Plan\n\nThe **new** `flow`:\n\n```mermaid\nA --> B\n```\n\n- one\n- [two](https://example.com)\n";
+        let mut md = CachedMarkdown::from_text(text.to_owned());
+        assert_eq!(md.excerpt(100), "Plan\nThe new flow:\n• one\n• two");
+        assert_eq!(md.excerpt(9), "Plan\nThe…");
+        md.append("\nMore.");
+        assert!(md.excerpt(100).ends_with("More."));
+    }
+
+    #[test]
+    fn inline_code_has_no_fill_behind_the_space_it_wraps_at() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let spans = [InlineSpan::Code("aaaa bbbb cccc".to_owned())];
+            let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+            let mut job = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
+            job.wrap.max_width = 70.0;
+            let wrapped = ui.painter().layout_job(job);
+            let job = without_fill_at_wraps(&wrapped).unwrap();
+            let galley = ui.painter().layout_job(job);
+            let texts = |galley: &Galley| galley.rows.iter().map(|row| row.text()).collect::<Vec<_>>();
+            assert_eq!(texts(&wrapped), texts(&galley));
+            assert!(galley.rows.len() > 1);
+            for (before, row) in wrapped.rows.iter().zip(&galley.rows).take(1) {
+                assert!(row.visuals.mesh_bounds.right() < before.visuals.mesh_bounds.right());
+            }
+            assert!(without_fill_at_wraps(&galley).is_none_or(|job| job == *galley.job));
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_row_that_starts_with_code_starts_at_its_fill() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let spans = [
+                InlineSpan::Text("aaaa bbbb ".to_owned()),
+                InlineSpan::Code("cccc".to_owned()),
+            ];
+            let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+            let mut job = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
+            job.wrap.max_width = 76.0;
+            let mut galley = ui.painter().layout_job(job);
+            align_filled_rows(&mut galley);
+            let starts: Vec<_> = galley
+                .rows
+                .iter()
+                .map(|row| (row.text(), row.pos.x + row.glyphs[0].pos.x))
+                .collect();
+            assert_eq!(starts, [("aaaa bbbb ".to_owned(), 0.0), ("cccc".to_owned(), 4.0)]);
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn web_addresses_in_text_are_links() {
+        let linked = |source: &str| {
+            let blocks = parse_markdown(source);
+            let BlockKind::Paragraph { spans } = &blocks[0].kind else {
+                panic!("expected a paragraph");
+            };
+            assert_eq!(text_of(spans), source);
+            let urls = spans.iter().filter_map(|span| match span {
+                InlineSpan::Link { url, .. } => Some(url.clone()),
+                _ => None,
+            });
+            urls.collect::<Vec<_>>()
+        };
+        assert_eq!(linked("See https://a.dev/x_y_z?q=1."), ["https://a.dev/x_y_z?q=1"]);
+        assert_eq!(linked("(http://a.dev/b_(c)), https://b.dev"), ["http://a.dev/b_(c)", "https://b.dev"]);
+        assert!(linked("xhttps://a.dev and https:// and http").is_empty());
+    }
+
+    #[test]
+    fn a_line_under_wrapped_text_leaves_out_the_space_at_the_wrap() {
+        let ctx = egui::Context::default();
+        let mut parts = Vec::new();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let job = LayoutJob::simple(
+                "aaaa bbbb cc".to_owned(),
+                FontId::monospace(10.0),
+                Color32::WHITE,
+                40.0,
+            );
+            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+            parts = row_parts(&galley, 2..12).collect();
+            let row = &galley.rows[0];
+            assert_eq!(row.glyphs.last().map(|g| g.chr), Some(' '));
+            assert_eq!(parts[0].0.left(), row.glyphs[2].pos.x);
+            assert_eq!(parts[0].0.right(), row.glyphs[3].max_x());
+            assert_eq!(row_parts(&galley, 0..2).count(), 1);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(parts.len(), 3);
+        assert!(parts.windows(2).all(|p| p[0].0.bottom() <= p[1].0.top()));
+    }
+
+    /// Each block as `indent|kind|text`.
+    fn outline(source: &str) -> Vec<String> {
+        parse_markdown(source)
+            .iter()
+            .map(|block| {
+                let (kind, text) = match &block.kind {
+                    BlockKind::Heading { level, spans } => (format!("h{level}"), text_of(spans)),
+                    BlockKind::Paragraph { spans } => ("p".to_owned(), text_of(spans)),
+                    BlockKind::CodeBlock { lang, code } => (format!("code {lang}"), code.clone()),
+                    BlockKind::Image { alt, .. } => ("img".to_owned(), alt.clone()),
+                    BlockKind::ListItem { marker, spans, .. } => {
+                        (format!("{marker:?}"), text_of(spans))
+                    }
+                    BlockKind::Table { rows, .. } => ("table".to_owned(), rows.len().to_string()),
+                    BlockKind::Rule => ("rule".to_owned(), String::new()),
+                };
+                let quote = if block.quoted { ">" } else { "" };
+                format!("{quote}{:.2}|{kind}|{text}", block.indent)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn content_after_an_item_keeps_its_indent() {
+        assert_eq!(
+            outline("- one\n\n  more\n\n  ```sh\n  ls\n  ```\n  - nested\n\nafter"),
+            [
+                "1.50|Bullet|one",
+                "1.50|p|more",
+                "1.50|code sh|ls",
+                "3.00|Bullet|nested",
+                "0.00|p|after",
+            ]
+        );
+    }
+
+    #[test]
+    fn long_ordered_lists_make_room_for_their_numbers() {
+        let items: String = (1..=10).map(|n| format!("{n}. x\n")).collect();
+        let blocks = outline(&items);
+        assert_eq!(blocks.first().map(String::as_str), Some("2.12|Number(1)|x"));
+        assert_eq!(blocks.last().map(String::as_str), Some("2.12|Number(10)|x"));
+    }
+
+    #[test]
+    fn a_quote_keeps_its_paragraphs_and_lists() {
+        assert_eq!(
+            outline("> a\n>\n> - b\n\nc"),
+            [">0.00|p|a", ">1.50|Bullet|b", "0.00|p|c"]
+        );
+    }
+
+    #[test]
+    fn task_markers_and_tables_parse() {
+        assert_eq!(
+            outline("- [x] done\n- [ ] open\n\n| a | b |\n|---|--:|\n| 1 | 2 |"),
+            ["1.50|Task(true)|done", "1.50|Task(false)|open", "0.00|table|2"]
+        );
+    }
+
+    #[test]
+    fn columns_shrink_only_when_they_must() {
+        assert_eq!(column_widths(&[50.0, 60.0], 200.0, 40.0), [50.0, 60.0]);
+        // The narrow column keeps its width; the wide ones split the rest.
+        assert_eq!(
+            column_widths(&[50.0, 400.0, 300.0], 450.0, 40.0),
+            [50.0, 200.0, 200.0]
+        );
+        // Too many columns: each stops at the minimum and the table scrolls.
+        assert_eq!(column_widths(&[90.0; 5], 200.0, 60.0), [60.0; 5]);
+    }
+
+    #[test]
+    fn line_heights_are_even() {
+        assert_eq!(line_height(15.0, 1.4), 22.0);
+        assert_eq!(line_height(12.0, 1.45), 18.0);
+    }
+}

@@ -1,0 +1,1572 @@
+//! Which workspace made what is in `/tmp` and in the `.scratch` folders of projects. Files do not
+//! record it, so entries are linked through the tool calls in the daemon's history that name them.
+
+use crate::folder_sizes::Measured;
+use crate::perf;
+use crate::places::{self, Places};
+use crate::protocol::WorkspaceDescriptor;
+use crate::session::{state_dir, write_private};
+use crate::sidebar_tree::normalize_folder_path;
+use crate::state::{AppState, ConnectionState};
+use crate::ui::widgets::single_line_summary;
+use crossbeam_channel::{Receiver, Sender};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+const TMP: &str = "/tmp";
+const SCRATCH: &str = ".scratch";
+const INDEX_FILE: &str = "scratch-links.json";
+/// Raised when more is recognised in the history, so that it is read again.
+const RULES: u32 = 1;
+/// How long after a run the next one starts while the entries are shown.
+const INTERVAL: Duration = Duration::from_secs(30);
+/// The same while they are not. What is new by then is read quickly once they are.
+const HIDDEN_INTERVAL: Duration = Duration::from_secs(300);
+/// How often a run shows what it has so far.
+const REPORT: Duration = Duration::from_secs(1);
+/// How much work may be lost when the app ends. Saving each run would write megabytes for little.
+const UNSAVED_WORK: Duration = Duration::from_secs(5);
+/// The most threads that read the history or measure folders.
+const MAX_THREADS: usize = 8;
+/// Rows of the history per query, so that none holds the daemon's log open for long.
+const PAGE: i64 = 4000;
+/// How long before an entry the command that makes it can have started.
+const LEAD_SECS: i64 = 24 * 3600;
+/// Reading a file says less about where it came from than a command that names it this much later.
+const READ_PENALTY_SECS: u64 = 600;
+/// A name with a placeholder, such as `/tmp/run-$i`, stands for entries made this soon after it.
+const TEMPLATE_SECS: u64 = 3600;
+const MIN_TEMPLATE_CHARS: usize = 4;
+/// The newest layout of each part of the daemon's database that this code was written for.
+const KNOWN_LAYOUT: [(&str, i64); 3] =
+    [("timeline", 8), ("agent_catalog", 9), ("workspace_registry", 4)];
+
+/// The tool call that says the most about an entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub agent: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// What the agent did, in one line.
+    pub action: String,
+    distance: u64,
+    /// When the entry was made.
+    born: i64,
+    /// Every other agent that named it.
+    pub others: BTreeSet<String>,
+}
+
+impl Link {
+    /// Of two that are equally close, the earlier one can have made the entry.
+    fn rank(&self) -> (u64, i64, &str, &str) {
+        (self.distance, self.at, &self.agent, &self.action)
+    }
+
+    /// Keeps the closer of two links of an entry, and the agents of both, in whatever order they
+    /// are found.
+    fn unite(&mut self, mut other: Self) {
+        if other.rank() < self.rank() {
+            std::mem::swap(self, &mut other);
+        }
+        self.others.append(&mut other.others);
+        self.others.insert(other.agent);
+        self.others.remove(&self.agent);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub path: String,
+    /// What the path is shown as: from `/tmp` or from `.scratch` on.
+    pub shown: String,
+    /// The workspace, worktree or project folder that holds the `.scratch` folder.
+    pub folder: Option<String>,
+    /// When it was made, in Unix seconds.
+    pub born: i64,
+    pub bytes: Option<u64>,
+    pub link: Option<Link>,
+    is_dir: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentName {
+    pub title: String,
+    pub cwd: String,
+    pub workspace: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceName {
+    pub title: String,
+    pub cwd: String,
+    pub archived: bool,
+}
+
+/// What a run is busy with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Progress {
+    #[default]
+    Idle,
+    /// Reads the history back to this time, in Unix seconds.
+    Reading(i64),
+    Measuring(usize),
+}
+
+/// Whom entries are from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Owner {
+    Workspace(String),
+    /// Where an agent without a workspace ran, or the folder that holds them.
+    Folder(String),
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub owner: Owner,
+    /// Positions in the listing, the largest entry first. There is at least one.
+    pub entries: Vec<usize>,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// In no order. Sorting thousands of entries takes longer than drawing a frame, so it is done
+    /// before they are passed on.
+    pub groups: Vec<Group>,
+    /// The agents in the links, archived ones included, and their workspaces.
+    pub agents: HashMap<String, AgentName>,
+    pub workspaces: HashMap<String, WorkspaceName>,
+    pub progress: Progress,
+    /// Why nothing new can be linked.
+    pub problem: Option<&'static str>,
+}
+
+impl Listing {
+    /// What the entries of a group take together. A checkout in a scratch folder can have a scratch
+    /// folder of its own, whose files the outer entry already counts.
+    pub fn total_bytes(&self, group: &[usize]) -> u64 {
+        let entries = || group.iter().map(|at| &self.entries[*at]);
+        let paths: HashSet<&str> = entries().map(|entry| entry.path.as_str()).collect();
+        let is_counted = |entry: &&Entry| {
+            let path = entry.path.as_str();
+            let can_be_inside = entry.folder.is_some()
+                && (path.starts_with("/tmp/") || path.matches("/.scratch/").count() > 1);
+            !can_be_inside || !path.match_indices('/').any(|(at, _)| paths.contains(&path[..at]))
+        };
+        entries().filter(is_counted).filter_map(|entry| entry.bytes).sum()
+    }
+
+    fn owner_of(&self, entry: &Entry, worktrees: &HashMap<String, String>) -> Owner {
+        if let Some(link) = &entry.link {
+            let agent = self.agents.get(&link.agent);
+            let workspace = agent.and_then(|agent| agent.workspace.as_ref());
+            return match workspace.filter(|id| self.workspaces.contains_key(*id)) {
+                Some(id) => Owner::Workspace(id.clone()),
+                None => Owner::Folder(agent.map_or_else(String::new, |agent| agent.cwd.clone())),
+            };
+        }
+        match &entry.folder {
+            Some(folder) => match worktrees.get(folder) {
+                Some(id) => Owner::Workspace(id.clone()),
+                None => Owner::Folder(folder.clone()),
+            },
+            None => Owner::Unknown,
+        }
+    }
+
+    /// Sorts the entries into groups. `worktrees` are those that one workspace has for itself.
+    fn group(&mut self, worktrees: &HashMap<String, String>) {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut by_owner: HashMap<Owner, usize> = HashMap::new();
+        // Thousands of entries share a few agents and folders.
+        let mut by_source: HashMap<(Option<&str>, Option<&str>), usize> = HashMap::new();
+        for (at, entry) in self.entries.iter().enumerate() {
+            let agent = entry.link.as_ref().map(|link| link.agent.as_str());
+            let folder = entry.folder.as_deref().filter(|_| agent.is_none());
+            let group = *by_source.entry((agent, folder)).or_insert_with(|| {
+                let owner = self.owner_of(entry, worktrees);
+                *by_owner.entry(owner.clone()).or_insert_with(|| {
+                    groups.push(Group { owner, entries: Vec::new(), bytes: 0 });
+                    groups.len() - 1
+                })
+            });
+            groups[group].entries.push(at);
+        }
+        for group in &mut groups {
+            group.bytes = self.total_bytes(&group.entries);
+            group.entries.sort_by_key(|at| {
+                let entry = &self.entries[*at];
+                std::cmp::Reverse((entry.bytes, entry.born))
+            });
+        }
+        self.groups = groups;
+    }
+}
+
+/// The worktrees that one workspace has for itself, with its id. What nothing links there is from
+/// that workspace. In the folder of the project it can be from an earlier one.
+fn own_worktrees(state: &AppState) -> HashMap<String, String> {
+    let is_worktree = |workspace: &WorkspaceDescriptor| {
+        let project = workspace.project_root_path.as_deref().map(normalize_folder_path);
+        project.is_some_and(|project| project != normalize_folder_path(workspace.directory()))
+    };
+    let mut owners: HashMap<String, Option<&str>> = HashMap::new();
+    for (id, workspace) in state.workspaces.iter().filter(|(_, w)| is_worktree(w)) {
+        let owner = owners.entry(normalize_folder_path(workspace.directory()));
+        owner.and_modify(|owner| *owner = None).or_insert(Some(id));
+    }
+    let owned = |(folder, id): (String, Option<&str>)| Some((folder, id?.to_owned()));
+    owners.into_iter().filter_map(owned).collect()
+}
+
+struct Run {
+    listings: Receiver<Listing>,
+    stop: Arc<AtomicBool>,
+}
+
+/// Lists and links entries. The first run reads the whole history, so it does not wait until they
+/// are shown.
+#[derive(Default)]
+pub struct Scratch {
+    latest: Option<Listing>,
+    /// Counts the listings.
+    pub revision: u64,
+    run: Option<Run>,
+    ended: Option<Instant>,
+    /// Held by the run.
+    store: Arc<Mutex<Store>>,
+}
+
+impl Scratch {
+    /// `None` before the first look.
+    pub fn listing(&self) -> Option<&Listing> {
+        self.latest.as_ref()
+    }
+
+    /// Takes the newest listing, and starts a run when the last one is old. Call it on every frame
+    /// while the daemon runs on this computer, and [`Self::stop`] on others.
+    pub fn update(&mut self, state: &AppState, ctx: &egui::Context, shown: bool) {
+        if let Some(run) = &self.run {
+            loop {
+                match run.listings.try_recv() {
+                    Ok(listing) => {
+                        self.latest = Some(listing);
+                        self.revision += 1;
+                    }
+                    // A run that was told to stop still has to save what it read.
+                    Err(crossbeam_channel::TryRecvError::Empty) => return,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => break,
+                }
+            }
+            let stopped = run.stop.load(Ordering::Relaxed);
+            self.run = None;
+            self.ended = (!stopped).then(Instant::now);
+        }
+        if let Some(rest) = self.rest(shown) {
+            ctx.request_repaint_after(rest);
+            return;
+        }
+        let (tx, listings) = crossbeam_channel::bounded(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            tx,
+            untaken: listings.clone(),
+            stop: Arc::clone(&stop),
+            ctx: ctx.clone(),
+            home: std::env::home_dir().unwrap_or_default(),
+            worktrees: own_worktrees(state),
+            shown,
+        };
+        let places = places::places(state);
+        let server = match &state.connection {
+            ConnectionState::Connected(info) => Some(info.server_id.clone()),
+            _ => None,
+        };
+        let (store, ctx) = (Arc::clone(&self.store), ctx.clone());
+        let spawned = std::thread::Builder::new().name("paseo-scratch".into()).spawn(move || {
+            let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+            worker.run(&mut store, places, server.as_deref());
+            drop(worker);
+            // The end of a run is noticed on a frame.
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.run = Some(Run { listings, stop }),
+            Err(error) => {
+                log::warn!("cannot list scratch files: {error}");
+                self.ended = Some(Instant::now());
+            }
+        }
+    }
+
+    /// How long until the next run.
+    fn rest(&self, shown: bool) -> Option<Duration> {
+        let interval = if shown { INTERVAL } else { HIDDEN_INTERVAL };
+        self.ended.and_then(|at| interval.checked_sub(at.elapsed()))
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(run) = &self.run {
+            run.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set(&mut self, mut listing: Listing, worktrees: &[(&str, &str)]) {
+        let own = |(folder, id): &(&str, &str)| ((*folder).to_owned(), (*id).to_owned());
+        listing.group(&worktrees.iter().map(own).collect());
+        self.latest = Some(listing);
+        self.revision += 1;
+    }
+}
+
+/// What earlier runs found out. Commands can hold secrets, so the file is private.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Index {
+    rules: u32,
+    server: String,
+    /// The rows that were read: those after `low`, up to `high`.
+    low: i64,
+    high: i64,
+    /// When `high` was reached, in Unix seconds.
+    read_at: i64,
+    /// The `.scratch` folders that were listed by then.
+    roots: BTreeSet<String>,
+    links: HashMap<String, Link>,
+    sizes: HashMap<String, Measured>,
+}
+
+impl Index {
+    fn load(server: &str) -> Self {
+        let text = state_dir().and_then(|dir| std::fs::read(dir.join(INDEX_FILE)).ok());
+        let index = text.and_then(|text| serde_json::from_slice::<Self>(&text).ok());
+        let is_usable = |index: &Self| index.server == server && index.rules == RULES;
+        index.filter(is_usable).unwrap_or_else(|| Self {
+            rules: RULES,
+            server: server.to_owned(),
+            ..Self::default()
+        })
+    }
+
+    /// Drops what is about entries that are gone, or that another one with the same path replaced.
+    fn keep_only(&mut self, entries: &[Entry]) {
+        let born: HashMap<&str, i64> = entries.iter().map(|e| (e.path.as_str(), e.born)).collect();
+        self.links.retain(|path, link| born.get(path.as_str()) == Some(&link.born));
+        self.sizes.retain(|path, _| born.contains_key(path.as_str()));
+    }
+
+    fn save(&self) {
+        // What is found out without a daemon must not replace what is known about the last one.
+        if self.server.is_empty() {
+            return;
+        }
+        let (Some(dir), Ok(text)) = (state_dir(), serde_json::to_vec(self)) else {
+            return;
+        };
+        if let Err(error) = write_private(&dir, INDEX_FILE, &text) {
+            log::warn!("cannot save which workspace made what: {error}");
+        }
+    }
+}
+
+/// What is known, kept from run to run.
+#[derive(Default)]
+struct Store {
+    index: Index,
+    /// How long it took to find out what is not saved yet.
+    unsaved: Duration,
+}
+
+impl Store {
+    /// Loads the index of another daemon. Without one, the last index is kept for when it is back.
+    fn turn_to(&mut self, server: Option<&str>) {
+        let server = server.unwrap_or(&self.index.server);
+        if self.index.rules != RULES || self.index.server != server {
+            *self = Self { index: Index::load(server), unsaved: Duration::ZERO };
+        }
+    }
+
+    /// Counts the time since `began`, and saves when much would be lost.
+    fn worked(&mut self, began: &mut Instant) {
+        self.unsaved += began.elapsed();
+        *began = Instant::now();
+        if self.unsaved >= UNSAVED_WORK {
+            self.index.save();
+            self.unsaved = Duration::ZERO;
+        }
+    }
+}
+
+/// Does `work` for each number below `count` on a few threads, each with a state of its own, and
+/// passes the results on as they come, until `each` returns false.
+fn spread<S, T: Send>(
+    count: usize,
+    state: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> T + Sync,
+    mut each: impl FnMut(usize, T) -> bool,
+) {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let threads = (cores / 4).clamp(1, MAX_THREADS).min(count);
+    let next = AtomicUsize::new(0);
+    let (tx, results) = crossbeam_channel::bounded(threads);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let (tx, next, state, work) = (tx.clone(), &next, &state, &work);
+            let run = move || {
+                let mut own = state();
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    if at >= count || tx.send((at, work(&mut own, at))).is_err() {
+                        return;
+                    }
+                }
+            };
+            let thread = std::thread::Builder::new().name("paseo-scratch".into());
+            if let Err(error) = thread.spawn_scoped(scope, run) {
+                log::warn!("cannot start a thread for scratch files: {error}");
+            }
+        }
+        drop(tx);
+        // Leaving the loop drops the receiver, which ends the threads.
+        for (at, result) in results {
+            if !each(at, result) {
+                break;
+            }
+        }
+    });
+}
+
+/// Rows after the first number, up to the second.
+type Page = (i64, i64);
+
+struct Worker {
+    tx: Sender<Listing>,
+    /// To take back a listing that no frame has picked up when there is a newer one.
+    untaken: Receiver<Listing>,
+    stop: Arc<AtomicBool>,
+    ctx: egui::Context,
+    home: PathBuf,
+    worktrees: HashMap<String, String>,
+    /// Whether the entries were shown when the run started.
+    shown: bool,
+}
+
+impl Worker {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn send(&self, listing: &Listing) {
+        let mut listing = listing.clone();
+        listing.group(&self.worktrees);
+        let _ = self.untaken.try_recv();
+        let _ = self.tx.try_send(listing);
+        self.ctx.request_repaint();
+    }
+
+    fn run(&self, store: &mut Store, places: Places, server: Option<&str>) {
+        perf::lower_worker_thread_priority();
+        let mut began = Instant::now();
+        store.turn_to(server);
+        let mut listing = Listing {
+            entries: list_entries(&places::with_worktrees(places)),
+            ..Listing::default()
+        };
+        store.index.keep_only(&listing.entries);
+        for entry in &mut listing.entries {
+            entry.link = store.index.links.get(&entry.path).cloned();
+            if entry.is_dir {
+                entry.bytes = store.index.sizes.get(&entry.path).map(|size| size.bytes);
+            }
+        }
+        match History::open(server) {
+            Ok(history) => {
+                if let Err(error) = self.link(&history, &mut store.index, &mut listing) {
+                    log::warn!("cannot read the history of the daemon: {error}");
+                    listing.problem = Some("Paseo's history could not be read.");
+                }
+                store.worked(&mut began);
+            }
+            Err(problem) => {
+                listing.problem = Some(problem);
+                // The names of their agents and workspaces are in the history.
+                listing.entries.iter_mut().for_each(|entry| entry.link = None);
+                self.send(&listing);
+            }
+        }
+        self.measure(store, &mut listing);
+        listing.progress = Progress::Idle;
+        self.send(&listing);
+    }
+
+    /// Reads what is new in the history, then what is older, as far back as the oldest entry.
+    fn link(
+        &self,
+        history: &History,
+        index: &mut Index,
+        listing: &mut Listing,
+    ) -> rusqlite::Result<()> {
+        history.link_sessions(&mut listing.entries)?;
+        history.read_names(listing)?;
+        self.send(listing);
+
+        let newest = history.newest_row()?;
+        let roots: BTreeSet<String> = listing.entries.iter().filter_map(|e| e.folder.clone()).collect();
+        // What was already there in a folder that is new to the index has not been looked for.
+        let missed = listing.entries.iter().any(|entry| {
+            let root = entry.folder.as_ref().filter(|root| !index.roots.contains(*root));
+            root.is_some() && entry.born < index.read_at
+        });
+        if newest < index.high || index.high == 0 {
+            (index.low, index.high) = (newest, newest);
+        } else if missed {
+            index.low = index.high;
+        }
+        let started = jiff::Timestamp::now().as_second();
+        let names = Names::new(&self.home, &listing.entries);
+        // Commands of the last page may have gone on to make something since.
+        let mut from = (index.high - PAGE).max(index.low);
+        let mut newer: Vec<Page> = Vec::new();
+        while from < newest {
+            newer.push((from, (from + PAGE).min(newest)));
+            from += PAGE;
+        }
+        self.read(history, &names, &newer, i64::MIN, index, listing)?;
+        if self.stopped() {
+            return Ok(());
+        }
+        (index.read_at, index.roots) = (started, roots);
+        history.read_names(listing)?;
+        self.send(listing);
+
+        let oldest = listing.entries.iter().map(|entry| entry.born).min().unwrap_or(started);
+        let mut to = index.low;
+        let mut older: Vec<Page> = Vec::new();
+        while to > 0 {
+            older.push(((to - PAGE).max(0), to));
+            to -= PAGE;
+        }
+        self.read(history, &names, &older, oldest - LEAD_SECS, index, listing)?;
+        history.read_names(listing)
+    }
+
+    /// Reads `pages`, which follow on what is read already, up to one from before `since`.
+    fn read<'a>(
+        &self,
+        history: &History,
+        names: &'a Names,
+        pages: &[Page],
+        since: i64,
+        index: &mut Index,
+        listing: &mut Listing,
+    ) -> rusqlite::Result<()> {
+        let (file, enough) = (history.file.as_path(), AtomicBool::new(false));
+        let read = |reader: &mut Option<Reader<'a>>, at: usize| {
+            if self.stopped() || enough.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let reader = match reader {
+                Some(reader) => reader,
+                none => none.insert(Reader::open(file, names)?),
+            };
+            let (from, to) = pages[at];
+            let time = reader.history.time_of(to)?;
+            if time.is_some_and(|time| time < since) {
+                enough.store(true, Ordering::Relaxed);
+                return Ok(None);
+            }
+            Ok(Some((time, reader.read(from, to)?)))
+        };
+        let mut done = vec![false; pages.len()];
+        let (mut reached, mut reported, mut result) = (0, Instant::now(), Ok(()));
+        spread(pages.len(), || None, read, |at, page| {
+            let (time, links) = match page {
+                Ok(Some(page)) => page,
+                Ok(None) => return true,
+                Err(error) => {
+                    result = Err(error);
+                    return false;
+                }
+            };
+            for (entry, link) in links {
+                let entry = &mut listing.entries[entry];
+                let known = index.links.entry(entry.path.clone());
+                known.and_modify(|old| old.unite(link.clone())).or_insert_with(|| link.clone());
+                match &mut entry.link {
+                    Some(old) => old.unite(link),
+                    none => *none = Some(link),
+                }
+            }
+            done[at] = true;
+            // A run that is stopped goes on from here, so no page may be missing before it.
+            while done.get(reached) == Some(&true) {
+                index.low = index.low.min(pages[reached].0);
+                index.high = index.high.max(pages[reached].1);
+                reached += 1;
+            }
+            if reported.elapsed() >= REPORT {
+                if let Some(time) = time {
+                    listing.progress = Progress::Reading(time);
+                }
+                if let Err(error) = history.read_names(listing) {
+                    result = Err(error);
+                    return false;
+                }
+                self.send(listing);
+                reported = Instant::now();
+            }
+            true
+        });
+        result
+    }
+
+    /// Measures the folders whose size is not known, and while they are shown also those whose
+    /// size is old.
+    fn measure(&self, store: &mut Store, listing: &mut Listing) {
+        perf::make_thread_idle();
+        let now = jiff::Timestamp::now().as_second();
+        let is_due = |entry: &&(usize, &Entry)| {
+            let size = store.index.sizes.get(&entry.1.path);
+            entry.1.is_dir && size.is_none_or(|size| self.shown && size.is_due(now))
+        };
+        let mut due: Vec<_> = listing.entries.iter().enumerate().filter(|e| is_due(&e)).collect();
+        // Sizes that are not known yet go first.
+        due.sort_by_key(|(_, entry)| (entry.bytes.is_some(), std::cmp::Reverse(entry.born)));
+        let due: Vec<_> = due.into_iter().map(|(at, entry)| (at, entry.path.clone())).collect();
+        let measure = |(): &mut (), at: usize| {
+            let began = Instant::now();
+            let bytes = size_of(Path::new(&due[at].1), &self.stop)?;
+            Some((bytes, i64::try_from(began.elapsed().as_secs()).unwrap_or(i64::MAX)))
+        };
+        let (mut left, mut began, mut reported) = (due.len(), Instant::now(), Instant::now());
+        spread(due.len(), || (), measure, |at, size| {
+            let Some((bytes, took_secs)) = size else {
+                return false;
+            };
+            let (entry, path) = &due[at];
+            let at = jiff::Timestamp::now().as_second();
+            store.index.sizes.insert(path.clone(), Measured { bytes, at, took_secs });
+            listing.entries[*entry].bytes = Some(bytes);
+            left -= 1;
+            if reported.elapsed() >= REPORT {
+                listing.progress = Progress::Measuring(left);
+                self.send(listing);
+                store.worked(&mut began);
+                reported = Instant::now();
+            }
+            true
+        });
+        store.worked(&mut began);
+    }
+}
+
+/// Bytes on the disk and what identifies a file with several names. `None` when it belongs to
+/// another user.
+#[cfg(target_os = "linux")]
+fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: the call takes nothing and cannot fail.
+    let me = unsafe { libc::getuid() };
+    let shared = !meta.is_dir() && meta.nlink() > 1;
+    (meta.uid() == me).then(|| (meta.blocks() * 512, shared.then(|| (meta.dev(), meta.ino()))))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
+    Some((meta.len(), None))
+}
+
+/// What a folder and everything in it take on the disk. `None` when stopped.
+fn size_of(folder: &Path, stop: &AtomicBool) -> Option<u64> {
+    let (mut bytes, mut counted, mut left) = (0, HashSet::new(), vec![folder.to_owned()]);
+    while let Some(folder) = left.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if let Some((size, shared)) = own_use(&meta)
+                && shared.is_none_or(|id| counted.insert(id))
+            {
+                bytes += size;
+            }
+            if meta.is_dir() {
+                left.push(entry.path());
+            }
+        }
+    }
+    Some(bytes)
+}
+
+fn unix_secs(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
+    let since = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_secs()).ok()
+}
+
+/// Adds what `dir` holds, and shows it below `shown`.
+fn list_into(entries: &mut Vec<Entry>, dir: &Path, shown: &str, folder: Option<&str>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let (Ok(meta), Some(name), Some(text)) =
+            (entry.metadata(), path.file_name(), path.to_str())
+        else {
+            continue;
+        };
+        let Some((bytes, _)) = own_use(&meta) else {
+            continue;
+        };
+        let born = unix_secs(meta.created()).or_else(|| unix_secs(meta.modified()));
+        entries.push(Entry {
+            shown: format!("{shown}/{}", name.to_string_lossy()),
+            path: text.to_owned(),
+            folder: folder.map(str::to_owned),
+            born: born.unwrap_or_default(),
+            bytes: (!meta.is_dir()).then_some(bytes),
+            link: None,
+            is_dir: meta.is_dir(),
+        });
+    }
+}
+
+/// Everything of this user in `/tmp`, and in `.scratch` of every place.
+fn list_entries(places: &Places) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let tmp = Path::new(TMP).canonicalize().unwrap_or_else(|_| TMP.into());
+    list_into(&mut entries, &tmp, TMP, None);
+    // Claude Code keeps one folder per session in `claude-<user>/<folder>/`.
+    let is_claude = |entry: &Entry| {
+        let user = entry.shown.strip_prefix("/tmp/claude-");
+        entry.is_dir && user.is_some_and(|user| user.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let (claude, mut entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(is_claude);
+    for claude in claude {
+        let mut folders = Vec::new();
+        list_into(&mut folders, Path::new(&claude.path), &claude.shown, None);
+        for folder in folders {
+            if folder.is_dir {
+                list_into(&mut entries, Path::new(&folder.path), &folder.shown, None);
+            } else {
+                entries.push(folder);
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    for folder in places.keys() {
+        if let Ok(dir) = Path::new(folder).join(SCRATCH).canonicalize()
+            && seen.insert(dir.clone())
+        {
+            list_into(&mut entries, &dir, SCRATCH, Some(folder));
+        }
+    }
+    entries
+}
+
+/// A tool call as the daemon keeps it. Its output is left out, since what it shows need not be
+/// what it made.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Call {
+    timestamp: String,
+    item: CallItem,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CallItem {
+    name: String,
+    detail: Detail,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Detail {
+    #[serde(rename = "type")]
+    kind: String,
+    command: Value,
+    cwd: Value,
+    file_path: Value,
+    /// What was written, or for a call that reads, what was read.
+    content: Value,
+    new_string: Value,
+    input: Value,
+}
+
+fn push_strings<'a>(value: &'a Value, texts: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => texts.push(text),
+        Value::Array(values) => values.iter().for_each(|value| push_strings(value, texts)),
+        Value::Object(values) => values.values().for_each(|value| push_strings(value, texts)),
+        _ => {}
+    }
+}
+
+impl Call {
+    fn texts(&self) -> Vec<&str> {
+        let detail = &self.item.detail;
+        let mut texts = Vec::new();
+        for value in [&detail.file_path, &detail.command, &detail.cwd, &detail.new_string, &detail.input] {
+            push_strings(value, &mut texts);
+        }
+        if detail.kind != "read" {
+            push_strings(&detail.content, &mut texts);
+        }
+        texts
+    }
+
+    /// What the agent did, in one line.
+    fn action(&self) -> String {
+        let mut texts = Vec::new();
+        push_strings(&self.item.detail.command, &mut texts);
+        let command = texts.join(" ");
+        if !command.trim().is_empty() {
+            // Where a command runs says less than what follows.
+            let mut command = command.trim();
+            if command.starts_with("cd ")
+                && let Some((_, rest)) = command.split_once(['\n', ';']).into_iter()
+                    .chain(command.split_once("&&"))
+                    .min_by_key(|(folder, _)| folder.len())
+                && !rest.trim().is_empty()
+            {
+                command = rest.trim();
+            }
+            return single_line_summary(command, 200);
+        }
+        let verb = match self.item.detail.kind.as_str() {
+            "read" => "Read",
+            "write" => "Write",
+            "edit" => "Edit",
+            _ => self.item.name.as_str(),
+        };
+        let file = self.item.detail.file_path.as_str().unwrap_or_default();
+        single_line_summary(&format!("{verb} {file}"), 200)
+    }
+}
+
+/// What the entries are called.
+struct Names {
+    home: String,
+    tmp: String,
+    /// The position of each entry and when it was made, by its path.
+    entries: BTreeMap<String, (usize, i64)>,
+}
+
+impl Names {
+    fn new(home: &Path, entries: &[Entry]) -> Self {
+        let tmp = Path::new(TMP).canonicalize().unwrap_or_else(|_| TMP.into());
+        let entries = entries.iter().enumerate();
+        Self {
+            home: home.to_string_lossy().into_owned(),
+            tmp: tmp.to_string_lossy().into_owned(),
+            entries: entries.map(|(at, e)| (e.path.clone(), (at, e.born))).collect(),
+        }
+    }
+
+    /// `word` as an absolute path.
+    fn absolute(&self, word: &str, cwd: &str) -> String {
+        match word.strip_prefix("~/").or_else(|| word.strip_prefix("$HOME/")) {
+            Some(rest) => format!("{}/{rest}", self.home),
+            None if word.starts_with('/') => format!("/{}", word.trim_start_matches('/')),
+            None => format!("{cwd}/{word}"),
+        }
+    }
+
+    /// Adds the entry that `path` is, or is in.
+    fn find(&self, path: &str, at: i64, named: &mut BTreeMap<usize, i64>) {
+        let placeholder = path.find(['$', '{', '*', '?']).into_iter().chain(path.find("XXX")).min();
+        let Some(end) = placeholder else {
+            let within = path.match_indices('/').map(|(at, _)| &path[..at]).chain([path]);
+            named.extend(within.filter_map(|path| self.entries.get(path).copied()));
+            return;
+        };
+        let start = &path[..end];
+        let Some((folder, name)) = start.rsplit_once('/') else {
+            return;
+        };
+        self.find(folder, at, named);
+        // A pattern can only match what is already there.
+        if path[end..].starts_with(['*', '?']) || name.len() < MIN_TEMPLATE_CHARS {
+            return;
+        }
+        let from = (std::ops::Bound::Included(start), std::ops::Bound::Unbounded);
+        let alike = self.entries.range::<str, _>(from);
+        for (path, (entry, born)) in alike.take_while(|(path, _)| path.starts_with(start)) {
+            if !path[end..].contains('/') && born.abs_diff(at) < TEMPLATE_SECS {
+                named.insert(*entry, *born);
+            }
+        }
+    }
+}
+
+/// Whether names without a folder are entries there.
+fn holds_entries(cwd: &str) -> bool {
+    cwd == TMP || cwd.ends_with("/.scratch")
+}
+
+/// Whether `text` can name an entry from outside the folders that hold them.
+fn can_name(text: &str) -> bool {
+    text.contains("/tmp") || text.contains(".scratch")
+}
+
+/// Finds the entries that tool calls name.
+struct Linker<'a> {
+    names: &'a Names,
+    /// `.scratch` folders as written, with links followed.
+    resolved: HashMap<String, Option<String>>,
+    /// By the position of the entry.
+    links: HashMap<usize, Link>,
+}
+
+impl<'a> Linker<'a> {
+    fn new(names: &'a Names) -> Self {
+        Self { names, resolved: HashMap::new(), links: HashMap::new() }
+    }
+
+    /// `path` with the links to its scratch folder followed, when it is in one.
+    fn resolve(&mut self, path: &str) -> Option<String> {
+        if let Some((before, rest)) = path.split_once("/.scratch/") {
+            let resolved = self.resolved.entry(before.to_owned()).or_insert_with_key(|folder| {
+                let real = Path::new(folder).join(SCRATCH).canonicalize().ok()?;
+                real.to_str().map(str::to_owned)
+            });
+            return Some(format!("{}/{rest}", resolved.as_ref()?));
+        }
+        Some(format!("{}/{}", self.names.tmp, path.strip_prefix("/tmp/")?))
+    }
+
+    /// Adds the entries that `text` names. It is read as a shell would, so that names after `cd`
+    /// are found too.
+    fn find_all(&mut self, text: &str, cwd: &str, at: i64, named: &mut BTreeMap<usize, i64>) {
+        if !holds_entries(cwd) && !can_name(text) {
+            return;
+        }
+        let mut cwd = cwd.to_owned();
+        let mut after_cd = false;
+        let ends_word = |c: char| c.is_whitespace() || "\"'`=:;,|&<>()[]\\".contains(c);
+        for word in text.split(ends_word) {
+            let word = word.trim_start_matches(['@', '-']).trim_end_matches(['.', '/']);
+            if word.is_empty() {
+                continue;
+            }
+            if after_cd {
+                cwd = self.names.absolute(word, &cwd);
+            }
+            after_cd = word == "cd";
+            let is_name =
+                holds_entries(&cwd) && word.len() >= 4 && word.contains(['.', '-', '_', '/']);
+            if (is_name || word.contains("tmp/") || word.contains(".scratch/"))
+                && let Some(path) = self.resolve(&self.names.absolute(word, &cwd))
+            {
+                self.names.find(&path, at, named);
+            }
+        }
+    }
+
+    fn add(&mut self, agent: &Agent, call: &Call) {
+        let Ok(at) = call.timestamp.parse::<jiff::Timestamp>() else {
+            return;
+        };
+        let at = at.as_second();
+        let cwd = call.item.detail.cwd.as_str().filter(|cwd| cwd.starts_with('/'));
+        let cwd = cwd.unwrap_or(&agent.cwd).trim_end_matches('/');
+        let mut named = BTreeMap::new();
+        for text in call.texts() {
+            self.find_all(text, cwd, at, &mut named);
+        }
+        if named.is_empty() {
+            return;
+        }
+        let penalty = if call.item.detail.kind == "read" { READ_PENALTY_SECS } else { 0 };
+        let action = call.action();
+        for (entry, born) in named {
+            let link = Link {
+                agent: agent.id.clone(),
+                at,
+                action: action.clone(),
+                distance: born.abs_diff(at).saturating_add(penalty),
+                born,
+                others: BTreeSet::new(),
+            };
+            match self.links.entry(entry) {
+                std::collections::hash_map::Entry::Occupied(old) => old.into_mut().unite(link),
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(link);
+                }
+            }
+        }
+    }
+}
+
+struct Agent {
+    id: String,
+    cwd: String,
+}
+
+/// Finds links in the history on one thread.
+struct Reader<'a> {
+    history: History,
+    /// The agent of each scope of the timeline.
+    agents: HashMap<i64, Option<Agent>>,
+    linker: Linker<'a>,
+}
+
+impl<'a> Reader<'a> {
+    fn open(file: &Path, names: &'a Names) -> rusqlite::Result<Self> {
+        let history = History { db: History::connect(file)?, file: file.to_owned() };
+        Ok(Self { history, agents: HashMap::new(), linker: Linker::new(names) })
+    }
+
+    /// The links in the tool calls of the rows after `from`, up to `to`.
+    fn read(&mut self, from: i64, to: i64) -> rusqlite::Result<HashMap<usize, Link>> {
+        // Most of the time went to searching the rows in SQL, so that is done here.
+        let mut query = self.history.db.prepare_cached(
+            "SELECT scope_id, row FROM timeline_rows
+             WHERE rowid > ?1 AND rowid <= ?2 AND item_type = 'tool_call'",
+        )?;
+        let mut rows = query.query(params![from, to])?;
+        while let Some(row) = rows.next()? {
+            let scope = row.get(0)?;
+            let agent = match self.agents.entry(scope) {
+                std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(self.history.agent_of(scope)?)
+                }
+            };
+            let Some(agent) = agent else { continue };
+            let text = row.get_ref(1)?.as_str()?;
+            if (can_name(text) || holds_entries(&agent.cwd))
+                && let Ok(call) = serde_json::from_str(text)
+            {
+                self.linker.add(agent, &call);
+            }
+        }
+        Ok(std::mem::take(&mut self.linker.links))
+    }
+}
+
+/// The database of the daemon on this computer, opened for reading.
+struct History {
+    db: Connection,
+    file: PathBuf,
+}
+
+impl History {
+    fn open(server: Option<&str>) -> Result<Self, &'static str> {
+        const MISSING: &str = "This daemon keeps no history on this computer.";
+        let home = places::paseo_home().ok_or(MISSING)?;
+        let id = std::fs::read_to_string(home.join("server-id")).map_err(|_| MISSING)?;
+        if server != Some(id.trim()) {
+            return Err(MISSING);
+        }
+        Self::open_file(&home.join("paseo.db"))
+    }
+
+    fn open_file(path: &Path) -> Result<Self, &'static str> {
+        const UNREADABLE: &str = "Paseo's history could not be read.";
+        let unreadable = |error: rusqlite::Error| {
+            log::warn!("cannot open the history of the daemon: {error}");
+            UNREADABLE
+        };
+        let db = Self::connect(path).map_err(unreadable)?;
+        for (module, known) in KNOWN_LAYOUT {
+            let query = "SELECT min_reader_version FROM schema_versions WHERE module = ?1";
+            let needed = db.query_row(query, [module], |row| row.get::<_, i64>(0));
+            if needed.map_err(unreadable)? > known {
+                return Err("This version of Paseo keeps its history in a form that is not known here.");
+            }
+        }
+        Ok(Self { db, file: path.to_owned() })
+    }
+
+    fn connect(path: &Path) -> rusqlite::Result<Connection> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        Ok(db)
+    }
+
+    fn newest_row(&self) -> rusqlite::Result<i64> {
+        self.db.query_row("SELECT coalesce(max(rowid), 0) FROM timeline_rows", [], |row| row.get(0))
+    }
+
+    /// The time of the first row from `row` on, in Unix seconds.
+    fn time_of(&self, row: i64) -> rusqlite::Result<Option<i64>> {
+        let query = "SELECT json_extract(row, '$.timestamp') FROM timeline_rows
+                     WHERE rowid >= ?1 ORDER BY rowid LIMIT 1";
+        let time = self.db.query_row(query, [row], |row| row.get::<_, Option<String>>(0));
+        let time = time.optional()?.flatten();
+        Ok(time.and_then(|time| Some(time.parse::<jiff::Timestamp>().ok()?.as_second())))
+    }
+
+    /// The agent of a scope of the timeline.
+    fn agent_of(&self, scope: i64) -> rusqlite::Result<Option<Agent>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT s.agent_id, json_extract(a.record, '$.cwd') FROM timeline_scopes s
+             LEFT JOIN agent_catalog_records a ON a.id = s.agent_id WHERE s.id = ?1",
+        )?;
+        let agent = query.query_row([scope], |row| {
+            let cwd: Option<String> = row.get(1)?;
+            Ok(Agent { id: row.get(0)?, cwd: cwd.unwrap_or_default() })
+        });
+        agent.optional()
+    }
+
+    /// Links the folders that are named after a session of Claude Code.
+    fn link_sessions(&self, entries: &mut [Entry]) -> rusqlite::Result<()> {
+        let mut query = self.db.prepare_cached(
+            "SELECT a.id FROM agent_catalog_provider_handles h
+             JOIN agent_catalog_records a ON a.position = h.position
+             WHERE h.provider = 'claude' AND h.handle = ?1 ORDER BY h.previous LIMIT 1",
+        )?;
+        for entry in entries.iter_mut().filter(|e| e.shown.starts_with("/tmp/claude-")) {
+            let session = entry.path.rsplit('/').next().unwrap_or_default();
+            let agent = query.query_row([session], |row| row.get::<_, String>(0)).optional()?;
+            if let Some(agent) = agent {
+                let mut link = Link {
+                    agent,
+                    at: entry.born,
+                    action: "Session files of Claude Code".into(),
+                    distance: 0,
+                    born: entry.born,
+                    others: BTreeSet::new(),
+                };
+                if let Some(named) = entry.link.take() {
+                    link.unite(named);
+                }
+                entry.link = Some(link);
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks up the agents in the links, and their workspaces.
+    fn read_names(&self, listing: &mut Listing) -> rusqlite::Result<()> {
+        let mut agent_query = self.db.prepare_cached(
+            "SELECT json_extract(record, '$.title'), json_extract(record, '$.cwd'), workspace_id
+             FROM agent_catalog_records WHERE id = ?1",
+        )?;
+        let mut workspace_query = self.db.prepare_cached(
+            "SELECT coalesce(json_extract(record, '$.title'), json_extract(record, '$.displayName')),
+                    cwd, coalesce(json_extract(record, '$.archivedAt'), '') <> ''
+             FROM workspace_registry_records WHERE id = ?1",
+        )?;
+        let text = |row: &rusqlite::Row<'_>, at: usize| {
+            row.get::<_, Option<String>>(at).map(Option::unwrap_or_default)
+        };
+        for link in listing.entries.iter().filter_map(|entry| entry.link.as_ref()) {
+            for id in link.others.iter().chain([&link.agent]) {
+                if listing.agents.contains_key(id) {
+                    continue;
+                }
+                let name = agent_query.query_row([id], |row| {
+                    let workspace = Some(text(row, 2)?).filter(|id| !id.is_empty());
+                    Ok(AgentName { title: text(row, 0)?, cwd: text(row, 1)?, workspace })
+                });
+                let name = name.optional()?.unwrap_or_default();
+                if let Some(id) = &name.workspace
+                    && !listing.workspaces.contains_key(id)
+                {
+                    let workspace = workspace_query.query_row([id], |row| {
+                        Ok(WorkspaceName { title: text(row, 0)?, cwd: text(row, 1)?, archived: row.get(2)? })
+                    });
+                    if let Some(workspace) = workspace.optional()? {
+                        listing.workspaces.insert(id.clone(), workspace);
+                    }
+                }
+                listing.agents.insert(id.clone(), name);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub fn unlinked(path: &str, bytes: u64, folder: Option<&str>) -> Entry {
+    Entry {
+        path: path.into(),
+        shown: path.into(),
+        folder: folder.map(str::to_owned),
+        born: 0,
+        bytes: Some(bytes),
+        link: None,
+        is_dir: false,
+    }
+}
+
+#[cfg(test)]
+pub fn linked(path: &str, bytes: u64, agent: &str, action: &str) -> Entry {
+    let (agent, action) = (agent.to_owned(), action.to_owned());
+    let link = Link { agent, at: 0, action, distance: 0, born: 0, others: BTreeSet::new() };
+    Entry { link: Some(link), ..unlinked(path, bytes, None) }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("paseo-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn entry(path: &str, born: i64) -> Entry {
+        Entry { born, ..unlinked(path, 0, None) }
+    }
+
+    fn call(at: i64, detail: Value) -> Call {
+        let timestamp = jiff::Timestamp::from_second(at).unwrap().to_string();
+        let row = serde_json::json!({
+            "timestamp": timestamp, "item": { "name": "tool", "detail": detail },
+        });
+        serde_json::from_value(row).unwrap()
+    }
+
+    fn shell(at: i64, command: &str) -> Call {
+        call(at, serde_json::json!({ "type": "shell", "command": command }))
+    }
+
+    fn agent(id: &str, cwd: &Path) -> Agent {
+        Agent { id: id.into(), cwd: cwd.to_str().unwrap().into() }
+    }
+
+    #[test]
+    fn the_command_closest_to_the_birth_of_an_entry_made_it() {
+        let entries = [entry("/tmp/out.png", 1000), entry("/tmp/other", 1000)];
+        let names = Names::new(Path::new("/h"), &entries);
+        let mut linker = Linker::new(&names);
+        let (a, b) = (agent("a", Path::new("/w")), agent("b", Path::new("/w")));
+        linker.add(&a, &shell(5000, "ls -l /tmp/out.png"));
+        linker.add(&b, &shell(990, "cd /w && shot --to=/tmp/out.png; true"));
+        linker.add(&a, &call(1001, serde_json::json!({ "type": "read", "filePath": "/tmp/out.png" })));
+        linker.add(&a, &call(1000, serde_json::json!({
+            "type": "read", "filePath": "/w/log", "content": "saved /tmp/other",
+        })));
+        linker.add(&a, &call(1000, serde_json::json!({
+            "type": "shell", "command": "make", "output": "saved /tmp/other",
+        })));
+        let link = &linker.links[&0];
+        assert_eq!((link.agent.as_str(), link.at), ("b", 990));
+        assert_eq!(link.action, "shot --to=/tmp/out.png; true");
+        assert_eq!(link.others, BTreeSet::from(["a".to_owned()]));
+        assert!(!linker.links.contains_key(&1));
+    }
+
+    #[test]
+    fn names_are_found_however_they_are_written() {
+        let root = TempDir::new("scratch-names");
+        let home = root.0.canonicalize().unwrap();
+        for folder in ["app/.scratch/run", "app/sub", "lib/.scratch"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(home.join("app"), home.join("link")).unwrap();
+        let run = home.join("app/.scratch/run").to_str().unwrap().to_owned();
+        let note = home.join("lib/.scratch/note.md").to_str().unwrap().to_owned();
+        let entries = [
+            entry("/tmp/build-1", 100),
+            entry("/tmp/build-2", 9000),
+            entry("/tmp/build-3/session", 100),
+            entry("/tmp/a.txt", 100),
+            entry(&run, 100),
+            entry(&note, 100),
+        ];
+        let names = Names::new(&home, &entries);
+        let named = |text: &str| {
+            let mut named = BTreeMap::new();
+            let cwd = home.join("app").to_str().unwrap().to_owned();
+            Linker::new(&names).find_all(text, &cwd, 100, &mut named);
+            named.into_keys().map(|at| entries[at].path.as_str()).collect::<Vec<_>>()
+        };
+        for text in [
+            "mkdir -p .scratch/run/deep",
+            "python3 ./.scratch/run/x.py",
+            "cat ../app/.scratch/run",
+            "(cd sub; ls ../.scratch/run)",
+            "OUT=$HOME/link/.scratch/run/$i.log",
+            "cat ~/app/.scratch/run/*.log.",
+        ] {
+            assert_eq!(named(text), [run.as_str()], "{text}");
+        }
+        assert_eq!(named("cd ~/lib/.scratch && touch note.md"), [note.as_str()]);
+        assert_eq!(named("cd /tmp && curl -o a.txt x.org"), ["/tmp/a.txt"]);
+        assert_eq!(named("open file:///tmp/a.txt"), ["/tmp/a.txt"]);
+        assert_eq!(named("for i in 1 2; do mkdir /tmp/build-$i; done"), ["/tmp/build-1"]);
+        assert_eq!(named("rm -rf /tmp/build-*"), Vec::<&str>::new());
+        assert_eq!(named("ls /var/tmp/a.txt /tmp/a.txt2 tmp/a.txt"), Vec::<&str>::new());
+    }
+
+    /// The tables of the daemon that are read, with three calls of two agents.
+    fn daemon_database(path: &Path, version: i64) {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE schema_versions (module TEXT, version INTEGER, min_reader_version INTEGER);
+             CREATE TABLE timeline_scopes (id INTEGER PRIMARY KEY, agent_id TEXT);
+             CREATE TABLE timeline_rows (scope_id INTEGER, item_type TEXT, row TEXT);
+             CREATE TABLE agent_catalog_records
+                 (position INTEGER PRIMARY KEY, id TEXT, record TEXT, workspace_id TEXT);
+             CREATE TABLE agent_catalog_provider_handles
+                 (provider TEXT, handle TEXT, position INTEGER, previous INTEGER);
+             CREATE TABLE workspace_registry_records (id TEXT, cwd TEXT, record TEXT);
+             INSERT INTO timeline_scopes VALUES (1, 'a'), (2, 'b');
+             INSERT INTO agent_catalog_records VALUES
+                 (1, 'a', '{\"title\":\"Task a\",\"cwd\":\"/w/app\"}', 'w1'),
+                 (2, 'b', '{\"title\":null,\"cwd\":\"/w/lib\"}', '');
+             INSERT INTO agent_catalog_provider_handles VALUES ('claude', 'session', 2, 0);
+             INSERT INTO workspace_registry_records VALUES
+                 ('w1', '/w/app', '{\"title\":null,\"displayName\":\"app\",\"archivedAt\":\"x\"}');",
+        )
+        .unwrap();
+        for (module, _) in KNOWN_LAYOUT {
+            let insert = "INSERT INTO schema_versions VALUES (?1, ?2, ?2)";
+            db.execute(insert, params![module, version]).unwrap();
+        }
+        for (scope, kind, command) in [
+            (1, "tool_call", "touch /tmp/one"),
+            (2, "tool_call", "true"),
+            (2, "user_message", "see /tmp/one"),
+        ] {
+            let row = serde_json::json!({
+                "timestamp": "2026-01-02T03:04:05.000Z",
+                "item": { "name": "Bash", "detail": { "type": "shell", "command": command } },
+            });
+            let insert = "INSERT INTO timeline_rows VALUES (?1, ?2, ?3)";
+            db.execute(insert, params![scope, kind, row.to_string()]).unwrap();
+        }
+    }
+
+    fn worker() -> Worker {
+        let (tx, untaken) = crossbeam_channel::bounded(1);
+        Worker {
+            tx,
+            untaken,
+            stop: Arc::default(),
+            ctx: egui::Context::default(),
+            home: "/h".into(),
+            worktrees: HashMap::new(),
+            shown: true,
+        }
+    }
+
+    #[test]
+    fn the_history_links_entries_to_workspaces() {
+        let root = TempDir::new("scratch-history");
+        let file = root.0.join("paseo.db");
+        daemon_database(&file, 1);
+        let history = History::open_file(&file).unwrap();
+        assert_eq!(history.newest_row(), Ok(3));
+        assert_eq!(history.time_of(1), Ok(Some(1_767_323_045)));
+        assert_eq!(history.time_of(4), Ok(None));
+
+        let mut listing = Listing {
+            entries: vec![entry("/tmp/one", 5), entry("/tmp/claude-1/w/session", 7)],
+            ..Listing::default()
+        };
+        let worker = worker();
+        let mut index = Index::default();
+        worker.link(&history, &mut index, &mut listing).unwrap();
+        assert_eq!((index.low, index.high), (0, 3));
+        let links: Vec<_> = listing.entries.iter().map(|e| e.link.as_ref().unwrap()).collect();
+        assert_eq!((links[0].agent.as_str(), links[0].action.as_str()), ("a", "touch /tmp/one"));
+        assert_eq!(index.links.get("/tmp/one"), Some(links[0]));
+        assert_eq!((links[1].agent.as_str(), links[1].at), ("b", 7));
+        assert_eq!(listing.agents["a"].workspace.as_deref(), Some("w1"));
+        assert_eq!(listing.agents["b"], AgentName { cwd: "/w/lib".into(), ..AgentName::default() });
+        let app = WorkspaceName { title: "app".into(), cwd: "/w/app".into(), archived: true };
+        assert_eq!(listing.workspaces["w1"], app);
+    }
+
+    #[test]
+    fn a_link_is_dropped_when_another_entry_took_the_path() {
+        let entries = [linked("/tmp/one", 1, "a", "touch /tmp/one")];
+        let size = Measured { bytes: 1, at: 0, took_secs: 0 };
+        let mut index = Index {
+            links: [("/tmp/one".to_owned(), entries[0].link.clone().unwrap())].into(),
+            sizes: ["/tmp/one", "/tmp/gone"].map(|path| (path.to_owned(), size)).into(),
+            ..Index::default()
+        };
+        index.keep_only(&entries);
+        assert_eq!((index.links.len(), index.sizes.len()), (1, 1));
+        index.keep_only(&[entry("/tmp/one", 6)]);
+        assert_eq!((index.links.len(), index.sizes.len()), (0, 1));
+    }
+
+    #[test]
+    fn what_is_known_outlasts_a_daemon_that_is_away() {
+        let index = |server: &str| Index {
+            rules: RULES,
+            server: server.into(),
+            high: 7,
+            ..Index::default()
+        };
+        let mut store = Store { index: index("this"), unsaved: Duration::from_secs(1) };
+        for server in [None, Some("this")] {
+            store.turn_to(server);
+            assert_eq!((store.index.high, store.unsaved), (7, Duration::from_secs(1)));
+        }
+        store.turn_to(Some("a daemon that was never seen"));
+        assert_eq!((store.index.high, store.unsaved), (0, Duration::ZERO));
+        assert_eq!(store.index.server, "a daemon that was never seen");
+    }
+
+    #[test]
+    fn a_history_of_many_pages_is_read_once_and_from_where_a_run_stopped() {
+        let root = TempDir::new("scratch-pages");
+        let file = root.0.join("paseo.db");
+        daemon_database(&file, 1);
+        let db = Connection::open(&file).unwrap();
+        // Agent `a` names the entry late and `b` when it is made, many pages apart.
+        let insert = "WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO timeline_rows
+             SELECT 1 + (i % 2), 'tool_call', json_object('timestamp',
+                 strftime('%Y-%m-%dT%H:%M:%SZ', i, 'unixepoch'), 'item', json_object('detail',
+                 json_object('type', 'shell', 'command',
+                 CASE WHEN i % 5000 < 2 THEN 'cd /tmp && touch many.txt' ELSE 'true' END)))
+             FROM n";
+        let rows = 10 * PAGE + 7;
+        db.execute(insert, [rows]).unwrap();
+        let history = History::open_file(&file).unwrap();
+        let read = |index: &mut Index, worker: &Worker| {
+            let entries = vec![entry("/tmp/many.txt", 5001)];
+            let mut listing = Listing { entries, ..Listing::default() };
+            worker.link(&history, index, &mut listing).unwrap();
+            listing.entries.remove(0).link
+        };
+        let mut index = Index::default();
+        let link = read(&mut index, &worker()).unwrap();
+        assert_eq!((index.low, index.high), (0, rows));
+        assert_eq!((link.agent.as_str(), link.at, link.distance), ("b", 5001, 0));
+        assert_eq!(link.others, BTreeSet::from(["a".to_owned()]));
+
+        let stopped = worker();
+        stopped.stop.store(true, Ordering::Relaxed);
+        let mut partial = Index { low: rows - PAGE, high: rows, ..Index::default() };
+        assert_eq!(read(&mut partial, &stopped), None);
+        assert_eq!((partial.low, partial.high), (rows - PAGE, rows));
+        assert_eq!(read(&mut partial, &worker()), Some(link));
+        assert_eq!((partial.low, partial.high), (0, rows));
+    }
+
+    #[test]
+    fn links_unite_the_same_way_in_any_order() {
+        let link = |agent: &str, at: i64, distance: u64| Link {
+            agent: agent.into(),
+            at,
+            action: "x".into(),
+            distance,
+            born: 10,
+            others: BTreeSet::new(),
+        };
+        let links = [link("a", 11, 1), link("b", 9, 1), link("c", 30, 20), link("a", 12, 2)];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
+            let mut order = order.map(|at| links[at].clone()).into_iter();
+            let mut all = order.next().unwrap();
+            order.for_each(|link| all.unite(link));
+            assert_eq!((all.agent.as_str(), all.at), ("b", 9));
+            assert_eq!(all.others, BTreeSet::from(["a".to_owned(), "c".to_owned()]));
+        }
+    }
+
+    #[test]
+    fn the_first_run_does_not_wait_until_the_entries_are_shown() {
+        let mut scratch = Scratch::default();
+        assert_eq!(scratch.rest(false), None);
+        scratch.ended = Some(Instant::now());
+        assert!(scratch.rest(true).is_some_and(|rest| rest <= INTERVAL));
+        assert!(scratch.rest(false).is_some_and(|rest| rest > INTERVAL));
+        scratch.ended = Instant::now().checked_sub(INTERVAL);
+        assert_eq!(scratch.rest(true), None);
+        assert!(scratch.rest(false).is_some());
+    }
+
+    #[test]
+    fn a_scratch_folder_inside_another_counts_once() {
+        let listing = Listing {
+            entries: vec![
+                unlinked("/w/app/.scratch/clone", 100, Some("/w/app")),
+                unlinked("/w/app/.scratch/clone/.scratch/run", 40, Some("/w/app/.scratch/clone")),
+                unlinked("/tmp/x/.scratch/log", 3, Some("/tmp/x")),
+            ],
+            ..Listing::default()
+        };
+        assert_eq!(listing.total_bytes(&[0, 1, 2]), 103);
+        assert_eq!(listing.total_bytes(&[1, 2]), 43);
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_the_only_workspace_in_it() {
+        let text = fastframe_text::detect();
+        let url = "ws://127.0.0.1:1/ws".to_owned();
+        let config = crate::config::AppConfig::default();
+        let theme = crate::theme::ThemeKind::PaseoDark;
+        let mut state = AppState::new(url, None, theme, text, None, config);
+        for (id, folder) in [("a", "/w/app"), ("b", "/w/one/"), ("c", "/w/two"), ("d", "/w/two")] {
+            let workspace = WorkspaceDescriptor {
+                id: id.into(),
+                workspace_directory: Some(folder.into()),
+                project_root_path: Some("/w/app".into()),
+                ..Default::default()
+            };
+            state.workspaces.insert(id.into(), workspace);
+        }
+        assert_eq!(own_worktrees(&state), HashMap::from([("/w/one".to_owned(), "b".to_owned())]));
+    }
+
+    #[test]
+    fn a_newer_listing_replaces_one_that_was_not_picked_up() {
+        let worker = worker();
+        for count in 1..4 {
+            worker.send(&Listing { entries: vec![entry("/tmp/x", 0); count], ..Listing::default() });
+        }
+        let picked: Vec<_> = worker.untaken.try_iter().map(|l| l.entries.len()).collect();
+        assert_eq!(picked, [3]);
+    }
+
+    #[test]
+    fn a_history_in_a_newer_form_is_left_alone() {
+        let root = TempDir::new("scratch-newer");
+        let file = root.0.join("paseo.db");
+        daemon_database(&file, 99);
+        assert!(History::open_file(&file).is_err());
+        assert!(History::open_file(&root.0.join("missing.db")).is_err());
+        assert!(!root.0.join("missing.db").exists());
+    }
+
+    #[test]
+    fn scratch_folders_are_listed_once_and_measured() {
+        let root = TempDir::new("scratch-list");
+        let app = root.0.canonicalize().unwrap().join("app");
+        std::fs::create_dir_all(app.join(".scratch/run/deep")).unwrap();
+        std::fs::write(app.join(".scratch/run/deep/a"), [0; 10_000]).unwrap();
+        std::fs::hard_link(app.join(".scratch/run/deep/a"), app.join(".scratch/run/b")).unwrap();
+        std::os::unix::fs::symlink(&app, root.0.join("link")).unwrap();
+        let folder = |path: &Path| path.to_str().unwrap().to_owned();
+        let places = Places::from([&app, &root.0.join("link")].map(|f| (folder(f), folder(&app))));
+        let entries = list_entries(&places);
+        let own: Vec<_> = entries.iter().filter(|e| e.folder.is_some()).collect();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].shown, ".scratch/run");
+        assert_eq!(own[0].path, folder(&app.join(".scratch/run")));
+        let bytes = size_of(Path::new(&own[0].path), &AtomicBool::new(false)).unwrap();
+        assert!((10_000..20_000 + 3 * 4096).contains(&bytes), "{bytes}");
+        assert_eq!(size_of(Path::new(&own[0].path), &AtomicBool::new(true)), None);
+    }
+}

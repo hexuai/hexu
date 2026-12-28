@@ -119,6 +119,11 @@ function installedTag(): string | undefined {
 const PASEO_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
+/** The desktop client, which only the Linux release has. */
+const UI_LINK = join(BIN, "tpui");
+const UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
+const UI_MARKER = "X-Turbopaseo-Managed=true";
+
 function currentRelease(): string | undefined {
   const cur = join(OPT, "current");
   if (IS_WIN) return existsSync(cur) ? readFileSync(cur, "utf8").trim() : undefined;
@@ -140,6 +145,43 @@ function checkPaseoLink(): void {
   if (current !== undefined && !current.startsWith(OPT + "/")) {
     fail("conflict", `${PASEO_LINK} exists and is not a turbopaseo link`, "move it away first");
   }
+}
+
+/** Links tpui and adds it to the desktop's menu, if the release has it. Returns whether that changed anything. */
+function linkUi(): boolean {
+  if (!existsSync(join(OPT, "current", "tpui"))) return removeUi();
+  const target = join(OPT, "current", "tpui");
+  const link = readLink(UI_LINK);
+  if (link !== undefined && !link.startsWith(OPT + "/")) {
+    warn(`left ${UI_LINK}, not a turbopaseo link; the installed one is ${target}`);
+    return false;
+  }
+  // The menu needs absolute paths, and quotes around a path with spaces.
+  const entry = readFileSync(join(OPT, "current", "tpui.desktop"), "utf8")
+    .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
+    .replace(/^Icon=.*$/m, () => `Icon=${join(OPT, "current", "tpui.png")}`)
+    .replace(/\n*$/, `\n${UI_MARKER}\n`);
+  const old = existsSync(UI_ENTRY) ? readFileSync(UI_ENTRY, "utf8") : undefined;
+  if (link === target && (old === entry || (old !== undefined && !old.includes(UI_MARKER)))) return false;
+  if (link !== target) {
+    mkdirSync(BIN, { recursive: true });
+    rmSync(UI_LINK, { force: true });
+    symlinkSync(target, UI_LINK);
+  }
+  if (old === undefined || old.includes(UI_MARKER)) {
+    mkdirSync(dirname(UI_ENTRY), { recursive: true });
+    writeFileSync(UI_ENTRY, entry);
+  }
+  return true;
+}
+
+/** Removes what linkUi made. Returns whether there was anything. */
+function removeUi(): boolean {
+  const linked = readLink(UI_LINK)?.startsWith(OPT + "/") === true;
+  if (linked) rmSync(UI_LINK);
+  const listed = existsSync(UI_ENTRY) && readFileSync(UI_ENTRY, "utf8").includes(UI_MARKER);
+  if (listed) rmSync(UI_ENTRY);
+  return linked || listed;
 }
 
 /** Unpacks a Paseo tarball into OPT and makes it current. */
@@ -169,6 +211,7 @@ function unpack(tarball: string, tag: string): void {
     writeFileSync(PASEO_LINK, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${exePath}" %*\r\n`);
   } else {
     symlinkSync(join(OPT, "current", "paseo"), PASEO_LINK);
+    linkUi();
   }
   for (const old of readdirSync(OPT)) {
     if (old.startsWith("paseo-") && old !== name) rmSync(join(OPT, old), { recursive: true, force: true });
@@ -210,7 +253,10 @@ function isRunning(pid: number): boolean {
 /** Installs a release. Returns false if it is there already. */
 async function install(tag: string): Promise<boolean> {
   checkPaseoLink();
-  if (installedTag() === tag && installedPaseo() !== undefined && readLink(PASEO_LINK) !== undefined) return false;
+  if (installedTag() === tag && installedPaseo() !== undefined && readLink(PASEO_LINK) !== undefined) {
+    // A tp from before tpui unpacked it without linking it.
+    return !IS_WIN && linkUi();
+  }
   const name = tarballName(tag);
   const bytes = await download(tag, name);
   mkdirSync(OPT, { recursive: true });
@@ -262,6 +308,7 @@ function remove(): boolean {
     if (target !== undefined && target.startsWith(OPT + "/")) rmSync(PASEO_LINK);
     else if (target !== undefined) warn(`left ${PASEO_LINK}, not a turbopaseo link`);
   }
+  if (!IS_WIN) removeUi();
   rmSync(OPT, { recursive: true, force: true });
   return installed;
 }
@@ -288,13 +335,16 @@ function status(home: string[]): void {
   const path = binary === undefined ? null : join(OPT, currentRelease() ?? "current");
   const daemon = binary === undefined ? null : daemonStatus(binary, home);
   const target = linkTarget();
+  const ui = join(OPT, "current", "tpui");
+  const tpui = !IS_WIN && existsSync(ui) ? ui : null;
   const lines = [
     `tp: ${VERSION}`,
     binary === undefined ? `paseo: not installed in ${PREFIX}` : `paseo: ${tag} in ${path}`,
     `link: ${PASEO_LINK} -> ${target ?? "missing"}`,
   ];
+  if (tpui !== null) lines.push(`tpui: ${readLink(UI_LINK) === tpui ? UI_LINK : tpui}`);
   if (daemon !== null) lines.push(daemonText(daemon));
-  result({ tp_version: VERSION, tag, path, link: PASEO_LINK, link_target: target, daemon }, lines.join("\n"));
+  result({ tp_version: VERSION, tag, path, link: PASEO_LINK, link_target: target, tpui, daemon }, lines.join("\n"));
   if (binary === undefined) note("install it with: tp install");
   else if (!daemon?.running) note("start the daemon with: tp start");
 }
@@ -312,6 +362,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const changed = await locked(async () => (tarball === undefined ? install(tag) : installLocal(tarball) === tag));
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
+      if (changed && existsSync(join(OPT, "current", "tpui"))) note("open the desktop client: tpui");
       if (changed) note("start the daemon: tp start; a running one keeps the old binary until: paseo daemon restart");
       return;
     }

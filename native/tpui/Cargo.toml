@@ -1,0 +1,58 @@
+[package]
+name = "tpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Ultra-fast native Paseo desktop UI built with fastframe and egui"
+
+[[bin]]
+name = "tpui"
+path = "src/main.rs"
+
+[dependencies]
+egui = { version = "0.38.1", features = ["default_fonts"] }
+eframe = { version = "0.38.1", features = ["glow", "wayland", "x11"] }
+egui_extras = { version = "0.38.1", features = ["svg", "image", "file", "http"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+merman = { version = "0.14.0", features = ["parity-svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+arboard = { version = "3.7.0", features = ["wayland-data-control", "image-data"] }
+base64 = "0.23.1"
+pulldown-cmark = "0.13.6"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-text = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-scroll = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-ui = { git = "https://github.com/crmne/fastframe", branch = "main" }
+
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3.34"
+crossbeam-channel = "0.5.17"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+jiff = "1.1.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+log = "0.4.35"
+env_logger = "0.11.13"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6.2"
+wayland-client = "0.31.15"
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+libc = "0.2.192"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.bench-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false

@@ -90,7 +90,7 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local tarball",
-    notes: "Does nothing if the latest release is installed. A tarball needs its .sha256 file beside it and is always unpacked.",
+    notes: "On Linux this includes tpui, the desktop client. Does nothing if the latest release is installed. A tarball needs its .sha256 file beside it and is always unpacked.",
     examples: ["tp install", "tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz"],
     effects: "idempotent",
     args: [{ name: "tarball", type: "path", description: "tarball from make dist" }],
@@ -118,7 +118,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "remove",
-    description: "Delete the installed Paseo and its link",
+    description: "Delete the installed Paseo and tpui, and their links",
     notes: "~/.paseo, tp and its settings stay. A running daemon keeps running; stop it first with: tp stop",
     examples: ["tp remove"],
     effects: "idempotent",
@@ -141,6 +141,7 @@ export const COMMANDS: Command[] = [
         { name: "path", type: "string", nullable: true },
         { name: "link", type: "string", description: "command that tp manages" },
         { name: "link_target", type: "string", nullable: true },
+        { name: "tpui", type: "string", nullable: true, description: "installed desktop client; Linux only" },
         { name: "daemon", type: "object", nullable: true, fields: DAEMON },
       ],
     },

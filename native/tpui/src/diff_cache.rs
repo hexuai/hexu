@@ -1,0 +1,1501 @@
+use crate::highlight::{LineHighlighter, Span};
+use crate::protocol::{DiffLine, FileEntry, ParsedDiffFile};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+/// Display mode for diff lines (Unified vs side-by-side Split).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiffViewMode {
+    #[default]
+    Unified,
+    Split,
+}
+
+/// Top-level layout of the Changes tab: collapsible directory tree or scrolling multi-file diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChangesLayout {
+    #[default]
+    Tree,
+    Diff,
+}
+
+/// Compact diff line count matching Paseo (`0`, `141`, `1k`, `67.3k`, `1.2m`).
+pub fn format_diff_count(value: u32) -> String {
+    if value < 1_000 {
+        return value.to_string();
+    }
+    if value < 1_000_000 {
+        let tenths = (u64::from(value) * 10 + 500) / 1_000;
+        if tenths < 10_000 {
+            return if tenths.is_multiple_of(10) {
+                format!("{}k", tenths / 10)
+            } else {
+                format!("{}.{}k", tenths / 10, tenths % 10)
+            };
+        }
+    }
+    let tenths = (u64::from(value) * 10 + 500_000) / 1_000_000;
+    if tenths.is_multiple_of(10) {
+        format!("{}m", tenths / 10)
+    } else {
+        format!("{}.{}m", tenths / 10, tenths % 10)
+    }
+}
+
+/// Semantic kind of a diff line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Add,
+    Remove,
+    Context,
+}
+
+impl DiffLineKind {
+    #[inline]
+    pub fn from_protocol(kind: &str) -> Self {
+        match kind {
+            "add" | "addition" => Self::Add,
+            "remove" | "delete" | "deletion" => Self::Remove,
+            _ => Self::Context,
+        }
+    }
+}
+
+/// Compact file status badge (`M`, `A`, `D`, `R`, `?`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatusBadge {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+}
+
+impl FileStatusBadge {
+    pub fn from_file(file: &ParsedDiffFile) -> Self {
+        if let Some(ref st) = file.status {
+            match st.to_ascii_lowercase().as_str() {
+                "added" | "add" | "a" | "new" => return Self::Added,
+                "deleted" | "delete" | "removed" | "d" => return Self::Deleted,
+                "renamed" | "rename" | "r" => return Self::Renamed,
+                "untracked" | "?" | "??" => return Self::Untracked,
+                "modified" | "mod" | "m" => return Self::Modified,
+                _ => {}
+            }
+        }
+        if file.is_new {
+            return Self::Added;
+        }
+        if file.is_deleted {
+            return Self::Deleted;
+        }
+        Self::Modified
+    }
+}
+
+/// Byte range (`start..end`, guaranteed valid UTF-8 char boundaries) of the changed token span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordHighlight {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// One side of a side-by-side (`SplitLine`) diff row.
+#[derive(Clone, Debug)]
+pub struct SplitCell {
+    pub kind: DiffLineKind,
+    pub line_num: Option<u32>,
+    pub content: String,
+    pub highlight: Option<WordHighlight>,
+}
+
+/// Pre-flattened row for `ScrollArea::show_rows` virtualization.
+#[derive(Clone, Debug)]
+pub enum FlatDiffRow {
+    FileHeader {
+        file_idx: usize,
+        path: String,
+        status: FileStatusBadge,
+        additions: u32,
+        deletions: u32,
+        collapsed: bool,
+        /// Why the file has no lines to show.
+        hidden: Option<&'static str>,
+    },
+    HunkHeader {
+        header: String,
+    },
+    UnifiedLine {
+        kind: DiffLineKind,
+        old_line: Option<u32>,
+        new_line: Option<u32>,
+        content: String,
+        highlight: Option<WordHighlight>,
+    },
+    SplitLine {
+        left: Option<SplitCell>,
+        right: Option<SplitCell>,
+    },
+}
+
+impl FlatDiffRow {
+    fn columns(&self) -> usize {
+        match self {
+            Self::FileHeader { .. } | Self::HunkHeader { .. } => 0,
+            Self::UnifiedLine { content, .. } => display_columns(content),
+            Self::SplitLine { left, right } => [left, right]
+                .into_iter()
+                .flatten()
+                .map(|cell| display_columns(&cell.content))
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
+    /// The highest line number the row shows.
+    fn line_number(&self) -> u32 {
+        let numbers = match self {
+            Self::FileHeader { .. } | Self::HunkHeader { .. } => [None, None],
+            Self::UnifiedLine {
+                old_line, new_line, ..
+            } => [*old_line, *new_line],
+            Self::SplitLine { left, right } => {
+                [left, right].map(|cell| cell.as_ref().and_then(|c| c.line_num))
+            }
+        };
+        numbers.into_iter().flatten().max().unwrap_or(0)
+    }
+}
+
+/// Monospace columns `text` takes. egui draws a tab as four spaces.
+fn display_columns(text: &str) -> usize {
+    text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+/// Compact bitset tracking which diff files are collapsed (supports arbitrary file counts).
+#[derive(Clone, Debug, Default)]
+pub struct CollapsedBitset {
+    words: Vec<u64>,
+}
+
+impl CollapsedBitset {
+    #[inline]
+    pub fn is_collapsed(&self, idx: usize) -> bool {
+        let word = idx / 64;
+        let bit = idx % 64;
+        self.words
+            .get(word)
+            .is_some_and(|w| (w & (1u64 << bit)) != 0)
+    }
+
+    pub fn toggle(&mut self, idx: usize) {
+        let word = idx / 64;
+        let bit = idx % 64;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] ^= 1u64 << bit;
+    }
+
+    pub fn collapse_all(&mut self, count: usize) {
+        let needed = count.div_ceil(64);
+        self.words.clear();
+        self.words.resize(needed, u64::MAX);
+        let rem = count % 64;
+        if rem != 0
+            && let Some(last) = self.words.last_mut()
+        {
+            *last = (1u64 << rem) - 1;
+        }
+    }
+
+    pub fn expand_all(&mut self) {
+        self.words.clear();
+    }
+
+    pub fn all_collapsed(&self, count: usize) -> bool {
+        if count == 0 {
+            return false;
+        }
+        (0..count).all(|i| self.is_collapsed(i))
+    }
+
+    #[inline]
+    pub fn fingerprint_hash(&self) -> u64 {
+        let mut h = FNV_OFFSET;
+        for &w in &self.words {
+            if w != 0 {
+                h = fnv_u64(h, w);
+            } else {
+                h = fnv_u64(h, 0x9E37_79B9_7F4A_7C15);
+            }
+        }
+        h
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiffFingerprint {
+    file_count: usize,
+    total_additions: u32,
+    total_deletions: u32,
+    path_hash: u64,
+    mode: DiffViewMode,
+    collapsed_hash: u64,
+}
+
+/// Virtualized diff cache. Re-flattens only when fingerprint changes; steady-state frames
+/// perform zero allocations and zero diff computation.
+#[derive(Clone, Debug, Default)]
+pub struct DiffCache {
+    fingerprint: Option<DiffFingerprint>,
+    rows: Vec<FlatDiffRow>,
+    /// Indices in `rows` of the file headers, which are taller than the other rows.
+    header_rows: Vec<usize>,
+    max_columns: usize,
+    max_line_number: usize,
+    total_additions: u32,
+    total_deletions: u32,
+}
+
+impl DiffCache {
+    pub fn ensure_fresh(
+        &mut self,
+        files: &[ParsedDiffFile],
+        mode: DiffViewMode,
+        collapsed: &CollapsedBitset,
+    ) {
+        self.ensure_fresh_inner(files, mode, collapsed, true);
+    }
+
+    /// Populates the cache for a single file without its repeating `FileHeader` row.
+    pub fn ensure_fresh_single(&mut self, file: &ParsedDiffFile, mode: DiffViewMode) {
+        self.ensure_fresh_inner(
+            std::slice::from_ref(file),
+            mode,
+            &CollapsedBitset::default(),
+            false,
+        );
+    }
+
+    fn ensure_fresh_inner(
+        &mut self,
+        files: &[ParsedDiffFile],
+        mode: DiffViewMode,
+        collapsed: &CollapsedBitset,
+        include_headers: bool,
+    ) {
+        let mut total_add: u32 = 0;
+        let mut total_del: u32 = 0;
+        let mut path_hash = FNV_OFFSET;
+        if !include_headers {
+            path_hash = fnv_u64(path_hash, 0x51A6_1E00);
+        }
+        for f in files {
+            total_add = total_add.saturating_add(f.additions);
+            total_del = total_del.saturating_add(f.deletions);
+            path_hash = fnv_bytes(path_hash, f.path.as_bytes());
+            path_hash = fnv_u64(path_hash, f.hunks.len() as u64);
+            if let Some(first_hunk) = f.hunks.first() {
+                path_hash = fnv_u64(path_hash, first_hunk.lines.len() as u64);
+            }
+        }
+        let fp = DiffFingerprint {
+            file_count: files.len(),
+            total_additions: total_add,
+            total_deletions: total_del,
+            path_hash,
+            mode,
+            collapsed_hash: collapsed.fingerprint_hash(),
+        };
+
+        if self.fingerprint == Some(fp) {
+            return;
+        }
+
+        self.fingerprint = Some(fp);
+        self.total_additions = total_add;
+        self.total_deletions = total_del;
+        self.rows.clear();
+        self.header_rows.clear();
+
+        for (file_idx, file) in files.iter().enumerate() {
+            let is_collapsed = include_headers && collapsed.is_collapsed(file_idx);
+            let hidden = match file.status.as_deref() {
+                Some("binary") => Some("binary"),
+                _ if file.is_binary => Some("binary"),
+                Some("too_large") => Some("too large"),
+                _ => None,
+            };
+            if include_headers {
+                self.header_rows.push(self.rows.len());
+                self.rows.push(FlatDiffRow::FileHeader {
+                    file_idx,
+                    path: file.path.clone(),
+                    status: FileStatusBadge::from_file(file),
+                    additions: file.additions,
+                    deletions: file.deletions,
+                    collapsed: is_collapsed,
+                    hidden,
+                });
+            }
+            if is_collapsed || hidden.is_some() {
+                continue;
+            }
+            for hunk in &file.hunks {
+                // The daemon sends the header as the first line. It has no line number.
+                let (header, lines) = match hunk.lines.split_first() {
+                    Some((first, rest)) if first.kind == "header" => (Some(&first.content), rest),
+                    _ => (hunk.header.as_ref(), hunk.lines.as_slice()),
+                };
+                if let Some(header) = header.filter(|header| !header.is_empty()) {
+                    self.rows.push(FlatDiffRow::HunkHeader {
+                        header: header.clone(),
+                    });
+                }
+                flatten_hunk_lines(
+                    lines,
+                    hunk.old_start,
+                    hunk.new_start,
+                    mode,
+                    &mut self.rows,
+                );
+            }
+        }
+        self.max_columns = self.rows.iter().map(FlatDiffRow::columns).max().unwrap_or(0);
+        self.max_line_number = self
+            .rows
+            .iter()
+            .map(FlatDiffRow::line_number)
+            .max()
+            .unwrap_or(0) as usize;
+    }
+
+    /// The top of row `idx`, where lines are `line_height` tall and file headers `header_height`.
+    pub fn row_top(&self, idx: usize, line_height: f32, header_height: f32) -> f32 {
+        let headers = self.header_rows.partition_point(|&row| row < idx);
+        idx as f32 * line_height + headers as f32 * (header_height - line_height)
+    }
+
+    /// Characters in the longest line, for sizing sideways scrolling.
+    pub const fn max_columns(&self) -> usize {
+        self.max_columns
+    }
+
+    /// The highest line number, for sizing the gutter.
+    pub const fn max_line_number(&self) -> usize {
+        self.max_line_number
+    }
+
+    #[inline]
+    pub fn rows(&self) -> &[FlatDiffRow] {
+        &self.rows
+    }
+
+    #[inline]
+    pub fn total_additions(&self) -> u32 {
+        self.total_additions
+    }
+
+    #[inline]
+    pub fn total_deletions(&self) -> u32 {
+        self.total_deletions
+    }
+}
+
+/// Flattens a hunk's lines into `UnifiedLine` or `SplitLine` rows, pairing adjacent
+/// remove+add blocks in O(N) to pre-compute word-level diff highlights and computing
+/// exact old/new line numbers from `old_start`/`new_start` when omitted by the daemon.
+fn flatten_hunk_lines(
+    lines: &[DiffLine],
+    old_start: Option<u32>,
+    new_start: Option<u32>,
+    mode: DiffViewMode,
+    out: &mut Vec<FlatDiffRow>,
+) {
+    let mut old_cur = old_start.unwrap_or(1);
+    let mut new_cur = new_start.unwrap_or(1);
+    let mut i = 0;
+    let n = lines.len();
+    while i < n {
+        let kind = DiffLineKind::from_protocol(&lines[i].kind);
+        if kind == DiffLineKind::Context {
+            let l = &lines[i];
+            let old_no = l.old_line_number.or(Some(old_cur));
+            let new_no = l.new_line_number.or(Some(new_cur));
+            old_cur = old_no.unwrap_or(old_cur) + 1;
+            new_cur = new_no.unwrap_or(new_cur) + 1;
+            match mode {
+                DiffViewMode::Unified => out.push(FlatDiffRow::UnifiedLine {
+                    kind: DiffLineKind::Context,
+                    old_line: old_no,
+                    new_line: new_no,
+                    content: l.content.clone(),
+                    highlight: None,
+                }),
+                DiffViewMode::Split => out.push(FlatDiffRow::SplitLine {
+                    left: Some(SplitCell {
+                        kind: DiffLineKind::Context,
+                        line_num: old_no,
+                        content: l.content.clone(),
+                        highlight: None,
+                    }),
+                    right: Some(SplitCell {
+                        kind: DiffLineKind::Context,
+                        line_num: new_no,
+                        content: l.content.clone(),
+                        highlight: None,
+                    }),
+                }),
+            }
+            i += 1;
+            continue;
+        }
+
+        // Collect contiguous run of Remove lines followed immediately by Add lines.
+        let rem_start = i;
+        while i < n && DiffLineKind::from_protocol(&lines[i].kind) == DiffLineKind::Remove {
+            i += 1;
+        }
+        let rem_end = i;
+        let add_start = i;
+        while i < n && DiffLineKind::from_protocol(&lines[i].kind) == DiffLineKind::Add {
+            i += 1;
+        }
+        let add_end = i;
+
+        let rems = &lines[rem_start..rem_end];
+        let adds = &lines[add_start..add_end];
+        let rem_nums: Vec<Option<u32>> = rems
+            .iter()
+            .map(|l| {
+                let no = l.old_line_number.or(Some(old_cur));
+                old_cur = no.unwrap_or(old_cur) + 1;
+                no
+            })
+            .collect();
+        let add_nums: Vec<Option<u32>> = adds
+            .iter()
+            .map(|l| {
+                let no = l.new_line_number.or(Some(new_cur));
+                new_cur = no.unwrap_or(new_cur) + 1;
+                no
+            })
+            .collect();
+        let paired = rems.len().min(adds.len());
+
+        match mode {
+            DiffViewMode::Unified => {
+                // Pre-compute paired word highlights so both removed and added lines glow.
+                let mut add_highlights: Vec<Option<WordHighlight>> = Vec::with_capacity(paired);
+                for idx in 0..rems.len() {
+                    let hl = if idx < paired {
+                        let (rem_hl, add_hl) =
+                            compute_word_diff(&rems[idx].content, &adds[idx].content);
+                        add_highlights.push(add_hl);
+                        rem_hl
+                    } else {
+                        None
+                    };
+                    let l = &rems[idx];
+                    out.push(FlatDiffRow::UnifiedLine {
+                        kind: DiffLineKind::Remove,
+                        old_line: rem_nums[idx],
+                        new_line: None,
+                        content: l.content.clone(),
+                        highlight: hl,
+                    });
+                }
+                for (idx, l) in adds.iter().enumerate() {
+                    let hl = add_highlights.get(idx).copied().flatten();
+                    out.push(FlatDiffRow::UnifiedLine {
+                        kind: DiffLineKind::Add,
+                        old_line: None,
+                        new_line: add_nums[idx],
+                        content: l.content.clone(),
+                        highlight: hl,
+                    });
+                }
+            }
+            DiffViewMode::Split => {
+                let rows_count = rems.len().max(adds.len());
+                for idx in 0..rows_count {
+                    let (rem_hl, add_hl) = if idx < paired {
+                        compute_word_diff(&rems[idx].content, &adds[idx].content)
+                    } else {
+                        (None, None)
+                    };
+                    let left = rems.get(idx).map(|l| SplitCell {
+                        kind: DiffLineKind::Remove,
+                        line_num: rem_nums[idx],
+                        content: l.content.clone(),
+                        highlight: rem_hl,
+                    });
+                    let right = adds.get(idx).map(|l| SplitCell {
+                        kind: DiffLineKind::Add,
+                        line_num: add_nums[idx],
+                        content: l.content.clone(),
+                        highlight: add_hl,
+                    });
+                    out.push(FlatDiffRow::SplitLine { left, right });
+                }
+            }
+        }
+    }
+}
+
+/// Fast O(N) linear common-prefix / common-suffix word-level diff highlighter.
+/// Returns byte ranges `(old_highlight, new_highlight)` snapped to UTF-8 and word boundaries.
+pub fn compute_word_diff(old: &str, new: &str) -> (Option<WordHighlight>, Option<WordHighlight>) {
+    if old.is_empty() || new.is_empty() || old == new {
+        return (None, None);
+    }
+
+    let ob = old.as_bytes();
+    let nb = new.as_bytes();
+    let min_len = ob.len().min(nb.len());
+
+    // 1. Common byte prefix
+    let mut prefix = 0;
+    while prefix < min_len && ob[prefix] == nb[prefix] {
+        prefix += 1;
+    }
+    prefix = floor_char_boundary(old, prefix);
+    prefix = floor_char_boundary(new, prefix);
+
+    // Snap prefix back to start of current identifier/word so partial edits highlight whole tokens.
+    let mut word_prefix = prefix;
+    while word_prefix > 0 && is_word_byte(ob[word_prefix - 1]) {
+        word_prefix -= 1;
+    }
+    // Only snap back if we didn't discard the entire shared prefix when there is a meaningful prefix.
+    if word_prefix < prefix && (word_prefix > 0 || prefix < 4) {
+        prefix = word_prefix;
+    }
+
+    // 2. Common byte suffix in the remaining slices
+    let old_rem = &ob[prefix..];
+    let new_rem = &nb[prefix..];
+    let max_suf = old_rem.len().min(new_rem.len());
+    let mut suffix = 0;
+    while suffix < max_suf
+        && old_rem[old_rem.len() - 1 - suffix] == new_rem[new_rem.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mut old_end = ob.len() - suffix;
+    let mut new_end = nb.len() - suffix;
+    old_end = ceil_char_boundary(old, old_end);
+    new_end = ceil_char_boundary(new, new_end);
+
+    // Snap suffix forward to end of current word so whole changed tokens glow.
+    while old_end < ob.len() && is_word_byte(ob[old_end]) {
+        old_end += 1;
+    }
+    while new_end < nb.len() && is_word_byte(nb[new_end]) {
+        new_end += 1;
+    }
+
+    // If the two lines share neither prefix nor suffix, skip word-level glow (whole line differs).
+    let shared_prefix = prefix > 0;
+    let shared_suffix = old_end < ob.len() && new_end < nb.len();
+    if !shared_prefix && !shared_suffix {
+        return (None, None);
+    }
+
+    let old_hl = (prefix < old_end && old_end <= old.len())
+        .then_some(WordHighlight {
+            start: prefix,
+            end: old_end,
+        });
+    let new_hl = (prefix < new_end && new_end <= new.len())
+        .then_some(WordHighlight {
+            start: prefix,
+            end: new_end,
+        });
+    (old_hl, new_hl)
+}
+
+#[inline]
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+#[inline]
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+#[inline]
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+// ---------------------------------------------------------------------------
+// File Preview Cache
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PreviewFingerprint {
+    path_hash: u64,
+    content_len: usize,
+    sample_hash: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreviewLine {
+    pub text: String,
+    pub spans: Vec<Span>,
+}
+
+/// Pre-split code preview for `ScrollArea::show_rows`. Its colours arrive over several frames.
+#[derive(Clone, Debug, Default)]
+pub struct FilePreviewCache {
+    fingerprint: Option<PreviewFingerprint>,
+    lines: Vec<PreviewLine>,
+    max_columns: usize,
+    /// Present until every line has its colours.
+    highlighter: Option<LineHighlighter>,
+    highlighted: usize,
+}
+
+/// The extension of a file. A name without one, such as `Makefile`, stands for its own language.
+pub fn language_of(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+impl FilePreviewCache {
+    pub fn ensure_fresh(&mut self, path: &str, content: &str) {
+        let fp = PreviewFingerprint {
+            path_hash: fnv_bytes(FNV_OFFSET, path.as_bytes()),
+            content_len: content.len(),
+            sample_hash: sample_content_hash(content.as_bytes()),
+        };
+        if self.fingerprint == Some(fp) {
+            return;
+        }
+        self.fingerprint = Some(fp);
+        let content = content.strip_suffix('\n').unwrap_or(content);
+        self.lines = content
+            .split('\n')
+            .map(|line| PreviewLine {
+                text: line.strip_suffix('\r').unwrap_or(line).to_owned(),
+                spans: Vec::new(),
+            })
+            .collect();
+        self.max_columns = self
+            .lines
+            .iter()
+            .map(|line| display_columns(&line.text))
+            .max()
+            .unwrap_or(0);
+        self.highlighter = LineHighlighter::new(language_of(path));
+        self.highlighted = 0;
+    }
+
+    pub const fn needs_colours(&self) -> bool {
+        self.highlighter.is_some()
+    }
+
+    /// Colours further lines for about `budget`. Returns whether some are left.
+    pub fn highlight_more(&mut self, budget: Duration) -> bool {
+        let Some(highlighter) = &mut self.highlighter else {
+            return false;
+        };
+        let start = Instant::now();
+        for line in &mut self.lines[self.highlighted..] {
+            line.spans = highlighter.next_line(&line.text);
+            self.highlighted += 1;
+            if start.elapsed() >= budget {
+                break;
+            }
+        }
+        if self.highlighted == self.lines.len() {
+            self.highlighter = None;
+        }
+        self.highlighter.is_some()
+    }
+
+    /// Characters in the longest line, for sizing sideways scrolling.
+    pub const fn max_columns(&self) -> usize {
+        self.max_columns
+    }
+
+    #[inline]
+    pub fn lines(&self) -> &[PreviewLine] {
+        &self.lines
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File Browser Sort & Fuzzy Filter Cache
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileFilterFingerprint {
+    cwd_hash: u64,
+    path_hash: u64,
+    files_len: usize,
+    names_hash: u64,
+    query_hash: u64,
+    query_len: usize,
+}
+
+/// Caches sorted (directories-first) & fuzzy-filtered indices into `ExplorerState::files`.
+#[derive(Clone, Debug, Default)]
+pub struct FileFilterCache {
+    fingerprint: Option<FileFilterFingerprint>,
+    indices: Vec<usize>,
+}
+
+impl FileFilterCache {
+    pub fn ensure_fresh(&mut self, cwd: &str, path: &str, files: &[FileEntry], query: &str) {
+        let mut names_hash = FNV_OFFSET;
+        if let Some(first) = files.first() {
+            names_hash = fnv_bytes(names_hash, first.name.as_bytes());
+        }
+        if let Some(last) = files.last() {
+            names_hash = fnv_bytes(names_hash, last.name.as_bytes());
+        }
+        let trimmed = query.trim();
+        let fp = FileFilterFingerprint {
+            cwd_hash: fnv_bytes(FNV_OFFSET, cwd.as_bytes()),
+            path_hash: fnv_bytes(FNV_OFFSET, path.as_bytes()),
+            files_len: files.len(),
+            names_hash,
+            query_hash: fnv_bytes(FNV_OFFSET, trimmed.as_bytes()),
+            query_len: trimmed.len(),
+        };
+        if self.fingerprint == Some(fp) {
+            return;
+        }
+        self.fingerprint = Some(fp);
+        self.indices.clear();
+
+        if trimmed.is_empty() {
+            self.indices.extend(0..files.len());
+            self.indices.sort_by(|&a, &b| {
+                let ea = &files[a];
+                let eb = &files[b];
+                let da = ea.kind == "directory";
+                let db = eb.kind == "directory";
+                db.cmp(&da).then_with(|| cmp_ascii_ignore_case(&ea.name, &eb.name))
+            });
+        } else {
+            let needle: Vec<u8> = trimmed.bytes().map(|b| b.to_ascii_lowercase()).collect();
+            let mut scored: Vec<(usize, i32)> = files
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, entry)| {
+                    fuzzy_score(&entry.name, &needle).map(|score| (idx, score))
+                })
+                .collect();
+            scored.sort_by(|&(ia, sa), &(ib, sb)| {
+                let da = files[ia].kind == "directory";
+                let db = files[ib].kind == "directory";
+                sb.cmp(&sa)
+                    .then_with(|| db.cmp(&da))
+                    .then_with(|| cmp_ascii_ignore_case(&files[ia].name, &files[ib].name))
+            });
+            self.indices.extend(scored.into_iter().map(|(idx, _)| idx));
+        }
+    }
+
+    #[inline]
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+}
+
+/// Fast ASCII-case-insensitive fuzzy subsequence matcher returning a relevance score.
+fn fuzzy_score(haystack: &str, needle_lower: &[u8]) -> Option<i32> {
+    if needle_lower.is_empty() {
+        return Some(0);
+    }
+    let hb = haystack.as_bytes();
+    let mut ni = 0;
+    let mut score: i32 = 0;
+    let mut consecutive: i32 = 0;
+    for (hi, &b) in hb.iter().enumerate() {
+        if b.to_ascii_lowercase() == needle_lower[ni] {
+            score += 10 + consecutive * 6;
+            if hi == 0 || matches!(hb[hi - 1], b'/' | b'_' | b'-' | b'.' | b' ') {
+                score += 12;
+            }
+            consecutive += 1;
+            ni += 1;
+            if ni == needle_lower.len() {
+                // Prefer shorter filenames on tie
+                score -= hb.len() as i32;
+                return Some(score);
+            }
+        } else {
+            consecutive = 0;
+        }
+    }
+    None
+}
+
+fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Formats a byte count into a compact human-readable label (`420 B`, `3.2 KB`, `1.4 MB`).
+pub fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compressed Changes Directory Tree Cache
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffTreeRow {
+    Folder {
+        /// Full uncompressed path of the deepest directory this row represents.
+        dir_path: String,
+        /// Compressed display label, e.g. `.github/workflows`.
+        display_name: String,
+        depth: u16,
+        additions: u32,
+        deletions: u32,
+        collapsed: bool,
+    },
+    File {
+        file_idx: usize,
+        path: String,
+        name: String,
+        status: FileStatusBadge,
+        additions: u32,
+        deletions: u32,
+        depth: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiffTreeFingerprint {
+    file_count: usize,
+    total_additions: u32,
+    total_deletions: u32,
+    files_hash: u64,
+    collapsed_hash: u64,
+}
+
+enum TreeNode {
+    Dir {
+        dir_path: String,
+        name: String,
+        children: Vec<TreeNode>,
+        additions: u32,
+        deletions: u32,
+    },
+    File {
+        file_idx: usize,
+        path: String,
+        name: String,
+        status: FileStatusBadge,
+        additions: u32,
+        deletions: u32,
+    },
+}
+
+impl TreeNode {
+    fn is_dir(&self) -> bool {
+        matches!(self, Self::Dir { .. })
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Dir { name, .. } | Self::File { name, .. } => name,
+        }
+    }
+
+    fn sort_and_sum(&mut self) -> (u32, u32) {
+        match self {
+            Self::File {
+                additions,
+                deletions,
+                ..
+            } => (*additions, *deletions),
+            Self::Dir {
+                children,
+                additions,
+                deletions,
+                ..
+            } => {
+                children.sort_by(|a, b| b.is_dir().cmp(&a.is_dir()).then_with(|| a.name().cmp(b.name())));
+                let (mut add, mut del) = (0u32, 0u32);
+                for child in children.iter_mut() {
+                    let (ca, cd) = child.sort_and_sum();
+                    add = add.saturating_add(ca);
+                    del = del.saturating_add(cd);
+                }
+                *additions = add;
+                *deletions = del;
+                (add, del)
+            }
+        }
+    }
+
+    /// Collapses runs of single-child directories into one node (e.g. `.github/workflows`),
+    /// keeping the deepest directory's full path as `dir_path`.
+    fn compress_chains(self, is_root: bool) -> Self {
+        match self {
+            Self::File { .. } => self,
+            Self::Dir {
+                mut dir_path,
+                mut name,
+                mut children,
+                mut additions,
+                mut deletions,
+            } => {
+                if !is_root {
+                    while children.len() == 1 && children[0].is_dir() {
+                        let only = children.pop().unwrap();
+                        if let Self::Dir {
+                            dir_path: child_path,
+                            name: child_name,
+                            children: grand_children,
+                            additions: ca,
+                            deletions: cd,
+                        } = only
+                        {
+                            if name.is_empty() {
+                                name = child_name;
+                            } else {
+                                name.push('/');
+                                name.push_str(&child_name);
+                            }
+                            dir_path = child_path;
+                            children = grand_children;
+                            additions = ca;
+                            deletions = cd;
+                        }
+                    }
+                }
+                let children = children
+                    .into_iter()
+                    .map(|child| child.compress_chains(false))
+                    .collect();
+                Self::Dir {
+                    dir_path,
+                    name,
+                    children,
+                    additions,
+                    deletions,
+                }
+            }
+        }
+    }
+}
+
+fn insert_tree_file(
+    children: &mut Vec<TreeNode>,
+    prefix: &str,
+    rest: &str,
+    file_idx: usize,
+    file: &ParsedDiffFile,
+) {
+    if let Some((segment, tail)) = rest.split_once('/') {
+        let dir_path = if prefix.is_empty() {
+            segment.to_owned()
+        } else {
+            format!("{prefix}/{segment}")
+        };
+        let pos = children
+            .iter()
+            .position(|c| matches!(c, TreeNode::Dir { name, .. } if name == segment));
+        let idx = match pos {
+            Some(i) => i,
+            None => {
+                children.push(TreeNode::Dir {
+                    dir_path: dir_path.clone(),
+                    name: segment.to_owned(),
+                    children: Vec::new(),
+                    additions: 0,
+                    deletions: 0,
+                });
+                children.len() - 1
+            }
+        };
+        if let TreeNode::Dir {
+            children: sub,
+            dir_path: full,
+            ..
+        } = &mut children[idx]
+        {
+            let next_prefix = full.clone();
+            insert_tree_file(sub, &next_prefix, tail, file_idx, file);
+        }
+    } else {
+        children.push(TreeNode::File {
+            file_idx,
+            path: file.path.clone(),
+            name: rest.to_owned(),
+            status: FileStatusBadge::from_file(file),
+            additions: file.additions,
+            deletions: file.deletions,
+        });
+    }
+}
+
+fn collect_tree_rows(
+    node: &TreeNode,
+    depth: u16,
+    collapsed_folders: &BTreeSet<String>,
+    all_folders: &mut Vec<String>,
+    rows: &mut Vec<DiffTreeRow>,
+) {
+    let TreeNode::Dir { children, .. } = node else {
+        return;
+    };
+    for child in children {
+        match child {
+            TreeNode::Dir {
+                dir_path,
+                name,
+                additions,
+                deletions,
+                ..
+            } => {
+                let collapsed = collapsed_folders.contains(dir_path);
+                all_folders.push(dir_path.clone());
+                rows.push(DiffTreeRow::Folder {
+                    dir_path: dir_path.clone(),
+                    display_name: name.clone(),
+                    depth,
+                    additions: *additions,
+                    deletions: *deletions,
+                    collapsed,
+                });
+                if !collapsed {
+                    collect_tree_rows(child, depth + 1, collapsed_folders, all_folders, rows);
+                } else {
+                    collect_folder_paths(child, all_folders);
+                }
+            }
+            TreeNode::File {
+                file_idx,
+                path,
+                name,
+                status,
+                additions,
+                deletions,
+            } => {
+                rows.push(DiffTreeRow::File {
+                    file_idx: *file_idx,
+                    path: path.clone(),
+                    name: name.clone(),
+                    status: *status,
+                    additions: *additions,
+                    deletions: *deletions,
+                    depth,
+                });
+            }
+        }
+    }
+}
+
+fn collect_folder_paths(node: &TreeNode, out: &mut Vec<String>) {
+    let TreeNode::Dir { children, .. } = node else {
+        return;
+    };
+    for child in children {
+        if let TreeNode::Dir { dir_path, .. } = child {
+            out.push(dir_path.clone());
+            collect_folder_paths(child, out);
+        }
+    }
+}
+
+/// Virtualized directory-tree cache for changed files.
+#[derive(Clone, Debug, Default)]
+pub struct DiffTreeCache {
+    fingerprint: Option<DiffTreeFingerprint>,
+    rows: Vec<DiffTreeRow>,
+    folder_paths: Vec<String>,
+    total_additions: u32,
+    total_deletions: u32,
+}
+
+impl DiffTreeCache {
+    pub fn ensure_fresh(
+        &mut self,
+        files: &[ParsedDiffFile],
+        collapsed_folders: &BTreeSet<String>,
+    ) {
+        let mut total_add: u32 = 0;
+        let mut total_del: u32 = 0;
+        let mut files_hash = FNV_OFFSET;
+        for f in files {
+            total_add = total_add.saturating_add(f.additions);
+            total_del = total_del.saturating_add(f.deletions);
+            files_hash = fnv_bytes(files_hash, f.path.as_bytes());
+            files_hash = fnv_u64(files_hash, u64::from(f.additions));
+            files_hash = fnv_u64(files_hash, u64::from(f.deletions));
+            files_hash = fnv_u64(files_hash, FileStatusBadge::from_file(f) as u64);
+        }
+        let mut collapsed_hash = FNV_OFFSET;
+        for dir in collapsed_folders {
+            collapsed_hash = fnv_bytes(collapsed_hash, dir.as_bytes());
+            collapsed_hash = fnv_u64(collapsed_hash, 0xff);
+        }
+        let fp = DiffTreeFingerprint {
+            file_count: files.len(),
+            total_additions: total_add,
+            total_deletions: total_del,
+            files_hash,
+            collapsed_hash,
+        };
+        if self.fingerprint == Some(fp) {
+            return;
+        }
+        self.fingerprint = Some(fp);
+        self.total_additions = total_add;
+        self.total_deletions = total_del;
+        self.rows.clear();
+        self.folder_paths.clear();
+
+        let mut root_children = Vec::new();
+        for (idx, file) in files.iter().enumerate() {
+            let trimmed = file.path.trim_start_matches('/');
+            insert_tree_file(&mut root_children, "", trimmed, idx, file);
+        }
+        let mut root = TreeNode::Dir {
+            dir_path: String::new(),
+            name: String::new(),
+            children: root_children,
+            additions: 0,
+            deletions: 0,
+        };
+        root.sort_and_sum();
+        let root = root.compress_chains(true);
+        collect_tree_rows(
+            &root,
+            0,
+            collapsed_folders,
+            &mut self.folder_paths,
+            &mut self.rows,
+        );
+    }
+
+    #[inline]
+    pub fn rows(&self) -> &[DiffTreeRow] {
+        &self.rows
+    }
+
+    #[inline]
+    pub fn folder_paths(&self) -> &[String] {
+        &self.folder_paths
+    }
+
+    #[inline]
+    pub fn total_additions(&self) -> u32 {
+        self.total_additions
+    }
+
+    #[inline]
+    pub fn total_deletions(&self) -> u32 {
+        self.total_deletions
+    }
+
+    pub fn all_folders_collapsed(&self, collapsed: &BTreeSet<String>) -> bool {
+        !self.folder_paths.is_empty() && self.folder_paths.iter().all(|p| collapsed.contains(p))
+    }
+
+    /// Returns `dir_path` and every folder nested under it in the current tree.
+    pub fn subtree_folders<'a>(&'a self, dir_path: &'a str) -> impl Iterator<Item = &'a str> {
+        self.folder_paths.iter().map(String::as_str).filter(move |p| {
+            *p == dir_path
+                || p.strip_prefix(dir_path)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-Id Explorer UI State (zero AppState breakage, zero per-frame clones)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct ExplorerViewState {
+    pub changes_layout: ChangesLayout,
+    pub diff_mode: DiffViewMode,
+    pub collapsed: CollapsedBitset,
+    pub collapsed_folders: BTreeSet<String>,
+    /// File path currently opened for diff inspection from the Changes tree.
+    pub selected_diff_file: Option<String>,
+    /// Files to fold once the changes have loaded.
+    pub folded_later: BTreeSet<String>,
+    pub diff_cache: DiffCache,
+    pub single_diff_cache: DiffCache,
+    pub tree_cache: DiffTreeCache,
+    pub file_filter: String,
+    pub file_filter_cache: FileFilterCache,
+    pub preview_cache: FilePreviewCache,
+}
+
+impl ExplorerViewState {
+    /// The folded ones among `files`, and those that are still to be folded.
+    pub fn folded_paths(&self, files: &[ParsedDiffFile]) -> BTreeSet<String> {
+        let folded = files
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.collapsed.is_collapsed(*i))
+            .map(|(_, file)| file.path.clone());
+        self.folded_later.iter().cloned().chain(folded).collect()
+    }
+
+    /// Keeps files folded when `new` takes the place of `old`.
+    pub fn replace_files(&mut self, old: &[ParsedDiffFile], new: &[ParsedDiffFile]) {
+        let folded = self.folded_paths(old);
+        self.folded_later.clear();
+        self.collapsed.expand_all();
+        for (i, file) in new.iter().enumerate() {
+            if folded.contains(&file.path) {
+                self.collapsed.toggle(i);
+            }
+        }
+        if let Some(selected) = &self.selected_diff_file
+            && !new.iter().any(|f| &f.path == selected)
+        {
+            self.selected_diff_file = None;
+        }
+    }
+}
+
+thread_local! {
+    static EXPLORER_STATES: RefCell<HashMap<egui::Id, ExplorerViewState>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Borrows the persistent `ExplorerViewState` keyed by `id` without cloning cached buffers.
+pub fn with_explorer_state<R>(id: egui::Id, f: impl FnOnce(&mut ExplorerViewState) -> R) -> R {
+    EXPLORER_STATES.with(|map| {
+        let mut map = map.borrow_mut();
+        let entry = map.entry(id).or_default();
+        f(entry)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight FNV-1a helpers
+// ---------------------------------------------------------------------------
+
+pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+#[inline]
+pub fn fnv_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+#[inline]
+fn fnv_u64(mut h: u64, v: u64) -> u64 {
+    h ^= v;
+    h = h.wrapping_mul(FNV_PRIME);
+    h
+}
+
+fn sample_content_hash(bytes: &[u8]) -> u64 {
+    let mut h = fnv_u64(FNV_OFFSET, bytes.len() as u64);
+    let head = bytes.len().min(64);
+    h = fnv_bytes(h, &bytes[..head]);
+    if bytes.len() > 64 {
+        let tail_start = bytes.len().saturating_sub(64);
+        h = fnv_bytes(h, &bytes[tail_start..]);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, lines: &[(&str, &str)]) -> ParsedDiffFile {
+        serde_json::from_value(serde_json::json!({
+            "path": path,
+            "hunks": [{
+                "oldStart": 98,
+                "newStart": 98,
+                "header": "@@",
+                "lines": lines
+                    .iter()
+                    .map(|(kind, content)| serde_json::json!({"type": kind, "content": content}))
+                    .collect::<Vec<_>>(),
+            }],
+        }))
+        .expect("diff file")
+    }
+
+    #[test]
+    fn diff_rows_know_their_offsets_and_extent() {
+        let files = [
+            file("a", &[("context", "x"), ("add", "\tlonger"), ("add", "y")]),
+            file("b", &[("remove", "z")]),
+        ];
+        let mut cache = DiffCache::default();
+        for (mode, rows) in [(DiffViewMode::Unified, 8), (DiffViewMode::Split, 8)] {
+            cache.ensure_fresh(&files, mode, &CollapsedBitset::default());
+            assert_eq!(cache.rows().len(), rows);
+            assert_eq!(cache.max_columns(), 10);
+            assert_eq!(cache.max_line_number(), 100);
+            // Rows: file header, hunk header, three lines, file header, hunk header, line.
+            assert_eq!(cache.row_top(0, 20.0, 30.0), 0.0);
+            assert_eq!(cache.row_top(1, 20.0, 30.0), 30.0);
+            assert_eq!(cache.row_top(5, 20.0, 30.0), 110.0);
+            assert_eq!(cache.row_top(8, 20.0, 30.0), 180.0);
+        }
+    }
+
+    #[test]
+    fn folded_files_stay_folded_when_the_list_changes() {
+        let (a, b, c) = (file("a", &[]), file("b", &[]), file("c", &[]));
+        let mut view = ExplorerViewState::default();
+        view.folded_later.insert("c".to_owned());
+        let first = [b.clone(), c.clone()];
+        view.replace_files(&[], &first);
+        assert_eq!(view.folded_paths(&first), BTreeSet::from(["c".to_owned()]));
+        view.replace_files(&first, &[a, b, c]);
+        assert!(!view.collapsed.is_collapsed(1));
+        assert!(view.collapsed.is_collapsed(2));
+    }
+
+    #[test]
+    fn a_final_newline_does_not_add_a_line() {
+        let mut cache = FilePreviewCache::default();
+        cache.ensure_fresh("a.txt", "one\n\tthree\n");
+        assert_eq!(cache.lines().len(), 2);
+        assert_eq!(cache.max_columns(), 9);
+    }
+
+    #[test]
+    fn a_preview_gets_its_colours_in_steps() {
+        let mut cache = FilePreviewCache::default();
+        cache.ensure_fresh("src/a.rs", "let a = 1;\nlet b = 2;\n");
+        assert!(cache.lines().iter().all(|line| line.spans.is_empty()));
+        assert!(cache.highlight_more(Duration::ZERO));
+        assert!(!cache.lines()[0].spans.is_empty());
+        assert!(cache.lines()[1].spans.is_empty());
+        assert!(!cache.highlight_more(Duration::ZERO));
+        assert!(!cache.lines()[1].spans.is_empty());
+
+        cache.ensure_fresh("notes", "plain");
+        assert!(!cache.highlight_more(Duration::ZERO));
+    }
+
+    #[test]
+    fn diff_tree_compresses_single_child_folders_and_sums_stats() {
+        let make = |path: &str, add: u32, del: u32, is_new: bool| ParsedDiffFile {
+            path: path.into(),
+            additions: add,
+            deletions: del,
+            is_new,
+            ..Default::default()
+        };
+        let files = [
+            make(".github/workflows/release.yml", 141, 26, false),
+            make("native/porffor/node-parity/bytes.mjs", 121, 0, true),
+            make("native/porffor/pty-smoke.mjs", 7, 4, false),
+            make("native/pty/pty.c", 387, 0, false),
+            make("README.md", 10, 2, false),
+        ];
+        let mut tree = DiffTreeCache::default();
+        let mut collapsed = BTreeSet::new();
+        tree.ensure_fresh(&files, &collapsed);
+
+        let summary: Vec<_> = tree
+            .rows()
+            .iter()
+            .map(|row| match row {
+                DiffTreeRow::Folder {
+                    dir_path,
+                    display_name,
+                    depth,
+                    additions,
+                    deletions,
+                    ..
+                } => format!("D{depth}:{display_name}({dir_path})+{additions}-{deletions}"),
+                DiffTreeRow::File {
+                    name,
+                    depth,
+                    additions,
+                    deletions,
+                    ..
+                } => format!("F{depth}:{name}+{additions}-{deletions}"),
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                "D0:.github/workflows(.github/workflows)+141-26",
+                "F1:release.yml+141-26",
+                "D0:native(native)+515-4",
+                "D1:porffor(native/porffor)+128-4",
+                "D2:node-parity(native/porffor/node-parity)+121-0",
+                "F3:bytes.mjs+121-0",
+                "F2:pty-smoke.mjs+7-4",
+                "D1:pty(native/pty)+387-0",
+                "F2:pty.c+387-0",
+                "F0:README.md+10-2",
+            ]
+        );
+
+        collapsed.insert("native/porffor".into());
+        tree.ensure_fresh(&files, &collapsed);
+        assert!(
+            !tree
+                .rows()
+                .iter()
+                .any(|r| matches!(r, DiffTreeRow::File { name, .. } if name == "bytes.mjs"))
+        );
+        // Collapsed folder retains full subtree stats and folder_paths keeps nested folders.
+        assert!(tree.rows().iter().any(|r| matches!(
+            r,
+            DiffTreeRow::Folder { dir_path, additions: 128, deletions: 4, collapsed: true, .. }
+                if dir_path == "native/porffor"
+        )));
+        assert!(tree.folder_paths().iter().any(|p| p == "native/porffor/node-parity"));
+    }
+
+    #[test]
+    fn format_diff_count_uses_compact_k_and_m_suffixes() {
+        assert_eq!(format_diff_count(0), "0");
+        assert_eq!(format_diff_count(141), "141");
+        assert_eq!(format_diff_count(999), "999");
+        assert_eq!(format_diff_count(1_000), "1k");
+        assert_eq!(format_diff_count(66_500), "66.5k");
+        assert_eq!(format_diff_count(67_320), "67.3k");
+        assert_eq!(format_diff_count(1_250_000), "1.3m");
+    }
+}

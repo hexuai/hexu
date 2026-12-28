@@ -1,0 +1,270 @@
+//! A card beside the conversation, where the window is wide enough for one: the workspace's
+//! changes, the context used, the tasks and the subagents of the agent on screen.
+
+use crate::icons::Icon;
+use crate::protocol::AgentUsage;
+use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::composer::{changed_lines, latest_todos, usage_tone};
+use crate::ui::subagents::{Link, child_row, provider_child_row};
+use crate::ui::timeline::{paint_diff_stats, show_todo_items};
+use crate::ui::widgets::{
+    IconButton, MENU_ROW_HEIGHT, hover_fill, menu_separator, paint_cached_text, paint_icon,
+    paint_meter, paint_truncated_text, tooltip,
+};
+use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
+use fastframe_fonts::Weight;
+
+const WIDTH: f32 = 272.0;
+const MARGIN: f32 = 12.0;
+/// Tasks and subagents listed at once.
+const LISTED: usize = 6;
+
+/// Whether a card fits beside a conversation in a view `width` wide without covering it.
+pub fn fits(state: &AppState, width: f32) -> bool {
+    fits_beside(state.config.content_width.max_width_px(), width)
+}
+
+/// A column without a limit fills the view.
+fn fits_beside(column: Option<f32>, width: f32) -> bool {
+    column.is_some_and(|column| (width - column) * 0.5 >= WIDTH + 2.0 * MARGIN)
+}
+
+/// Whether the card is on screen in a view `width` wide.
+pub fn is_shown(state: &AppState, width: f32) -> bool {
+    let selected = state.selected_agent_id.as_ref();
+    state.config.show_overview
+        && state.active_view == ActiveView::Conversation
+        && selected.is_some_and(|id| state.agents.contains_key(id))
+        && fits(state, width)
+}
+
+enum Action {
+    Close,
+    Explorer(ExplorerTab),
+    Link(Link),
+}
+
+/// Draws the card into the top right corner of `view`.
+pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
+    let Some(agent_id) = state.selected_agent_id.clone() else {
+        return;
+    };
+    let p = state.palette;
+    let at = Pos2::new(view.right() - MARGIN - WIDTH, view.top() + MARGIN);
+    let area = Rect::from_min_size(at, Vec2::new(WIDTH, view.height() - 2.0 * MARGIN));
+    let mut action = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        let shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 18,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(if p.dark { 70 } else { 18 }),
+        };
+        egui::Frame::new()
+            .fill(p.surface1)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(CornerRadius::same(12))
+            .shadow(shadow)
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(WIDTH - 12.0);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                show_sections(ui, state, &p, &agent_id, &mut action);
+            });
+    });
+    match action {
+        Some(Action::Close) => {
+            state.config.show_overview = false;
+            state.config.save();
+        }
+        Some(Action::Explorer(tab)) => {
+            state.focus_mode = false;
+            state.show_right_explorer = true;
+            state.explorer.active_tab = tab;
+            state.refresh_explorer_for_selected();
+        }
+        Some(Action::Link(Link::Open(id))) => state.select_agent(id),
+        Some(Action::Link(Link::Archive(id))) => state.archive_agent(id),
+        Some(Action::Link(Link::OpenProvider { parent_id, id })) => {
+            state.open_provider_subagent(parent_id, id);
+        }
+        Some(Action::Link(Link::ArchiveProvider { parent_id, id })) => {
+            state.archive_provider_subagent(parent_id, id);
+        }
+        None => {}
+    }
+}
+
+fn show_sections(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    agent_id: &str,
+    action: &mut Option<Action>,
+) {
+    let head = heading(ui, p, "Overview", "");
+    let close_at = Pos2::new(head.right() - 12.0, head.center().y);
+    let close = IconButton::new(Icon::X, "Hide overview").small();
+    if close.show_at(ui, p, close_at, ui.scope_id().with("close")).clicked() {
+        *action = Some(Action::Close);
+    }
+    for (icon, label, tab) in [
+        (Icon::FileDiff, "Changes", ExplorerTab::Changes),
+        (Icon::Folder, "Files", ExplorerTab::Files),
+        (Icon::SquareTerminal, "Terminals", ExplorerTab::Terminals),
+    ] {
+        let stats = if tab == ExplorerTab::Changes { changed_lines(state) } else { (0, 0) };
+        if link_row(ui, p, icon, label, stats) {
+            *action = Some(Action::Explorer(tab));
+        }
+    }
+
+    let usage = state.agents.get(agent_id).and_then(|a| a.snapshot.last_usage.as_ref());
+    if let Some((used, most)) = usage.and_then(context_use) {
+        menu_separator(ui, p);
+        let share = used as f32 / most as f32;
+        let rect = heading(ui, p, "Context", &format!("{:.0}%", share * 100.0));
+        let tone = usage_tone(f64::from(share) * 100.0);
+        let color = tone.map_or(p.meter(), |tone| tone.fill(p));
+        meter(ui, p, share, color);
+        let tokens = |count: u64| format_compact_count(usize::try_from(count).unwrap_or(usize::MAX));
+        let tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
+        let resp = ui.interact(rect, ui.scope_id().with("context"), Sense::hover());
+        tooltip(resp, p, &tip, None);
+    }
+
+    if let Some(items) = latest_todos(state, agent_id) {
+        menu_separator(ui, p);
+        let done = items.iter().filter(|t| t.is_done()).count();
+        heading(ui, p, "Tasks", &format!("{done}/{}", items.len()));
+        meter(ui, p, done as f32 / items.len() as f32, p.meter());
+        // Starts at the last finished task, so the current one shows in a long list.
+        let next = items.iter().position(|t| !t.is_done()).unwrap_or(items.len());
+        let start = next.saturating_sub(1).min(items.len().saturating_sub(LISTED));
+        let shown = &items[start..(start + LISTED).min(items.len())];
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| show_todo_items(ui, p, shown, 14.0));
+        more(ui, p, items.len() - shown.len());
+    }
+
+    let children = state.subagents.of(agent_id);
+    let provider_children = state.provider_subagents_of(agent_id);
+    let total_children = children.len() + provider_children.len();
+    if total_children > 0 {
+        menu_separator(ui, p);
+        heading(ui, p, "Subagents", &total_children.to_string());
+        let mut shown = 0;
+        // The newest are at the end.
+        for id in children.iter().rev() {
+            if shown >= LISTED {
+                break;
+            }
+            if let Some(link) = child_row(ui, state, p, id) {
+                *action = Some(Action::Link(link));
+            }
+            shown += 1;
+        }
+        for desc in provider_children.iter().rev() {
+            if shown >= LISTED {
+                break;
+            }
+            if let Some(link) = provider_child_row(ui, state, p, desc) {
+                *action = Some(Action::Link(link));
+            }
+            shown += 1;
+        }
+        more(ui, p, total_children.saturating_sub(shown));
+    }
+}
+
+/// The tokens in the context window and its size, once the agent has reported both.
+fn context_use(usage: &AgentUsage) -> Option<(u64, u64)> {
+    let most = usage.context_window_max_tokens.filter(|most| *most > 0)?;
+    Some((usage.context_window_used_tokens?.min(most), most))
+}
+
+fn heading(ui: &mut Ui, p: &Palette, title: &str, figure: &str) -> Rect {
+    let size = Vec2::new(ui.available_width(), ui_row(26.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let font = ui_font(Weight::Medium, 12.0);
+    let painter = ui.painter();
+    let left = Pos2::new(rect.left() + 8.0, rect.center().y);
+    paint_cached_text(painter, left, Align2::LEFT_CENTER, title, font.clone(), p.foreground_muted);
+    let right = Pos2::new(rect.right() - 8.0, rect.center().y);
+    paint_cached_text(painter, right, Align2::RIGHT_CENTER, figure, font, p.foreground_extra_muted);
+    rect
+}
+
+fn meter(ui: &mut Ui, p: &Palette, share: f32, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
+    let bar = Rect::from_min_size(
+        Pos2::new(rect.left() + 8.0, rect.top() + 1.0),
+        Vec2::new(rect.width() - 16.0, 4.0),
+    );
+    paint_meter(ui, p, bar, share, color);
+}
+
+/// How many entries of a list were left out.
+fn more(ui: &mut Ui, p: &Palette, count: usize) {
+    if count > 0 {
+        let size = Vec2::new(ui.available_width(), ui_row(20.0));
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let at = Pos2::new(rect.left() + 8.0, rect.center().y);
+        let font = ui_font(Weight::Regular, 12.0);
+        let text = format!("{count} more");
+        paint_cached_text(
+            ui.painter(),
+            at,
+            Align2::LEFT_CENTER,
+            text,
+            font,
+            p.foreground_extra_muted,
+        );
+    }
+}
+
+fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, usize)) -> bool {
+    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    if hot {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), hover_fill(p));
+    }
+    let cy = rect.center().y;
+    let color = if hot { p.foreground } else { p.foreground_muted };
+    paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, color);
+    let right = rect.right() - 8.0;
+    let taken = paint_diff_stats(ui, p, right, cy, stats);
+    let left = rect.left() + 30.0;
+    let font = ui_font(Weight::Regular, 13.0);
+    paint_truncated_text(ui.painter(), left, cy, right - taken - left, label, font, p.foreground);
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_never_covers_the_conversation() {
+        assert!(!fits_beside(Some(820.0), 1411.0));
+        assert!(fits_beside(Some(820.0), 1412.0));
+        assert!(!fits_beside(None, 4000.0));
+    }
+
+    #[test]
+    fn context_needs_both_figures_and_never_exceeds_the_window() {
+        let usage = |used, most| AgentUsage {
+            context_window_used_tokens: used,
+            context_window_max_tokens: most,
+            ..Default::default()
+        };
+        assert_eq!(context_use(&usage(Some(50), Some(200))), Some((50, 200)));
+        assert_eq!(context_use(&usage(Some(300), Some(200))), Some((200, 200)));
+        assert_eq!(context_use(&usage(None, Some(200))), None);
+        assert_eq!(context_use(&usage(Some(5), Some(0))), None);
+    }
+}

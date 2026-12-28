@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=turbopaseo
+GenericName=AI Agent Workspace
+Comment=Fast native desktop client for the Paseo daemon
+Exec=/usr/bin/tpui
+Icon=tpui
+Terminal=false
+Categories=Development;
+StartupWMClass=tpui
+StartupNotify=true

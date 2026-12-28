@@ -100,6 +100,8 @@ help:
 	@echo "make host             link the Porffor CLI"
 	@echo "make daemon           link the Porffor supervisor, daemon and terminal worker"
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
+	@echo "make tpui             desktop client (Rust 1.98 or newer)"
+	@echo "make tpui-check       its tests"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
@@ -418,8 +420,23 @@ porffor-cli-suite:
 # extensions resolve siblings from their executable directory.
 .PHONY: porffor-dist porffor-package
 .NOTPARALLEL: porffor-dist
+# The desktop client. UI= leaves it out of the archive.
+UI ?= $(if $(filter linux-x64,$(HOST_NAME)),tpui)
+CARGO ?= cargo
+TPUI_TARGET ?= $(BUILD_DIR)/tpui-target
+.PHONY: tpui tpui-check
+tpui:
+	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) build --release --locked
+	mkdir -p "$(BUILD_DIR)/tpui"
+	cp "$(TPUI_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
+	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
+	$(PYTHON) scripts/tpui-licenses.py > "$(BUILD_DIR)/tpui/tpui-licenses.txt"
+
+tpui-check:
+	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+
 dist: porffor-dist
-porffor-dist: porffor-cli porffor-supervisor porffor-worker tp
+porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
 	$(MAKE) porffor-package
 	cp "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)" "$(DIST_DIR)/"
 	cd "$(DIST_DIR)" && $(SHA256SUM) "tp-$(HOST_NAME)$(EXE)" > "tp-$(HOST_NAME)$(EXE).sha256"
@@ -445,6 +462,7 @@ porffor-package: porffor-web-ui
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) $(if $(PORFFOR_SPEECH_GLOBS),$(addprefix "$(BUILD_DIR)/porffor"/,$(PORFFOR_SPEECH_GLOBS))) "$$dest/"; \
 	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
+	  if [ -n "$(UI)" ]; then cp "$(BUILD_DIR)/tpui/"tpui* "$$dest/"; fi; \
 	  cd "$$stage"; \
 	  tar -czf "$(PORFFOR_PACKAGE_NAME).tar.gz" "$(PORFFOR_PACKAGE_NAME)"; \
 	  $(SHA256SUM) "$(PORFFOR_PACKAGE_NAME).tar.gz" > "$(PORFFOR_PACKAGE_NAME).tar.gz.sha256"; \
