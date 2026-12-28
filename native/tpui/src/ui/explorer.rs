@@ -643,6 +643,18 @@ enum ChangeTreeAction {
     CopyFull(String),
 }
 
+/// Returns whether the button was clicked.
+fn whitespace_button(ui: &mut Ui, p: &Palette, hidden: bool) -> bool {
+    let label = if hidden { "Show whitespace changes" } else { "Hide whitespace changes" };
+    IconButton::new(Icon::Pilcrow, label).active(hidden).show(ui, p).clicked()
+}
+
+fn toggle_whitespace(state: &mut AppState) {
+    state.config.hide_whitespace = !state.config.hide_whitespace;
+    state.config.save();
+    state.refresh_explorer_for_selected();
+}
+
 fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     if let Some(error) = &state.explorer.diff_error {
@@ -650,8 +662,16 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if state.explorer.diff_files.is_empty() {
-        let hint = "Edits to tracked files show up here.";
-        empty_state(ui, &p, Icon::FileDiff, "No changes", hint, None);
+        let hidden = state.config.hide_whitespace;
+        let hint = if hidden {
+            "Changes of whitespace are hidden."
+        } else {
+            "Edits to tracked files show up here."
+        };
+        let show = hidden.then(|| TextButton::new(ButtonKind::Secondary, "Show whitespace"));
+        if empty_state(ui, &p, Icon::FileDiff, "No changes", hint, show) {
+            toggle_whitespace(state);
+        }
         return;
     }
 
@@ -666,6 +686,8 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     let cwd = state.explorer.current_cwd.clone();
     let code_font_size = state.config.code_font_size;
     let mut tree_action: Option<ChangeTreeAction> = None;
+    let hide_whitespace = state.config.hide_whitespace;
+    let mut whitespace_toggled = false;
 
     with_explorer_state(view_id(), |view| {
         let files = &state.explorer.diff_files;
@@ -722,6 +744,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                             }
                         }
                     }
+                    whitespace_toggled = whitespace_button(ui, &p, hide_whitespace);
                     let layouts = [
                         (ChangesLayout::Tree, "Tree"),
                         (ChangesLayout::Diff, "Diff"),
@@ -787,6 +810,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                         view.collapsed.collapse_all(files.len());
                     }
                 }
+                whitespace_toggled = whitespace_button(ui, &p, hide_whitespace);
                 let modes = [
                     (DiffViewMode::Unified, "Unified"),
                     (DiffViewMode::Split, "Split"),
@@ -822,6 +846,9 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if whitespace_toggled {
+        toggle_whitespace(state);
+    }
     match tree_action {
         Some(ChangeTreeAction::OpenFile(path)) => {
             state.explorer.active_tab = ExplorerTab::Files;
@@ -900,8 +927,11 @@ fn paint_diff_summary_labels(
         label_at(ui, Pos2::new(rect.left(), top), galley);
     };
     ui.add_space(4.0);
-    label(ui, &format!("{file_count} {noun}"), 13.0, p.foreground);
-    ui.add_space(4.0);
+    // The tab says it too, so it makes way for the controls in a narrow panel.
+    if ui.available_width() >= 360.0 {
+        label(ui, &format!("{file_count} {noun}"), 13.0, p.foreground);
+        ui.add_space(4.0);
+    }
     for (text, count, color) in [
         (format!("+{}", format_diff_count(added)), added, p.diff_add_text),
         (format!("-{}", format_diff_count(removed)), removed, p.diff_del_text),

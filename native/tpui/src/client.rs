@@ -1,10 +1,10 @@
-use crate::alerts::{self, Alert};
+use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{self, Ask};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
     AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem, BranchItem, CreateAgentParams, CreateWorkspaceParams,
-    DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor,
+    DaemonConfig, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
     ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
     ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
     TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
@@ -21,7 +21,7 @@ use crate::protocol::{
     build_project_github_clone, build_project_icon_get, build_project_list,
     build_release_subscription, build_schedule_delete, build_schedule_list, build_schedule_logs,
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_send_message,
-    build_session_ping, build_set_daemon_git_use_ugit, build_set_event_subscriptions,
+    build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
     build_subscribe_timeline, build_switch_provider, build_terminal_input, build_workspace_create,
 };
@@ -152,6 +152,7 @@ pub enum UiCommand {
     },
     FetchDiff {
         cwd: String,
+        ignore_whitespace: bool,
     },
     ListTerminals {
         cwd: Option<String>,
@@ -197,9 +198,8 @@ pub enum UiCommand {
         method: String,
         input: Value,
     },
-    SetDaemonUseUgit {
-        use_ugit: bool,
-    },
+    /// Changes the settings of the daemon that are in the patch.
+    SetDaemonConfig(Value),
     ListSchedules,
     FetchScheduleLogs {
         schedule_id: String,
@@ -388,7 +388,7 @@ pub enum DaemonEvent {
     },
     /// A notification was clicked. `token` lets the window come to the front.
     AlertOpened {
-        agent_id: String,
+        target: AlertTarget,
         token: Option<String>,
     },
     DaemonStatus(DaemonStatus),
@@ -506,13 +506,8 @@ pub enum DaemonEvent {
         plugin_id: String,
         settings_id: String,
     },
-    PluginNotification {
-        plugin_id: String,
-        title: String,
-        body: String,
-    },
-    /// Whether the daemon runs ugit in place of git, `None` if it cannot.
-    DaemonUseUgitLoaded(Option<bool>),
+    PluginNotification(PluginNotification),
+    DaemonConfigLoaded(DaemonConfig),
     /// The daemon took a message, or refused it for the reason in `error`.
     MessageAnswered {
         client_message_id: String,
@@ -613,6 +608,14 @@ pub fn spawn_daemon_client(
         .expect("spawn paseo-ws-client");
 
     DaemonClientHandle { cmd_tx, event_rx }
+}
+
+fn emit_daemon_config(payload: &Value, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    match payload.get("config").map(DaemonConfig::deserialize) {
+        Some(Ok(config)) => emit(tx, ctx, DaemonEvent::DaemonConfigLoaded(config)),
+        Some(Err(err)) => log::warn!("cannot read the settings of the daemon: {err}"),
+        None => {}
+    }
 }
 
 fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
@@ -1049,7 +1052,9 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::ReadFile { cwd, path } => {
             Some(build_file_explorer_read(&next_req_id("fsc"), &cwd, &path))
         }
-        UiCommand::FetchDiff { cwd } => Some(build_checkout_diff(&next_req_id("diff"), &cwd)),
+        UiCommand::FetchDiff { cwd, ignore_whitespace } => {
+            Some(build_checkout_diff(&next_req_id("diff"), &cwd, ignore_whitespace))
+        }
         UiCommand::ListTerminals { cwd } => {
             Some(build_list_terminals(&next_req_id("terms"), cwd.as_deref()))
         }
@@ -1086,8 +1091,8 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &method,
             input,
         )),
-        UiCommand::SetDaemonUseUgit { use_ugit } => {
-            Some(build_set_daemon_git_use_ugit(&next_req_id("dcfg"), use_ugit))
+        UiCommand::SetDaemonConfig(patch) => {
+            Some(build_set_daemon_config(&next_req_id("dcfgset"), &patch))
         }
         UiCommand::ListProviderSubagents { parent_agent_id } => {
             Some(build_list_provider_subagents(&next_req_id("pslist"), &parent_agent_id))
@@ -1248,23 +1253,11 @@ fn handle_inbound_text(
             } else if status_kind == "plugin_catalog_changed" {
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
-                if let Some(use_ugit) = payload
-                    .get("config")
-                    .and_then(|c| c.get("git"))
-                    .and_then(|g| g.get("useUgit"))
-                    .and_then(Value::as_bool)
-                {
-                    emit(tx, ctx, DaemonEvent::DaemonUseUgitLoaded(Some(use_ugit)));
-                }
+                emit_daemon_config(payload, tx, ctx);
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
-            let use_ugit = payload
-                .get("config")
-                .and_then(|c| c.get("git"))
-                .and_then(|g| g.get("useUgit"))
-                .and_then(Value::as_bool);
-            emit(tx, ctx, DaemonEvent::DaemonUseUgitLoaded(use_ugit));
+            emit_daemon_config(payload, tx, ctx);
         }
         "project.list.response" => {
             if let Some(proj_val) = payload.get("projects")
@@ -1376,30 +1369,9 @@ fn handle_inbound_text(
             }
         }
         "plugin.notification" => {
-            let plugin_id = payload
-                .get("pluginId")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let title = payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let body = payload
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            emit(
-                tx,
-                ctx,
-                DaemonEvent::PluginNotification {
-                    plugin_id,
-                    title,
-                    body,
-                },
-            );
+            if let Ok(notification) = PluginNotification::deserialize(payload) {
+                emit(tx, ctx, DaemonEvent::PluginNotification(notification));
+            }
         }
         "pong" => {
             if let Some(sent) = payload.get("clientSentAt").and_then(Value::as_u64) {
@@ -2219,7 +2191,8 @@ fn handle_inbound_text(
                 );
             } else {
                 // The first part of a request ID says what was asked.
-                let event = match req_id.and_then(|id| id.rsplit_once('-')) {
+                let asked = req_id.and_then(|id| id.rsplit_once('-'));
+                let event = match asked {
                     Some(("create" | "wscreate", _)) => DaemonEvent::CreateFailed(reason),
                     Some(("prjadd" | "prjmkdir" | "prjclone", _)) => {
                         DaemonEvent::ProjectAddFailed(reason)
@@ -2227,6 +2200,10 @@ fn handle_inbound_text(
                     _ => DaemonEvent::ErrorBanner(reason),
                 };
                 emit(tx, ctx, event);
+                if let Some(("dcfgset", _)) = asked {
+                    // The switch shows the refused value.
+                    return Some(vec![build_get_daemon_config(&next_req_id("dcfg"))]);
+                }
             }
         }
         _ => {}
@@ -2284,16 +2261,35 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_without_ugit_support_offers_no_switch() {
-        for (git, expected) in [
-            (json!({ "useUgit": true }), Some(true)),
-            (json!({ "useUgit": false }), Some(false)),
-            (json!({ "maxProcessConcurrency": 8 }), None),
+    fn the_settings_of_the_daemon_arrive_whoever_changed_them() {
+        let config = json!({
+            "git": { "maxProcessConcurrency": 8 },
+            "tools": { "enabled": true, "groups": { "browser": false } },
+            "resumeOnStartup": true,
+        });
+        for message in [
+            json!({ "type": "get_daemon_config_response", "payload": { "config": config } }),
+            json!({ "type": "set_daemon_config_response", "payload": { "config": config } }),
+            json!({ "type": "status", "payload": { "status": "daemon_config_changed", "config": config } }),
         ] {
-            let message = json!({ "type": "get_daemon_config_response", "payload": { "config": { "git": git } } });
             let (events, _) = receive(&mut Requests::default(), &message);
-            assert!(matches!(events.as_slice(), [DaemonEvent::DaemonUseUgitLoaded(on)] if *on == expected));
+            let [DaemonEvent::DaemonConfigLoaded(loaded)] = events.as_slice() else {
+                panic!("expected the settings, got {events:?}");
+            };
+            assert_eq!(loaded.git.unwrap().use_ugit, None);
+            assert_eq!(loaded.tools.unwrap().groups.browser, Some(false));
+            assert_eq!((loaded.resume_on_startup, loaded.idle_runtime_cleanup), (Some(true), None));
         }
+    }
+
+    #[test]
+    fn a_refused_setting_is_read_again() {
+        let refused = |id: &str| json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "no" } });
+        let (events, replies) = receive(&mut Requests::default(), &refused("dcfgset-1"));
+        assert!(matches!(events.as_slice(), [DaemonEvent::ErrorBanner(_)]));
+        assert!(matches!(replies.as_slice(), [reply] if reply.contains("get_daemon_config_request")));
+        let (_, replies) = receive(&mut Requests::default(), &refused("dcfg-1"));
+        assert!(replies.is_empty(), "a failed read is not repeated");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::client::{DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
-use crate::config::{AppConfig, SidebarSort, WorkspaceIsolation};
+use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
@@ -13,7 +13,7 @@ use crate::plugins::{
 use crate::processes::{Owner, ProcessMonitor};
 use crate::protocol::{
     AgentPermissionRequest, AgentSnapshot, AgentStatus, BranchItem, CreateAgentParams,
-    CreateWorkspaceParams, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry,
+    CreateWorkspaceParams, DaemonConfig, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry,
     ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ScheduleTarget, ServerInfo,
     SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineItem, TodoItem, ToolCallDetail,
     WorkspaceDescriptor, WorkspaceSource, WorktreeAction,
@@ -1276,8 +1276,12 @@ pub struct AppState {
     last_connected_hostname: Option<String>,
     pub rtt_ms: Option<u32>,
     pub daemon_status: Option<DaemonStatus>,
-    /// Whether the daemon runs ugit in place of git, `None` if it cannot or has not answered.
-    pub daemon_use_ugit: Option<bool>,
+    /// `None` until the daemon has answered.
+    pub daemon_config: Option<DaemonConfig>,
+    /// What is typed in the settings of the daemon and not saved yet.
+    pub daemon_drafts: crate::ui::daemon_settings::Drafts,
+    /// Daemon events were taken while the window was hidden, so the last frame is out of date.
+    pub changed_while_hidden: bool,
 
     pub theme: ThemeKind,
     pub palette: Palette,
@@ -1481,7 +1485,9 @@ impl AppState {
             daemon_password,
             rtt_ms: None,
             daemon_status: None,
-            daemon_use_ugit: None,
+            daemon_config: None,
+            daemon_drafts: Default::default(),
+            changed_while_hidden: false,
             theme,
             palette: Palette::for_theme(theme),
             config,
@@ -2843,7 +2849,7 @@ impl AppState {
                 DaemonEvent::AttentionRequired { agent_id, reason, body } => {
                     self.alert(agent_id, reason, body);
                 }
-                DaemonEvent::AlertOpened { agent_id, token } => self.open_alert(agent_id, token, ctx),
+                DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     self.connection = ConnectionState::Disconnected(reason);
                     self.forget_requests();
@@ -2881,8 +2887,8 @@ impl AppState {
                 DaemonEvent::DaemonStatus(st) => {
                     self.daemon_status = Some(st);
                 }
-                DaemonEvent::DaemonUseUgitLoaded(use_ugit) => {
-                    self.daemon_use_ugit = use_ugit;
+                DaemonEvent::DaemonConfigLoaded(config) => {
+                    self.daemon_config = Some(config);
                 }
                 DaemonEvent::ProvidersSnapshot(list) => {
                     if let Some(first_enabled) = list
@@ -3349,9 +3355,7 @@ impl AppState {
                         });
                     }
                 }
-                DaemonEvent::PluginNotification { title, body, .. } => {
-                    self.show_toast(format!("{title}: {body}"));
-                }
+                DaemonEvent::PluginNotification(notification) => self.plugin_notification(notification),
                 DaemonEvent::SchedulesListed(list) => {
                     self.schedules.items = list;
                     self.schedules.loaded = true;
@@ -4069,6 +4073,7 @@ impl AppState {
             }
         }
         let sort_mode = self.config.sidebar_sort;
+        let names = self.config.workspace_names;
         let mut ids: Vec<String> = self.workspaces.keys().cloned().collect();
         ids.sort_by(|a, b| {
             let wa = &self.workspaces[a];
@@ -4089,13 +4094,13 @@ impl AppState {
                         .cmp(&self.workspace_updated_secs(a)),
                     SidebarSort::CreatedAt => wb.created_at.cmp(&wa.created_at),
                     SidebarSort::AlphabeticalAsc => wa
-                        .display_name()
+                        .sidebar_name(names)
                         .to_ascii_lowercase()
-                        .cmp(&wb.display_name().to_ascii_lowercase()),
+                        .cmp(&wb.sidebar_name(names).to_ascii_lowercase()),
                     SidebarSort::AlphabeticalDesc => wb
-                        .display_name()
+                        .sidebar_name(names)
                         .to_ascii_lowercase()
-                        .cmp(&wa.display_name().to_ascii_lowercase()),
+                        .cmp(&wa.sidebar_name(names).to_ascii_lowercase()),
                 })
                 .then_with(|| a.cmp(b))
         });
@@ -4231,7 +4236,8 @@ impl AppState {
         self.plugins.clear();
         self.plugin_catalog.clear();
         self.plugin_logs.clear();
-        self.daemon_use_ugit = None;
+        self.daemon_config = None;
+        self.daemon_drafts = Default::default();
         self.staged_switches.clear();
         self.yolo_approved.clear();
         self.subscriptions = SubscriptionsStateView::default();
@@ -4636,7 +4642,8 @@ impl AppState {
                 self.send_cmd(UiCommand::ListFiles { cwd, path });
             }
             ExplorerTab::Changes => {
-                self.send_cmd(UiCommand::FetchDiff { cwd });
+                let ignore_whitespace = self.config.hide_whitespace;
+                self.send_cmd(UiCommand::FetchDiff { cwd, ignore_whitespace });
             }
             ExplorerTab::Terminals => {
                 self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
@@ -4666,6 +4673,11 @@ impl AppState {
     /// Optimistically appends the user's message on the exact same frame as pressing Enter.
     /// Automatically expands `paseo-alias` slash commands (and handles `/alias add|remove|list`).
     pub fn send_composer_message(&mut self) {
+        self.send_composer_message_as(self.config.send_behavior);
+    }
+
+    /// Sends what is in the message box. `behavior` is what happens to a turn that runs.
+    pub fn send_composer_message_as(&mut self, behavior: SendBehavior) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             self.show_toast("Not connected. Your message is kept as a draft.");
             return;
@@ -4846,10 +4858,10 @@ impl AppState {
                 queue_if_running: queue_switch,
             }));
         } else {
-            let active_turn_behavior = match self.config.send_behavior {
-                crate::config::SendBehavior::Steer => "steer",
-                crate::config::SendBehavior::Queue => "queue",
-                crate::config::SendBehavior::Interrupt => "interrupt",
+            let active_turn_behavior = match behavior {
+                SendBehavior::Steer => "steer",
+                SendBehavior::Queue => "queue",
+                SendBehavior::Interrupt => "interrupt",
             }
             .to_owned();
 

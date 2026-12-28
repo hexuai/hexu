@@ -89,6 +89,7 @@ fastframe_icons::icons! {
         PanelRight => "lucide/panel-right",
         Pause => "lucide/pause",
         Pencil => "lucide/pencil",
+        Pilcrow => "lucide/pilcrow",
         Pin => "lucide/pin",
         PinOff => "lucide/pin-off",
         Play => "lucide/play",

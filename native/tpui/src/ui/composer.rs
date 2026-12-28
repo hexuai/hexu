@@ -1,7 +1,7 @@
 use crate::client::UiCommand;
-use crate::motion;
-use crate::config::{AgentStepsLevel, SendShortcut};
+use crate::config::{AgentStepsLevel, AppConfig, SendBehavior, SendShortcut};
 use crate::icons::Icon;
+use crate::motion;
 use crate::plugins::{
     DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
     expand_draft_alias,
@@ -98,6 +98,17 @@ pub fn take_send_key(ui: &Ui, shortcut: SendShortcut) -> bool {
     })
 }
 
+/// What the pressed shortcut does with the message. Takes the key.
+fn take_send_keys(ui: &Ui, config: &AppConfig) -> Option<SendBehavior> {
+    let behavior = config.send_behavior;
+    if take_send_key(ui, config.send_shortcut) {
+        return Some(behavior);
+    }
+    let alternate = config.send_shortcut == SendShortcut::Enter
+        && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command && !m.shift && !m.alt));
+    alternate.then(|| behavior.alternate())
+}
+
 /// Persistent widget ID of the conversation composer text editor.
 pub fn composer_id() -> egui::Id {
     egui::Id::unique("paseo_composer_textarea")
@@ -165,7 +176,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let is_focused = ui.memory(|m| m.has_focus(composer_id));
 
     let mut link = None;
-    let mut trigger_send = false;
+    let mut trigger_send = None;
     let mut trigger_cancel = false;
     let mut cancel_staged_switch = false;
     let mut new_provider: Option<String> = None;
@@ -300,7 +311,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     remove_image_idx = show_attachments(ui, state, &p);
-                    trigger_send |= show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
+                    let keys = show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
+                    trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
 
                     let bar_size =
@@ -337,7 +349,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             Some(target) => format!("Send and switch to {target}"),
                             None => "Send".to_owned(),
                         };
-                        trigger_send |= send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send);
+                        if send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send) {
+                            trigger_send = Some(state.config.send_behavior);
+                        }
                     }
 
                     let entry = state.providers.iter().find(|e| e.provider == provider);
@@ -460,8 +474,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
         None => {}
     }
-    if trigger_send {
-        state.send_composer_message();
+    if let Some(behavior) = trigger_send {
+        state.send_composer_message_as(behavior);
     }
     match link {
         Some(Link::Open(id)) => state.select_agent(id),
@@ -1512,7 +1526,7 @@ fn handle_history_keys(
     false
 }
 
-/// The message editor. Returns whether the send shortcut was pressed.
+/// The message editor. Returns how to send the message if a send shortcut was pressed.
 fn show_text(
     ui: &mut Ui,
     state: &mut AppState,
@@ -1521,13 +1535,13 @@ fn show_text(
     is_focused: bool,
     agent_id: &str,
     cwd: &str,
-) -> bool {
+) -> Option<SendBehavior> {
     if is_focused {
         let completions = Completions { agent_id: Some(agent_id), cwd: Some(cwd) };
         completions.take_keys(ui, state, id, |s| &mut s.composer_text);
     }
     // Intercept send shortcut (Shift+Enter NEVER sends when Enter mode is active!)
-    let send = is_focused && take_send_key(ui, state.config.send_shortcut);
+    let send = is_focused.then(|| take_send_keys(ui, &state.config)).flatten();
     let stepped_history = handle_history_keys(ui, state, id, is_focused, agent_id);
     // Without text these keys have nothing to do here, so they scroll the conversation.
     if is_focused && state.composer_text.is_empty() {
@@ -1673,6 +1687,27 @@ mod tests {
         events.push(press(Modifiers::NONE));
         assert!(take_enter(&mut events, plain));
         assert_eq!(events, [press(Modifiers::SHIFT)]);
+    }
+
+    #[test]
+    fn ctrl_enter_does_the_other_thing_where_enter_sends() {
+        let press = |modifiers, config: &AppConfig| {
+            let key = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![key], ..Default::default() };
+            let mut sent = None;
+            let output = egui::Context::default().run_ui(input, |ui| sent = take_send_keys(ui, config));
+            output.drop_without_applying_deltas();
+            sent
+        };
+        let mut config = AppConfig::default();
+        assert_eq!(press(Modifiers::NONE, &config), Some(SendBehavior::Steer));
+        assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Queue));
+        assert_eq!(press(Modifiers::SHIFT, &config), None);
+        config.send_behavior = SendBehavior::Queue;
+        assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Steer));
+        config.send_shortcut = SendShortcut::ModEnter;
+        assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Queue));
+        assert_eq!(press(Modifiers::NONE, &config), None);
     }
 
     #[test]

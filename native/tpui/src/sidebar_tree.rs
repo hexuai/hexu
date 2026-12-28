@@ -1,4 +1,5 @@
-use crate::protocol::{AgentStatus, WorkspaceDescriptor};
+use crate::config::WorkspaceNames;
+use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
 use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name};
 use crate::subagents::parent_id;
 use crate::theme::identity_color;
@@ -466,10 +467,11 @@ impl SidebarTree {
 
             let project_name = ws.effective_project_name();
             let meta = build_workspace_meta(state, ws, &agents, inside_project_group);
-            let title = if inside_project_group {
-                ws.display_name()
+            let name = ws.sidebar_name(state.config.workspace_names);
+            let title = if inside_project_group || !is_main_name(name) {
+                name
             } else {
-                ws.title_across_projects()
+                ws.effective_project_name()
             };
 
             self.rows.push(SidebarRow {
@@ -888,9 +890,12 @@ fn build_workspace_meta(
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !inside_project_group {
-        parts.push(ws.name_beside_title().to_owned());
+        let name = ws.sidebar_name(state.config.workspace_names);
+        parts.push(if is_main_name(name) { name } else { ws.effective_project_name() }.to_owned());
     }
-    parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+    if state.config.workspace_names == WorkspaceNames::Title {
+        parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+    }
     parts.extend(state.agents_summary(agents));
     truncate_chars(&parts.join(" · "), MAX_META_CHARS)
 }
@@ -1235,6 +1240,22 @@ mod tests {
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state
+    }
+
+    #[test]
+    fn workspaces_go_by_their_branch_if_the_user_wants_that() {
+        let mut state = make_workspace_state();
+        let ws = state.workspaces.get_mut("ws_wt").unwrap();
+        ws.title = Some("Fix the login".into());
+        let ws = &state.workspaces["ws_wt"];
+        assert_eq!(ws.sidebar_name(WorkspaceNames::Title), "Fix the login");
+        assert_eq!(ws.sidebar_name(WorkspaceNames::Branch), "fix-login");
+        assert_eq!(build_workspace_meta(&state, ws, &[], true), "fix-login");
+        state.config.workspace_names = WorkspaceNames::Branch;
+        let ws = &state.workspaces["ws_wt"];
+        assert_eq!(build_workspace_meta(&state, ws, &[], true), "", "the title says it already");
+        let no_branch = WorkspaceDescriptor { name: "Notes".into(), ..Default::default() };
+        assert_eq!(no_branch.sidebar_name(WorkspaceNames::Branch), "Notes");
     }
 
     #[test]

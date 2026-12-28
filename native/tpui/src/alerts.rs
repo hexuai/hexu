@@ -1,25 +1,38 @@
-//! Desktop notifications for agents that finished, failed or wait for an answer.
+//! Desktop notifications of agents that finished, failed or wait for an answer, and of plugins.
 
 use crate::client::DaemonEvent;
 use crossbeam_channel::Sender;
 
-/// What a notification says, and the agent it opens.
+/// Whether this build can show notifications.
+pub const SUPPORTED: bool = cfg!(target_os = "linux");
+
+/// What a click on a notification opens. All of them bring the window to the front.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Alert {
-    pub agent_id: String,
-    pub title: String,
-    pub body: String,
+pub enum AlertTarget {
+    Window,
+    Agent(String),
+    Workspace(String),
 }
 
-/// Shows an alert, in place of an earlier one of the same agent. A click on it comes back as
-/// [`DaemonEvent::AlertOpened`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alert {
+    /// A later alert with the same ID takes the place of this one. The ID of the agent, if it is
+    /// about one.
+    pub id: String,
+    pub target: AlertTarget,
+    pub title: String,
+    pub body: String,
+    pub sound: bool,
+}
+
+/// Shows an alert. A click on it comes back as [`DaemonEvent::AlertOpened`].
 pub fn show(alert: Alert, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     imp::show(alert, tx.clone(), ctx.clone());
 }
 
-/// Takes the alert of an agent away again, if it has one.
-pub fn dismiss(agent_id: &str) {
-    imp::dismiss(agent_id.to_owned());
+/// Takes the alert with this ID away again, if it is still there.
+pub fn dismiss(id: &str) {
+    imp::dismiss(id.to_owned());
 }
 
 /// The body with the characters that notification markup gives a meaning.
@@ -30,7 +43,7 @@ fn escape(text: &str) -> String {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{Alert, escape};
+    use super::{Alert, AlertTarget, escape};
     use crate::client::DaemonEvent;
     use crossbeam_channel::Sender;
     use std::collections::HashMap;
@@ -42,16 +55,18 @@ mod imp {
     const NAME: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
 
+    type Shown = HashMap<String, (u32, AlertTarget)>;
+
     struct Bus {
         conn: Connection,
-        /// The number of the notification of each agent. Held while one is sent, so that a second
-        /// alert of the same agent replaces the first.
-        shown: Mutex<HashMap<String, u32>>,
+        /// The number of the notification of each alert, and what it opens. Held while one is sent,
+        /// so that a second alert with the same ID replaces the first.
+        shown: Mutex<Shown>,
     }
 
     static BUS: OnceLock<Option<Bus>> = OnceLock::new();
 
-    fn lock(shown: &Mutex<HashMap<String, u32>>) -> MutexGuard<'_, HashMap<String, u32>> {
+    fn lock(shown: &Mutex<Shown>) -> MutexGuard<'_, Shown> {
         shown.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -75,14 +90,14 @@ mod imp {
         });
     }
 
-    pub fn dismiss(agent_id: String) {
+    pub fn dismiss(alert_id: String) {
         // Without a connection there is nothing to take away.
         let Some(Some(bus)) = BUS.get() else {
             return;
         };
         in_background(move || {
-            let id = lock(&bus.shown).remove(&agent_id);
-            if let Some(id) = id {
+            let shown = lock(&bus.shown).remove(&alert_id);
+            if let Some((id, _)) = shown {
                 let _ = bus.conn.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &id);
             }
         });
@@ -106,11 +121,15 @@ mod imp {
     impl Bus {
         fn notify(&self, alert: &Alert) -> zbus::Result<()> {
             let mut shown = lock(&self.shown);
-            let replaces = shown.get(&alert.agent_id).copied().unwrap_or(0);
-            let hints = HashMap::from([
+            let replaces = shown.get(&alert.id).map_or(0, |(id, _)| *id);
+            let mut hints = HashMap::from([
                 ("desktop-entry", Value::from("tpui")),
                 ("category", Value::from("im.received")),
+                ("suppress-sound", Value::from(!alert.sound)),
             ]);
+            if alert.sound {
+                hints.insert("sound-name", Value::from("message-new-instant"));
+            }
             let actions = ["default", "Open"];
             let body = escape(&alert.body);
             let args = (
@@ -118,7 +137,7 @@ mod imp {
             );
             let reply = self.conn.call_method(Some(NAME), PATH, Some(NAME), "Notify", &args)?;
             let id: u32 = reply.body().deserialize()?;
-            shown.insert(alert.agent_id.clone(), id);
+            shown.insert(alert.id.clone(), (id, alert.target.clone()));
             Ok(())
         }
     }
@@ -142,11 +161,11 @@ mod imp {
                     let Ok((id, _)) = body.deserialize::<(u32, String)>() else {
                         continue;
                     };
-                    let Some(agent_id) = forget(id) else {
+                    let Some(target) = forget(id) else {
                         continue;
                     };
                     let token = token.take().filter(|(of, _)| *of == id).map(|(_, token)| token);
-                    let _ = tx.send(DaemonEvent::AlertOpened { agent_id, token });
+                    let _ = tx.send(DaemonEvent::AlertOpened { target, token });
                     ctx.request_repaint();
                 }
                 Some("NotificationClosed") => {
@@ -160,13 +179,12 @@ mod imp {
         Ok(())
     }
 
-    /// Drops a notification and returns the agent it was about, `None` if it is not one of ours.
-    fn forget(id: u32) -> Option<String> {
+    /// Drops a notification and returns what it opens, `None` if it is not one of ours.
+    fn forget(id: u32) -> Option<AlertTarget> {
         let bus = BUS.get()?.as_ref()?;
         let mut shown = lock(&bus.shown);
-        let agent_id = shown.iter().find(|(_, of)| **of == id).map(|(agent, _)| agent.clone())?;
-        shown.remove(&agent_id);
-        Some(agent_id)
+        let alert_id = shown.iter().find(|(_, (of, _))| *of == id).map(|(alert, _)| alert.clone())?;
+        shown.remove(&alert_id).map(|(_, target)| target)
     }
 }
 

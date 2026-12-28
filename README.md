@@ -51,6 +51,10 @@ Panels slide, the selection flows from row to row, and a new theme opens like a 
 pointer. Each change is in place and clickable in its first frame. **Settings > Motion** turns the
 movement off.
 
+**Settings** also change the daemon: which providers can be started, which tools agents get, what
+happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
+connected to that daemon gets the change.
+
 | Changes beside the conversation | Subscriptions and their limits |
 |---|---|
 | ![Changed files in a side panel](docs/tpui-changes.png) | ![Usage of each account](docs/tpui-subscriptions.png) |

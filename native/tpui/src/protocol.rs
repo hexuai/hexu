@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::config::WorkspaceNames;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,6 +20,42 @@ pub struct ServerFeatures {
     pub agent_background_work_stop: bool,
     #[serde(default)]
     pub workspace_archive_undo: bool,
+}
+
+/// The settings of the daemon that this window shows. One that is missing is not offered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DaemonConfig {
+    pub git: Option<GitSettings>,
+    pub tools: Option<ToolSettings>,
+    pub auto_archive_after_merge: Option<bool>,
+    pub idle_runtime_cleanup: Option<bool>,
+    pub resume_on_startup: Option<bool>,
+    pub resume_prompt: Option<String>,
+    pub append_system_prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GitSettings {
+    pub use_ugit: Option<bool>,
+}
+
+/// The tools that Paseo and its plugins give to agents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolSettings {
+    pub enabled: Option<bool>,
+    pub groups: ToolGroups,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolGroups {
+    pub orchestration: Option<bool>,
+    pub schedules: Option<bool>,
+    pub change_requests: Option<bool>,
+    pub browser: Option<bool>,
 }
 
 /// Server info delivered upon successful `hello` handshake.
@@ -355,6 +392,15 @@ impl WorkspaceDescriptor {
             .unwrap_or(&self.id)
     }
 
+    /// What the sidebar calls this workspace.
+    pub fn sidebar_name(&self, names: WorkspaceNames) -> &str {
+        let branch = self.branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        match names {
+            WorkspaceNames::Branch => branch.unwrap_or_else(|| self.display_name()),
+            WorkspaceNames::Title => self.display_name(),
+        }
+    }
+
     /// Whether this is the project's own checkout, which every project has under the same name.
     pub fn is_main(&self) -> bool {
         is_main_name(self.display_name())
@@ -427,7 +473,7 @@ impl WorkspaceDescriptor {
     }
 }
 
-fn is_main_name(name: &str) -> bool {
+pub fn is_main_name(name: &str) -> bool {
     ["main", "master"].iter().any(|main| name.eq_ignore_ascii_case(main))
 }
 
@@ -830,6 +876,32 @@ pub struct BackgroundWorkItem {
     pub can_stop: bool,
     #[serde(default)]
     pub stop_token: Option<String>,
+}
+
+/// Something a plugin tells the user.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginNotification {
+    pub plugin_id: String,
+    pub notification_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub open: Option<PluginNotificationTarget>,
+    /// The daemon picked this window to show it on the desktop.
+    #[serde(default)]
+    pub should_notify: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PluginNotificationTarget {
+    Agent { agent_id: String },
+    Workspace { workspace_id: String },
+    #[serde(other)]
+    Other,
 }
 
 /// Why an agent wants the user.
@@ -1563,6 +1635,7 @@ pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
             "agent.provider_subagents.update",
             "agent.background_work.update",
             "status.server_info",
+            "status.daemon_config_changed",
             "status.plugin_catalog_changed",
             "status.plugin_settings_changed",
             "plugin.notification"
@@ -1898,15 +1971,12 @@ pub fn build_get_daemon_config(request_id: &str) -> String {
     }))
 }
 
-pub fn build_set_daemon_git_use_ugit(request_id: &str, use_ugit: bool) -> String {
+/// Changes the settings of the daemon that are in `patch`.
+pub fn build_set_daemon_config(request_id: &str, patch: &Value) -> String {
     wrap_session(json!({
         "type": "set_daemon_config_request",
         "requestId": request_id,
-        "config": {
-            "git": {
-                "useUgit": use_ugit
-            }
-        }
+        "config": patch,
     }))
 }
 
@@ -2285,12 +2355,12 @@ pub fn build_file_explorer_read(request_id: &str, cwd: &str, path: &str) -> Stri
     }))
 }
 
-pub fn build_checkout_diff(request_id: &str, cwd: &str) -> String {
+pub fn build_checkout_diff(request_id: &str, cwd: &str, ignore_whitespace: bool) -> String {
     wrap_session(json!({
         "type": "checkout.diff.get.request",
         "requestId": request_id,
         "cwd": cwd,
-        "compare": { "mode": "uncommitted" }
+        "compare": { "mode": "uncommitted", "ignoreWhitespace": ignore_whitespace }
     }))
 }
 

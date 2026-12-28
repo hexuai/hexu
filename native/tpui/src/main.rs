@@ -124,6 +124,8 @@ struct PaseoApp {
     bench_startup: bool,
     uses_wgpu: bool,
     first_ui_started: bool,
+    /// The time of the last frame that was shown.
+    shown_at: Option<f64>,
     first_ui_finished: bool,
 }
 
@@ -230,6 +232,7 @@ impl PaseoApp {
             bench_startup,
             uses_wgpu,
             first_ui_started: false,
+            shown_at: None,
             first_ui_finished: false,
         }
     }
@@ -281,11 +284,22 @@ impl PaseoApp {
 }
 
 impl eframe::App for PaseoApp {
+    /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
+    /// then most of all.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The clock of the input stands still while nothing is shown.
+        let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
+        if hidden {
+            self.state.work_while_hidden(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if !self.first_ui_started {
             self.first_ui_started = true;
             startup_perf::mark("first_ui_start");
         }
+        self.shown_at = Some(ui.input(|i| i.time));
         self.poll_deferred_startup();
         if self.ctx.current_pass_index() == 0 {
             let now = self.state.start_instant.elapsed().as_secs_f64();

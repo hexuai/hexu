@@ -2,6 +2,7 @@ pub mod add_project;
 pub mod better_paseo;
 pub mod command_center;
 pub mod completions;
+pub mod daemon_settings;
 pub mod composer;
 pub mod curtain;
 pub mod explorer;
@@ -79,6 +80,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         state.drain_daemon_events(&ctx)
     };
+    had_events |= std::mem::take(&mut state.changed_while_hidden);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending();
 
@@ -485,7 +487,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &mut state.settings_url_draft,
         &mut state.settings_password_draft,
         (state.update_ready, state.build_time.as_deref()),
-        state.daemon_use_ugit,
+        daemon_settings::DaemonView {
+            config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
+            providers: &mut state.providers,
+            drafts: &mut state.daemon_drafts,
+        },
         settings::PluginsView {
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
@@ -495,9 +501,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
     );
     state.restart_requested |= action.restart;
-    if let Some(use_ugit) = action.set_daemon_use_ugit {
-        state.daemon_use_ugit = Some(use_ugit);
-        state.send_cmd(UiCommand::SetDaemonUseUgit { use_ugit });
+    if let Some(patch) = action.daemon_patch {
+        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+    if action.test_alert {
+        state.test_alert();
     }
     if let Some(pa) = action.plugin_action {
         match pa {

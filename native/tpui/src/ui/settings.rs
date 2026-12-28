@@ -1,15 +1,18 @@
+use crate::alerts;
 use crate::config::{
     AgentStepsLevel, AppConfig, BuiltinPluginUisConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE,
     ChatDisplay, ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
     DEFAULT_DAEMON_URL, DEFAULT_UI_FONT_SIZE, DensityPreset, PluginUiMode, SendBehavior,
-    SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE,
+    SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, WorkspaceNames,
 };
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme, find_client_entry};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
+use crate::protocol::DaemonConfig;
 use crate::session::{recall, remember};
 use crate::state::{home_relative, plural};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
+use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::processes::format_memory;
 use crate::ui::widgets::{
@@ -24,6 +27,7 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -42,20 +46,24 @@ enum SettingsSection {
     Appearance,
     Typography,
     Chat,
+    Notifications,
     BetterPaseo,
     Sidebar,
+    Agents,
     Plugins,
     Connection,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Typography,
         Self::Chat,
+        Self::Notifications,
         Self::BetterPaseo,
         Self::Sidebar,
+        Self::Agents,
         Self::Plugins,
         Self::Connection,
         Self::Updates,
@@ -66,8 +74,10 @@ impl SettingsSection {
             Self::Appearance => "Appearance",
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
+            Self::Notifications => "Notifications",
             Self::BetterPaseo => "Better Paseo",
             Self::Sidebar => "Sidebar",
+            Self::Agents => "Agents",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
             Self::Updates => "Updates",
@@ -79,8 +89,10 @@ impl SettingsSection {
             Self::Appearance => Icon::Palette,
             Self::Typography => Icon::Type,
             Self::Chat => Icon::MessageSquare,
+            Self::Notifications => Icon::Bell,
             Self::BetterPaseo => Icon::Sparkles,
             Self::Sidebar => Icon::PanelLeft,
+            Self::Agents => Icon::Bot,
             Self::Plugins => Icon::Blocks,
             Self::Connection => Icon::Plug,
             Self::Updates => Icon::CircleArrowUp,
@@ -120,7 +132,9 @@ pub struct SettingsAction {
     pub reconnect: Option<(String, Option<String>)>,
     pub config_changed: bool,
     pub restart: bool,
-    pub set_daemon_use_ugit: Option<bool>,
+    /// Settings of the daemon to change.
+    pub daemon_patch: Option<Value>,
+    pub test_alert: bool,
     pub plugin_action: Option<PluginAction>,
 }
 
@@ -149,7 +163,7 @@ pub fn show_settings_screen(
     url_draft: &mut String,
     password_draft: &mut String,
     build: (bool, Option<&str>),
-    daemon_use_ugit: Option<bool>,
+    daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
@@ -178,7 +192,7 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
-                daemon_use_ugit,
+                daemon,
                 plugins_view,
                 &mut action,
             );
@@ -207,7 +221,7 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
-                daemon_use_ugit,
+                daemon,
                 plugins_view,
                 &mut action,
             );
@@ -294,7 +308,7 @@ fn show_section_body(
     url_draft: &mut String,
     password_draft: &mut String,
     build: (bool, Option<&str>),
-    daemon_use_ugit: Option<bool>,
+    daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
@@ -305,8 +319,10 @@ fn show_section_body(
         }
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
         SettingsSection::Chat => show_chat_section(ui, config, p, action),
+        SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
+        SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
         SettingsSection::Plugins => show_plugins_section(ui, config, p, plugins_view, action),
         SettingsSection::Connection => {
             show_connection_section(
@@ -316,7 +332,7 @@ fn show_section_body(
                 connection,
                 url_draft,
                 password_draft,
-                daemon_use_ugit,
+                daemon.config,
                 action,
             );
         }
@@ -1250,27 +1266,13 @@ fn show_chat_section(
             ui,
             p,
             "While an agent is running",
-            config.send_behavior.description(),
+            config.send_behavior.description(config.send_shortcut),
             |ui| {
                 let choices = SendBehavior::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.send_behavior) {
                     config.send_behavior = next;
                     changed = true;
                 }
-            },
-        );
-    });
-
-    section_gap(ui);
-    section_heading(ui, p, "Notifications", "How agents reach you.");
-    card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Desktop notifications",
-            "Tells you when an agent finishes, fails or needs you while you look elsewhere.",
-            |ui| {
-                changed |= toggle_switch(ui, p, &mut config.desktop_alerts, "Desktop notifications");
             },
         );
     });
@@ -1306,6 +1308,67 @@ fn show_chat_section(
                 );
             },
         );
+    });
+    action.config_changed |= changed;
+}
+
+fn show_notifications_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    action: &mut SettingsAction,
+) {
+    section_heading(ui, p, "Notifications", "How agents reach you while you look at another window.");
+    let mut changed = false;
+    ui.add_enabled_ui(alerts::SUPPORTED, |ui| {
+        card(ui, p, |ui| {
+            let hint = if alerts::SUPPORTED {
+                "Off leaves them to your phone, if it is paired."
+            } else {
+                "This system is not supported yet."
+            };
+            setting_row(ui, p, "Desktop notifications", hint, |ui| {
+                changed |= toggle_switch(ui, p, &mut config.desktop_alerts, "Desktop notifications");
+            });
+            row_rule(ui, p);
+            ui.add_enabled_ui(config.desktop_alerts, |ui| {
+                let sound = &mut config.alerts.sound;
+                setting_row(ui, p, "Sound", "Plays with each notification.", |ui| {
+                    changed |= toggle_switch(ui, p, sound, "Sound");
+                });
+                row_rule(ui, p);
+                setting_row(ui, p, "Test", "Shows one as it is set up here.", |ui| {
+                    let send = TextButton::new(ButtonKind::Secondary, "Send a notification");
+                    action.test_alert |= send.show(ui, p).clicked();
+                });
+            });
+        });
+
+        section_gap(ui);
+        section_heading(ui, p, "Reasons", "What you are told about.");
+        ui.add_enabled_ui(config.desktop_alerts, |ui| {
+            card(ui, p, |ui| {
+                let reasons = &mut config.alerts;
+                for (n, (on, title, hint)) in [
+                    (
+                        &mut reasons.permission,
+                        "Agent needs you",
+                        "It asks for permission or has a question.",
+                    ),
+                    (&mut reasons.error, "Agent failed", "It stopped with an error."),
+                    (&mut reasons.finished, "Agent finished", "Its turn is over."),
+                    (&mut reasons.plugins, "Plugins", "Whatever an installed plugin reports."),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if n > 0 {
+                        row_rule(ui, p);
+                    }
+                    setting_row(ui, p, title, hint, |ui| changed |= toggle_switch(ui, p, on, title));
+                }
+            });
+        });
     });
     action.config_changed |= changed;
 }
@@ -1475,6 +1538,20 @@ fn show_sidebar_section(
         setting_row(
             ui,
             p,
+            "Names",
+            "Branch falls back to the title where there is none.",
+            |ui| {
+                let choices = WorkspaceNames::ALL.map(|c| (c, c.label()));
+                if let Some(next) = segmented_control(ui, p, &choices, config.workspace_names) {
+                    config.workspace_names = next;
+                    changed = true;
+                }
+            },
+        );
+        row_rule(ui, p);
+        setting_row(
+            ui,
+            p,
             "Row detail",
             "Shown at the right edge of each row.",
             |ui| {
@@ -1542,7 +1619,7 @@ fn show_connection_section(
     connection: (ConnectionTone, &str),
     url_draft: &mut String,
     password_draft: &mut String,
-    daemon_use_ugit: Option<bool>,
+    daemon: Option<&mut DaemonConfig>,
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Daemon", "The Paseo daemon this window talks to.");
@@ -1626,17 +1703,19 @@ fn show_connection_section(
     section_gap(ui);
     section_heading(ui, p, "Git", "What the daemon runs for git commands.");
     card(ui, p, |ui| {
-        let offered = daemon_use_ugit.filter(|_| tone == ConnectionTone::Connected);
-        let mut use_ugit = offered.unwrap_or(true);
-        let subtitle = match (offered, tone) {
+        let connected = daemon.is_some();
+        let offered = daemon.and_then(|config| config.git.as_mut()?.use_ugit.as_mut());
+        let subtitle = match (&offered, connected) {
             (Some(_), _) => "Runs ugit in place of git.",
-            (None, ConnectionTone::Connected) => "This daemon only runs git.",
-            (None, _) => "Not connected.",
+            (None, true) => "This daemon only runs git.",
+            (None, false) => "Not connected.",
         };
+        let mut not_offered = true;
+        let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut not_offered));
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
-            ui.add_enabled_ui(offered.is_some(), |ui| {
-                if toggle_switch(ui, p, &mut use_ugit, "Use ugit") {
-                    action.set_daemon_use_ugit = Some(use_ugit);
+            ui.add_enabled_ui(offered, |ui| {
+                if toggle_switch(ui, p, use_ugit, "Use ugit") {
+                    action.daemon_patch = Some(json!({ "git": { "useUgit": *use_ugit } }));
                 }
             });
         });
@@ -1696,7 +1775,7 @@ fn show_updates_section(
     });
 }
 
-fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
+pub(super) fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.label(
         RichText::new(text)
             .font(ui_font(Weight::Medium, 13.0))
@@ -1705,7 +1784,7 @@ fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.add_space(6.0);
 }
 
-fn section_gap(ui: &mut Ui) {
+pub(super) fn section_gap(ui: &mut Ui) {
     ui.add_space(28.0);
 }
 
@@ -1713,7 +1792,7 @@ fn heading_font() -> egui::FontId {
     ui_font(Weight::SemiBold, 15.0)
 }
 
-fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
+pub(super) fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
     ui.label(
         RichText::new(title)
             .font(heading_font())
@@ -1725,7 +1804,7 @@ fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
 }
 
 /// A rule between two rows of a card.
-fn row_rule(ui: &mut Ui, p: &Palette) {
+pub(super) fn row_rule(ui: &mut Ui, p: &Palette) {
     ui.add_space(12.0);
     hairline(ui, p);
     ui.add_space(12.0);
@@ -1733,7 +1812,7 @@ fn row_rule(ui: &mut Ui, p: &Palette) {
 
 /// A title over a one-line description, with a control centred at the right edge. In a narrow
 /// card the control moves below the text.
-fn setting_row(
+pub(super) fn setting_row(
     ui: &mut Ui,
     p: &Palette,
     title: &str,
@@ -1744,7 +1823,7 @@ fn setting_row(
 }
 
 /// A [`setting_row`] with a description in its own colour. Returns where the text is.
-fn setting_row_with(
+pub(super) fn setting_row_with(
     ui: &mut Ui,
     p: &Palette,
     (title, subtitle, color): (&str, &str, Color32),

@@ -1,10 +1,10 @@
 //! What the app asks the daemon for the agent on screen, and what it does with the answers.
 
-use crate::alerts::Alert;
+use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::Ask;
 use crate::client::{Presence, UiCommand};
 use crate::config::SendBehavior;
-use crate::protocol::{AttentionReason, BackgroundWorkItem};
+use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
 use crate::state::{ActiveView, AppState, StagedProviderSwitch, TimelineRowKind};
@@ -334,7 +334,12 @@ impl AppState {
 
     /// Tells the user on the desktop that an agent wants them.
     pub(crate) fn alert(&mut self, agent_id: String, reason: AttentionReason, body: String) {
-        let Some(entry) = self.agents.get(&agent_id).filter(|_| self.config.desktop_alerts) else {
+        let wanted = match reason {
+            AttentionReason::Finished => self.config.alerts.finished,
+            AttentionReason::Error => self.config.alerts.error,
+            AttentionReason::Permission => self.config.alerts.permission,
+        };
+        let Some(entry) = self.agents.get(&agent_id).filter(|_| wanted && self.shows_alerts()) else {
             return;
         };
         // YOLO mode has approved it.
@@ -349,7 +354,50 @@ impl AppState {
         };
         let body = if body.trim().is_empty() { fallback.to_owned() } else { body };
         self.alerted.insert(agent_id.clone());
-        self.send_cmd(UiCommand::ShowAlert(Alert { agent_id, title, body }));
+        self.send_cmd(UiCommand::ShowAlert(Alert {
+            id: agent_id.clone(),
+            target: AlertTarget::Agent(agent_id),
+            title,
+            body,
+            sound: self.config.alerts.sound,
+        }));
+    }
+
+    fn shows_alerts(&self) -> bool {
+        alerts::SUPPORTED && self.config.desktop_alerts
+    }
+
+    /// Passes on what a plugin tells the user: on the desktop while they look at another window.
+    pub(crate) fn plugin_notification(&mut self, notification: PluginNotification) {
+        let PluginNotification { plugin_id, notification_id, title, body, open, should_notify } = notification;
+        let looks_here = self.presence.sent.as_ref().is_some_and(|(sent, _)| sent.focused);
+        if looks_here || !should_notify || !self.config.alerts.plugins || !self.shows_alerts() {
+            self.show_toast(format!("{title}: {body}"));
+            return;
+        }
+        let target = match open {
+            Some(PluginNotificationTarget::Agent { agent_id }) => AlertTarget::Agent(agent_id),
+            Some(PluginNotificationTarget::Workspace { workspace_id }) => AlertTarget::Workspace(workspace_id),
+            Some(PluginNotificationTarget::Other) | None => AlertTarget::Window,
+        };
+        self.send_cmd(UiCommand::ShowAlert(Alert {
+            id: format!("plugin:{plugin_id}/{notification_id}"),
+            target,
+            title,
+            body,
+            sound: self.config.alerts.sound,
+        }));
+    }
+
+    /// Shows a notification as the settings are now.
+    pub fn test_alert(&self) {
+        self.send_cmd(UiCommand::ShowAlert(Alert {
+            id: "test".to_owned(),
+            target: AlertTarget::Window,
+            title: "Notifications work".to_owned(),
+            body: "Agents that need you show up like this.".to_owned(),
+            sound: self.config.alerts.sound,
+        }));
     }
 
     /// Takes the notification of an agent away once the user has seen what it was about.
@@ -359,17 +407,32 @@ impl AppState {
         }
     }
 
-    /// Opens the agent of a notification that was clicked.
-    pub(crate) fn open_alert(&mut self, agent_id: String, token: Option<String>, ctx: &egui::Context) {
-        self.alerted.remove(&agent_id);
+    /// Opens what a notification that was clicked is about.
+    pub(crate) fn open_alert(&mut self, target: AlertTarget, token: Option<String>, ctx: &egui::Context) {
         match token {
             Some(token) => crate::wayland_dnd::activate_window(token),
             None => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
         }
-        if self.agents.contains_key(&agent_id) {
-            self.command_center.open = false;
-            self.select_agent(agent_id);
+        match target {
+            AlertTarget::Agent(id) => {
+                self.alerted.remove(&id);
+                if self.agents.contains_key(&id) {
+                    self.command_center.open = false;
+                    self.select_agent(id);
+                }
+            }
+            AlertTarget::Workspace(id) if self.workspaces.contains_key(&id) => {
+                self.command_center.open = false;
+                self.select_workspace(id);
+            }
+            AlertTarget::Workspace(_) | AlertTarget::Window => {}
         }
+    }
+
+    /// Takes what the daemon sent while nothing is shown.
+    pub fn work_while_hidden(&mut self, ctx: &egui::Context) {
+        self.changed_while_hidden |= self.drain_daemon_events(ctx);
+        self.report_presence(false, false);
     }
 
     /// Tells the daemon what the user looks at, for it to know when and where to alert them.
@@ -386,9 +449,98 @@ impl AppState {
             self.presence.sent = Some((presence.clone(), Instant::now()));
             self.send_cmd(UiCommand::Presence(presence));
         }
-        if self.presence.no_alerts == self.config.desktop_alerts {
-            self.presence.no_alerts = !self.config.desktop_alerts;
-            self.send_cmd(UiCommand::SetAlerts(self.config.desktop_alerts));
+        let alerts = self.shows_alerts();
+        if self.presence.no_alerts == alerts {
+            self.presence.no_alerts = !alerts;
+            self.send_cmd(UiCommand::SetAlerts(alerts));
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::client::{DaemonClientHandle, DaemonEvent};
+    use crate::protocol::AgentSnapshot;
+    use crate::state::AgentEntry;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    fn state() -> (AppState, UnboundedReceiver<UiCommand>, crossbeam_channel::Sender<DaemonEvent>) {
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let snap = AgentSnapshot { id: "a1".into(), ..Default::default() };
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+        (state, sent, events)
+    }
+
+    fn alerts(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<Alert> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|cmd| if let UiCommand::ShowAlert(alert) = cmd { Some(alert) } else { None })
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_alerts_for_the_chosen_reasons_only() {
+        let (mut state, mut sent, _events) = state();
+        state.config.alerts.finished = false;
+        state.config.alerts.sound = false;
+        state.alert("a1".into(), AttentionReason::Finished, String::new());
+        assert!(alerts(&mut sent).is_empty());
+        state.alert("a1".into(), AttentionReason::Error, String::new());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert_eq!((alert.id.as_str(), alert.target), ("a1", AlertTarget::Agent("a1".into())));
+        assert!(!alert.sound);
+        state.config.desktop_alerts = false;
+        state.alert("a1".into(), AttentionReason::Error, String::new());
+        assert!(alerts(&mut sent).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_reports_on_the_desktop_unless_the_user_looks_here() {
+        let (mut state, mut sent, _events) = state();
+        let notification: PluginNotification = serde_json::from_value(serde_json::json!({
+            "pluginId": "ci", "notificationId": "n1", "title": "CI", "body": "Red", "shouldNotify": true,
+            "open": { "type": "workspace", "workspaceId": "ws1" },
+        }))
+        .unwrap();
+        state.report_presence(false, false);
+        state.plugin_notification(notification.clone());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert_eq!(alert.target, AlertTarget::Workspace("ws1".into()));
+        assert!(state.toast.is_none());
+        state.report_presence(true, false);
+        state.plugin_notification(notification);
+        assert!(alerts(&mut sent).is_empty());
+        assert_eq!(state.toast.as_ref().map(|toast| toast.0.as_str()), Some("CI: Red"));
+    }
+
+    #[test]
+    fn a_target_from_a_newer_daemon_opens_the_window() {
+        let notification: PluginNotification = serde_json::from_value(serde_json::json!({
+            "pluginId": "p", "notificationId": "n", "open": { "type": "panel", "panelId": "x" },
+        }))
+        .unwrap();
+        assert_eq!(notification.open, Some(PluginNotificationTarget::Other));
+    }
+
+    #[test]
+    fn a_hidden_window_alerts_and_counts_as_not_looked_at() {
+        let (mut state, mut sent, events) = state();
+        state.report_presence(true, false);
+        let error = AttentionReason::Error;
+        events.send(DaemonEvent::AttentionRequired { agent_id: "a1".into(), reason: error, body: "x".into() }).unwrap();
+        state.work_while_hidden(&egui::Context::default());
+        assert!(state.changed_while_hidden, "the next frame must not repeat the last one");
+        let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(sent.iter().any(|cmd| matches!(cmd, UiCommand::ShowAlert(alert) if alert.body == "x")));
+        assert!(matches!(sent.last(), Some(UiCommand::Presence(presence)) if !presence.focused));
     }
 }

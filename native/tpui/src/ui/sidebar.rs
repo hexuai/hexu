@@ -9,6 +9,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
+use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, context_menu, hairline,
     has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
@@ -1002,6 +1003,11 @@ fn draw_workspace_row(
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_secs(30));
                 }
+            }
+            SidebarTrailing::Changes => {
+                let stat = state.workspaces.get(workspace_id).and_then(|ws| ws.diff_stat.as_ref());
+                let stats = stat.map_or((0, 0), |stat| (stat.additions, stat.deletions));
+                right -= paint_diff_stats(ui, p, right, title_y, stats);
             }
             SidebarTrailing::Provider => {
                 if let Some(first_agent) = state.workspace_agents(workspace_id).first()

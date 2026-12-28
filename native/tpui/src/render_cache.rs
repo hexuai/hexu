@@ -958,7 +958,9 @@ pub fn compute_frame_key(
         | ((state.config.density as u64) << 44)
         | ((state.config.chat_display as u64) << 48)
         | ((state.config.sidebar_sort as u64) << 52)
-        | ((state.config.sidebar_trailing as u64) << 56);
+        | ((state.config.sidebar_trailing as u64) << 56)
+        | ((state.config.workspace_names as u64) << 60)
+        | (u64::from(state.config.hide_whitespace) << 61);
     h = hash_u64(h, flags);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
