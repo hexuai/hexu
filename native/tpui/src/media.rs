@@ -617,6 +617,15 @@ pub fn show_html_viewer(
         "html",
         |ui| {
             copy_button(ui, p, "Copy source", source);
+            let open_embedded = IconButton::new(Icon::Globe, "Open in Paseo Browser").small();
+            if open_embedded.show(ui, p).clicked()
+                && let Some(target) = prepare_html_preview_file(source, file_path)
+            {
+                crate::browser::request_open_in_paseo_browser(
+                    ui.ctx(),
+                    crate::browser::path_to_file_url(&target),
+                );
+            }
             let open = IconButton::new(Icon::ExternalLink, "Open in browser").small();
             if open.show(ui, p).clicked() {
                 open_html_in_browser(source, file_path);
@@ -649,41 +658,26 @@ pub fn show_html_viewer(
     );
 }
 
-fn open_html_in_browser(html_source: &str, file_path: Option<&str>) {
-    let target: PathBuf = if let Some(fp) = file_path
+fn prepare_html_preview_file(html_source: &str, file_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(fp) = file_path
         && Path::new(fp).exists()
     {
-        PathBuf::from(fp)
-    } else {
-        let hash = hash_bytes(html_source.as_bytes());
-        let tmp = std::env::temp_dir().join(format!("paseo-html-preview-{hash:016x}.html"));
-        if let Err(err) = std::fs::write(&tmp, html_source) {
-            log::warn!("failed to write temporary HTML preview: {err}");
-            return;
-        }
-        tmp
-    };
+        return Some(PathBuf::from(fp));
+    }
+    let hash = hash_bytes(html_source.as_bytes());
+    let tmp = std::env::temp_dir().join(format!("paseo-html-preview-{hash:016x}.html"));
+    if let Err(err) = std::fs::write(&tmp, html_source) {
+        log::warn!("failed to write temporary HTML preview: {err}");
+        return None;
+    }
+    Some(tmp)
+}
 
-    #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(&target);
-        c
+fn open_html_in_browser(html_source: &str, file_path: Option<&str>) {
+    let Some(target) = prepare_html_preview_file(html_source, file_path) else {
+        return;
     };
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(&target);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(&target);
-        c
-    };
-
-    if let Err(err) = cmd.spawn() {
+    if let Err(err) = crate::browser::open_external_file(&target) {
         log::warn!("failed to open HTML in browser: {err}");
     }
 }

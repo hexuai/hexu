@@ -705,11 +705,11 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         let used = chosen.and_then(|a| a.max_used_percent());
         let base = chosen.map_or("Account", |a| a.label.as_str());
         let text = match used {
-            Some(pct) => format!("{base} ({pct:.0}%)"),
+            Some(pct) => format!("{base} · {pct:.0}%"),
             None => base.to_owned(),
         };
-        let tooltip = match used {
-            Some(pct) => format!("Account: {base}, {pct:.0}% used"),
+        let tooltip = match chosen {
+            Some(acc) => format!("Account: {base} · {}", account_detail(acc)),
             None => format!("Account: {base}"),
         };
         pills.push(Pill {

@@ -5,7 +5,7 @@
 mod atlas;
 
 use crate::agent_graph::{
-    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, Vec3, chance, radius_of,
+    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, Vec3, chance, radius_of,
 };
 use crate::icons::Icon;
 use crate::motion;
@@ -84,20 +84,28 @@ impl Camera {
     }
 
     fn see(&self, view: Rect, at: Vec3) -> Option<Seen> {
+        self.projection(view)(at)
+    }
+
+    fn projection(&self, view: Rect) -> impl Fn(Vec3) -> Option<Seen> + use<> {
         let (yaw, pitch) = self.angles();
         let (yaw_sin, yaw_cos) = yaw.sin_cos();
         let (pitch_sin, pitch_cos) = pitch.sin_cos();
         let rise = 1.0 - smooth(self.flat);
-        let rel = at - self.target;
-        let (x, y, z) = (rel.x * yaw_cos - rel.z * yaw_sin, rel.y * rise, rel.x * yaw_sin + rel.z * yaw_cos);
-        let depth = z * pitch_cos - y * pitch_sin;
-        let away = self.dist + depth * rise;
-        if away < self.dist * 0.06 + 4.0 {
-            return None;
+        let (target, dist) = (self.target, self.dist);
+        let (middle, focal) = (self.middle(view), focal(view));
+        move |at| {
+            let rel = at - target;
+            let (x, y, z) = (rel.x * yaw_cos - rel.z * yaw_sin, rel.y * rise, rel.x * yaw_sin + rel.z * yaw_cos);
+            let depth = z * pitch_cos - y * pitch_sin;
+            let away = dist + depth * rise;
+            if away < dist * 0.06 + 4.0 {
+                return None;
+            }
+            let scale = focal / away;
+            let up = y * pitch_cos + z * pitch_sin;
+            Some(Seen { at: middle + Vec2::new(x, -up) * scale, scale, depth })
         }
-        let scale = focal(view) / away;
-        let up = y * pitch_cos + z * pitch_sin;
-        Some(Seen { at: self.middle(view) + Vec2::new(x, -up) * scale, scale, depth })
     }
 
     /// Whether it is still on its way to `goal`.
@@ -224,6 +232,10 @@ impl View {
         self.goal.dist = fitting(self.rect, radius, self.is_flat);
     }
 
+    fn orbiting(&self, time: f64) -> bool {
+        !self.is_flat && !self.follows && time - self.touched > 3.0
+    }
+
     /// Eases the camera to where it should be.
     fn glide(&mut self, galaxy: &Galaxy, dt: f32) {
         if !self.moved {
@@ -266,8 +278,15 @@ fn fitting(view: Rect, radius: f32, is_flat: bool) -> f32 {
 pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
     state.read_for_graph();
     let mut graph = std::mem::take(&mut state.graph);
-    graph.sync(&state.agents);
     let view = ui.available_rect_before_wrap();
+    let steering = ui.input(|input| {
+        input.pointer.any_down()
+            || (input.pointer.hover_pos().is_some_and(|at| view.contains(at))
+                && (input.smooth_scroll_delta.y != 0.0 || input.zoom_delta() != 1.0))
+    });
+    if graph.galaxy.bodies.is_empty() || !steering {
+        graph.sync_when_due(&state.agents);
+    }
     let dark = Palette::for_theme(ThemeKind::PaseoDark);
     let p = if state.palette.dark { state.palette } else { dark };
     let mut open = None;
@@ -386,24 +405,19 @@ impl Scene<'_> {
         if let Some(at) = selected {
             open = self.show_card(ui, at).or(open);
         }
-        // Slow turning needs no full frame rate, and even less behind other windows.
         let view = &self.graph.view;
         let is_busy = view.texture.is_none()
             || now - view.touched < 2.0
-            || view.time.is_some()
+            || view.playing
             || !self.graph.galaxy.flights.is_empty()
             || self.graph.galaxy.is_settling()
             || view.now.differs(&view.goal, view.is_flat);
-        let pause = if !moves && !is_busy {
-            500
-        } else if !focused {
-            50
-        } else if is_busy {
-            16
+        if focused && (is_busy || moves && view.orbiting(now)) {
+            ui.ctx().request_repaint();
         } else {
-            33
-        };
-        ui.ctx().request_repaint_after(Duration::from_millis(pause));
+            let pause = if !moves && !is_busy { 500 } else if !focused { 50 } else { 33 };
+            ui.ctx().request_repaint_after(Duration::from_millis(pause));
+        }
         open
     }
 
@@ -427,7 +441,8 @@ impl Scene<'_> {
         let view = &mut self.graph.view;
         view.playing = !view.playing;
         if view.playing && view.time.is_none() {
-            view.time = Some(self.graph.galaxy.span.0 as f64);
+            // From just before the first moment, so that what was written in it flies too.
+            view.time = Some((self.graph.galaxy.span.0 - 1) as f64);
         }
     }
 
@@ -440,14 +455,15 @@ impl Scene<'_> {
             let by = sky.drag_delta();
             let shift = ui.input(|i| i.modifiers.shift);
             if look.is_flat || shift || !sky.dragged_by(PointerButton::Primary) {
-                look.goal.target = look.goal.target - look.goal.step(view, by);
+                look.goal.target = look.now.target - look.now.step(view, by);
                 // The hand holds the picture, so it does not lag behind.
                 look.now.target = look.goal.target;
                 (look.moved, look.follows) = (true, false);
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             } else {
-                look.goal.yaw -= by.x * 0.006;
-                look.goal.pitch = (look.goal.pitch + by.y * 0.005).clamp(-0.25, 1.5);
+                look.goal.yaw = look.now.yaw - by.x * 0.006;
+                look.goal.pitch = (look.now.pitch + by.y * 0.005).clamp(-0.25, 1.5);
+                (look.now.yaw, look.now.pitch) = (look.goal.yaw, look.goal.pitch);
             }
             look.touched = now;
         }
@@ -500,7 +516,7 @@ impl Scene<'_> {
             }
         }
         let look = &mut self.graph.view;
-        if motion::is_on() && !look.is_flat && !look.follows && now - look.touched > 3.0 {
+        if motion::is_on() && look.orbiting(now) {
             look.goal.yaw += dt * 0.045;
         }
     }
@@ -627,9 +643,8 @@ impl Scene<'_> {
             .collect()
     }
 
-    /// A point on the curve of a link. It rises above the disc in 3D and bends aside in 2D, to the
-    /// right of its direction, so that both directions stay apart.
-    fn along(&self, link: &Link, way: f32) -> Vec3 {
+    /// A link rises above the disc in 3D and bends right to keep both directions apart.
+    fn link_curve(&self, link: &Link) -> impl Fn(f32) -> Vec3 + use<> {
         let galaxy = &self.graph.galaxy;
         let from = link.from.map_or(Vec3::default(), |at| galaxy.bodies[at].at);
         let to = galaxy.bodies[link.to].at;
@@ -642,7 +657,7 @@ impl Scene<'_> {
         let lift = Vec3::new(-gap.z * bend, far * rise, gap.x * bend);
         // Twice the lift, because the curve reaches half of what pulls it.
         let middle = from.lerp(to, 0.5) + lift * 2.0;
-        from.lerp(middle, way).lerp(middle.lerp(to, way), way)
+        move |way| from.lerp(middle, way).lerp(middle.lerp(to, way), way)
     }
 
     fn draw_links(
@@ -655,17 +670,21 @@ impl Scene<'_> {
     ) {
         let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
         let time = self.time();
+        let project = camera.projection(self.view);
         let mut clear = vec![0.0_f32; galaxy.bodies.len()];
         for body in shown {
             clear[body.body] = body.clear;
         }
         let recent = galaxy.span.1 - 86_400;
+        let mut line = Vec::with_capacity(27);
         for link in &galaxy.links {
+            let is_focus = focus.is_some_and(|at| link.to == at || link.from == Some(at));
+            if link.rank >= MOST_LINES && !is_focus {
+                continue;
+            }
             let count = link.count_at(time);
             let to = &galaxy.bodies[link.to];
             let from = link.from.map(|at| &galaxy.bodies[at]);
-            let ends = [link.from, Some(link.to)];
-            let is_focus = focus.is_some_and(|at| ends.contains(&Some(at)));
             let presence = to.presence.min(from.map_or(1.0, |from| from.presence));
             if count == 0 || presence < 0.05 {
                 continue;
@@ -689,7 +708,8 @@ impl Scene<'_> {
                 LinkKind::Started => 0.9,
                 LinkKind::Wrote => 1.0 + 0.42 * (count as f32).log2(),
             };
-            let seen = |way: f32| camera.see(self.view, self.along(link, way));
+            let curve = self.link_curve(link);
+            let seen = |way: f32| project(curve(way));
             let (Some(a), Some(b)) = (seen(0.0), seen(1.0)) else {
                 continue;
             };
@@ -698,15 +718,14 @@ impl Scene<'_> {
             }
             let steps = ((a.at.distance(b.at) / 16.0) as u16).clamp(5, 26);
             let base = if link.kind == LinkKind::Started { 0.30 } else { 0.42 };
-            let line: Vec<_> = (0..=steps)
-                .filter_map(|step| {
-                    let way = f32::from(step) / f32::from(steps);
-                    let seen = seen(way)?;
-                    let tint = start.lerp_to_gamma(end, way);
-                    let wide = width * (seen.scale * 0.9).clamp(0.6, 1.8);
-                    Some((seen.at, wide, light(tint, strength * base * (0.55 + 0.65 * way))))
-                })
-                .collect();
+            line.clear();
+            line.extend((0..=steps).filter_map(|step| {
+                let way = f32::from(step) / f32::from(steps);
+                let seen = seen(way)?;
+                let tint = start.lerp_to_gamma(end, way);
+                let wide = width * (seen.scale * 0.9).clamp(0.6, 1.8);
+                Some((seen.at, wide, light(tint, strength * base * (0.55 + 0.65 * way))))
+            }));
             canvas.beam(&line);
             // Small lights show which way messages went.
             if link.kind == LinkKind::Wrote && (link.from.is_some() || is_focus) && self.graph.view.time.is_none() {
@@ -724,26 +743,21 @@ impl Scene<'_> {
             }
         }
         for flight in &galaxy.flights {
-            let link = Link {
-                from: flight.from,
-                to: flight.to,
-                kind: LinkKind::Wrote,
-                times: Vec::new(),
-                text: String::new(),
-            };
+            let link = Link::new(flight.from, flight.to, LinkKind::Wrote);
+            let curve = self.link_curve(&link);
             let presence = galaxy.bodies[flight.to].presence;
             let color = flight.from.map_or(WARM, |at| galaxy.systems[galaxy.bodies[at].system].color);
             let head = smooth(flight.way.min(1.0));
             let tail: Vec<_> = (0..=12_u16)
                 .filter_map(|i| {
                     let part = f32::from(i) / 12.0;
-                    let seen = camera.see(self.view, self.along(&link, (head - 0.24 * (1.0 - part)).max(0.0)))?;
+                    let seen = project(curve((head - 0.24 * (1.0 - part)).max(0.0)))?;
                     let wide = (0.6 + 3.2 * part) * seen.scale.clamp(0.6, 2.0);
                     Some((seen.at, wide, light(color, presence * part * part)))
                 })
                 .collect();
             canvas.beam(&tail);
-            if let Some(seen) = camera.see(self.view, self.along(&link, head)) {
+            if let Some(seen) = project(curve(head)) {
                 let size = seen.scale.clamp(0.7, 2.2);
                 canvas.glow(seen.at, 20.0 * size, light(color, presence * 0.9));
                 canvas.glow(seen.at, 7.0 * size, light(Color32::WHITE, presence));
@@ -1034,14 +1048,12 @@ impl Scene<'_> {
         } else if read < all && is_connected {
             format!("Reading the history of {all} agents, {read} done")
         } else {
-            let time = self.time();
-            let there = || galaxy.bodies.iter().filter(|body| body.created <= time);
-            let entries = there().map(|body| f64::from(body.entries_at(time))).sum::<f64>();
+            let totals = galaxy.totals(self.time());
             let plural = |n: usize, what: &str| format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" });
             [
-                plural(there().count(), "agent"),
-                plural(galaxy.messages(time), "message"),
-                format!("{} history entries", format_compact_count(entries as usize)),
+                plural(totals.agents, "agent"),
+                plural(totals.messages, "message"),
+                format!("{} history entries", format_compact_count(totals.entries as usize)),
             ]
             .join(" · ")
         };
@@ -1073,6 +1085,11 @@ impl Scene<'_> {
                 let tip = if look.archived { "Hide archived agents" } else { "Show archived agents" };
                 if IconButton::new(Icon::Archive, tip).tooltip_palette(tips).active(look.archived).show(ui, &p).clicked() {
                     look.archived = !look.archived;
+                    // One that is hidden cannot stay chosen.
+                    let is_hidden = |id: &mut String| !look.archived && self.graph.archived.contains_key(id);
+                    if look.selected.take_if(is_hidden).is_some() {
+                        look.follows = false;
+                    }
                 }
                 let tip = if look.legend { "Hide the legend" } else { "Show the legend" };
                 if IconButton::new(Icon::Info, tip).tooltip_palette(tips).active(look.legend).show(ui, &p).clicked() {
@@ -1155,6 +1172,7 @@ impl Scene<'_> {
                 self.graph.galaxy.replay(before as i64, after as i64);
             }
             self.graph.view.time = time;
+            self.graph.view.touched = ui.input(|i| i.time);
             self.graph.view.playing &= time.is_some() && !resp.dragged();
         }
         let time = self.graph.view.time;
@@ -1361,7 +1379,7 @@ impl Scene<'_> {
                 (LinkKind::Wrote, true) => (Icon::ArrowRight, grouped(count)),
                 (LinkKind::Wrote, false) => (Icon::ArrowLeft, grouped(count)),
             };
-            rows.push((other, icon, note, &link.text));
+            rows.push((other, icon, note, link.text_at(time)));
         }
         rows.sort_by_key(|(other, ..)| std::cmp::Reverse(galaxy.bodies[*other].updated));
         let (row, mut picked, mut listed) = (ui_row(26.0), None, 0);
@@ -1677,6 +1695,26 @@ mod tests {
     }
 
     #[test]
+    fn rotating_tracks_the_pointer_in_the_same_frame() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.settle();
+        let pos = app.state.graph.view.rect.center();
+        app.frame(vec![egui::Event::PointerMoved(pos)]);
+        app.frame(vec![egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let yaw = app.state.graph.view.now.yaw;
+        app.frame(vec![egui::Event::PointerMoved(pos + Vec2::new(40.0, 12.0))]);
+        let view = &app.state.graph.view;
+        assert!((view.now.yaw - yaw + 40.0 * 0.006).abs() < 0.001);
+        assert_eq!(view.now.pitch, view.goal.pitch);
+    }
+
+    #[test]
     fn the_switch_turns_the_picture_flat_and_back() {
         let mut app = App::new();
         app.state.open_view(ActiveView::AgentGraph);
@@ -1702,6 +1740,57 @@ mod tests {
         app.click(find(&texts, "Open chat").expect("the button"));
         assert_eq!(app.state.active_view, ActiveView::Conversation);
         assert_eq!(app.state.selected_agent_id.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn the_chosen_agent_and_the_counts_stay_the_same_in_every_mode() {
+        let mut app = App::new();
+        let old = AgentSnapshot {
+            id: "old".into(),
+            title: Some("Agent old".into()),
+            cwd: "/work/p".into(),
+            status: "idle".into(),
+            created_at: Some("2026-01-01T00:00:00Z".into()),
+            updated_at: Some("2026-01-02T00:00:00Z".into()),
+            archived_at: Some("2026-01-03T00:00:00Z".into()),
+            ..Default::default()
+        };
+        app.state.graph.add_archived([AgentEntry::from_snapshot(old, None)]);
+        let talk = |at| Talk { from: Speaker::Agent("old".into()), at, text: "ping".into() };
+        // Two in one second, and one older than its agent.
+        let talks = vec![talk(1_767_250_000), talk(1_767_250_000), talk(5)];
+        app.state.graph.learn("b".into(), Some(HistoryRead { entries: 55, talks, ..Default::default() }));
+        app.state.open_view(ActiveView::AgentGraph);
+
+        let all = "4 agents · 4 messages · 12.4k history entries";
+        let has = |app: &mut App, text: &str| {
+            let texts = app.settle();
+            assert!(find(&texts, text).is_some(), "{text} in {texts:?}");
+            texts
+        };
+        has(&mut app, all);
+        app.click(app.place("a"));
+        for key in [Key::Num2, Key::Num3] {
+            app.key(key);
+            let texts = has(&mut app, all);
+            assert!(find(&texts, "12,345 entries").is_some(), "{texts:?}");
+            assert_eq!(app.state.graph.view.selected.as_deref(), Some("a"));
+        }
+        app.key(Key::Space);
+        for _ in 0..4 {
+            app.settle();
+        }
+        assert!(app.state.graph.view.time.is_none());
+        has(&mut app, all);
+        assert_eq!(app.state.graph.view.selected.as_deref(), Some("a"));
+
+        // Hidden agents do not count, and none of them stays chosen.
+        app.state.graph.view.selected = Some("old".into());
+        app.settle();
+        let archive = app.state.graph.view.rect.right_top() + Vec2::new(-146.0, 30.0);
+        app.click(archive);
+        assert!(!app.state.graph.view.archived && app.state.graph.view.selected.is_none());
+        has(&mut app, "3 agents · 1 message · 12.4k history entries");
     }
 
     #[test]

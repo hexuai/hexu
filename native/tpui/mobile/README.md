@@ -1,9 +1,12 @@
 # TPUI mobile
 
-The SwiftUI and Android Views apps link the Rust client in this directory. It compiles
-[tpui's protocol module](../src/protocol.rs) directly, including the desktop client's
-agent models, timeline decoding and request builders. Swift calls a static library
-through a C header. Kotlin loads an ARM64 shared library through JNI.
+On iPhone, the UIKit host runs TPUI's Rust/egui interface and daemon client.
+The workspace list and conversation occupy separate panes. SwiftUI supplies the
+connection form and QR scanner.
+
+The Android Views app links the Rust client in this directory through JNI. It
+shares [TPUI's protocol module](../src/protocol.rs) for agent models, timeline
+decoding and request builders.
 
 Run `paseo daemon pair` on a daemon with relay enabled. In TPUI, select **Scan QR code**
 or paste the pairing link into the daemon field, then select **Connect**. Pairing requires
@@ -14,7 +17,7 @@ For a direct connection, enter `wss://host/ws` and supply any daemon password se
 The apps remember direct endpoints without query parameters. Use unencrypted `ws://` only
 on a trusted network and use an address the device can reach.
 
-Browse or search the active directory (up to 200 agents), read the latest timeline
+On Android, browse or search the active directory (up to 200 agents), read the latest timeline
 page (100 entries requested with whole turns), and send text. During an active turn,
 messages queue. The composer clears when the daemon accepts the message.
 

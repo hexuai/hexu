@@ -20,7 +20,7 @@ const MAX_AHEAD: f64 = 2.0;
 /// A request answered sooner makes no sound, such as one that YOLO mode approves.
 const ASK_AFTER: f64 = 1.0;
 /// Notes kept for a sound thread that does not take them.
-const MAX_UNPLAYED: usize = 64;
+const MAX_UNPLAYED: usize = 256;
 /// Tool calls an agent may have open at the same time.
 const MAX_CALLS: usize = 32;
 /// Beats a chord lasts.
@@ -593,6 +593,17 @@ mod tests {
 
     fn touches(stage: &Stage) -> Vec<Touch> {
         stage.seats[0].notes.iter().map(|note| note.touch).collect()
+    }
+
+    #[test]
+    fn resources_scale_to_the_machine_and_reach_the_score() {
+        use crate::processes::PerfSample;
+        let sample = PerfSample { cpu: 200.0, memory: 256, disk_read: 1 << 20, disk_write: 3 << 20 };
+        let band = Band::default();
+        band.set_load(Load::from_sample(sample, 8, 1024));
+        assert_eq!(band.score().load, Load { cpu: 0.5, memory: 0.5, disk: 0.5 });
+        let over = PerfSample { disk_read: u64::MAX, ..sample };
+        assert_eq!(Load::from_sample(over, 0, 0), Load { cpu: 1.0, memory: 0.0, disk: 1.0 });
     }
 
     #[test]

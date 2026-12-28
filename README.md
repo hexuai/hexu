@@ -50,10 +50,11 @@ a bench, and one that finished waits for you with a balloon. Click an agent to o
 
 ![Agents walking and dozing on a promenade by the sea](docs/tpui-stroll.png)
 
-**Vibe mode** (Ctrl+Shift+J) fills the screen with a record that your agents play. Each one has a
-groove, and what it does is a note you hear and see: a read is a bell, an edit a pluck that is
-louder the more lines it changes, a command a drum. A phrase that keeps coming back is a question
-for you, and J goes to it. A chord that resolves is a finished turn, and silence means nobody works.
+**Vibe mode** (Ctrl+Shift+J) fills the screen with a record that your agents play. Each agent has
+a groove and a typeface, and its actions become notes. Move the pointer to bend the light around
+the record. Old captions drift into the distance while the current one stays in place.
+A repeating phrase means an agent has a question. Press **J** to go to it. A resolving chord
+marks a finished turn, and silence means nobody is working.
 Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
 other message box takes dictation too, with Ctrl+D or its microphone button. With the built-in
 YOLO UI selected, Vibe mode enables auto-approval on entry and turns it off on exit if Vibe mode
@@ -63,9 +64,21 @@ Open **YOLO mode** in the sidebar to control built-in auto-approval. In **Settin
 choose **Built-in** for standalone use. To use an installed `paseo-yolo`, choose **Plugin**, enable
 **Run compiled plugins**, and compile the plugin if prompted.
 
-Press **P** or flip the **Potato** switch for a [low-power front panel](docs/tpui-vibe-potato.png).
-Each lamp column follows one agent. Click its numbered switch or name to select it. Press **P** to return to the
-record. Vibe mode remembers your choice.
+Choose a sound in the top bar or press **S** to cycle through **Orbit**, **Focus**, **Drive**,
+**Reggae** and **Classic**. In Classic, reads ring bells, edits pluck louder as more lines change,
+and commands play drums. The other styles sync to local **Resources** by default. CPU use adds
+accents, memory use widens the stereo field and disk activity adds echo. Turn off **Sync to Resources**
+in the sound menu to disable this. Press **V** to change the mood, key and tempo.
+
+Press **P** or flip **Potato** to switch between the record and a
+[low-power front panel](docs/tpui-vibe-potato.png). Click an agent's name or numbered paddle to
+select its lamp column. Click the hex display to freeze or resume its activity buffer.
+Vibe remembers the panel, sound and sync settings.
+
+Both views show ten agents at a time. Use **[** and **]** to step through agents or **Page Up**
+and **Page Down** to switch banks. The music and the marks along the record's rim follow the other
+banks too. Simultaneous notes share up to four voices per grid step, or two in Focus. Questions
+and failures take priority.
 
 ![A record with a groove for each agent and a mark for everything it did](docs/tpui-vibe.png)
 

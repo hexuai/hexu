@@ -1,6 +1,8 @@
 //! Low-power front panel. Each numbered switch selects the agent whose lamps are above it.
 
-use super::{Colors, Groove, MAX_GROOVES, change_volume, fade_out, grooves, next_mood, set_sound, show_label};
+mod dump;
+
+use super::{BANK_SIZE, Colors, Groove, bank_picker, bank_start, change_volume, fade_out, grooves, next_mood, set_sound, show_label};
 use crate::band::{TURN, Touch};
 use crate::motion;
 use crate::protocol::AgentStatus;
@@ -14,7 +16,6 @@ const PAPER: Color32 = Color32::from_rgb(238, 232, 213);
 const STEEL: Color32 = Color32::from_rgb(166, 172, 165);
 const WELL: Color32 = Color32::from_rgb(12, 15, 16);
 const AMBER: Color32 = Color32::from_rgb(255, 175, 63);
-const INK: Color32 = Color32::from_rgb(22, 21, 22);
 const RED: Color32 = Color32::from_rgb(255, 85, 51);
 const ACTIVITIES: [(Touch, &str); 8] = [
     (Touch::Look, "READ"),
@@ -62,8 +63,12 @@ pub(super) fn toggle(ui: &mut Ui, state: &AppState, rect: Rect, colors: &Colors)
 
 pub(super) fn mic(ui: &mut Ui, state: &mut AppState, center: Pos2, colors: &Colors) {
     let p = ui.painter();
-    p.circle_filled(center + vec2(0.0, 1.0), 24.0, STEEL);
-    p.circle_filled(center, 24.0, WELL);
+    if let Some(hardware) = &state.vibe.panel {
+        p.image(hardware.parts.id(), Rect::from_center_size(center, vec2(53.0, 53.0)), part(8), Color32::WHITE);
+    } else {
+        p.circle_filled(center + vec2(0.0, 1.0), 24.0, STEEL);
+        p.circle_filled(center, 24.0, WELL);
+    }
     let key = Colors { label: if state.dictation.is_recording() { RED } else { AMBER }, ..*colors };
     show_label(ui, state, center, 20.0, false, &key);
 }
@@ -90,81 +95,102 @@ fn lights(groove: &Groove, clock: f64) -> [f32; ACTIVITIES.len()] {
     levels
 }
 
-/// Eight brightness levels share a texture so the whole lamp bank takes one draw.
-fn lenses() -> egui::ColorImage {
-    const SIDE: usize = 48;
-    let mut pixels = vec![Color32::TRANSPARENT; SIDE * SIDE * 8];
-    for (index, pixel) in pixels.iter_mut().enumerate() {
-        let (x, y) = (index % (SIDE * 8), index / (SIDE * 8));
-        let power = (x / SIDE) as f32 / 7.0;
-        let v = vec2((x % SIDE) as f32 - 23.5, y as f32 - 23.5) / 9.0;
-        let r = v.length();
-        let rgb = Color32::from_rgb;
-        *pixel = if r > 1.3 {
-            Color32::from_rgb_additive(255, 36, 4).gamma_multiply(power * (1.0 - r / 2.6).max(0.0).powi(2))
-        } else if r > 1.12 {
-            Color32::from_gray((42.0 + v.y * 31.0) as u8)
-        } else if r > 0.96 {
-            Color32::BLACK
-        } else {
-            let glint = (1.0 - (v + vec2(0.26, 0.46)).length() * 3.0).max(0.0);
-            let glass = rgb(46, 13, 11).lerp_to_gamma(rgb(88, 27, 14), (v.y * 0.6).max(0.0));
-            let hot = rgb(255, 32, 6).lerp_to_gamma(rgb(255, 244, 154), power * (1.0 - r * r).powi(3));
-            glass.lerp_to_gamma(hot, (power * 1.5).min(1.0)).lerp_to_gamma(PAPER, 0.63 * glint)
+const STRIP: usize = 112;
+const PART: usize = 200;
+const ATLAS_HEIGHT: usize = PART + STRIP;
+
+/// Blender renders shared by the panel, switches and lamps.
+pub(super) struct Hardware {
+    case: egui::TextureHandle,
+    trim: egui::TextureHandle,
+    parts: egui::TextureHandle,
+}
+
+impl Hardware {
+    fn load(ctx: &egui::Context) -> Self {
+        let metal = |name, bytes: &[u8]| {
+            let image = image::load_from_memory(bytes).expect("Vibe panel").into_rgb8();
+            let size = [image.width() as usize, image.height() as usize];
+            ctx.load_texture(name, egui::ColorImage::from_rgb(size, image.as_raw()), egui::TextureOptions::LINEAR)
         };
+        Self {
+            case: metal("vibe-case", include_bytes!("../../../assets/vibe/case.jpg")),
+            trim: metal("vibe-trim", include_bytes!("../../../assets/vibe/trim.jpg")),
+            parts: ctx.load_texture("vibe-parts", parts(), egui::TextureOptions::LINEAR),
+        }
     }
-    egui::ColorImage::new([SIDE * 8, SIDE], pixels)
+}
+
+fn parts() -> egui::ColorImage {
+    let raw =
+        image::load_from_memory(include_bytes!("../../../assets/vibe/parts.png")).expect("Vibe controls").into_rgba8();
+    let width = 9 * PART;
+    let mut raw = raw.into_raw();
+    raw.resize(width * ATLAS_HEIGHT * 4, 0);
+    let mut atlas = egui::ColorImage::from_rgba_unmultiplied([width, ATLAS_HEIGHT], &raw);
+    let pixels = atlas.pixels_mut();
+    // Precompute the lens and spill at eight levels so the lamp bank stays a single draw.
+    for i in 0..8 {
+        let power = i as f32 / 7.0;
+        for y in 0..STRIP {
+            for x in 0..STRIP {
+                let v = (vec2(x as f32 + 0.5, y as f32 + 0.5) / STRIP as f32 - vec2(0.5, 0.5)) * 4.0;
+                let r = v.length();
+                let mut color = Color32::TRANSPARENT;
+                if r <= 1.0 {
+                    let xy = (v * 0.5 + vec2(0.5, 0.5)) * (PART - 1) as f32;
+                    let src = xy.y as usize * width + PART * 6 + xy.x as usize;
+                    color = pixels[src].lerp_to_gamma(pixels[src + PART], power);
+                }
+                let glow = (1.0 - r * 0.5).max(0.0).powi(3) * power;
+                let [red, green, blue, alpha] = color.to_array();
+                pixels[(PART + y) * width + i * STRIP + x] = Color32::from_rgba_premultiplied(
+                    red.saturating_add((198.0 * glow) as u8),
+                    green.saturating_add((54.0 * glow) as u8),
+                    blue.saturating_add((8.0 * glow) as u8),
+                    alpha,
+                );
+            }
+        }
+    }
+    atlas
+}
+
+fn part(index: usize) -> Rect {
+    let left = index as f32 / 9.0;
+    Rect::from_min_size(pos2(left, 0.0), vec2(1.0 / 9.0, PART as f32 / ATLAS_HEIGHT as f32))
 }
 
 fn lamp(mesh: &mut Mesh, at: Pos2, diameter: f32, level: f32) {
     let frame = (level * 7.0).round().clamp(0.0, 7.0);
-    let uv = Rect::from_min_max(pos2(frame / 8.0, 0.0), pos2((frame + 1.0) / 8.0, 1.0));
-    mesh.add_rect_with_uv(Rect::from_center_size(at, vec2(1.0, 1.0) * diameter * 2.6), uv, Color32::WHITE);
+    let w = STRIP as f32 / (9 * PART) as f32;
+    let uv = Rect::from_min_max(pos2(frame * w, PART as f32 / ATLAS_HEIGHT as f32), pos2((frame + 1.0) * w, 1.0));
+    mesh.add_rect_with_uv(Rect::from_center_size(at, vec2(1.0, 1.0) * diameter * 2.2), uv, Color32::WHITE);
 }
 
-fn chassis(p: &Painter, rect: Rect) -> Rect {
-    let rim = (rect.height() * 0.032).clamp(6.0, 16.0);
-    let ear = (rect.width() * 0.038).min(42.0);
-    p.rect_filled(rect.translate(vec2(0.0, 6.0)), 4, Color32::from_black_alpha(138));
-    p.rect_filled(rect, 3, Color32::from_rgb(39, 111, 159));
-    fade_out(p, rect.shrink(1.0), Color32::from_white_alpha(28), Color32::from_black_alpha(104));
-    let inner = rect.shrink2(vec2(ear, rim));
-    p.rect(inner, 1, INK, Stroke::new(2.0, Color32::from_gray(6)), StrokeKind::Outside);
-    for x in [rect.left() + ear * 0.5, rect.right() - ear * 0.5] {
-        for y in [inner.top() + 7.0, inner.bottom() - 7.0] {
-            let at = pos2(x, y);
-            p.circle_filled(at, 5.5, WELL);
-            p.circle_filled(at, 4.2, STEEL);
-            let d = vec2(2.4, -2.4);
-            p.line_segment([at + d, at - d], Stroke::new(1.5, INK));
-        }
-        let bar = Rect::from_center_size(pos2(x, rect.center().y), vec2(ear * 0.32, inner.height() * 0.56));
-        p.rect_filled(bar.expand(3.0).translate(vec2(2.0, 3.0)), 3, Color32::from_black_alpha(96));
-        p.rect_filled(bar, 2, STEEL);
-        p.vline(bar.left() + 2.0, bar.shrink(1.0).y_range(), Stroke::new(2.0, PAPER));
-        p.vline(bar.right() - 1.5, bar.shrink(1.0).y_range(), Stroke::new(3.0, Color32::from_gray(90)));
-        fade_out(p, bar, Color32::from_white_alpha(50), Color32::from_black_alpha(66));
-    }
-    inner
+fn chassis(p: &Painter, texture: egui::TextureId, rect: Rect) -> Rect {
+    p.rect_filled(rect.translate(vec2(0.0, 5.0)), 5, Color32::from_black_alpha(155));
+    p.image(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    rect.shrink2(rect.size() * vec2(45.0 / 1090.0, 21.0 / 642.0))
 }
 
-const RUST: Color32 = Color32::from_rgb(211, 67, 26);
 const WINE: Color32 = Color32::from_rgb(140, 25, 50);
 
-fn header(p: &Painter, mesh: &mut Mesh, rect: Rect, state: &AppState, c: &Colors) {
+fn header(p: &Painter, mesh: &mut Mesh, rect: Rect, state: &AppState, c: &Colors, banks: bool) {
     let y = rect.center().y;
-    let cell = (rect.height() * 0.57).min(29.0);
-    let left = rect.left() + cell * 0.8;
-    let boundary = left + cell * 5.7;
-    p.rect_filled(rect, 0, WINE);
-    p.rect_filled(rect.with_max_x(boundary + cell * 4.8), 0, RUST);
-    p.rect_filled(rect.with_max_x(boundary), 0, WELL);
+    let cell = (rect.height() * 0.57).min(rect.width() * 0.028);
+    let boundary = rect.left() + rect.width() * 0.182;
+    let left = (rect.left() + boundary - cell * 5.0) * 0.5;
+    let texture = state.vibe.panel.as_ref().unwrap().trim.id();
+    p.image(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 0.227)), Color32::WHITE);
     for (i, letter) in "paseo".chars().enumerate() {
         let at = pos2(left + cell * (i as f32 + 0.5), y);
         p.rect_stroke(Rect::from_center_size(at, vec2(cell, cell)), 0, Stroke::new(1.0, PAPER), StrokeKind::Middle);
         p.text(at - vec2(0.0, 1.0), Align2::CENTER_CENTER, letter, ui_font(Weight::Medium, cell * 0.85), PAPER);
     }
-    p.text(pos2(boundary + 0.5 * cell, y), Align2::LEFT_CENTER, "vibe/11", ui_font(Weight::Bold, cell * 1.03), PAPER);
+    if !banks || rect.width() >= 640.0 {
+        p.text(pos2(boundary + 0.51 * cell, y), Align2::LEFT_CENTER, "vibe/11", ui_font(Weight::Bold, cell * 1.03), PAPER);
+    }
     let input = state.dictation.is_recording();
     let level = if input { state.dictation.energy } else { state.vibe.band.level() };
     let step = (rect.width() * 0.015).min(16.0);
@@ -173,8 +199,10 @@ fn header(p: &Painter, mesh: &mut Mesh, rect: Rect, state: &AppState, c: &Colors
     for i in 0..12 {
         lamp(mesh, pos2(meter + i as f32 * step, y), step * 0.61, (level.sqrt() * 12.0 - i as f32).clamp(0.0, 1.0));
     }
-    let mood = format!("{}   {} BPM", c.mood.label().to_uppercase(), c.mood.key().bpm);
-    p.text(pos2(meter - step - 58.0, y), Align2::RIGHT_CENTER, mood, ui_mono(12.0), PAPER);
+    if !banks || rect.width() >= 780.0 {
+        let mood = format!("{}   {} BPM", c.mood.label().to_uppercase(), c.mood.key().bpm);
+        p.text(pos2(meter - step - 58.0, y), Align2::RIGHT_CENTER, mood, ui_mono(12.0), PAPER);
+    }
 }
 
 fn registers(ui: &mut Ui, mesh: &mut Mesh, rect: Rect, state: &AppState) {
@@ -208,49 +236,9 @@ fn registers(ui: &mut Ui, mesh: &mut Mesh, rect: Rect, state: &AppState) {
     p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, STEEL));
 }
 
-fn paddle(p: &Painter, rect: Rect, color: Color32, on: bool) {
-    p.rect_filled(rect.expand(1.0), 2, Color32::BLACK);
-    let seam = rect.top() + rect.height() * if on { 0.32 } else { 0.69 };
-    let top = rect.with_max_y(seam);
-    let base = rect.with_min_y(seam);
-    p.rect_filled(rect, 2, color);
-    fade_out(
-        p,
-        top,
-        Color32::from_black_alpha(if on { 10 } else { 100 }),
-        Color32::from_white_alpha(if on { 86 } else { 28 }),
-    );
-    fade_out(
-        p,
-        base,
-        Color32::from_black_alpha(if on { 30 } else { 48 }),
-        Color32::from_black_alpha(if on { 112 } else { 160 }),
-    );
-    p.hline(rect.x_range(), seam, Stroke::new(1.4, Color32::from_white_alpha(if on { 210 } else { 105 })));
-    p.vline(rect.left() + 1.0, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(49)));
-    for i in 1..=3 {
-        let y = seam - i as f32 * 1.8;
-        p.hline(rect.shrink(rect.width() * 0.16).x_range(), y, Stroke::new(0.7, Color32::from_black_alpha(75)));
-    }
-}
-
-fn lever(p: &Painter, at: Pos2, size: f32, on: bool) {
-    let d = size * 0.27;
-    let end = at + vec2(0.0, if on { -d * 1.45 } else { d * 1.45 });
-    p.circle_filled(at, d + 1.5, WELL);
-    p.circle_filled(at, d, STEEL);
-    p.circle_filled(at, d * 0.76, Color32::from_gray(64));
-    p.circle_filled(at, d * 0.58, WELL);
-    let middle = at.lerp(end, 0.5);
-    p.line_segment([at, end], Stroke::new(d * 0.78, STEEL));
-    p.vline(at.x - d * 0.2, middle.y - d * 0.7..=middle.y + d * 0.7, Stroke::new(d * 0.16, PAPER));
-    p.circle_filled(end, d * 0.51, Color32::from_gray(76));
-    p.circle_filled(end - vec2(0.0, 1.0), d * 0.45, PAPER);
-}
-
-fn controls(ui: &mut Ui, state: &mut AppState, area: Rect, c: &Colors, now: f64) {
+fn controls(ui: &mut Ui, state: &mut AppState, mesh: &mut Mesh, area: Rect, c: &Colors, now: f64) {
     let button = area.width() / 5.0;
-    let size = (area.height() * 0.57).min(button * 0.73).min(43.0);
+    let size = (area.height() * 0.75).min(button * 0.88).min(57.0);
     let label = (button * 0.22).clamp(9.0, 11.5);
     let sound = state.vibe.player.is_some();
     let keys = [
@@ -268,7 +256,10 @@ fn controls(ui: &mut Ui, state: &mut AppState, area: Rect, c: &Colors, now: f64)
         let color = if resp.hovered() { AMBER } else { PAPER };
         ui.painter().text(pos2(x, area.top() + label), Align2::CENTER_CENTER, name, ui_mono(label), color);
         let on = if i == 2 { sound } else { resp.is_pointer_button_down_on() };
-        lever(ui.painter(), pos2(x, area.center().y + label * 0.7), size, on);
+        let at = pos2(x, area.center().y + label * 0.65);
+        let rect = Rect::from_center_size(at, vec2(size, size));
+        ui.painter().circle_filled(at + vec2(size * 0.055, size * 0.065), size * 0.31, Color32::from_black_alpha(128));
+        mesh.add_rect_with_uv(rect, part(4 + usize::from(on)), Color32::WHITE);
         if tooltip(resp, &state.palette, tip, Some(key)).clicked() {
             match i {
                 0 => change_volume(state, -1, now),
@@ -282,34 +273,44 @@ fn controls(ui: &mut Ui, state: &mut AppState, area: Rect, c: &Colors, now: f64)
 }
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, stage: Rect, c: &Colors, now: f64) {
-    let (channels, extra) = grooves(state);
+    let all = grooves(state);
+    let offset = bank_start(&all, state.selected_agent_id.as_deref());
+    let channels = &all[offset..(offset + BANK_SIZE).min(all.len())];
     let clock = state.vibe.band.now();
     let p = ui.painter().clone();
-    let tex = state
-        .vibe
-        .panel_lamps
-        .get_or_insert_with(|| ui.ctx().load_texture("vibe-lamps", lenses(), egui::TextureOptions::LINEAR));
-    let mut mesh = Mesh::with_texture(tex.id());
-    let size = vec2((stage.width() - 34.0).clamp(390.0, 1090.0), (stage.height() - 18.0).clamp(218.0, 562.0));
-    let face = chassis(&p, Rect::from_center_size(stage.center(), size));
+    let hardware = state.vibe.panel.get_or_insert_with(|| Hardware::load(ui.ctx()));
+    let mut mesh = Mesh::with_texture(hardware.parts.id());
+    let glass = hardware.trim.id();
+    let size = vec2((stage.width() - 34.0).clamp(390.0, 1090.0), (stage.height() - 18.0).clamp(218.0, 744.0));
+    let case = chassis(&p, hardware.case.id(), Rect::from_center_size(stage.center(), size));
+    let dump_h = if case.height() < 292.0 { 22.0 } else { (case.height() * 0.26).min(188.0) };
+    let face = case.with_max_y(case.bottom() - dump_h);
     let head = (face.height() * 0.112).clamp(25.0, 54.0);
     let foot = (face.height() * 0.186).clamp(53.0, 99.0);
     let register_h = if face.height() < 298.0 { 0.0 } else { (face.height() * 0.092).min(52.0) };
     let inset = (face.width() * 0.02).min(22.0);
-    header(&p, &mut mesh, face.with_max_y(face.top() + head), state, c);
+    let banks = all.len() > BANK_SIZE;
+    let strip = face.with_max_y(face.top() + head);
+    header(&p, &mut mesh, strip, state, c, banks);
+    let mut chosen = if banks {
+        let x = if strip.width() < 640.0 { 0.42 } else { 0.49 };
+        bank_picker(ui, state, &all, offset, pos2(strip.left() + strip.width() * x, strip.center().y))
+    } else {
+        None
+    };
     let inner = face.shrink2(vec2(inset, 0.0)).with_min_y(face.top() + head);
     if register_h > 0.0 {
         registers(ui, &mut mesh, inner.with_max_y(inner.top() + register_h), state);
     }
     let grid = inner.with_min_y(inner.top() + register_h).with_max_y(inner.bottom() - foot);
     let split = grid.left() + grid.width() * 0.635;
-    let pitch = (grid.height() - 8.0) / MAX_GROOVES as f32;
+    let pitch = (grid.height() - 8.0) / (ACTIVITIES.len() + 2) as f32;
     let font = (pitch * 0.63).clamp(9.0, 12.5);
     let start = grid.left() + font * 4.6;
-    let step = (split - start - 6.0) / MAX_GROOVES as f32;
+    let step = (split - start - 6.0) / BANK_SIZE as f32;
     let y = |i: usize| grid.top() + 4.0 + pitch * (i as f32 + 0.5);
     let x = |i: usize| start + step * (i as f32 + 0.5);
-    let line = Stroke::new(1.0, STEEL);
+    let line = Stroke::new(1.0, STEEL.gamma_multiply(0.8));
     p.vline(split, grid.top()..=inner.bottom() - 5.0, line);
     p.hline(grid.x_range(), grid.bottom(), line);
     for i in [2, 5, 8] {
@@ -319,8 +320,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, stage: Rect, c: &Colors, n
     for (i, label) in labels.enumerate() {
         p.text(pos2(grid.left() + 5.0, y(i)), Align2::LEFT_CENTER, label, ui_mono(font), PAPER);
     }
-    let mut chosen = None;
-    for i in 0..MAX_GROOVES {
+    for i in 0..BANK_SIZE {
         let channel = channels.get(i);
         let selected = channel.is_some_and(|g| state.selected_agent_id.as_ref() == Some(&g.id));
         let row = Rect::from_min_max(pos2(split + 5.0, y(i) - pitch * 0.5), pos2(grid.right(), y(i) + pitch * 0.5));
@@ -361,30 +361,42 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, stage: Rect, c: &Colors, n
         } else {
             Color32::from_gray(137)
         };
-        let number = format!("{:02}", i + 1);
+        let number = format!("{:02}", offset + i + 1);
         p.text(row.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, &number, ui_mono(font), ink);
         p.text(pos2(x(i), grid.bottom() + font), Align2::CENTER_CENTER, number, ui_mono(font), ink);
         for (j, level) in levels.into_iter().enumerate() {
-            lamp(&mut mesh, pos2(x(i), y(j)), (pitch * 0.53).min(step * 0.51), level);
+            lamp(&mut mesh, pos2(x(i), y(j)), (pitch * 0.69).min(step * 0.60), level);
         }
-        let color = if (i + 1) / 3 % 2 == 0 { RUST } else { WINE };
-        let color = if channel.is_none() {
-            color.lerp_to_gamma(INK, 0.47)
-        } else if hover {
-            color.lerp_to_gamma(PAPER, 0.18)
+        let orange = (i + 1) / 3 % 2 == 0;
+        let tint = if channel.is_none() {
+            122
+        } else if hover || selected {
+            255
         } else {
-            color
+            217
         };
-        let switch = col.with_min_y(grid.bottom() + font * 1.85).with_max_y(inner.bottom() - foot * 0.14);
-        paddle(&p, switch.shrink2(vec2(2.0, 0.0)), color, selected);
+        let switch = col.with_min_y(grid.bottom() + font * 1.65).with_max_y(inner.bottom() - foot * 0.07);
+        let tile = 2 * usize::from(orange) + usize::from(selected);
+        p.rect_filled(switch.translate(vec2(1.5, 2.5)), 3, Color32::from_black_alpha(149));
+        mesh.add_rect_with_uv(switch, part(tile), Color32::from_gray(tint));
     }
-    let label = if extra > 0 { format!("+{extra}") } else { "SEL".into() };
-    p.text(pos2(grid.left() + 5.0, inner.bottom() - foot * 0.42), Align2::LEFT_CENTER, label, ui_mono(font), PAPER);
+    p.text(pos2(grid.left() + 5.0, inner.bottom() - foot * 0.42), Align2::LEFT_CENTER, "SEL", ui_mono(font), PAPER);
     if channels.is_empty() {
         p.text(pos2(split + font * 3.3, y(0)), Align2::LEFT_CENTER, "No agents", ui_mono(font), STEEL);
     }
+    controls(ui, state, &mut mesh, inner.with_min_x(split).with_min_y(grid.bottom()), c, now);
     p.add(mesh);
-    controls(ui, state, inner.with_min_x(split).with_min_y(grid.bottom()), c, now);
+    let display = case.with_min_y(face.bottom());
+    // Keep the CRT's corner screws round as the glass stretches across the rack.
+    let edge = (display.height() * 0.09).max(5.0);
+    let seams = [display.left(), display.left() + edge, display.right() - edge, display.right()];
+    let u = [0.0, 0.03, 0.97, 1.0];
+    for i in 0..3 {
+        let pane = display.with_min_x(seams[i]).with_max_x(seams[i + 1]);
+        let uv = Rect::from_min_max(pos2(u[i], 0.228), pos2(u[i + 1], 1.0));
+        p.image(glass, pane, uv, Color32::WHITE);
+    }
+    dump::show(ui, state, display, &all, clock);
     if let Some(id) = chosen {
         state.vibe.pointer_moved = now;
         state.select_agent(id);

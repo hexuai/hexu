@@ -1,5 +1,77 @@
 # Performance
 
+## TPUI Find and streamed Markdown
+
+Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from
+`9a4d83f` with and without the changes. The original audit build and the
+previous optimization build are included in the [scale report](tpui-perf.html).
+
+| Workload | Instructions per operation, before → after | Allocations per operation, before → after |
+| --- | ---: | ---: |
+| Find, 10,000 conversation rows | 226.1 M → 10.6 M | 35,222 → 5,472 |
+| Streamed prose, 100,000 bytes | 12.6 M → 2.04 M | 12,433 → 692 |
+| Streamed table, 10,000 bytes | 6.86 M → 5.14 M | 5,210 → 2,798 |
+| Idle Find, 10,000 rows | 4.15 M → 4.15 M | 790 → 790 |
+
+Find selects the active result in a single pass over ordered rows and
+matches. Selection goes from O(rows × matches) to O(rows + matches). Plain
+ASCII match counting avoids the folded text allocation. Non-ASCII text
+keeps the existing case-folding path.
+
+Markdown keeps completed top-level blocks and re-parses the active suffix.
+For prose split into short blocks, parsing each append depends on the suffix
+length instead of the entire document. Link definitions trigger a full parse.
+An open table still gets re-parsed, while unchanged cells keep their layouts.
+
+The history benchmark's forecast now separates setup time from measured
+work. The synthetic 100,000-row history load exceeded the time forecast.
+Production loads one history page at a time.
+
+The [raw data](tpui-perf.json) include repeat runs, sample ranges, CPU counters
+and allocator measurements. The [Find flamegraphs](tpui-find-flamegraph.html)
+use 2,599 before and 121 after samples over the same input and operation count.
+The available eBPF tracer lacked the required capability.
+
+The isolated TPUI suite passed 530 tests with three ignored. The extended
+Markdown test streamed 100,000 generated documents and compared each update
+with a full parse. The optimized build and Clippy passed on Linux.
+
+```sh
+python3 scripts/tpui-scale-report.py
+python3 scripts/tpui-scale-report.py --run Before=<old> After=<new> \
+  --cases find stream.prose,stream.table=10000
+scripts/tpui-profile.sh <binary> find.type=10000 find.data
+python3 scripts/porffor-flamegraph.py --from-json docs/tpui-find-flamegraph.json \
+  --out-html docs/tpui-find-flamegraph.html
+```
+
+## Native terminal readiness
+
+Linux x86-64, Ryzen 9 9950X. Both builds used the same synthetic workload and
+compiler flags. Output cases report the median of five runs at 1 MB. CPU time
+covers the worker process, and elapsed time includes the shell.
+
+| Metric | Timer polling | Readiness pipe |
+| --- | ---: | ---: |
+| Elapsed time, 1 MB | 2,570 ms | 311 ms |
+| Worker CPU time, 1 MB | 37.2 ms | 10.9 ms |
+| Output events, 1 MB | 248 | 28 |
+| Echo median, 100 round trips | 6.33 ms | 0.36 ms |
+| Echo p95 | 10.57 ms | 1.88 ms |
+| Idle worker CPU per second | 6.59 ms | 0.07 ms |
+
+The native thread waits for PTY readiness and wakes JavaScript through a
+pipe. The first read after idle runs immediately, then reads batch output in
+64 KiB buffers while the terminal is active. The Linux smoke test covers
+ordered UTF-8 output, queued input, resize, and exit. The native worker check
+covers authentication, shell output, and shutdown. A descriptor exhaustion
+check confirmed that failed startup reaps the child. macOS and Windows are
+pending verification.
+
+Run `make -s porffor-pty-bench` to repeat the benchmark.
+[Saved samples](porffor-pty-bench.json) include the 10 MB candidate run. The
+timer build skipped that size because it exceeded the time forecast.
+
 ## Porffor patches 24–26 and the terminal codec
 
 2026-12-28, Ryzen 9 9950X (32 threads), shared host at load 25–75, so results compare

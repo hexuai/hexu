@@ -172,6 +172,14 @@ pub fn agent_progress_text(listing: Option<&Listing>) -> Option<String> {
     }
 }
 
+fn show_loading(ui: &mut Ui, state: &AppState, p: &Palette) {
+    ui.add_space(80.0);
+    let size = Vec2::new(ui.available_width(), 20.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, state.anim_time());
+    ui.ctx().request_repaint();
+}
+
 pub fn show_agent_data(
     ui: &mut Ui,
     state: &AppState,
@@ -181,11 +189,7 @@ pub fn show_agent_data(
     toggled: &HashSet<String>,
 ) -> Option<Action> {
     let Some(listing) = state.agent_data.listing() else {
-        ui.add_space(80.0);
-        let size = Vec2::new(ui.available_width(), 20.0);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, state.anim_time());
-        ui.ctx().request_repaint();
+        show_loading(ui, state, p);
         return None;
     };
     ui.horizontal(|ui| {
@@ -209,9 +213,28 @@ pub fn show_agent_data(
         }
     });
     ui.add_space(10.0);
+    if listing.scan_failed {
+        ui.label(muted(p, "The agent data scan could not start."));
+    }
+    if let Some(issue) = listing.history_issue {
+        ui.label(muted(p, issue));
+    }
+    for provider in &listing.unavailable_sessions {
+        let name = provider_name(&state.providers, provider);
+        ui.label(muted(p, format!("Could not read the {name} session database.")));
+    }
     page.ensure_fresh(state, filter, toggled);
     if page.rows.is_empty() {
-        let (title, detail) = if !filter.trim().is_empty() {
+        if listing.progress != Progress::Idle {
+            show_loading(ui, state, p);
+            return None;
+        }
+        let unavailable = listing.scan_failed
+            || (!listing.unavailable_sessions.is_empty()
+                && matches!(page.kind, None | Some(Kind::Session)));
+        let (title, detail) = if unavailable {
+            ("Agent data unavailable", "No entries could be shown for this selection.")
+        } else if !filter.trim().is_empty() {
             ("No matches", "Try a title, a project, a provider or a session id.")
         } else if page.kind == Some(Kind::Memory) {
             ("No memories", "What agents remember about you and your projects shows up here.")
@@ -440,6 +463,7 @@ mod tests {
                 .map(|(folder, project)| (folder.to_owned(), project.to_owned()))
                 .into(),
             agents: HashMap::from([("s1".to_owned(), ("a1".to_owned(), "Port the parser".to_owned()))]),
+            ..Known::default()
         };
         let items = vec![
             item(Kind::Memory, "claude", "m1", Some("/w/app"), 900),

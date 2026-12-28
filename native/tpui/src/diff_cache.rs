@@ -1,8 +1,13 @@
 use crate::highlight::{LineHighlighter, Span};
+use crate::protocol::line_diff::{LineOp, diff_line_ops};
+#[cfg(test)]
+use crate::protocol::line_diff::unified_diff_stats;
 use crate::protocol::{DiffLine, FileEntry, ParsedDiffFile};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 /// Display mode for diff lines (Unified vs side-by-side Split).
@@ -765,11 +770,13 @@ pub struct FileFilterCache {
 impl FileFilterCache {
     pub fn ensure_fresh(&mut self, cwd: &str, path: &str, files: &[FileEntry], query: &str) {
         let mut names_hash = FNV_OFFSET;
-        if let Some(first) = files.first() {
-            names_hash = fnv_bytes(names_hash, first.name.as_bytes());
-        }
-        if let Some(last) = files.last() {
-            names_hash = fnv_bytes(names_hash, last.name.as_bytes());
+        for entry in files {
+            names_hash = fnv_bytes(names_hash, entry.name.as_bytes());
+            names_hash = fnv_bytes(names_hash, b"\0");
+            names_hash = fnv_bytes(names_hash, entry.kind.as_bytes());
+            if let Some(size) = entry.size {
+                names_hash = fnv_bytes(names_hash, &size.to_le_bytes());
+            }
         }
         let trimmed = query.trim();
         let fp = FileFilterFingerprint {
@@ -1307,6 +1314,192 @@ pub fn with_explorer_state<R>(id: egui::Id, f: impl FnOnce(&mut ExplorerViewStat
 }
 
 // ---------------------------------------------------------------------------
+// Unified line diff (`diff -u`, 3 lines of context) for before/after text
+// ---------------------------------------------------------------------------
+
+const UNIFIED_CONTEXT_LINES: usize = 3;
+const MAX_CACHED_UNIFIED_DIFFS: usize = 32;
+
+/// One row of a computed unified diff (`@` hunk header, ` ` context, `-` removal, `+` addition).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnifiedDiffLine {
+    pub sign: char,
+    pub text: String,
+}
+
+fn format_hunk_range(start: usize, count: usize) -> String {
+    if count == 1 {
+        start.to_string()
+    } else {
+        format!("{start},{count}")
+    }
+}
+
+/// Computes `diff -u` style hunks (3 lines of context) between `old` and `new`.
+pub fn unified_diff_lines(old: &str, new: &str) -> Vec<UnifiedDiffLine> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let ops = diff_line_ops(&old_lines, &new_lines);
+
+    // Collect contiguous non-Equal spans, then merge spans separated by <= 2 * context Equal lines.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < ops.len() {
+        if matches!(ops[i], LineOp::Equal(_, _)) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < ops.len() && !matches!(ops[i], LineOp::Equal(_, _)) {
+            i += 1;
+        }
+        if let Some(last) = spans.last_mut()
+            && start - last.1 <= 2 * UNIFIED_CONTEXT_LINES
+        {
+            last.1 = i;
+        } else {
+            spans.push((start, i));
+        }
+    }
+
+    if spans.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut op_idx = 0;
+    let mut old_pos = 0usize;
+    let mut new_pos = 0usize;
+
+    for (change_start, change_end) in spans {
+        let hunk_start = change_start.saturating_sub(UNIFIED_CONTEXT_LINES);
+        let hunk_end = (change_end + UNIFIED_CONTEXT_LINES).min(ops.len());
+        while op_idx < hunk_start {
+            match ops[op_idx] {
+                LineOp::Equal(_, _) => {
+                    old_pos += 1;
+                    new_pos += 1;
+                }
+                LineOp::Delete(_) => old_pos += 1,
+                LineOp::Insert(_) => new_pos += 1,
+            }
+            op_idx += 1;
+        }
+
+        let (hunk_old_base, hunk_new_base) = (old_pos, new_pos);
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        for &op in &ops[hunk_start..hunk_end] {
+            match op {
+                LineOp::Equal(_, _) => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+                LineOp::Delete(_) => old_count += 1,
+                LineOp::Insert(_) => new_count += 1,
+            }
+        }
+        let old_start = if old_count == 0 {
+            hunk_old_base
+        } else {
+            hunk_old_base + 1
+        };
+        let new_start = if new_count == 0 {
+            hunk_new_base
+        } else {
+            hunk_new_base + 1
+        };
+        out.push(UnifiedDiffLine {
+            sign: '@',
+            text: format!(
+                "@@ -{} +{} @@",
+                format_hunk_range(old_start, old_count),
+                format_hunk_range(new_start, new_count)
+            ),
+        });
+
+        for &op in &ops[hunk_start..hunk_end] {
+            match op {
+                LineOp::Equal(oi, _) => {
+                    out.push(UnifiedDiffLine {
+                        sign: ' ',
+                        text: old_lines[oi].to_owned(),
+                    });
+                    old_pos += 1;
+                    new_pos += 1;
+                }
+                LineOp::Delete(oi) => {
+                    out.push(UnifiedDiffLine {
+                        sign: '-',
+                        text: old_lines[oi].to_owned(),
+                    });
+                    old_pos += 1;
+                }
+                LineOp::Insert(ni) => {
+                    out.push(UnifiedDiffLine {
+                        sign: '+',
+                        text: new_lines[ni].to_owned(),
+                    });
+                    new_pos += 1;
+                }
+            }
+        }
+        op_idx = hunk_end;
+    }
+
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UnifiedDiffKey {
+    old_hash: u64,
+    old_len: usize,
+    new_hash: u64,
+    new_len: usize,
+}
+
+struct CachedUnifiedDiff {
+    key: UnifiedDiffKey,
+    lines: Vec<UnifiedDiffLine>,
+}
+
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+thread_local! {
+    static UNIFIED_DIFF_CACHE: RefCell<Vec<CachedUnifiedDiff>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Borrows the cached unified diff between `old` and `new` without recomputing on steady frames.
+pub fn with_unified_diff<R>(old: &str, new: &str, f: impl FnOnce(&[UnifiedDiffLine]) -> R) -> R {
+    let key = UnifiedDiffKey {
+        old_hash: hash_text(old),
+        old_len: old.len(),
+        new_hash: hash_text(new),
+        new_len: new.len(),
+    };
+    UNIFIED_DIFF_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|entry| entry.key == key) {
+            if pos != 0 {
+                let entry = cache.remove(pos);
+                cache.insert(0, entry);
+            }
+            return f(&cache[0].lines);
+        }
+        let lines = unified_diff_lines(old, new);
+        if cache.len() >= MAX_CACHED_UNIFIED_DIFFS {
+            cache.pop();
+        }
+        cache.insert(0, CachedUnifiedDiff { key, lines });
+        f(&cache[0].lines)
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Lightweight FNV-1a helpers
 // ---------------------------------------------------------------------------
 
@@ -1520,5 +1713,120 @@ mod tests {
         assert_eq!(format_diff_count(66_500), "66.5k");
         assert_eq!(format_diff_count(67_320), "67.3k");
         assert_eq!(format_diff_count(1_250_000), "1.3m");
+    }
+
+    #[test]
+    fn unified_diff_emits_compact_hunks_with_three_context_lines() {
+        let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 10\n", "line 10 edited\nline 10b\n");
+        let lines = unified_diff_lines(&old, &new);
+        let rendered: Vec<(char, &str)> = lines.iter().map(|l| (l.sign, l.text.as_str())).collect();
+        assert_eq!(
+            rendered,
+            [
+                ('@', "@@ -7,7 +7,8 @@"),
+                (' ', "line 7"),
+                (' ', "line 8"),
+                (' ', "line 9"),
+                ('-', "line 10"),
+                ('+', "line 10 edited"),
+                ('+', "line 10b"),
+                (' ', "line 11"),
+                (' ', "line 12"),
+                (' ', "line 13"),
+            ]
+        );
+        assert_eq!(unified_diff_stats(&old, &new), (2, 1));
+    }
+
+    #[test]
+    fn unified_diff_splits_distant_hunks_and_merges_close_ones() {
+        let old: String = (1..=30).map(|i| format!("l{i}\n")).collect();
+        // Distant edits (line 2 and line 28): two separate hunks.
+        let distant = old.replace("l2\n", "L2\n").replace("l28\n", "L28\n");
+        let hunks: Vec<String> = unified_diff_lines(&old, &distant)
+            .into_iter()
+            .filter(|l| l.sign == '@')
+            .map(|l| l.text)
+            .collect();
+        assert_eq!(hunks, ["@@ -1,5 +1,5 @@", "@@ -25,6 +25,6 @@"]);
+
+        // Close edits (line 5 and line 11, 5 unchanged lines between <= 6): one merged hunk.
+        let close = old.replace("l5\n", "L5\n").replace("l11\n", "L11\n");
+        let close_headers: Vec<String> = unified_diff_lines(&old, &close)
+            .into_iter()
+            .filter(|l| l.sign == '@')
+            .map(|l| l.text)
+            .collect();
+        assert_eq!(close_headers, ["@@ -2,13 +2,13 @@"]);
+
+        assert!(unified_diff_lines(&old, &old).is_empty());
+        assert_eq!(unified_diff_stats(&old, &old), (0, 0));
+    }
+
+    #[test]
+    fn myers_ops_reconstruct_target_and_match_optimal_edit_distance() {
+        fn dp_edit_distance(a: &[&str], b: &[&str]) -> usize {
+            let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for (i, row) in dp.iter_mut().enumerate() {
+                row[0] = i;
+            }
+            for (j, cell) in dp[0].iter_mut().enumerate() {
+                *cell = j;
+            }
+            for i in 1..=a.len() {
+                for j in 1..=b.len() {
+                    dp[i][j] = if a[i - 1] == b[j - 1] {
+                        dp[i - 1][j - 1]
+                    } else {
+                        1 + dp[i - 1][j].min(dp[i][j - 1])
+                    };
+                }
+            }
+            dp[a.len()][b.len()]
+        }
+
+        let alphabet = ["a", "b", "c", "d", "e"];
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) as usize
+        };
+
+        for _ in 0..200 {
+            let n = next() % 18;
+            let m = next() % 18;
+            let old: Vec<&str> = (0..n).map(|_| alphabet[next() % alphabet.len()]).collect();
+            let new: Vec<&str> = (0..m).map(|_| alphabet[next() % alphabet.len()]).collect();
+            let ops = diff_line_ops(&old, &new);
+
+            let mut rebuilt_old = Vec::new();
+            let mut rebuilt_new = Vec::new();
+            let mut edits = 0usize;
+            let mut saw_insert = false;
+            for op in &ops {
+                match *op {
+                    LineOp::Equal(oi, ni) => {
+                        assert_eq!(old[oi], new[ni]);
+                        rebuilt_old.push(old[oi]);
+                        rebuilt_new.push(new[ni]);
+                        saw_insert = false;
+                    }
+                    LineOp::Delete(oi) => {
+                        assert!(!saw_insert, "deletions must precede additions in a change block");
+                        rebuilt_old.push(old[oi]);
+                        edits += 1;
+                    }
+                    LineOp::Insert(ni) => {
+                        rebuilt_new.push(new[ni]);
+                        edits += 1;
+                        saw_insert = true;
+                    }
+                }
+            }
+            assert_eq!(rebuilt_old, old);
+            assert_eq!(rebuilt_new, new);
+            assert_eq!(edits, dp_edit_distance(&old, &new), "old={old:?} new={new:?}");
+        }
     }
 }

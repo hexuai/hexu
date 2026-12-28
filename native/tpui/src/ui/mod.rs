@@ -2,6 +2,7 @@ pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;
 pub mod better_paseo;
+pub mod browser;
 pub mod command_center;
 pub mod completions;
 pub mod daemon_settings;
@@ -28,6 +29,7 @@ pub mod split;
 pub mod stroll;
 pub mod subagents;
 pub mod suggestions;
+pub mod tab_drag;
 pub mod tabs;
 pub mod timeline;
 pub mod units;
@@ -69,6 +71,7 @@ pub fn accept_slow_clicks(ctx: &egui::Context) {
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let frame_start = Instant::now();
     let ctx = ui.ctx().clone();
+    let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
 
     // 1. Read input snapshot in one lock and apply smooth scroll physics on init, active motion, or wheel input.
@@ -86,6 +89,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.drain_daemon_events(&ctx)
     };
     had_events |= std::mem::take(&mut state.changed_while_hidden);
+    state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
 
@@ -111,7 +115,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
-    if !pending_procs
+    if !phone
+        && !pending_procs
         && !state.config.experimental_aot_plugins
         && state.theme != theme::ThemeKind::Auto
         && let Some(has_any_running) =
@@ -150,7 +155,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
-    let eligible = crate::render_cache::check_cache_eligibility(&ctx, state, input_snap, had_events);
+    let eligible = !phone && crate::render_cache::check_cache_eligibility(&ctx, state, input_snap, had_events);
     let frame_key = crate::render_cache::compute_frame_key(
         ctx_uid,
         input_snap.screen_rect,
@@ -164,7 +169,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         crate::render_cache::begin_recording();
     }
 
-    // 3. Clipboard shortcuts (image + text paste) and global keyboard shortcuts
+    // 3. Clipboard shortcuts (image + text paste), active tab drag, and global keyboard shortcuts
+    tab_drag::begin_frame(&ctx, state);
     handle_clipboard_events(&ctx, state);
     handle_shortcuts(&ctx, state);
 
@@ -176,8 +182,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         crate::startup_perf::mark("ui_before_sidebar");
     }
     let ground = ui.painter().add(egui::Shape::Noop);
-    let sidebar_open = state.show_left_sidebar && !state.focus_mode;
-    let explorer_open = state.show_right_explorer && !state.focus_mode;
+    let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode;
+    let explorer_open = !phone && state.show_right_explorer && !state.focus_mode;
     let sidebar_from = motion::mark(ui);
     if sidebar_open {
         let mut tree = std::mem::take(&mut state.sidebar_tree);
@@ -190,6 +196,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let explorer_from = motion::mark(ui);
     if explorer_open {
         explorer::show_right_explorer(ui, state);
+    } else {
+        state.sync_browser_screencast(false);
     }
     let explorer_to = motion::mark(ui);
 
@@ -200,7 +208,28 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let rail_from = motion::mark(ui);
-            let tabs_from = show_tab_rail(ui, state, &p);
+            let tabs_from = if phone {
+                #[cfg(target_os = "ios")]
+                ui.horizontal(|ui| {
+                    let label = if state.show_left_sidebar { "Conversation" } else { "Workspaces" };
+                    if TextButton::new(ButtonKind::Ghost, label).show(ui, &p).clicked() {
+                        state.show_left_sidebar = !state.show_left_sidebar;
+                        ui.ctx().request_repaint();
+                    }
+                    if TextButton::new(ButtonKind::Ghost, "Connect").show(ui, &p).clicked() {
+                        crate::ios_host::show_connection();
+                    }
+                });
+                if state.show_left_sidebar {
+                    let mut tree = std::mem::take(&mut state.sidebar_tree);
+                    sidebar::show_sidebar(ui, state, &mut tree, true);
+                    state.sidebar_tree = tree;
+                    return ui.max_rect().center_top() + Vec2::new(0.0, 48.0);
+                }
+                rail_from
+            } else {
+                show_tab_rail(ui, state, &p)
+            };
             let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
             if trace_frame0 {
@@ -208,7 +237,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             }
             let mut card = ui.available_rect_before_wrap();
             card.max -= Vec2::splat(CARD_MARGIN);
-            if !state.show_left_sidebar || state.focus_mode {
+            if !sidebar_open {
                 card.min.x += CARD_MARGIN;
             }
             // Where the card is on its way after a panel at its side opened or closed.
@@ -265,6 +294,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     media::show_lightbox_if_open(&ctx, &p);
     mermaid::show_fullscreen_if_open(&ctx, &p);
     handle_file_drag_drop(&ctx, state);
+    tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {
         state.show_toast(notice);
     }
@@ -503,6 +533,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                         split::show_split_view(ui, state, opts);
                     } else {
                         let view = ui.max_rect();
+                        tab_drag::register_drop_zone(ui.ctx(), None, view);
                         let overview = overview::is_shown(state, view.width());
                         timeline::show_timeline(ui, state, opts);
                         let card_from = motion::mark(ui);
@@ -528,10 +559,11 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         }
     }
     // Between conversations the message box stays where it is.
-    if state.active_view != ActiveView::Conversation
-        && let Some(slide) = slide
-    {
-        motion::shift(ui, page_from, slide, ui.clip_rect());
+    if state.active_view != ActiveView::Conversation {
+        tab_drag::register_drop_zone(ui.ctx(), None, bounds);
+        if let Some(slide) = slide {
+            motion::shift(ui, page_from, slide, ui.clip_rect());
+        }
     }
     toast_anchor
 }
@@ -735,16 +767,6 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
     if in_conversation {
-        if state.is_split() {
-            right -= 30.0;
-            let unsplit = IconButton::new(Icon::SquareMinus, "Exit split view").active(true);
-            if unsplit
-                .show_at(ui, p, Pos2::new(right, cy), id.with("unsplit"))
-                .clicked()
-            {
-                state.unsplit_all(None);
-            }
-        }
         right -= 30.0;
         let split_v = IconButton::new(Icon::Rows2, "Split vertically (stacked)")
             .shortcut("Ctrl+Shift+\\");
@@ -780,6 +802,17 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
     }
 
     right -= 14.0 + 8.0;
+    if state.active_view == ActiveView::Conversation && state.is_split() {
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Secondary, "Unsplit").icon(Icon::SquareMinus);
+        let resp = button.show(&mut child, p);
+        right -= resp.rect.width() + 8.0;
+        if tooltip(resp, p, "Return to a single pane", Some("Ctrl+Alt+\\")).clicked() {
+            state.unsplit_all(None);
+        }
+    }
     // The sidebar has a button for it too.
     if state.update_ready && sidebar_hidden {
         let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
@@ -1207,7 +1240,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             tabs::step_tab(state, 1);
         }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash) {
+        if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash) {
+            state.unsplit_all(None);
+        } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash) {
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
         } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
@@ -1243,7 +1278,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             let ws = state.selected_workspace_id.clone();
             state.open_new_agent_in_workspace(ws);
         }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+        if state.is_split()
+            && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
             && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
         {
             state.close_split_pane(pane);
@@ -3354,10 +3391,26 @@ mod tests {
         run_pass(&ctx, &mut state, press_with(Key::M, Modifiers::COMMAND | Modifiers::SHIFT));
         assert!(!state.broadcast.active);
 
-        // Closing split panes with Ctrl+Alt+W collapses back to single-pane mode.
-        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::ALT));
+        // Closing split panes with Ctrl+Shift+W / Ctrl+Alt+W collapses back to single-pane mode.
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::SHIFT));
         assert!(state.is_split());
         run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::ALT));
+        assert!(!state.is_split());
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+Alt+\ exits multi-pane split view immediately.
+        run_pass(&ctx, &mut state, press_with(Key::Backslash, Modifiers::COMMAND));
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Backslash, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert_eq!(state.split_visible_agents().len(), 3);
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Backslash, Modifiers::COMMAND | Modifiers::ALT),
+        );
         assert!(!state.is_split());
         run_pass(&ctx, &mut state, Vec::new());
     }
@@ -3511,5 +3564,217 @@ mod tests {
         assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
         state.select_agent("agent-0".into());
         assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
+    }
+
+    #[test]
+    fn dragging_tabs_reorders_in_bar_and_drops_into_split_view() {
+        let (ctx, mut state) = state_with_tabs(3);
+        for (id, title) in [("tab-0", "Alpha"), ("tab-1", "Beta"), ("tab-2", "Gamma")] {
+            if let Some(entry) = state.agents.get_mut(id) {
+                entry.snapshot.title = Some(title.into());
+            }
+        }
+        for _ in 0..6 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let tab_pos = |state: &mut AppState, ctx: &egui::Context, needle: &str| -> Pos2 {
+            let (shapes, _) = shapes_and_page(state, ctx);
+            shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.text().contains(needle) && t.pos.y < BAR_HEIGHT =>
+                    {
+                        let p = shape.transform_after_tessellation * t.pos;
+                        Some(Pos2::new(p.x + 12.0, BAR_HEIGHT * 0.5))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("tab containing {needle:?} not painted"))
+        };
+        let drag = |ctx: &egui::Context, state: &mut AppState, from: Pos2, steps: &[Pos2]| {
+            run_pass(ctx, state, vec![egui::Event::PointerMoved(from)]);
+            run_pass(
+                ctx,
+                state,
+                vec![egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            for &pt in steps {
+                run_pass(ctx, state, vec![egui::Event::PointerMoved(pt)]);
+            }
+            let end = *steps.last().unwrap_or(&from);
+            run_pass(
+                ctx,
+                state,
+                vec![egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            for _ in 0..4 {
+                run_pass(ctx, state, Vec::new());
+            }
+        };
+
+        assert_eq!(
+            state.visual_workspace_tabs(),
+            vec!["agent-0", "tab-0", "tab-1", "tab-2"]
+        );
+
+        // 1. Drag tab-0 ("Alpha") past tab-1 ("Beta") and tab-2 ("Gamma") in the tab bar.
+        let p0 = tab_pos(&mut state, &ctx, "Alpha");
+        let p1 = tab_pos(&mut state, &ctx, "Beta");
+        let p2 = tab_pos(&mut state, &ctx, "Gamma");
+        drag(
+            &ctx,
+            &mut state,
+            p0,
+            &[
+                Pos2::new(p0.x + 12.0, p0.y),
+                Pos2::new(p1.x + 40.0, p0.y),
+                Pos2::new(p2.x + 60.0, p0.y),
+            ],
+        );
+        assert_eq!(
+            state.visual_workspace_tabs(),
+            vec!["agent-0", "tab-1", "tab-2", "tab-0"]
+        );
+
+        // 2. Pressing Escape mid-drag cancels and restores the pre-drag tab order.
+        let p_tab1_esc = tab_pos(&mut state, &ctx, "Beta");
+        let p_tab2_esc = tab_pos(&mut state, &ctx, "Gamma");
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(p_tab1_esc)]);
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: p_tab1_esc,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerMoved(Pos2::new(
+                p_tab2_esc.x + 40.0,
+                p_tab1_esc.y,
+            ))],
+        );
+        run_pass(&ctx, &mut state, press_with(Key::Escape, Modifiers::NONE));
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: Pos2::new(p_tab2_esc.x + 40.0, p_tab1_esc.y),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            state.visual_workspace_tabs(),
+            vec!["agent-0", "tab-1", "tab-2", "tab-0"]
+        );
+
+        // 3. Drag tab-1 ("Beta") down to the right edge of the conversation area to split horizontally.
+        state.select_agent("tab-0".into());
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let (_, page) = shapes_and_page(&mut state, &ctx);
+        let p_tab1 = tab_pos(&mut state, &ctx, "Beta");
+        let split_right = Pos2::new(page.right() - 40.0, page.top() + 140.0);
+        drag(
+            &ctx,
+            &mut state,
+            p_tab1,
+            &[
+                Pos2::new(p_tab1.x, p_tab1.y + 12.0),
+                Pos2::new(split_right.x, split_right.y),
+            ],
+        );
+        assert!(state.is_split(), "dropping a tab on the right side must open split view");
+        assert_eq!(state.split_visible_agents(), vec!["tab-0", "tab-1"]);
+        // Tearing off into split view must preserve the tab bar order.
+        assert_eq!(
+            state.visual_workspace_tabs(),
+            vec!["agent-0", "tab-1", "tab-2", "tab-0"]
+        );
+
+        // 4. Drag tab-2 ("Gamma") down to the bottom of the right pane to create a 3rd pane.
+        let p_tab2 = tab_pos(&mut state, &ctx, "Gamma");
+        let right_pane_bottom = Pos2::new(page.left() + page.width() * 0.75, page.top() + 520.0);
+        drag(
+            &ctx,
+            &mut state,
+            p_tab2,
+            &[
+                Pos2::new(p_tab2.x, p_tab2.y + 12.0),
+                right_pane_bottom,
+            ],
+        );
+        assert_eq!(state.split_visible_agents(), vec!["tab-0", "tab-1", "tab-2"]);
+
+        // 5. Dragging a split pane header onto the center of another pane swaps them.
+        let left_pane_center = Pos2::new(page.left() + page.width() * 0.25, page.top() + 300.0);
+        let right_top_header = Pos2::new(page.left() + page.width() * 0.65, page.top() + 15.0);
+        drag(
+            &ctx,
+            &mut state,
+            right_top_header,
+            &[
+                Pos2::new(right_top_header.x - 20.0, right_top_header.y + 20.0),
+                left_pane_center,
+            ],
+        );
+        let agents_after_swap = state.split_visible_agents();
+        assert_eq!(agents_after_swap.len(), 3);
+        assert_eq!(agents_after_swap[0], "tab-1");
+        assert_eq!(agents_after_swap[1], "tab-0");
+
+        // 6. Dragging a tab into an expanded tab group adds it to that group, and dragging it
+        // back left past the group chip removes it from the group.
+        state.unsplit_all(Some("tab-0".into()));
+        let gid = state.create_tab_group(Some("tab-2".into()), Some("Work".into()));
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let p_beta = tab_pos(&mut state, &ctx, "Beta");
+        let p_chip = tab_pos(&mut state, &ctx, "Work");
+        drag(
+            &ctx,
+            &mut state,
+            p_beta,
+            &[
+                Pos2::new(p_beta.x + 12.0, p_beta.y),
+                Pos2::new(p_chip.x + 50.0, p_beta.y),
+            ],
+        );
+        assert_eq!(
+            state.tab_groups.group_of("tab-1").map(|g| g.id.as_str()),
+            Some(gid.as_str())
+        );
+
+        let p_beta_in = tab_pos(&mut state, &ctx, "Beta");
+        let p_chip_after = tab_pos(&mut state, &ctx, "Work");
+        drag(
+            &ctx,
+            &mut state,
+            p_beta_in,
+            &[
+                Pos2::new(p_beta_in.x - 12.0, p_beta_in.y),
+                Pos2::new(p_chip_after.x - 50.0, p_beta_in.y),
+            ],
+        );
+        assert!(state.tab_groups.group_of("tab-1").is_none());
     }
 }

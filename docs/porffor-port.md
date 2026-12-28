@@ -608,8 +608,10 @@ the daemon typecheck passed. A full worker rebuild is needed to verify the
 next startup stage.
 
 The native terminal build uses a sibling executable and the existing
-`forkpty` shim through Porffor FFI. It polls PTY output on the JavaScript
-thread and reuses Paseo's authenticated socket and frame protocol.
+`forkpty` shim through Porffor FFI. On Unix a native thread wakes the event
+loop through a pipe when output is ready. The JavaScript thread reads it in
+batches spaced 10 ms apart while output continues. Windows polls every 10 ms.
+The worker reuses Paseo's authenticated socket and frame protocol.
 The vendored xterm sources replace the browser-oriented npm bundles
 after one of those bundles crashed during native initialization.
 `make porffor-pty-check` exercises a real shell, input, output, window

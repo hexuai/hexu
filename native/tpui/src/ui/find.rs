@@ -65,7 +65,23 @@ pub struct Find {
 
 /// The number of times `needle`, folded by [`fold`], is in `text`.
 pub fn count(text: &str, needle: &[char]) -> usize {
-    matches(text.chars(), needle).len()
+    if text.is_ascii() { count_ascii(text.as_bytes(), needle) } else { matches(text.chars(), needle).len() }
+}
+
+/// As many as [`matches`] finds, without a folded copy of the text.
+fn count_ascii(text: &[u8], needle: &[char]) -> usize {
+    let is = |byte: &u8, c: &char| char::from(byte.to_ascii_lowercase()) == *c;
+    let Some(first) = needle.first() else {
+        return 0;
+    };
+    let (mut found, mut rest) = (0, text);
+    while let Some(at) = rest.iter().position(|byte| is(byte, first)) {
+        rest = &rest[at..];
+        let is_match = rest.len() >= needle.len() && rest.iter().zip(needle).all(|(byte, c)| is(byte, c));
+        found += usize::from(is_match);
+        rest = &rest[if is_match { needle.len() } else { 1 }..];
+    }
+    found
 }
 
 pub fn fold(query: &str) -> Vec<char> {
@@ -150,11 +166,12 @@ impl Find {
             }
             return;
         }
-        // The first match from here on, or the closest one above.
-        let place = |id: u64| tl.rows.iter().position(|row| row.id == id);
-        let from = self.first_row.and_then(place).unwrap_or(0);
-        let below = self.hits.iter().position(|hit| place(hit.row).is_some_and(|at| at >= from));
-        self.at = below.unwrap_or_else(|| self.hits.len().saturating_sub(1));
+        // The first match from here on, or the closest one above. Matches are in the order of the rows.
+        let from = tl.rows.iter().position(|row| Some(row.id) == self.first_row).unwrap_or(0);
+        let above: usize = tl.rows[..from].iter().fold(0, |at, row| {
+            at + self.hits[at..].iter().take_while(|hit| hit.row == row.id).count()
+        });
+        self.at = above.min(self.hits.len().saturating_sub(1));
         self.go = !self.hits.is_empty();
     }
 
@@ -550,6 +567,17 @@ mod tests {
         assert_eq!(count("aaaa", &fold("aa")), 2);
         assert_eq!(count("Über über", &fold("ÜBER")), 2);
         assert_eq!(count("text", &fold("")), 0);
+    }
+
+    #[test]
+    fn counting_agrees_with_the_marks() {
+        let texts = ["", "a", "aAa", "aab aaab", "Tab\tand\nline", "K k İi", "über ÜBER", "aaaaaa", "abababa"];
+        for text in texts {
+            for query in ["", "a", "aa", "aab", "aba", "k", "i", "\t", "ü", "über", "abababab"] {
+                let needle = fold(query);
+                assert_eq!(count(text, &needle), matches(text.chars(), &needle).len(), "{query:?} in {text:?}");
+            }
+        }
     }
 
     #[test]

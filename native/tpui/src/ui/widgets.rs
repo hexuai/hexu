@@ -197,6 +197,23 @@ pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
     icon.image(tint, size).paint_at(ui, rect);
 }
 
+/// Paints an icon directly onto `painter` (for overlay layers without an [`Ui`]).
+pub fn paint_icon_at(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    icon: Icon,
+    center: Pos2,
+    size: f32,
+    tint: Color32,
+) {
+    let size = icon_px(size);
+    let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ctx);
+    let rect = snapped_square_ppp(ppp, center, size);
+    if let Some(entry) = crate::icon_atlas::icon_entry(ctx, ctx_uid, icon, size, ppp) {
+        painter.image(entry.tex_id, rect, entry.uv, tint);
+    }
+}
+
 /// Paints a file-type icon in its own colours, darkened where they are pale on a light theme.
 pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
     let size = icon_px(size);
@@ -1395,12 +1412,22 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         right -= 22.0;
     }
     if !row.detail.is_empty() {
+        let avail = (right - left).max(0.0);
+        let label_w = cached_no_wrap_galley(
+            ui.painter(),
+            row.label,
+            ui_font(Weight::Regular, 13.0),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+        let max_detail = (avail - label_w.min(avail * 0.5) - 10.0).max(avail * 0.5);
         let galley = truncated_galley(
             ui.painter(),
             row.detail,
             ui_font(Weight::Regular, 12.0),
             p.foreground_extra_muted,
-            (right - left) * 0.5,
+            max_detail,
         );
         right -= galley.size().x;
         ui.painter().galley(

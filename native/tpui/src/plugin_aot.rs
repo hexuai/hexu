@@ -9,7 +9,8 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, CONTROL_RADIUS, FIELD_PADDING, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
     badge, cached_no_wrap_galley, growing_field, hairline, hover_fill, menu_row, paint_icon,
-    paint_spinner, paint_truncated_text, put_line_edit, search_field, select, text_field, toggle_switch, tooltip,
+    paint_spinner, paint_truncated_text, put_line_edit, row_galley_top, search_field, select,
+    text_field, toggle_switch, tooltip, truncated_galley,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
@@ -1344,6 +1345,13 @@ fn select_display_text<'a>(
     display: Option<&'a str>,
     options: &'a [PluginSelectOption],
 ) -> &'a str {
+    // Combobox value objects pass a custom display label (e.g. "work · 50%") distinct from the id.
+    if let Some(text) = display
+        && !text.is_empty()
+        && text != value
+    {
+        return text;
+    }
     if let Some(opt) = options.iter().find(|o| o.value == value)
         && !opt.label.is_empty()
     {
@@ -1903,7 +1911,7 @@ fn press_event(action_id: &str) -> Option<PluginUiEvent> {
     (!action_id.is_empty()).then(|| PluginUiEvent::Press(action_id.to_owned()))
 }
 
-/// Paints a 28 px pill matching `pill_frame` in the composer status row.
+/// Paints a 28 px pill matching `subagents::pill` in the composer status row.
 fn paint_composer_pill(
     ui: &mut Ui,
     p: &Palette,
@@ -1915,11 +1923,14 @@ fn paint_composer_pill(
 ) -> Option<PluginUiEvent> {
     const PAD: f32 = 10.0;
     const GAP: f32 = 6.0;
-    let font = ui_font(Weight::Medium, 12.0);
-    let galley = cached_no_wrap_galley(ui.painter(), label, font, p.foreground);
+    const MAX_TITLE: f32 = 240.0;
+    let font = ui_font(Weight::Regular, 12.0);
+    let galley = (!label.is_empty())
+        .then(|| truncated_galley(ui.painter(), label, font, Color32::PLACEHOLDER, MAX_TITLE));
     let icon_w = if icon.is_some() { 14.0 } else { 0.0 };
-    let gap = if icon.is_some() && !label.is_empty() { GAP } else { 0.0 };
-    let width = (2.0 * PAD + icon_w + gap + galley.size().x).ceil();
+    let text_w = galley.as_ref().map_or(0.0, |g| g.size().x);
+    let gap = if icon.is_some() && galley.is_some() { GAP } else { 0.0 };
+    let width = (2.0 * PAD + icon_w + gap + text_w).ceil();
     let height = ui_row(CONTROL_HEIGHT);
     let sense = if action_id.is_empty() || disabled {
         Sense::hover()
@@ -1928,12 +1939,10 @@ fn paint_composer_pill(
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     let hot = !disabled && !action_id.is_empty() && (resp.hovered() || resp.has_focus());
-    let fill = if hot {
-        p.surface1.blend(hover_fill(p))
-    } else {
-        p.surface1
-    };
-    let radius = CornerRadius::same((rect.height() * 0.5).round() as u8);
+    let fill = p
+        .surface1
+        .blend(hover_fill(p).gamma_multiply(crate::motion::hover(resp.id, hot)));
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     ui.painter().rect(
         rect,
         radius,
@@ -1948,9 +1957,9 @@ fn paint_composer_pill(
         paint_icon(ui, ic, Pos2::new(x + 7.0, cy), 14.0, fg);
         x += 14.0 + gap;
     }
-    if !label.is_empty() {
-        let top = (cy - galley.size().y * 0.5).round();
-        ui.painter().galley(Pos2::new(x.round(), top), galley, fg);
+    if let Some(galley) = galley {
+        let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
+        ui.painter().galley_with_override_text_color(pos, galley, fg);
     }
     let clicked = !disabled && resp.clicked();
     if !tip.is_empty() && tip != label {
@@ -3145,6 +3154,13 @@ impl AotPluginHost {
         self.entries
             .get(plugin_id)
             .and_then(|e| (e.status == AotLoadStatus::Loaded).then_some(e.output.as_ref()).flatten())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_test_output(&mut self, plugin_id: &str, output: AotPluginOutput) {
+        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
+        entry.status = AotLoadStatus::Loaded;
+        entry.output = Some(Arc::new(output));
     }
 
     /// The title that a screen had when the plugin last ran, for while it compiles again.

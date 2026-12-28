@@ -2,60 +2,159 @@ import AVFoundation
 import SwiftUI
 import VisionKit
 
-struct Agent: Decodable, Identifiable {
-    let id, title, project, status: String
-}
-
-struct Line: Decodable, Equatable {
-    let role, text: String
-}
-
-struct Snapshot: Decodable {
-    var connected = false
-    var agents: [Agent] = []
-    var lines: [Line] = []
-    var selected = ""
-    var error = ""
-    var loading = false
-    var pending = ""
-    var accepted = ""
-}
-
 @main
-struct TPUI: App {
-    var body: some Scene {
-        WindowGroup { Home() }
+struct TPUI {
+    static func main() {
+        NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let window = appWindow(),
+                  let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            else { return }
+            let overlap = window.bounds.intersection(window.convert(frame, from: nil))
+            tpui_ios_keyboard_height(overlap.isNull ? 0 : Float(overlap.height))
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            queue: .main
+        ) { _ in tpui_ios_keyboard_height(0) }
+        exit(tpui_run_ios())
     }
 }
 
-struct Home: View {
-    @State private var endpoint = UserDefaults.standard.string(forKey: "endpoint") ?? "ws://127.0.0.1:6767/ws"
+private func appWindow() -> UIWindow? {
+    UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .flatMap(\.windows)
+        .first(where: \.isKeyWindow)
+}
+
+@objc(TPUIWindowSceneDelegate)
+final class TPUIWindowSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private static weak var sceneDelegate: TPUIWindowSceneDelegate?
+    private static weak var renderView: UIView?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let bootstrap = UIWindow(windowScene: scene)
+        bootstrap.rootViewController = UIViewController()
+        bootstrap.rootViewController?.view.backgroundColor = .systemBackground
+        window = bootstrap
+        Self.sceneDelegate = self
+        bootstrap.makeKeyAndVisible()
+        Self.attachIfReady()
+    }
+
+    static func setRenderView(_ view: UIView) {
+        renderView = view
+        attachIfReady()
+    }
+
+    private static func attachIfReady() {
+        guard let delegate = sceneDelegate, let scene = delegate.window?.windowScene,
+              let renderWindow = renderView?.window, delegate.window !== renderWindow else { return }
+        delegate.window?.isHidden = true
+        renderWindow.windowScene = scene
+        renderWindow.frame = scene.coordinateSpace.bounds
+        delegate.window = renderWindow
+        renderWindow.makeKeyAndVisible()
+        showConnection()
+    }
+}
+
+@_cdecl("tpui_attach_window")
+func attachWindow(_ view: UnsafeMutableRawPointer) {
+    let renderView = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
+    DispatchQueue.main.async {
+        TPUIWindowSceneDelegate.setRenderView(renderView)
+    }
+}
+
+@_cdecl("tpui_ios_log")
+func iosLog(_ bytes: UnsafePointer<UInt8>, _ length: Int) {
+    NSLog("%@", String(decoding: UnsafeBufferPointer(start: bytes, count: length), as: UTF8.self))
+}
+
+@_cdecl("tpui_ios_safe_area")
+func safeArea(_ values: UnsafeMutablePointer<Float>) -> Bool {
+    guard let window = appWindow() else { return false }
+    let insets = window.safeAreaInsets
+    values[0] = Float(insets.top)
+    values[1] = Float(insets.left)
+    values[2] = Float(insets.bottom)
+    values[3] = Float(insets.right)
+    return true
+}
+
+@_cdecl("tpui_show_connection")
+func showConnection() {
+    DispatchQueue.main.async {
+        guard let root = appWindow()?.rootViewController,
+              root.presentedViewController == nil else { return }
+        let controller = UIHostingController(rootView: ConnectionForm())
+        root.present(controller, animated: true)
+    }
+}
+
+@_cdecl("tpui_read_pasteboard")
+func readPasteboard(_ image: Bool, _ length: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {
+    let data = image ? UIPasteboard.general.image?.pngData() : UIPasteboard.general.string?.data(using: .utf8)
+    guard let data, !data.isEmpty, let storage = malloc(data.count) else { return nil }
+    let bytes = storage.assumingMemoryBound(to: UInt8.self)
+    data.copyBytes(to: bytes, count: data.count)
+    length.pointee = data.count
+    return bytes
+}
+
+@_cdecl("tpui_write_pasteboard")
+func writePasteboard(_ bytes: UnsafePointer<UInt8>, _ length: Int, _ image: Bool) -> Bool {
+    let data = Data(bytes: bytes, count: length)
+    if image {
+        guard let image = UIImage(data: data) else { return false }
+        UIPasteboard.general.image = image
+    } else {
+        guard let text = String(data: data, encoding: .utf8) else { return false }
+        UIPasteboard.general.string = text
+    }
+    return true
+}
+
+private struct ConnectionForm: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var endpoint = UserDefaults.standard.string(forKey: "endpoint") ?? ""
     @State private var password = ""
-    @State private var connecting = false
-    @State private var state = Snapshot()
-    @State private var search = ""
-    @State private var path: [String] = []
-    @State private var drafts: [String: String] = [:]
-    @State private var sending: String?
+    @State private var error = ""
     @State private var scanning = false
     private let cameraError = "Camera unavailable. Allow camera access or paste a pairing link."
 
     var body: some View {
-        NavigationStack(path: $path) {
-            Group {
-                if state.connected {
-                    directory
-                } else {
-                    login
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Daemon URL or pairing link", text: $endpoint)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Password (optional)", text: $password)
+                } footer: {
+                    Text(endpoint.hasPrefix("ws://") ? "Unencrypted connection. Use wss:// outside a trusted network." : "Scan or paste a Paseo pairing link, or enter a WebSocket URL.")
+                }
+                Section {
+                    if DataScannerViewController.isSupported {
+                        Button("Scan QR code", systemImage: "qrcode.viewfinder", action: scan)
+                    }
+                    Button("Connect", action: connect).disabled(endpoint.isEmpty)
+                    if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 }
             }
-            .navigationDestination(for: String.self) { agent in
-                conversation(agent)
+            .navigationTitle("Connect to Paseo")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
             }
-        }
-        .onChange(of: endpoint) { drafts = [:] }
-        .onChange(of: path) { _, path in
-            tpui_exchange("open", path.last ?? "", "")
         }
         .sheet(isPresented: $scanning) {
             NavigationStack {
@@ -64,9 +163,9 @@ struct Home: View {
                     switch result {
                     case .success(let link):
                         endpoint = link
-                        state.error = ""
+                        error = ""
                     case .failure:
-                        state.error = cameraError
+                        error = cameraError
                     }
                 }
                 .navigationTitle("Scan QR code")
@@ -78,69 +177,6 @@ struct Home: View {
                 }
             }
         }
-        .task {
-            while !Task.isCancelled {
-                poll()
-                try? await Task.sleep(for: .milliseconds(150))
-            }
-        }
-    }
-
-    private func poll() {
-        guard let ptr = tpui_exchange("poll", "", "") else { return }
-        defer { tpui_free(ptr) }
-        guard let next = try? JSONDecoder().decode(Snapshot.self, from: Data(String(cString: ptr).utf8)) else { return }
-        if !next.connected {
-            path = []
-            connecting = false
-            sending = nil
-        } else if next.accepted != state.accepted, let agent = sending {
-            drafts[agent] = ""
-            sending = nil
-        } else if !next.error.isEmpty && next.pending.isEmpty {
-            sending = nil
-        }
-        if next.connected { password = "" }
-        state = next
-    }
-
-    private func disconnect() {
-        tpui_exchange("disconnect", "", "")
-        state = Snapshot()
-        connecting = false
-        sending = nil
-        search = ""
-        drafts = [:]
-    }
-
-    private var login: some View {
-        Form {
-            Section {
-                TextField("Daemon URL or pairing link", text: $endpoint)
-                    .keyboardType(.URL).textInputAutocapitalization(.never)
-                    .autocorrectionDisabled().disabled(connecting)
-                SecureField("Password (optional)", text: $password).disabled(connecting)
-            } header: {
-                Label("Paseo daemon", systemImage: "server.rack")
-            } footer: {
-                Text(endpoint.hasPrefix("ws://") ? "Unencrypted connection. Use wss:// outside a trusted network." : "Scan or paste a Paseo pairing link, or enter a WebSocket URL.")
-            }
-            Section {
-                if DataScannerViewController.isSupported && !connecting {
-                    Button("Scan QR code", systemImage: "qrcode.viewfinder", action: scan)
-                }
-                Button {
-                    if connecting { disconnect(); return }
-                    connect()
-                } label: {
-                    HStack {
-                        if connecting { ProgressView() }
-                        Text(connecting ? "Cancel" : "Connect")
-                    }.frame(maxWidth: .infinity)
-                }.disabled(endpoint.isEmpty)
-                if !state.error.isEmpty { Text(state.error).foregroundStyle(.red) }
-            }
-        }.navigationTitle("turbopaseo")
     }
 
     private func scan() {
@@ -149,7 +185,7 @@ struct Home: View {
                 _ = await AVCaptureDevice.requestAccess(for: .video)
             }
             guard DataScannerViewController.isAvailable else {
-                state.error = cameraError
+                error = cameraError
                 return
             }
             scanning = true
@@ -158,86 +194,15 @@ struct Home: View {
 
     private func connect() {
         let input = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let info = tpui_exchange("connection_info", input, "") else {
-            state.error = "Enter a WebSocket URL or a valid Paseo pairing link"
+        let kind = tpui_ios_connection_kind(input)
+        guard kind != 0 else {
+            error = "Enter a WebSocket URL or a valid Paseo pairing link"
             return
         }
-        defer { tpui_free(info) }
-        struct ConnectionInfo: Decodable { let remember: Bool }
-        if (try? JSONDecoder().decode(ConnectionInfo.self, from: Data(String(cString: info).utf8)))?.remember == true {
+        if kind == 2 {
             UserDefaults.standard.set(input, forKey: "endpoint")
         }
-        state = Snapshot()
-        connecting = true
-        tpui_exchange("connect", input, password)
-    }
-
-    private var directory: some View {
-        List(state.agents.filter {
-            search.isEmpty || ($0.title + " " + $0.project).localizedCaseInsensitiveContains(search)
-        }) { agent in
-            NavigationLink(value: agent.id) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(agent.title).font(.headline).lineLimit(2)
-                    HStack {
-                        Text(agent.project).lineLimit(1)
-                        Spacer()
-                        Circle().fill(agent.status == "running" ? Color.green : Color.secondary)
-                            .frame(width: 7, height: 7)
-                        Text(agent.status)
-                    }.font(.subheadline).foregroundStyle(.secondary)
-                }.padding(.vertical, 4)
-            }
-        }
-        .overlay { if state.agents.isEmpty { ContentUnavailableView("No active agents", systemImage: "bubble.left.and.bubble.right") } }
-        .navigationTitle("Agents")
-        .searchable(text: $search)
-        .toolbar { Button("Disconnect", systemImage: "power", action: disconnect) }
-    }
-
-    private func conversation(_ agent: String) -> some View {
-        let ready = state.selected == agent
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if !ready || state.loading {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else if state.lines.isEmpty {
-                        Text("No messages yet").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(state.lines.indices, id: \.self) { index in
-                            let line = state.lines[index]
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(line.role).font(.caption.bold())
-                                    .foregroundStyle(line.role == "You" ? Color.accentColor : Color.secondary)
-                                Text(line.text).textSelection(.enabled)
-                            }
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("end")
-                }.padding()
-            }
-            .onChange(of: state.lines) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .navigationTitle(state.agents.first { $0.id == agent }?.title ?? "Conversation")
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            VStack {
-                if !state.error.isEmpty { Text(state.error).foregroundStyle(.red) }
-                HStack {
-                    TextField("Message", text: Binding(get: { drafts[agent] ?? "" }, set: { drafts[agent] = $0 }), axis: .vertical)
-                        .lineLimit(1...6).textFieldStyle(.roundedBorder)
-                        .disabled(sending == agent)
-                    Button {
-                        sending = agent
-                        tpui_exchange("send", agent, drafts[agent] ?? "")
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title)
-                    }.accessibilityLabel("Send")
-                    .disabled(!ready || sending != nil || (drafts[agent] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }.padding().background(.bar)
-        }
+        tpui_ios_connect(input, password)
+        dismiss()
     }
 }

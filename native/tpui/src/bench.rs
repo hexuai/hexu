@@ -219,14 +219,16 @@ impl Bench {
         }
         let only_size = only.and_then(|(_, size)| *size);
         let sizes = only_size.as_ref().map_or(sizes, std::slice::from_ref);
-        // Seconds per sample of the steps so far, setup included.
-        let mut spent: Vec<f64> = Vec::new();
+        // Seconds per sample of the steps so far: with setup, and the measured part alone.
+        let mut spent: Vec<[f64; 2]> = Vec::new();
         for &n in sizes {
+            // Leave extra headroom when the measured work grew faster than the input.
             let growth = match spent[..] {
-                [.., a, b] if a > 1e-3 => (b / a).max(10.0),
+                [.., [_, a], [_, b]] if a > 1e-3 => (b / a).max(10.0).powi(2) / 10.0,
                 _ => 10.0,
             };
-            if spent.last().is_some_and(|last| MIN_SAMPLES as f64 * last * growth > STEP_LIMIT_SECS) {
+            let forecast = spent.last().map_or(0.0, |[all, run]| (all - run) * 10.0 + run * growth);
+            if MIN_SAMPLES as f64 * forecast > STEP_LIMIT_SECS {
                 let reason = format!("would exceed {STEP_LIMIT_SECS} s");
                 self.steps.push(json!({ "case": case, "unit": unit, "n": n, "skipped": reason }));
                 break;
@@ -299,8 +301,9 @@ impl Bench {
                 }
             }
             eprintln!("{case:28} {n:>9} {:>14.0} instr/op {:>12.2} us/op", step["instructions"].as_f64().unwrap_or(0.0), step["cpu_us"].as_f64().unwrap_or(0.0));
+            let run = step["wall_us"].as_f64().unwrap_or(0.0) * ops as f64 / 1e6;
+            spent.push([(began.elapsed().as_secs_f64() / step_samples as f64).max(run), run]);
             self.steps.push(step);
-            spent.push(began.elapsed().as_secs_f64() / step_samples as f64);
             if LIVE.load(Relaxed) > HEAP_LIMIT || PEAK.load(Relaxed) > HEAP_LIMIT {
                 break;
             }

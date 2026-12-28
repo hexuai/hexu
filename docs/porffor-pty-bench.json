@@ -1,0 +1,177 @@
+{
+  "host": "Linux x86-64, AMD Ryzen 9 9950X",
+  "workload": "Synthetic PTY shell output, echo round trips, and idle for 3 seconds",
+  "compiler_flags": "-Oz -s -j=4",
+  "runs": [
+    {
+      "sources": "54438f6",
+      "cases": [
+        {
+          "case": "output",
+          "n": 1,
+          "samples": 5,
+          "ms": 22.428,
+          "cpuMs": 1.213,
+          "events": 1,
+          "rssMb": 5
+        },
+        {
+          "case": "output",
+          "n": 10,
+          "samples": 5,
+          "ms": 22.168,
+          "cpuMs": 1.125,
+          "events": 1,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 100,
+          "samples": 5,
+          "ms": 22.955,
+          "cpuMs": 1.15,
+          "events": 1,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 1000,
+          "samples": 5,
+          "ms": 22.848,
+          "cpuMs": 1.194,
+          "events": 1,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 10000,
+          "samples": 5,
+          "ms": 43.737,
+          "cpuMs": 1.597,
+          "events": 3,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 100000,
+          "samples": 5,
+          "ms": 271.682,
+          "cpuMs": 4.572,
+          "events": 25,
+          "rssMb": 7
+        },
+        {
+          "case": "output",
+          "n": 1000000,
+          "samples": 5,
+          "ms": 2569.735,
+          "cpuMs": 37.167,
+          "events": 248,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 10000000,
+          "skipped": "would exceed 15 s"
+        },
+        {
+          "case": "echo",
+          "samples": 100,
+          "medianMs": 6.331,
+          "p95Ms": 10.566
+        },
+        {
+          "case": "idle",
+          "cpuMsPerSecond": 6.593
+        }
+      ]
+    },
+    {
+      "sources": "event-driven readiness",
+      "cases": [
+        {
+          "case": "output",
+          "n": 1,
+          "samples": 5,
+          "ms": 15.004,
+          "cpuMs": 1.314,
+          "events": 1,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 10,
+          "samples": 5,
+          "ms": 16.979,
+          "cpuMs": 1.831,
+          "events": 1,
+          "rssMb": 6
+        },
+        {
+          "case": "output",
+          "n": 100,
+          "samples": 5,
+          "ms": 18.025,
+          "cpuMs": 1.367,
+          "events": 1,
+          "rssMb": 7
+        },
+        {
+          "case": "output",
+          "n": 1000,
+          "samples": 5,
+          "ms": 14.775,
+          "cpuMs": 1.5,
+          "events": 1,
+          "rssMb": 7
+        },
+        {
+          "case": "output",
+          "n": 10000,
+          "samples": 5,
+          "ms": 16.167,
+          "cpuMs": 1.385,
+          "events": 1,
+          "rssMb": 7
+        },
+        {
+          "case": "output",
+          "n": 100000,
+          "samples": 5,
+          "ms": 48.441,
+          "cpuMs": 2.511,
+          "events": 4,
+          "rssMb": 7
+        },
+        {
+          "case": "output",
+          "n": 1000000,
+          "samples": 5,
+          "ms": 310.578,
+          "cpuMs": 10.888,
+          "events": 28,
+          "rssMb": 7
+        },
+        {
+          "case": "output",
+          "n": 10000000,
+          "samples": 3,
+          "ms": 3077.475,
+          "cpuMs": 90.253,
+          "events": 278,
+          "rssMb": 7
+        },
+        {
+          "case": "echo",
+          "samples": 100,
+          "medianMs": 0.362,
+          "p95Ms": 1.876
+        },
+        {
+          "case": "idle",
+          "cpuMsPerSecond": 0.066
+        }
+      ]
+    }
+  ]
+}

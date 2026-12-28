@@ -1,5 +1,5 @@
 use crate::agent_data::AgentData;
-use crate::client::{DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
+use crate::client::{ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
 use crate::dictation::ListenMode;
@@ -27,7 +27,9 @@ use crate::search::DaemonSearch;
 use crate::session::{forget, recall};
 use crate::sidebar_tree::SidebarTree;
 use crate::subagents::Subagents;
-use crate::tabs_layout::{BroadcastState, SplitAxis, SplitLayout, TabGroupColor, TabGroupsState};
+use crate::tabs_layout::{
+    BroadcastState, SplitAxis, SplitDropZone, SplitLayout, TabGroupColor, TabGroupsState,
+};
 use crate::theme::{Palette, ThemeKind};
 use crate::ui::explorer;
 use crate::ui::processes::{ProcessPage, ProcessView};
@@ -152,6 +154,7 @@ pub enum ExplorerTab {
     Files,
     Changes,
     Terminals,
+    Browser,
 }
 
 #[derive(Clone, Debug)]
@@ -1107,8 +1110,11 @@ pub struct ExplorerState {
     pub current_path: String,
     pub files: Vec<FileEntry>,
     pub file_error: Option<String>,
+    /// Answers the last `ListFiles` request. Until then an empty list is still loading.
+    pub files_loaded: bool,
     pub preview_path: Option<String>,
     pub preview_content: String,
+    pub preview_error: Option<String>,
     pub diff_files: Vec<ParsedDiffFile>,
     pub diff_error: Option<String>,
     /// The two above answer the last request. Until then no files does not mean no changes.
@@ -1117,6 +1123,25 @@ pub struct ExplorerState {
     pub selected_terminal_id: Option<String>,
     pub terminal_lines: Vec<String>,
     pub terminal_input: String,
+}
+
+/// UI state for the embedded Paseo Browser tab and MCP browser host.
+#[derive(Default)]
+pub struct BrowserUiState {
+    pub handle: Option<crate::browser::BrowserHandle>,
+    pub event_rx: Option<crossbeam_channel::Receiver<crate::browser::BrowserEvent>>,
+    pub tabs: Vec<crate::browser::BrowserTabSummary>,
+    pub selected_tab_id: Option<String>,
+    pub url_draft: String,
+    pub url_synced_for: Option<(String, String)>,
+    pub binary_path: Option<String>,
+    pub engine_running: bool,
+    pub error: Option<String>,
+    pub registered_host_label: Option<String>,
+    pub textures: HashMap<String, egui::TextureHandle>,
+    pub last_viewport_size: Option<(String, u32, u32)>,
+    pub screencast_target: Option<String>,
+    pub focus_url_bar: bool,
 }
 
 impl ExplorerState {
@@ -1370,6 +1395,8 @@ pub struct AppState {
     hovered_agent: Option<(String, Instant)>,
     pub selected_agent_id: Option<String>,
     pub open_tabs: Vec<String>,
+    /// User-arranged tab order per workspace ID.
+    pub tab_order: BTreeMap<String, Vec<String>>,
     /// Agent tabs explicitly closed by the user; cleared when the agent is re-selected.
     pub closed_tabs: HashSet<String>,
     pub tab_groups: TabGroupsState,
@@ -1432,6 +1459,11 @@ pub struct AppState {
     /// The workspace whose archiving the toast on screen can undo.
     pub toast_undo: Option<String>,
     /// What was archived last, when, and how many of them in a row.
+    pending_archives: HashSet<ArchiveTarget>,
+    archive_confirmed: usize,
+    archive_failed: usize,
+    archive_error: Option<String>,
+    archive_label: Option<&'static str>,
     last_archived: Option<(&'static str, Instant, usize)>,
     /// A restored workspace, which opens once the daemon lists it again.
     pub open_when_back: Option<String>,
@@ -1506,6 +1538,10 @@ pub struct AppState {
     // Native Wayland drag-and-drop bridge
     pub wayland_dnd_rx: Option<crossbeam_channel::Receiver<crate::wayland_dnd::WaylandDndEvent>>,
     pub wayland_dnd_hovering: bool,
+    /// Embedded Paseo Browser pane + MCP browser host state.
+    pub browser: BrowserUiState,
+    /// Last workspace id pushed to the WebSocket client for browser automation fallback.
+    last_reported_browser_workspace: Option<String>,
 }
 
 pub struct ApprovalKey {
@@ -1580,6 +1616,7 @@ impl AppState {
             hovered_agent: None,
             selected_agent_id: None,
             open_tabs: Vec::new(),
+            tab_order: BTreeMap::new(),
             closed_tabs: HashSet::new(),
             tab_groups: TabGroupsState::default(),
             split_layout: None,
@@ -1627,6 +1664,11 @@ impl AppState {
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
             toast_undo: None,
+            pending_archives: HashSet::new(),
+            archive_confirmed: 0,
+            archive_failed: 0,
+            archive_error: None,
+            archive_label: None,
             last_archived: None,
             open_when_back: None,
             staged_switches: HashMap::new(),
@@ -1673,6 +1715,138 @@ impl AppState {
             build_time: None,
             wayland_dnd_rx: None,
             wayland_dnd_hovering: false,
+            browser: BrowserUiState::default(),
+            last_reported_browser_workspace: None,
+        }
+    }
+
+    pub fn attach_browser(
+        &mut self,
+        handle: Option<crate::browser::BrowserHandle>,
+        event_rx: Option<crossbeam_channel::Receiver<crate::browser::BrowserEvent>>,
+    ) {
+        self.browser.handle = handle;
+        self.browser.event_rx = event_rx;
+    }
+
+    pub fn shutdown_browser(&mut self) {
+        if let Some(ref handle) = self.browser.handle {
+            handle.send(crate::browser::BrowserCommand::Shutdown);
+        }
+    }
+
+    /// Opens `url` in tpui's embedded Paseo Browser tab, switching the right explorer to Browser.
+    pub fn open_in_paseo_browser(&mut self, raw_url: String) {
+        let Some(url) = crate::browser::normalize_browser_url(&raw_url) else {
+            self.show_toast(format!("Invalid browser URL: {raw_url}"));
+            return;
+        };
+        let ws_id = self
+            .selected_workspace_id
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
+        self.focus_mode = false;
+        self.show_right_explorer = true;
+        self.explorer.active_tab = ExplorerTab::Browser;
+        if let Some(ref handle) = self.browser.handle {
+            handle.send(crate::browser::BrowserCommand::OpenTab {
+                workspace_id: ws_id,
+                url,
+                activate: true,
+            });
+        } else {
+            if let Err(err) = crate::browser::open_external_url(&url) {
+                self.show_toast(format!("Could not open browser: {err}"));
+            }
+        }
+    }
+
+    /// Keeps Chromium screencasting active only while the embedded Browser tab is visible.
+    pub fn sync_browser_screencast(&mut self, visible: bool) {
+        let desired = if visible {
+            self.browser.selected_tab_id.clone()
+        } else {
+            None
+        };
+        if self.browser.screencast_target != desired {
+            self.browser.screencast_target = desired.clone();
+            if let Some(ref handle) = self.browser.handle {
+                handle.send(crate::browser::BrowserCommand::SetScreencast { browser_id: desired });
+            }
+        }
+    }
+
+    /// Drains background browser engine updates (tab metadata, decoded frames, status) and
+    /// processes any cross-widget requests to open a URL in the embedded browser.
+    pub fn poll_browser_events(&mut self, ctx: &egui::Context) {
+        if let Some(url) = crate::browser::take_pending_open_in_paseo_browser(ctx) {
+            self.open_in_paseo_browser(url);
+        }
+        if self.last_reported_browser_workspace != self.selected_workspace_id {
+            self.last_reported_browser_workspace = self.selected_workspace_id.clone();
+            self.send_cmd(UiCommand::SetActiveWorkspace(
+                self.selected_workspace_id.clone(),
+            ));
+        }
+        let mut events = Vec::new();
+        if let Some(ref rx) = self.browser.event_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                crate::browser::BrowserEvent::TabsChanged(tabs) => {
+                    let prev_ids: HashSet<&str> = self
+                        .browser
+                        .tabs
+                        .iter()
+                        .map(|t| t.browser_id.as_str())
+                        .collect();
+                    let newly_added = tabs
+                        .iter()
+                        .rev()
+                        .find(|t| !prev_ids.contains(t.browser_id.as_str()))
+                        .map(|t| t.browser_id.clone());
+                    let existing_selected = self
+                        .browser
+                        .selected_tab_id
+                        .as_ref()
+                        .filter(|id| tabs.iter().any(|t| &t.browser_id == *id))
+                        .cloned();
+                    self.browser.selected_tab_id = newly_added
+                        .or(existing_selected)
+                        .or_else(|| tabs.last().map(|t| t.browser_id.clone()));
+                    let live: HashSet<&str> = tabs.iter().map(|t| t.browser_id.as_str()).collect();
+                    self.browser.textures.retain(|k, _| live.contains(k.as_str()));
+                    self.browser.tabs = tabs;
+                }
+                crate::browser::BrowserEvent::Frame(frame) => {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [frame.width, frame.height],
+                        &frame.rgba,
+                    );
+                    if let Some(tex) = self.browser.textures.get_mut(&frame.browser_id) {
+                        tex.set(image, egui::TextureOptions::LINEAR);
+                    } else {
+                        let tex = ctx.load_texture(
+                            format!("paseo_browser_{}", frame.browser_id),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.browser.textures.insert(frame.browser_id, tex);
+                    }
+                }
+                crate::browser::BrowserEvent::Status {
+                    binary,
+                    error,
+                    running,
+                } => {
+                    self.browser.binary_path = binary;
+                    self.browser.error = error;
+                    self.browser.engine_running = running;
+                }
+            }
         }
     }
 
@@ -2025,8 +2199,10 @@ impl AppState {
                     });
                 }
                 crate::plugin_aot::PluginEffect::OpenUrl { url } => {
-                    if !url.is_empty() {
-                        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                    if !url.is_empty()
+                        && let Err(err) = crate::browser::open_external_url(&url)
+                    {
+                        self.show_toast(format!("Could not open link: {err}"));
                     }
                 }
                 crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
@@ -2533,8 +2709,10 @@ impl AppState {
         self.daemon_url.clone_from(&url);
         self.daemon_password.clone_from(&password);
         self.settings_url_draft.clone_from(&url);
-        self.config.daemon_url.clone_from(&url);
-        self.config.save();
+        if crate::connection::Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
+            self.config.daemon_url.clone_from(&url);
+            self.config.save();
+        }
         self.connection = ConnectionState::Connecting(url.clone());
         self.send_cmd(UiCommand::Reconnect { url, password });
     }
@@ -3014,9 +3192,15 @@ impl AppState {
                 }
                 DaemonEvent::AgentUpsert(mut snap, proj) => {
                     if snap.archived_at.is_some() {
-                        self.agents.remove(&snap.id);
-                        self.staged_switches.remove(&snap.id);
-                        self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
+                        if self.agents.contains_key(&snap.id)
+                            && self.pending_archives.contains(&ArchiveTarget::Agent(snap.id.clone()))
+                        {
+                            self.remove_archived_agent(&snap.id);
+                        } else {
+                            self.agents.remove(&snap.id);
+                            self.staged_switches.remove(&snap.id);
+                            self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
+                        }
                     } else {
                         if self
                             .staged_switches
@@ -3057,13 +3241,22 @@ impl AppState {
                     }
                     agents_dirty = true;
                 }
+                DaemonEvent::ArchiveAnswered { target, result } => {
+                    self.finish_archive(target, result);
+                }
                 DaemonEvent::AgentRemove(id) => {
-                    self.agents.remove(&id);
-                    self.staged_switches.remove(&id);
-                    self.yolo_approved.retain(|(aid, _)| aid != &id);
-                    self.close_tab(&id);
-                    self.timelines.remove(&id);
-                    agents_dirty = true;
+                    if self.agents.contains_key(&id)
+                        && self.pending_archives.contains(&ArchiveTarget::Agent(id.clone()))
+                    {
+                        self.remove_archived_agent(&id);
+                    } else {
+                        self.agents.remove(&id);
+                        self.staged_switches.remove(&id);
+                        self.yolo_approved.retain(|(aid, _)| aid != &id);
+                        self.close_tab(&id);
+                        self.timelines.remove(&id);
+                        agents_dirty = true;
+                    }
                 }
                 DaemonEvent::AgentCreated { agent, error } => {
                     let id = self.accept_new_agent(agent, error);
@@ -3276,6 +3469,7 @@ impl AppState {
                     self.explorer.current_path = path;
                     self.explorer.files = entries;
                     self.explorer.file_error = error;
+                    self.explorer.files_loaded = true;
                 }
                 DaemonEvent::FileContentLoaded {
                     cwd,
@@ -3287,11 +3481,8 @@ impl AppState {
                         continue;
                     }
                     self.explorer.preview_path = Some(path);
-                    self.explorer.preview_content = if let Some(err) = error {
-                        format!("Error: {err}")
-                    } else {
-                        content
-                    };
+                    self.explorer.preview_error = error;
+                    self.explorer.preview_content = content;
                 }
                 DaemonEvent::DiffLoaded { cwd, files, error, complete } => {
                     if !self.explorer.takes_answer_for(&cwd) {
@@ -3481,6 +3672,9 @@ impl AppState {
                         self.show_toast(format!("Dictation: {error}"));
                     }
                 }
+                DaemonEvent::BrowserHostRegistered { label } => {
+                    self.browser.registered_host_label = Some(label);
+                }
                 DaemonEvent::ErrorBanner(err) => {
                     self.show_toast(err);
                 }
@@ -3587,6 +3781,10 @@ impl AppState {
             }
         }
         self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        self.tab_order.retain(|ws, ids| {
+            ids.retain(|id| self.agents.contains_key(id));
+            !ids.is_empty() && self.workspaces.contains_key(ws)
+        });
         self.tab_groups.prune(|id| self.agents.contains_key(id));
         self.broadcast.prune(|id| self.agents.contains_key(id));
         if let Some(mut layout) = self.split_layout.take() {
@@ -3745,18 +3943,22 @@ impl AppState {
     /// Archives an agent. The daemon does the same to its subagents in that workspace, and the ones
     /// in other workspaces stand on their own from then on.
     pub fn archive_agent(&mut self, agent_id: String) {
+        let label = if self.subagents.owner(&agent_id).is_some() { "subagent" } else { "agent" };
+        self.request_archives(vec![ArchiveTarget::Agent(agent_id)], label);
+    }
+
+    fn remove_archived_agent(&mut self, agent_id: &str) {
         let page = self.active_view;
-        let is_subagent = self.subagents.owner(&agent_id).is_some();
         let parent_for_redirect = self
             .agents
-            .get(&agent_id)
+            .get(agent_id)
             .and_then(|a| crate::subagents::parent_id(&a.snapshot))
             .map(ToOwned::to_owned);
         let ws_for_redirect = self
             .agents
-            .get(&agent_id)
+            .get(agent_id)
             .and_then(|a| a.snapshot.workspace_id.clone());
-        let mut gone = vec![agent_id.clone()];
+        let mut gone = vec![agent_id.to_owned()];
         while let Some(id) = gone.pop() {
             let workspace = |id: &String| self.agents.get(id)?.snapshot.workspace_id.as_deref();
             let goes_too = |child: &&String| {
@@ -3765,7 +3967,10 @@ impl AppState {
             };
             gone.extend(self.subagents.of(&id).iter().filter(goes_too).cloned());
             self.agents.remove(&id);
+            self.staged_switches.remove(&id);
+            self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);
+            self.timelines.remove(&id);
         }
         self.rebuild_sorted_agents();
         self.rebuild_sorted_workspaces();
@@ -3779,8 +3984,6 @@ impl AppState {
             }
         }
         self.stay_on(page);
-        self.send_cmd(UiCommand::ArchiveAgent { agent_id });
-        self.tell_archived(if is_subagent { "Subagent" } else { "Agent" });
     }
 
     /// Says that something was archived, and counts what was archived right before it. Returns the number.
@@ -3805,42 +4008,146 @@ impl AppState {
 
     /// Whether subagent `id` and all that it started are done, so that archiving it stops no work.
     fn is_finished_subagent(&self, id: &str) -> bool {
+        if self
+            .pending_archives
+            .contains(&ArchiveTarget::Agent(id.to_owned()))
+        {
+            return false;
+        }
         // Agents that started each other have no owner, which keeps this from going in circles.
-        let mut below = self.subagents.of(id).iter().filter(|c| self.subagents.owner(c).is_some());
-        self.agents.get(id).is_some_and(|a| a.snapshot.is_finished())
+        let mut below = self
+            .subagents
+            .of(id)
+            .iter()
+            .filter(|c| self.subagents.owner(c).is_some());
+        self.agents
+            .get(id)
+            .is_some_and(|a| a.snapshot.is_finished())
             && below.all(|child| self.is_finished_subagent(child))
     }
 
-    /// Whether [`Self::archive_finished_subagents`] has something to archive.
-    pub fn has_finished_subagents(&self, parent_id: &str) -> bool {
-        self.subagents.of(parent_id).iter().any(|id| self.is_finished_subagent(id))
-            || self
-                .provider_subagents_of(parent_id)
-                .iter()
-                .any(ProviderSubagentDescriptor::is_finished)
+    fn finished_provider_subagents<'a>(
+        &'a self,
+        parent_id: &'a str,
+    ) -> impl Iterator<Item = &'a ProviderSubagentDescriptor> {
+        self.provider_subagents_of(parent_id)
+            .iter()
+            .filter(move |subagent| {
+                subagent.is_finished()
+                    && !self
+                        .pending_archives
+                        .contains(&ArchiveTarget::ProviderSubagent {
+                            parent_agent_id: parent_id.to_owned(),
+                            subagent_id: subagent.id.clone(),
+                        })
+            })
     }
 
-    /// Archives the subagents of an agent that are done, those of its provider included.
-    pub fn archive_finished_subagents(&mut self, parent_id: &str) {
-        let mut agents = self.subagents.of(parent_id).to_vec();
-        agents.retain(|id| self.is_finished_subagent(id));
-        let of_provider: Vec<_> = self
-            .provider_subagents_of(parent_id)
+    /// Whether there are finished subagents eligible for a new archive request.
+    pub fn has_finished_subagents(&self, parent_id: &str) -> bool {
+        self.subagents
+            .of(parent_id)
             .iter()
-            .filter(|s| s.is_finished())
-            .map(|s| s.id.clone())
-            .collect();
-        let count = agents.len() + of_provider.len();
-        if count == 0 {
+            .any(|id| self.is_finished_subagent(id))
+            || self.finished_provider_subagents(parent_id).next().is_some()
+    }
+
+    pub fn archive_finished_subagents(&mut self, parent_id: &str) {
+        let agents = self
+            .subagents
+            .of(parent_id)
+            .iter()
+            .filter(|id| self.is_finished_subagent(id))
+            .cloned()
+            .map(ArchiveTarget::Agent);
+        let provider = self.finished_provider_subagents(parent_id).map(|subagent| {
+            ArchiveTarget::ProviderSubagent {
+                parent_agent_id: parent_id.to_owned(),
+                subagent_id: subagent.id.clone(),
+            }
+        });
+        self.request_archives(agents.chain(provider).collect(), "subagent");
+    }
+
+    fn request_archives(&mut self, mut targets: Vec<ArchiveTarget>, label: &'static str) {
+        targets.retain(|target| !self.pending_archives.contains(target));
+        if targets.is_empty() {
             return;
         }
-        for id in agents {
-            self.archive_agent(id);
+        let Some(client) = self
+            .client
+            .as_ref()
+            .filter(|_| matches!(self.connection, ConnectionState::Connected(_)))
+        else {
+            self.show_toast("Archive unavailable: daemon is disconnected");
+            return;
+        };
+        self.archive_label = Some(match self.archive_label {
+            Some(previous) if previous != label => "item",
+            _ => label,
+        });
+        let mut sent = 0;
+        for target in targets {
+            if client
+                .cmd_tx
+                .send(UiCommand::Archive(target.clone()))
+                .is_ok()
+            {
+                self.pending_archives.insert(target);
+                sent += 1;
+            } else {
+                self.archive_failed += 1;
+                self.archive_error
+                    .get_or_insert_with(|| "Daemon is disconnected".into());
+            }
         }
-        for id in of_provider {
-            self.archive_provider_subagent(parent_id.to_owned(), id);
+        if self.pending_archives.is_empty() {
+            self.show_archive_outcome();
+        } else if sent > 0 {
+            self.show_toast(format!("Archive requested for {}", plural(sent, label)));
         }
-        self.show_toast(format!("{} archived", plural(count, "subagent")));
+    }
+
+    fn finish_archive(&mut self, target: ArchiveTarget, result: Result<(), String>) {
+        if !self.pending_archives.remove(&target) {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let ArchiveTarget::Agent(id) = target
+                    && self.agents.contains_key(&id)
+                {
+                    self.remove_archived_agent(&id);
+                }
+                self.archive_confirmed += 1;
+            }
+            Err(error) => {
+                self.archive_failed += 1;
+                self.archive_error.get_or_insert(error);
+            }
+        }
+        if self.pending_archives.is_empty() {
+            self.show_archive_outcome();
+        }
+    }
+
+    fn show_archive_outcome(&mut self) {
+        let confirmed = std::mem::take(&mut self.archive_confirmed);
+        let failed = std::mem::take(&mut self.archive_failed);
+        let label = self.archive_label.take().unwrap_or("item");
+        let message = if let Some(error) = self.archive_error.take() {
+            if confirmed == 0 {
+                format!("Archive failed for {}: {error}", plural(failed, label))
+            } else {
+                format!(
+                    "{} archived, {failed} failed: {error}",
+                    plural(confirmed, label)
+                )
+            }
+        } else {
+            format!("{} archived", plural(confirmed, label))
+        };
+        self.show_toast(message);
     }
 
     /// Top-level (non-subagent) agents belonging to `workspace_id`, oldest first. O(1) indexed lookup.
@@ -3901,7 +4208,7 @@ impl AppState {
     /// Agents shown in the top tab bar for the active workspace (plus the active subagent if open).
     pub fn workspace_tabs(&self) -> Vec<String> {
         if let Some(ws_id) = self.selected_workspace_id.as_deref() {
-            let mut tabs: Vec<String> = self
+            let mut default_tabs: Vec<String> = self
                 .workspace_agents(ws_id)
                 .into_iter()
                 .filter(|id| !self.closed_tabs.contains(id))
@@ -3909,11 +4216,27 @@ impl AppState {
             if let Some(sel) = self.selected_agent_id.as_ref()
                 && self.agents.contains_key(sel)
                 && !self.closed_tabs.contains(sel)
-                && !tabs.contains(sel)
+                && !default_tabs.contains(sel)
             {
-                tabs.push(sel.clone());
+                default_tabs.push(sel.clone());
             }
-            return tabs;
+            if let Some(custom) = self.tab_order.get(ws_id) {
+                let present: HashSet<&str> = default_tabs.iter().map(String::as_str).collect();
+                let mut ordered = Vec::with_capacity(default_tabs.len());
+                let mut seen: HashSet<&str> = HashSet::with_capacity(default_tabs.len());
+                for id in custom {
+                    if present.contains(id.as_str()) && seen.insert(id.as_str()) {
+                        ordered.push(id.clone());
+                    }
+                }
+                for id in default_tabs {
+                    if !seen.contains(id.as_str()) {
+                        ordered.push(id);
+                    }
+                }
+                return ordered;
+            }
+            return default_tabs;
         }
         self.open_tabs
             .iter()
@@ -4367,6 +4690,7 @@ impl AppState {
     }
 
     pub fn clear_host_state(&mut self) {
+        self.agent_data.reset_host();
         self.workspaces.clear();
         self.empty_projects.clear();
         self.add_project = AddProjectState::default();
@@ -4382,6 +4706,7 @@ impl AppState {
         self.listed_agent_ids.clear();
         self.subagents = Subagents::default();
         self.open_tabs.clear();
+        self.tab_order.clear();
         self.closed_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
@@ -4580,6 +4905,148 @@ impl AppState {
     /// Visual tab order for the active workspace after grouping tabs beside their group chips.
     pub fn visual_workspace_tabs(&self) -> Vec<String> {
         self.tab_groups.visual_tabs(&self.workspace_tabs())
+    }
+
+    /// Saves a new tab order for the active workspace (or `open_tabs` when no workspace is active).
+    pub fn set_workspace_tab_order(&mut self, order: Vec<String>) {
+        if let Some(ws_id) = self.selected_workspace_id.clone() {
+            let mut deduped = Vec::with_capacity(order.len());
+            let mut seen: HashSet<String> = HashSet::with_capacity(order.len());
+            for id in order {
+                if seen.insert(id.clone()) {
+                    deduped.push(id);
+                }
+            }
+            if let Some(prev) = self.tab_order.get(&ws_id) {
+                for id in prev {
+                    if self.agents.contains_key(id) && seen.insert(id.clone()) {
+                        deduped.push(id.clone());
+                    }
+                }
+            }
+            self.tab_order.insert(ws_id, deduped);
+        } else {
+            let mut next = Vec::with_capacity(self.open_tabs.len());
+            let mut seen: HashSet<String> = HashSet::with_capacity(self.open_tabs.len());
+            for id in order {
+                if self.open_tabs.contains(&id) && seen.insert(id.clone()) {
+                    next.push(id);
+                }
+            }
+            for id in &self.open_tabs {
+                if seen.insert(id.clone()) {
+                    next.push(id.clone());
+                }
+            }
+            self.open_tabs = next;
+        }
+    }
+
+    /// Reorders `tab_id` into `new_visual_order` and updates its group membership if changed.
+    pub fn reorder_tab(
+        &mut self,
+        tab_id: &str,
+        new_visual_order: Vec<String>,
+        target_group: Option<(&str, usize)>,
+    ) {
+        match target_group {
+            Some((group_id, member_idx)) => {
+                self.tab_groups.add_tab_at(tab_id, group_id, member_idx);
+            }
+            None => {
+                self.tab_groups.remove_tab(tab_id);
+            }
+        }
+        self.set_workspace_tab_order(new_visual_order);
+    }
+
+    /// Drops `agent_id` into a split drop `zone` of `target_pane` (or the active view when `None`).
+    pub fn drop_tab_into_split(
+        &mut self,
+        agent_id: String,
+        target_pane: Option<u64>,
+        zone: SplitDropZone,
+    ) {
+        if !self.agents.contains_key(&agent_id) {
+            return;
+        }
+        if let Some(pane_id) = target_pane
+            && self.split_layout.is_some()
+        {
+            if zone == SplitDropZone::Center {
+                self.set_split_pane_agent(pane_id, agent_id);
+                return;
+            }
+            self.active_view = ActiveView::Conversation;
+            if let Some(layout) = &mut self.split_layout {
+                layout.split_pane_at(pane_id, zone, Some(agent_id.clone()));
+            }
+            self.ensure_agent_loaded_for_pane(&agent_id);
+            self.sync_selection_to_active_pane();
+            self.subscribe_timelines();
+            return;
+        }
+        if zone == SplitDropZone::Center {
+            self.select_agent(agent_id);
+            return;
+        }
+        let existing = self.selected_agent_id.clone().filter(|id| self.agents.contains_key(id));
+        if existing.is_none() {
+            self.select_agent(agent_id);
+            return;
+        }
+        self.active_view = ActiveView::Conversation;
+        self.split_layout = Some(SplitLayout::new_split_at(
+            existing.clone(),
+            Some(agent_id.clone()),
+            zone,
+        ));
+        if let Some(id) = existing {
+            self.ensure_agent_loaded_for_pane(&id);
+        }
+        self.ensure_agent_loaded_for_pane(&agent_id);
+        self.sync_selection_to_active_pane();
+        self.subscribe_timelines();
+    }
+
+    /// Moves `source_pane` to `zone` of `target_pane` in the active split layout.
+    pub fn drop_pane_into_split(&mut self, source_pane: u64, target_pane: u64, zone: SplitDropZone) {
+        let changed = self
+            .split_layout
+            .as_mut()
+            .is_some_and(|layout| layout.move_pane(source_pane, target_pane, zone));
+        if changed {
+            self.sync_selection_to_active_pane();
+            self.subscribe_timelines();
+        }
+    }
+
+    /// Drops an entire tab group into the split view area.
+    pub fn drop_group_into_split(
+        &mut self,
+        group_id: &str,
+        target_pane: Option<u64>,
+        zone: SplitDropZone,
+    ) {
+        let members: Vec<String> = self
+            .tab_groups
+            .get(group_id)
+            .map(|g| {
+                g.members
+                    .iter()
+                    .filter(|id| self.agents.contains_key(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        match members.as_slice() {
+            [] => {}
+            [only] => self.drop_tab_into_split(only.clone(), target_pane, zone),
+            _ => {
+                let axis = zone.axis().unwrap_or(SplitAxis::Horizontal);
+                self.split_agents(members, axis);
+            }
+        }
     }
 
     pub fn create_tab_group(
@@ -5073,20 +5540,13 @@ impl AppState {
     }
 
     pub fn archive_provider_subagent(&mut self, parent_agent_id: String, subagent_id: String) {
-        if let Some(list) = self.provider_subagents.get_mut(&parent_agent_id) {
-            list.retain(|s| s.id != subagent_id);
-        }
-        self.provider_subagent_timelines
-            .remove(&(parent_agent_id.clone(), subagent_id.clone()));
-        if self.viewing_provider_subagent.as_ref()
-            == Some(&(parent_agent_id.clone(), subagent_id.clone()))
-        {
-            self.viewing_provider_subagent = None;
-        }
-        self.send_cmd(UiCommand::ArchiveProviderSubagent {
-            parent_agent_id,
-            subagent_id,
-        });
+        self.request_archives(
+            vec![ArchiveTarget::ProviderSubagent {
+                parent_agent_id,
+                subagent_id,
+            }],
+            "subagent",
+        );
     }
 
     /// Instant optimistic agent selection (zero-lag click-to-pixel) with per-agent draft isolation.
@@ -5183,6 +5643,7 @@ impl AppState {
                     let cwd = cwd.clone();
                     self.send_cmd(UiCommand::ReadFile { cwd, path });
                 }
+                self.explorer.files_loaded = false;
                 self.send_cmd(UiCommand::ListFiles { cwd, path });
             }
             ExplorerTab::Changes => {
@@ -5192,6 +5653,11 @@ impl AppState {
             }
             ExplorerTab::Terminals => {
                 self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+            }
+            ExplorerTab::Browser => {
+                if let Some(ref handle) = self.browser.handle {
+                    handle.send(crate::browser::BrowserCommand::EnsureStarted);
+                }
             }
         }
     }
@@ -6706,7 +7172,7 @@ mod tests {
     #[test]
     fn only_finished_subagents_are_archived_together() {
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
-        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let (events, event_rx) = crossbeam_channel::unbounded();
         let mut state = AppState::new(
             "ws://127.0.0.1:6767/ws".into(),
             None,
@@ -6715,17 +7181,33 @@ mod tests {
             Some(DaemonClientHandle { cmd_tx, event_rx }),
             AppConfig::default(),
         );
+        state.connection = ConnectionState::Connected(ServerInfo::default());
         for (id, parent, status, more) in [
             ("main", "", "idle", json!({})),
             ("other", "", "idle", json!({})),
             ("others-own", "other", "idle", json!({})),
             ("idle", "main", "idle", json!({"requiresAttention": true})),
             ("failed", "main", "error", json!({})),
-            ("closed", "main", "closed", json!({"backgroundWork": {"count": 0}, "waitingOn": 0})),
+            (
+                "closed",
+                "main",
+                "closed",
+                json!({"backgroundWork": {"count": 0}, "waitingOn": 0}),
+            ),
             ("running", "main", "running", json!({})),
             ("starting", "main", "initializing", json!({})),
-            ("asking", "main", "idle", json!({"pendingPermissions": [{"id": "p"}]})),
-            ("background", "main", "idle", json!({"backgroundWork": {"count": 1, "runningCount": 0}})),
+            (
+                "asking",
+                "main",
+                "idle",
+                json!({"pendingPermissions": [{"id": "p"}]}),
+            ),
+            (
+                "background",
+                "main",
+                "idle",
+                json!({"backgroundWork": {"count": 1, "runningCount": 0}}),
+            ),
             ("waiting", "main", "idle", json!({"waitingOn": 1})),
             ("leading", "main", "idle", json!({})),
             ("led", "leading", "running", json!({})),
@@ -6737,16 +7219,23 @@ mod tests {
                 "id": id, "cwd": "/w", "status": status, "workspaceId": "w1",
                 "labels": {"paseo.parent-agent-id": parent}
             });
-            agent.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            agent
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
             let snapshot = serde_json::from_value(agent).expect("agent");
-            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+            state
+                .agents
+                .insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
         }
         state.rebuild_sorted_agents();
         let of_provider = ["completed", "failed", "canceled", "running"].map(|status| {
             serde_json::from_value(json!({"id": status, "parentAgentId": "main", "status": status}))
                 .expect("subagent")
         });
-        state.provider_subagents.insert("main".into(), of_provider.into());
+        state
+            .provider_subagents
+            .insert("main".into(), of_provider.into());
         state.select_agent("main".into());
         while sent.try_recv().is_ok() {}
 
@@ -6757,25 +7246,99 @@ mod tests {
 
         let mut archived: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|command| match command {
-                UiCommand::ArchiveAgent { agent_id } => Some(agent_id),
-                UiCommand::ArchiveProviderSubagent { parent_agent_id, subagent_id } => {
-                    Some(format!("{parent_agent_id}/{subagent_id}"))
-                }
+                UiCommand::Archive(ArchiveTarget::Agent(agent_id)) => Some(agent_id),
+                UiCommand::Archive(ArchiveTarget::ProviderSubagent {
+                    parent_agent_id,
+                    subagent_id,
+                }) => Some(format!("{parent_agent_id}/{subagent_id}")),
                 _ => None,
             })
             .collect();
         archived.sort();
-        let expected = ["closed", "failed", "idle", "main/canceled", "main/completed", "main/failed"];
+        let expected = [
+            "closed",
+            "failed",
+            "idle",
+            "main/canceled",
+            "main/completed",
+            "main/failed",
+        ];
         assert_eq!(archived, expected);
-        let mut left = state.subagents.of("main").to_vec();
-        left.sort();
-        assert_eq!(left, ["asking", "background", "leading", "running", "starting", "waiting"]);
-        assert_eq!(state.provider_subagents_of("main").len(), 1);
-        assert!(state.agents.contains_key("others-own"));
-        assert_eq!(state.selected_agent_id.as_deref(), Some("main"));
-        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("6 subagents archived"));
+        assert_eq!(state.provider_subagents_of("main").len(), 4);
+        assert!(state.agents.contains_key("idle"));
+        assert_eq!(
+            state.toast.as_ref().map(|t| t.0.as_str()),
+            Some("Archive requested for 6 subagents"),
+        );
         assert!(!state.has_finished_subagents("main"));
         state.archive_finished_subagents("main");
+        assert!(sent.try_recv().is_err());
+
+        for id in ["closed", "failed", "idle"] {
+            events
+                .send(DaemonEvent::ArchiveAnswered {
+                    target: ArchiveTarget::Agent(id.into()),
+                    result: Ok(()),
+                })
+                .unwrap();
+        }
+        for id in ["canceled", "completed", "failed"] {
+            let result = if id == "failed" {
+                Err("Permission denied".into())
+            } else {
+                events
+                    .send(DaemonEvent::ProviderSubagentRemove {
+                        parent_agent_id: "main".into(),
+                        subagent_id: id.into(),
+                    })
+                    .unwrap();
+                Ok(())
+            };
+            events
+                .send(DaemonEvent::ArchiveAnswered {
+                    target: ArchiveTarget::ProviderSubagent {
+                        parent_agent_id: "main".into(),
+                        subagent_id: id.into(),
+                    },
+                    result,
+                })
+                .unwrap();
+        }
+        state.drain_daemon_events(&egui::Context::default());
+
+        let mut left = state.subagents.of("main").to_vec();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "asking",
+                "background",
+                "leading",
+                "running",
+                "starting",
+                "waiting"
+            ]
+        );
+        let provider_left: Vec<_> = state
+            .provider_subagents_of("main")
+            .iter()
+            .map(|subagent| subagent.id.as_str())
+            .collect();
+        assert_eq!(provider_left, ["failed", "running"]);
+        assert!(state.agents.contains_key("others-own"));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("main"));
+        assert_eq!(
+            state.toast.as_ref().map(|t| t.0.as_str()),
+            Some("5 subagents archived, 1 failed: Permission denied"),
+        );
+        assert!(state.has_finished_subagents("main"));
+        while sent.try_recv().is_ok() {}
+        state.archive_finished_subagents("main");
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::Archive(ArchiveTarget::ProviderSubagent { subagent_id, .. }))
+                if subagent_id == "failed"
+        ));
         assert!(sent.try_recv().is_err());
     }
 

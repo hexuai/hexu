@@ -1027,7 +1027,15 @@ pub fn compute_frame_key(
         (!state.new_workspace.prompt.is_empty()).then_some(state.new_workspace.prompt.as_str()),
     );
 
-    // Tab groups, split layout, and multi-tab broadcast state
+    // Tab order, groups, split layout, and multi-tab broadcast state
+    h = hash_u64(h, state.tab_order.len() as u64);
+    for (ws, tabs) in &state.tab_order {
+        h = fnv_bytes(h, ws.as_bytes());
+        h = hash_u64(h, tabs.len() as u64);
+        for t in tabs {
+            h = fnv_bytes(h, t.as_bytes());
+        }
+    }
     h = hash_u64(h, state.tab_groups.groups.len() as u64);
     for g in &state.tab_groups.groups {
         h = fnv_bytes(h, g.id.as_bytes());
@@ -1264,8 +1272,7 @@ pub fn try_replay(
     let anim_time = state.anim_time();
     let show_hud = state.frame_stats.show_hud;
     let palette = state.palette;
-    let ema_us = state.frame_stats.ema_cpu_us as f32;
-    let fps = state.frame_stats.theoretical_fps();
+    let (ema_us, fps) = state.frame_stats.hud;
 
     let baked = state.render_cache.baked.as_mut()?;
     if baked.key != key {
@@ -1796,8 +1803,7 @@ fn try_retained_frame_in_place(
     let now_time = raw_input.time.unwrap_or(anim_time);
     let show_hud = state.frame_stats.show_hud;
     let palette = state.palette;
-    let ema_us = state.frame_stats.ema_cpu_us as f32;
-    let fps = state.frame_stats.theoretical_fps();
+    let (ema_us, fps) = state.frame_stats.hud;
 
     let ret = state.render_cache.retained.as_mut().unwrap();
     let hover_hash = hover_targets_hash(&ret.hover_targets, pointer_pos);
@@ -1919,8 +1925,8 @@ fn materialize_retained_primitives(ctx: &egui::Context, state: &mut AppState) {
         let _ = crate::ui::frame_stats::update_hud_mesh_in_place(
             ctx,
             state.palette,
-            state.frame_stats.ema_cpu_us as f32,
-            state.frame_stats.theoretical_fps(),
+            state.frame_stats.hud.0,
+            state.frame_stats.hud.1,
             baked.screen_rect,
             baked.ppp.to_bits(),
             baked.atlas_bits,

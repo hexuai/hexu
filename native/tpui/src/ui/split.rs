@@ -5,10 +5,12 @@ use crate::protocol::AgentStatus;
 use crate::state::AppState;
 use crate::tabs_layout::{MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SplitAxis, SplitNode};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::tab_drag;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MENU_ROW_HEIGHT, TextButton, hover_fill, menu_separator, muted,
-    paint_icon, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill,
+    ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, context_menu, hover_fill,
+    menu_row, menu_separator, muted, paint_icon, paint_status_indicator, paint_truncated_text,
+    pointer_in, selected_fill,
 };
 use egui::{CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -206,8 +208,11 @@ fn render_leaf(
     let header_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + header_h));
     let body_rect = Rect::from_min_max(Pos2::new(rect.min.x, header_rect.max.y), rect.max);
 
+    // Register this pane as a drop target when dragging a tab or another pane.
+    tab_drag::register_drop_zone(ui.ctx(), Some(pane_id), rect);
+
     // Clicking anywhere inside an inactive pane activates it without blocking inner widgets.
-    if !is_active {
+    if !is_active && !tab_drag::is_active(ui.ctx()) {
         let clicked_inside = ui.input(|i| {
             i.pointer.primary_pressed()
                 && i.pointer
@@ -235,6 +240,14 @@ fn render_leaf(
             );
         } else {
             render_empty_pane(&mut body_ui, state, &p, pane_id, actions);
+        }
+
+        if tab_drag::dragged_pane(ui.ctx()) == Some(pane_id) {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::ZERO,
+                p.surface0.gamma_multiply(0.35),
+            );
         }
     });
 }
@@ -272,13 +285,15 @@ fn render_pane_header(
     let mut right = rect.right() - 14.0;
     let close = IconButton::new(Icon::X, "Close pane")
         .tiny()
-        .shortcut(if is_active { "Ctrl+Alt+W" } else { "" });
+        .shortcut(if is_active { "Ctrl+Shift+W" } else { "" });
     if close.show_at(ui, p, Pos2::new(right, cy), id.with("close")).clicked() {
         actions.push(SplitAction::ClosePane(pane_id));
     }
     right -= 24.0;
 
-    let max_btn = IconButton::new(Icon::Maximize2, "Maximize pane (exit split)").tiny();
+    let max_btn = IconButton::new(Icon::Maximize2, "Unsplit (keep this pane)")
+        .tiny()
+        .shortcut("Ctrl+Alt+\\");
     if max_btn.show_at(ui, p, Pos2::new(right, cy), id.with("max")).clicked() {
         actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
     }
@@ -325,13 +340,29 @@ fn render_pane_header(
         right -= 22.0;
     }
 
-    // Left side: clickable agent selector trigger
+    // Left side: clickable agent selector trigger (also draggable to move/swap/re-split pane)
     let picker_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 6.0, rect.top() + 3.0),
         Pos2::new((right - 4.0).max(rect.left() + 32.0), rect.bottom() - 3.0),
     );
-    let picker_resp = ui.interact(picker_rect, id.with("picker"), Sense::click());
+    let picker_resp = ui.interact(picker_rect, id.with("picker"), Sense::click_and_drag());
     let popup_id = id.with("picker_popup");
+    if picker_resp.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+    {
+        tab_drag::begin_pane_press(
+            ui.ctx(),
+            state,
+            pane_id,
+            agent_id.map(ToOwned::to_owned),
+            pos,
+            (pos.x - picker_rect.left()).clamp(0.0, picker_rect.width()),
+        );
+    }
+    if tab_drag::dragged_pane(ui.ctx()) == Some(pane_id) {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     if picker_resp.hovered() || open {
         ui.painter()
@@ -393,9 +424,46 @@ fn render_pane_header(
         p.foreground_muted,
     );
 
-    if picker_resp.clicked() && !is_active {
+    if picker_resp.clicked() && !is_active && !tab_drag::is_active(ui.ctx()) {
         actions.push(SplitAction::Focus(pane_id));
     }
+
+    context_menu(&picker_resp, |ui| {
+        let row = |ui: &mut Ui, icon: Icon, label: &str, shortcut: &str| {
+            menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(icon),
+                    label,
+                    shortcut,
+                    ..Default::default()
+                },
+            )
+            .clicked()
+        };
+        if row(ui, Icon::Maximize2, "Unsplit (keep this pane)", "Ctrl+Alt+\\") {
+            actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
+        }
+        if row(
+            ui,
+            Icon::X,
+            "Close pane",
+            if is_active { "Ctrl+Shift+W" } else { "" },
+        ) {
+            actions.push(SplitAction::ClosePane(pane_id));
+        }
+        menu_separator(ui, p);
+        if row(ui, Icon::Columns2, "Split horizontally (side-by-side)", "Ctrl+\\") {
+            actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
+        }
+        if row(ui, Icon::Rows2, "Split vertically (stacked)", "Ctrl+Shift+\\") {
+            actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
+        }
+        if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
+            actions.push(SplitAction::SwapPane(pane_id));
+        }
+    });
 
     egui::Popup::menu(&picker_resp)
         .id(popup_id)

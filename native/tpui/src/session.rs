@@ -247,6 +247,8 @@ pub struct Session {
     #[serde(deserialize_with = "lenient")]
     explorer: ExplorerPanel,
     tabs: Vec<String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    tab_order: BTreeMap<String, Vec<String>>,
     closed_tabs: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     tab_groups: TabGroupsState,
@@ -441,7 +443,13 @@ impl Session {
                 focused,
                 zoom,
             },
-            daemon_url: state.daemon_url.clone(),
+            daemon_url: if crate::connection::Connection::parse(&state.daemon_url)
+                .is_ok_and(|target| !target.rememberable())
+            {
+                state.config.daemon_url.clone()
+            } else {
+                state.daemon_url.clone()
+            },
             view: state.active_view,
             compiled_screen: state.selected_aot_screen.clone(),
             focus_mode: state.focus_mode,
@@ -472,6 +480,7 @@ impl Session {
                 terminal_input: explorer.terminal_input.clone(),
             },
             tabs: state.open_tabs.clone(),
+            tab_order: state.tab_order.clone(),
             closed_tabs: {
                 let mut closed: Vec<String> = state.closed_tabs.iter().cloned().collect();
                 // An unchanged session is not written again.
@@ -546,6 +555,7 @@ impl Session {
 
         state.yolo_mode = self.yolo_mode;
         state.open_tabs = self.tabs;
+        state.tab_order = self.tab_order;
         state.closed_tabs = self.closed_tabs.into_iter().collect();
         state.tab_groups = self.tab_groups;
         state.split_layout = self.split_layout;

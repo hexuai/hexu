@@ -2334,9 +2334,31 @@ pub fn show_diff(ui: &mut Ui, detail: &ToolCallDetail, style: DetailStyle<'_>) {
             show_diff_line(ui, sign, text, style);
         }
     };
-    if let Some(diff) = &detail.unified_diff {
+    if let Some(diff) = detail.unified_diff.as_deref().filter(|d| !d.is_empty()) {
+        let multi_file = diff.lines().filter(|l| l.starts_with("diff --git ")).count() > 1;
+        let mut in_hunk = false;
         for text in diff.lines() {
-            if text.starts_with("+++") || text.starts_with("---") {
+            if text.starts_with("diff --git ") {
+                in_hunk = false;
+                if multi_file {
+                    line(ui, '@', text);
+                }
+                continue;
+            }
+            if !in_hunk
+                && (text.starts_with("+++")
+                    || text.starts_with("---")
+                    || text.starts_with("index "))
+            {
+                continue;
+            }
+            if text.starts_with("@@") {
+                in_hunk = true;
+                line(ui, '@', text);
+                continue;
+            }
+            if text.starts_with("\\ No newline") {
+                line(ui, '@', text);
                 continue;
             }
             match text.chars().next() {
@@ -2346,11 +2368,22 @@ pub fn show_diff(ui: &mut Ui, detail: &ToolCallDetail, style: DetailStyle<'_>) {
             }
         }
     } else {
-        for text in detail.old_string.iter().flat_map(|t| t.lines()) {
-            line(ui, '-', text);
-        }
-        for text in detail.new_string.iter().flat_map(|t| t.lines()) {
-            line(ui, '+', text);
+        match (detail.old_string.as_deref(), detail.new_string.as_deref()) {
+            (Some(old), Some(new)) if !old.is_empty() && !new.is_empty() => {
+                crate::diff_cache::with_unified_diff(old, new, |lines| {
+                    for diff_line in lines {
+                        line(ui, diff_line.sign, &diff_line.text);
+                    }
+                });
+            }
+            (old, new) => {
+                for text in old.into_iter().flat_map(str::lines) {
+                    line(ui, '-', text);
+                }
+                for text in new.into_iter().flat_map(str::lines) {
+                    line(ui, '+', text);
+                }
+            }
         }
     }
     if shown > MAX_DETAIL_LINES {
@@ -2720,6 +2753,51 @@ mod tests {
             });
             assert_eq!(fills.collect::<Vec<_>>(), [screen.x_range(); 2], "{scroll}");
         }
+    }
+
+    #[test]
+    fn show_diff_renders_unified_hunks_for_old_and_new_file_snapshots() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 10\n", "line 10 updated\n");
+        let detail = ToolCallDetail {
+            old_string: Some(old),
+            new_string: Some(new),
+            ..Default::default()
+        };
+        assert_eq!(detail.diff_stats(), (1, 1));
+
+        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false };
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            show_diff(ui, &detail, style);
+        });
+        output.textures_delta.clear();
+        let added = output
+            .shapes
+            .iter()
+            .filter(|shape| matches!(&shape.shape, Shape::Rect(rect) if rect.fill == p.diff_add_bg))
+            .count();
+        let removed = output
+            .shapes
+            .iter()
+            .filter(|shape| matches!(&shape.shape, Shape::Rect(rect) if rect.fill == p.diff_del_bg))
+            .count();
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((added, removed), (1, 1));
+        assert!(texts.contains(&"@@ -7,7 +7,7 @@"), "texts={texts:?}");
+        assert!(texts.contains(&"line 7") && texts.contains(&"line 13"));
+        assert!(!texts.contains(&"line 1") && !texts.contains(&"line 20"));
     }
 
     fn tool_row(kind: &str) -> TimelineRow {

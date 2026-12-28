@@ -1470,7 +1470,18 @@ mod tests {
         orphan.pending_permissions = Some(vec![request]);
         state.rebuild_sorted_agents();
         assert_eq!(state.listed_agent_ids, ["orphan", "main"]);
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
         state.archive_agent("main".into());
+        events
+            .send(crate::client::DaemonEvent::ArchiveAnswered {
+                target: crate::client::ArchiveTarget::Agent("main".into()),
+                result: Ok(()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&egui::Context::default());
         assert!(!state.agents.contains_key("main") && state.agents.contains_key("elsewhere"));
     }
 

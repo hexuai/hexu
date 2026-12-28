@@ -224,6 +224,13 @@ porffor-pty-check: porffor-compiler $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB)
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/pty-smoke.mjs" -o "$(BUILD_DIR)/porffor/pty-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/pty-smoke$(EXE)"
 
+ifeq ($(EXE),)
+.PHONY: porffor-pty-bench
+porffor-pty-bench: porffor-compiler $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB)
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/pty-bench.mjs" -o "$(BUILD_DIR)/porffor/pty-bench"
+	@"$(BUILD_DIR)/porffor/pty-bench"
+endif
+
 .PHONY: porffor-regexp-check
 porffor-regexp-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"

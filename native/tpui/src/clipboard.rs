@@ -308,6 +308,7 @@ fn wl_paste_read_mime(mime: &str) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn read_arboard_image(next_id: u64, cb: &mut arboard::Clipboard) -> Option<PastedImage> {
     let img = cb.get_image().ok()?;
     let width = u32::try_from(img.width).ok()?;
@@ -320,6 +321,7 @@ fn read_arboard_image(next_id: u64, cb: &mut arboard::Clipboard) -> Option<Paste
 /// Prefers clipboard images (including browser "Copy Image" with `text/html`, KDE Spectacle
 /// with `text/uri-list`, non-PNG formats, and copied local image files) while preserving
 /// normal plain-text paste.
+#[cfg(not(target_os = "ios"))]
 pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -367,6 +369,7 @@ pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
 
 /// Reads an image from the system clipboard and encodes it to PNG + base64 for Paseo
 /// `ImageAttachment`.
+#[cfg(not(target_os = "ios"))]
 pub fn read_clipboard_image(next_id: u64) -> Option<PastedImage> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -414,6 +417,7 @@ pub fn read_clipboard_image(next_id: u64) -> Option<PastedImage> {
 }
 
 /// Reads plain text from the system clipboard (Wayland/X11/macOS/Windows).
+#[cfg(not(target_os = "ios"))]
 pub fn read_clipboard_text() -> Option<String> {
     #[cfg(target_os = "linux")]
     if is_wayland() {
@@ -450,6 +454,7 @@ pub fn read_clipboard_text() -> Option<String> {
 }
 
 /// Writes plain text to the system clipboard (and egui's clipboard).
+#[cfg(not(target_os = "ios"))]
 pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
     ctx.copy_text(text.to_owned());
     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -458,6 +463,7 @@ pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
 }
 
 /// Copies raw unpremultiplied RGBA8 pixels to the system clipboard.
+#[cfg(not(target_os = "ios"))]
 pub fn write_clipboard_rgba(width: usize, height: usize, rgba: Vec<u8>) -> bool {
     if width == 0 || height == 0 || rgba.len() != width * height * 4 {
         return false;
@@ -473,6 +479,39 @@ pub fn write_clipboard_rgba(width: usize, height: usize, rgba: Vec<u8>) -> bool 
         return true;
     }
     false
+}
+
+#[cfg(target_os = "ios")]
+pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
+    read_clipboard_text().map(ClipboardPaste::Text).or_else(|| {
+        read_clipboard_image(next_id).map(|image| ClipboardPaste::Images(vec![image]))
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub fn read_clipboard_text() -> Option<String> {
+    let bytes = crate::ios_host::pasteboard(false)?;
+    String::from_utf8(bytes).ok().map(normalize_newlines).filter(|text| !text.is_empty())
+}
+
+#[cfg(target_os = "ios")]
+pub fn read_clipboard_image(next_id: u64) -> Option<PastedImage> {
+    pasted_image_from_encoded_bytes(next_id, crate::ios_host::pasteboard(true)?, true)
+}
+
+#[cfg(target_os = "ios")]
+pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
+    ctx.copy_text(text.to_owned());
+    crate::ios_host::copy_to_pasteboard(text.as_bytes(), false);
+}
+
+#[cfg(target_os = "ios")]
+pub fn write_clipboard_rgba(width: usize, height: usize, rgba: Vec<u8>) -> bool {
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return false;
+    };
+    pasted_image_from_rgba(0, width, height, rgba)
+        .is_some_and(|image| crate::ios_host::copy_to_pasteboard(&image.png_bytes, true))
 }
 
 #[cfg(test)]

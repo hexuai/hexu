@@ -230,6 +230,21 @@ pub fn toward(id: Id, target: f32, grain: f32) -> f32 {
     FLOW.with_borrow_mut(|f| f.toward(id, target, grain, now, on))
 }
 
+/// Pins `id` at `value` for this pass with no slack, so a later [`toward`] glides from here.
+pub fn pin(id: Id, value: f32) {
+    FLOW.with_borrow_mut(|f| {
+        let pass = f.pass;
+        f.values.insert(
+            id,
+            Value {
+                target: value,
+                slack: Slack::default(),
+                seen: pass,
+            },
+        );
+    });
+}
+
 /// Like [`toward`], but one that was not there in the last pass comes from `start`.
 pub fn toward_from(id: Id, start: f32, target: f32, grain: f32) -> f32 {
     let (now, on) = (motion::now(), motion::is_on());

@@ -6,9 +6,13 @@ mod ask;
 mod band;
 #[cfg(feature = "bench")]
 mod bench;
+mod browser;
 mod client;
 mod clipboard;
 mod config;
+#[path = "../mobile/src/connection.rs"]
+mod connection;
+mod daemon_socket;
 mod dictation;
 mod diff_cache;
 mod diff_stream;
@@ -34,6 +38,8 @@ mod plugins;
 mod processes;
 mod protocol;
 mod queue;
+#[path = "../mobile/src/relay.rs"]
+mod relay;
 mod render_cache;
 mod scratch;
 mod search;
@@ -50,6 +56,9 @@ mod ui;
 mod units;
 mod update;
 mod wayland_dnd;
+#[cfg(target_os = "ios")]
+#[path = "../mobile/ios/host.rs"]
+mod ios_host;
 
 use crate::client::spawn_daemon_client;
 use crate::config::{AppConfig, SavedHost};
@@ -187,8 +196,24 @@ impl PaseoApp {
 
         ui::accept_slow_clicks(&cc.egui_ctx);
 
-        // 4. Spawn background Tokio WebSocket daemon client (zero UI thread blocking)
-        let client = spawn_daemon_client(daemon_url.clone(), password.clone(), cc.egui_ctx.clone());
+        // 4. Spawn background embedded browser engine (Chromium launches lazily) + Tokio WebSocket daemon client
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let (browser_handle, browser_event_rx) = {
+            let (h, rx) = browser::spawn_browser_engine(cc.egui_ctx.clone());
+            (Some(h), Some(rx))
+        };
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let (browser_handle, browser_event_rx): (
+            Option<browser::BrowserHandle>,
+            Option<crossbeam_channel::Receiver<browser::BrowserEvent>>,
+        ) = (None, None);
+
+        let client = spawn_daemon_client(
+            daemon_url.clone(),
+            password.clone(),
+            cc.egui_ctx.clone(),
+            browser_handle.clone(),
+        );
         startup_perf::mark("after_daemon_spawn");
 
         let mut state = AppState::new(
@@ -199,6 +224,7 @@ impl PaseoApp {
             Some(client),
             config,
         );
+        state.attach_browser(browser_handle, browser_event_rx);
         state.build_time = build_time;
         // 5. Apply exact Paseo theme palette + fastframe-ui look
         state.sync_theme(&cc.egui_ctx);
@@ -217,21 +243,19 @@ impl PaseoApp {
             state.show_toast("Updated");
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
-        state.frame_stats.gpu = cc
-            .wgpu_render_state
-            .as_ref()
-            .map(|render| {
-                ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
-                let card = render.adapter.get_info();
-                format!("{}, {:?}", card.name, card.backend)
-            })
-            .or_else(|| {
-                cc.gl.as_ref().map(|gl| {
-                    use eframe::glow::HasContext as _;
-                    let renderer = unsafe { gl.get_parameter_string(eframe::glow::RENDERER) };
-                    format!("{renderer}, OpenGL")
-                })
+        state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
+            ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
+            let card = render.adapter.get_info();
+            format!("{}, {:?}", card.name, card.backend)
+        });
+        #[cfg(not(target_os = "ios"))]
+        if state.frame_stats.gpu.is_none() {
+            state.frame_stats.gpu = cc.gl.as_ref().map(|gl| {
+                use eframe::glow::HasContext as _;
+                let renderer = unsafe { gl.get_parameter_string(eframe::glow::RENDERER) };
+                format!("{renderer}, OpenGL")
             });
+        }
         // Promote ONLY the UI thread to SCHED_RR after eframe/GPU driver threads have spawned
         // so typing, navigation, and scrolling preempt normal workloads even under load 500+.
         perf::promote_ui_thread_realtime();
@@ -304,6 +328,11 @@ impl eframe::App for PaseoApp {
         mac_menu::drain(ctx, input);
     }
 
+    #[cfg(target_os = "ios")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        ios_host::update_insets(input);
+    }
+
     /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
     /// then most of all.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -320,6 +349,9 @@ impl eframe::App for PaseoApp {
             startup_perf::mark("first_ui_start");
         }
         self.shown_at = Some(ui.input(|i| i.time));
+        #[cfg(target_os = "ios")]
+        ios_host::poll(&mut self.state);
+        #[cfg(not(target_os = "ios"))]
         self.poll_deferred_startup();
         if self.ctx.current_pass_index() == 0 {
             let now = self.state.start_instant.elapsed().as_secs_f64();
@@ -328,6 +360,7 @@ impl eframe::App for PaseoApp {
             stats.begin_frame(now, perf::cpu_time(), previous);
         }
         ui::render_app(ui, &mut self.state);
+        #[cfg(not(target_os = "ios"))]
         self.poll_update();
         if let Some(session) = &mut self.session
             && !self.state.scrolling.is_active()
@@ -340,6 +373,7 @@ impl eframe::App for PaseoApp {
             if startup_perf::is_enabled() {
                 let bench_startup = self.bench_startup;
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0));
+                #[cfg(not(target_os = "ios"))]
                 let cb = if self.uses_wgpu {
                     eframe::egui_wgpu::Callback::new_paint_callback(
                         rect,
@@ -358,6 +392,11 @@ impl eframe::App for PaseoApp {
                         )),
                     }
                 };
+                #[cfg(target_os = "ios")]
+                let cb = eframe::egui_wgpu::Callback::new_paint_callback(
+                    rect,
+                    WgpuDrawProbe { bench_startup },
+                );
                 self.ctx.debug_painter().add(cb);
             }
             if self.bench_startup {
@@ -369,7 +408,9 @@ impl eframe::App for PaseoApp {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.state.shutdown_browser();
         self.wayland_dnd_guard = None;
         if self.bench_startup {
             startup_perf::mark("first_frame_swapped_exit");
@@ -449,6 +490,7 @@ fn parse_args() -> CliArgs {
             "--renderer" => {
                 if let Some(v) = args.next() {
                     renderer = match v.to_ascii_lowercase().as_str() {
+                        #[cfg(not(target_os = "ios"))]
                         "glow" | "gl" | "opengl" => Some(eframe::Renderer::Glow),
                         "wgpu" | "vulkan" => Some(eframe::Renderer::Wgpu),
                         _ => None,
@@ -484,7 +526,7 @@ fn parse_args() -> CliArgs {
 /// Smoke-tests the live Paseo daemon WebSocket handshake, agent listing, and provider snapshot.
 fn run_daemon_smoke_test(url: String, password: Option<String>) {
     let ctx = egui::Context::default();
-    let handle = spawn_daemon_client(url.clone(), password, ctx);
+    let handle = spawn_daemon_client(url.clone(), password, ctx, None);
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     let mut connected = None;
     let mut agents_count = None;

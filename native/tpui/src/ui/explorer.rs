@@ -76,9 +76,19 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
                 scroll_with_key(ui, ui.available_height(), can_scroll);
             }
             match state.explorer.active_tab {
-                ExplorerTab::Files => show_files_tab(ui, state),
-                ExplorerTab::Changes => show_changes_tab(ui, state),
-                ExplorerTab::Terminals => show_terminals_tab(ui, state),
+                ExplorerTab::Files => {
+                    state.sync_browser_screencast(false);
+                    show_files_tab(ui, state);
+                }
+                ExplorerTab::Changes => {
+                    state.sync_browser_screencast(false);
+                    show_changes_tab(ui, state);
+                }
+                ExplorerTab::Terminals => {
+                    state.sync_browser_screencast(false);
+                    show_terminals_tab(ui, state);
+                }
+                ExplorerTab::Browser => crate::ui::browser::show_browser_tab(ui, state),
             }
         });
 }
@@ -102,11 +112,13 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     // The rule continues the top edge of the page beside it.
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
+        let browser_tabs = state.browser.tabs.len();
         let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count) in [
             (ExplorerTab::Files, "Files", 0),
             (ExplorerTab::Changes, "Changes", changes),
             (ExplorerTab::Terminals, "Terminals", 0),
+            (ExplorerTab::Browser, "Browser", browser_tabs),
         ] {
             let active = state.explorer.active_tab == tab;
             if tab_button(ui, p, &pill, label, count, active).clicked() && !active {
@@ -231,6 +243,9 @@ fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
         empty_state(ui, &p, Icon::Folder, "No workspace open", hint, None);
         return;
     }
+    if state.explorer.current_cwd.is_empty() && state.selected_directory().is_some() {
+        state.refresh_explorer_for_selected();
+    }
     let mut action = None;
     with_explorer_state(view_id(), |view| {
         sub_bar(ui, &p, sub_bar_height(), |ui| {
@@ -243,6 +258,18 @@ fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
         }
         if let Some(error) = &state.explorer.file_error {
             show_error(ui, &p, error);
+            return;
+        }
+        if !state.explorer.files_loaded && state.explorer.files.is_empty() {
+            ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
+            ui.vertical_centered(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                let time = ui.input(|i| i.time);
+                paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
+                ui.add_space(8.0);
+                ui.label(muted(&p, "Loading files"));
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
             return;
         }
         view.file_filter_cache.ensure_fresh(
@@ -284,13 +311,20 @@ fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
     match action {
         Some(FileAction::OpenDirectory(path)) => {
             with_explorer_state(view_id(), |view| view.file_filter.clear());
+            state.explorer.preview_path = None;
+            state.explorer.preview_error = None;
+            state.explorer.files_loaded = false;
             state.send_cmd(UiCommand::ListFiles { cwd, path });
         }
         Some(FileAction::Preview(path)) if is_raster_image_path(&path) => {
             state.explorer.preview_path = Some(path);
+            state.explorer.preview_error = None;
             state.explorer.preview_content.clear();
         }
-        Some(FileAction::Preview(path)) => state.send_cmd(UiCommand::ReadFile { cwd, path }),
+        Some(FileAction::Preview(path)) => {
+            state.explorer.preview_error = None;
+            state.send_cmd(UiCommand::ReadFile { cwd, path });
+        }
         None => {}
     }
 }
@@ -463,7 +497,9 @@ fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
 
     let code_size = state.config.code_font_size;
     let cwd = state.explorer.current_cwd.as_str();
-    if is_image {
+    if let Some(error) = &state.explorer.preview_error {
+        show_error(ui, &p, error);
+    } else if is_image {
         media_scroll(ui, &path, |ui, width| {
             crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width);
         });
@@ -501,6 +537,7 @@ fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
     }
     if back {
         state.explorer.preview_path = None;
+        state.explorer.preview_error = None;
     }
 }
 

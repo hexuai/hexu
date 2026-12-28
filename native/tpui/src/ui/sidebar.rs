@@ -52,79 +52,96 @@ struct ListActions {
 
 /// Renders the left sidebar from the caller's cached `tree`.
 pub fn show_left_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree) {
+    show_sidebar(ui, state, tree, false);
+}
+
+pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, full_width: bool) {
     let p = state.palette;
-    egui::Panel::left("paseo_left_sidebar")
-        .resizable(true)
-        .default_size(state.left_sidebar_width)
-        .size_range(220.0..=600.0)
-        .show_separator_line(false)
-        .frame(
-            egui::Frame::new()
-                .fill(p.surface_sidebar)
-                .inner_margin(egui::Margin {
-                    right: 1,
-                    ..egui::Margin::ZERO
-                }),
-        )
-        .show(ui, |ui| {
-            let rect = ui.max_rect();
-            state.left_sidebar_width = rect.width() + 1.0;
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let width = state.left_sidebar_width;
+    let mut body = |ui: &mut Ui| {
+        if !full_width {
+            state.left_sidebar_width = ui.max_rect().width() + 1.0;
+        }
+        let initial_view = state.active_view;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            let density = state.config.density;
-            let section_gap = density.sidebar_section_gap();
-            let compact = density == DensityPreset::Compact;
-            // One for the pages and the list, so that it can move from one to the other.
-            let pill = Pill::new(ui, egui::Id::unique("sidebar_pill"));
-            show_header(ui, state, &p);
-            ui.add_space(section_gap);
-            show_nav(ui, state, &p, &pill);
-            ui.add_space(section_gap);
-            hairline(ui, &p);
-            ui.add_space(section_gap);
-            inset(ui, |ui| {
-                let width = ui.available_width();
-                let hint = "Filter workspaces";
-                let filter = &mut state.sidebar_filter;
-                if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
-                    tree.mark_dirty();
-                }
-            });
-            ui.add_space(if compact { 2.0 } else { 6.0 });
-            // The header shows the match count, and can change the grouping.
-            tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-            show_list_header(ui, state, tree, &p);
-            ui.add_space(if compact { 0.0 } else { 2.0 });
-
-            tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-            let list = Rect::from_min_max(
-                ui.cursor().min,
-                Pos2::new(
-                    ui.max_rect().right(),
-                    ui.max_rect().bottom() - FOOTER_HEIGHT,
-                ),
-            );
-            let mut actions = ListActions::default();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-                ui.set_clip_rect(list.intersect(ui.clip_rect()));
-                if tree.rows().is_empty() {
-                    show_empty_list(ui, state, &p);
-                } else {
-                    show_list(ui, state, tree.rows(), &p, &pill, &mut actions);
-                }
-            });
-            pill.paint(ui, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
-            state.load_hovered(ui.ctx(), actions.hovered.take());
-            apply_actions(ui.ctx(), state, tree, actions);
-
-            let footer = Rect::from_min_max(
-                Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - FOOTER_HEIGHT),
-                ui.max_rect().max,
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-                show_footer(ui, state, &p);
-            });
+        let density = state.config.density;
+        let section_gap = density.sidebar_section_gap();
+        let compact = density == DensityPreset::Compact;
+        // One for the pages and the list, so that it can move from one to the other.
+        let pill = Pill::new(ui, egui::Id::unique("sidebar_pill"));
+        show_header(ui, state, &p);
+        ui.add_space(section_gap);
+        show_nav(ui, state, &p, &pill);
+        ui.add_space(section_gap);
+        hairline(ui, &p);
+        ui.add_space(section_gap);
+        inset(ui, |ui| {
+            let width = ui.available_width();
+            let hint = "Filter workspaces";
+            let filter = &mut state.sidebar_filter;
+            if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
+                tree.mark_dirty();
+            }
         });
+        ui.add_space(if compact { 2.0 } else { 6.0 });
+        // The header shows the match count, and can change the grouping.
+        tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
+        show_list_header(ui, state, tree, &p);
+        ui.add_space(if compact { 0.0 } else { 2.0 });
+
+        tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
+        let list = Rect::from_min_max(
+            ui.cursor().min,
+            Pos2::new(
+                ui.max_rect().right(),
+                ui.max_rect().bottom() - FOOTER_HEIGHT,
+            ),
+        );
+        let mut actions = ListActions::default();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            ui.set_clip_rect(list.intersect(ui.clip_rect()));
+            if tree.rows().is_empty() {
+                show_empty_list(ui, state, &p);
+            } else {
+                show_list(ui, state, tree.rows(), &p, &pill, &mut actions);
+            }
+        });
+        pill.paint(ui, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
+        state.load_hovered(ui.ctx(), actions.hovered.take());
+        let open = actions.open_agent.is_some() || actions.open_workspace.is_some();
+        apply_actions(ui.ctx(), state, tree, actions);
+
+        let footer = Rect::from_min_max(
+            Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - FOOTER_HEIGHT),
+            ui.max_rect().max,
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+            show_footer(ui, state, &p);
+        });
+        if full_width && (open || state.active_view != initial_view) {
+            state.show_left_sidebar = false;
+            ui.ctx().request_repaint();
+        }
+    };
+    if full_width {
+        body(ui);
+    } else {
+        egui::Panel::left("paseo_left_sidebar")
+            .resizable(true)
+            .default_size(width)
+            .size_range(220.0..=600.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface_sidebar)
+                    .inner_margin(egui::Margin {
+                        right: 1,
+                        ..egui::Margin::ZERO
+                    }),
+            )
+            .show(ui, body);
+    }
 }
 
 /// Lays `content` out with the sidebar's side margins.
@@ -1145,7 +1162,10 @@ fn draw_workspace_row(
             let label = format!("Open {} {}", pull.noun().to_lowercase(), pull.name());
             let row = MenuRow { icon: Some(Icon::ExternalLink), label: &label, ..Default::default() };
             if menu_row(ui, p, row).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
+                if let Err(err) = crate::browser::open_external_url(&pull.url) {
+                    log::warn!("failed to open pull request link: {err}");
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
+                }
             }
         }
         menu_separator(ui, p);

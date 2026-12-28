@@ -392,15 +392,24 @@ pub struct CachedMarkdown {
     pub source: String,
     blocks: Vec<MdBlock>,
     parsed_len: usize,
+    settled: Settled,
+}
+
+/// Byte and block counts for a prefix that survives appends.
+///
+/// A closed top-level [CommonMark](https://spec.commonmark.org/0.31.2/#phase-1-block-structure)
+/// block stays closed once the next block's opening lines are complete. Reference
+/// definitions can change earlier blocks and require re-parsing the whole document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Settled {
+    len: usize,
+    blocks: usize,
 }
 
 impl CachedMarkdown {
     pub fn from_text(text: String) -> Self {
-        Self {
-            blocks: parse_markdown(&text),
-            parsed_len: text.len(),
-            source: text,
-        }
+        let Parsed { blocks, settled, .. } = parse_markdown(&text);
+        Self { blocks, parsed_len: text.len(), source: text, settled }
     }
 
     pub fn append(&mut self, delta: &str) {
@@ -423,7 +432,7 @@ impl CachedMarkdown {
         let blocks = if self.parsed_len == self.source.len() {
             &self.blocks
         } else {
-            parsed = parse_markdown(&self.source);
+            parsed = parse_markdown(&self.source).blocks;
             &parsed
         };
         let mut out = String::new();
@@ -456,28 +465,30 @@ impl CachedMarkdown {
 
     fn ensure_parsed(&mut self) {
         if self.parsed_len != self.source.len() {
-            let mut blocks = parse_markdown(&self.source);
-            let old_blocks = std::mem::take(&mut self.blocks);
-            let last = blocks.len().saturating_sub(1);
-            for (i, (block, mut old)) in blocks.iter_mut().zip(old_blocks).enumerate() {
+            let mut kept = self.settled;
+            let mut parsed = parse_markdown(&self.source[kept.len..]);
+            if parsed.has_definitions && kept.len > 0 {
+                kept = Settled::default();
+                parsed = parse_markdown(&self.source);
+            }
+            let old_blocks = self.blocks.split_off(kept.blocks);
+            let last = parsed.blocks.len().saturating_sub(1);
+            for (i, (block, mut old)) in parsed.blocks.iter_mut().zip(old_blocks).enumerate() {
                 block.height = old.height;
+                if let (BlockKind::Table { rows: new_rows, .. }, BlockKind::Table { rows: old_rows, .. }) =
+                    (&mut block.kind, &mut old.kind)
+                {
+                    let cells = new_rows.iter_mut().zip(old_rows).flat_map(|(new, old)| new.iter_mut().zip(old));
+                    for (new, old) in cells.filter(|(new, old)| new.spans == old.spans) {
+                        new.cache = std::mem::take(&mut old.cache);
+                        new.natural_width = old.natural_width;
+                    }
+                }
                 if block.indent == old.indent
                     && block.quoted == old.quoted
                     && block_kind_eq(&block.kind, &old.kind)
                 {
                     block.cache = old.cache;
-                    if let (
-                        BlockKind::Table { rows: new_rows, .. },
-                        BlockKind::Table { rows: old_rows, .. },
-                    ) = (&mut block.kind, &mut old.kind)
-                    {
-                        for (nr, or) in new_rows.iter_mut().zip(old_rows.iter_mut()) {
-                            for (nc, oc) in nr.iter_mut().zip(or.iter_mut()) {
-                                nc.cache = std::mem::take(&mut oc.cache);
-                                nc.natural_width = oc.natural_width;
-                            }
-                        }
-                    }
                     if i < last {
                         block.cache.grows = false;
                         block.cache.lines = None;
@@ -492,8 +503,12 @@ impl CachedMarkdown {
                     block.cache.grow_from(old.cache);
                 }
             }
-            self.blocks = blocks;
+            self.blocks.append(&mut parsed.blocks);
             self.parsed_len = self.source.len();
+            self.settled = Settled {
+                len: kept.len + parsed.settled.len,
+                blocks: kept.blocks + parsed.settled.blocks,
+            };
         }
     }
 
@@ -581,9 +596,9 @@ impl MdBlock {
 
     /// The matches that [`find::mark`] gets to see when the block is drawn.
     fn count_matches(&self, needle: &[char]) -> usize {
-        let in_spans = |spans: &[InlineSpan]| {
-            let text: String = spans.iter().map(InlineSpan::text).collect();
-            find::count(&text, needle)
+        let in_spans = |spans: &[InlineSpan]| match spans {
+            [span] => find::count(span.text(), needle),
+            _ => find::count(&spans.iter().map(InlineSpan::text).collect::<String>(), needle),
         };
         match &self.kind {
             BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => {
@@ -822,7 +837,10 @@ fn inline_text(ui: &mut Ui, p: &Palette, galley: Arc<Galley>, spans: &[InlineSpa
     };
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     if resp.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        if let Err(err) = crate::browser::open_external_url(url) {
+            log::warn!("failed to open markdown link {url}: {err}");
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
     }
     // A tooltip is placed by `interact_rect`.
     let link = Response {
@@ -1324,7 +1342,7 @@ const LIST_INDENT_EMS: f32 = 1.5;
 
 /// The first paragraph, heading or list item of `source`, without its markup.
 pub fn first_text(source: &str) -> Option<String> {
-    parse_markdown(source).iter().find_map(|block| {
+    parse_markdown(source).blocks.iter().find_map(|block| {
         let (BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. }) =
             &block.kind
         else {
@@ -1335,7 +1353,13 @@ pub fn first_text(source: &str) -> Option<String> {
     })
 }
 
-fn parse_markdown(input: &str) -> Vec<MdBlock> {
+struct Parsed {
+    blocks: Vec<MdBlock>,
+    settled: Settled,
+    has_definitions: bool,
+}
+
+fn parse_markdown(input: &str) -> Parsed {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = BlockBuilder::default();
     let mut code: Option<(String, String)> = None; // (language, text)
@@ -1346,7 +1370,22 @@ fn parse_markdown(input: &str) -> Vec<MdBlock> {
     let mut image: Option<(String, String)> = None; // (src, alt)
     let mut table: Option<(Vec<Alignment>, Vec<Vec<TableCell>>)> = None;
 
-    for event in Parser::new_ext(input, opts) {
+    let parser = Parser::new_ext(input, opts);
+    let has_definitions = parser.reference_definitions().iter().next().is_some();
+    let mut settled = Settled::default();
+    // Two complete lines follow the start of a block up to here.
+    let certain = input.rmatch_indices('\n').nth(1).map_or(0, |(at, _)| at);
+    let mut depth = 0_usize;
+    for (event, range) in parser.into_offset_iter() {
+        if depth == 0 && range.start <= certain && !has_definitions && out.spans.is_empty() {
+            let line = input[..range.start].trim_end_matches([' ', '\t']);
+            settled = Settled { len: line.len(), blocks: out.blocks.len() };
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
         match event {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
@@ -1499,7 +1538,7 @@ fn parse_markdown(input: &str) -> Vec<MdBlock> {
         }
     }
     out.flush();
-    out.blocks
+    Parsed { blocks: out.blocks, settled, has_definitions }
 }
 
 /// Makes links of the web addresses written out in plain text.
@@ -1733,7 +1772,7 @@ mod tests {
     #[test]
     fn web_addresses_in_text_are_links() {
         let linked = |source: &str| {
-            let blocks = parse_markdown(source);
+            let blocks = parse_markdown(source).blocks;
             let BlockKind::Paragraph { spans } = &blocks[0].kind else {
                 panic!("expected a paragraph");
             };
@@ -1773,9 +1812,62 @@ mod tests {
         assert!(parts.windows(2).all(|p| p[0].0.bottom() <= p[1].0.top()));
     }
 
+    #[test]
+    fn a_streamed_document_reads_like_the_whole() {
+        const PARTS: &[&str] = &[
+            "\n", "\n", "\n", "\n\n", "\n\n", " ", "  ", "    ", "\t", "\r\n", "a", "word ", "b c", "1", "2", "10", ". ", ") ",
+            "-", "- ", "* ", "+ ", "1. ", "2. ", "- [ ] ", "- [x] ", "#", "# ", "### ", "=", "===", "---", "***", "> ", ">", "```", "```rust\n",
+            "~~~", "`", "``", "**", "*", "_", "~~", "|", "| a | b |\n", "|---|---|\n", "| 1 | 2 |\n", ":-:", "[", "]", "[a]", "[a]: ", "(", ")",
+            "[x](http://y.z)", "![i](j.png)", "http://a.b/c", "<", "<div>", "</div>", "<!--", "-->", "<b>", "&amp;", "\\", "é", "—",
+        ];
+        let documents = std::env::var("TPUI_FUZZ").map_or(2_000, |n| n.parse().expect("a number"));
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as usize % below
+        };
+        let mut settled = 0;
+        for _ in 0..documents {
+            let mut md = CachedMarkdown::default();
+            for _ in 0..2 + next(40) {
+                md.append(PARTS[next(PARTS.len())]);
+                md.ensure_parsed();
+                let whole = parse_markdown(&md.source).blocks;
+                let same = whole.len() == md.blocks.len()
+                    && whole.iter().zip(&md.blocks).all(|(a, b)| {
+                        a.indent == b.indent && a.quoted == b.quoted && block_kind_eq(&a.kind, &b.kind)
+                    });
+                assert!(same, "{:?}\nwhole: {whole:#?}\nstreamed: {:#?}", md.source, md.blocks);
+            }
+            settled += usize::from(md.settled.blocks > 0);
+        }
+        assert!(settled > documents / 4, "only {settled} of {documents} documents settled");
+    }
+
+    #[test]
+    fn a_growing_table_keeps_the_layout_of_its_cells() {
+        let mut md = CachedMarkdown::from_text("| a | b |\n|---|---|\n| 1 | 2 |\n| 3".to_owned());
+        let widths = |md: &mut CachedMarkdown| {
+            let BlockKind::Table { rows, .. } = &mut md.blocks[0].kind else {
+                panic!("expected a table");
+            };
+            let key = LayoutCacheKey::new(&Palette::for_theme(crate::theme::ThemeKind::Light), 14.0);
+            let had: Vec<_> = rows.iter().flatten().map(|cell| cell.natural_width.is_some()).collect();
+            rows.iter_mut().flatten().for_each(|cell| cell.natural_width = Some((key, 1.0)));
+            had
+        };
+        widths(&mut md);
+        md.append("4 | 5 |\n");
+        md.ensure_parsed();
+        assert_eq!(widths(&mut md), [true, true, true, true, false, false]);
+    }
+
     /// Each block as `indent|kind|text`.
     fn outline(source: &str) -> Vec<String> {
         parse_markdown(source)
+            .blocks
             .iter()
             .map(|block| {
                 let (kind, text) = match &block.kind {
