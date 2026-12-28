@@ -3453,7 +3453,9 @@ mod tests {
         fs::write(solo.join("notes.txt"), "a").unwrap();
 
         let first = scan(Some(&root));
-        assert_eq!(first.consolidations.len(), 2);
+        // The scan also covers the skills in the home folder of the user.
+        let own = first.consolidations.iter().filter(|c| c.path.starts_with(&root)).count();
+        assert_eq!(own, 2);
         let fd_before = with_cache(|cache| {
             cache
                 .scans
