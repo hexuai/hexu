@@ -3156,13 +3156,6 @@ impl AotPluginHost {
             .and_then(|e| (e.status == AotLoadStatus::Loaded).then_some(e.output.as_ref()).flatten())
     }
 
-    #[cfg(test)]
-    pub(crate) fn inject_test_output(&mut self, plugin_id: &str, output: AotPluginOutput) {
-        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
-        entry.status = AotLoadStatus::Loaded;
-        entry.output = Some(Arc::new(output));
-    }
-
     /// The title that a screen had when the plugin last ran, for while it compiles again.
     pub fn last_title(&self, plugin_id: &str, screen_id: &str) -> Option<&str> {
         let output = self.entries.get(plugin_id)?.output.as_ref()?;
