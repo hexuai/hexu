@@ -1,0 +1,507 @@
+// tp's command line: the table of commands behind parsing, `tp help` and `tp schema`, and its output
+// and errors. Follows clig.dev and clispec.dev.
+import { ERRORS, fail, TpError } from "./errors.ts";
+import type { ErrorKind } from "./errors.ts";
+import { SETTINGS } from "./settings.ts";
+import { VERSION } from "./version.ts";
+
+export const REPO = "maci0/turbopaseo";
+const DOCS = `https://github.com/${REPO}#install`;
+const ISSUES = `https://github.com/${REPO}/issues`;
+
+type Arg = {
+  name: string;
+  type: string;
+  description: string;
+  short?: string;
+  required?: boolean;
+  default?: string | boolean;
+  enum?: string[];
+};
+type Type = { type: string; nullable?: boolean; enum?: string[]; fields?: Field[]; items?: Type; description?: string };
+type Field = Type & { name: string };
+type Effects = "read_only" | "idempotent" | "non_idempotent";
+type Command = {
+  name: string;
+  aliases?: string[];
+  description: string;
+  /** Further help text. */
+  notes?: string;
+  examples: string[];
+  effects: Effects;
+  args: Arg[];
+  errors: ErrorKind[];
+  output:
+    | { cardinality: "single" | "bounded"; fields: Field[] }
+    | { cardinality: "single"; schema: Record<string, unknown> }
+    | { media_type: string };
+};
+
+const HOME: Arg = { name: "--home", type: "path", description: "Paseo directory of the daemon, instead of ~/.paseo" };
+const GLOBAL: Arg[] = [
+  {
+    name: "--output",
+    short: "-o",
+    type: "string",
+    enum: ["auto", "text", "json"],
+    default: "auto",
+    description: "output format; auto is text in a terminal and JSON otherwise",
+  },
+  { name: "--json", type: "boolean", default: false, description: "same as --output json" },
+  { name: "--quiet", short: "-q", type: "boolean", default: false, description: "no progress and hints" },
+  { name: "--help", short: "-h", type: "boolean", default: false, description: "show help" },
+  { name: "--version", type: "boolean", default: false, description: "show the version of tp" },
+];
+
+const CHANGED: Field = { name: "changed", type: "boolean", description: "whether this run changed anything" };
+const integer = (name: string, description: string): Field => ({ name, type: "integer", nullable: true, description });
+const DAEMON: Field[] = [
+  { name: "running", type: "boolean" },
+  integer("pid", "null when stopped"),
+  { name: "listen", type: "string", nullable: true, description: "address and port" },
+  {
+    name: "limits",
+    type: "object",
+    nullable: true,
+    description: "limits in force, null when stopped or not on Linux; a null member is not limited",
+    fields: [
+      { name: "group", type: "string", nullable: true, description: "cgroup of the daemon" },
+      integer("memory_bytes", "for all processes of the group together"),
+      integer("memory_used_bytes", "in use by the group"),
+      integer("swap_bytes", "for the group"),
+      { name: "cpu_cores", type: "number", nullable: true },
+      integer("tasks", "processes and threads of the group"),
+      integer("process_memory_bytes", "for each process, set by ulimit"),
+    ],
+  },
+];
+const SETTING: Field[] = [
+  { name: "name", type: "string", enum: Object.keys(SETTINGS) },
+  { name: "value", type: "string" },
+  { name: "default", type: "string" },
+  { name: "description", type: "string" },
+];
+const NAME: Arg = { name: "name", type: "string", required: true, enum: Object.keys(SETTINGS), description: "setting to use" };
+const NETWORK: ErrorKind[] = ["not_found", "unavailable", "timeout", "checksum"];
+const INSTALL: ErrorKind[] = [...NETWORK, "conflict", "io", "locked"];
+const START: ErrorKind[] = ["not_found", "parse", "unsupported", "daemon", "io"];
+
+export const COMMANDS: Command[] = [
+  {
+    name: "install",
+    description: "Install the latest release, or a local tarball",
+    notes: "Does nothing if the latest release is installed. A tarball needs its .sha256 file beside it and is always unpacked.",
+    examples: ["tp install", "tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz"],
+    effects: "idempotent",
+    args: [{ name: "tarball", type: "path", description: "tarball from make dist" }],
+    errors: INSTALL,
+    output: { cardinality: "single", fields: [{ name: "tag", type: "string" }, { name: "path", type: "string" }, CHANGED] },
+  },
+  {
+    name: "update",
+    aliases: ["upgrade"],
+    description: "Update tp and Paseo to the latest release",
+    notes: "A running daemon keeps the old binary until it restarts.",
+    examples: ["tp update"],
+    effects: "idempotent",
+    args: [],
+    errors: INSTALL,
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "tag", type: "string" },
+        { name: "tp_changed", type: "boolean" },
+        { name: "paseo_changed", type: "boolean" },
+        CHANGED,
+      ],
+    },
+  },
+  {
+    name: "remove",
+    description: "Delete the installed Paseo and its link",
+    notes: "~/.paseo, tp and its settings stay. A running daemon keeps running; stop it first with: tp stop",
+    examples: ["tp remove"],
+    effects: "idempotent",
+    args: [],
+    errors: ["io", "locked"],
+    output: { cardinality: "single", fields: [{ name: "path", type: "string" }, CHANGED] },
+  },
+  {
+    name: "status",
+    description: "Show what is installed, the daemon and its limits",
+    examples: ["tp status", "tp status --json | jq .daemon.limits"],
+    effects: "read_only",
+    args: [HOME],
+    errors: ["daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "tp_version", type: "string" },
+        { name: "tag", type: "string", nullable: true, description: "null when Paseo is not installed" },
+        { name: "path", type: "string", nullable: true },
+        { name: "link", type: "string", description: "command that tp manages" },
+        { name: "link_target", type: "string", nullable: true },
+        { name: "daemon", type: "object", nullable: true, fields: DAEMON },
+      ],
+    },
+  },
+  {
+    name: "start",
+    description: "Start the daemon within the limits of tp config",
+    notes: "A daemon that runs already keeps its limits. The limits cover its agents, terminals and scripts too. They need Linux.",
+    examples: ["tp start", "tp start --home ~/.paseo-test"],
+    effects: "idempotent",
+    args: [HOME],
+    errors: START,
+    output: { cardinality: "single", fields: [...DAEMON, CHANGED] },
+  },
+  {
+    name: "stop",
+    description: "Stop the daemon with its agents and terminals",
+    examples: ["tp stop"],
+    effects: "idempotent",
+    args: [HOME],
+    errors: ["not_found", "daemon", "io"],
+    output: { cardinality: "single", fields: [...DAEMON, CHANGED] },
+  },
+  {
+    name: "restart",
+    description: "Stop the daemon with its agents and terminals, and start it again",
+    notes: "Applies changed limits. Each run stops the agents again, so check tp status before repeating it. To keep terminals and the old limits, use: paseo daemon restart",
+    examples: ["tp restart"],
+    effects: "non_idempotent",
+    args: [HOME],
+    errors: [...START, "conflict"],
+    output: { cardinality: "single", fields: [...DAEMON, CHANGED] },
+  },
+  {
+    name: "config list",
+    aliases: ["config"],
+    description: "Show the limits for the daemon",
+    examples: ["tp config"],
+    effects: "read_only",
+    args: [],
+    errors: ["parse", "io"],
+    output: { cardinality: "bounded", fields: SETTING },
+  },
+  {
+    name: "config get",
+    description: "Show one setting",
+    examples: ["tp config get memory"],
+    effects: "read_only",
+    args: [NAME],
+    errors: ["parse", "io"],
+    output: { cardinality: "single", fields: SETTING },
+  },
+  {
+    name: "config set",
+    description: "Change a setting",
+    notes: "Takes effect when the daemon starts.",
+    examples: ["tp config set memory 16G", "tp config set memory 50%", "tp config set swap 0"],
+    effects: "idempotent",
+    args: [NAME, { name: "value", type: "string", required: true, description: "see tp config for the values" }],
+    errors: ["parse", "io"],
+    output: { cardinality: "single", fields: [...SETTING, CHANGED] },
+  },
+  {
+    name: "config unset",
+    description: "Return a setting to its default",
+    examples: ["tp config unset memory"],
+    effects: "idempotent",
+    args: [NAME],
+    errors: ["parse", "io"],
+    output: { cardinality: "single", fields: [...SETTING, CHANGED] },
+  },
+  {
+    name: "schema",
+    description: "Describe all commands as JSON, for scripts and agents",
+    examples: ["tp schema", "tp schema config set"],
+    effects: "read_only",
+    args: [{ name: "command", type: "string[]", description: "only this command, or those below it" }],
+    errors: [],
+    output: { cardinality: "single", schema: { $ref: "https://clispec.dev/schema/v0.2.json" } },
+  },
+  {
+    name: "help",
+    description: "Show help for tp or a command",
+    examples: ["tp help start"],
+    effects: "read_only",
+    args: [{ name: "command", type: "string[]", description: "command to explain" }],
+    errors: [],
+    output: { media_type: "text/plain" },
+  },
+];
+
+/** A clispec v0.2 document. It also carries the keys that v0.3, not final yet, adds. */
+export function schema(path: string[]): unknown {
+  const wanted = path.join(" ");
+  const commands = COMMANDS.filter(
+    ({ name }) => wanted === "" || name === wanted || name.startsWith(`${wanted} `) || name === find(path)?.command.name,
+  );
+  if (commands.length === 0) unknownCommand(wanted);
+  return {
+    clispec: "0.2",
+    name: "tp",
+    version: VERSION,
+    description: "Installs the native Paseo of turbopaseo and runs its daemon.",
+    output: { tty: "text", piped: "json" },
+    command_layout: "flat",
+    global_args: GLOBAL,
+    commands: commands.map(({ name, aliases, description, notes, effects, args, errors, output }) => ({
+      name,
+      ...(aliases && { aliases }),
+      description: notes === undefined ? `${description}.` : `${description}. ${notes}`,
+      effects,
+      mutating: effects !== "read_only",
+      args,
+      errors: [...errors, "usage", "internal"],
+      ...("media_type" in output
+        ? { output_kind: "opaque", media_type: output.media_type }
+        : "schema" in output
+          ? { cardinality: output.cardinality, stdout_schema: output.schema }
+          : { cardinality: output.cardinality, output_fields: output.fields }),
+    })),
+    errors: Object.entries(ERRORS).map(([kind, error]) => ({ kind, ...error })),
+  };
+}
+
+function usageOf(command: Command): string {
+  const options = command.args.some(({ name }) => name.startsWith("-")) ? " [options]" : "";
+  const positionals = command.args
+    .filter(({ name }) => !name.startsWith("-"))
+    .map(({ name, required, type }) => ` ${required ? `<${name}>` : `[${name}]`}${type.endsWith("[]") ? "..." : ""}`);
+  return `tp ${command.name}${positionals.join("")}${options}`;
+}
+
+function table(rows: string[][]): string {
+  const width = Math.max(...rows.map(([first]) => first.length));
+  return rows.map(([first, second]) => `  ${first.padEnd(width)}  ${second}`).join("\n");
+}
+
+function optionRows(args: Arg[]): string[][] {
+  return args.map(({ name, short, type, description, enum: values }) => {
+    const value = type === "boolean" ? "" : values !== undefined ? ` <${values.join("|")}>` : ` <${type}>`;
+    return [`${short === undefined ? "    " : `${short}, `}${name}${value}`, description];
+  });
+}
+
+export function help(path: string[], prefix: string): string {
+  if (path.length > 0) {
+    const group = COMMANDS.filter(({ name }) => name.startsWith(`${path.join(" ")} `));
+    if (group.length > 0) {
+      return `COMMANDS\n${table(group.map((member) => [usageOf(member), member.description]))}\n\nHelp for one: tp help ${group[0].name}`;
+    }
+    const command = find(path)?.command;
+    if (command === undefined) unknownCommand(path.join(" "));
+    const positionals = command.args.filter(({ name }) => !name.startsWith("-"));
+    const options = command.args.filter(({ name }) => name.startsWith("-"));
+    return [
+      `${command.description}.${command.notes === undefined ? "" : ` ${command.notes}`}`,
+      `USAGE\n  ${usageOf(command)}`,
+      `EXAMPLES\n${command.examples.map((example) => `  ${example}`).join("\n")}`,
+      positionals.length > 0 &&
+        `ARGUMENTS\n${table(positionals.map(({ name, description, enum: values }) => [name, values ? `${description}: ${values.join(", ")}` : description]))}`,
+      `OPTIONS\n${table(optionRows([...options, ...GLOBAL]))}`,
+      command.aliases !== undefined && `ALSO\n  ${command.aliases.map((alias) => `tp ${alias}`).join(", ")}`,
+    ]
+      .filter((part) => part !== false)
+      .join("\n\n");
+  }
+  return [
+    "tp installs the native Paseo of turbopaseo and runs its daemon.",
+    "USAGE\n  tp <command> [options]",
+    `EXAMPLES\n${table([
+      ["tp install", "install the latest release"],
+      ["tp start", "start the daemon"],
+      ["tp config set memory 16G", "limit its memory"],
+    ])}`,
+    `COMMANDS\n${table(COMMANDS.map(({ name, aliases, description }) => [[name, ...(name === "update" ? (aliases ?? []) : [])].join(", "), description]))}`,
+    `OPTIONS\n${table(optionRows(GLOBAL))}`,
+    `ENVIRONMENT\n${table([
+      ["TP_PREFIX", `where to install, now ${prefix}`],
+      ["TP_DEBUG", "set to 1 for the stack trace of an error"],
+    ])}`,
+    `Help for a command: tp help <command>\nDocs: ${DOCS}\nIssues: ${ISSUES}`,
+  ].join("\n\n");
+}
+
+/** The command that the words start with, and the words after it. */
+function find(words: string[]): { command: Command; rest: string[] } | undefined {
+  for (const length of [2, 1]) {
+    if (words.length < length) continue;
+    const name = words.slice(0, length).join(" ");
+    const command = COMMANDS.find((candidate) => candidate.name === name || candidate.aliases?.includes(name));
+    if (command !== undefined) return { command, rest: words.slice(length) };
+  }
+  return undefined;
+}
+
+function distance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next.push(Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
+
+function closest(word: string, known: string[]): string | undefined {
+  const longer = known.filter((name) => word.length > 1 && name.startsWith(word));
+  if (longer.length === 1) return longer[0];
+  const [best] = known.map((name) => ({ name, far: distance(word, name) })).sort((a, b) => a.far - b.far);
+  return best !== undefined && best.far <= Math.max(1, Math.floor(word.length / 3)) ? best.name : undefined;
+}
+
+function unknownCommand(words: string): never {
+  const guess = closest(words, COMMANDS.flatMap(({ name, aliases }) => [name, ...(aliases ?? [])]));
+  fail("usage", `unknown command "${words}"`, guess === undefined ? "see: tp help" : `did you mean: tp ${guess}`);
+}
+
+export type Invocation = {
+  command: string;
+  args: Record<string, string | undefined>;
+  words: string[];
+};
+
+let format: "text" | "json" = process.stdout.isTTY ? "text" : "json";
+let quiet = false;
+
+/** Reads the arguments, in any order, and sets the output format before anything can fail. */
+export function parse(argv: string[]): Invocation {
+  for (const [index, arg] of argv.entries()) {
+    const chosen = arg === "--json" ? "json" : (/^(?:-o=?|--output=)(text|json)$/.exec(arg)?.[1] ?? (["-o", "--output"].includes(argv[index - 1]) ? arg : ""));
+    if (chosen === "text" || chosen === "json") format = chosen;
+  }
+  const words: string[] = [];
+  const options: Record<string, string> = {};
+  const known = [...GLOBAL, HOME];
+  let onlyWords = false;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (onlyWords || arg === "-" || !arg.startsWith("-")) {
+      words.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      onlyWords = true;
+      continue;
+    }
+    const equals = arg.indexOf("=");
+    let name = equals < 0 ? arg : arg.slice(0, equals);
+    let value = equals < 0 ? undefined : arg.slice(equals + 1);
+    if (/^-o[a-z]+$/.test(name)) [name, value] = ["-o", name.slice(2)];
+    const option = known.find((candidate) => candidate.name === name || candidate.short === name);
+    if (option === undefined) {
+      const guess = closest(name, known.map((candidate) => candidate.name));
+      fail("usage", `unknown option ${name}`, guess === undefined ? "see: tp help" : `did you mean: ${guess}`);
+    }
+    if (option.type === "boolean") {
+      if (value !== undefined) fail("usage", `${name} takes no value`);
+      options[option.name] = "true";
+      continue;
+    }
+    value ??= argv[++index];
+    if (value === undefined || value === "") fail("usage", `${name} needs a value`);
+    if (option.enum !== undefined && !option.enum.includes(value)) {
+      fail("usage", `${name} is ${option.enum.join(", ")}, not "${value}"`);
+    }
+    options[option.name] = value;
+  }
+  quiet = options["--quiet"] === "true";
+  if (options["--version"]) return { command: "version", args: {}, words: [] };
+  if (words.length === 0) return { command: "help", args: {}, words: [] };
+  if (options["--help"]) return { command: "help", args: {}, words: helpTopic(words) };
+  const found = find(words);
+  if (found === undefined) unknownCommand(words.join(" "));
+  const { command, rest } = found;
+  // `tp config memory`: the bare group is a command only without more words.
+  if (rest.length > 0 && command.aliases?.includes(words[0]) && COMMANDS.some(({ name }) => name.startsWith(`${words[0]} `))) {
+    const [group, name, value] = words;
+    if (SETTINGS[name] !== undefined) {
+      fail("usage", `unknown command "${group} ${name}"`, `did you mean: tp config ${value === undefined ? `get ${name}` : `set ${name} ${value}`}`);
+    }
+    unknownCommand(`${group} ${name}`);
+  }
+  if (command.name === "help" || command.name === "schema") return { command: command.name, args: {}, words: rest };
+  const args: Record<string, string | undefined> = {};
+  const positionals = command.args.filter(({ name }) => !name.startsWith("-"));
+  for (const [index, { name, required }] of positionals.entries()) {
+    if (rest[index] === undefined && required) fail("usage", `missing <${name}>`, `usage: ${usageOf(command)}`);
+    args[name] = rest[index];
+  }
+  if (rest.length > positionals.length) {
+    fail("usage", `unexpected argument "${rest[positionals.length]}"`, `usage: ${usageOf(command)}`);
+  }
+  if (options["--home"] !== undefined && !command.args.includes(HOME)) {
+    fail("usage", `tp ${command.name} takes no --home`, `usage: ${usageOf(command)}`);
+  }
+  args.home = options["--home"];
+  return { command: command.name, args, words: [] };
+}
+
+/** The command in `tp start --help`, whatever arguments follow it. */
+function helpTopic(words: string[]): string[] {
+  const found = find(words);
+  if (found === undefined || found.command.aliases?.includes(words.join(" "))) return words;
+  return found.command.name === "help" ? found.rest : found.command.name.split(" ");
+}
+
+export function checkSetting(name: string): void {
+  if (SETTINGS[name] !== undefined) return;
+  const guess = closest(name, Object.keys(SETTINGS));
+  const names = Object.keys(SETTINGS).join(", ");
+  fail("usage", `unknown setting "${name}"`, guess === undefined ? `settings: ${names}` : `did you mean: ${guess}`);
+}
+
+/** The result of a command, on stdout. */
+export function result(data: unknown, text: string): void {
+  console.log(format === "json" ? JSON.stringify(data) : text);
+}
+
+/** Progress and hints, on stderr. */
+export function note(text: string): void {
+  if (!quiet) console.error(text);
+}
+
+/** Something that limits what the user asked for, shown with --quiet too. */
+export function warn(text: string): void {
+  console.error(`tp: ${text}`);
+}
+
+/** Percentages in a terminal, on one line. Undefined where nobody watches. */
+export function progress(label: string, total: number): ((done: number) => void) | undefined {
+  if (quiet || !process.stderr.isTTY || !(total > 0)) return undefined;
+  let shown = -1;
+  return (done) => {
+    const percent = Math.floor((done / total) * 100);
+    if (percent === shown) return;
+    shown = percent;
+    process.stderr.write(`\r${label} ${percent}%${done >= total ? "\n" : ""}`);
+  };
+}
+
+/** Reports an error in the selected format and exits with the code of its kind. */
+export function report(error: unknown): never {
+  const known = toTpError(error);
+  const { kind, message, hint } = known;
+  if (process.env.TP_DEBUG && error instanceof Error) console.error(error.stack);
+  if (format === "json") console.error(JSON.stringify({ error: { kind, message, ...(hint !== undefined && { hint }) } }));
+  else {
+    console.error(`tp: ${message}`);
+    if (hint !== undefined) console.error(hint);
+  }
+  process.exit(ERRORS[kind].exit_code);
+}
+
+function toTpError(error: unknown): TpError {
+  if (error instanceof TpError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: unknown } | undefined)?.code;
+  if (code === "EACCES" || code === "EPERM") return new TpError("io", message, "check who owns the path");
+  if (code === "ENOSPC") return new TpError("io", message, "free some disk space");
+  if (typeof code === "string" && /^E[A-Z]+$/.test(code)) return new TpError("io", message);
+  return new TpError("internal", message, `run it again with TP_DEBUG=1 and report the output: ${ISSUES}`);
+}

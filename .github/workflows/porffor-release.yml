@@ -149,6 +149,7 @@ jobs:
           make porffor-pty-check
           make porffor-deps
           make dist
+          make tp-check
       - name: Verify the installed archive
         id: archive_verification
         shell: bash

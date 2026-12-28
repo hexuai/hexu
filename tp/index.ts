@@ -15,14 +15,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
-import { configure, fail, restart, showDaemon, start, stop } from "./daemon.ts";
+import { basename, dirname, join } from "node:path";
+import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
+import type { Invocation } from "./cli.ts";
+import { daemonStatus, daemonText, restart, start, stop } from "./daemon.ts";
+import { fail } from "./errors.ts";
+import { CONFIG, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
+import { VERSION } from "./version.ts";
 
-const REPO = "maci0/turbopaseo";
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
 // mirror or a test server can stand in.
 const RELEASES = `${process.env.TP_GITHUB ?? "https://github.com"}/${REPO}/releases`;
 const PREFIX = process.env.TP_PREFIX ?? join(homedir(), ".local");
+/** Without data for this long a download fails. */
+const STALL_MS = 30_000;
 const OPT = join(PREFIX, "opt", "turbopaseo");
 const BIN = join(PREFIX, "bin");
 const IS_WIN = process.platform === "win32";
@@ -30,18 +36,27 @@ const EXE = IS_WIN ? ".exe" : "";
 const OS_NAME = IS_WIN ? "windows" : process.platform;
 const HOST = `${OS_NAME}-${process.arch}`;
 
-async function get(url: string): Promise<Response> {
-  const response = await fetch(url, { headers: { "user-agent": "tp" } });
-  if (!response.ok) fail(`${url}: HTTP ${response.status}`);
+/** Fetches a page or file. The signal ends it if the server does not answer in time. */
+async function get(url: string, redirect: "follow" | "manual" = "follow", signal = AbortSignal.timeout(STALL_MS)): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(url, { headers: { "user-agent": "tp" }, redirect, signal });
+  } catch (error) {
+    if ((error as Error).name === "TimeoutError" || signal.aborted) fail("timeout", `${url}: no answer`, "try again");
+    const code = (error as { cause?: { code?: string } }).cause?.code;
+    fail("unavailable", `cannot reach ${new URL(url).host}${code === undefined ? "" : ` (${code})`}`, "check the network and try again");
+  }
+  if (response.status === 404) fail("not_found", `${url} does not exist`);
+  if (response.status >= 400) fail("unavailable", `${url}: HTTP ${response.status}`, "try again later");
   return response;
 }
 
 /** The tag that the latest release page redirects to. */
 async function latestTag(): Promise<string> {
   const url = `${RELEASES}/latest`;
-  const response = await fetch(url, { headers: { "user-agent": "tp" }, redirect: "manual" });
+  const response = await get(url, "manual");
   const tag = /\/releases\/tag\/([\w.-]+)$/.exec(response.headers.get("location") ?? "")?.[1];
-  if (tag === undefined) fail(`${url}: no release found (HTTP ${response.status})`);
+  if (tag === undefined) fail("not_found", `${url}: no release found (HTTP ${response.status})`);
   return tag;
 }
 
@@ -58,8 +73,33 @@ function sha256(bytes: Uint8Array): string {
 async function download(tag: string, name: string): Promise<Uint8Array> {
   const url = `${RELEASES}/download/${tag}/${name}`;
   const expected = (await (await get(`${url}.sha256`)).text()).split(/\s/)[0];
-  const bytes = new Uint8Array(await (await get(url)).arrayBuffer());
-  if (sha256(bytes) !== expected) fail(`checksum mismatch for ${name}`);
+  const stall = new AbortController();
+  let timer = setTimeout(() => stall.abort(), STALL_MS);
+  const chunks: Uint8Array[] = [];
+  let done = 0;
+  try {
+    const response = await get(url, "follow", stall.signal);
+    const total = Number(response.headers.get("content-length"));
+    const label = `downloading ${name} from ${tag}${total > 0 ? ` (${(total / 1024 ** 2).toFixed(1)} MB)` : ""}`;
+    const show = progress(label, total);
+    if (show === undefined) note(label);
+    const reader = response.body!.getReader();
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      clearTimeout(timer);
+      timer = setTimeout(() => stall.abort(), STALL_MS);
+      chunks.push(part.value);
+      done += part.value.length;
+      show?.(done);
+    }
+  } catch (error) {
+    if (stall.signal.aborted) fail("timeout", `${url}: no data for ${STALL_MS / 1000} seconds`, "try again");
+    if (error instanceof TypeError) fail("unavailable", `${url}: the connection broke`, "try again");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  const bytes = new Uint8Array(Buffer.concat(chunks));
+  if (sha256(bytes) !== expected) fail("checksum", `checksum mismatch for ${name}`, "try again");
   return bytes;
 }
 
@@ -91,14 +131,14 @@ function checkPaseoLink(): void {
     if (existsSync(PASEO_LINK)) {
       const text = readFileSync(PASEO_LINK, "utf8");
       if (!text.includes(WIN_SHIM_MARKER)) {
-        fail(`${PASEO_LINK} exists and is not a turbopaseo shim; move it away first`);
+        fail("conflict", `${PASEO_LINK} exists and is not a turbopaseo shim`, "move it away first");
       }
     }
     return;
   }
   const current = readLink(PASEO_LINK);
   if (current !== undefined && !current.startsWith(OPT + "/")) {
-    fail(`${PASEO_LINK} exists and is not a turbopaseo link; move it away first`);
+    fail("conflict", `${PASEO_LINK} exists and is not a turbopaseo link`, "move it away first");
   }
 }
 
@@ -112,9 +152,9 @@ function unpack(tarball: string, tag: string): void {
   // tar(1): the runtime has no tar or gzip reader. On Windows prefer System32 bsdtar over MSYS GNU tar.
   const winTar = IS_WIN ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "";
   const tarBin = IS_WIN && existsSync(winTar) ? winTar : "tar";
-  const tar = spawnSync(tarBin, ["-xzf", tarball, "-C", stage], { stdio: "inherit" });
-  if (tar.status !== 0) fail(`tar failed on ${tarball}`);
-  if (!existsSync(join(stage, name, `paseo${EXE}`))) fail(`${tarball} holds no ${name}/paseo${EXE}`);
+  const tar = spawnSync(tarBin, ["-xzf", tarball, "-C", stage], { stdio: ["ignore", "ignore", "inherit"] });
+  if (tar.status !== 0) fail("io", `tar failed on ${tarball}`);
+  if (!existsSync(join(stage, name, `paseo${EXE}`))) fail("not_found", `${tarball} holds no ${name}/paseo${EXE}`);
   rmSync(join(OPT, name), { recursive: true, force: true });
   renameSync(join(stage, name), join(OPT, name));
   rmSync(stage, { recursive: true, force: true });
@@ -133,30 +173,70 @@ function unpack(tarball: string, tag: string): void {
   for (const old of readdirSync(OPT)) {
     if (old.startsWith("paseo-") && old !== name) rmSync(join(OPT, old), { recursive: true, force: true });
   }
-  console.log(`installed ${name} (${tag}) in ${OPT}`);
-  console.log("start the daemon: tp start; a running one keeps the old binary until: paseo daemon restart");
 }
 
-async function install(tag: string): Promise<void> {
+/** Runs a change of the installation while no other tp makes one. */
+async function locked<T>(change: () => Promise<T>): Promise<T> {
+  const lock = join(PREFIX, "opt", ".turbopaseo.lock");
+  mkdirSync(dirname(lock), { recursive: true });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") throw error;
+      const owner = Number(readFileSync(lock, "utf8"));
+      if (attempt > 0 || isRunning(owner)) fail("locked", `another tp (PID ${owner}) is changing ${OPT}`, "try again when it is done");
+      rmSync(lock, { force: true }); // left by a tp that was killed
+    }
+  }
+  try {
+    return await change();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+function isRunning(pid: number): boolean {
+  if (!(pid > 0)) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: string }).code === "EPERM";
+  }
+}
+
+/** Installs a release. Returns false if it is there already. */
+async function install(tag: string): Promise<boolean> {
   checkPaseoLink();
+  if (installedTag() === tag && installedPaseo() !== undefined && readLink(PASEO_LINK) !== undefined) return false;
   const name = tarballName(tag);
-  console.log(`downloading ${name} from ${tag}`);
   const bytes = await download(tag, name);
   mkdirSync(OPT, { recursive: true });
   const path = join(OPT, name);
   writeFileSync(path, bytes);
+  note(`unpacking ${name}`);
   unpack(path, tag);
   rmSync(path, { force: true });
+  return true;
 }
 
-/** Replaces the running tp with the release's, unless they are the same. */
-async function updateTp(tag: string): Promise<void> {
+/** Installs a tarball of `make dist`. Returns its tag. */
+function installLocal(tarball: string): string {
+  for (const file of [tarball, `${tarball}.sha256`]) if (!existsSync(file)) fail("not_found", `${file} does not exist`);
+  const sum = readFileSync(`${tarball}.sha256`, "utf8").split(/\s/)[0];
+  if (sha256(readFileSync(tarball)) !== sum) fail("checksum", `checksum mismatch for ${tarball}`, "build it again: make dist");
+  const tag = `local:${basename(tarball)}`;
+  unpack(tarball, tag);
+  return tag;
+}
+
+/** Replaces the running tp with the release's. Returns false if they are the same. */
+async function updateTp(tag: string): Promise<boolean> {
   const self = process.execPath;
   const bytes = await download(tag, `tp-${HOST}${EXE}`);
-  if (sha256(bytes) === sha256(readFileSync(self))) {
-    console.log(`tp is up to date (${tag})`);
-    return;
-  }
+  if (sha256(bytes) === sha256(readFileSync(self))) return false;
   writeFileSync(`${self}.new`, bytes);
   if (!IS_WIN) chmodSync(`${self}.new`, 0o755);
   if (IS_WIN) {
@@ -165,92 +245,143 @@ async function updateTp(tag: string): Promise<void> {
     renameSync(self, old);
   }
   renameSync(`${self}.new`, self);
-  console.log(`tp updated to ${tag}`);
+  return true;
 }
 
-async function update(): Promise<void> {
-  const tag = await latestTag();
-  await updateTp(tag);
-  if (installedTag() === tag) console.log(`paseo is up to date (${tag})`);
-  else await install(tag);
-}
-
-function remove(): void {
+/** Deletes the installation. Returns false if there was none. */
+function remove(): boolean {
+  const installed = existsSync(OPT);
   if (IS_WIN) {
     if (existsSync(PASEO_LINK) && readFileSync(PASEO_LINK, "utf8").includes(WIN_SHIM_MARKER)) {
       rmSync(PASEO_LINK);
     } else if (existsSync(PASEO_LINK)) {
-      console.error(`tp: left ${PASEO_LINK}, not a turbopaseo shim`);
+      warn(`left ${PASEO_LINK}, not a turbopaseo shim`);
     }
   } else {
     const target = readLink(PASEO_LINK);
     if (target !== undefined && target.startsWith(OPT + "/")) rmSync(PASEO_LINK);
-    else if (target !== undefined) console.error(`tp: left ${PASEO_LINK}, not a turbopaseo link`);
+    else if (target !== undefined) warn(`left ${PASEO_LINK}, not a turbopaseo link`);
   }
   rmSync(OPT, { recursive: true, force: true });
-  console.log(`removed ${OPT}; ~/.paseo and tp stay`);
+  return installed;
 }
 
 /** The installed Paseo, which need not be the one on PATH. */
-function installedPaseo(): string {
+function installedPaseo(): string | undefined {
   const binary = join(OPT, IS_WIN ? (currentRelease() ?? "") : "current", `paseo${EXE}`);
-  if (!existsSync(binary)) fail("Paseo is not installed; run: tp install");
-  return binary;
+  return existsSync(binary) ? binary : undefined;
+}
+
+function neededPaseo(): string {
+  return installedPaseo() ?? fail("not_found", "Paseo is not installed", "run: tp install");
+}
+
+function linkTarget(): string | null {
+  const current = currentRelease();
+  if (!IS_WIN) return readLink(PASEO_LINK) || null;
+  return current !== undefined && existsSync(PASEO_LINK) ? join(OPT, current, "paseo.exe") : null;
 }
 
 function status(home: string[]): void {
-  const tag = installedTag();
-  if (tag === undefined) {
-    console.log(`not installed in ${PREFIX}`);
-    return;
-  }
-  const current = currentRelease();
-  console.log(`installed: ${current} (${tag}) in ${OPT}`);
-  if (IS_WIN) {
-    console.log(`paseo: ${PASEO_LINK} -> ${current ? join(OPT, current, "paseo.exe") : "missing"}`);
-  } else {
-    console.log(`paseo: ${PASEO_LINK} -> ${readLink(PASEO_LINK) ?? "missing"}`);
-  }
-  showDaemon(installedPaseo(), home);
+  const binary = installedPaseo();
+  const tag = binary === undefined ? null : (installedTag() ?? null);
+  const path = binary === undefined ? null : join(OPT, currentRelease() ?? "current");
+  const daemon = binary === undefined ? null : daemonStatus(binary, home);
+  const target = linkTarget();
+  const lines = [
+    `tp: ${VERSION}`,
+    binary === undefined ? `paseo: not installed in ${PREFIX}` : `paseo: ${tag} in ${path}`,
+    `link: ${PASEO_LINK} -> ${target ?? "missing"}`,
+  ];
+  if (daemon !== null) lines.push(daemonText(daemon));
+  result({ tp_version: VERSION, tag, path, link: PASEO_LINK, link_target: target, daemon }, lines.join("\n"));
+  if (binary === undefined) note("install it with: tp install");
+  else if (!daemon?.running) note("start the daemon with: tp start");
 }
 
-const USAGE = `usage: tp <command>
-  install [tarball]  install the latest release, or a local dist tarball
-  update, upgrade    update tp and Paseo to the latest release
-  remove             delete the install and the paseo link (~/.paseo and tp stay)
-  start              start the Paseo daemon within the limits of tp config
-  stop, restart      stop the daemon with its agents and terminals, or start it again
-  config [name] [value]  show or change the limits: memory, swap, cpu, tasks, sandbox
-  status             show what is installed, the daemon and its limits
-start, stop, restart and status take --home <path> for another daemon than ~/.paseo.
-Installs into $TP_PREFIX (now ${PREFIX}): opt/turbopaseo/, bin/${IS_WIN ? "paseo.cmd" : "paseo"}.`;
-
-/** The `--home <path>` that the daemon commands take. */
-function homeOption(args: string[]): string[] {
-  if (args.length === 0) return [];
-  if (args.length !== 2 || args[0] !== "--home") fail("expected nothing or --home <path>");
-  return args;
-}
-
-async function main(args: string[]): Promise<void> {
-  const [command, arg] = args;
-  if (command === "install" && arg !== undefined) {
-    const sum = readFileSync(`${arg}.sha256`, "utf8").split(/\s/)[0];
-    if (sha256(readFileSync(arg)) !== sum) fail(`checksum mismatch for ${arg}`);
-    unpack(arg, `local:${basename(arg)}`);
-  } else if (command === "install") await install(await latestTag());
-  else if (command === "update" || command === "upgrade") await update();
-  else if (command === "remove") remove();
-  else if (command === "status") status(homeOption(args.slice(1)));
-  else if (command === "start") start(installedPaseo(), homeOption(args.slice(1)));
-  else if (command === "stop") stop(installedPaseo(), homeOption(args.slice(1)));
-  else if (command === "restart") restart(installedPaseo(), homeOption(args.slice(1)));
-  else if (command === "config" && args.length <= 3) configure(arg, args[2]);
-  else if (command === "help" || command === "--help" || command === "-h") console.log(USAGE);
-  else {
-    console.error(USAGE);
-    process.exit(2);
+async function run({ command, args, words }: Invocation): Promise<void> {
+  const home = args.home === undefined ? [] : ["--home", args.home];
+  const showDaemon = (changed: boolean, text = "") => {
+    const daemon = daemonStatus(neededPaseo(), home);
+    result({ ...daemon, changed }, `${text}${daemonText(daemon)}`);
+  };
+  switch (command) {
+    case "install": {
+      const { tarball } = args;
+      const tag = tarball === undefined ? await latestTag() : `local:${basename(tarball)}`;
+      const changed = await locked(async () => (tarball === undefined ? install(tag) : installLocal(tarball) === tag));
+      const path = join(OPT, currentRelease() ?? "current");
+      result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
+      if (changed) note("start the daemon: tp start; a running one keeps the old binary until: paseo daemon restart");
+      return;
+    }
+    case "update": {
+      const tag = await latestTag();
+      checkPaseoLink();
+      const [tpChanged, paseoChanged] = await locked(async () => [await updateTp(tag), await install(tag)]);
+      const line = (name: string, changed: boolean) => `${name} ${changed ? "updated to" : "is up to date:"} ${tag}`;
+      result(
+        { tag, tp_changed: tpChanged, paseo_changed: paseoChanged, changed: tpChanged || paseoChanged },
+        `${line("tp", tpChanged)}\n${line("Paseo", paseoChanged)}`,
+      );
+      if (paseoChanged) note("a running daemon keeps the old binary until: paseo daemon restart");
+      return;
+    }
+    case "remove": {
+      const changed = await locked(async () => remove());
+      result({ path: OPT, changed }, changed ? `removed ${OPT}; ~/.paseo and tp stay` : `nothing to remove in ${OPT}`);
+      return;
+    }
+    case "status":
+      return status(home);
+    case "start": {
+      const changed = start(neededPaseo(), home);
+      return showDaemon(changed, changed ? "" : "already running, with the limits it started with\n");
+    }
+    case "stop": {
+      const changed = stop(neededPaseo(), home);
+      return showDaemon(changed, changed ? "stopped\n" : "");
+    }
+    case "restart":
+      restart(neededPaseo(), home);
+      return showDaemon(true);
+    case "config list": {
+      const saved = savedConfig();
+      const items = Object.keys(SETTINGS).map((name) => settingRow(name, saved));
+      const text = items.map((item) => {
+        const value = saved[item.name] ?? `${item.value} (default)`;
+        return `${item.name.padEnd(8)} ${value.padEnd(15)} ${item.description}`;
+      });
+      result({ items, path: CONFIG }, text.join("\n"));
+      note(`\nchange one: tp config set memory 16G; saved in ${CONFIG}`);
+      return;
+    }
+    case "config get":
+    case "config set":
+    case "config unset": {
+      const name = args.name!;
+      checkSetting(name);
+      if (command === "config get") {
+        const row = settingRow(name, savedConfig());
+        return result(row, row.value);
+      }
+      const changed = saveSetting(name, command === "config set" ? args.value : undefined);
+      const row = settingRow(name, savedConfig());
+      result({ ...row, changed }, `${name}: ${row.value}`);
+      if (changed) note("a running daemon keeps its limits until: tp restart");
+      return;
+    }
+    case "schema":
+      return console.log(JSON.stringify(schema(words), null, 2));
+    case "help":
+      return console.log(help(words, PREFIX));
+    case "version":
+      return console.log(VERSION);
   }
 }
 
-await main(process.argv.slice(2));
+try {
+  await run(parse(process.argv.slice(2)));
+} catch (error) {
+  report(error);
+}

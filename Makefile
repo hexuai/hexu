@@ -62,7 +62,7 @@ ifndef HOST_TARGET
   $(error unsupported host $(UNAME_S)/$(UNAME_M); set HOST_TARGET and HOST_NAME)
 endif
 
-.PHONY: help host daemon tp dist FORCE patches paseo-build paseo-deps paseo-check clean distclean
+.PHONY: help host daemon tp tp-check dist FORCE patches paseo-build paseo-deps paseo-check clean distclean
 
 .PHONY: porffor-compiler porffor-latest porffor-smoke
 porffor-compiler: $(PORFFOR_DIR)/.ready
@@ -100,6 +100,7 @@ help:
 	@echo "make host             link the Porffor CLI"
 	@echo "make daemon           link the Porffor supervisor, daemon and terminal worker"
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
+	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
 	@echo "make porffor-smoke    run the small native checks"
@@ -156,7 +157,11 @@ tp: $(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)
 
 $(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): $(ROOT)/tp/index.ts porffor-compiler FORCE
 	mkdir -p "$(BUILD_DIR)"
+	printf 'export const VERSION = "%s";\n' "$$(git -C "$(ROOT)" describe --tags --always 2>/dev/null || echo unknown)" > "$(ROOT)/tp/version.ts"
 	$(PORF) native $(PORFFOR_OPT) "$<" -o "$@"
+
+tp-check: tp
+	$(PYTHON) scripts/tp-check.py "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)"
 
 # npm 12 refuses tarball URLs by default. Upstream pins its zod-aot fork by URL and hash.
 porffor-deps: $(PASEO)/package.json

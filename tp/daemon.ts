@@ -1,120 +1,14 @@
 // Starts the Paseo daemon with limits on what it and everything it starts may use.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+import { note, warn } from "./cli.ts";
+import { fail } from "./errors.ts";
+import { bytes, read, savedConfig, SETTINGS } from "./settings.ts";
+import type { Config } from "./settings.ts";
 
-const CONFIG = join(
-  process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
-  "turbopaseo",
-  "config.json",
-);
 const CGROUPS = "/sys/fs/cgroup";
-const MIN_MEMORY = 256 * 1024 ** 2;
-
-export function fail(message: string): never {
-  console.error(`tp: ${message}`);
-  process.exit(1);
-}
-
-type Setting = { default: string; help: string; check: (value: string) => boolean };
-
-const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || /^([1-9]\d?|100)%$/.test(value);
-
-const SETTINGS: Record<string, Setting> = {
-  memory: {
-    default: "80%",
-    help: "the total for the daemon and all it starts: 16G, 512M, 80% of the installed memory, or none; at least 256M",
-    check: (value) => value === "none" || (isSize(value) && bytes(value) >= MIN_MEMORY),
-  },
-  swap: {
-    default: "none",
-    help: "swap on top of the memory: a size like memory, 0, or none for no limit",
-    check: (value) => value === "none" || value === "0" || isSize(value),
-  },
-  cpu: {
-    default: "none",
-    help: "processor cores: 8, 2.5, or none",
-    check: (value) => value === "none" || (/^\d+(\.\d+)?$/.test(value) && Number(value) >= 0.1),
-  },
-  tasks: {
-    default: "none",
-    help: "processes and threads: 4096, or none",
-    check: (value) => value === "none" || (/^\d+$/.test(value) && Number(value) >= 100),
-  },
-  sandbox: {
-    default: "auto",
-    help: "what sets the limits: auto, systemd, cgroup, ulimit (memory of each process only), or none",
-    check: (value) => ["auto", "systemd", "cgroup", "ulimit", "none"].includes(value),
-  },
-};
-
-type Config = Record<string, string>;
-
-function savedConfig(): Config {
-  if (!existsSync(CONFIG)) return {};
-  let saved: unknown;
-  try {
-    saved = JSON.parse(readFileSync(CONFIG, "utf8"));
-  } catch {
-    fail(`${CONFIG} is not valid JSON`);
-  }
-  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) fail(`${CONFIG} is not an object`);
-  const config: Config = {};
-  for (const [name, value] of Object.entries(saved)) {
-    if (SETTINGS[name] === undefined) fail(`${CONFIG}: unknown setting ${name}`);
-    if (typeof value !== "string" || !SETTINGS[name].check(value)) fail(`${CONFIG}: bad ${name}. ${name} is ${SETTINGS[name].help}`);
-    config[name] = value;
-  }
-  return config;
-}
-
-/** `tp config`, `tp config <name>` and `tp config <name> <value>`. */
-export function configure(name: string | undefined, value: string | undefined): void {
-  const saved = savedConfig();
-  if (name === undefined) {
-    for (const [key, setting] of Object.entries(SETTINGS)) {
-      const shown = saved[key] ?? `${setting.default} (default)`;
-      console.log(`${key.padEnd(8)} ${shown.padEnd(15)} ${setting.help}`);
-    }
-    console.log(`\nChange one: tp config memory 16G. Go back: tp config memory default. Saved in ${CONFIG}`);
-    return;
-  }
-  const setting = SETTINGS[name];
-  if (setting === undefined) fail(`unknown setting ${name}; there are ${Object.keys(SETTINGS).join(", ")}`);
-  if (value === undefined) {
-    console.log(saved[name] ?? setting.default);
-    return;
-  }
-  if (value === "default") delete saved[name];
-  else {
-    const clean = /^[\d.]+[kmgt]$/.test(value) ? value.toUpperCase() : value;
-    if (!setting.check(clean)) fail(`bad value ${value}. ${name} is ${setting.help}`);
-    saved[name] = clean;
-  }
-  mkdirSync(dirname(CONFIG), { recursive: true });
-  writeFileSync(CONFIG, `${JSON.stringify(saved, null, 2)}\n`);
-  console.log(`${name}: ${saved[name] ?? setting.default}; a running daemon keeps its limits until: tp restart`);
-}
-
-/** A size in bytes. A percentage is of the installed memory. */
-function bytes(size: string): number {
-  if (size.endsWith("%")) {
-    const total = /^MemTotal:\s+(\d+) kB/m.exec(read("/proc/meminfo") ?? "")?.[1];
-    if (total === undefined) fail("cannot read the installed memory; set tp config memory to a size like 16G");
-    return Math.floor((Number(total) * 1024 * parseInt(size, 10)) / 100);
-  }
-  const unit = "KMGT".indexOf(size.slice(-1));
-  return Math.floor(parseFloat(size) * 1024 ** (unit + 1));
-}
-
-function read(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-}
 
 type Limits = { memory?: number; swap?: number; cpu?: number; tasks?: number };
 
@@ -209,14 +103,14 @@ function sandboxFor(config: Config): Sandbox {
   const unlimited = { name: "none", command: [] };
   if (wanted === "none") return unlimited;
   if (process.platform !== "linux") {
-    if (wanted !== "auto") fail(`sandbox ${wanted} needs Linux; run: tp config sandbox default`);
-    console.error("tp: limits need Linux, so the daemon starts without them");
+    if (wanted !== "auto") fail("unsupported", `sandbox ${wanted} needs Linux`, "run: tp config unset sandbox");
+    warn("limits need Linux, so the daemon starts without them");
     return unlimited;
   }
   const limits = limitsOf(config);
   if (wanted === "auto") return systemdScope(limits) ?? cgroup(limits) ?? ulimit(limits);
   const found = wanted === "systemd" ? systemdScope(limits) : wanted === "cgroup" ? cgroup(limits) : ulimit(limits);
-  return found ?? fail(`sandbox ${wanted} does not work here; run: tp config sandbox auto`);
+  return found ?? fail("unsupported", `sandbox ${wanted} does not work here`, "run: tp config unset sandbox");
 }
 
 function gib(size: number): string {
@@ -224,66 +118,94 @@ function gib(size: number): string {
   return size >= 1024 ** 3 ? `${(size / 1024 ** 3).toFixed(1)}G` : `${Math.round(size / 1024 ** 2)}M`;
 }
 
+type InForce = {
+  group: string | null;
+  memory_bytes: number | null;
+  memory_used_bytes: number | null;
+  swap_bytes: number | null;
+  cpu_cores: number | null;
+  tasks: number | null;
+  process_memory_bytes: number | null;
+};
+
 /** The limits in force on a process, whatever started it. */
-function limitsInForce(pid: number): string {
+function limitsInForce(pid: number): InForce {
   const path = /^0::(.*)$/m.exec(read(`/proc/${pid}/cgroup`) ?? "")?.[1];
   const value = (file: string) => (path === undefined ? undefined : read(join(CGROUPS, path, file))?.trim());
-  const size = (text: string | undefined) => (text === undefined || text === "max" ? undefined : Number(text));
-  const parts: string[] = [];
-  const memory = size(value("memory.max"));
-  if (memory !== undefined) parts.push(`memory ${gib(Number(value("memory.current")))} of ${gib(memory)}`);
-  const swap = size(value("memory.swap.max"));
-  if (swap !== undefined) parts.push(`swap ${gib(swap)}`);
+  const size = (text: string | undefined) => (text === undefined || text === "max" ? null : Number(text));
   const [quota, period] = (value("cpu.max") ?? "max").split(" ");
-  if (quota !== "max") parts.push(`${Number(quota) / Number(period)} cores`);
-  const tasks = size(value("pids.max"));
-  if (tasks !== undefined) parts.push(`${tasks} tasks`);
-  const total = parts.length > 0 ? `${parts.join(", ")} (${path?.split("/").pop() || "/"})` : undefined;
-  const data = /^Max data size\s+(\d+)/m.exec(read(`/proc/${pid}/limits`) ?? "")?.[1];
-  const each = data === undefined ? undefined : `memory ${gib(Number(data))} for each process`;
-  return [each, total].filter((part) => part !== undefined).join("; ") || "none";
+  return {
+    group: path?.split("/").pop() || path || null,
+    memory_bytes: size(value("memory.max")),
+    memory_used_bytes: size(value("memory.current")),
+    swap_bytes: size(value("memory.swap.max")),
+    cpu_cores: quota === "max" ? null : Number(quota) / Number(period),
+    tasks: size(value("pids.max")),
+    process_memory_bytes: size(/^Max data size\s+(\d+)/m.exec(read(`/proc/${pid}/limits`) ?? "")?.[1]),
+  };
 }
 
-type Daemon = { pid: number | null; listen?: string | null };
+function limitsText(limits: InForce): string {
+  const parts: string[] = [];
+  if (limits.memory_bytes !== null) parts.push(`memory ${gib(limits.memory_used_bytes ?? 0)} of ${gib(limits.memory_bytes)}`);
+  if (limits.swap_bytes !== null) parts.push(`swap ${gib(limits.swap_bytes)}`);
+  if (limits.cpu_cores !== null) parts.push(`${limits.cpu_cores} cores`);
+  if (limits.tasks !== null) parts.push(`${limits.tasks} tasks`);
+  const total = parts.length > 0 ? [`${parts.join(", ")} (${limits.group})`] : [];
+  if (limits.process_memory_bytes !== null) total.unshift(`memory ${gib(limits.process_memory_bytes)} for each process`);
+  return total.join("; ") || "none";
+}
 
-function paseo(prefix: string[], binary: string, args: string[]): Daemon {
+type Reply = { pid: number | null; listen?: string | null };
+
+function paseo(prefix: string[], binary: string, args: string[]): Reply {
   const [command, ...rest] = [...prefix, binary, "daemon", ...args, "--json"];
-  const result = spawnSync(command, rest, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
-  if (result.status !== 0) fail(`paseo daemon ${args[0]} failed${result.stdout ? `: ${result.stdout.trim()}` : ""}`);
-  return JSON.parse(result.stdout) as Daemon;
+  const run = spawnSync(command, rest, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const output = (run.stdout ?? "").trim();
+  if (run.status !== 0) fail("daemon", `paseo daemon ${args[0]} failed${output ? `: ${output}` : ""}`, "see: paseo daemon status");
+  try {
+    return JSON.parse(output) as Reply;
+  } catch {
+    fail("daemon", `paseo daemon ${args[0]} did not answer with JSON`);
+  }
 }
 
-/** Prints whether the daemon runs, and its limits. */
-export function showDaemon(binary: string, home: string[]): boolean {
-  const daemon = paseo([], binary, ["status", ...home]);
-  if (daemon.pid === null) {
-    console.log("daemon: not running; start it with: tp start");
-    return false;
+export type Daemon = { running: boolean; pid: number | null; listen: string | null; limits: InForce | null };
+
+export function daemonStatus(binary: string, home: string[]): Daemon {
+  const { pid, listen } = paseo([], binary, ["status", ...home]);
+  if (pid === null) return { running: false, pid: null, listen: null, limits: null };
+  return { running: true, pid, listen: listen ?? null, limits: process.platform === "linux" ? limitsInForce(pid) : null };
+}
+
+export function daemonText({ pid, listen, limits }: Daemon): string {
+  if (pid === null) return "daemon: not running";
+  const line = `daemon: PID ${pid}, ${listen === null ? "not ready" : `listening on ${listen}`}`;
+  return limits === null ? line : `${line}\nlimits: ${limitsText(limits)}`;
+}
+
+/** Starts the daemon unless it runs. Returns whether it did. */
+export function start(binary: string, home: string[]): boolean {
+  if (paseo([], binary, ["status", ...home]).pid !== null) return false;
+  const sandbox = sandboxFor(savedConfig());
+  if (sandbox.name === "ulimit") {
+    warn("ulimit sets only the memory of each process, not a total, and ignores swap, cpu and tasks");
   }
-  console.log(`daemon: PID ${daemon.pid}, ${daemon.listen ? `listening on ${daemon.listen}` : "not ready"}`);
-  if (process.platform === "linux") console.log(`limits: ${limitsInForce(daemon.pid)}`);
+  note("starting the daemon");
+  paseo(sandbox.command, binary, ["start", ...home]);
+  if (sandbox.command.includes("--user") && !existsSync(`/var/lib/systemd/linger/${userInfo().username}`)) {
+    note("it stops when you log out; to keep it running: loginctl enable-linger");
+  }
   return true;
 }
 
-export function start(binary: string, home: string[]): void {
-  if (paseo([], binary, ["status", ...home]).pid !== null) console.log("already running, with the limits it started with");
-  else {
-    const sandbox = sandboxFor(savedConfig());
-    if (sandbox.name === "ulimit") {
-    console.error("tp: ulimit sets only the memory of each process, not a total, and ignores swap, cpu and tasks");
-    }
-    paseo(sandbox.command, binary, ["start", ...home]);
-    if (sandbox.command.includes("--user") && !existsSync(`/var/lib/systemd/linger/${userInfo().username}`)) {
-      console.log("it stops when you log out; to keep it running: loginctl enable-linger");
-    }
-  }
-  showDaemon(binary, home);
-}
-
-export function stop(binary: string, home: string[]): void {
-  const { pid } = paseo([], binary, ["stop", ...home]);
+/** Stops the daemon if it runs. Returns whether it did. */
+export function stop(binary: string, home: string[]): boolean {
+  if (paseo([], binary, ["status", ...home]).pid === null) return false;
+  note("stopping the daemon");
+  paseo([], binary, ["stop", ...home]);
   if (process.platform === "linux") removeEmptyGroups();
-  console.log(pid === null ? "daemon: not running" : `daemon: stopped PID ${pid}`);
+  return true;
 }
 
 /** Whether this command runs in a terminal or agent of the daemon. */
@@ -299,8 +221,10 @@ function runsInside(daemon: Daemon): boolean {
 }
 
 export function restart(binary: string, home: string[]): void {
-  const daemon = paseo([], binary, ["status", ...home]);
-  if (daemon.pid !== null && runsInside(daemon)) fail("restarting the daemon would stop this command too; run it outside Paseo");
+  const daemon = daemonStatus(binary, home);
+  if (daemon.running && runsInside(daemon)) {
+    fail("conflict", "restarting the daemon would stop this command too", "run it outside Paseo");
+  }
   // Fails on unusable settings while the old daemon still runs.
   if (process.platform === "linux") sandboxFor(savedConfig());
   stop(binary, home);

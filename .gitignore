@@ -1,6 +1,7 @@
 # Build output
 /builds/
 /dist/
+/tp/version.ts
 target/
 node_modules/
 __pycache__/

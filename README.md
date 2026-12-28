@@ -24,7 +24,7 @@ The script installs `tp`, which installs the latest
 tp status        # installed release, link target, daemon and its limits
 tp update        # update tp and Paseo to the latest release; also tp upgrade
 tp start         # start the daemon within limits; also tp stop, tp restart
-tp config        # show the limits and how to change them
+tp config        # show the limits; change one with tp config set
 tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
 tp remove        # delete the release and the paseo link; ~/.paseo and tp stay
 ```
@@ -38,13 +38,13 @@ default to 80% of the installed memory. At the limit the kernel kills a process 
 the largest, and the rest keep running.
 
 ```
-tp config memory 16G      # or 50%, or none
-tp config swap 0          # also cpu 8 (cores) and tasks 4096; no limit by default
-tp config memory default
+tp config set memory 16G  # or 50%, or none
+tp config set swap 0      # also cpu 8 (cores) and tasks 4096; no limit by default
+tp config unset memory    # back to 80%
 tp restart                # apply; stops running agents and terminals
 ```
 
-`tp config sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
+`tp config set sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
 
 | Sandbox | Needs | Limits |
 |---|---|---|
@@ -55,6 +55,14 @@ tp restart                # apply; stops running agents and terminals
 `none` sets no limits. macOS and Windows have no limits. `paseo daemon start` sets none itself,
 while `paseo daemon restart` keeps those of `tp start`. Without
 `loginctl enable-linger`, systemd stops the daemon at logout. `tp start` does not start it at boot.
+
+### Scripts and agents
+
+`tp` prints text in a terminal and JSON otherwise; `-o text` or `-o json` chooses. Results go to
+stdout, progress, hints and errors to stderr. `tp` never asks questions, and each kind of error has
+its own exit code. `tp schema` describes all commands, fields and codes in the format of
+[clispec](https://clispec.dev) 0.2, with one difference taken from its 0.3 draft: text output gets
+text errors, not JSON ones. `make tp-check` tests a build.
 
 ## tpui
 

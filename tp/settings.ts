@@ -1,0 +1,107 @@
+// The settings of `tp config`: limits on what the daemon and everything it starts may use.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir, totalmem } from "node:os";
+import { dirname, join } from "node:path";
+import { fail } from "./errors.ts";
+
+export const CONFIG = join(
+  process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+  "turbopaseo",
+  "config.json",
+);
+const MIN_MEMORY = 256 * 1024 ** 2;
+
+type Setting = { default: string; help: string; check: (value: string) => boolean };
+
+const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || /^([1-9]\d?|100)%$/.test(value);
+
+export const SETTINGS: Record<string, Setting> = {
+  memory: {
+    default: "80%",
+    help: "the total for the daemon and all it starts: 16G, 512M, 80% of the installed memory, or none; at least 256M",
+    check: (value) => value === "none" || (isSize(value) && bytes(value) >= MIN_MEMORY),
+  },
+  swap: {
+    default: "none",
+    help: "swap on top of the memory: a size like memory, 0, or none for no limit",
+    check: (value) => value === "none" || value === "0" || isSize(value),
+  },
+  cpu: {
+    default: "none",
+    help: "processor cores: 8, 2.5, or none",
+    check: (value) => value === "none" || (/^\d+(\.\d+)?$/.test(value) && Number(value) >= 0.1),
+  },
+  tasks: {
+    default: "none",
+    help: "processes and threads: 4096, or none",
+    check: (value) => value === "none" || (/^\d+$/.test(value) && Number(value) >= 100),
+  },
+  sandbox: {
+    default: "auto",
+    help: "what sets the limits: auto, systemd, cgroup, ulimit (memory of each process only), or none",
+    check: (value) => ["auto", "systemd", "cgroup", "ulimit", "none"].includes(value),
+  },
+};
+
+export type Config = Record<string, string>;
+
+export function savedConfig(): Config {
+  if (!existsSync(CONFIG)) return {};
+  const bad = (what: string): never => fail("parse", `${CONFIG}: ${what}`, "correct the file, or delete it for the defaults");
+  let saved: unknown;
+  try {
+    saved = JSON.parse(readFileSync(CONFIG, "utf8"));
+  } catch {
+    bad("not valid JSON");
+  }
+  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) bad("not an object");
+  const config: Config = {};
+  for (const [name, value] of Object.entries(saved as object)) {
+    if (SETTINGS[name] === undefined) bad(`unknown setting ${name}`);
+    if (typeof value !== "string" || !SETTINGS[name].check(value)) bad(`bad ${name}. ${name} is ${SETTINGS[name].help}`);
+    config[name] = value;
+  }
+  return config;
+}
+
+export type SettingRow = { name: string; value: string; default: string; description: string };
+
+export function settingRow(name: string, config: Config): SettingRow {
+  const setting = SETTINGS[name];
+  return { name, value: config[name] ?? setting.default, default: setting.default, description: setting.help };
+}
+
+/** Saves a setting, or drops it without a value. Returns whether the value differs from before. */
+export function saveSetting(name: string, value: string | undefined): boolean {
+  const config = savedConfig();
+  const before = config[name];
+  if (value === undefined) delete config[name];
+  else {
+    const clean = /^[\d.]+[kmgt]$/.test(value) ? value.toUpperCase() : value;
+    if (!SETTINGS[name].check(clean)) fail("usage", `bad value "${value}"`, `${name} is ${SETTINGS[name].help}`);
+    config[name] = clean;
+  }
+  if (config[name] === before) return false;
+  mkdirSync(dirname(CONFIG), { recursive: true });
+  const draft = `${CONFIG}.${process.pid}`;
+  writeFileSync(draft, `${JSON.stringify(config, null, 2)}\n`);
+  renameSync(draft, CONFIG);
+  return true;
+}
+
+/** A size in bytes. A percentage is of the installed memory. */
+export function bytes(size: string): number {
+  if (size.endsWith("%")) {
+    return Math.floor((totalmem() * parseInt(size, 10)) / 100);
+  }
+  const unit = "KMGT".indexOf(size.slice(-1));
+  return Math.floor(parseFloat(size) * 1024 ** (unit + 1));
+}
+
+export function read(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
