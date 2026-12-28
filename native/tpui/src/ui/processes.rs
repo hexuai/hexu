@@ -38,6 +38,8 @@ const BAR_W: f32 = 56.0;
 const NARROW_CPU_W: f32 = 64.0;
 /// What each column gives up in a narrow list, so that names stay readable.
 const TIGHTER_BY: f32 = 14.0;
+/// What the spinner beside the tabs takes with the gap before it.
+const SPINNER_ROOM: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortColumn {
@@ -554,7 +556,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(10.0);
         let mut looking = false;
         let tabs = ui.horizontal(|ui| {
-            let wide = ui.available_width() >= ui_row(540.0);
+            let wide = ui.available_width() >= ui_row(560.0);
             let views = [
                 (ProcessView::Running, "Running"),
                 (ProcessView::Folders, if wide { "Disk space" } else { "Disk" }),
@@ -563,7 +565,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 (ProcessView::AgentData, if wide { "Agent data" } else { "Data" }),
                 (ProcessView::Suggestions, "Suggestions"),
             ];
-            if let Some(picked) = segmented_control(ui, &p, &views, view.view) {
+            let picked = ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - SPINNER_ROOM);
+                segmented_control(ui, &p, &views, view.view)
+            });
+            if let Some(picked) = picked.inner {
                 view.view = picked;
                 if view.jump_filter.take().is_some_and(|filter| filter == view.filter) {
                     view.filter.clear();
