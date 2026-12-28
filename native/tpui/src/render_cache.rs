@@ -953,6 +953,8 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.nested_workspaces) << 27)
         | (u64::from(state.config.builtin_plugin_uis.daybreak) << 28)
         | (u64::from(state.yolo_mode) << 29)
+        | (u64::from(state.vibe.active) << 30)
+        | (u64::from(state.dictation.is_active()) << 31)
         | ((state.theme as u64) << 32)
         | ((state.sidebar_grouping as u64) << 40)
         | ((state.config.density as u64) << 44)
@@ -1077,6 +1079,8 @@ pub fn check_cache_eligibility(
         || state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
+        || state.vibe.active
+        || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
         || state.cursor_to_end
@@ -1625,6 +1629,8 @@ fn try_retained_frame_in_place(
         || state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
+        || state.vibe.active
+        || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
         || state.cursor_to_end

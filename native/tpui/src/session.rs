@@ -395,6 +395,11 @@ impl Session {
                 view.focused.unwrap_or(true),
             )
         });
+        let saved_fullscreen = if state.vibe.active {
+            state.vibe.was_fullscreen
+        } else {
+            fullscreen
+        };
         let size = if maximized || fullscreen {
             previous.size
         } else {
@@ -417,7 +422,7 @@ impl Session {
             window: WindowView {
                 size,
                 maximized,
-                fullscreen,
+                fullscreen: saved_fullscreen,
                 focused,
                 zoom,
             },

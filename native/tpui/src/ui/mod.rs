@@ -28,6 +28,7 @@ pub mod suggestions;
 pub mod tabs;
 pub mod timeline;
 pub mod units;
+pub mod vibe;
 pub mod widgets;
 
 use crate::client::UiCommand;
@@ -85,7 +86,28 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending();
 
-    // 2b. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
+    // 2a. Vibe Mode has the window to itself, and moves in every frame.
+    if state.vibe.active {
+        let _frame_guard = widgets::begin_frame_guard(&ctx);
+        state.apply_next_look(&ctx);
+        let p = state.palette;
+        vibe::render_vibe_mode(ui, state);
+        show_yolo_confirm_modal(&ctx, state);
+        media::show_lightbox_if_open(&ctx, &p);
+        mermaid::show_fullscreen_if_open(&ctx, &p);
+        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, 68.0);
+        show_toast(&ctx, state, toast_anchor);
+        let first_pass = ctx.current_pass_index() == 0;
+        state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
+        return;
+    }
+
+    // 2b. Poll regular voice dictation when active (no-op when idle).
+    if state.dictation.is_active() {
+        state.poll_dictation(&ctx);
+    }
+
+    // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     if !pending_procs
         && !state.config.experimental_aot_plugins
         && state.theme != theme::ThemeKind::Auto
@@ -279,8 +301,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let first_pass = ctx.current_pass_index() == 0;
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
-    // ZERO WASTED CPU: sleep completely when idle; throttle spinner cadence to 60Hz when running.
-    if state.has_any_running_agent() {
+    // ZERO WASTED CPU: sleep completely when idle; throttle spinner/pulse cadence to 60Hz when active.
+    if state.has_any_running_agent() || state.dictation.is_active() {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -632,6 +654,16 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers
     {
         state.focus_mode = !state.focus_mode;
     }
+    right -= 30.0;
+    if IconButton::new(Icon::Disc3, "Vibe mode. Your agents play music, and YOLO mode is on.")
+        .shortcut("Ctrl+Shift+J")
+        .active(state.vibe.active)
+        .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        state.toggle_vibe_mode(&ctx);
+    }
     if sidebar_hidden {
         right -= 30.0;
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
@@ -968,6 +1000,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 } if modifiers.ctrl
                     || modifiers.command
                     || modifiers.alt
+                    || (state.dictation.is_recording() && *key == Key::Enter)
                     || matches!(
                         key,
                         Key::Escape
@@ -988,6 +1021,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut cycle_theme = false;
     let mut stroll = false;
+    let mut toggle_vibe = false;
+    let mut toggle_dictation = false;
+    let mut finish_dictation = false;
+    let mut cancel_dictation = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
     // An open menu closes itself on Escape.
@@ -1031,6 +1068,19 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
             state.focus_mode = !state.focus_mode;
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
+            toggle_vibe = true;
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::D) {
+            toggle_dictation = true;
+        }
+        if state.dictation.is_recording()
+            && !state.command_center.open
+            && !overlay_open
+            && i.consume_key(Modifiers::NONE, Key::Enter)
+        {
+            finish_dictation = true;
         }
         if state.active_view == ActiveView::Conversation && !state.command_center.open {
             find::take_keys(i, state);
@@ -1085,7 +1135,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             && !overlay_open
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
-            if state.active_view == ActiveView::Conversation && find::close_bar(state) {
+            if state.dictation.is_recording() || state.dictation.is_transcribing() {
+                cancel_dictation = true;
+            } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
                 // Only the bar closed.
             } else if state.block_details.is_some() {
                 state.block_details = None;
@@ -1174,6 +1226,16 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
 
     if stroll {
         stroll::open(ctx);
+    }
+    if toggle_vibe {
+        state.toggle_vibe_mode(ctx);
+    }
+    if cancel_dictation {
+        state.cancel_dictation(ctx);
+    } else if finish_dictation {
+        state.finish_dictation(ctx);
+    } else if toggle_dictation {
+        state.toggle_dictation(ctx);
     }
     if cycle_theme {
         let next = state.theme.next();

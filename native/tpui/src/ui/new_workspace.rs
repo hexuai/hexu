@@ -10,8 +10,8 @@ use crate::state::{
 use crate::theme::{Palette, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
-    DISC, Pill, account_detail, composer_column, composer_frame, fit_pills, send_disc,
-    set_cursor_to_end, show_alias_preview, space_below_composer, take_send_key, usage_tone,
+    DISC, Pill, account_detail, composer_column, composer_frame, dictation_disc, fit_pills, send_disc,
+    set_cursor_to_end, show_alias_preview, show_dictation_strip, space_below_composer, take_send_key, usage_tone,
 };
 use crate::ui::home::show_home;
 use crate::ui::widgets::{
@@ -183,6 +183,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         if let Some(preview) = &alias_preview {
             show_alias_preview(ui, p, preview);
         }
+        show_dictation_strip(ui, state, p);
         let frame = composer_frame(p, focused, state.config.density.composer_pad_v());
         let frame = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -206,7 +207,13 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                 create |= send_disc(ui, p, disc_at, id, label, keys, lack.is_none());
             }
 
-            let pills = bar.with_max_x(bar.right() - DISC - 8.0);
+            let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, bar.center().y);
+            if !creating && dictation_disc(ui, state, p, mic_at, id) {
+                let ctx = ui.ctx().clone();
+                state.toggle_dictation(&ctx);
+            }
+
+            let pills = bar.with_max_x(bar.right() - 2.0 * DISC - 12.0);
             let layout = Layout::left_to_right(Align::Center);
             let mut toolbar = ui.new_child(egui::UiBuilder::new().max_rect(pills).layout(layout));
             toolbar.spacing_mut().item_spacing.x = 2.0;

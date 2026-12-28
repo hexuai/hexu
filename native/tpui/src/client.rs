@@ -1,5 +1,6 @@
 use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{self, Ask};
+use crate::band::Band;
 use crate::diff_stream::{DiffProgress, DiffRead};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
@@ -11,7 +12,9 @@ use crate::protocol::{
     TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
     build_archive_provider_subagents, build_archive_workspace, build_branch_suggestions,
     build_cancel_agent, build_capture_terminal, build_clear_attention,
-    build_create_agent, build_daemon_get_status, build_delete_agent, build_directory_suggestions,
+    build_create_agent, build_daemon_get_status, build_delete_agent,
+    build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
+    build_dictation_stream_start, build_directory_suggestions,
     build_fetch_agents, build_fetch_provider_subagent_timeline, build_fetch_timeline,
     build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
     build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
@@ -71,6 +74,8 @@ pub enum UiCommand {
     Ask(Ask),
     /// Whether to show desktop notifications.
     SetAlerts(bool),
+    /// Who hears what the agents do, besides the window. `None` ends that.
+    PlayFor(Option<Arc<Band>>),
     ShowAlert(Alert),
     DismissAlert {
         agent_id: String,
@@ -240,6 +245,23 @@ pub enum UiCommand {
         cwd: String,
         query: String,
     },
+    DictationStreamStart {
+        dictation_id: String,
+        format: String,
+    },
+    DictationStreamChunk {
+        dictation_id: String,
+        seq: u32,
+        audio_base64: String,
+        format: String,
+    },
+    DictationStreamFinish {
+        dictation_id: String,
+        final_seq: u32,
+    },
+    DictationStreamCancel {
+        dictation_id: String,
+    },
 }
 
 /// A stretch of an agent's history.
@@ -293,8 +315,9 @@ struct Requests {
     event_subscription: Option<String>,
     queue_subscription: Option<String>,
     diff: Option<DiffRead>,
-    /// Desktop notifications are off. Outlives the connection, like the next two.
+    /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
+    band: Option<Arc<Band>>,
     presence: Presence,
     /// When the user last did something here, in milliseconds.
     active_at: u64,
@@ -641,6 +664,27 @@ pub enum DaemonEvent {
         query: String,
         found: Result<Vec<BranchItem>, String>,
     },
+    DictationAck {
+        dictation_id: String,
+        ack_seq: i64,
+    },
+    DictationFinishAccepted {
+        dictation_id: String,
+        timeout_ms: u64,
+    },
+    DictationPartial {
+        dictation_id: String,
+        text: String,
+    },
+    DictationFinal {
+        dictation_id: String,
+        text: String,
+    },
+    DictationError {
+        dictation_id: String,
+        error: String,
+        retryable: bool,
+    },
     ErrorBanner(String),
 }
 
@@ -750,6 +794,7 @@ async fn run_client_loop(
                 requests = Requests {
                     messages: std::mem::take(&mut requests.messages),
                     no_alerts: requests.no_alerts,
+                    band: requests.band.take(),
                     presence: std::mem::take(&mut requests.presence),
                     active_at: requests.active_at,
                     ..Requests::default()
@@ -800,6 +845,7 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
+                                UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
                                 UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                                 UiCommand::Presence(presence) => {
@@ -1033,6 +1079,7 @@ async fn run_client_loop(
                     }
                     // The next connection starts with these.
                     UiCommand::SetAlerts(on) => requests.no_alerts = !on,
+                    UiCommand::PlayFor(band) => requests.band = band,
                     UiCommand::Presence(presence) => requests.presence = presence,
                     UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                     _ => {}
@@ -1108,6 +1155,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::BranchSuggestions { .. }
         | UiCommand::Ask(_)
         | UiCommand::SetAlerts(_)
+        | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
         | UiCommand::DismissAlert { .. }
         | UiCommand::Presence(_) => None,
@@ -1200,6 +1248,28 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &parent_agent_id,
             &[subagent_id],
         )),
+        UiCommand::DictationStreamStart {
+            dictation_id,
+            format,
+        } => Some(build_dictation_stream_start(&dictation_id, &format)),
+        UiCommand::DictationStreamChunk {
+            dictation_id,
+            seq,
+            audio_base64,
+            format,
+        } => Some(build_dictation_stream_chunk(
+            &dictation_id,
+            seq,
+            &audio_base64,
+            &format,
+        )),
+        UiCommand::DictationStreamFinish {
+            dictation_id,
+            final_seq,
+        } => Some(build_dictation_stream_finish(&dictation_id, final_seq)),
+        UiCommand::DictationStreamCancel { dictation_id } => {
+            Some(build_dictation_stream_cancel(&dictation_id))
+        }
         UiCommand::Reconnect { .. }
         | UiCommand::RefreshAll
         | UiCommand::PluginRpc { .. }
@@ -1538,6 +1608,11 @@ fn handle_inbound_text(
                         list.push((agent, project));
                     }
                 }
+                if let Some(band) = &requests.band {
+                    for (agent, _) in &list {
+                        band.set_status(&agent.id, agent.agent_status());
+                    }
+                }
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             }
             return replace_subscription(&mut requests.agent_subscription, payload);
@@ -1551,11 +1626,21 @@ fn handle_inbound_text(
                     let project = payload
                         .get("project")
                         .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
+                    if let Some(band) = &requests.band {
+                        if agent.archived_at.is_some() {
+                            band.leave(&agent.id);
+                        } else {
+                            band.set_status(&agent.id, agent.agent_status());
+                        }
+                    }
                     emit(tx, ctx, DaemonEvent::AgentUpsert(agent, project));
                 }
             } else if kind == "remove"
                 && let Some(id) = payload.get("agentId").and_then(Value::as_str)
             {
+                if let Some(band) = &requests.band {
+                    band.leave(id);
+                }
                 emit(tx, ctx, DaemonEvent::AgentRemove(id.to_owned()));
             }
         }
@@ -1680,6 +1765,9 @@ fn handle_inbound_text(
                         if let Some(item_val) = event.get("item")
                             && let Ok(item) = TimelineItem::deserialize(item_val)
                         {
+                            if let Some(band) = &requests.band {
+                                band.hear(&agent_id, &item);
+                            }
                             let live = LiveItem { item, timestamp, at };
                             emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id, live });
                         }
@@ -2282,6 +2370,91 @@ fn handle_inbound_text(
                 }
             }
         }
+        "dictation_stream_ack" => {
+            if let Some(dictation_id) = payload.get("dictationId").and_then(Value::as_str) {
+                let ack_seq = payload.get("ackSeq").and_then(Value::as_i64).unwrap_or(-1);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DictationAck {
+                        dictation_id: dictation_id.to_owned(),
+                        ack_seq,
+                    },
+                );
+            }
+        }
+        "dictation_stream_finish_accepted" => {
+            if let Some(dictation_id) = payload.get("dictationId").and_then(Value::as_str) {
+                let timeout_ms = payload
+                    .get("timeoutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DictationFinishAccepted {
+                        dictation_id: dictation_id.to_owned(),
+                        timeout_ms,
+                    },
+                );
+            }
+        }
+        "dictation_stream_partial" => {
+            if let Some(dictation_id) = payload.get("dictationId").and_then(Value::as_str) {
+                let text = payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DictationPartial {
+                        dictation_id: dictation_id.to_owned(),
+                        text,
+                    },
+                );
+            }
+        }
+        "dictation_stream_final" => {
+            if let Some(dictation_id) = payload.get("dictationId").and_then(Value::as_str) {
+                let text = payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DictationFinal {
+                        dictation_id: dictation_id.to_owned(),
+                        text,
+                    },
+                );
+            }
+        }
+        "dictation_stream_error" => {
+            if let Some(dictation_id) = payload.get("dictationId").and_then(Value::as_str) {
+                let error = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Dictation error")
+                    .to_owned();
+                let retryable = payload
+                    .get("retryable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DictationError {
+                        dictation_id: dictation_id.to_owned(),
+                        error,
+                        retryable,
+                    },
+                );
+            }
+        }
         _ => {}
     }
 
@@ -2297,6 +2470,27 @@ mod tests {
         let text = json!({ "type": "session", "message": message }).to_string();
         let replies = handle_inbound_text(&text, &tx, &egui::Context::default(), requests);
         (rx.try_iter().collect(), replies.unwrap_or_default())
+    }
+
+    #[test]
+    fn the_band_hears_what_the_daemon_sends() {
+        let band = Arc::new(Band::default());
+        let mut requests = Requests { band: Some(Arc::clone(&band)), ..Requests::default() };
+        let agent = |status: &str| {
+            json!({ "type": "agent_update", "payload": { "kind": "upsert", "agent": { "id": "a", "status": status } } })
+        };
+        let call = json!({ "type": "agent_stream", "payload": { "agentId": "a", "timestamp": "", "event": {
+            "type": "timeline",
+            "item": { "type": "tool_call", "callId": "c", "name": "Read", "status": "running", "detail": { "type": "read" } }
+        } } });
+        for message in [agent("running"), call, agent("idle")] {
+            assert_eq!(receive(&mut requests, &message).0.len(), 1, "the window gets it too");
+        }
+        let tally = band.tally();
+        assert_eq!((tally.looks, tally.finished), (1, 1));
+        let gone = json!({ "type": "agent_update", "payload": { "kind": "remove", "agentId": "a" } });
+        receive(&mut requests, &gone);
+        assert!(band.seats().is_empty());
     }
 
     #[test]
@@ -2687,5 +2881,60 @@ mod tests {
         assert!(matches!(refuse("branches-1"),
             DaemonEvent::BranchSuggestionsLoaded { cwd, query, found: Err(_) } if cwd == "/w" && query == "ma"));
         assert!(matches!(refuse("status-1"), DaemonEvent::ErrorBanner(_)));
+    }
+
+    #[test]
+    fn dictation_stream_events_parse_from_session_messages() {
+        let mut requests = Requests::default();
+        let (ack_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "dictation_stream_ack",
+                "payload": { "dictationId": "d-1", "ackSeq": -1 }
+            }),
+        );
+        assert!(matches!(
+            ack_events.as_slice(),
+            [DaemonEvent::DictationAck { dictation_id, ack_seq: -1 }] if dictation_id == "d-1"
+        ));
+
+        let (partial_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "dictation_stream_partial",
+                "payload": { "dictationId": "d-1", "text": "hello world" }
+            }),
+        );
+        assert!(matches!(
+            partial_events.as_slice(),
+            [DaemonEvent::DictationPartial { dictation_id, text }]
+                if dictation_id == "d-1" && text == "hello world"
+        ));
+
+        let (final_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "dictation_stream_final",
+                "payload": { "dictationId": "d-1", "text": "hello world!" }
+            }),
+        );
+        assert!(matches!(
+            final_events.as_slice(),
+            [DaemonEvent::DictationFinal { dictation_id, text }]
+                if dictation_id == "d-1" && text == "hello world!"
+        ));
+
+        let (err_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "dictation_stream_error",
+                "payload": { "dictationId": "d-1", "error": "STT unavailable", "retryable": false }
+            }),
+        );
+        assert!(matches!(
+            err_events.as_slice(),
+            [DaemonEvent::DictationError { dictation_id, error, retryable: false }]
+                if dictation_id == "d-1" && error == "STT unavailable"
+        ));
     }
 }

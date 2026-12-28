@@ -1,0 +1,566 @@
+//! Plays the [`Band`]: a small synthesizer, and a thread that hands its sound to the system's player.
+
+use crate::band::{Band, Mood, Note, Score, Touch, hz};
+use std::f32::consts::{FRAC_PI_4, TAU};
+use std::io::Write as _;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const RATE: usize = 48_000;
+const DT: f32 = 1.0 / RATE as f32;
+/// Frames made at a time, 10 ms.
+const BLOCK: usize = 480;
+/// Seconds of sound the player gets in advance.
+const AHEAD: f64 = 0.12;
+/// Behind by more seconds than this, the music leaves out what it missed.
+const MAX_LATE: f64 = 0.25;
+const MAX_VOICES: usize = 96;
+/// A player that ends sooner cannot play this, and the next one is tried.
+const PLAYS: Duration = Duration::from_secs(5);
+
+// ---------------------------------------------------------------------------
+// Synthesizer
+// ---------------------------------------------------------------------------
+
+/// `turns` is the phase from 0 to 1.
+fn sine(turns: f32) -> f32 {
+    ((turns - turns.floor()) * TAU).sin()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tone {
+    Note(Touch),
+    /// A note of the chord below everything.
+    Pad,
+}
+
+struct Voice {
+    tone: Tone,
+    hz: f32,
+    left: f32,
+    right: f32,
+    /// How much of it echoes.
+    wet: f32,
+    /// Frames until it starts.
+    wait: usize,
+    age: usize,
+    /// Frames it lasts.
+    life: usize,
+    phase: f32,
+    second: f32,
+    /// Two levels that fall with every frame, and by how much.
+    slow: f32,
+    fast: f32,
+    slow_fall: f32,
+    fast_fall: f32,
+}
+
+impl Voice {
+    fn new(tone: Tone, hz: f32, gain: f32, pan: f32, wait: usize, seconds: f32) -> Self {
+        // Seconds to fall to a third, for the body and for the attack of the sound.
+        let (slow, fast, wet) = match tone {
+            Tone::Note(Touch::Look) => (0.42, 0.10, 0.55),
+            Tone::Note(Touch::Edit) => (0.34, 0.045, 0.35),
+            Tone::Note(Touch::Run) => (0.16, 0.022, 0.12),
+            Tone::Note(Touch::Write) => (0.30, 0.20, 0.45),
+            Tone::Note(Touch::Think) => (1.0, 0.5, 0.7),
+            Tone::Note(Touch::Start) => (0.40, 0.08, 0.45),
+            Tone::Note(Touch::Ask) => (0.60, 0.25, 0.5),
+            Tone::Note(Touch::Done) => (0.75, 0.10, 0.6),
+            Tone::Note(Touch::Fail) => (0.28, 0.16, 0.3),
+            Tone::Pad => (1.0, 1.0, 0.4),
+        };
+        let angle = (pan.clamp(-1.0, 1.0) + 1.0) * FRAC_PI_4;
+        Self {
+            tone,
+            hz,
+            left: gain * angle.cos(),
+            right: gain * angle.sin(),
+            wet,
+            wait,
+            age: 0,
+            life: (seconds * RATE as f32) as usize,
+            phase: 0.0,
+            second: 0.0,
+            slow: 1.0,
+            fast: 1.0,
+            slow_fall: (-DT / slow).exp(),
+            fast_fall: (-DT / fast).exp(),
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        let t = self.age as f32 * DT;
+        let left = (self.life - self.age) as f32 * DT;
+        self.age += 1;
+        self.slow *= self.slow_fall;
+        self.fast *= self.fast_fall;
+        let rise = |seconds: f32| (t / seconds).min(1.0);
+        // The ratio of the second oscillator, how far the pitch is off, and the sound.
+        let (ratio, bend, out) = match self.tone {
+            Tone::Note(Touch::Look) => {
+                let body = sine(self.phase + 0.26 * self.fast * sine(self.second));
+                (3.5, 1.0, body * self.slow * rise(0.004) * 0.8)
+            }
+            Tone::Note(Touch::Edit | Touch::Start) => {
+                let body = sine(self.phase) * self.slow + 0.34 * sine(self.second) * self.fast;
+                (5.4, 1.0, body * rise(0.003))
+            }
+            Tone::Note(Touch::Run) => {
+                let body = sine(self.phase) + 0.35 * sine(self.second);
+                (2.0, 1.0 + 0.9 * self.fast, body * self.slow * rise(0.003) * 1.1)
+            }
+            Tone::Note(Touch::Write) => {
+                let vibrato = 1.0 + 0.004 * sine(5.1 * t) * rise(0.3);
+                let body = sine(self.phase) + 0.15 * sine(self.second);
+                (2.0, vibrato, body * self.slow * rise(0.05) * 0.6)
+            }
+            Tone::Note(Touch::Think) => {
+                let swell = rise(0.5) * (left / 0.7).min(1.0);
+                (1.005, 1.0, (sine(self.phase) + sine(self.second)) * swell * swell * 0.3)
+            }
+            Tone::Note(Touch::Ask) => {
+                let body = sine(self.phase + 0.12 * self.fast * sine(self.second));
+                (2.0, 1.0, body * self.slow * rise(0.012))
+            }
+            Tone::Note(Touch::Done) => {
+                let body = sine(self.phase + 0.10 * self.fast * sine(self.second));
+                (3.0, 1.0, body * self.slow * rise(0.005))
+            }
+            Tone::Note(Touch::Fail) => {
+                let body = sine(self.phase + 0.30 * self.fast * sine(self.second));
+                (1.41, 1.0, body * self.slow * rise(0.01) * 0.9)
+            }
+            Tone::Pad => {
+                let swell = rise(2.2) * (left / 3.0).min(1.0);
+                let warm = |phase: f32| sine(phase) + 0.18 * sine(2.0 * phase) + 0.07 * sine(3.0 * phase);
+                (1.0035, 1.0, (warm(self.phase) + warm(self.second)) * 0.5 * swell)
+            }
+        };
+        let step = self.hz * bend * DT;
+        self.phase = (self.phase + step).fract();
+        self.second = (self.second + step * ratio).fract();
+        // No click at the end.
+        out * (left / 0.03).min(1.0)
+    }
+}
+
+/// Four delay lines that feed each other.
+struct Hall {
+    lines: [Vec<f32>; 4],
+    at: [usize; 4],
+    dull: [f32; 4],
+}
+
+impl Hall {
+    fn new() -> Self {
+        Self {
+            lines: [1933, 2467, 3181, 3697].map(|len| vec![0.0; len]),
+            at: [0; 4],
+            dull: [0.0; 4],
+        }
+    }
+
+    fn next(&mut self, left: f32, right: f32) -> (f32, f32) {
+        const KEEP: f32 = 0.80;
+        let mut out = [0.0; 4];
+        for i in 0..4 {
+            self.dull[i] += (self.lines[i][self.at[i]] - self.dull[i]) * 0.38;
+            out[i] = self.dull[i];
+        }
+        let half = out.iter().sum::<f32>() * 0.5;
+        for i in 0..4 {
+            let dry = if i % 2 == 0 { left } else { right };
+            self.lines[i][self.at[i]] = dry * 0.5 + (half - out[i]) * KEEP;
+            self.at[i] = (self.at[i] + 1) % self.lines[i].len();
+        }
+        (out[0] + out[2] * 0.7, out[1] + out[3] * 0.7)
+    }
+}
+
+/// An echo that goes from side to side.
+struct Echo {
+    left: Vec<f32>,
+    right: Vec<f32>,
+    at: usize,
+}
+
+impl Echo {
+    fn new(seconds: f64) -> Self {
+        let len = ((seconds * RATE as f64) as usize).max(1);
+        Self { left: vec![0.0; len], right: vec![0.0; len], at: 0 }
+    }
+
+    fn next(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let (l, r) = (self.left[self.at], self.right[self.at]);
+        self.left[self.at] = left + r * 0.36;
+        self.right[self.at] = right + l * 0.36;
+        self.at = (self.at + 1) % self.left.len();
+        (l, r)
+    }
+}
+
+pub struct Synth {
+    voices: Vec<Voice>,
+    /// Notes that start after the current block.
+    upcoming: Vec<Note>,
+    hall: Hall,
+    echo: Echo,
+    /// The chord that plays.
+    chord: Option<(Mood, u64)>,
+    gain: f32,
+    /// The level of the chord, which follows how many agents are at work.
+    pads: f32,
+    level: f32,
+}
+
+impl Synth {
+    pub fn new() -> Self {
+        Self {
+            voices: Vec::new(),
+            upcoming: Vec::new(),
+            hall: Hall::new(),
+            echo: Echo::new(Mood::default().key().step() * 3.0),
+            chord: None,
+            gain: 0.0,
+            pads: 0.0,
+            level: 0.0,
+        }
+    }
+
+    fn add(&mut self, voice: Voice) {
+        if self.voices.len() < MAX_VOICES {
+            self.voices.push(voice);
+        }
+    }
+
+    fn change_chord(&mut self, mood: Mood, clock: f64) {
+        let key = mood.key();
+        let now = (mood, key.chord_index(clock));
+        if self.chord == Some(now) {
+            return;
+        }
+        if self.chord.is_none_or(|(before, _)| before != mood) {
+            self.echo = Echo::new(key.step() * 3.0);
+            // The old key fades while the new one comes in.
+            for voice in self.voices.iter_mut().filter(|voice| voice.tone == Tone::Pad) {
+                voice.life = voice.life.min(voice.age + 3 * RATE / 2);
+            }
+        }
+        self.chord = Some(now);
+        for (i, midi) in key.chord_at(clock).into_iter().enumerate() {
+            let pan = [0.0, -0.5, 0.5, 0.15][i];
+            let gain = [0.10, 0.075, 0.065, 0.05][i];
+            let seconds = key.chord_secs() as f32 + 2.6;
+            self.add(Voice::new(Tone::Pad, hz(f32::from(midi)), gain, pan, 0, seconds));
+        }
+    }
+
+    /// Makes the sound from `clock` on, for as long as `out` is.
+    pub fn render(&mut self, clock: f64, score: Score, out: &mut [[f32; 2]]) {
+        self.change_chord(score.mood, clock);
+        let end = clock + out.len() as f64 / RATE as f64;
+        // Notes from before the sound was on are too old to play.
+        self.upcoming.extend(score.notes.into_iter().filter(|note| note.at > clock - MAX_LATE));
+        let crowd = 1.0 / (score.working as f32).max(1.0).powf(0.3);
+        let (due, later) = std::mem::take(&mut self.upcoming).into_iter().partition(|note| note.at < end);
+        self.upcoming = later;
+        let due: Vec<Note> = due;
+        for note in due {
+            let wait = ((note.at - clock).max(0.0) * RATE as f64) as usize;
+            let (gain, seconds) = match note.touch {
+                Touch::Look => (0.13, 2.0),
+                Touch::Edit => (0.13 + 0.12 * note.weight, 1.8),
+                Touch::Run => (0.22, 1.0),
+                Touch::Write => (0.10, 1.4),
+                Touch::Think => (0.09, 1.6),
+                Touch::Start => (0.16, 1.8),
+                Touch::Ask => (0.20, 2.6),
+                Touch::Done => (0.18 * note.weight.max(0.4), 3.2),
+                Touch::Fail => (0.17 * note.weight.max(0.4), 1.4),
+            };
+            let is_signal = matches!(note.touch, Touch::Ask | Touch::Done | Touch::Fail);
+            let gain = if is_signal { gain } else { gain * crowd };
+            self.add(Voice::new(Tone::Note(note.touch), note.hz, gain, note.pan, wait, seconds));
+        }
+
+        let pads = match (score.working, score.waiting) {
+            (0, 0) => 0.0,
+            (0, _) => 0.3,
+            (working, _) => (0.5 + 0.12 * working as f32).min(1.0),
+        };
+        let mut loudest = 0.0f32;
+        for frame in out {
+            self.pads += (pads - self.pads) * DT / 1.6;
+            let hurry = if score.gain < self.gain { 0.05 } else { 0.7 };
+            self.gain += (score.gain - self.gain) * DT / hurry;
+            let (mut left, mut right, mut wet_left, mut wet_right) = (0.0, 0.0, 0.0, 0.0);
+            for voice in &mut self.voices {
+                if voice.wait > 0 {
+                    voice.wait -= 1;
+                    continue;
+                }
+                if voice.age >= voice.life {
+                    continue;
+                }
+                let mut sound = voice.next();
+                if voice.tone == Tone::Pad {
+                    sound *= self.pads;
+                }
+                let (l, r) = (sound * voice.left, sound * voice.right);
+                left += l;
+                right += r;
+                wet_left += l * voice.wet;
+                wet_right += r * voice.wet;
+            }
+            let (echo_left, echo_right) = self.echo.next(wet_left, wet_right);
+            let (hall_left, hall_right) =
+                self.hall.next(wet_left + echo_left * 0.5, wet_right + echo_right * 0.5);
+            let mix = |dry: f32, echo: f32, hall: f32| (dry + echo * 0.45 + hall * 0.55) * 1.5;
+            *frame = [
+                (mix(left, echo_left, hall_left) * self.gain).tanh(),
+                (mix(right, echo_right, hall_right) * self.gain).tanh(),
+            ];
+            loudest = loudest.max(frame[0].abs()).max(frame[1].abs());
+        }
+        self.voices.retain(|voice| voice.age < voice.life);
+        self.level += (loudest - self.level) * if loudest > self.level { 0.5 } else { 0.06 };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Player
+// ---------------------------------------------------------------------------
+
+struct PlayerSpec {
+    program: &'static str,
+    args: &'static [&'static str],
+}
+
+/// Programs that play 48 kHz stereo `s16le` from their input.
+const PLAYERS: &[PlayerSpec] = &[
+    #[cfg(target_os = "linux")]
+    PlayerSpec {
+        program: "pw-cat",
+        args: &["--playback", "--raw", "--format=s16", "--rate=48000", "--channels=2", "--latency=60ms", "-"],
+    },
+    #[cfg(target_os = "linux")]
+    PlayerSpec {
+        program: "pacat",
+        args: &["--playback", "--raw", "--format=s16le", "--rate=48000", "--channels=2", "--latency-msec=60"],
+    },
+    #[cfg(target_os = "linux")]
+    PlayerSpec {
+        program: "aplay",
+        args: &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2"],
+    },
+    PlayerSpec {
+        program: "ffplay",
+        args: &[
+            "-nodisp", "-loglevel", "quiet", "-fflags", "nobuffer", "-f", "s16le", "-ar", "48000", "-ch_layout",
+            "stereo", "-i", "pipe:0",
+        ],
+    },
+    #[cfg(unix)]
+    PlayerSpec {
+        program: "play",
+        args: &["-q", "-t", "raw", "-e", "signed-integer", "-b", "16", "-r", "48000", "-c", "2", "-"],
+    },
+];
+
+/// The music while it is on. Dropping this fades it out.
+pub struct Player {
+    stop: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+}
+
+impl Player {
+    pub fn start(band: Arc<Band>) -> Self {
+        let (stop, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (stopped, has_failed) = (Arc::clone(&stop), Arc::clone(&failed));
+        let spawned = std::thread::Builder::new().name("tpui-band".into()).spawn(move || {
+            if !play(&band, &stopped) {
+                has_failed.store(true, Ordering::Relaxed);
+            }
+            band.set_level(0.0);
+        });
+        if let Err(err) = spawned {
+            log::warn!("could not start the music: {err}");
+            failed.store(true, Ordering::Relaxed);
+        }
+        Self { stop, failed }
+    }
+
+    /// Whether no program on this machine could play it.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Plays until `stop`. Returns `false` when nothing here can play.
+fn play(band: &Band, stop: &AtomicBool) -> bool {
+    let mut next = 0;
+    while let Some(spec) = PLAYERS.get(next) {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        next += 1;
+        let spawned = Command::new(spec.program)
+            .args(spec.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) => {
+                log::debug!("{}: {err}", spec.program);
+                continue;
+            }
+        };
+        let began = Instant::now();
+        let result = child.stdin.take().map(|pipe| stream(band, stop, pipe));
+        end(&mut child);
+        match result {
+            Some(Ok(())) => return true,
+            Some(Err(err)) => log::warn!("{} stopped: {err}", spec.program),
+            None => {}
+        }
+        // One that did play lost its device, so all of them get another try.
+        if began.elapsed() > PLAYS {
+            next = 0;
+        }
+    }
+    false
+}
+
+/// Waits for a player to play what it has, but not for long.
+fn end(child: &mut Child) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn stream(band: &Band, stop: &AtomicBool, mut pipe: ChildStdin) -> std::io::Result<()> {
+    let mut synth = Synth::new();
+    let mut clock = band.now();
+    let mut frames = [[0.0f32; 2]; BLOCK];
+    let mut bytes = Vec::with_capacity(BLOCK * 4);
+    loop {
+        let now = band.now();
+        if now - clock > MAX_LATE {
+            clock = now;
+        }
+        if clock - now > AHEAD {
+            std::thread::sleep(Duration::from_secs_f64(clock - now - AHEAD));
+        }
+        let mut score = band.score();
+        let is_ending = stop.load(Ordering::Relaxed);
+        if is_ending {
+            score.gain = 0.0;
+        }
+        synth.render(clock, score, &mut frames);
+        clock += BLOCK as f64 / RATE as f64;
+        band.set_level(synth.level);
+        bytes.clear();
+        for sample in frames.iter().flatten() {
+            bytes.extend_from_slice(&((sample * f32::from(i16::MAX)) as i16).to_le_bytes());
+        }
+        pipe.write_all(&bytes)?;
+        if is_ending && synth.gain < 1e-3 {
+            return pipe.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::AgentStatus;
+
+    const SECOND: usize = RATE / BLOCK;
+
+    fn score(working: usize, gain: f32, notes: Vec<Note>) -> Score {
+        Score { mood: Mood::Aurora, notes, working, waiting: 0, gain }
+    }
+
+    /// The loudest sample of each second.
+    fn peaks(synth: &mut Synth, from: f64, seconds: usize, mut next: impl FnMut(f64) -> Score) -> Vec<f32> {
+        let mut frames = [[0.0; 2]; BLOCK];
+        let mut clock = from;
+        (0..seconds)
+            .map(|_| {
+                let mut peak = 0.0f32;
+                for _ in 0..SECOND {
+                    synth.render(clock, next(clock), &mut frames);
+                    clock += BLOCK as f64 / RATE as f64;
+                    peak = frames.iter().flatten().fold(peak, |peak, sample| peak.max(sample.abs()));
+                }
+                peak
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nobody_at_work_is_silence() {
+        let mut synth = Synth::new();
+        let quiet = peaks(&mut synth, 0.0, 4, |_| score(0, 1.0, Vec::new()));
+        assert!(quiet.iter().all(|peak| *peak < 1e-4), "{quiet:?}");
+        let working = peaks(&mut synth, 4.0, 6, |_| score(1, 1.0, Vec::new()));
+        assert!(working[5] > 0.05, "{working:?}");
+    }
+
+    #[test]
+    fn the_music_is_gone_while_the_user_speaks() {
+        let mut synth = Synth::new();
+        peaks(&mut synth, 0.0, 5, |_| score(3, 1.0, Vec::new()));
+        let hushed = peaks(&mut synth, 5.0, 2, |_| score(3, 0.0, Vec::new()));
+        assert!(hushed[1] < 1e-3, "{hushed:?}");
+    }
+
+    #[test]
+    fn a_full_band_does_not_clip() {
+        let touches = [
+            Touch::Look, Touch::Edit, Touch::Run, Touch::Write, Touch::Think, Touch::Start, Touch::Ask, Touch::Done,
+            Touch::Fail,
+        ];
+        let mut synth = Synth::new();
+        let mut count = 0;
+        let loud = peaks(&mut synth, 0.0, 8, |clock| {
+            count += 1;
+            let notes = (count % 5 == 0).then(|| Note {
+                at: clock,
+                touch: touches[count / 5 % touches.len()],
+                weight: 1.0,
+                hz: 330.0,
+                pan: 0.3,
+            });
+            score(12, 1.0, notes.into_iter().collect())
+        });
+        assert!(loud.iter().all(|peak| *peak < 0.97), "{loud:?}");
+        assert!(synth.voices.len() <= MAX_VOICES);
+    }
+
+    #[test]
+    fn the_band_reaches_the_sound() {
+        let band = Band::default();
+        band.set_status("a", AgentStatus::Running);
+        let score = band.score();
+        assert_eq!((score.working, score.notes.len()), (1, 2));
+        assert!(band.score().notes.is_empty(), "each note comes once");
+    }
+}

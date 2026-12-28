@@ -307,6 +307,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if let Some(preview) = &alias_preview {
                 show_alias_preview(ui, &p, preview);
             }
+            show_dictation_strip(ui, state, &p);
             let frame = composer_frame(&p, is_focused, pad_v)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -352,6 +353,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         if send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send) {
                             trigger_send = Some(state.config.send_behavior);
                         }
+                    }
+
+                    let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, cy);
+                    if dictation_disc(ui, state, &p, mic_at, composer_id) {
+                        let ctx = ui.ctx().clone();
+                        state.toggle_dictation(&ctx);
                     }
 
                     let entry = state.providers.iter().find(|e| e.provider == provider);
@@ -401,7 +408,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     };
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
-                        Pos2::new(bar.right() - DISC - 8.0, bar.bottom()),
+                        Pos2::new(bar.right() - 2.0 * DISC - 12.0, bar.bottom()),
                     );
                     let mut toolbar = ui.new_child(
                         egui::UiBuilder::new()
@@ -1596,6 +1603,177 @@ fn show_text(
 }
 
 /// The round button that sends the message. `label` says what it does.
+/// Voice dictation toggle button seated next to the composer send disc.
+pub fn dictation_disc(
+    ui: &Ui,
+    state: &AppState,
+    p: &Palette,
+    center: Pos2,
+    id: egui::Id,
+) -> bool {
+    let recording = state.dictation.is_recording();
+    let transcribing = state.dictation.is_transcribing();
+    let rect = Rect::from_center_size(center, Vec2::splat(DISC));
+    let resp = ui.interact(rect, id.with("dictate"), Sense::click());
+
+    if recording {
+        let pulse = 0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 5.0).sin();
+        let energy = state.dictation.energy;
+        let halo_r = DISC * 0.5 + 3.0 + energy * 4.5 + pulse * 1.5;
+        ui.painter().circle_filled(
+            center,
+            halo_r,
+            p.destructive.gamma_multiply(0.18 + energy * 0.22),
+        );
+        let fill = if resp.hovered() || resp.has_focus() {
+            p.destructive.lerp_to_gamma(Color32::WHITE, 0.12)
+        } else {
+            p.destructive
+        };
+        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        paint_icon(ui, Icon::MicVocal, center, 15.0, Color32::WHITE);
+    } else if transcribing {
+        ui.painter().circle_filled(center, DISC * 0.5, neutral_fill(p));
+        paint_spinner(
+            ui.painter(),
+            center,
+            7.0,
+            p.accent_bright,
+            ui.input(|i| i.time),
+        );
+    } else {
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().circle_filled(center, DISC * 0.5, hover_fill(p));
+        }
+        let tint = if resp.hovered() || resp.has_focus() {
+            p.foreground
+        } else {
+            p.foreground_muted
+        };
+        paint_icon(ui, Icon::MicVocal, center, 15.0, tint);
+    }
+
+    let (label, shortcut) = if recording {
+        ("Finish dictation", Some("Ctrl+D"))
+    } else if transcribing {
+        ("Transcribing speech…", None)
+    } else {
+        ("Dictate", Some("Ctrl+D"))
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !transcribing, label));
+    tooltip(resp, p, label, shortcut).clicked() && !transcribing
+}
+
+/// Live audio-reactive dictation status and partial transcript strip above the composer.
+pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let recording = state.dictation.is_recording();
+    let transcribing = state.dictation.is_transcribing();
+    if !recording && !transcribing {
+        return;
+    }
+
+    let mut finish = false;
+    let mut cancel = false;
+    let border = if recording {
+        p.destructive.gamma_multiply(0.45)
+    } else {
+        p.border_accent
+    };
+    let partial = state.dictation.partial_text.trim().to_owned();
+    let bands = state.dictation.bands;
+    let now = ui.input(|i| i.time);
+
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let row_h = ui_row(24.0);
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+            let cy = rect.center().y;
+
+            // Left: 10 live audio-reactive mini bars (or spinner while transcribing).
+            let bars_left = rect.left() + 2.0;
+            let bars_w = 42.0;
+            if recording {
+                for i in 0..10usize {
+                    let level = bands[(i * 2).min(bands.len() - 1)];
+                    let wave = 0.2 + 0.15 * ((now * 5.5 + i as f64 * 0.7).sin() as f32).abs();
+                    let h = (3.0 + (level * 15.0).max(wave * 4.0)).min(row_h - 4.0);
+                    let x = bars_left + i as f32 * 4.0;
+                    let bar_rect =
+                        Rect::from_center_size(Pos2::new(x + 1.0, cy), Vec2::new(2.2, h));
+                    let color = p.destructive.lerp_to_gamma(p.accent_bright, i as f32 / 9.0);
+                    ui.painter().rect_filled(bar_rect, CornerRadius::same(2), color);
+                }
+            } else {
+                paint_spinner(
+                    ui.painter(),
+                    Pos2::new(bars_left + 12.0, cy),
+                    6.5,
+                    p.accent_bright,
+                    now,
+                );
+            }
+
+            // Right: confirm (Enter) and cancel (Esc) controls.
+            let mut right_x = rect.right() - 12.0;
+            let id = ui.scope_id().with("dictation_strip");
+            if IconButton::new(Icon::X, "Cancel dictation")
+                .small()
+                .shortcut("Esc")
+                .show_at(ui, p, Pos2::new(right_x, cy), id.with("cancel"))
+                .clicked()
+            {
+                cancel = true;
+            }
+            right_x -= 26.0;
+            if recording {
+                if IconButton::new(Icon::Check, "Insert dictation")
+                    .small()
+                    .accent(true)
+                    .shortcut("Enter")
+                    .show_at(ui, p, Pos2::new(right_x, cy), id.with("finish"))
+                    .clicked()
+                {
+                    finish = true;
+                }
+                right_x -= 26.0;
+            }
+
+            // Middle: live partial transcription or calm status text.
+            let text_left = bars_left + bars_w + 6.0;
+            let text_w = (right_x - text_left + 8.0).max(40.0);
+            let (display, color) = if !partial.is_empty() {
+                (partial.as_str(), p.foreground)
+            } else if recording {
+                ("Listening… speak and press Enter or Ctrl+D to insert", p.foreground_muted)
+            } else {
+                ("Transcribing…", p.foreground_muted)
+            };
+            paint_truncated_text(
+                ui.painter(),
+                text_left,
+                cy,
+                text_w,
+                display,
+                ui_font(Weight::Regular, 12.5),
+                color,
+            );
+        });
+    ui.add_space(6.0);
+
+    let ctx = ui.ctx().clone();
+    if cancel {
+        state.cancel_dictation(&ctx);
+    } else if finish {
+        state.finish_dictation(&ctx);
+    }
+}
+
 pub fn send_disc(
     ui: &Ui,
     p: &Palette,

@@ -49,6 +49,7 @@ enum Command {
     NextTab,
     PrevTab,
     FocusComposer,
+    ToggleDictation,
     ToggleSidebar,
     ToggleExplorer,
     Find,
@@ -66,6 +67,7 @@ enum Command {
     Settings,
     ToggleHud,
     Stroll,
+    ToggleVibeMode,
     ToggleYoloMode,
     Restart,
 }
@@ -109,7 +111,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 47] = [
+    const ALL: [Self; 48] = [
         Self::AnswerRequest { allow: true },
         Self::AnswerRequest { allow: false },
         Self::NewWorkspace,
@@ -135,6 +137,7 @@ impl Command {
         Self::NextTab,
         Self::PrevTab,
         Self::FocusComposer,
+        Self::ToggleDictation,
         Self::ToggleSidebar,
         Self::ToggleExplorer,
         Self::Find,
@@ -160,10 +163,11 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 5] = [
+    const SYSTEM: [Self; 6] = [
         Self::Settings,
         Self::ToggleHud,
         Self::Stroll,
+        Self::ToggleVibeMode,
         Self::ToggleYoloMode,
         Self::Restart,
     ];
@@ -246,6 +250,7 @@ impl Command {
             Self::NextTab => "Next tab",
             Self::PrevTab => "Previous tab",
             Self::FocusComposer => "Focus message box",
+            Self::ToggleDictation => "Start/stop dictation",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleExplorer => "Toggle explorer",
             Self::Find => "Find in conversation",
@@ -273,6 +278,7 @@ impl Command {
             Self::Settings => "Settings",
             Self::ToggleHud => "Toggle frame timing",
             Self::Stroll => "Go for a paseo",
+            Self::ToggleVibeMode => "Vibe mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
             Self::Restart => "Restart Paseo",
         }
@@ -303,6 +309,7 @@ impl Command {
             Self::NextTab => "switch forward",
             Self::PrevTab => "switch back",
             Self::FocusComposer => "input prompt chat type",
+            Self::ToggleDictation => "voice speech mic microphone transcribe record talk dictate",
             Self::ToggleSidebar => "left panel navigation hide show",
             Self::ToggleExplorer => "right panel files diff hide show",
             Self::Find => "search text match history",
@@ -321,6 +328,7 @@ impl Command {
             Self::Settings => "preferences config options",
             Self::ToggleHud => "fps performance benchmark stats overlay",
             Self::Stroll => "walk promenade easter egg animation",
+            Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient yolo hands free",
             Self::ToggleYoloMode => "yolo auto approve permissions allow all",
             Self::Restart => "reload update relaunch",
         }
@@ -349,6 +357,7 @@ impl Command {
             Self::NextTab => Icon::ArrowRight,
             Self::PrevTab => Icon::ArrowLeft,
             Self::FocusComposer => Icon::MessageSquare,
+            Self::ToggleDictation => Icon::MicVocal,
             Self::ToggleSidebar => Icon::PanelLeft,
             Self::ToggleExplorer => Icon::PanelRight,
             Self::Find => Icon::Search,
@@ -365,6 +374,7 @@ impl Command {
             Self::Settings => Icon::Settings,
             Self::ToggleHud => Icon::Gauge,
             Self::Stroll => Icon::Bot,
+            Self::ToggleVibeMode => Icon::Disc3,
             Self::ToggleYoloMode => Icon::Zap,
             Self::Restart => Icon::CircleArrowUp,
         }
@@ -378,6 +388,7 @@ impl Command {
             Self::NextTab => "Ctrl+Tab",
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::FocusComposer => "Ctrl+L",
+            Self::ToggleDictation => "Ctrl+D",
             Self::ToggleSidebar => "Ctrl+B",
             Self::ToggleExplorer => "Ctrl+E",
             Self::Find => "Ctrl+F",
@@ -386,6 +397,7 @@ impl Command {
             Self::ToggleFocus => "Ctrl+Shift+F",
             Self::CycleTheme => "Ctrl+Alt+T",
             Self::Stroll => "Ctrl+Shift+P",
+            Self::ToggleVibeMode => "Ctrl+Shift+J",
             Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
             _ => "",
         }
@@ -399,6 +411,10 @@ impl Command {
             Self::ToggleFocus => state.focus_mode,
             Self::ToggleOverview => state.config.show_overview,
             Self::ToggleHud => state.frame_stats.show_hud,
+            Self::ToggleDictation => {
+                state.dictation.is_recording() || state.dictation.is_transcribing()
+            }
+            Self::ToggleVibeMode => state.vibe.active,
             Self::ToggleYoloMode => state.yolo_mode,
             _ => false,
         }
@@ -407,6 +423,13 @@ impl Command {
     fn status_badge(self, state: &AppState) -> Option<(String, bool)> {
         match self {
             Self::Restart if state.update_ready => Some(("Update ready".into(), true)),
+            Self::ToggleDictation if state.dictation.is_recording() => {
+                Some(("Recording".into(), true))
+            }
+            Self::ToggleDictation if state.dictation.is_transcribing() => {
+                Some(("Transcribing".into(), false))
+            }
+            Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
@@ -2214,6 +2237,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::NextTab => tabs::step_tab(state, 1),
         Command::PrevTab => tabs::step_tab(state, -1),
         Command::FocusComposer => state.focus_composer = true,
+        Command::ToggleDictation => state.toggle_dictation(ctx),
         Command::ToggleSidebar => {
             state.show_left_sidebar = !state.show_left_sidebar || state.focus_mode;
             state.focus_mode = false;
@@ -2278,6 +2302,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::Restart => state.restart_requested = true,
+        Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
         Command::Stroll => crate::ui::stroll::open(ctx),
         Command::ToggleHud => {

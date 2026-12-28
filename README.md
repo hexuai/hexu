@@ -47,6 +47,16 @@ a bench, and one that finished waits for you with a balloon. Click an agent to o
 
 ![Agents walking and dozing on a promenade by the sea](docs/tpui-stroll.png)
 
+**Vibe mode** (Ctrl+Shift+J) fills the screen with a record that your agents play. Each one has a
+groove, and what it does is a note you hear and see: a read is a bell, an edit a pluck that is
+louder the more lines it changes, a command a drum. A phrase that keeps coming back is a question
+for you, and J goes to it. A chord that resolves is a finished turn, and silence means nobody works.
+Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
+other message box takes dictation too, with Ctrl+D or its microphone button. **YOLO mode is on in
+Vibe mode**, so whatever the agents want permission for is approved. Leaving puts it back as it was.
+
+![A record with a groove for each agent and a mark for everything it did](docs/tpui-vibe.png)
+
 Panels slide, the selection flows from row to row, and a new theme opens like a curtain from the
 pointer. Each change is in place and clickable in its first frame. **Settings > Motion** turns the
 movement off.

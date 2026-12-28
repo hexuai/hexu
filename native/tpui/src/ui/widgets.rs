@@ -2240,6 +2240,11 @@ pub fn empty_state(
     clicked
 }
 
+/// Smooth `0.0..=1.0` pulse phase for active warning indicators.
+pub fn pulse_phase(anim_time: f64) -> f32 {
+    ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
+}
+
 /// Pulses between two tints for the label of a running tool call.
 pub fn shimmer_color(base: Color32, bright: Color32, anim_time: f64) -> Color32 {
     crate::render_cache::mark_dynamic_animation();

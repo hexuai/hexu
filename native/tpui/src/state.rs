@@ -2,6 +2,7 @@ use crate::agent_data::AgentData;
 use crate::client::{DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
+use crate::dictation::ListenMode;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
@@ -1446,6 +1447,10 @@ pub struct AppState {
     pub approval_key: Option<ApprovalKey>,
     /// `(agent_id, request_id)` pairs already auto-approved and awaiting daemon resolution.
     yolo_approved: HashSet<(String, String)>,
+    /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
+    pub dictation: crate::dictation::DictationController,
+    /// The agents as a record that plays their work.
+    pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
     pub update_ready: bool,
     pub restart_requested: bool,
@@ -1607,6 +1612,8 @@ impl AppState {
             yolo_confirm_open: false,
             approval_key: None,
             yolo_approved: HashSet::new(),
+            dictation: crate::dictation::DictationController::new(),
+            vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
             restart_requested: false,
             build_time: None,
@@ -3433,6 +3440,39 @@ impl AppState {
                     self.schedules.pending_actions.remove(&schedule_id);
                     self.show_toast(reason);
                 }
+                DaemonEvent::DictationAck {
+                    dictation_id,
+                    ack_seq,
+                } => {
+                    let acts = self.dictation.on_ack(&dictation_id, ack_seq);
+                    self.apply_dictation_actions(ctx, acts);
+                }
+                DaemonEvent::DictationFinishAccepted {
+                    dictation_id,
+                    timeout_ms,
+                } => {
+                    self.dictation
+                        .on_finish_accepted(&dictation_id, timeout_ms);
+                }
+                DaemonEvent::DictationPartial { dictation_id, text } => {
+                    self.dictation.on_partial(&dictation_id, text);
+                }
+                DaemonEvent::DictationFinal { dictation_id, text } => {
+                    if let Some(act) = self.dictation.on_final(&dictation_id, text) {
+                        self.apply_dictation_actions(ctx, vec![act]);
+                    }
+                }
+                DaemonEvent::DictationError {
+                    dictation_id,
+                    error,
+                    retryable,
+                } => {
+                    self.dictation
+                        .on_error(&dictation_id, error.clone(), retryable);
+                    if !self.vibe.active {
+                        self.show_toast(format!("Dictation: {error}"));
+                    }
+                }
                 DaemonEvent::ErrorBanner(err) => {
                     self.show_toast(err);
                 }
@@ -4458,11 +4498,11 @@ impl AppState {
         self.subscribe_timelines();
     }
 
-    /// Has the daemon send what changes in every open tab, so that none falls behind.
-    fn subscribe_timelines(&self) {
-        self.send_cmd(UiCommand::SubscribeTimelines {
-            agent_ids: self.open_tabs.clone(),
-        });
+    /// Has the daemon send what changes in every open tab, so that none falls behind, and in what
+    /// Vibe Mode follows.
+    pub fn subscribe_timelines(&self) {
+        let agent_ids = self.open_tabs.iter().chain(&self.vibe.following).cloned().collect();
+        self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
     }
 
     /// Loads the end of the history, as far back as the user was reading.
@@ -5085,6 +5125,7 @@ impl AppState {
     /// Turns YOLO mode on and approves any approval requests already waiting.
     pub fn enable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
+        self.vibe.brought_yolo = false;
         self.yolo_mode = true;
         let approved = self.auto_approve_all_pending_permissions();
         match approved {
@@ -5097,10 +5138,179 @@ impl AppState {
     /// Turns YOLO mode off.
     pub fn disable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
+        self.vibe.brought_yolo = false;
         if self.yolo_mode {
             self.yolo_mode = false;
             self.yolo_approved.clear();
             self.show_toast("YOLO mode off");
+        }
+    }
+
+    /// Polls active microphone dictation outside Vibe Mode (no-op when idle).
+    pub fn poll_dictation(&mut self, ctx: &egui::Context) {
+        if !self.dictation.is_active() {
+            return;
+        }
+        let connected = matches!(self.connection, ConnectionState::Connected(_));
+        let acts = self.dictation.poll_now(connected);
+        self.apply_dictation_actions(ctx, acts);
+        if !self.vibe.active
+            && let crate::dictation::DictationPhase::Error(err) = self.dictation.phase.clone()
+        {
+            self.dictation.phase = crate::dictation::DictationPhase::Muted;
+            self.show_toast(err);
+        }
+    }
+
+    /// Executes commands or delivers finalized transcripts from `DictationController`.
+    pub fn apply_dictation_actions(
+        &mut self,
+        ctx: &egui::Context,
+        actions: Vec<crate::dictation::DictationAction>,
+    ) {
+        for action in actions {
+            match action {
+                crate::dictation::DictationAction::SendCommand(cmd) => self.send_cmd(cmd),
+                crate::dictation::DictationAction::FinalTranscript(text) => {
+                    if self.vibe.active {
+                        let now = ctx.input(|i| i.time);
+                        crate::ui::vibe::handle_final_transcript(ctx, self, text, now);
+                    } else {
+                        self.insert_dictated_text(&text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Appends finalized dictation into the active message composer with smart spacing.
+    pub fn insert_dictated_text(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let target = match self.active_view {
+            ActiveView::NewWorkspace => &mut self.new_workspace.prompt,
+            _ => {
+                if self.active_view != ActiveView::Conversation {
+                    self.active_view = ActiveView::Conversation;
+                }
+                &mut self.composer_text
+            }
+        };
+        if !target.is_empty() && !target.ends_with(char::is_whitespace) {
+            target.push(' ');
+        }
+        target.push_str(trimmed);
+        self.focus_composer = true;
+        self.cursor_to_end = true;
+    }
+
+    /// Starts one-shot voice dictation, or finishes it if already recording.
+    pub fn toggle_dictation(&mut self, ctx: &egui::Context) {
+        let connected = matches!(self.connection, ConnectionState::Connected(_));
+        if self.vibe.active {
+            let acts = self
+                .dictation
+                .toggle_primary_action(Some(ctx.clone()), connected);
+            self.apply_dictation_actions(ctx, acts);
+            return;
+        }
+        if self.dictation.is_recording() {
+            let acts = self.dictation.finish_recording();
+            self.apply_dictation_actions(ctx, acts);
+            return;
+        }
+        if self.dictation.is_transcribing() {
+            return;
+        }
+        if !connected {
+            self.show_toast("Not connected. Connect to a daemon to use voice dictation.");
+            return;
+        }
+        if !matches!(
+            self.active_view,
+            ActiveView::Conversation | ActiveView::NewWorkspace
+        ) {
+            self.active_view = ActiveView::Conversation;
+        }
+        let acts = self.dictation.start_one_shot(Some(ctx.clone()), true);
+        self.apply_dictation_actions(ctx, acts);
+    }
+
+    /// Finishes an active recording and waits for the final transcript.
+    pub fn finish_dictation(&mut self, ctx: &egui::Context) {
+        let acts = self.dictation.finish_recording();
+        self.apply_dictation_actions(ctx, acts);
+    }
+
+    /// Cancels an active dictation stream and stops microphone capture in regular mode.
+    pub fn cancel_dictation(&mut self, ctx: &egui::Context) {
+        let acts = self.dictation.cancel_current();
+        self.apply_dictation_actions(ctx, acts);
+    }
+
+    /// Opens Vibe Mode, which has YOLO mode on.
+    pub fn enter_vibe_mode(&mut self, ctx: &egui::Context) {
+        if self.vibe.active {
+            return;
+        }
+        self.command_center.open = false;
+        self.add_project.open = false;
+        self.block_details = None;
+        self.active_view = ActiveView::Conversation;
+        let acts = self.dictation.cancel_current();
+        self.apply_dictation_actions(ctx, acts);
+        let hands_free = self.vibe.enter(ctx);
+        for (id, agent) in &self.agents {
+            let status = agent.snapshot.agent_status();
+            if matches!(status, AgentStatus::Running | AgentStatus::NeedsInput) {
+                self.vibe.band.seat(id, status);
+            }
+        }
+        self.send_cmd(UiCommand::PlayFor(Some(self.vibe.band.clone())));
+        self.dictation.listen_mode = ListenMode::TapToTalk;
+        if hands_free {
+            self.dictation.listen_mode = ListenMode::HandsFree;
+            self.dictation.start_mic(Some(ctx.clone()));
+        }
+        if !self.yolo_mode {
+            self.enable_yolo_mode();
+            self.vibe.brought_yolo = true;
+        }
+    }
+
+    /// Leaves Vibe Mode, closes the microphone and puts YOLO mode and the window back.
+    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.active {
+            return;
+        }
+        let acts = self.dictation.stop_all();
+        self.apply_dictation_actions(ctx, acts);
+        self.send_cmd(UiCommand::PlayFor(None));
+        let mut parts = Vec::new();
+        if self.vibe.brought_yolo {
+            self.disable_yolo_mode();
+            parts.push("YOLO mode off".to_owned());
+        }
+        parts.push(crate::ui::vibe::summary(self.vibe.band.tally()));
+        parts.retain(|part| !part.is_empty());
+        if !parts.is_empty() {
+            self.show_toast(parts.join(". "));
+        }
+        let was_following = !self.vibe.following.is_empty();
+        self.vibe.exit(ctx);
+        if was_following {
+            self.subscribe_timelines();
+        }
+    }
+
+    /// Toggles Vibe Mode on or off.
+    pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
+        if self.vibe.active {
+            self.exit_vibe_mode(ctx);
+        } else {
+            self.enter_vibe_mode(ctx);
         }
     }
 

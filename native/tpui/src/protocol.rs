@@ -2309,6 +2309,46 @@ pub fn build_branch_suggestions(request_id: &str, cwd: &str, query: &str) -> Str
     wrap_session(msg)
 }
 
+pub const DICTATION_AUDIO_FORMAT: &str = "audio/pcm;rate=16000;bits=16";
+
+pub fn build_dictation_stream_start(dictation_id: &str, format: &str) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_start",
+        "dictationId": dictation_id,
+        "format": format,
+    }))
+}
+
+pub fn build_dictation_stream_chunk(
+    dictation_id: &str,
+    seq: u32,
+    audio_base64: &str,
+    format: &str,
+) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_chunk",
+        "dictationId": dictation_id,
+        "seq": seq,
+        "audio": audio_base64,
+        "format": format,
+    }))
+}
+
+pub fn build_dictation_stream_finish(dictation_id: &str, final_seq: u32) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_finish",
+        "dictationId": dictation_id,
+        "finalSeq": final_seq,
+    }))
+}
+
+pub fn build_dictation_stream_cancel(dictation_id: &str) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_cancel",
+        "dictationId": dictation_id,
+    }))
+}
+
 pub fn build_set_model(request_id: &str, agent_id: &str, model_id: Option<&str>) -> String {
     wrap_session(json!({
         "type": "set_agent_model_request",

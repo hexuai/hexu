@@ -1,0 +1,593 @@
+//! The music of Vibe Mode: what the agents do, as notes.
+//!
+//! The connection thread tells the [`Band`] what it receives, the sound thread plays that and the
+//! window draws it. So the music goes on while the window is hidden and nothing paints it.
+
+use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
+use crate::protocol::{AgentStatus, TimelineItem};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+/// Seconds the record takes for one turn, and so how long a note stays on it.
+pub const TURN: f64 = 32.0;
+/// How long before it sounds a note is known, so that the sound thread has not passed it yet.
+const LEAD: f64 = 0.2;
+/// An agent that is this many seconds ahead of the music leaves notes out.
+const MAX_AHEAD: f64 = 2.0;
+/// A request answered sooner makes no sound, such as one that YOLO mode approves.
+const ASK_AFTER: f64 = 1.0;
+/// Notes kept for a sound thread that does not take them.
+const MAX_UNPLAYED: usize = 64;
+/// Tool calls an agent may have open at the same time.
+const MAX_CALLS: usize = 32;
+/// Beats a chord lasts.
+const CHORD_BEATS: f64 = 8.0;
+pub const MAX_VOLUME: u8 = 10;
+
+/// The colours and the key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mood {
+    #[default]
+    Aurora,
+    Ember,
+    Mono,
+}
+
+/// Pitches are MIDI numbers.
+pub struct Key {
+    pub bpm: f64,
+    pub chords: [[u8; 4]; 4],
+    /// Five notes that go with every chord.
+    scale: [u8; 5],
+}
+
+const AURORA: Key = Key {
+    bpm: 72.0,
+    chords: [[50, 57, 64, 66], [47, 57, 62, 66], [43, 59, 62, 66], [45, 57, 62, 64]],
+    scale: [62, 64, 66, 69, 71],
+};
+const EMBER: Key = Key {
+    bpm: 64.0,
+    chords: [[41, 56, 60, 67], [49, 56, 60, 65], [44, 55, 60, 63], [51, 55, 58, 60]],
+    scale: [60, 63, 65, 68, 70],
+};
+const MONO: Key = Key {
+    bpm: 56.0,
+    chords: [[50, 53, 60, 64], [50, 57, 60, 64], [43, 59, 62, 64], [45, 55, 60, 64]],
+    scale: [60, 62, 64, 67, 69],
+};
+
+impl Mood {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Aurora => "Aurora",
+            Self::Ember => "Ember",
+            Self::Mono => "Mono",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Aurora => Self::Ember,
+            Self::Ember => Self::Mono,
+            Self::Mono => Self::Aurora,
+        }
+    }
+
+    pub const fn key(self) -> &'static Key {
+        match self {
+            Self::Aurora => &AURORA,
+            Self::Ember => &EMBER,
+            Self::Mono => &MONO,
+        }
+    }
+}
+
+impl Key {
+    /// Seconds between two places a note can be.
+    pub fn step(&self) -> f64 {
+        60.0 / self.bpm / 4.0
+    }
+
+    pub fn chord_secs(&self) -> f64 {
+        60.0 / self.bpm * CHORD_BEATS
+    }
+
+    /// The number of the chord at `secs`, counted from the start.
+    pub fn chord_index(&self, secs: f64) -> u64 {
+        (secs.max(0.0) / self.chord_secs()) as u64
+    }
+
+    pub fn chord_at(&self, secs: f64) -> [u8; 4] {
+        self.chords[(self.chord_index(secs) % 4) as usize]
+    }
+
+    fn degree(&self, degree: i32) -> f32 {
+        let octave = degree.div_euclid(5);
+        hz(f32::from(self.scale[degree.rem_euclid(5) as usize]) + 12.0 * octave as f32)
+    }
+}
+
+pub fn hz(midi: f32) -> f32 {
+    440.0 * 2f32.powf((midi - 69.0) / 12.0)
+}
+
+/// What an agent did. Each has a sound and a mark on the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// Reads, searches or fetches.
+    Look,
+    Edit,
+    /// Runs a command or any other tool.
+    Run,
+    Write,
+    Think,
+    Start,
+    /// Waits for an answer.
+    Ask,
+    Done,
+    Fail,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Note {
+    /// Seconds since the band started.
+    pub at: f64,
+    pub touch: Touch,
+    /// How much of it, from 0 to 1. Larger edits are louder.
+    pub weight: f32,
+    pub hz: f32,
+    /// From -1 on the left to 1 on the right.
+    pub pan: f32,
+}
+
+/// What was done since Vibe Mode opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub looks: usize,
+    pub edits: usize,
+    pub runs: usize,
+    pub finished: usize,
+    pub failed: usize,
+}
+
+/// An agent on the record.
+#[derive(Clone, Debug)]
+pub struct Seat {
+    pub id: String,
+    pub status: AgentStatus,
+    /// When it got that status.
+    since: f64,
+    pub notes: VecDeque<Note>,
+    /// Where its melody is.
+    degree: i32,
+    dice: u64,
+    pan: f32,
+    /// Hashes of its last tool calls, which are sent again when they change.
+    calls: VecDeque<u64>,
+    /// When it can play again.
+    free_at: f64,
+    next_ask: f64,
+    last_text: f64,
+}
+
+impl Seat {
+    fn new(id: &str, status: AgentStatus, now: f64) -> Self {
+        let seed = fnv_bytes(FNV_OFFSET, id.as_bytes());
+        Self {
+            id: id.to_owned(),
+            status,
+            since: now,
+            notes: VecDeque::new(),
+            degree: (seed >> 8) as i32 % 3,
+            dice: seed | 1,
+            pan: ((seed >> 16) % 141) as f32 / 100.0 - 0.7,
+            calls: VecDeque::new(),
+            free_at: 0.0,
+            next_ask: now + ASK_AFTER,
+            last_text: f64::NEG_INFINITY,
+        }
+    }
+
+    /// The next note of its melody, a step or two from the last one.
+    fn wander(&mut self) -> i32 {
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 7;
+        self.dice ^= self.dice << 17;
+        let hop = [-2, -1, 1, 2][(self.dice >> 20) as usize % 4];
+        let next = self.degree + hop;
+        self.degree = if (-3..=6).contains(&next) { next } else { self.degree - hop };
+        self.degree
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(self.status, AgentStatus::Running | AgentStatus::NeedsInput)
+    }
+
+    /// When it last did something.
+    fn last_heard(&self) -> f64 {
+        self.notes.back().map_or(self.since, |note| note.at.max(self.since))
+    }
+}
+
+/// What the sound thread needs for the next moment.
+pub struct Score {
+    pub mood: Mood,
+    pub notes: Vec<Note>,
+    pub working: usize,
+    pub waiting: usize,
+    /// Loudness from 0 to 1.
+    pub gain: f32,
+}
+
+#[derive(Debug, Default)]
+struct Stage {
+    mood: Mood,
+    seats: Vec<Seat>,
+    unplayed: VecDeque<Note>,
+    tally: Tally,
+}
+
+impl Stage {
+    fn seat(&mut self, id: &str, now: f64) -> usize {
+        self.seats.iter().position(|seat| seat.id == id).unwrap_or_else(|| {
+            self.seats.push(Seat::new(id, AgentStatus::Running, now));
+            self.seats.len() - 1
+        })
+    }
+
+    /// Puts a note on the next free place of the grid. `steps` is how long the agent then pauses.
+    fn play(&mut self, seat: usize, now: f64, steps: f64, touch: Touch, weight: f32, hz: f32) {
+        let step = self.mood.key().step();
+        let seat = &mut self.seats[seat];
+        let at = ((now + LEAD).max(seat.free_at) / step - 1e-6).ceil() * step;
+        let is_signal = matches!(touch, Touch::Ask | Touch::Done | Touch::Fail | Touch::Start);
+        if at > now + MAX_AHEAD && !is_signal {
+            return;
+        }
+        seat.free_at = at + steps * step;
+        let note = Note { at, touch, weight, hz, pan: seat.pan };
+        seat.notes.push_back(note);
+        while seat.notes.front().is_some_and(|note| note.at < now - TURN) {
+            seat.notes.pop_front();
+        }
+        self.unplayed.push_back(note);
+        if self.unplayed.len() > MAX_UNPLAYED {
+            self.unplayed.pop_front();
+        }
+    }
+
+    fn hear(&mut self, now: f64, id: &str, item: &TimelineItem) {
+        let key = self.mood.key();
+        match item {
+            TimelineItem::ToolCall { call_id, name, status, detail, .. } => {
+                let seat = self.seat(id, now);
+                let call = fnv_bytes(FNV_OFFSET, call_id.as_bytes());
+                let is_known = !call_id.is_empty() && self.seats[seat].calls.contains(&call);
+                let has_failed = status == "failed" || status == "error";
+                if !is_known {
+                    let calls = &mut self.seats[seat].calls;
+                    calls.push_back(call);
+                    if calls.len() > MAX_CALLS {
+                        calls.pop_front();
+                    }
+                    let touch = touch_of(name, detail.as_ref().map_or("", |d| d.kind.as_str()));
+                    let lines = detail.as_ref().map_or(0, |d| {
+                        let (added, removed) = d.diff_stats();
+                        added + removed
+                    });
+                    match touch {
+                        Touch::Look => self.tally.looks += 1,
+                        Touch::Edit => self.tally.edits += 1,
+                        _ => self.tally.runs += 1,
+                    }
+                    let weight = ((lines as f32 + 1.0).ln() / 6.0).clamp(0.0, 1.0);
+                    let hz = match touch {
+                        Touch::Look => key.degree(self.seats[seat].wander() + 5),
+                        Touch::Run => hz(f32::from(key.chord_at(now + LEAD)[0]) + 12.0),
+                        _ => key.degree(self.seats[seat].wander()),
+                    };
+                    self.play(seat, now, 1.0, touch, weight, hz);
+                }
+                // A failed call can be sent more than once.
+                let failure = !call;
+                if has_failed && !self.seats[seat].calls.contains(&failure) {
+                    self.seats[seat].calls.push_back(failure);
+                    self.play(seat, now, 1.0, Touch::Fail, 0.4, key.degree(0) * 0.5);
+                }
+            }
+            TimelineItem::AssistantMessage { .. } | TimelineItem::Reasoning { .. } => {
+                let seat = self.seat(id, now);
+                let (touch, pause, up) = match item {
+                    TimelineItem::Reasoning { .. } => (Touch::Think, 6.0, -5),
+                    _ => (Touch::Write, 2.0, 0),
+                };
+                // Text comes in many small pieces.
+                if now - self.seats[seat].last_text < pause * key.step() {
+                    return;
+                }
+                self.seats[seat].last_text = now;
+                let hz = key.degree(self.seats[seat].wander() + up);
+                self.play(seat, now, 1.0, touch, 0.5, hz);
+            }
+            TimelineItem::Error { .. } => {
+                let seat = self.seat(id, now);
+                self.play(seat, now, 1.0, Touch::Fail, 0.6, key.degree(0) * 0.5);
+            }
+            _ => {}
+        }
+    }
+
+    fn set_status(&mut self, now: f64, id: &str, status: AgentStatus) {
+        let is_busy = matches!(status, AgentStatus::Running | AgentStatus::NeedsInput);
+        let known = self.seats.iter().position(|seat| seat.id == id);
+        if known.is_none() && !is_busy {
+            return;
+        }
+        let was = known.map(|seat| self.seats[seat].status);
+        if was == Some(status) {
+            return;
+        }
+        let at = self.seat(id, now);
+        let seat = &mut self.seats[at];
+        let was_busy = was.is_some() && seat.is_busy();
+        (seat.status, seat.since, seat.next_ask) = (status, now, now + ASK_AFTER);
+        let chord = self.mood.key().chord_at(now + LEAD).map(|midi| hz(f32::from(midi) + 12.0));
+        match status {
+            AgentStatus::Running => {
+                self.play(at, now, 1.0, Touch::Start, 0.5, chord[1]);
+                self.play(at, now, 1.0, Touch::Start, 0.6, chord[0] * 2.0);
+            }
+            AgentStatus::Failed => {
+                self.tally.failed += 1;
+                self.play(at, now, 2.0, Touch::Fail, 0.8, chord[1]);
+                self.play(at, now, 2.0, Touch::Fail, 1.0, chord[1] * 0.944);
+            }
+            AgentStatus::Idle | AgentStatus::Unread if was_busy => {
+                self.tally.finished += 1;
+                for (i, hz) in [chord[1], chord[2], chord[3], chord[0] * 4.0].into_iter().enumerate() {
+                    self.play(at, now, 1.0, Touch::Done, 0.5 + 0.12 * i as f32, hz);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Lets those who wait ask again, and drops those who have been quiet for a turn.
+    fn tick(&mut self, now: f64) {
+        let key = self.mood.key();
+        for at in 0..self.seats.len() {
+            let seat = &mut self.seats[at];
+            if seat.status == AgentStatus::NeedsInput && now >= seat.next_ask {
+                seat.next_ask = now + key.chord_secs();
+                // Rises to a note that wants to go on.
+                self.play(at, now, 2.0, Touch::Ask, 0.8, key.degree(3));
+                self.play(at, now, 2.0, Touch::Ask, 1.0, key.degree(6));
+            }
+        }
+        self.seats.retain(|seat| seat.is_busy() || now - seat.last_heard() < TURN);
+    }
+}
+
+fn touch_of(name: &str, kind: &str) -> Touch {
+    match kind {
+        "read" | "search" | "fetch" => return Touch::Look,
+        "edit" | "write" => return Touch::Edit,
+        "shell" | "sub_agent" | "worktree_setup" => return Touch::Run,
+        _ => {}
+    }
+    let name = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    if has(&["edit", "write", "patch", "create", "update"]) {
+        Touch::Edit
+    } else if has(&["read", "search", "grep", "glob", "list", "find", "fetch", "get", "view", "look"]) {
+        Touch::Look
+    } else {
+        Touch::Run
+    }
+}
+
+pub struct Band {
+    started: Instant,
+    stage: Mutex<Stage>,
+    /// Quiet while the user speaks.
+    hushed: AtomicBool,
+    volume: AtomicU8,
+    /// How loud it is right now, as the bits of an `f32`.
+    level: AtomicU32,
+}
+
+impl std::fmt::Debug for Band {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Band").finish_non_exhaustive()
+    }
+}
+
+impl Default for Band {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            stage: Mutex::default(),
+            hushed: AtomicBool::new(false),
+            volume: AtomicU8::new(6),
+            level: AtomicU32::new(0),
+        }
+    }
+}
+
+impl Band {
+    fn stage(&self) -> MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Seconds since the band started.
+    pub fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// Takes an entry an agent just wrote.
+    pub fn hear(&self, agent_id: &str, item: &TimelineItem) {
+        self.stage().hear(self.now(), agent_id, item);
+    }
+
+    pub fn set_status(&self, agent_id: &str, status: AgentStatus) {
+        self.stage().set_status(self.now(), agent_id, status);
+    }
+
+    /// Gives an agent that is at work already its place, without a sound.
+    pub fn seat(&self, agent_id: &str, status: AgentStatus) {
+        let (mut stage, now) = (self.stage(), self.now());
+        let at = stage.seat(agent_id, now);
+        stage.seats[at].status = status;
+    }
+
+    pub fn leave(&self, agent_id: &str) {
+        self.stage().seats.retain(|seat| seat.id != agent_id);
+    }
+
+    pub fn seats(&self) -> Vec<Seat> {
+        let mut stage = self.stage();
+        stage.tick(self.now());
+        stage.seats.clone()
+    }
+
+    pub fn tally(&self) -> Tally {
+        self.stage().tally
+    }
+
+    pub fn mood(&self) -> Mood {
+        self.stage().mood
+    }
+
+    pub fn set_mood(&self, mood: Mood) {
+        self.stage().mood = mood;
+    }
+
+    pub fn volume(&self) -> u8 {
+        self.volume.load(Ordering::Relaxed)
+    }
+
+    pub fn set_volume(&self, volume: u8) {
+        self.volume.store(volume.min(MAX_VOLUME), Ordering::Relaxed);
+    }
+
+    pub fn hush(&self, on: bool) {
+        self.hushed.store(on, Ordering::Relaxed);
+    }
+
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    pub fn set_level(&self, level: f32) {
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+
+    /// What to play next. Each note comes once.
+    pub fn score(&self) -> Score {
+        let mut stage = self.stage();
+        stage.tick(self.now());
+        let count = |status| stage.seats.iter().filter(|seat| seat.status == status).count();
+        let loudness = f32::from(self.volume()) / f32::from(MAX_VOLUME);
+        Score {
+            mood: stage.mood,
+            working: count(AgentStatus::Running),
+            waiting: count(AgentStatus::NeedsInput),
+            gain: if self.hushed.load(Ordering::Relaxed) { 0.0 } else { loudness * loudness },
+            notes: stage.unplayed.drain(..).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(value: serde_json::Value) -> TimelineItem {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn call(id: &str, kind: &str, status: &str) -> TimelineItem {
+        item(json!({"type": "tool_call", "callId": id, "name": "x", "status": status, "detail": {"type": kind}}))
+    }
+
+    fn touches(stage: &Stage) -> Vec<Touch> {
+        stage.seats[0].notes.iter().map(|note| note.touch).collect()
+    }
+
+    #[test]
+    fn a_tool_call_sounds_once_and_its_failure_once() {
+        let mut stage = Stage::default();
+        for status in ["running", "running", "completed"] {
+            stage.hear(0.0, "a", &call("1", "read", status));
+        }
+        stage.hear(0.1, "a", &call("2", "edit", "running"));
+        for _ in 0..3 {
+            stage.hear(0.2, "a", &call("2", "edit", "failed"));
+        }
+        stage.hear(0.3, "a", &call("3", "shell", "running"));
+        assert_eq!(touches(&stage), [Touch::Look, Touch::Edit, Touch::Fail, Touch::Run]);
+        assert_eq!(stage.tally, Tally { looks: 1, edits: 1, runs: 1, ..Tally::default() });
+    }
+
+    #[test]
+    fn notes_are_on_the_grid_and_in_the_future() {
+        let mut stage = Stage::default();
+        for i in 0..5 {
+            stage.hear(3.21, "a", &call(&i.to_string(), "read", "running"));
+        }
+        let step = stage.mood.key().step();
+        let notes = &stage.seats[0].notes;
+        assert_eq!(notes.len(), 5);
+        for (note, next) in notes.iter().zip(notes.iter().skip(1)) {
+            assert!(note.at >= 3.21 + LEAD - 1e-9);
+            assert!((note.at / step - (note.at / step).round()).abs() < 1e-6);
+            assert!((next.at - note.at - step).abs() < 1e-6, "one after the other");
+        }
+    }
+
+    #[test]
+    fn a_burst_does_not_queue_for_long() {
+        let mut stage = Stage::default();
+        for i in 0..500 {
+            stage.hear(0.0, "a", &call(&i.to_string(), "read", "running"));
+        }
+        assert!(stage.seats[0].notes.back().unwrap().at <= MAX_AHEAD + 1e-6);
+        assert!(stage.unplayed.len() <= MAX_UNPLAYED);
+        assert_eq!(stage.tally.looks, 500);
+    }
+
+    #[test]
+    fn a_question_repeats_until_it_is_answered() {
+        let mut stage = Stage::default();
+        stage.set_status(0.0, "a", AgentStatus::NeedsInput);
+        stage.tick(0.5);
+        assert!(touches(&stage).is_empty(), "an answer within a second leaves it silent");
+        stage.tick(1.1);
+        stage.tick(1.2);
+        assert_eq!(touches(&stage), [Touch::Ask, Touch::Ask]);
+        stage.tick(1.2 + stage.mood.key().chord_secs());
+        assert_eq!(touches(&stage).len(), 4);
+        stage.set_status(9.0, "a", AgentStatus::Running);
+        stage.tick(60.0);
+        assert_eq!(touches(&stage)[4..], [Touch::Start, Touch::Start]);
+    }
+
+    #[test]
+    fn a_finished_turn_resolves_once_and_then_leaves_the_record() {
+        let mut stage = Stage::default();
+        stage.set_status(0.0, "idle", AgentStatus::Idle);
+        assert!(stage.seats.is_empty(), "idle agents have no groove");
+        stage.set_status(0.0, "a", AgentStatus::Running);
+        stage.set_status(5.0, "a", AgentStatus::Unread);
+        stage.set_status(6.0, "a", AgentStatus::Idle);
+        assert_eq!(touches(&stage).iter().filter(|t| **t == Touch::Done).count(), 4);
+        assert_eq!(stage.tally.finished, 1);
+        stage.tick(6.0 + TURN + 2.0);
+        assert!(stage.seats.is_empty());
+    }
+}
