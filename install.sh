@@ -12,8 +12,14 @@ case "$os/$arch" in
   Linux/x86_64|Linux/amd64)
     host="linux-x64"
     ;;
+  Darwin/arm64)
+    host="darwin-arm64"
+    ;;
+  Darwin/x86_64)
+    host="darwin-x64"
+    ;;
   *)
-    printf 'Unsupported platform: %s/%s (only Linux x86_64 releases are published)\n' "$os" "$arch" >&2
+    printf 'Unsupported platform: %s/%s (releases are for Linux x86_64, macOS and Windows x64)\n' "$os" "$arch" >&2
     exit 1
     ;;
 esac

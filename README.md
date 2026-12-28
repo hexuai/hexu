@@ -15,6 +15,10 @@ patches in `patches/porffor-node-modules/`. Native binaries go to `builds/` (Pas
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
 ```
 
+On Windows, download `tp-windows-x64.exe` from the
+[latest release](https://github.com/maci0/turbopaseo/releases/latest), rename it to `tp.exe` and run
+`tp install`.
+
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
 `.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
@@ -128,8 +132,8 @@ started the daemon in 0.8 s (Node: 3.2 s) with about half the memory.
 
 Claude and OpenCode agents, relay, speech and the browser app work natively. Plugins
 run natively without Node.js. An external plugin with server code is compiled on first load,
-which needs `clang` and takes about a minute; the result is cached. Only Linux x64 is
-built, and the release workflow passes on Ubuntu 24.04.
+which needs `clang` and takes about a minute; the result is cached. The release workflow builds and
+checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 
 [Porffor verification and methodology](docs/porffor-port.md) ·
 [Research](docs/porffor-research.md) ·
