@@ -167,44 +167,6 @@ fn matches(text: impl Iterator<Item = char>, needle: &[char]) -> Vec<usize> {
     found
 }
 
-/// Zero-`Vec<char>` match positions when `text` is ASCII, falling back to [`matches`].
-fn matches_str(text: &str, needle: &[char]) -> Vec<usize> {
-    if !text.is_ascii() {
-        return matches(text.chars(), needle);
-    }
-    let Some(&first_ch) = needle.first() else {
-        return Vec::new();
-    };
-    if !first_ch.is_ascii() {
-        return Vec::new();
-    }
-    let bytes = text.as_bytes();
-    let nlen = needle.len();
-    if nlen > bytes.len() {
-        return Vec::new();
-    }
-    let first_lo = first_ch as u8;
-    let first_hi = first_lo.to_ascii_uppercase();
-    let mut found = Vec::new();
-    let mut i = 0usize;
-    let limit = bytes.len() - nlen;
-    while i <= limit {
-        let b = bytes[i];
-        if (b == first_lo || b == first_hi)
-            && bytes[i + 1..i + nlen]
-                .iter()
-                .zip(&needle[1..])
-                .all(|(&byte, &c)| char::from(byte.to_ascii_lowercase()) == c)
-        {
-            found.push(i);
-            i += nlen;
-        } else {
-            i += 1;
-        }
-    }
-    found
-}
-
 fn hits_in(
     rows: &mut [TimelineRow],
     needle: &[char],
@@ -727,10 +689,10 @@ mod tests {
     #[test]
     fn a_reply_is_searched_as_it_reads() {
         let text = "## Fix\n\nA **fix** for `fix`.\n\n- fix\n\n```sh\nfix\n```\n\n| fix |\n|---|\n| fix |";
-        let hits = hits_in(&mut [reply(1, text), user(2, "fix")], &fold("fix"));
+        let hits = hits_in(&mut [reply(1, text), user(2, "fix")], &fold("fix"), None).0;
         assert_eq!(hits.iter().filter(|hit| hit.row == 1).count(), 7);
         assert_eq!(hits.last(), Some(&Hit { row: 2, nth: 0 }));
-        assert!(hits_in(&mut [reply(1, "a **b** c")], &fold("**")).is_empty(), "markup is not text");
+        assert!(hits_in(&mut [reply(1, "a **b** c")], &fold("**"), None).0.is_empty(), "markup is not text");
     }
 
     #[test]
