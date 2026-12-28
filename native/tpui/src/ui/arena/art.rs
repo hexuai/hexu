@@ -125,6 +125,10 @@ pub struct Set {
     pub roam: f32,
     /// The feet of the judge.
     pub throne: Pos2,
+    /// How far its eyes are above them.
+    pub eyes: f32,
+    /// Its eyes in the picture close up.
+    pub gaze: Pos2,
     /// The discs on the two banners and their radius.
     pub discs: [Pos2; 2],
     pub disc: f32,
@@ -154,6 +158,8 @@ static GLADIATORS: Files = files!(
         pit: 208.0,
         roam: 34.0,
         throne: pos2(320.0, 86.0),
+        eyes: 34.0,
+        gaze: pos2(84.0, 32.0),
         discs: [pos2(163.0, 80.0), pos2(477.0, 80.0)],
         disc: 13.0,
         rims: &[part(192.0, 210.0, 256.0, 14.0)],
@@ -184,6 +190,8 @@ static PIRATES: Files = files!(
         pit: 208.0,
         roam: 30.0,
         throne: pos2(320.0, 86.0),
+        eyes: 32.0,
+        gaze: pos2(84.0, 47.0),
         discs: [pos2(223.5, 67.0), pos2(416.5, 67.0)],
         disc: 18.0,
         rims: &[part(206.0, 206.0, 94.0, 18.0), part(341.0, 206.0, 90.0, 18.0)],
@@ -217,6 +225,8 @@ static SAMURAI: Files = files!(
         pit: 209.0,
         roam: 16.0,
         throne: pos2(320.0, 82.0),
+        eyes: 32.0,
+        gaze: pos2(84.0, 44.0),
         discs: [pos2(182.0, 54.0), pos2(458.0, 54.0)],
         disc: 15.0,
         rims: &[
@@ -241,6 +251,9 @@ static SAMURAI: Files = files!(
             (pos2(631.0, 26.0), LAMP),
             (pos2(260.0, 50.0), LAMP),
             (pos2(380.0, 50.0), LAMP),
+            // The stone lanterns. Those above are out of a low picture.
+            (pos2(225.0, 72.0), LAMP),
+            (pos2(415.0, 72.0), LAMP),
         ],
     }
 );
@@ -259,6 +272,8 @@ static SPACE: Files = files!(
         pit: 209.0,
         roam: 22.0,
         throne: pos2(320.0, 82.0),
+        eyes: 31.0,
+        gaze: pos2(85.0, 41.0),
         discs: [pos2(179.0, 62.0), pos2(461.0, 62.0)],
         disc: 17.0,
         rims: &[
@@ -299,6 +314,8 @@ static WESTERN: Files = files!(
         pit: 210.0,
         roam: 32.0,
         throne: pos2(320.0, 86.0),
+        eyes: 32.0,
+        gaze: pos2(86.0, 42.0),
         discs: [pos2(172.0, 58.0), pos2(466.0, 58.0)],
         disc: 13.0,
         rims: &[

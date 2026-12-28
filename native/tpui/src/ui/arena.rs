@@ -1,4 +1,5 @@
 mod anime;
+mod antics;
 mod art;
 mod canvas;
 mod stage;
@@ -213,7 +214,10 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
 
     let (zoom, view) = frame_stage(ui.available_width(), height, ppp);
     let size = vec2(view.width, view.height) * zoom / ppp;
-    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
+    // Before a round the stage can be played with. The keyboard skips it: nothing there is needed.
+    let playful = state.config.animate_interface && state.arena.session(workspace).round.is_none();
+    let sense = if playful { Sense::CLICK } else { Sense::hover() };
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), sense);
     let left = ((row.left() + (row.width() - size.x) * 0.5) * ppp).round() / ppp;
     let rect = Rect::from_min_size(pos2(left, (row.top() * ppp).round() / ppp), size);
 
@@ -243,6 +247,19 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         show.player = None;
     }
     let before = audible.then(|| audio::Frame::capture(fight));
+    if playful
+        && let Some(art) = show.art.get()
+        && let Some(pointer) = response.hover_pos().filter(|pointer| rect.contains(*pointer))
+        && let Some((prop, x, lift)) =
+            antics::prop_at(art, fight, pos2(view.left, view.top) + (pointer - rect.min) * ppp / zoom)
+    {
+        if antics::beckons(prop) {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            fight.click(prop, x, lift, theme);
+        }
+    }
     let mut idle = [Activity::default(), Activity::default()];
     let [a, b] = match &mut session.round {
         Some(round) => {
@@ -1010,6 +1027,90 @@ mod tests {
             release(&ctx);
             assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
         }
+    }
+
+    /// The nine secrets need these. They must be in the picture and not behind something else.
+    #[test]
+    fn every_theme_shows_all_there_is_to_find_in_a_narrow_window_too() {
+        use crate::arena::fight::Prop;
+        for (theme, _) in Theme::ALL {
+            let ctx = egui::Context::default();
+            let art = art::load(&ctx, theme);
+            let art = art.get().unwrap();
+            for (width, height) in [(308., 160.), (952., 340.), (1880., 860.)] {
+                let (_, view) = frame_stage(width, height, 1.);
+                let mut fight = Fight::lobby();
+                fight.click(Prop::Floor, -128., 10., theme);
+                let mut idle = [Activity::default(), Activity::default()];
+                for _ in 0..180 {
+                    fight.advance(1. / 60., Bout { corners: [Corner::Arriving; 2], ruling: Ruling::None }, idle.each_mut());
+                }
+                let mut found = Vec::new();
+                for y in 0..view.height as u32 {
+                    for x in 0..view.width as u32 {
+                        let at = pos2(view.left + x as f32, view.top + y as f32);
+                        found.extend(antics::prop_at(art, &fight, at).map(|(prop, ..)| prop));
+                    }
+                }
+                let area = |prop: Prop| found.iter().filter(|other| **other == prop).count();
+                for side in 0..2 {
+                    assert!(area(Prop::Fighter(side)) > 900 && area(Prop::Beast(side)) > 900, "{theme:?} {width}");
+                }
+                for (prop, least) in [(Prop::Judge, 400), (Prop::Versus, 2000), (Prop::Lamp, 60), (Prop::Duck(1), 150), (Prop::Floor, 3000)] {
+                    assert!(area(prop) > least, "{theme:?} {width} {prop:?}: {}", area(prop));
+                }
+                assert!(area(Prop::Disc(0)) + area(Prop::Disc(1)) > 150, "{theme:?} {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn clicks_play_with_the_stage_until_a_round_begins() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        let mut clock = 0.0;
+        let mut stage = Rect::NOTHING;
+        let frame = |state: &mut AppState, clock: &mut f64, events: Vec<egui::Event>| {
+            *clock += 1.0 / 30.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 900.))),
+                time: Some(*clock),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, state));
+            output.textures_delta.clear();
+            // The backdrop of the stage.
+            let backdrop = output.shapes.iter().find_map(|item| match &item.shape {
+                egui::Shape::Rect(shape) if shape.fill == Color32::from_rgb(18, 12, 28) => Some(shape.rect),
+                _ => None,
+            });
+            (output.platform_output.cursor_icon, backdrop.unwrap())
+        };
+        for _ in 0..3 {
+            (_, stage) = frame(&mut state, &mut clock, Vec::new());
+        }
+        // The large letters are in the middle of the picture.
+        let at = stage.center();
+        let click = |state: &mut AppState, clock: &mut f64| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(state, clock, vec![egui::Event::PointerMoved(at)]);
+            let (cursor, _) = frame(state, clock, vec![button(true)]);
+            frame(state, clock, vec![button(false)]);
+            cursor
+        };
+        let shouts = |state: &AppState| state.arena.session(None).fight.as_ref().unwrap().shouts.len();
+        assert_eq!(click(&mut state, &mut clock), egui::CursorIcon::PointingHand);
+        assert_eq!(shouts(&state), 1, "the letters make a noise");
+
+        state.config.animate_interface = false;
+        assert_ne!(click(&mut state, &mut clock), egui::CursorIcon::PointingHand);
+        assert_eq!(shouts(&state), 0, "nothing moves without motion");
     }
 
     #[test]

@@ -219,6 +219,11 @@ impl Canvas {
             // Every pixel grows alike, so the sheet's own sampling keeps to the grid.
             return self.image(sheet.texture.id(), Rect::from_min_size(min, size * scale), uv, tint);
         }
+        self.stretch(sheet.texture.id(), size, min, uv, tint, scale);
+    }
+
+    /// Paints `size` pixels of a texture at `scale`, every target pixel a whole source pixel.
+    fn stretch(&mut self, texture: TextureId, size: Vec2, min: Pos2, uv: Rect, tint: Color32, scale: Vec2) {
         let step = vec2(uv.width() / size.x, uv.height() / size.y);
         let columns = runs(size.x as usize, scale.x);
         for (y, row, high) in runs(size.y as usize, scale.y) {
@@ -226,9 +231,20 @@ impl Canvas {
                 let part = vec2(wide as f32, high as f32);
                 let from = uv.min + vec2(column as f32, row as f32) * step;
                 let rect = Rect::from_min_size(min + vec2(x as f32, y as f32), part);
-                self.image(sheet.texture.id(), rect, Rect::from_min_max(from, from + part * step), tint);
+                self.image(texture, rect, Rect::from_min_max(from, from + part * step), tint);
             }
         }
+    }
+
+    /// A part of a one-frame sheet with its middle at `at`, stretched to `scale`.
+    pub fn stretched(&mut self, sheet: &Sheet, part: Rect, at: Pos2, scale: Vec2) {
+        let min = at - part.size() * scale * 0.5;
+        let min = pos2(min.x.round(), min.y.round());
+        let uv = sheet.part_uv(part);
+        if scale == Vec2::splat(1.0) {
+            return self.image(sheet.texture.id(), Rect::from_min_size(min, part.size()), uv, Color32::WHITE);
+        }
+        self.stretch(sheet.texture.id(), part.size(), min, uv, Color32::WHITE, scale);
     }
 
     /// A line of square dots, `thick` pixels wide.

@@ -269,6 +269,9 @@ Each arena starts muted. Use the speaker button in the header to hear the fighte
 announcer, crowd and battle effects. With animation off, you hear only the result and
 the crowd's reaction.
 
+Before a round the picture can be clicked: poke a fighter, pet a beast, ask the judge. It hides
+nine secrets, and something happens when you find them all.
+
 ![A samurai has won a round. The verdict and both answers follow below the duel](docs/tpui-arena.png)
 
 **Settings → Budgets** sets token and USD limits per agent session. Both default to

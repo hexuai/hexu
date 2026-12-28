@@ -1,8 +1,8 @@
 //! Paints a [`Fight`] as a battle screen of a 16-bit role-playing game.
 
-use super::anime;
-use super::art::{Art, STAGE};
+use super::art::{Art, STAGE, Set};
 use super::canvas::{Canvas, LETTER_HEIGHT, fitted, text_width};
+use super::{anime, antics};
 use crate::arena::fight::{Banner, Burst, Feast, Fight, Fighter, MAX_HP, MoteKind, NumberKind, PIT_DEPTH, Pose, Thumb};
 use egui::{Color32, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
 
@@ -87,7 +87,12 @@ pub fn paint(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card
         anime::shouts(c, art, fight, view.bottom());
         c.shift = Vec2::ZERO;
     } else {
-        if !fight.is_lobby() {
+        if fight.is_lobby() {
+            if let Some(part) = art.lettering(Banner::Versus).filter(|part| part.width() <= view.width) {
+                antics::letters(c, art, fight, part, ((fight.time * 3.0).sin() * 1.4).round());
+            }
+            antics::overlay(c, art, fight, view);
+        } else {
             windows(c, art, fight, view, cards);
         }
         if let Some((side, way)) = fight.cut_in() {
@@ -97,7 +102,9 @@ pub fn paint(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card
             caption(c, art, view, Side::Top, view.width - 40.0, text, usize::MAX);
         }
     }
-    if let Some((banner, since)) = fight.banner() {
+    if !fight.is_lobby()
+        && let Some((banner, since)) = fight.banner()
+    {
         lettering(c, art, view, fight, banner, since, cards);
     }
     c.flush();
@@ -123,7 +130,10 @@ fn world(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card; 2]
     if fight.impact > 0.0 {
         pit(c, art, fight);
     }
+    antics::ducks(c, art, fight, false);
     duel(c, art, fight);
+    antics::ducks(c, art, fight, true);
+    antics::props(c, art, fight);
     if fight.impact <= 0.0 {
         anime::rays(c, art, fight);
     }
@@ -151,7 +161,7 @@ fn scenery(c: &mut Canvas, art: &Art, fight: &Fight, cards: &[Card; 2]) {
     let whole = Rect::from_min_size(Pos2::ZERO, STAGE);
     c.slice(&art.stage, whole, Pos2::ZERO, false, Color32::WHITE);
     // The crowd: narrow strips that hop, wilder the harder the last blow was.
-    let wild = 0.35 + 0.1 * fight.shake + if fight.is_over() { 0.5 } else { 0.0 };
+    let wild = 0.35 + 0.1 * fight.shake + if fight.is_over() || fight.party().is_some() { 0.5 } else { 0.0 };
     for area in set.crowd {
         const STRIP: f32 = 6.0;
         let count = (area.width() / STRIP) as u32;
@@ -161,6 +171,11 @@ fn scenery(c: &mut Canvas, art: &Art, fight: &Fight, cards: &[Card; 2]) {
             if wave > 1.2 - wild {
                 let part = Rect::from_min_size(pos2(x, area.top()), vec2(STRIP, area.height()));
                 c.slice(&art.stage, part, pos2(x, area.top() - 1.0), false, Color32::WHITE);
+            }
+            let surge = (5.0 * fight.surge(x - MIDDLE)).round();
+            if surge > 0.0 {
+                let part = Rect::from_min_size(pos2(x, area.top()), vec2(STRIP, area.height()));
+                c.slice(&art.stage, part, pos2(x, area.top() - surge), false, Color32::WHITE);
             }
         }
     }
@@ -178,6 +193,7 @@ fn scenery(c: &mut Canvas, art: &Art, fight: &Fight, cards: &[Card; 2]) {
     for (side, card) in cards.iter().enumerate() {
         if let Some(badge) = &card.badge {
             let size = badge.resolution_vec2();
+            let size = vec2((size.x * fight.disc_width(side)).round().max(1.0), size.y);
             let at = set.discs[side] - size * 0.5;
             let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             c.image(badge.id(), Rect::from_min_size(at + vec2(0.0, 1.0), size), all, Color32::from_black_alpha(140));
@@ -191,6 +207,7 @@ fn scenery(c: &mut Canvas, art: &Art, fight: &Fight, cards: &[Card; 2]) {
         Thumb::Up => 3,
     };
     c.sprite(&art.throne, thumb, set.throne, false, Color32::WHITE, false);
+    antics::shades(c, art, fight);
 }
 
 /// Light around a lamp in two steps, as additive pixels.
@@ -213,50 +230,61 @@ fn patrol(t: f32) -> (f32, bool) {
     if t < 1.0 { (2.0 * t - 1.0, false) } else { (3.0 - 2.0 * t, true) }
 }
 
+/// Where a beast is in the pit, its frame, and whether it looks to the left.
+pub(super) fn beast(set: &Set, fight: &Fight, i: usize) -> Option<(Pos2, usize, bool)> {
+    if fight.is_out(i) {
+        return None;
+    }
+    let side = [-1.0, 1.0][i];
+    let tick = |rate: f32| (fight.time * rate) as usize;
+    let (x, frame, lift, left) = match fight.feast() {
+        Feast::Petted(pet) if pet == i => (side * set.roam.min(26.0), if set.wet { 4 } else { 11 }, 0.0, i == 1),
+        Feast::Prowling | Feast::Petted(_) => {
+            let (way, left) = patrol(fight.time * 0.16 + i as f32 * 1.13);
+            let roars = (fight.time + i as f32 * 4.7) % 9.0 < 1.1;
+            let frame = match (set.wet, roars) {
+                (false, true) => 6 + tick(5.0) % 2,
+                (false, false) => (tick(6.0) + i) % 4,
+                (true, true) => 4,
+                (true, false) => (tick(3.0) + i) % 4,
+            };
+            (way * set.roam, frame, 0.0, left)
+        }
+        Feast::Watching => (side * set.roam, if set.wet { [4, 5][i] } else { [11, 7][i] }, 0.0, i == 1),
+        Feast::Pouncing(way) => {
+            let leap = (way * std::f32::consts::PI).sin();
+            let near = side * set.roam * (1.0 - way) + side * set.roam.min(10.0);
+            let frame = if way < 0.35 { 4 } else if set.wet { [6, 5][i] } else { 5 };
+            (near, frame, leap * if set.wet { 6.0 } else { 22.0 }, i == 1)
+        }
+        Feast::Eating => {
+            let frame = if set.wet { [8, 9, 6, 7][(tick(7.0) + 2 * i) % 4] } else { 8 + (tick(9.0) + i) % 2 };
+            (side * set.roam.min(20.0) + (fight.time * 31.0 + i as f32).sin() * 2.0, frame, 0.0, i == 1)
+        }
+        Feast::Fed if !set.wet => (side * set.roam, [10, 6 + tick(3.0) % 2][i], 0.0, i == 1),
+        Feast::Fed => {
+            let (way, left) = patrol(fight.time * 0.12 + i as f32 * 1.13);
+            (way * set.roam, (tick(3.0) + i) % 4, 0.0, left)
+        }
+    };
+    Some((pos2(MIDDLE + x, set.pit - 3.0 * (1 - i) as f32 - lift), frame, left))
+}
+
 fn pit(c: &mut Canvas, art: &Art, fight: &Fight) {
     let set = art.set;
     let tint = if fight.impact > 0.0 { INK } else { Color32::WHITE };
     let solid = fight.impact > 0.0;
-    let tick = |rate: f32| (fight.time * rate) as usize;
     let falling = fight.winner().map(|winner| &fight.fighters[1 - winner]).filter(|loser| !loser.gone && loser.lift < 0.0);
     for i in 0..2 {
-        let side = [-1.0, 1.0][i];
-        if i == 1
-            && let Some(loser) = falling
-        {
-            body(c, art, fight, loser);
+        if i == 1 {
+            if let Some(loser) = falling {
+                body(c, art, fight, loser);
+            }
+            antics::food(c, art, fight);
         }
-        let (x, frame, lift, left) = match fight.feast() {
-            Feast::Prowling => {
-                let (way, left) = patrol(fight.time * 0.16 + i as f32 * 1.13);
-                let roars = (fight.time + i as f32 * 4.7) % 9.0 < 1.1;
-                let frame = match (set.wet, roars) {
-                    (false, true) => 6 + tick(5.0) % 2,
-                    (false, false) => (tick(6.0) + i) % 4,
-                    (true, true) => 4,
-                    (true, false) => (tick(3.0) + i) % 4,
-                };
-                (way * set.roam, frame, 0.0, left)
-            }
-            Feast::Watching => (side * set.roam, if set.wet { [4, 5][i] } else { [11, 7][i] }, 0.0, i == 1),
-            Feast::Pouncing(way) => {
-                let leap = (way * std::f32::consts::PI).sin();
-                let near = side * set.roam * (1.0 - way) + side * set.roam.min(10.0);
-                let frame = if way < 0.35 { 4 } else if set.wet { [6, 5][i] } else { 5 };
-                (near, frame, leap * if set.wet { 6.0 } else { 22.0 }, i == 1)
-            }
-            Feast::Eating => {
-                let frame = if set.wet { [8, 9, 6, 7][(tick(7.0) + 2 * i) % 4] } else { 8 + (tick(9.0) + i) % 2 };
-                (side * set.roam.min(20.0) + (fight.time * 31.0 + i as f32).sin() * 2.0, frame, 0.0, i == 1)
-            }
-            Feast::Fed if !set.wet => (side * set.roam, [10, 6 + tick(3.0) % 2][i], 0.0, i == 1),
-            Feast::Fed => {
-                let (way, left) = patrol(fight.time * 0.12 + i as f32 * 1.13);
-                (way * set.roam, (tick(3.0) + i) % 4, 0.0, left)
-            }
-        };
-        let at = pos2(MIDDLE + x, set.pit - 3.0 * (1 - i) as f32 - lift);
-        c.sprite(&art.beasts, frame, at, left, tint, solid);
+        if let Some((at, frame, left)) = beast(set, fight, i) {
+            c.sprite(&art.beasts, frame, at, left, tint, solid);
+        }
     }
     for fx in fight.fx.iter().filter(|fx| fx.lift < -20.0) {
         let at = pos2(MIDDLE + fx.x, set.pit - PIT_DEPTH - fx.lift);
@@ -436,6 +464,13 @@ fn effects(c: &mut Canvas, art: &Art, fight: &Fight) {
                 let (w, h) = if turned { (2.0, 1.0) } else { (1.0, 2.0) };
                 c.fill(at.x, at.y, w, h, color);
             }
+            MoteKind::Heart => antics::heart(c, at),
+            MoteKind::Note => antics::note(c, at),
+            MoteKind::Coin => antics::coin(c, at, mote.age * 9.0 + mote.seed * 6.0),
+            MoteKind::Juice => {
+                let size = 2.0 + (mote.seed * 2.0).floor();
+                c.fill(at.x, at.y, size, size, Color32::from_rgb(214, 44, 40));
+            }
         }
     }
     for number in &fight.numbers {
@@ -509,13 +544,13 @@ fn shadowed(c: &mut Canvas, font: &TextureHandle, at: Pos2, text: &str, color: C
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Side {
+pub(super) enum Side {
     Top,
     Bottom,
 }
 
 /// The window for everything the picture announces, of which the first `shown` letters are there.
-fn caption(c: &mut Canvas, art: &Art, view: View, side: Side, room: f32, text: &str, shown: usize) {
+pub(super) fn caption(c: &mut Canvas, art: &Art, view: View, side: Side, room: f32, text: &str, shown: usize) {
     const PAD: f32 = 12.0;
     let text = fitted(text, room - 2.0 * PAD);
     let width = (text_width(&text) + 2.0 * PAD).max(110.0);
@@ -603,19 +638,26 @@ fn cut_in(c: &mut Canvas, art: &Art, view: View, side: usize, way: f32, time: f3
     c.slice(&art.busts, part, pos2(x, y), side == 1, Color32::WHITE);
 }
 
-fn verdict(c: &mut Canvas, art: &Art, view: View, (since, left, turned): (f32, f32, bool), fight: &Fight, cards: &[Card; 2]) {
+/// The judge close up before rushing lines. Returns how far it has come into the picture, 0 to 1,
+/// and where its feet are.
+pub(super) fn judge(c: &mut Canvas, art: &Art, view: View, (since, left): (f32, f32), time: f32, color: Color32, frame: usize) -> (f32, Pos2) {
     let there = (since / 0.3).min(left / 0.2).clamp(0.0, 1.0);
     let there = 1.0 - (1.0 - there).powi(3);
     shade(c, view, INK.gamma_multiply(0.82 * there));
     let whole = Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, view.height));
+    rush(c, whole, time, 1.0, color.gamma_multiply(0.45 * there));
+    let foot = pos2(MIDDLE, view.bottom() + 14.0 + (1.0 - there) * 200.0);
+    c.sprite(&art.judge, frame, foot, false, Color32::WHITE, false);
+    (there, foot)
+}
+
+fn verdict(c: &mut Canvas, art: &Art, view: View, (since, left, turned): (f32, f32, bool), fight: &Fight, cards: &[Card; 2]) {
     let (color, frame) = match (turned, fight.thumb()) {
         (true, Thumb::Up) => (Color32::from_rgb(90, 200, 120), 3),
         (true, _) => (Color32::from_rgb(214, 40, 40), 2),
         _ => (Color32::from_rgb(120, 100, 180), 1),
     };
-    rush(c, whole, fight.time, 1.0, color.gamma_multiply(0.45 * there));
-    let foot = view.bottom() + 14.0 + (1.0 - there) * 200.0;
-    c.sprite(&art.judge, frame, pos2(MIDDLE, foot), false, Color32::WHITE, false);
+    let (there, _) = judge(c, art, view, (since, left), fight.time, color, frame);
     let text = match (turned, fight.sentence()) {
         (false, _) => "The judge has seen enough…".to_owned(),
         (true, Some(winner)) => wins(&cards[winner]),
@@ -631,7 +673,6 @@ fn verdict(c: &mut Canvas, art: &Art, view: View, (since, left, turned): (f32, f
 fn lettering(c: &mut Canvas, art: &Art, view: View, fight: &Fight, banner: Banner, since: f32, cards: &[Card; 2]) {
     let middle = view.top + view.height * 0.5;
     let y = match banner {
-        Banner::Versus if fight.is_lobby() => art.set.ground - 22.0,
         Banner::Versus => middle + 28.0,
         Banner::Fight | Banner::Finish => middle - 44.0,
         Banner::Pit | Banner::Victory | Banner::Spared | Banner::NoContest => view.top + 34.0,

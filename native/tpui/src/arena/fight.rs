@@ -4,9 +4,12 @@
 //! `lift` is the height above it. What the agents stream decides the moves; the health bars are
 //! show and never reach zero before the judge has ruled.
 
+mod antics;
 pub mod audio;
 mod moves;
 
+pub use antics::{Letters, Prop, Speaker, WISH};
+use antics::Antics;
 use moves::{Art, Blow, CUT_IN, CUT_THROUGH, FACE_OFF, FALL, FED, FINISH, JUDGED, KICK, Key, LAST_CUT, Move, RAY, SPLASH, STAR};
 use moves::{STRUGGLE_ENDS, THUMB, VICTORY};
 use std::collections::VecDeque;
@@ -278,6 +281,11 @@ pub enum MoteKind {
     Rock,
     Petal,
     Heal,
+    Heart,
+    Note,
+    Coin,
+    /// What is left of a tomato.
+    Juice,
 }
 
 pub struct Number {
@@ -416,6 +424,8 @@ pub struct Fight {
     seed: u32,
     corners: [Corner; 2],
     deliberating: bool,
+    /// What clicks on the stage have set off.
+    antics: Antics,
 }
 
 impl Ray {
@@ -461,6 +471,7 @@ impl Fight {
             seed: seed | 1,
             corners: [Corner::Arriving; 2],
             deliberating: false,
+            antics: Antics::default(),
         }
     }
 
@@ -523,7 +534,10 @@ impl Fight {
             act.t += step;
         }
         match self.phase {
-            Phase::Lobby => self.pose_off(),
+            Phase::Lobby => {
+                self.pose_off();
+                self.clown(dt);
+            }
             Phase::Entering => self.enter(bout),
             Phase::Fighting => self.spar(step, bout, activity),
             Phase::Judgement(winner) => self.judge(winner),
@@ -635,6 +649,15 @@ impl Fight {
                 MoteKind::Spark => mote.vy -= 420.0 * dt,
                 MoteKind::Rock => mote.vy += (if mote.age > 0.5 { -500.0 } else { -20.0 }) * dt,
                 MoteKind::Petal => mote.x += (mote.age * 3.0 + mote.seed * 6.0).sin() * 14.0 * dt,
+                MoteKind::Heart | MoteKind::Note => mote.x += (mote.age * 5.0 + mote.seed * 6.0).sin() * 16.0 * dt,
+                MoteKind::Juice => mote.vy -= 420.0 * dt,
+                MoteKind::Coin => {
+                    mote.vy -= 420.0 * dt;
+                    if mote.lift < 0.0 && mote.vy < 0.0 {
+                        mote.lift = 0.0;
+                        mote.vy *= -0.45;
+                    }
+                }
                 MoteKind::Heal => {}
             }
         }
@@ -1272,6 +1295,7 @@ impl Fight {
             Phase::Finale(_) => Thumb::Down,
             Phase::Spared => Thumb::Up,
             Phase::Fighting if self.deliberating => Thumb::Sideways,
+            Phase::Lobby => self.whim(),
             _ => Thumb::Calm,
         }
     }
@@ -1364,7 +1388,7 @@ impl Fight {
 
     /// The star the loser has become: where, and how far its twinkle has come from 0 to 1.
     pub fn star(&self) -> Option<(f32, f32)> {
-        let Phase::Finale(winner) = self.phase else { return None };
+        let Phase::Finale(winner) = self.phase else { return self.launched() };
         let way = (self.since - STAR.0) / (STAR.1 - STAR.0);
         (0.0..1.0).contains(&way).then_some((home(1 - winner) * 1.6, way))
     }
@@ -1409,7 +1433,7 @@ impl Fight {
                 t if t < FED => Feast::Eating,
                 _ => Feast::Fed,
             },
-            _ => Feast::Prowling,
+            _ => self.snack().unwrap_or(Feast::Prowling),
         }
     }
 
@@ -1454,6 +1478,7 @@ impl Fight {
         self.streaks.clear();
         self.focus = None;
         self.technique = None;
+        self.antics = Antics::default();
         (self.shake, self.flash, self.impact) = (0.0, 0.0, 0.0);
         for fighter in &mut self.fighters {
             fighter.shown_hp = fighter.hp as f32;
@@ -1487,6 +1512,8 @@ pub enum Feast {
     Pouncing(f32),
     Eating,
     Fed,
+    /// Someone pets this one.
+    Petted(usize),
 }
 
 /// Outwards for a side: -1 on the left, 1 on the right.
