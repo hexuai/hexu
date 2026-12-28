@@ -21,7 +21,8 @@ use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
 use art::Art;
 use egui::{
-    Color32, Id, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2,
+    Align, Color32, Id, Layout, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions,
+    Ui, UiBuilder, pos2, vec2,
 };
 use fastframe_fonts::Weight;
 use std::sync::{Arc, OnceLock};
