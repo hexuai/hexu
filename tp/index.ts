@@ -1,4 +1,4 @@
-// tp: installs, updates and removes turbopaseo's native Paseo from GitHub releases.
+// tp: installs, updates and removes turbopaseo's native Paseo from GitHub releases, and runs its daemon.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { configure, fail, restart, showDaemon, start, stop } from "./daemon.ts";
 
 const REPO = "maci0/turbopaseo";
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
@@ -28,11 +29,6 @@ const IS_WIN = process.platform === "win32";
 const EXE = IS_WIN ? ".exe" : "";
 const OS_NAME = IS_WIN ? "windows" : process.platform;
 const HOST = `${OS_NAME}-${process.arch}`;
-
-function fail(message: string): never {
-  console.error(`tp: ${message}`);
-  process.exit(1);
-}
 
 async function get(url: string): Promise<Response> {
   const response = await fetch(url, { headers: { "user-agent": "tp" } });
@@ -138,7 +134,7 @@ function unpack(tarball: string, tag: string): void {
     if (old.startsWith("paseo-") && old !== name) rmSync(join(OPT, old), { recursive: true, force: true });
   }
   console.log(`installed ${name} (${tag}) in ${OPT}`);
-  console.log("a running daemon keeps the old binary until: paseo daemon restart");
+  console.log("start the daemon: tp start; a running one keeps the old binary until: paseo daemon restart");
 }
 
 async function install(tag: string): Promise<void> {
@@ -195,7 +191,14 @@ function remove(): void {
   console.log(`removed ${OPT}; ~/.paseo and tp stay`);
 }
 
-function status(): void {
+/** The installed Paseo, which need not be the one on PATH. */
+function installedPaseo(): string {
+  const binary = join(OPT, IS_WIN ? (currentRelease() ?? "") : "current", `paseo${EXE}`);
+  if (!existsSync(binary)) fail("Paseo is not installed; run: tp install");
+  return binary;
+}
+
+function status(home: string[]): void {
   const tag = installedTag();
   if (tag === undefined) {
     console.log(`not installed in ${PREFIX}`);
@@ -208,14 +211,26 @@ function status(): void {
   } else {
     console.log(`paseo: ${PASEO_LINK} -> ${readLink(PASEO_LINK) ?? "missing"}`);
   }
+  showDaemon(installedPaseo(), home);
 }
 
 const USAGE = `usage: tp <command>
   install [tarball]  install the latest release, or a local dist tarball
   update, upgrade    update tp and Paseo to the latest release
   remove             delete the install and the paseo link (~/.paseo and tp stay)
-  status             show what is installed
+  start              start the Paseo daemon within the limits of tp config
+  stop, restart      stop the daemon with its agents and terminals, or start it again
+  config [name] [value]  show or change the limits: memory, swap, cpu, tasks, sandbox
+  status             show what is installed, the daemon and its limits
+start, stop, restart and status take --home <path> for another daemon than ~/.paseo.
 Installs into $TP_PREFIX (now ${PREFIX}): opt/turbopaseo/, bin/${IS_WIN ? "paseo.cmd" : "paseo"}.`;
+
+/** The `--home <path>` that the daemon commands take. */
+function homeOption(args: string[]): string[] {
+  if (args.length === 0) return [];
+  if (args.length !== 2 || args[0] !== "--home") fail("expected nothing or --home <path>");
+  return args;
+}
 
 async function main(args: string[]): Promise<void> {
   const [command, arg] = args;
@@ -226,7 +241,11 @@ async function main(args: string[]): Promise<void> {
   } else if (command === "install") await install(await latestTag());
   else if (command === "update" || command === "upgrade") await update();
   else if (command === "remove") remove();
-  else if (command === "status") status();
+  else if (command === "status") status(homeOption(args.slice(1)));
+  else if (command === "start") start(installedPaseo(), homeOption(args.slice(1)));
+  else if (command === "stop") stop(installedPaseo(), homeOption(args.slice(1)));
+  else if (command === "restart") restart(installedPaseo(), homeOption(args.slice(1)));
+  else if (command === "config" && args.length <= 3) configure(arg, args[2]);
   else if (command === "help" || command === "--help" || command === "-h") console.log(USAGE);
   else {
     console.error(USAGE);

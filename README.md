@@ -21,13 +21,40 @@ The script installs `tp`, which installs the latest
 `opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`.
 
 ```
-tp status        # installed release and link target
+tp status        # installed release, link target, daemon and its limits
 tp update        # update tp and Paseo to the latest release; also tp upgrade
+tp start         # start the daemon within limits; also tp stop, tp restart
+tp config        # show the limits and how to change them
 tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
 tp remove        # delete the release and the paseo link; ~/.paseo and tp stay
 ```
 
 `tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+
+### Memory limit
+
+On Linux, `tp start` limits the daemon together with its agents, terminals and scripts, by
+default to 80% of the installed memory. At the limit the kernel kills a process inside it, usually
+the largest, and the rest keep running.
+
+```
+tp config memory 16G      # or 50%, or none
+tp config swap 0          # also cpu 8 (cores) and tasks 4096; no limit by default
+tp config memory default
+tp restart                # apply; stops running agents and terminals
+```
+
+`tp config sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
+
+| Sandbox | Needs | Limits |
+|---|---|---|
+| `systemd` | systemd and cgroup v2 | all, in a transient scope |
+| `cgroup` | a writable `/sys/fs/cgroup` (v2), such as root without systemd | all |
+| `ulimit` | nothing | memory of each process, not the total |
+
+`none` sets no limits. macOS and Windows have no limits. `paseo daemon start` sets none itself,
+while `paseo daemon restart` keeps those of `tp start`. Without
+`loginctl enable-linger`, systemd stops the daemon at logout. `tp start` does not start it at boot.
 
 ## tpui
 
