@@ -3,6 +3,7 @@ pub mod better_paseo;
 pub mod command_center;
 pub mod completions;
 pub mod composer;
+pub mod curtain;
 pub mod explorer;
 pub mod find;
 pub mod frame_stats;
@@ -31,6 +32,8 @@ use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
+use crate::motion::{self, PageAt};
+use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
 use crate::ui::settings::ConnectionTone;
@@ -68,6 +71,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.apply(&ctx);
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
+    motion::tick(input_snap.now_time, state.config.animate_interface);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -109,6 +113,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.sync_theme(&ctx);
     }
 
+    motion::begin_pass();
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
@@ -137,7 +142,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if trace_frame0 {
         crate::startup_perf::mark("ui_before_sidebar");
     }
-    if state.show_left_sidebar && !state.focus_mode {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let sidebar_open = state.show_left_sidebar && !state.focus_mode;
+    let explorer_open = state.show_right_explorer && !state.focus_mode;
+    let sidebar_from = motion::mark(ui);
+    if sidebar_open {
         let mut tree = std::mem::take(&mut state.sidebar_tree);
         sidebar::show_left_sidebar(ui, state, &mut tree);
         state.sidebar_tree = tree;
@@ -145,9 +154,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if trace_frame0 {
         crate::startup_perf::mark("ui_after_sidebar");
     }
-    if state.show_right_explorer && !state.focus_mode {
+    let explorer_from = motion::mark(ui);
+    if explorer_open {
         explorer::show_right_explorer(ui, state);
     }
+    let explorer_to = motion::mark(ui);
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
@@ -155,7 +166,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         .show(ui, |ui| {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            show_tab_rail(ui, state, &p);
+            let rail_from = motion::mark(ui);
+            let tabs_from = show_tab_rail(ui, state, &p);
+            let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
             if trace_frame0 {
                 crate::startup_perf::mark("ui_after_tab_rail");
@@ -165,7 +178,16 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if !state.show_left_sidebar || state.focus_mode {
                 card.min.x += CARD_MARGIN;
             }
-            ui.painter().rect_filled(card, CARD_RADIUS, p.surface0);
+            // Where the card is on its way after a panel at its side opened or closed.
+            let panels = u64::from(sidebar_open) | u64::from(explorer_open) << 1;
+            let shown = motion::settle(egui::Id::unique("paseo_card"), panels, card);
+            let window = ui.ctx().viewport_rect();
+            let mut painter = ui.painter().clone();
+            if shown != card {
+                painter.set_clip_rect(window);
+            }
+            painter.rect_filled(shown, CARD_RADIUS, p.surface0);
+            let page_from = motion::mark(ui);
             let mut page = card;
             // The message boxes leave room for the frame counter themselves.
             let has_message_box =
@@ -182,7 +204,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if trace_frame0 {
                 crate::startup_perf::mark("ui_after_active_view");
             }
-            paint_card_edge(ui, card, p.surface_sidebar, p.border);
+            if shown != card {
+                // The panels and tabs stay with the edge of the card that they are next to, and the
+                // page with its middle.
+                painter.set(ground, egui::Shape::rect_filled(window, 0.0, p.surface_sidebar));
+                let left = across(shown.left() - card.left());
+                let right = across(shown.right() - card.right());
+                let middle = across(shown.center().x - card.center().x);
+                motion::shift(ui, page_from, middle, shown.shrink(1.0));
+                motion::shift_range(ui, sidebar_from, explorer_from, left, window);
+                motion::shift_range(ui, explorer_from, explorer_to, right, window);
+                motion::shift_range(ui, rail_from, tabs_from, right, window);
+                motion::shift_range(ui, tabs_from, rail_to, left, window);
+            }
+            paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
             toast_anchor
         });
     let toast_anchor = center.inner;
@@ -204,6 +239,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         toast_anchor
     };
     show_toast(&ctx, state, toast_anchor);
+    if motion::is_moving() {
+        crate::render_cache::mark_dynamic_animation();
+    }
 
     // A click that changed the view came after parts of this frame were drawn for the old one.
     if shown != (state.active_view, state.selected_agent_id.clone()) {
@@ -222,6 +260,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         eligible,
     );
     frame_stats::show_frame_counter(&ctx, state);
+    motion::pop_in(&ctx, crate::render_cache::hud_layer_id());
+    if state.apply_next_look(&ctx) {
+        curtain::hang(&ctx);
+        ctx.request_discard("the theme changed");
+        ctx.request_repaint();
+    } else {
+        curtain::show(&ctx, &state.palette);
+    }
+    if motion::is_moving() {
+        ctx.request_repaint();
+    }
 
     // 6. Record CPU frame time (VSync caps presentation to desktop refresh rate)
     let first_pass = ctx.current_pass_index() == 0;
@@ -233,8 +282,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+fn across(x: f32) -> egui::emath::TSTransform {
+    egui::emath::TSTransform::from_translation(Vec2::new(x, 0.0))
+}
+
 /// Rounds the corners of what was drawn in `card` by covering them with `outside`, and outlines it.
-fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
+fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Color32, border: Color32) {
     type Key = ([u32; 4], Color32);
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(Key, std::sync::Arc<egui::Mesh>)>> =
@@ -282,9 +335,38 @@ fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
         *guard = Some((key, std::sync::Arc::clone(&arc)));
         arc
     });
-    ui.painter().add(egui::Shape::Mesh(mesh));
+    painter.add(egui::Shape::Mesh(mesh));
     let stroke = Stroke::new(1.0, border);
-    ui.painter().rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+    painter.rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+}
+
+/// From where the page now open slides in: from the side of its tab, else from the side of its row in
+/// the sidebar, else from below.
+fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
+    let below = Vec2::new(0.0, 1.0);
+    let conversation = ActiveView::Conversation;
+    if before.view != conversation || state.active_view != conversation {
+        return below;
+    }
+    let side = |from: Option<usize>, to: Option<usize>| {
+        let (from, to) = (from?, to?);
+        (from != to).then_some(if to > from { 1.0 } else { -1.0 })
+    };
+    let tabs = state.workspace_tabs();
+    let tab = |id: Option<&str>| tabs.iter().position(|tab| Some(tab.as_str()) == id);
+    if let Some(x) = side(tab(before.agent.as_deref()), tab(state.selected_agent_id.as_deref())) {
+        return Vec2::new(x, 0.0);
+    }
+    let row = |workspace: Option<&str>, agent: Option<&str>| {
+        state.sidebar_tree.rows().iter().position(|row| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id.as_str()) == workspace,
+            SidebarRowKind::Agent { agent_id, .. } => Some(agent_id.as_str()) == agent,
+            SidebarRowKind::GroupHeader { .. } => false,
+        })
+    };
+    let from = row(before.workspace.as_deref(), before.agent.as_deref());
+    let to = row(state.selected_workspace_id.as_deref(), state.selected_agent_id.as_deref());
+    side(from, to).map_or(below, |y| Vec2::new(0.0, y))
 }
 
 /// Draws the current view into `bounds` and returns where a toast sits: the middle of the content,
@@ -292,6 +374,14 @@ fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
 fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
     let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
     state.enforce_active_view_enabled();
+    let slide = motion::page_offset(
+        state.active_view,
+        state.selected_workspace_id.as_deref(),
+        state.selected_agent_id.as_deref(),
+        |before| page_direction(state, before),
+    );
+    let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
+    let page_from = motion::mark(ui);
     match state.active_view {
         ActiveView::NewWorkspace => {
             toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
@@ -351,12 +441,22 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                 .show(ui, |ui| {
                     let view = ui.max_rect();
                     let overview = overview::is_shown(state, view.width());
+                    let from = motion::mark(ui);
                     timeline::show_timeline(ui, state, opts);
                     if overview {
                         overview::show_overview(ui, state, view);
                     }
+                    if let Some(slide) = slide {
+                        motion::shift(ui, from, slide, ui.clip_rect());
+                    }
                 });
         }
+    }
+    // Between conversations the message box stays where it is.
+    if state.active_view != ActiveView::Conversation
+        && let Some(slide) = slide
+    {
+        motion::shift(ui, page_from, slide, ui.clip_rect());
     }
     toast_anchor
 }
@@ -469,7 +569,8 @@ fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+/// Returns where the tabs begin in the paint order, after the buttons.
+fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers::ShapeIdx {
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
@@ -574,6 +675,7 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 
     // The new-tab button follows the last tab and stays put once the tabs overflow.
+    let tabs_from = motion::mark(ui);
     let tabs_right = tabs::show_tabs(ui, state, p, bar, left..=right - 32.0, cy);
     let (new_tip, new_shortcut) = if state.selected_workspace_id.is_some() {
         ("New agent in workspace", "Ctrl+T")
@@ -595,6 +697,7 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let ws = state.selected_workspace_id.clone();
         state.open_new_agent_in_workspace(ws);
     }
+    tabs_from
 }
 
 /// Warns the user before enabling YOLO mode.
@@ -1563,7 +1666,93 @@ mod tests {
         assert!(!state.command_center.open);
         assert_eq!(state.palette.surface0, original_surface);
         assert_eq!(state.theme, original);
-        assert!(state.focus_composer, "closing returns focus to the message box");
+        let focused = ctx.memory(|m| m.focused());
+        assert_eq!(focused, Some(composer::composer_id()), "closing returns focus to the message box");
+    }
+
+    #[test]
+    fn a_panel_that_slides_in_leaves_no_gap_in_the_ground() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+        frames_until_rest(&ctx, &mut state);
+        state.show_right_explorer = !state.show_right_explorer;
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+        out.textures_delta.clear();
+        assert!(motion::is_moving());
+        let window = ctx.viewport_rect();
+        let covers = |s: &egui::epaint::ClippedShape| {
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == state.palette.surface_sidebar && r.rect == window)
+                && s.clip_rect.contains_rect(window)
+        };
+        assert!(out.shapes.iter().any(covers));
+    }
+
+    /// Frames until the interface stops asking for the next one.
+    fn frames_until_rest(ctx: &egui::Context, state: &mut AppState) -> usize {
+        (0..200).find(|_| {
+            run_pass(ctx, state, Vec::new());
+            !motion::is_moving()
+        })
+        .expect("motion ends")
+    }
+
+    #[test]
+    fn a_theme_change_is_live_in_its_frame_and_its_curtain_ends() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.sync_theme(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        frames_until_rest(&ctx, &mut state);
+        let paints = |out: &egui::FullOutput, fill: Color32| {
+            let filled = |s: &egui::epaint::ClippedShape| {
+                matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill && r.rect.area() > 1e5)
+            };
+            out.shapes.iter().any(filled)
+        };
+        // From dark to light the glyph atlas starts over.
+        for theme in [ThemeKind::Midnight, ThemeKind::Light] {
+            let card = crate::theme::Palette::for_theme(theme).surface0;
+            state.set_theme(&ctx, theme);
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+            assert_eq!(state.palette.surface0, card);
+            assert!(paints(&out, card), "the card is drawn in {theme:?}");
+            assert!(motion::is_moving(), "the curtain of {theme:?} hangs");
+            let frames = frames_until_rest(&ctx, &mut state);
+            assert!((5..30).contains(&frames), "{frames} frames");
+        }
+    }
+
+    #[test]
+    fn without_motion_every_change_is_done_in_one_frame() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        state.show_left_sidebar = false;
+        state.set_theme(&ctx, ThemeKind::Midnight);
+        state.open_view(ActiveView::Schedules);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(!motion::is_moving());
+    }
+
+    #[test]
+    fn a_click_lands_where_a_page_belongs_while_it_slides_in() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for _ in 0..3 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        frames_until_rest(&ctx, &mut state);
+        state.show_left_sidebar = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(motion::is_moving());
+        // The button that brings the sidebar back is at its place, whatever still moves.
+        let at = Pos2::new(ICON_COLUMN_X, (BAR_HEIGHT - 1.0) * 0.5);
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let click = egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+            run_pass(&ctx, &mut state, vec![click]);
+        }
+        assert!(state.show_left_sidebar);
     }
 
     #[test]

@@ -896,18 +896,27 @@ fn show_appearance_section(
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     section_gap(ui);
-    section_heading(ui, p, "Conversation", "What surrounds the messages.");
+    section_heading(ui, p, "Motion", "Everything answers in the same frame either way.");
     card(ui, p, |ui| {
-        let title = "Overview card";
-        let detail = "Changes, context, tasks and subagents beside a conversation in a wide window.";
+        let title = "Animate the interface";
+        let detail = "Selections, pages and menus glide into place, and a finished agent throws sparks.";
         setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.show_overview, title);
+            action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });
         row_rule(ui, p);
         let title = "Animate the new conversation page";
         let detail = "The dust around the mark moves until the pointer rests.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_home, title);
+        });
+    });
+    section_gap(ui);
+    section_heading(ui, p, "Conversation", "What surrounds the messages.");
+    card(ui, p, |ui| {
+        let title = "Overview card";
+        let detail = "Changes, context, tasks and subagents beside a conversation in a wide window.";
+        setting_row(ui, p, title, detail, |ui| {
+            action.config_changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
     });
 }

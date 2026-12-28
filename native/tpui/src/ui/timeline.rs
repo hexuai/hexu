@@ -1,4 +1,5 @@
 use crate::config::{AgentStepsLevel, ChatDisplay};
+use crate::motion;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
 use crate::protocol::{
@@ -686,6 +687,8 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
     let mut rail_top = 0.0;
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
+    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
+    let sent = motion::has_sent(ctx.agent_id).then(|| rows.iter().rposition(is_user)).flatten();
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
             turn_start_secs = rows[i].ts_secs;
@@ -728,6 +731,7 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
         previous = Some(spacing);
 
         let top = ui.cursor().top();
+        let flying = (sent == Some(i)).then(|| motion::mark(ui));
         let nested = i < nested_until;
         let shown = if nested {
             let area = ui.available_rect_before_wrap();
@@ -740,6 +744,11 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
         } else {
             show_next_row(ui, rows, i, ctx, running, false, turn_start_secs)
         };
+        if let Some(from) = flying
+            && let Some(transform) = motion::sent_transform(ctx.agent_id, Pos2::new(ui.max_rect().right(), top))
+        {
+            motion::shift(ui, from, transform, ui.clip_rect());
+        }
         last = Some((rows[i].id, top));
         if ctx.first.get().is_none() && ui.cursor().top() > ui.clip_rect().top() {
             ctx.first.set(last);

@@ -1,4 +1,5 @@
 use crate::client::UiCommand;
+use crate::motion;
 use crate::config::{AgentStepsLevel, SendShortcut};
 use crate::icons::Icon;
 use crate::plugins::{
@@ -1598,8 +1599,10 @@ pub fn send_disc(
     } else {
         (p.accent, p.accent_foreground)
     };
-    ui.painter().circle_filled(center, DISC * 0.5, fill);
-    paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
+    motion::pressable(ui, &resp, || {
+        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
+    });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     tooltip(resp, p, label, Some(keys)).clicked() && enabled
 }
@@ -1612,12 +1615,11 @@ fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
     } else {
         (p.surface3, p.foreground)
     };
-    ui.painter().circle_filled(center, DISC * 0.5, fill);
-    ui.painter().rect_filled(
-        Rect::from_center_size(center, Vec2::splat(10.0)),
-        CornerRadius::same(2),
-        tint,
-    );
+    motion::pressable(ui, &resp, || {
+        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        let square = Rect::from_center_size(center, Vec2::splat(10.0));
+        ui.painter().rect_filled(square, CornerRadius::same(2), tint);
+    });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
     tooltip(resp, p, "Stop", Some("Esc")).clicked()
 }

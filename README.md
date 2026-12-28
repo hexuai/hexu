@@ -47,6 +47,10 @@ a bench, and one that finished waits for you with a balloon. Click an agent to o
 
 ![Agents walking and dozing on a promenade by the sea](docs/tpui-stroll.png)
 
+Panels slide, the selection flows from row to row, and a new theme opens like a curtain from the
+pointer. Each change is in place and clickable in its first frame. **Settings > Motion** turns the
+movement off.
+
 | Changes beside the conversation | Subscriptions and their limits |
 |---|---|
 | ![Changed files in a side panel](docs/tpui-changes.png) | ![Usage of each account](docs/tpui-subscriptions.png) |

@@ -802,7 +802,8 @@ pub fn apply_palette(
         style.interaction.tooltip_delay = 0.25;
         // Only text worth copying opts in, so a selection leaves out times and headings.
         style.interaction.selectable_labels = false;
-        style.animation_time = 0.08;
+        // Menus, tooltips and dialogs are opaque in the frame that opens them.
+        style.animation_time = 0.001;
         style.scroll_animation =
             egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18));
     });

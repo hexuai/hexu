@@ -1,4 +1,5 @@
 use crate::client::UiCommand;
+use crate::motion::{self, Pill};
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ChangesLayout, DiffLineKind, DiffTreeRow, DiffViewMode, FileStatusBadge, FlatDiffRow,
@@ -100,17 +101,19 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     // The rule continues the top edge of the page beside it.
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
+        let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count) in [
             (ExplorerTab::Files, "Files", 0),
             (ExplorerTab::Changes, "Changes", changes),
             (ExplorerTab::Terminals, "Terminals", 0),
         ] {
             let active = state.explorer.active_tab == tab;
-            if tab_button(ui, p, label, count, active).clicked() && !active {
+            if tab_button(ui, p, &pill, label, count, active).clicked() && !active {
                 state.explorer.active_tab = tab;
                 reload = true;
             }
         }
+        pill.paint(ui, 6, p.surface_sidebar_selected);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             reload |= IconButton::new(Icon::RefreshCw, "Refresh")
                 .show(ui, p)
@@ -144,7 +147,14 @@ fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnce(&mut Ui))
     hairline(ui, p);
 }
 
-fn tab_button(ui: &mut Ui, p: &Palette, label: &str, count: usize, active: bool) -> Response {
+fn tab_button(
+    ui: &mut Ui,
+    p: &Palette,
+    pill: &Pill,
+    label: &str,
+    count: usize,
+    active: bool,
+) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
     let label_galley =
         ui.painter()
@@ -161,12 +171,10 @@ fn tab_button(ui: &mut Ui, p: &Palette, label: &str, count: usize, active: bool)
     let size = Vec2::new((label_w + count_w + 20.0).ceil(), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
-    if active || hovered {
-        let fill = if active {
-            p.surface_sidebar_selected
-        } else {
-            hover_fill(p)
-        };
+    let bare = !active || pill.select(ui, resp.id, rect);
+    let glow = motion::hover(resp.id, hovered && bare);
+    if glow > 0.0 {
+        let fill = hover_fill(p).gamma_multiply(glow);
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
     let color = if active || hovered {
@@ -1582,6 +1590,7 @@ fn show_terminals_tab(ui: &mut Ui, state: &mut AppState) {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         kept_scroll(ui, "terminals", area, |ui, area| {
             area.show(ui, |ui| {
+                let pill = Pill::new(ui, Id::unique("terminals_pill"));
                 for terminal in &state.explorer.terminals {
                     let id = terminal.id.as_str();
                     let active = state.explorer.selected_terminal_id.as_deref() == Some(id);
@@ -1590,11 +1599,12 @@ fn show_terminals_tab(ui: &mut Ui, state: &mut AppState) {
                         .as_deref()
                         .filter(|s| !s.is_empty())
                         .unwrap_or(&terminal.name);
-                    let resp = tab_button(ui, &p, label, 0, active);
+                    let resp = tab_button(ui, &p, &pill, label, 0, active);
                     if tooltip(resp, &p, &home_relative(terminal.cwd.as_ref()), None).clicked() {
                         picked = Some(terminal.id.clone());
                     }
                 }
+                pill.paint(ui, 6, p.surface_sidebar_selected);
             })
         });
     });

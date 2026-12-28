@@ -642,6 +642,9 @@ pub struct AppConfig {
     /// Shows the overview card beside a conversation when the window has room for it.
     #[serde(default = "default_true")]
     pub show_overview: bool,
+    /// Lets selections, pages, panels and menus move to their place.
+    #[serde(default = "default_true")]
+    pub animate_interface: bool,
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
@@ -704,6 +707,7 @@ impl Default for AppConfig {
             disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
             show_overview: true,
+            animate_interface: true,
             animate_home: true,
             restart_on_update: true,
             experimental_plugin_catalog: false,

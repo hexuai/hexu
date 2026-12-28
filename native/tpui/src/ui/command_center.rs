@@ -1,4 +1,5 @@
 use crate::client::UiCommand;
+use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
@@ -1438,6 +1439,7 @@ fn show_scope_bar(
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar.center().y;
     let mut x = bar.left() + 12.0;
+    let pill = Pill::new(ui, egui::Id::unique("palette_scope_pill"));
 
     for scope in CommandScope::ALL {
         let active = scope == active_scope;
@@ -1484,8 +1486,7 @@ fn show_scope_bar(
             Sense::click(),
         );
         if active {
-            ui.painter()
-                .rect_filled(pill_rect, CornerRadius::same(6), selected_fill(p));
+            pill.select(ui, resp.id, pill_rect);
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(pill_rect, CornerRadius::same(6), hover_fill(p));
@@ -1513,6 +1514,7 @@ fn show_scope_bar(
         }
         x = pill_rect.right() + 5.0;
     }
+    pill.paint(ui, 6, selected_fill(p));
 
     let hint_galley = cached_no_wrap_galley(
         ui.painter(),
@@ -1558,6 +1560,7 @@ fn show_sections(
     }
 
     let mut index = 0;
+    let pill = Pill::new(ui, egui::Id::unique("palette_pill"));
     for (i, (title, items)) in sections.iter().enumerate() {
         if i > 0 {
             ui.add_space(8.0);
@@ -1601,8 +1604,7 @@ fn show_sections(
                 ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
             }
             if selected {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(6), selected_fill(p));
+                pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
             } else if resp.hovered() {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
@@ -1619,6 +1621,7 @@ fn show_sections(
             index += 1;
         }
     }
+    pill.paint(ui, 6, selected_fill(p));
 }
 
 /// Paints `text` on one truncated line with fuzzy-matched character indices highlighted in accent.

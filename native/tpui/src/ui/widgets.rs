@@ -1,4 +1,5 @@
 use crate::icons::{FileIcon, Icon};
+use crate::motion;
 use crate::protocol::{AgentModelDefinition, AgentStatus};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
@@ -392,15 +393,16 @@ impl<'a> IconButton<'a> {
             crate::render_cache::record_tooltip_rect(rect);
         }
         let hot = resp.hovered() || resp.has_focus();
-        if self.active || self.accent || self.warning || hot {
+        let glow = motion::hover(resp.id, hot);
+        if self.active || self.accent || self.warning || glow > 0.0 {
             let fill = if self.warning {
-                p.dot_warning.gamma_multiply(if hot { 0.3 } else { 0.18 })
+                p.dot_warning.gamma_multiply(0.18 + 0.12 * glow)
             } else if self.accent {
-                p.accent_bright.gamma_multiply(if hot { 0.3 } else { 0.18 })
+                p.accent_bright.gamma_multiply(0.18 + 0.12 * glow)
             } else if self.active {
                 selected_fill(p)
             } else {
-                hover_fill(p)
+                hover_fill(p).gamma_multiply(glow)
             };
             let radius = if self.size < 20.0 { 4 } else { 6 };
             ui.painter()
@@ -418,7 +420,9 @@ impl<'a> IconButton<'a> {
         } else {
             p.foreground_muted
         };
-        paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+        motion::pressable(ui, &resp, || {
+            paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+        });
         resp.widget_info(|| {
             WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip)
         });
@@ -1259,9 +1263,10 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let size = Vec2::new(width, ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
+    let glow = motion::hover(resp.id, hot);
+    if glow > 0.0 {
+        let fill = hover_fill(p).gamma_multiply(glow);
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     }
     let cy = rect.center().y;
     let mut left = rect.left() + 8.0;
@@ -1546,6 +1551,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
         StrokeKind::Inside,
     );
     let mut picked = None;
+    let pill = motion::Pill::new(ui, slot.id.with("pill"));
     let mut x = rect.left() + INSET;
     for (((value, label), galley), width) in choices.iter().zip(galleys).zip(widths) {
         let cell = Rect::from_min_size(
@@ -1556,11 +1562,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
         let selected = *value == current;
         if selected {
-            ui.painter().rect_filled(
-                cell,
-                CornerRadius::same(4),
-                if p.dark { p.surface3 } else { p.surface0 },
-            );
+            pill.select(ui, resp.id, cell);
         } else if resp.hovered() || resp.has_focus() {
             ui.painter()
                 .rect_filled(cell, CornerRadius::same(4), hover_fill(p));
@@ -1574,6 +1576,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
             picked = Some(*value);
         }
     }
+    pill.paint(ui, 4, if p.dark { p.surface3 } else { p.surface0 });
     picked
 }
 
@@ -1584,7 +1587,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         *value = !*value;
         resp.mark_changed();
     }
-    let on = ui.ctx().animate_bool(resp.id, *value);
+    let on = ui.ctx().animate_bool_with_time(resp.id, *value, 0.08);
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
     ui.painter()

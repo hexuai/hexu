@@ -1,0 +1,719 @@
+//! Motion for the interface.
+//!
+//! A change is laid out, painted and clickable at its final place in the frame that makes it.
+//! Motion only offsets or tints what is painted on top of that, and dies out within a third of a
+//! second, or two thirds for sparks. Nothing waits for it, and at rest it asks for no frames.
+
+use crate::protocol::AgentStatus;
+use crate::state::ActiveView;
+use crate::theme::Palette;
+use egui::layers::ShapeIdx;
+use egui::emath::TSTransform;
+use egui::{Color32, CornerRadius, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
+use std::cell::{Cell, RefCell};
+use std::f32::consts::TAU;
+
+/// Motion starts this far in, so that the frame that starts it already moves.
+const LEAD: f64 = 1.0 / 60.0;
+/// How long a hover takes to fade once the pointer has left.
+const AFTERGLOW: f32 = 0.22;
+const SPARKS: usize = 12;
+const DONE_TIME: f32 = 0.65;
+const ASK_TIME: f32 = 0.9;
+const SHAKE_TIME: f32 = 0.45;
+/// How far the edge of a menu or dialog travels as it opens.
+const POP_TRAVEL: f32 = 26.0;
+/// How far a page slides in.
+const PAGE_TRAVEL: f32 = 32.0;
+/// How far a sent message flies up.
+const SENT_TRAVEL: f32 = 64.0;
+
+thread_local! {
+    static MOTION: RefCell<Motion> = RefCell::default();
+    /// Whether something painted in the last full frame still moves.
+    static MOVING: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Default)]
+struct Motion {
+    on: bool,
+    now: f64,
+    glides: Vec<Glide>,
+    hovers: Vec<Touch>,
+    presses: Vec<Touch>,
+    pops: Vec<Pop>,
+    moments: Vec<Moment>,
+    /// Agents that were told to stop, so that their end is no success.
+    stopped: Vec<String>,
+    page: Option<(PageAt, f64, Vec2)>,
+    /// Agents a message was just sent to, and when.
+    sent: Vec<(String, f64)>,
+}
+
+/// A rectangle on its way from where it was last painted.
+struct Glide {
+    id: Id,
+    key: u64,
+    shown: Rect,
+    from: Option<(Rect, f64)>,
+}
+
+/// A widget under the pointer, or one the pointer has left at `since`.
+struct Touch {
+    id: Id,
+    held: bool,
+    seen: bool,
+    since: f64,
+}
+
+struct Pop {
+    layer: LayerId,
+    seen: bool,
+    since: f64,
+    origin: Pos2,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Done,
+    Asks,
+    Failed,
+}
+
+/// Something that happened to an agent and shows at its status mark.
+struct Moment {
+    agent: String,
+    workspace: Option<String>,
+    what: What,
+    since: f64,
+}
+
+/// What the content card shows.
+pub struct PageAt {
+    pub view: ActiveView,
+    pub workspace: Option<String>,
+    pub agent: Option<String>,
+}
+
+/// The share of the way a spring has covered after `t` seconds. It starts at rest, and passes its
+/// end when `damping` is below 1.
+fn spring(t: f32, frequency: f32, damping: f32) -> f32 {
+    let decay = damping * frequency;
+    let turn = frequency * (1.0 - damping * damping).max(1e-4).sqrt();
+    1.0 - (-decay * t).exp() * ((turn * t).cos() + decay / turn * (turn * t).sin())
+}
+
+/// Whether a spring is too close to its end to see.
+fn spring_rests(t: f32, frequency: f32, damping: f32) -> bool {
+    t * damping * frequency > 5.5
+}
+
+/// The share of a distance that is left after `t` seconds. Fastest in the first frame.
+fn left_after(t: f32) -> f32 {
+    (-28.0 * t).exp()
+}
+
+impl Motion {
+    fn since(&self, start: f64) -> f32 {
+        (self.now - start + LEAD) as f32
+    }
+
+    fn glide(&mut self, id: Id, key: u64, target: Rect, stretch: bool) -> Rect {
+        let Some(at) = self.glides.iter().position(|g| g.id == id) else {
+            self.glides.push(Glide { id, key, shown: target, from: None });
+            return target;
+        };
+        let now = self.now;
+        let glide = &mut self.glides[at];
+        if glide.key != key {
+            glide.key = key;
+            glide.from = self.on.then_some((glide.shown, now));
+        }
+        let Some((from, start)) = glide.from else {
+            glide.shown = target;
+            return target;
+        };
+        let t = (now - start + LEAD) as f32;
+        let (shown, rests) = if stretch {
+            (stretched(from, target, t), spring_rests(t, 34.0, 0.86))
+        } else {
+            let left = left_after(t);
+            let far = (from.min - target.min).abs().max_elem().max((from.max - target.max).abs().max_elem());
+            (target.lerp_towards(&from, left), far * left < 0.4)
+        };
+        if rests {
+            glide.from = None;
+            glide.shown = target;
+            return target;
+        }
+        glide.shown = shown;
+        MOVING.set(true);
+        shown
+    }
+
+    /// How strongly a hover still shows: 1 under the pointer at once, then fading.
+    fn hover(&mut self, id: Id, hot: bool) -> f32 {
+        let now = self.now;
+        let at = self.hovers.iter().position(|t| t.id == id);
+        if hot {
+            match at {
+                Some(at) => {
+                    let touch = &mut self.hovers[at];
+                    (touch.held, touch.seen) = (true, true);
+                }
+                None if self.on => self.hovers.push(Touch { id, held: true, seen: true, since: now }),
+                None => {}
+            }
+            return 1.0;
+        }
+        let Some(at) = at else {
+            return 0.0;
+        };
+        let touch = &mut self.hovers[at];
+        touch.seen = true;
+        if std::mem::take(&mut touch.held) {
+            touch.since = now;
+        }
+        let left = 1.0 - (now - touch.since + LEAD) as f32 / AFTERGLOW;
+        if left <= 0.0 || !self.on {
+            self.hovers.swap_remove(at);
+            return 0.0;
+        }
+        MOVING.set(true);
+        left * left
+    }
+
+    /// The scale of a control: smaller while it is held down, and past its size when let go.
+    fn press(&mut self, id: Id, down: bool) -> f32 {
+        const DEPTH: f32 = 0.14;
+        const FREQUENCY: f32 = 44.0;
+        const DAMPING: f32 = 0.38;
+        let now = self.now;
+        let at = self.presses.iter().position(|t| t.id == id);
+        if down {
+            match at {
+                Some(at) => {
+                    let touch = &mut self.presses[at];
+                    (touch.held, touch.seen) = (true, true);
+                }
+                None if self.on => self.presses.push(Touch { id, held: true, seen: true, since: now }),
+                None => return 1.0,
+            }
+            return 1.0 - DEPTH;
+        }
+        let Some(at) = at else {
+            return 1.0;
+        };
+        let touch = &mut self.presses[at];
+        touch.seen = true;
+        if std::mem::take(&mut touch.held) {
+            touch.since = now;
+        }
+        let t = (now - touch.since + LEAD) as f32;
+        if spring_rests(t, FREQUENCY, DAMPING) || !self.on {
+            self.presses.swap_remove(at);
+            return 1.0;
+        }
+        MOVING.set(true);
+        1.0 - DEPTH * (1.0 - spring(t, FREQUENCY, DAMPING))
+    }
+}
+
+/// The edge in front races ahead and the one behind catches up, so the shape stretches like a
+/// drop on its way.
+fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
+    let (front, back) = (spring(t, 54.0, 0.8), spring(t, 34.0, 0.86));
+    let axis = |from: egui::Rangef, to: egui::Rangef| {
+        let forward = to.center() >= from.center();
+        let (low, high) = if forward { (back, front) } else { (front, back) };
+        egui::Rangef::new(
+            egui::lerp(from.min..=to.min, low),
+            egui::lerp(from.max..=to.max, high),
+        )
+    };
+    Rect::from_x_y_ranges(axis(from.x_range(), to.x_range()), axis(from.y_range(), to.y_range()))
+}
+
+/// Sets the clock of a frame, before anything reports to it.
+pub fn tick(now: f64, on: bool) {
+    MOTION.with_borrow_mut(|m| {
+        m.now = now;
+        m.on = on;
+    });
+}
+
+/// Starts a pass that draws everything. What the last one no longer drew is forgotten.
+pub fn begin_pass() {
+    MOVING.set(false);
+    MOTION.with_borrow_mut(|m| {
+        let keep = |touch: &mut Touch| std::mem::take(&mut touch.seen);
+        m.hovers.retain_mut(keep);
+        m.presses.retain_mut(keep);
+        m.pops.retain_mut(|pop| std::mem::take(&mut pop.seen));
+        let (now, on) = (m.now, m.on);
+        m.moments.retain(|moment| {
+            let time = match moment.what {
+                What::Done => DONE_TIME,
+                What::Asks => ASK_TIME,
+                What::Failed => SHAKE_TIME,
+            };
+            on && now - moment.since < f64::from(time)
+        });
+        // Its mark may be out of view, but a frame at the end has to paint over the last sparks.
+        if !m.moments.is_empty() {
+            MOVING.set(true);
+        }
+    });
+}
+
+/// Whether something painted in the last full frame still moves, so that the next one differs.
+pub fn is_moving() -> bool {
+    MOVING.get()
+}
+
+/// Keeps frames coming for motion that is kept elsewhere.
+pub fn keep_moving() {
+    MOVING.set(true);
+}
+
+pub fn is_on() -> bool {
+    MOTION.with_borrow(|m| m.on)
+}
+
+/// Where to paint a rectangle that belongs at `target`. It starts to move when `key` changes, and
+/// otherwise stays on `target`, so that scrolling and resizing carry it along.
+pub fn settle(id: Id, key: u64, target: Rect) -> Rect {
+    MOTION.with_borrow_mut(|m| m.glide(id, key, target, false))
+}
+
+/// How strongly the hover fill of a widget shows.
+pub fn hover(id: Id, hot: bool) -> f32 {
+    MOTION.with_borrow_mut(|m| m.hover(id, hot))
+}
+
+/// The place in the paint order where what comes next begins.
+pub fn mark(ui: &Ui) -> ShapeIdx {
+    let layer = ui.layer_id();
+    ui.ctx().graphics(|g| g.get(layer).map_or(ShapeIdx(0), |list| list.next_idx()))
+}
+
+/// Moves what was painted since `from` by `transform`, and cuts it off at `clip`.
+pub fn shift(ui: &Ui, from: ShapeIdx, transform: TSTransform, clip: Rect) {
+    shift_range(ui, from, mark(ui), transform, clip);
+}
+
+/// Like [`shift`], for what was painted between two marks.
+pub fn shift_range(ui: &Ui, from: ShapeIdx, to: ShapeIdx, transform: TSTransform, clip: Rect) {
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for idx in from.0..to.0 {
+            list.mutate_shape(ShapeIdx(idx), |shape| {
+                shape.clip_rect = transform.mul_rect(shape.clip_rect).intersect(clip);
+                shape.transform_after_tessellation = transform * shape.transform_after_tessellation;
+            });
+        }
+    });
+}
+
+fn scale_around(center: Pos2, scale: f32) -> TSTransform {
+    TSTransform::new(center.to_vec2() * (1.0 - scale), scale)
+}
+
+/// Paints a control that gives under a press and springs back.
+pub fn pressable(ui: &Ui, resp: &egui::Response, paint: impl FnOnce()) {
+    let down = resp.is_pointer_button_down_on();
+    let scale = MOTION.with_borrow_mut(|m| m.press(resp.id, down));
+    if scale == 1.0 {
+        paint();
+        return;
+    }
+    let from = mark(ui);
+    paint();
+    shift(ui, from, scale_around(resp.rect.center(), scale), Rect::EVERYTHING);
+}
+
+/// The fill behind the selected one of several rows or tabs. Its place in the paint order is taken
+/// before they are drawn, and the selected one reports where it is.
+pub struct Pill {
+    id: Id,
+    at: ShapeIdx,
+    clip: Rect,
+    target: Cell<Option<(Id, Rect, Rect)>>,
+}
+
+impl Pill {
+    pub fn new(ui: &Ui, id: Id) -> Self {
+        Self {
+            id,
+            at: ui.painter().add(Shape::Noop),
+            clip: ui.clip_rect(),
+            target: Cell::new(None),
+        }
+    }
+
+    /// Reports the selected row or tab `key`. Returns whether the fill has yet to reach it.
+    pub fn select(&self, ui: &Ui, key: Id, rect: Rect) -> bool {
+        self.target.set(Some((key, rect, ui.clip_rect())));
+        MOTION.with_borrow(|m| {
+            let glide = m.glides.iter().find(|g| g.id == self.id);
+            m.on && glide.is_some_and(|g| g.key != key.value() || g.from.is_some())
+        })
+    }
+
+    /// Paints the fill, on its way from the last selection when that was another one.
+    pub fn paint(self, ui: &Ui, radius: u8, fill: Color32) {
+        let Some((key, target, clip)) = self.target.get() else {
+            // With nothing selected in view the next selection appears in place.
+            MOTION.with_borrow_mut(|m| m.glides.retain(|g| g.id != self.id));
+            return;
+        };
+        let shown = MOTION.with_borrow_mut(|m| m.glide(self.id, key.value(), target, true));
+        let clip = if shown == target { clip } else { self.clip };
+        let shape = Shape::rect_filled(shown, CornerRadius::same(radius), fill);
+        ui.painter().with_clip_rect(clip).set(self.at, shape);
+    }
+}
+
+/// How far the page is from its place. `toward` tells from where a new one comes, as a unit vector.
+pub fn page_offset(
+    view: ActiveView,
+    workspace: Option<&str>,
+    agent: Option<&str>,
+    toward: impl FnOnce(&PageAt) -> Vec2,
+) -> Vec2 {
+    MOTION.with_borrow_mut(|m| {
+        let now = m.now;
+        let stays = m.page.as_ref().is_some_and(|(at, ..)| {
+            at.view == view && at.agent.as_deref() == agent && at.workspace.as_deref() == workspace
+        });
+        if !stays {
+            let at = PageAt {
+                view,
+                workspace: workspace.map(ToOwned::to_owned),
+                agent: agent.map(ToOwned::to_owned),
+            };
+            m.page = Some(match &m.page {
+                Some((before, ..)) => {
+                    let from = toward(before);
+                    (at, now, from)
+                }
+                None => (at, f64::NEG_INFINITY, Vec2::ZERO),
+            });
+        }
+        let Some((_, since, from)) = &m.page else {
+            return Vec2::ZERO;
+        };
+        let left = PAGE_TRAVEL * left_after(m.since(*since));
+        if !m.on || left < 0.4 {
+            return Vec2::ZERO;
+        }
+        MOVING.set(true);
+        *from * left
+    })
+}
+
+/// Notes that a message was sent to an agent.
+pub fn message_sent(agent: &str) {
+    MOTION.with_borrow_mut(|m| {
+        m.sent.retain(|(id, _)| id != agent);
+        if m.on {
+            m.sent.push((agent.to_owned(), m.now));
+        }
+    });
+}
+
+/// How the message that was just sent to an agent is moved around the corner it hangs on, until it is in place.
+pub fn sent_transform(agent: &str, corner: Pos2) -> Option<TSTransform> {
+    const FREQUENCY: f32 = 32.0;
+    const DAMPING: f32 = 0.74;
+    MOTION.with_borrow_mut(|m| {
+        let at = m.sent.iter().position(|(id, _)| id == agent)?;
+        let t = m.since(m.sent[at].1);
+        if !m.on || spring_rests(t, FREQUENCY, DAMPING) {
+            m.sent.swap_remove(at);
+            return None;
+        }
+        MOVING.set(true);
+        let left = 1.0 - spring(t, FREQUENCY, DAMPING);
+        let fly = TSTransform::from_translation(Vec2::new(0.0, SENT_TRAVEL * left));
+        Some(fly * scale_around(corner, 1.0 - 0.12 * left))
+    })
+}
+
+/// Whether a message to an agent may still be on its way.
+pub fn has_sent(agent: &str) -> bool {
+    MOTION.with_borrow(|m| m.sent.iter().any(|(id, _)| id == agent))
+}
+
+/// Lets menus, dialogs, tooltips and toasts that opened grow out of the pointer beside them, or
+/// out of their upper edge. Runs after everything is drawn.
+pub fn pop_in(ctx: &egui::Context, skip: LayerId) {
+    const FREQUENCY: f32 = 50.0;
+    const DAMPING: f32 = 0.62;
+    if !is_on() {
+        return;
+    }
+    let screen = ctx.viewport_rect();
+    let opened: Vec<(LayerId, Rect)> = ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|l| matches!(l.order, Order::Foreground | Order::Tooltip) && *l != skip)
+            .filter(|l| m.areas().is_visible(l))
+            .filter_map(|l| Some((l, m.area_rect(l.id)?)))
+            // One that covers the window is a backdrop or a picture.
+            .filter(|(_, r)| r.width() < screen.width() * 0.9 || r.height() < screen.height() * 0.9)
+            .collect()
+    });
+    if opened.is_empty() {
+        return;
+    }
+    let pointer = ctx.pointer_latest_pos();
+    let moves = MOTION.with_borrow_mut(|m| {
+        let now = m.now;
+        let mut moves = Vec::new();
+        for (layer, rect) in opened {
+            let at = m.pops.iter().position(|pop| pop.layer == layer).unwrap_or_else(|| {
+                m.pops.push(Pop { layer, seen: true, since: now, origin: Pos2::ZERO });
+                m.pops.len() - 1
+            });
+            let pop = &mut m.pops[at];
+            pop.seen = true;
+            if pop.since == now {
+                pop.origin = pop_origin(rect, pointer, layer.order);
+            }
+            let t = (now - pop.since + LEAD) as f32;
+            if spring_rests(t, FREQUENCY, DAMPING) {
+                continue;
+            }
+            let shrink = (POP_TRAVEL / rect.size().max_elem().max(1.0)).min(0.14);
+            let scale = 1.0 - shrink * (1.0 - spring(t, FREQUENCY, DAMPING));
+            moves.push((layer, scale_around(pop.origin, scale)));
+        }
+        moves
+    });
+    if moves.is_empty() {
+        return;
+    }
+    MOVING.set(true);
+    ctx.graphics_mut(|g| {
+        for (layer, transform) in moves {
+            g.entry(layer).transform_after_rounding(transform);
+        }
+    });
+}
+
+/// The point that stays in place while `rect` grows.
+fn pop_origin(rect: Rect, pointer: Option<Pos2>, order: Order) -> Pos2 {
+    const NEAR: f32 = 36.0;
+    // A pointer well inside did not open it.
+    let beside = |at: &Pos2| rect.expand(NEAR).contains(*at) && !rect.shrink(4.0).contains(*at);
+    match pointer.filter(beside) {
+        Some(at) => rect.clamp(at),
+        None if order == Order::Tooltip => rect.center_bottom() + Vec2::new(0.0, NEAR),
+        None => rect.center_top(),
+    }
+}
+
+/// Notes that an agent was told to stop.
+pub fn agent_stopped(agent: &str) {
+    MOTION.with_borrow_mut(|m| {
+        if m.on && !m.stopped.iter().any(|id| id == agent) {
+            m.stopped.push(agent.to_owned());
+        }
+    });
+}
+
+/// Notes a change of an agent's status, for its marks in the sidebar and the tabs.
+pub fn status_changed(agent: &str, workspace: Option<&str>, before: AgentStatus, after: AgentStatus) {
+    let what = match (before, after) {
+        (AgentStatus::Running, AgentStatus::Idle | AgentStatus::Unread) => What::Done,
+        (AgentStatus::NeedsInput | AgentStatus::Failed, _) if before == after => return,
+        (_, AgentStatus::NeedsInput) => What::Asks,
+        (AgentStatus::Running | AgentStatus::NeedsInput, AgentStatus::Failed) => What::Failed,
+        _ => return,
+    };
+    MOTION.with_borrow_mut(|m| {
+        let stopped = m.stopped.iter().position(|id| id == agent);
+        if let Some(at) = stopped {
+            m.stopped.swap_remove(at);
+        }
+        if !m.on || (what == What::Done && stopped.is_some()) {
+            return;
+        }
+        m.moments.retain(|moment| moment.agent != agent);
+        m.moments.push(Moment {
+            agent: agent.to_owned(),
+            workspace: workspace.map(ToOwned::to_owned),
+            what,
+            since: m.now,
+        });
+    });
+}
+
+/// Paints what just happened to the agent or workspace `owner` around its status mark at `center`:
+/// sparks when it finished, ripples when it asks. Returns how far a failure shakes the mark.
+pub fn paint_moment(painter: &Painter, p: &Palette, center: Pos2, owner: &str) -> Vec2 {
+    MOTION.with_borrow(|m| {
+        let is_owner = |moment: &&Moment| {
+            moment.agent == owner || moment.workspace.as_deref() == Some(owner)
+        };
+        let Some(moment) = m.moments.iter().rev().find(is_owner) else {
+            return Vec2::ZERO;
+        };
+        let t = m.since(moment.since);
+        match moment.what {
+            What::Done => paint_sparks(painter, p, center, (t / DONE_TIME).min(1.0)),
+            What::Asks => {
+                for delay in [0.0, 0.22] {
+                    let part = (t - delay) / (ASK_TIME - 0.25);
+                    if (0.0..1.0).contains(&part) {
+                        let grown = 1.0 - (1.0 - part).powi(3);
+                        let color = p.dot_warning.gamma_multiply(0.8 * (1.0 - part));
+                        let stroke = Stroke::new(1.5, color);
+                        painter.circle_stroke(center, 5.0 + 13.0 * grown, stroke);
+                    }
+                }
+            }
+            What::Failed => {
+                let left = (1.0 - t / SHAKE_TIME).max(0.0);
+                return Vec2::new((t * TAU * 9.0).sin() * 4.0 * left, 0.0);
+            }
+        }
+        Vec2::ZERO
+    })
+}
+
+/// A ring that opens and sparks that fly off and fall. `part` runs from 0 to 1.
+fn paint_sparks(painter: &Painter, p: &Palette, center: Pos2, part: f32) {
+    let out = 1.0 - (1.0 - part).powi(3);
+    let left = 1.0 - part;
+    let ring = Stroke::new(2.0 * left, p.dot_success.gamma_multiply(left));
+    painter.circle_stroke(center, 4.0 + 11.0 * out, ring);
+    let colors = [p.dot_success, p.accent_bright, p.dot_warning];
+    for i in 0..SPARKS {
+        // Uneven, and the same every time.
+        let uneven = (i as f32 * 0.618_034).fract();
+        let angle = (i as f32 + 0.6 * uneven) / SPARKS as f32 * TAU;
+        let far = 13.0 + 13.0 * uneven;
+        let fall = Vec2::new(0.0, 9.0 * part * part);
+        let at = center + Vec2::angled(angle) * far * out + fall;
+        let color = colors[i % colors.len()].gamma_multiply(left.sqrt());
+        painter.circle_filled(at, (0.9 + 1.1 * uneven) * left.sqrt(), color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(100.0, 28.0) };
+    const B: Rect = Rect { min: Pos2::new(200.0, 0.0), max: Pos2::new(320.0, 28.0) };
+
+    fn motion(on: bool) -> Motion {
+        Motion { on, now: 1.0, ..Default::default() }
+    }
+
+    #[test]
+    fn a_selection_moves_in_its_first_frame_and_lands_on_its_target() {
+        let mut m = motion(true);
+        let id = Id::unique("pill");
+        assert_eq!(m.glide(id, 1, A, true), A);
+        let first = m.glide(id, 2, B, true);
+        assert!(first.right() > A.right() && first.right() < B.right(), "{first:?}");
+        m.now += 0.03;
+        let next = m.glide(id, 2, B, true);
+        assert!(next.width() > B.width(), "the front runs ahead: {next:?}");
+        m.now += 0.3;
+        assert_eq!(m.glide(id, 2, B, true), B);
+        // Scrolling moves the target without a new selection.
+        let scrolled = B.translate(Vec2::new(-40.0, 0.0));
+        assert_eq!(m.glide(id, 2, scrolled, true), scrolled);
+    }
+
+    #[test]
+    fn a_hover_is_full_at_once_and_fades_after() {
+        let mut m = motion(true);
+        let id = Id::unique("row");
+        assert_eq!(m.hover(id, false), 0.0);
+        assert_eq!(m.hover(id, true), 1.0);
+        let left = m.hover(id, false);
+        assert!(left > 0.5 && left < 1.0, "{left}");
+        m.now += 0.5;
+        assert_eq!(m.hover(id, false), 0.0);
+        assert!(m.hovers.is_empty());
+    }
+
+    #[test]
+    fn a_control_gives_at_once_and_springs_past_its_size() {
+        let mut m = motion(true);
+        let id = Id::unique("button");
+        assert!(m.press(id, true) < 0.9);
+        let mut widest = 0.0_f32;
+        for _ in 0..60 {
+            widest = widest.max(m.press(id, false));
+            m.now += 1.0 / 120.0;
+        }
+        assert!(widest > 1.01, "{widest}");
+        assert_eq!(m.press(id, false), 1.0);
+        assert!(m.presses.is_empty());
+    }
+
+    #[test]
+    fn nothing_moves_when_motion_is_off() {
+        let mut m = motion(false);
+        let id = Id::unique("off");
+        m.glide(id, 1, A, true);
+        assert_eq!(m.glide(id, 2, B, true), B);
+        assert_eq!(m.hover(id, true), 1.0);
+        assert_eq!(m.hover(id, false), 0.0);
+        assert_eq!(m.press(id, true), 1.0);
+        assert!(m.hovers.is_empty() && m.presses.is_empty());
+    }
+
+    #[test]
+    fn motion_that_is_turned_off_midway_stops() {
+        let mut m = motion(true);
+        let id = Id::unique("midway");
+        m.hover(id, true);
+        m.press(id, true);
+        m.on = false;
+        assert_eq!(m.hover(id, false), 0.0);
+        assert_eq!(m.press(id, false), 1.0);
+    }
+
+    #[test]
+    fn a_menu_grows_from_the_pointer_beside_it() {
+        let menu = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 300.0));
+        let origin = |at| pop_origin(menu, at, Order::Foreground);
+        assert_eq!(origin(Some(Pos2::new(120.0, 90.0))), Pos2::new(120.0, 100.0));
+        assert_eq!(origin(Some(Pos2::new(200.0, 250.0))), menu.center_top());
+        assert_eq!(origin(None), menu.center_top());
+    }
+
+    #[test]
+    fn only_news_about_an_agent_makes_a_moment() {
+        use AgentStatus::{Failed, Idle, NeedsInput, Running, Unread};
+        tick(1.0, true);
+        let count = || MOTION.with_borrow(|m| m.moments.len());
+        for (before, after) in [(Idle, Idle), (Idle, Running), (Unread, Idle), (NeedsInput, NeedsInput)] {
+            status_changed("a", None, before, after);
+        }
+        assert_eq!(count(), 0);
+        status_changed("a", Some("w"), Running, Unread);
+        status_changed("a", Some("w"), Running, NeedsInput);
+        assert_eq!(count(), 1, "the latest replaces the one before");
+        status_changed("a", Some("w"), NeedsInput, Failed);
+        assert!(MOTION.with_borrow(|m| m.moments[0].what == What::Failed));
+        begin_pass();
+        assert!(is_moving());
+        tick(3.0, true);
+        begin_pass();
+        assert!(!is_moving());
+        assert_eq!(count(), 0);
+        agent_stopped("a");
+        status_changed("a", None, Running, Idle);
+        assert_eq!(count(), 0, "a stop is no success");
+        status_changed("a", None, Running, Idle);
+        assert_eq!(count(), 1);
+    }
+}

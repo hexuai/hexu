@@ -1260,6 +1260,12 @@ impl Default for AotFeed {
     }
 }
 
+/// Shows a change of status at the marks of the agent.
+fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
+    let workspace = agent.workspace_id.as_deref();
+    crate::motion::status_changed(&agent.id, workspace, before, agent.agent_status());
+}
+
 pub struct AppState {
     pub client: Option<DaemonClientHandle>,
     pub daemon_url: String,
@@ -1400,6 +1406,8 @@ pub struct AppState {
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
     /// The plugin theme, the theme and the system appearance that the colours were made from.
     applied_theme: Option<(Option<String>, ThemeKind, bool)>,
+    /// A theme that is applied once the frame at hand is drawn in the one before.
+    pub next_look: Option<(String, Palette)>,
     /// Raw daemon plugin RPC responses cached by method name for AOT plugins.
     pub plugin_rpc_cache: BTreeMap<String, serde_json::Value>,
     /// Raw daemon plugin settings cached by settings ID -> `(revision, values)` for AOT plugins.
@@ -1569,6 +1577,7 @@ impl AppState {
             aot_calls: BTreeMap::new(),
             aot_answers: BTreeMap::new(),
             applied_theme: None,
+            next_look: None,
             plugin_rpc_cache: BTreeMap::new(),
             plugin_settings_cache: BTreeMap::new(),
             block_details: None,
@@ -2496,9 +2505,24 @@ impl AppState {
                 Palette::for_theme_resolved(effective_theme, system_dark),
             ),
         };
-        crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
-        self.palette = palette;
+        if crate::motion::is_on() && self.applied_theme.is_some() {
+            self.next_look = Some((name.to_owned(), palette));
+            ctx.request_repaint();
+        } else {
+            crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
+            self.palette = palette;
+        }
         self.applied_theme = Some(source);
+    }
+
+    /// Puts a theme that waits for the end of a frame into effect. Returns whether there was one.
+    pub fn apply_next_look(&mut self, ctx: &egui::Context) -> bool {
+        let Some((name, palette)) = self.next_look.take() else {
+            return false;
+        };
+        crate::theme::apply_palette(ctx, &name, palette, &self.text_rendering);
+        self.palette = palette;
+        true
     }
 
     pub fn set_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
@@ -2963,6 +2987,10 @@ impl AppState {
                         }
                         let existing_proj =
                             proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                        if let Some(before) = self.agents.get(&snap.id) {
+                            let before = before.snapshot.agent_status();
+                            note_status(&snap, before);
+                        }
                         let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
                         if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
                             entry.project_label = custom.to_owned();
@@ -3174,6 +3202,7 @@ impl AppState {
                             self.respond_permission(&agent_id, &request.id, answer);
                         }
                     } else if let Some(entry) = self.agents.get_mut(&agent_id) {
+                        let before = entry.snapshot.agent_status();
                         let perms = entry
                             .snapshot
                             .pending_permissions
@@ -3181,6 +3210,7 @@ impl AppState {
                         if !perms.iter().any(|p| p.id == request.id) {
                             perms.push(request);
                         }
+                        note_status(&entry.snapshot, before);
                     }
                 }
                 DaemonEvent::PermissionResolved {
@@ -3616,6 +3646,7 @@ impl AppState {
     }
 
     pub fn stop_agent(&mut self, agent_id: String) {
+        crate::motion::agent_stopped(&agent_id);
         self.send_cmd(UiCommand::CancelAgent { agent_id });
         self.show_toast("Stopping the agent");
     }
@@ -4792,6 +4823,7 @@ impl AppState {
             None,
         );
         tl.go_to_end();
+        crate::motion::message_sent(&agent_id);
         // It is in the conversation of the main agent.
         self.viewing_provider_subagent = None;
 

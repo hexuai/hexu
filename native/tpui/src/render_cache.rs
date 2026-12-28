@@ -1068,7 +1068,8 @@ pub fn check_cache_eligibility(
     snap: FrameInputSnapshot,
     had_state_updates: bool,
 ) -> bool {
-    if !snap.input_eligible
+    if crate::motion::is_moving()
+        || !snap.input_eligible
         || had_state_updates
         || state.toast.is_some()
         || state.command_center.open
@@ -1521,6 +1522,16 @@ pub fn finish_full_frame(
     state.render_cache.baked_gen = state.render_cache.baked_gen.wrapping_add(1);
 }
 
+/// The frame drawn so far as finished triangles, each clipped to where it shows.
+pub fn picture(ctx: &egui::Context, screen: Rect) -> Vec<(Rect, Shape)> {
+    let layers = ordered_layers(ctx);
+    let shapes = ctx.graphics(|g| {
+        let lists = layers.iter().filter_map(|layer| g.get(*layer));
+        lists.flat_map(|list| list.all_entries().cloned()).collect()
+    });
+    batch_primitives(ctx.tessellate(shapes, ctx.pixels_per_point()), screen)
+}
+
 /// Renders one complete frame (`layout + paint + tessellate`) into GPU-ready `&[ClippedPrimitive]`.
 ///
 /// On steady-state frames (when `TPUI_REPLAY` is enabled and no input/state/hover change requires
@@ -1605,7 +1616,8 @@ fn try_retained_frame_in_place(
     }
 
     // 2. Validate AppState eligibility with zero egui::Context locks.
-    if state.scrolling.is_active()
+    if crate::motion::is_moving()
+        || state.scrolling.is_active()
         || state.client.as_ref().is_some_and(|c| !c.event_rx.is_empty())
         || state.toast.is_some()
         || state.command_center.open

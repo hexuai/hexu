@@ -2,6 +2,7 @@
 //! at their narrowest it scrolls, with an arrow at each end and a menu of every tab.
 
 use crate::icons::Icon;
+use crate::motion::{self, Pill};
 use crate::protocol::AgentStatus;
 use crate::session::{kept_scroll, recall, remember};
 use crate::state::{ActiveView, AgentEntry, AppState};
@@ -189,6 +190,7 @@ pub fn show_tabs(
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
+                let pill = Pill::new(ui, Id::unique("tabs_pill"));
                 for (at, id) in tabs.iter().enumerate() {
                     let tab = Tab {
                         id,
@@ -200,10 +202,11 @@ pub fn show_tabs(
                         is_last: at + 1 == tabs.len(),
                         is_only: tabs.len() == 1,
                     };
-                    if let Some(asked) = show_tab(ui, state, p, &tab) {
+                    if let Some(asked) = show_tab(ui, state, p, &pill, &tab) {
                         action = Some(asked);
                     }
                 }
+                pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
             });
         })
     });
@@ -292,6 +295,7 @@ const fn dot_color(p: &Palette, status: AgentStatus) -> Color32 {
 /// The state of an agent, or what it is while there is nothing to report.
 fn paint_mark(ui: &Ui, state: &AppState, p: &Palette, entry: &AgentEntry, at: Pos2) {
     let status = entry.snapshot.agent_status();
+    let at = at + motion::paint_moment(ui.painter(), p, at, &entry.snapshot.id);
     if status != AgentStatus::Idle {
         paint_status_indicator(ui.painter(), at, status, p, state.anim_time());
         return;
@@ -317,7 +321,13 @@ struct Tab<'a> {
     is_only: bool,
 }
 
-fn show_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> Option<Action> {
+fn show_tab(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    pill: &Pill,
+    tab: &Tab<'_>,
+) -> Option<Action> {
     let Tab { id, entry, active, .. } = *tab;
     let mut action = None;
     let title = entry.snapshot.display_title();
@@ -326,11 +336,16 @@ fn show_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> Option
     if active && tab.reveal {
         ui.scroll_to_rect(rect.expand2(Vec2::new(PEEK, 0.0)), None);
     }
-    let hot = active || resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
-    let fill = p.surface_sidebar.blend(if active { p.surface_sidebar_selected } else { hover_fill(p) });
-    if hot {
+    let lit = resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
+    let hot = active || lit;
+    // Until the pill is there, the tab under the pointer stays lit.
+    let bare = !active || pill.select(ui, Id::unique(("tab", id)), rect);
+    let glow = motion::hover(resp.id, lit && bare);
+    if glow > 0.0 {
+        let fill = hover_fill(p).gamma_multiply(glow);
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
+    let fill = p.surface_sidebar.blend(if active { p.surface_sidebar_selected } else { hover_fill(p) });
     let cy = rect.center().y;
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
     // A cut title runs on below the close button, so that it does not change when that shows.
@@ -344,7 +359,7 @@ fn show_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> Option
         ui_font(Weight::Regular, 13.0),
         if hot { p.foreground } else { p.foreground_muted },
     );
-    if hot && tab.cut {
+    if hot && tab.cut && !(active && bare) {
         let solid = rect.with_min_x(rect.right() - CLOSE_W + 3.0);
         let radius = CornerRadius { ne: 6, se: 6, ..CornerRadius::ZERO };
         let fade = Rect::from_x_y_ranges(solid.left() - 14.0..=solid.left(), rect.y_range());

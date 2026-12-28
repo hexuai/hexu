@@ -14,6 +14,7 @@ mod icons;
 mod markdown;
 mod media;
 mod mermaid;
+mod motion;
 mod perf;
 mod places;
 mod plugin_aot;
@@ -168,12 +169,9 @@ impl PaseoApp {
         cc.egui_ctx.set_fonts(fonts);
         startup_perf::mark("after_set_fonts");
 
-        // 4. Apply exact Paseo theme palette + fastframe-ui look
-        theme::apply_theme(&cc.egui_ctx, theme_kind, &text_rendering);
         ui::accept_slow_clicks(&cc.egui_ctx);
-        startup_perf::mark("after_theme");
 
-        // 5. Spawn background Tokio WebSocket daemon client (zero UI thread blocking)
+        // 4. Spawn background Tokio WebSocket daemon client (zero UI thread blocking)
         let client = spawn_daemon_client(daemon_url.clone(), password.clone(), cc.egui_ctx.clone());
         startup_perf::mark("after_daemon_spawn");
 
@@ -185,9 +183,9 @@ impl PaseoApp {
             Some(client),
             config,
         );
-        let system_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
-        state.palette = theme::Palette::for_theme_resolved(theme_kind, system_dark);
         state.build_time = build_time;
+        // 5. Apply exact Paseo theme palette + fastframe-ui look
+        state.sync_theme(&cc.egui_ctx);
         startup_perf::mark("after_app_state_new");
 
         let pending_wayland_ptrs = wayland_dnd::wayland_ptrs(cc);
@@ -837,6 +835,45 @@ fn run_headless_bench() {
     let i_tess_us = (i_tess.as_secs_f64() * 1e6) / heavy_iters as f64;
     println!("  interactive heavy timeline (pointer moves every frame):");
     println!("    cache-bypassed: {:.2} µs/frame ({:.0} FPS; run_ui={i_ui_us:.2} µs, tess={i_tess_us:.2} µs)", i_ui_us + i_tess_us, 1e6 / (i_ui_us + i_tess_us));
+
+    // Frames in which everything moves, against the same frames without motion
+    for (what, animate) in [("still", false), ("moving", true)] {
+        heavy.config.animate_interface = animate;
+        let mut time = 5.0;
+        let mut run = |heavy: &mut AppState| {
+            time += 1.0 / 240.0;
+            let input = egui::RawInput { time: Some(time), ..raw_input.clone() };
+            let start = Instant::now();
+            let mut out = ctx.run_ui(input, |ui| ui::render_app(ui, heavy));
+            let _ = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            out.textures_delta.clear();
+            (start.elapsed(), motion::is_moving())
+        };
+        let mut slide = (std::time::Duration::ZERO, 0);
+        let mut curtain = (std::time::Duration::ZERO, 0);
+        for round in 0..20 {
+            heavy.show_left_sidebar = round % 2 == 1;
+            for _ in 0..24 {
+                let (took, moves) = run(&mut heavy);
+                assert!(animate || !moves);
+                slide = (slide.0 + took, slide.1 + 1);
+            }
+        }
+        for round in 0..20 {
+            let theme = if round % 2 == 0 { ThemeKind::Midnight } else { ThemeKind::PaseoDark };
+            heavy.preview_theme(&ctx, theme);
+            for _ in 0..24 {
+                curtain = (curtain.0 + run(&mut heavy).0, curtain.1 + 1);
+            }
+            for _ in 0..80 {
+                run(&mut heavy);
+            }
+        }
+        let each = |(total, frames): (std::time::Duration, u32)| (total / frames).as_secs_f64() * 1e6;
+        println!("    {what}: panel slide {:.2} µs/frame, theme change {:.2} µs/frame", each(slide), each(curtain));
+    }
+    heavy.restore_theme_preview(&ctx);
+    heavy.config.animate_interface = true;
 
     // Settled interactive pointer movement across timeline canvas (non-hover transitions)
     for w in 0..25 {
