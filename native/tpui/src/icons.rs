@@ -159,6 +159,7 @@ fastframe_icons::icons! {
         BrandGrok => "brands/grok",
         BrandMicroagent => "brands/microagent",
         BrandMistral => "brands/mistralai",
+        BrandMuse => "brands/muse",
         BrandOpenAi => "brands/openai",
         BrandOpenCode => "brands/opencode",
         BrandPi => "brands/pi",
@@ -180,6 +181,7 @@ fastframe_icons::icons! {
         Grok => "grok",
         Microagent => "microagent",
         Mistral => "mistralai",
+        Muse => "muse",
         OpenAi => "openai",
         OpenCode => "opencode",
         Pi => "pi",
@@ -285,6 +287,8 @@ impl Icon {
             Self::BrandMicroagent
         } else if has("glm") || has("zai") || has("zhipu") {
             Self::BrandZai
+        } else if has("muse") {
+            Self::BrandMuse
         } else {
             Self::Bot
         }
@@ -322,6 +326,8 @@ impl BrandIcon {
             Some(Self::Microagent)
         } else if has("glm") || has("zai") || has("zhipu") {
             Some(Self::Zai)
+        } else if has("muse") {
+            Some(Self::Muse)
         } else {
             None
         }
@@ -369,6 +375,8 @@ impl BrandIcon {
             Some(Self::Qwen)
         } else if has("glm") || has_token("zai") || has("z.ai") || has("zhipu") {
             Some(Self::Zai)
+        } else if has_token("muse") {
+            Some(Self::Muse)
         } else {
             Self::for_provider(provider)
         }
@@ -544,6 +552,7 @@ mod tests {
         assert_eq!(Icon::for_provider("pi"), Icon::BrandPi);
         assert_eq!(Icon::for_provider("microagent"), Icon::BrandMicroagent);
         assert_eq!(Icon::for_provider("glm-acp-agent"), Icon::BrandZai);
+        assert_eq!(Icon::for_provider("muse"), Icon::BrandMuse);
         assert_eq!(Icon::for_provider("pipeline"), Icon::Bot);
     }
 
@@ -561,6 +570,7 @@ mod tests {
         assert_eq!(BrandIcon::for_model("custom-local", "Custom", "opencode"), Some(BrandIcon::OpenCode));
         assert_eq!(BrandIcon::for_model("custom-local", "Custom", "microagent"), Some(BrandIcon::Microagent));
         assert_eq!(BrandIcon::for_model("custom-local", "Custom", "pipeline"), None);
+        assert_eq!(BrandIcon::for_provider("muse"), Some(BrandIcon::Muse));
 
         for icon in BrandIcon::ALL {
             let svg = darken_pale(std::str::from_utf8(icon.bytes()).unwrap());

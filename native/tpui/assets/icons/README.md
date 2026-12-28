@@ -23,6 +23,7 @@ Place the rotor on the left and the bolt with its glints on the right in `turbin
 | `brands/` | `simple-icons` 16.40.0 | CC0-1.0, `brands/LICENSE.md` | White fill, title removed |
 | `brands/antigravity.svg`, `brands/grok.svg`, `brands/openai.svg`, `brands/zai.svg` | `@lobehub/icons-static-svg` 1.107.0 | MIT, `brands/LICENSE-lobe-icons` | White fill, title removed |
 | `brands/microagent.svg` | Project SVG | Project licence | White fill |
+| `brands/muse.svg` | `plugins/muse-provider/icon.svg` in Paseo | Apache-2.0 | White fill |
 | `brands-color/` | Same paths as `brands/` | Same licences as `brands/` | Brand colours; darkened on light themes |
 | `files/` | `material-icon-theme` 5.32.0 | MIT, `files/LICENSE` | Colours at 65% OKLab chroma |
 
