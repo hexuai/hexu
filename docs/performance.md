@@ -1,33 +1,38 @@
 # Performance
 
-## Full-repository optimization pass (`8dd4e99` → `e0dbaa0`)
+## Full-repository optimization pass (`8dd4e99` → `b4a6358`)
 
-2026-12-28, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X (16C/32T), `perf_event_paranoid = 1` (`instructions:u` hardware counters; `bpftrace` unavailable without `CAP_DAC_READ_SEARCH`). TPUI compares clean `bench-fast` (`--features bench`) builds at `8dd4e99` (Before) and `e0dbaa0` (After) across all 22 cases in the [12-decade scale report](tpui-perf.html) ([raw JSON](tpui-perf.json)).
+2026-12-28, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X (16C/32T), `perf_event_paranoid = 1` (`instructions:u` hardware counters; `bpftrace` unavailable without `CAP_DAC_READ_SEARCH`). TPUI compares clean `bench-fast` (`--features bench`) builds at `8dd4e99` (Before) and `b4a6358` (After) across all 22 cases in the [12-decade scale report](tpui-perf.html) ([raw JSON](tpui-perf.json)).
 
 ### TPUI scaling and frame budgets
 
 | Workload | N | Instructions/op (before → after) | Speedup | Allocs/op (before → after) | Alloc bytes/op (before → after) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `update.agent` | 10,000 | 179.19 M → 4.87 M | 36.79× | 250,962 → 526 | 8.89 MB → 630 KB |
-| `update.workspace` | 10,000 | 131.25 M → 4.79 M | 27.39× | 200,922 → 504 | 5.42 MB → 626 KB |
-| `palette.idle` | 10,000 | 46.67 M → 5.28 M | 8.84× | 10,520 → 508 | 1.12 MB → 1.01 MB |
-| `history.load` (per row) | 10,000 | 52,390 → 8,220 | 6.37× | 9 → 7 | 6,308 B → 6,233 B |
-| `history.load` (per row) | 100,000 | skipped (>8 s) → 8,315 | O(N²) → O(N) | — → 7 | — → 5,764 B |
-| `stream.code` | 100,000 | 20.59 M → 5.60 M | 3.68× | 4,871 → 1,650 | 18.07 MB → 4.63 MB |
-| `palette.type` | 10,000 | 122.74 M → 33.92 M | 3.62× | 43,074 → 3,045 | 11.28 MB → 3.15 MB |
-| `frame.board` | 10,000 | 16.88 M → 5.94 M | 2.84× | 849 → 831 | 1.29 MB → 1.36 MB |
-| `sort.sidebar` | 10,000 | 83.79 M → 34.21 M | 2.45× | 180,422 → 30,358 | 3.42 MB → 501 KB |
-| `frame.hover` | 10,000 | 3.96 M → 2.13 M | 1.86× | 677 → 659 | 515 KB → 497 KB |
-| `frame.scroll` | 10,000 | 4.30 M → 2.36 M | 1.82× | 778 → 759 | 562 KB → 550 KB |
-| `frame.long_turn` | 10,000 | 3.53 M → 2.06 M | 1.72× | 687 → 669 | 530 KB → 511 KB |
-| `find.idle` | 10,000 | 4.14 M → 2.41 M | 1.72× | 791 → 733 | 562 KB → 551 KB |
-| `stream.after_history` | 10,000 | 4.50 M → 2.67 M | 1.69× | 835 → 814 | 616 KB → 596 KB |
-| `find.type` | 10,000 | 10.54 M → 6.49 M | 1.62× | 5,473 → 946 | 931 KB → 891 KB |
-| `sort.agents` | 10,000 | 48.43 M → 32.74 M | 1.48× | 50,015 → 10,001 | 3.47 MB → 389 KB |
-| `sort.workspaces` | 10,000 | 41.00 M → 28.53 M | 1.44× | 20,002 → 1 | 1.44 MB → 720 KB |
-| `frame.sidebar` | 10,000 | 6.82 M → 4.79 M | 1.42× | 429 → 433 | 700 KB → 822 KB |
+| `update.agent` | 10,000 | 179.12 M → 1.43 M | 125.05× | 250,962 → 517 | 8.89 MB → 557 KB |
+| `update.agent` | 100,000 | skipped (>8 s) → 1.51 M | O(N) → O(log N) | — → 518 | — → 762 KB |
+| `update.workspace` | 10,000 | 131.27 M → 1.33 M | 99.06× | 200,922 → 494 | 5.42 MB → 553 KB |
+| `update.workspace` | 100,000 | skipped (>8 s) → 1.38 M | O(N) → O(log N) | — → 495 | — → 758 KB |
+| `palette.idle` | 10,000 | 46.69 M → 1.81 M | 25.80× | 10,520 → 498 | 4.94 MB → 932 KB |
+| `palette.idle` | 100,000 | skipped (>8 s) → 1.82 M | O(N) → O(1) | — → 499 | — → 1.14 MB |
+| `frame.board` | 10,000 | 16.88 M → 2.30 M | 7.33× | 849 → 821 | 1.29 MB → 1.29 MB |
+| `history.load` (per row) | 10,000 | 52,390 → 8,228 | 6.37× | 9 → 6 | 6,308 B → 6,232 B |
+| `history.load` (per row) | 100,000 | skipped (>8 s) → 8,324 | O(N²) → O(N) | — → 6 | — → 5,763 B |
+| `frame.sidebar` | 10,000 | 6.82 M → 1.32 M | 5.15× | 429 → 423 | 700 KB → 749 KB |
+| `frame.sidebar` | 100,000 | skipped (>8 s) → 1.33 M | O(N) → O(1) | — → 423 | — → 758 KB |
+| `palette.type` | 10,000 | 122.70 M → 30.45 M | 4.03× | 43,074 → 3,035 | 11.28 MB → 3.08 MB |
+| `stream.code` | 100,000 | 20.61 M → 5.59 M | 3.68× | 4,893 → 1,646 | 18.08 MB → 4.63 MB |
+| `sort.sidebar` | 10,000 | 83.79 M → 34.06 M | 2.46× | 180,422 → 30,358 | 3.42 MB → 501 KB |
+| `frame.hover` | 10,000 | 3.95 M → 2.13 M | 1.86× | 677 → 656 | 515 KB → 497 KB |
+| `frame.scroll` | 10,000 | 4.30 M → 2.36 M | 1.82× | 777 → 756 | 562 KB → 550 KB |
+| `frame.long_turn` | 10,000 | 3.53 M → 2.06 M | 1.72× | 687 → 666 | 530 KB → 511 KB |
+| `find.idle` | 10,000 | 4.14 M → 2.41 M | 1.71× | 790 → 729 | 562 KB → 551 KB |
+| `stream.after_history` | 10,000 | 4.50 M → 2.67 M | 1.69× | 835 → 811 | 615 KB → 596 KB |
+| `find.type` | 10,000 | 10.54 M → 6.50 M | 1.62× | 5,472 → 942 | 931 KB → 891 KB |
+| `sort.workspaces` | 10,000 | 40.98 M → 28.51 M | 1.44× | 20,002 → 1 | 1.44 MB → 720 KB |
+| `sort.agents` | 10,000 | 48.45 M → 35.98 M | 1.35× | 50,015 → 12,002 | 3.47 MB → 435 KB |
+| `stream.table` | 10,000 | 5.14 M → 4.99 M | 1.03× | 2,798 → 1,922 | 1.14 MB → 1.09 MB |
 
-Differential CPU flamegraphs (same input and operation count, `instructions:u`): [stream.code](tpui-stream-code-flamegraph.html), [history.load](tpui-history-flamegraph.html), [palette.idle](tpui-palette-flamegraph.html), [frame.hover](tpui-frame-hover-flamegraph.html).
+Differential CPU flamegraphs (same input and operation count, `instructions:u`): [update.workspace](tpui-update-workspace-flamegraph.html), [palette.idle](tpui-palette-flamegraph.html), [frame.board](tpui-frame-board-flamegraph.html), [history.load](tpui-history-flamegraph.html), [stream.code](tpui-stream-code-flamegraph.html), [frame.hover](tpui-frame-hover-flamegraph.html).
 
 ### Native, Porffor, xterm, and CLI improvements
 
@@ -43,23 +48,25 @@ Differential CPU flamegraphs (same input and operation count, `instructions:u`):
 ### Key architectural and algorithmic changes
 
 - **TPUI streaming & syntax highlighting (`4b1c73a`)**: Incremental `CodeLines` galley mutation shapes only newly completed and trailing lines instead of cloning all `LayoutSection`s; column-0 `OpenFence` fast path appends in O(delta) while matching `pulldown_cmark` trailing 1..=3 space buffering; thread-local syntax lookup and readiness caches remove per-call mutex contention and 200+ syntax scans.
-- **TPUI timeline, sorting, sidebar, palette, kanban, and frame loop (`85b04a8`..`e0dbaa0`)**: O(1) `pending_sent` guard and `call_id` index convert `history.load` from O(N²) to O(N); fast ASCII UTC ISO-8601 parsing and cached local clock formatting; zero-alloc sidebar project key borrows, single-pass status bucketing, and in-place truncation; virtualized O(visible) command palette with cached sections and ASCII fast-path matcher; O(visible) coalesced kanban lanes with `Arc<Vec<f32>>` heights and O(1) revision fingerprinting; `render_cache` non-replay short-circuit skips eligibility/hashing/recording/baking when `TPUI_REPLAY` is unset; lock-free `text_pixel`, cached `menu_width`, lazy composer popup sizing, O(1) `is_last` tab check, direct count-only Myers diff stats, ASCII zero-alloc `find::matches_str`, bounded 64 MiB/256-entry SVG LRU cache, per-scan `units` canonicalization cache, and NVML-covered DRM/KFD scan skips in `gpu.rs`.
+- **TPUI timeline, sorting, sidebar, palette, kanban, and frame loop (`85b04a8`..`b4a6358`)**: O(1) `pending_sent` guard and `call_id` index convert `history.load` from O(N²) to O(N); fast ASCII UTC ISO-8601 parsing and cached local clock formatting; incremental `attention_rows` and `running_agent_ids` indices eliminate per-frame full-agent scans in `show_attention` and `has_any_running_agent`; sidebar reveal misses are cached by `(selection, versions, row_count)` so 100K-agent frames stay O(1); zero-alloc sidebar project key borrows, single-pass status bucketing, and in-place truncation; virtualized O(visible) command palette with cached sections and ASCII fast-path matcher; O(log N) binary-search `lane_tops` kanban culling with `Arc<Vec<f32>>` heights and O(1) revision fingerprinting; `render_cache` non-replay short-circuit skips eligibility/hashing/recording/baking when `TPUI_REPLAY` is unset; lock-free `text_pixel`, cached `menu_width`, lazy composer popup sizing, O(1) `is_last` tab check, direct count-only Myers diff stats, ASCII zero-alloc `find::matches_str`, bounded 64 MiB/256-entry SVG LRU cache, per-scan `units` canonicalization cache, NVML-covered DRM/KFD scan skips in `gpu.rs`, O(log H) `Body::worked` + adjacency list `Galaxy::around` + reusable `settle()` scratch buffers in `agent_graph.rs`, `OnceLock` browser discovery + 32-char stack IHDR decode in `browser.rs`, and mount-gated `/proc`/`/sys` reads in `fs_stats.rs`.
 - **Native PTY, SQLite, xterm, and `tp`**: Ring-head O(1) write queue + non-blocking direct-write fast path + 256 KiB read buffer with adaptive burst coalescing (`< 4096 B` immediate re-arm, `>= 4096 B` 2 ms coalesce); bounded 128-entry per-database LRU prepared-statement and column-name cache in Porffor `node:sqlite`; O(R·C) array-joined `SerializeAddon` + packed fg/bg integer fast path + linear `utf32ToString`.
 
 ### Tried and rejected
 
 - **PTY immediate re-arm whenever `size < buffer_len` (`pty.c` v1)**: Linux PTY reads return 4 KiB chunks, so re-arming below 256 KiB triggered 289 events (vs 33 baseline) and spiked RSS from 7 MB to 17 MB on 1 MB bursts. Replaced with `< 4096 B` immediate re-arm for interactive echoes and 2 ms coalescing for `>= 4096 B` bursts (`3.60×` faster with 24 events and `1.56×` less CPU).
+- **Skipping offscreen closed turn headers in `ChatDisplay::CollapseTurns` (`ui/timeline.rs`)**: Produced 4 isolated scroll-frame hash diffs in `--bench-digest`; reverted while keeping batched offscreen row spacing (`skipped_space`).
 
 ### Verification and commands
 
-- TPUI: isolated unit tests passed for every modified module (616/618 total at `e0dbaa0`; 2 unrelated upstream WIP failures in `turbopaseo` and empty-state layout); 0/915 `--bench-digest` frame diffs on clean `XDG_*` runs for each isolated optimization cycle.
-- Native/CLI: `make -s porffor-pty-check`, `make -s porffor-sqlite-check`, `make -s tp-check`, and `git apply --reverse --check --unidiff-zero --directory=native/xterm/upstream native/xterm/local.patch` all passed.
+- TPUI: 618/619 unit tests passed at `b4a6358` including isolated-`PASEO_HOME` CDP browser E2E (`1` unrelated pre-existing failure in `ui::tests::the_empty_states_of_all_pages_are_at_the_same_height`); `cargo clippy --bins` clean on all modified modules; 0/915 `--bench-digest` frame diffs on clean `XDG_*` runs per isolated optimization wave; 10,000-doc `TPUI_FUZZ=10000` Markdown streaming fuzz test passed.
+- Native/CLI: `make -s porffor-pty-check`, `make -s tp-check`, and `git apply --reverse --check --unidiff-zero --directory=native/xterm/upstream native/xterm/local.patch` all passed.
 
 ```sh
-python3 scripts/tpui-scale-report.py --run Before@8dd4e99=<old> After@e0dbaa0=<new>
-scripts/tpui-profile.sh <binary> stream.code=100000 after_stream_code.data
+python3 scripts/tpui-scale-report.py --run Before@8dd4e99=<old> After@b4a6358=<new>
+scripts/tpui-profile.sh <binary> update.workspace=10000 after_update_workspace.data
 python3 scripts/porffor-flamegraph.py --before before.data --after after.data \
-  --out-json docs/tpui-stream-code-flamegraph.json --out-html docs/tpui-stream-code-flamegraph.html
+  --out-json docs/tpui-update-workspace-flamegraph.json \
+  --out-html docs/tpui-update-workspace-flamegraph.html
 make -s porffor-pty-bench
 ```
 
