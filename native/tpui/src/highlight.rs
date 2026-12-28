@@ -3,7 +3,8 @@
 
 use crate::theme::Palette;
 use egui::{Color32, TextFormat, text::LayoutJob};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -150,20 +151,38 @@ fn highlighter() -> &'static Highlighter<'static> {
 
 /// The grammar for a language name or a file extension.
 fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
-    let lang = lang.trim().to_ascii_lowercase();
-    let token = match lang.as_str() {
-        "" => return None,
-        // Covers plain JavaScript and its JSX as well, in the same colours.
-        "js" | "jsx" | "mjs" | "cjs" | "javascript" => "tsx",
-        "python3" => "py",
-        "shell" | "console" => "sh",
-        "containerfile" => "dockerfile",
-        "jsonc" | "json5" => "json",
-        "golang" => "go",
-        "csharp" => "cs",
-        other => other,
-    };
-    syntax_set().find_syntax_by_token(token)
+    let trimmed = lang.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Option<&'static SyntaxReference>>> =
+            RefCell::new(HashMap::new());
+    }
+    CACHE.with(|cache| {
+        if let Some(&cached) = cache.borrow().get(trimmed) {
+            return cached;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let token = match lower.as_str() {
+            // Covers plain JavaScript and its JSX as well, in the same colours.
+            "js" | "jsx" | "mjs" | "cjs" | "javascript" => "tsx",
+            "python3" => "py",
+            "shell" | "console" => "sh",
+            "containerfile" => "dockerfile",
+            "jsonc" | "json5" => "json",
+            "golang" => "go",
+            "csharp" => "cs",
+            other => other,
+        };
+        let found = syntax_set().find_syntax_by_token(token);
+        let mut map = cache.borrow_mut();
+        if map.len() >= 128 {
+            map.clear();
+        }
+        map.insert(trimmed.to_owned(), found);
+        found
+    })
 }
 
 /// The grammars in use, and the window that waits for one.
@@ -192,9 +211,17 @@ pub fn prepare(lang: &str, code: &str, waiting: Option<&egui::Context>) -> bool 
     let Some(name) = find_syntax(lang).map(|syntax| syntax.name.as_str()) else {
         return true;
     };
+    thread_local! {
+        static READY_LOCAL: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+    }
+    if READY_LOCAL.with(|set| set.borrow().contains(name)) {
+        return true;
+    }
     let mut list = grammars();
     let known = list.ready.get(name).copied();
     if known == Some(true) {
+        drop(list);
+        READY_LOCAL.with(|set| set.borrow_mut().insert(name));
         return true;
     }
     if let Some(ctx) = waiting {
@@ -205,13 +232,18 @@ pub fn prepare(lang: &str, code: &str, waiting: Option<&egui::Context>) -> bool 
     }
     list.ready.insert(name, false);
     drop(list);
-    let (lang, code) = (lang.to_owned(), code.to_owned());
+    // Only clone the lines that the warmup thread actually highlights.
+    let sample_end = code
+        .match_indices('\n')
+        .nth(SAMPLE_LINES.saturating_sub(1))
+        .map_or(code.len(), |(at, _)| at + 1);
+    let (lang, sample) = (lang.to_owned(), code[..sample_end].to_owned());
     let spawned = std::thread::Builder::new()
         .name("paseo-grammar".into())
         .spawn(move || {
             crate::perf::lower_worker_thread_priority();
             if let Some(mut highlighter) = LineHighlighter::new(&lang) {
-                for line in code.lines().take(SAMPLE_LINES) {
+                for line in sample.lines().take(SAMPLE_LINES) {
                     highlighter.next_line(line);
                 }
             }

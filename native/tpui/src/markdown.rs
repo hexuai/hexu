@@ -6,6 +6,7 @@ use crate::ui::find;
 use crate::ui::widgets::{
     copy_button, hairline, hover_fill, paint_edge_fade, paint_icon, titled_block, tooltip,
 };
+use egui::emath::GuiRounding as _;
 use egui::{
     Align, Color32, CornerRadius, FontFamily, FontId, Galley, Layout, Margin, Rect, Response, Sense,
     Stroke, StrokeKind, TextFormat, Ui, UiBuilder, Vec2, pos2,
@@ -17,47 +18,150 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use std::ops::Range;
 use std::sync::Arc;
 
-/// The finished lines of a code block in the colours of its language. While the block is being
-/// written, only what was added since has to be highlighted.
+/// The finished lines of a code block shaped incrementally as `PlacedRow`s.
+/// While a code block streams, only newly completed lines and the trailing line are highlighted
+/// and shaped; finished `Arc<Row>`s are retained in place without cloning or re-hashing prior
+/// `LayoutSection`s.
 #[derive(Clone, Debug)]
 struct CodeLines {
-    key: LayoutCacheKey,
-    /// After the last of the lines.
+    gkey: GalleyCacheKey,
+    /// Highlighter state right after `finished_len`.
     highlighter: Option<LineHighlighter>,
-    /// Its text is the start of the code, up to and with a line break.
-    job: LayoutJob,
+    /// Incrementally updated galley; mutated in place via `Arc::make_mut` when unique.
+    galley: Arc<Galley>,
+    /// Byte length of completed lines (including their `\n`s) in `galley.job.text`.
+    finished_len: usize,
+    finished_rows: usize,
+    finished_rect: Rect,
+    finished_mesh_bounds: Rect,
+    finished_vertices: usize,
+    finished_indices: usize,
 }
 
 impl CodeLines {
-    fn new(lang: &str, key: LayoutCacheKey) -> Self {
-        Self { key, highlighter: LineHighlighter::new(lang), job: LayoutJob::default() }
+    fn new(lang: &str, gkey: GalleyCacheKey, ppp: f32) -> Self {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        job.wrap.break_anywhere = false;
+        let galley = Arc::new(Galley::concat(Arc::new(job), &[], ppp));
+        Self {
+            gkey,
+            highlighter: LineHighlighter::new(lang),
+            galley,
+            finished_len: 0,
+            finished_rows: 0,
+            finished_rect: Rect::ZERO,
+            finished_mesh_bounds: Rect::NOTHING,
+            finished_vertices: 0,
+            finished_indices: 0,
+        }
     }
 
-    /// Lays out `code`, which starts with the lines so far. The last line can still go on, so it is
-    /// not kept.
-    fn job(&mut self, code: &str, p: &Palette, font_size: f32) -> LayoutJob {
+    /// Updates `self.galley` to match `code`, highlighting and shaping only lines past
+    /// `self.finished_len`.
+    fn update(&mut self, ui: &Ui, p: &Palette, font_size: f32, code: &str) -> Arc<Galley> {
+        let ppp = f32::from_bits(self.gkey.ppp_bits);
         let format = TextFormat {
             font_id: FontId::new(font_size, FontFamily::Monospace),
             color: p.foreground,
             line_height: Some(line_height(font_size, 1.45)),
             ..Default::default()
         };
-        let mut rest = &code[self.job.text.len()..];
+        let g = Arc::make_mut(&mut self.galley);
+        g.rows.truncate(self.finished_rows);
+        g.rect = self.finished_rect;
+        g.mesh_bounds = self.finished_mesh_bounds;
+        g.num_vertices = self.finished_vertices;
+        g.num_indices = self.finished_indices;
+        {
+            let job = Arc::make_mut(&mut g.job);
+            job.text.truncate(self.finished_len);
+            job.text.push_str(&code[self.finished_len..]);
+            job.wrap.max_width = f32::INFINITY;
+            job.wrap.break_anywhere = false;
+            job.sections.clear();
+            if !job.text.is_empty() {
+                job.sections.push(LayoutSection {
+                    leading_space: 0.0,
+                    wrap_indent: 0.0,
+                    byte_range: ByteIndex(0)..ByteIndex(job.text.len()),
+                    format: format.clone(),
+                });
+            }
+        }
+
+        if code.is_empty() {
+            return Arc::clone(&self.galley);
+        }
+
+        let append_shaped = |g: &mut Galley, line: &str, spans: &[crate::highlight::Span], ends_with_newline: bool| {
+            let mut line_job = LayoutJob::default();
+            line_job.wrap.max_width = f32::INFINITY;
+            line_job.wrap.break_anywhere = false;
+            if line.is_empty() {
+                line_job.append("", 0.0, format.clone());
+            } else {
+                append_line(&mut line_job, line, spans, &format, p);
+            }
+            let shaped = ui.painter().layout_job(line_job);
+            let y_off = g.rect.height();
+            for placed in &shaped.rows {
+                let new_pos = (placed.pos + y_off * Vec2::Y).round_to_pixels(ppp);
+                g.mesh_bounds |= placed.row.visuals.mesh_bounds.translate(new_pos.to_vec2());
+                g.rect |= Rect::from_min_size(new_pos, placed.row.size);
+                let mut row = placed.clone();
+                row.pos = new_pos;
+                row.ends_with_newline = ends_with_newline;
+                g.rows.push(row);
+            }
+            g.num_vertices += shaped.num_vertices;
+            g.num_indices += shaped.num_indices;
+        };
+
+        let mut rest = &code[self.finished_len..];
         while let Some((line, after)) = rest.split_once('\n') {
             let spans = self.highlighter.as_mut().map(|h| h.next_line(line));
-            append_line(&mut self.job, line, &spans.unwrap_or_default(), &format, p);
-            self.job.append("\n", 0.0, format.clone());
+            append_shaped(g, line, spans.as_deref().unwrap_or(&[]), true);
+            self.finished_len += line.len() + 1;
             rest = after;
         }
-        let mut job = self.job.clone();
-        let spans = self.highlighter.clone().map(|mut h| h.next_line(rest));
-        append_line(&mut job, rest, &spans.unwrap_or_default(), &format, p);
-        job
+        self.finished_rows = g.rows.len();
+        self.finished_rect = g.rect;
+        self.finished_mesh_bounds = g.mesh_bounds;
+        self.finished_vertices = g.num_vertices;
+        self.finished_indices = g.num_indices;
+
+        let tail_spans = if rest.is_empty() {
+            None
+        } else {
+            self.highlighter.clone().map(|mut h| h.next_line(rest))
+        };
+        append_shaped(g, rest, tail_spans.as_deref().unwrap_or(&[]), false);
+        g.rect = g.rect.round_ui();
+
+        Arc::clone(&self.galley)
     }
 }
 
 fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> LayoutJob {
-    CodeLines::new(lang, LayoutCacheKey::new(p, font_size)).job(code, p, font_size)
+    let format = TextFormat {
+        font_id: FontId::new(font_size, FontFamily::Monospace),
+        color: p.foreground,
+        line_height: Some(line_height(font_size, 1.45)),
+        ..Default::default()
+    };
+    let mut highlighter = LineHighlighter::new(lang);
+    let mut job = LayoutJob::default();
+    let mut rest = code;
+    while let Some((line, after)) = rest.split_once('\n') {
+        let spans = highlighter.as_mut().map(|h| h.next_line(line));
+        append_line(&mut job, line, spans.as_deref().unwrap_or(&[]), &format, p);
+        job.append("\n", 0.0, format.clone());
+        rest = after;
+    }
+    let spans = highlighter.as_mut().map(|h| h.next_line(rest));
+    append_line(&mut job, rest, spans.as_deref().unwrap_or(&[]), &format, p);
+    job
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,23 +210,50 @@ pub struct CachedJob {
 
 impl CachedJob {
     fn code_galley(&mut self, ui: &Ui, p: &Palette, size: f32, lang: &str, code: &str) -> Arc<Galley> {
-        if self.job.is_none() || self.plain {
+        if (self.galley.is_none() && self.lines.is_none()) || self.plain {
             let plain = !is_ready(lang, code, ui.ctx());
             if self.plain != plain {
                 *self = Self { plain, grows: self.grows, ..Self::default() };
             }
         }
         let lang = if self.plain { "" } else { lang };
-        let key = LayoutCacheKey::new(p, size);
-        let mut lines = self.lines.take();
-        let galley = self.get_or_build_galley(ui, p, size, f32::INFINITY, || {
-            let kept = lines.take().filter(|l| l.key == key && code.starts_with(&l.job.text));
-            let mut now = kept.unwrap_or_else(|| Box::new(CodeLines::new(lang, key)));
-            let job = now.job(code, p, size);
-            lines = Some(now);
-            job
+        let layout_key = LayoutCacheKey::new(p, size);
+        let (ppp_bits, atlas_resets) = crate::ui::widgets::frame_render_metrics(ui.ctx());
+        let gkey = GalleyCacheKey {
+            layout: layout_key,
+            wrap_width_px: u32::MAX,
+            ppp_bits,
+            atlas_resets,
+        };
+        if self.galley_key == Some(gkey)
+            && let Some(ref g) = self.galley
+            && g.text() == code
+        {
+            return Arc::clone(g);
+        }
+        if let Some(ref lines) = self.lines
+            && lines.gkey == gkey
+            && lines.galley.text() == code
+        {
+            return Arc::clone(&lines.galley);
+        }
+
+        // Drop any extra Arc reference in `self.galley` so `lines.galley` can mutate in place.
+        self.galley = None;
+        let kept = self.lines.take().filter(|l| {
+            l.gkey == gkey
+                && code.len() >= l.finished_len
+                && code.as_bytes()[..l.finished_len]
+                    == l.galley.job.text.as_bytes()[..l.finished_len]
         });
-        self.lines = lines.filter(|_| self.grows);
+        let mut now = kept.unwrap_or_else(|| Box::new(CodeLines::new(lang, gkey, f32::from_bits(ppp_bits))));
+        let galley = now.update(ui, p, size, code);
+        self.galley_key = Some(gkey);
+        if self.grows {
+            self.lines = Some(now);
+        } else {
+            self.galley = Some(Arc::clone(&galley));
+        }
         galley
     }
 
@@ -386,6 +517,17 @@ pub struct MdStyle {
     pub muted: bool,
 }
 
+/// Tracks a top-level column-0 unclosed fenced code block at the end of `source` so streamed
+/// chunks that cannot close the fence append in O(delta) without re-running `pulldown_cmark`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenFence {
+    fence_char: u8,
+    trailing_newlines: usize,
+    /// Trailing 1..=3 ASCII spaces on an incomplete final line, which `pulldown_cmark` defers
+    /// until a non-space byte or newline arrives (since 0..=3 spaces may start a closing fence).
+    pending_spaces: u8,
+}
+
 /// Pre-parsed markdown with per-block `LayoutJob` and `Galley` caching and height culling.
 #[derive(Clone, Debug, Default)]
 pub struct CachedMarkdown {
@@ -393,6 +535,7 @@ pub struct CachedMarkdown {
     blocks: Vec<MdBlock>,
     parsed_len: usize,
     settled: Settled,
+    open_fence: Option<OpenFence>,
 }
 
 /// Byte and block counts for a prefix that survives appends.
@@ -408,8 +551,8 @@ struct Settled {
 
 impl CachedMarkdown {
     pub fn from_text(text: String) -> Self {
-        let Parsed { blocks, settled, .. } = parse_markdown(&text);
-        Self { blocks, parsed_len: text.len(), source: text, settled }
+        let Parsed { blocks, settled, open_fence, .. } = parse_markdown(&text);
+        Self { blocks, parsed_len: text.len(), source: text, settled, open_fence }
     }
 
     pub fn append(&mut self, delta: &str) {
@@ -465,6 +608,61 @@ impl CachedMarkdown {
 
     fn ensure_parsed(&mut self) {
         if self.parsed_len != self.source.len() {
+            // Fast path: appending into an unclosed top-level fenced code block when no touched
+            // line can close the fence.
+            if let Some(mut fence) = self.open_fence
+                && let Some(last_block) = self.blocks.last_mut()
+                && let BlockKind::CodeBlock { code, .. } = &mut last_block.kind
+                && !self.source[self.parsed_len..].contains('\r')
+                && !lines_may_close_fence(&self.source, self.parsed_len, fence.fence_char)
+            {
+                let delta = &self.source[self.parsed_len..];
+                if let Some(last_nl) = delta.rfind('\n') {
+                    let tail = &delta[last_nl + 1..];
+                    let (effective, next_pending) =
+                        if !tail.is_empty() && tail.len() <= 3 && tail.bytes().all(|b| b == b' ') {
+                            (&delta[..=last_nl], tail.len() as u8)
+                        } else {
+                            (delta, 0)
+                        };
+                    let new_trailing = effective.bytes().rev().take_while(|&b| b == b'\n').count();
+                    if new_trailing == effective.len() && fence.pending_spaces == 0 {
+                        fence.trailing_newlines += new_trailing;
+                    } else {
+                        for _ in 0..fence.trailing_newlines {
+                            code.push('\n');
+                        }
+                        for _ in 0..fence.pending_spaces {
+                            code.push(' ');
+                        }
+                        code.push_str(&effective[..effective.len() - new_trailing]);
+                        fence.trailing_newlines = new_trailing;
+                    }
+                    fence.pending_spaces = next_pending;
+                } else {
+                    let at_line_start = fence.trailing_newlines > 0 || code.is_empty();
+                    if at_line_start
+                        && delta.bytes().all(|b| b == b' ')
+                        && usize::from(fence.pending_spaces) + delta.len() <= 3
+                    {
+                        fence.pending_spaces += delta.len() as u8;
+                    } else {
+                        for _ in 0..fence.trailing_newlines {
+                            code.push('\n');
+                        }
+                        for _ in 0..fence.pending_spaces {
+                            code.push(' ');
+                        }
+                        code.push_str(delta);
+                        fence.trailing_newlines = 0;
+                        fence.pending_spaces = 0;
+                    }
+                }
+                last_block.cache.grows = true;
+                self.open_fence = Some(fence);
+                self.parsed_len = self.source.len();
+                return;
+            }
             let mut kept = self.settled;
             let mut parsed = parse_markdown(&self.source[kept.len..]);
             if parsed.has_definitions && kept.len > 0 {
@@ -505,6 +703,7 @@ impl CachedMarkdown {
             }
             self.blocks.append(&mut parsed.blocks);
             self.parsed_len = self.source.len();
+            self.open_fence = parsed.open_fence;
             self.settled = Settled {
                 len: kept.len + parsed.settled.len,
                 blocks: kept.blocks + parsed.settled.blocks,
@@ -1368,12 +1567,72 @@ struct Parsed {
     blocks: Vec<MdBlock>,
     settled: Settled,
     has_definitions: bool,
+    open_fence: Option<OpenFence>,
+}
+
+/// Conservative check for whether any line spanning `parsed_len..source.len()` starts with up to
+/// 3 spaces followed by `fence_char`, which is necessary for a CommonMark closing code fence.
+fn lines_may_close_fence(source: &str, parsed_len: usize, fence_char: u8) -> bool {
+    let line_start = source[..parsed_len].rfind('\n').map_or(0, |at| at + 1);
+    for line in source[line_start..].split('\n') {
+        let bytes = line.as_bytes();
+        let spaces = bytes.iter().take_while(|&&b| b == b' ').count();
+        if spaces <= 3 && bytes.get(spaces) == Some(&fence_char) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detects whether a top-level fenced code block slice is an unclosed column-0 code fence.
+fn detect_open_fence(slice: &str, trailing_newlines: usize) -> Option<OpenFence> {
+    let (open_line, body) = slice.split_once('\n')?;
+    let first = *open_line.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let fence_len = open_line.bytes().take_while(|&b| b == first).count();
+    if fence_len < 3 {
+        return None;
+    }
+    // Check whether the final line closes the fence (0..=3 spaces, >= fence_len of `first`,
+    // followed only by spaces/tabs).
+    let raw_last = body.rsplit('\n').next().unwrap_or(body).as_bytes();
+    let pending_spaces = if !body.ends_with('\n')
+        && !raw_last.is_empty()
+        && raw_last.len() <= 3
+        && raw_last.iter().all(|&b| b == b' ')
+    {
+        raw_last.len() as u8
+    } else {
+        0
+    };
+    let last_line = body.strip_suffix('\n').unwrap_or(body);
+    let last_line = last_line.rsplit('\n').next().unwrap_or(last_line);
+    let trimmed_cr = last_line.strip_suffix('\r').unwrap_or(last_line);
+    let bytes = trimmed_cr.as_bytes();
+    let spaces = bytes.iter().take_while(|&&b| b == b' ').count();
+    if spaces <= 3 {
+        let run = bytes[spaces..].iter().take_while(|&&b| b == first).count();
+        if run >= fence_len
+            && bytes[spaces + run..]
+                .iter()
+                .all(|&b| b == b' ' || b == b'\t')
+        {
+            return None;
+        }
+    }
+    Some(OpenFence {
+        fence_char: first,
+        trailing_newlines,
+        pending_spaces,
+    })
 }
 
 fn parse_markdown(input: &str) -> Parsed {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = BlockBuilder::default();
-    let mut code: Option<(String, String)> = None; // (language, text)
+    let mut code: Option<(String, String, Option<usize>)> = None; // (language, text, fenced_start)
     let mut bold_depth: usize = 0;
     let mut italic_depth: usize = 0;
     let mut strike_depth: usize = 0;
@@ -1384,6 +1643,7 @@ fn parse_markdown(input: &str) -> Parsed {
     let parser = Parser::new_ext(input, opts);
     let has_definitions = parser.reference_definitions().iter().next().is_some();
     let mut settled = Settled::default();
+    let mut open_fence = None;
     // Two complete lines follow the start of a block up to here.
     let certain = input.rmatch_indices('\n').nth(1).map_or(0, |(at, _)| at);
     let mut depth = 0_usize;
@@ -1398,7 +1658,9 @@ fn parse_markdown(input: &str) -> Parsed {
             _ => {}
         }
         match event {
-            Event::Start(tag) => match tag {
+            Event::Start(tag) => {
+                open_fence = None;
+                match tag {
                 Tag::Heading { level, .. } => {
                     out.flush();
                     out.heading = Some(level as u8);
@@ -1409,13 +1671,22 @@ fn parse_markdown(input: &str) -> Parsed {
                     out.quote_depth += 1;
                 }
                 Tag::CodeBlock(kind) => {
-                    let lang = match kind {
+                    let (lang, fenced_start) = match kind {
                         CodeBlockKind::Fenced(info) => {
-                            info.split_whitespace().next().unwrap_or("").to_owned()
+                            let col0 = range.start == 0
+                                || input.as_bytes().get(range.start - 1) == Some(&b'\n');
+                            let start = (col0
+                                && depth == 1
+                                && out.quote_depth == 0
+                                && out.lists.is_empty()
+                                && !has_definitions
+                                && range.end == input.len())
+                            .then_some(range.start);
+                            (info.split_whitespace().next().unwrap_or("").to_owned(), start)
                         }
-                        CodeBlockKind::Indented => String::new(),
+                        CodeBlockKind::Indented => (String::new(), None),
                     };
-                    code = Some((lang, String::new()));
+                    code = Some((lang, String::new(), fenced_start));
                 }
                 Tag::List(start) => {
                     out.flush();
@@ -1443,7 +1714,8 @@ fn parse_markdown(input: &str) -> Parsed {
                     }
                 }
                 _ => {}
-            },
+            }
+            }
             Event::End(tag) => match tag {
                 TagEnd::Heading(_) => {
                     out.flush();
@@ -1455,11 +1727,16 @@ fn parse_markdown(input: &str) -> Parsed {
                     out.quote_depth = out.quote_depth.saturating_sub(1);
                 }
                 TagEnd::CodeBlock => {
-                    if let Some((lang, text)) = code.take() {
+                    if let Some((lang, text, fenced_start)) = code.take() {
                         prepare(&lang, &text, None);
+                        let trimmed = text.trim_end_matches('\n');
+                        let trailing_newlines = text.len() - trimmed.len();
+                        if let Some(start) = fenced_start {
+                            open_fence = detect_open_fence(&input[start..], trailing_newlines);
+                        }
                         out.push_standalone(BlockKind::CodeBlock {
                             lang,
-                            code: text.trim_end_matches('\n').to_owned(),
+                            code: trimmed.to_owned(),
                         });
                     }
                 }
@@ -1505,7 +1782,7 @@ fn parse_markdown(input: &str) -> Parsed {
                 _ => {}
             },
             Event::Text(text) => {
-                if let Some((_, buf)) = &mut code {
+                if let Some((_, buf, _)) = &mut code {
                     buf.push_str(&text);
                 } else if let Some((_, alt)) = &mut image {
                     alt.push_str(&text);
@@ -1549,7 +1826,7 @@ fn parse_markdown(input: &str) -> Parsed {
         }
     }
     out.flush();
-    Parsed { blocks: out.blocks, settled, has_definitions }
+    Parsed { blocks: out.blocks, settled, has_definitions, open_fence }
 }
 
 /// Makes links of the web addresses written out in plain text.
@@ -1646,16 +1923,30 @@ mod tests {
 
     #[test]
     fn code_that_is_being_written_looks_like_code_shown_at_once() {
+        let ctx = egui::Context::default();
         let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
-        let key = LayoutCacheKey::new(&p, 13.0);
         let code = "/* a comment\n over lines */\n\nfn next(cart: &Cart) -> bool {\n    \"é\n  text\"\n}\n\n";
         for lang in ["rust", "ts", "no such language"] {
-            let mut lines = CodeLines::new(lang, key);
-            for end in (1..=code.len()).filter(|&end| code.is_char_boundary(end)) {
-                let job = lines.job(&code[..end], &p, 13.0);
-                assert_eq!(job.text, code[..end]);
-                assert_eq!(job, highlight_code_job(&code[..end], lang, &p, 13.0), "{lang} {end}");
+            while !is_ready(lang, code, &ctx) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            let mut incremental = CachedJob { grows: true, ..CachedJob::default() };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for end in (1..=code.len()).filter(|&end| code.is_char_boundary(end)) {
+                    let g = incremental.code_galley(ui, &p, 13.0, lang, &code[..end]);
+                    let mut whole_cache = CachedJob::default();
+                    let whole = whole_cache.code_galley(ui, &p, 13.0, lang, &code[..end]);
+                    assert_eq!(g.text(), &code[..end]);
+                    assert_eq!(g.rows.len(), whole.rows.len(), "{lang} {end}");
+                    assert_eq!(g.rect, whole.rect, "{lang} {end}");
+                    for (a, b) in g.rows.iter().zip(&whole.rows) {
+                        assert_eq!(a.pos, b.pos, "{lang} {end}");
+                        assert_eq!(a.ends_with_newline, b.ends_with_newline, "{lang} {end}");
+                        assert_eq!(a.row.glyphs.len(), b.row.glyphs.len(), "{lang} {end}");
+                    }
+                }
+            });
+            out.textures_delta.clear();
         }
     }
 
@@ -1672,7 +1963,16 @@ mod tests {
             });
             output.textures_delta.clear();
             let last = md.blocks.iter().rev().find(|b| matches!(b.kind, BlockKind::CodeBlock { .. }));
-            last.map(|b| (b.cache.lines.is_some(), b.cache.galley.as_ref().expect("laid out").job.clone()))
+            last.map(|b| {
+                let galley = b
+                    .cache
+                    .lines
+                    .as_ref()
+                    .map(|l| Arc::clone(&l.galley))
+                    .or_else(|| b.cache.galley.clone())
+                    .expect("laid out");
+                (b.cache.lines.is_some(), galley)
+            })
         };
         let mut md = CachedMarkdown::from_text(String::new());
         let mut source = String::new();
@@ -1686,9 +1986,11 @@ mod tests {
         ] {
             source.push_str(delta);
             md.append(delta);
-            let (kept, job) = show(&mut md, size).expect("a code block");
+            let (kept, galley) = show(&mut md, size).expect("a code block");
             let (_, whole) = show(&mut CachedMarkdown::from_text(source.clone()), size).expect("a code block");
-            assert_eq!(job, whole, "{source:?}");
+            assert_eq!(galley.text(), whole.text(), "{source:?}");
+            assert_eq!(galley.rows.len(), whole.rows.len(), "{source:?}");
+            assert_eq!(galley.rect, whole.rect, "{source:?}");
             assert_eq!(kept, keeps, "{source:?}");
         }
     }
