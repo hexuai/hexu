@@ -19,7 +19,7 @@ use crate::ui::processes::{
 };
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, empty_state, growing_field,
+    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, dialog_buttons, empty_state, growing_field,
     hairline, mark_copied, muted, notice, paint_cached_text, paint_hover, paint_icon, text_tooltip,
 };
 use crate::units::{Unit, UnitState};
@@ -1240,8 +1240,7 @@ pub fn show_cleanup_confirm_modal(
                     ui.add_space(8.0);
                     growing_field(ui, p, "cleanup_prompt", &mut offer.prompt, "Prompt", width);
                     ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    dialog_buttons(ui, |ui| {
                         let filled = !offer.prompt.trim().is_empty();
                         let button = TextButton::new(ButtonKind::Primary, "Send prompt");
                         send = ui.add_enabled_ui(filled, |ui| button.show(ui, p).clicked()).inner;

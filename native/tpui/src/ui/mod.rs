@@ -354,7 +354,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let toast_anchor = if media::is_lightbox_open(&ctx) || mermaid::is_fullscreen_open(&ctx) {
         ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0)
     } else {
-        toast_anchor
+        timeline::above_jump_button(&ctx, toast_anchor)
     };
     show_toast(&ctx, state, toast_anchor);
     if motion::is_moving() {
@@ -734,8 +734,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if action.install_tpui_skills {
         match crate::tabbar::install_local_skills() {
-            Ok(()) => state.show_toast("TPUI skills installed. Reload your agent’s skills."),
-            Err(error) => state.show_toast(format!("TPUI skills installation incomplete. {error}")),
+            Ok(()) => state.show_toast("The tpui skills are installed. Reload your agent’s skills."),
+            Err(error) => state.show_toast(format!("Could not install all tpui skills. {error}")),
         }
         if !state.skills.busy() {
             state.skills.refresh(ui.ctx(), false);

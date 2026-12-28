@@ -6,7 +6,7 @@ use crate::protocol::{AgentPermissionRequest, PermissionAnswer, Question};
 use crate::state::tool_label;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, paint_cached_text,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, key_hints, paint_cached_text,
     paint_hover, paint_icon, paint_meter, row_galley_top, selected_fill, text_field,
     wrapped_galley,
 };
@@ -318,35 +318,12 @@ fn show_form(
             answer = Some(form.dismiss(input));
         }
         if option_count > 0 {
-            let max_key = option_count.min(9);
-            let hint = if max_key == 1 {
-                "1 to pick · Ctrl+↵ to send".to_owned()
-            } else {
-                format!("1–{max_key} to pick · Ctrl+↵ to send")
+            let digits = match option_count.min(9) {
+                1 => "1".to_owned(),
+                last => format!("1–{last}"),
             };
             ui.add_space(4.0);
-            let (hrect, _) = ui.allocate_exact_size(
-                Vec2::new(
-                    cached_no_wrap_galley(
-                        ui.painter(),
-                        &hint,
-                        ui_font(Weight::Regular, 11.0),
-                        p.foreground_extra_muted,
-                    )
-                    .size()
-                    .x,
-                    ui_row(CONTROL_HEIGHT),
-                ),
-                Sense::hover(),
-            );
-            paint_cached_text(
-                ui.painter(),
-                Pos2::new(hrect.left(), hrect.center().y),
-                Align2::LEFT_CENTER,
-                &hint,
-                ui_font(Weight::Regular, 11.0),
-                p.foreground_extra_muted,
-            );
+            key_hints(ui, p, &[(&digits, "pick"), ("Ctrl+Enter", if last { "submit" } else { "next" })]);
         }
     });
     answer

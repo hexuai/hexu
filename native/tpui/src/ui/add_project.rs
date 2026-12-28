@@ -9,7 +9,7 @@ use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::new_workspace::{KnownProject, known_projects};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, cached_no_wrap_galley, dialog_backdrop,
-    paint_hover, key_cap, key_cap_label, notice, paint_icon,
+    paint_hover, key_hints, notice, paint_icon,
     paint_project_icon, paint_spinner, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, text_field, truncated_galley,
 };
 use egui::{
@@ -644,29 +644,11 @@ fn show_footer(
         let color = Tone::Danger.color(p);
         paint_truncated_text(ui.painter(), left.left(), cy, left.width(), problem, small, color);
     } else {
-        show_key_hints(&mut left_ui, p, choices.len() > 1);
+        // Only the keys that no control shows.
+        let hints = [("Up/Down", "select"), ("Ctrl+1/2/3", "switch")];
+        key_hints(&mut left_ui, p, &hints[usize::from(choices.len() < 2)..]);
     }
     (close, go)
-}
-
-/// The keys that no control shows, as far as there is room.
-fn show_key_hints(ui: &mut Ui, p: &Palette, has_rows: bool) {
-    const GAP: f32 = 6.0;
-    ui.spacing_mut().item_spacing.x = GAP;
-    let hints = [("Up/Down", "select"), ("Ctrl+1/2/3", "switch")];
-    for (keys, label) in hints.into_iter().skip(usize::from(!has_rows)) {
-        let width = |text, weight, size| {
-            let font = ui_font(weight, size);
-            cached_no_wrap_galley(ui.painter(), text, font, Color32::PLACEHOLDER).size().x
-        };
-        let cap_w = width(keys, Weight::Medium, 11.0) + 10.0;
-        if cap_w + GAP + width(label, Weight::Regular, 12.0) > ui.available_width() {
-            return;
-        }
-        key_cap(ui, p, keys);
-        key_cap_label(ui, label, p.foreground_extra_muted);
-        ui.add_space(8.0);
-    }
 }
 
 #[cfg(test)]

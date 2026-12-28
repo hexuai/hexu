@@ -1231,6 +1231,8 @@ fn scroll_to_bottom_button(
     let status_width = status.as_ref().map_or(0.0, |(text, _)| text.size().x + 34.0);
     let center = Pos2::new(view.center().x.round(), view.bottom().round() - 28.0);
     let rect = Rect::from_center_size(center, Vec2::new(action_width + status_width, 32.0));
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(JUMP_BUTTON), (pass, rect)));
     let resp = ui
         .interact(rect, id, if shown { Sense::click() } else { Sense::empty() })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1274,6 +1276,20 @@ fn scroll_to_bottom_button(
         tooltip(resp, p, &format!("{tip} · {percent:.0}% through conversation"), None);
     }
     clicked
+}
+
+/// Where the latest [`scroll_to_bottom_button`] is.
+const JUMP_BUTTON: &str = "timeline_jump_button";
+
+/// The bottom of a message that would end at `anchor`, moved up where it would cover the button that
+/// jumps to the latest row.
+pub(super) fn above_jump_button(ctx: &egui::Context, anchor: Pos2) -> Pos2 {
+    let button = ctx.data(|data| data.get_temp::<(u64, Rect)>(egui::Id::unique(JUMP_BUTTON)));
+    let shown = button.filter(|(pass, _)| *pass == ctx.cumulative_pass_nr());
+    let covered = shown.map(|(_, rect)| rect).filter(|rect| {
+        rect.x_range().contains(anchor.x) && rect.top() < anchor.y && rect.bottom() > anchor.y - rect.height()
+    });
+    covered.map_or(anchor, |rect| Pos2::new(anchor.x, rect.top() - 8.0))
 }
 
 /// What a row is to the space around it.

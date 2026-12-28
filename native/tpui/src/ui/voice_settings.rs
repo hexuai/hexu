@@ -276,7 +276,7 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
             p,
             Icon::Info,
             Tone::Warning,
-            "This daemon does not support voice and transcription settings. Update Paseo to configure them here.",
+            "This daemon has no voice settings. Update Paseo to set them up here.",
         );
         return out;
     }

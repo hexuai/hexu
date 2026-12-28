@@ -27,7 +27,7 @@ use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
     copy_button, elided_galley,
-    empty_state, hairline, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
+    empty_state, hairline, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
     single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
@@ -2276,39 +2276,19 @@ fn show_board_telemetry(
     jump
 }
 
-/// Compact keycap hint strip at the bottom of the Kanban board.
+/// The keys of the board, below it.
 fn show_board_shortcuts(ui: &mut Ui, p: &Palette) {
     const HINTS: [(&str, &str); 7] = [
-        ("↑↓←→", "Move"),
-        ("Enter", "Open"),
-        ("Space", "Details"),
-        ("/", "Filter"),
-        ("S", "Stop"),
-        ("U", "Read"),
-        ("A", "Archive"),
+        ("Arrows", "move"),
+        ("Enter", "open"),
+        ("Space", "details"),
+        ("/", "filter"),
+        ("S", "stop"),
+        ("U", "mark read"),
+        ("A", "archive"),
     ];
-    let size = Vec2::new(ui.available_width(), ui_row(26.0));
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let cy = rect.center().y + 2.0;
-    let key_font = FontId::monospace(10.5);
-    let label_font = ui_font(Weight::Regular, 11.5);
-    let mut x = rect.left();
-    for (key, label) in HINTS {
-        let key_galley = cached_no_wrap_galley(ui.painter(), key, key_font.clone(), p.foreground_muted);
-        let lbl_galley = cached_no_wrap_galley(ui.painter(), label, label_font.clone(), p.foreground_extra_muted);
-        let cap_w = (key_galley.size().x + 10.0).ceil();
-        let needed = cap_w + 5.0 + lbl_galley.size().x + 14.0;
-        if x + needed > rect.right() {
-            break;
-        }
-        let cap = Rect::from_center_size(Pos2::new(x + cap_w * 0.5, cy), Vec2::new(cap_w, 17.0));
-        ui.painter().rect(cap, CornerRadius::same(4), p.surface2, Stroke::new(1.0, p.border), StrokeKind::Inside);
-        let key_pos = Pos2::new(cap.center().x - key_galley.size().x * 0.5, row_galley_top(ui.painter(), cy, &key_galley));
-        ui.painter().galley(key_pos, key_galley, p.foreground_muted);
-        let lbl_pos = Pos2::new(cap.right() + 5.0, row_galley_top(ui.painter(), cy, &lbl_galley));
-        ui.painter().galley(lbl_pos, lbl_galley, p.foreground_extra_muted);
-        x += needed;
-    }
+    let size = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| key_hints(ui, p, &HINTS));
 }
 
 /// Visual context-window gauge and prompt-cache mix bar inside Task Details.

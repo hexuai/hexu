@@ -939,14 +939,14 @@ fn show_skills_section(
     {
         let mut tpui_card = |ui: &mut Ui| {
             card(ui, p, |ui| {
-                skill_card_heading(ui, p, "TPUI skills", Icon::Monitor, p.accent_bright);
+                skill_card_heading(ui, p, "tpui skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
                     "Let agents create, color, and organize groups of open tabs.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=
-                    TextButton::new(ButtonKind::Primary, "Install TPUI skills")
+                    TextButton::new(ButtonKind::Primary, "Install tpui skills")
                         .show(ui, p)
                         .clicked();
             });
@@ -954,8 +954,9 @@ fn show_skills_section(
         if ui.available_width() >= 530.0 {
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.columns(2, |columns| {
-                tpui_card(&mut columns[0]);
-                paseo_card(&mut columns[1]);
+                // The layout of a column stretches its texts.
+                columns[0].with_layout(egui::Layout::top_down(Align::Min), &mut tpui_card);
+                columns[1].with_layout(egui::Layout::top_down(Align::Min), &mut paseo_card);
             });
         } else {
             tpui_card(ui);

@@ -11,7 +11,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
-    Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_cap_label,
+    Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     neutral_fill, paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
 };
@@ -1072,7 +1072,6 @@ struct Matcher {
     is_ascii: bool,
     text: Vec<char>,
     lower: Vec<char>,
-    secondary: String,
 }
 
 impl Matcher {
@@ -1089,7 +1088,6 @@ impl Matcher {
             is_ascii,
             text: Vec::new(),
             lower: Vec::new(),
-            secondary: String::new(),
         }
     }
 
@@ -1208,30 +1206,34 @@ impl Matcher {
         }
     }
 
-    /// Scores an item by its label, or else by space-joined `parts` (avoids `std::fmt::Write`).
-    #[inline]
-    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
+    /// Scores an item by its label, or else by texts its row does not show: every typed word has to
+    /// start a word of the label or of `hidden`, since a looser match would look like a mistake.
+    fn candidate_words(&mut self, label: &str, hidden: &[&str]) -> Option<i32> {
+        const SCORE: i32 = 200;
         if self.query.is_empty() {
             return Some(0);
         }
         if let Some(score) = self.score_only(label) {
             return Some(score + 120);
         }
-        let mut text = std::mem::take(&mut self.secondary);
-        text.clear();
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
-                text.push(' ');
-            }
-            text.push_str(part);
-        }
-        let found = if !text.is_empty() {
-            self.score_only(&text)
-        } else {
-            None
+        let mut typed = self.query.split(|c| !c.is_alphanumeric()).filter(|word| !word.is_empty()).peekable();
+        typed.peek()?;
+        let starts_word = |typed: &[char], text: &str| {
+            text.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                let mut letters = word.chars().flat_map(char::to_lowercase);
+                typed.iter().all(|c| letters.next() == Some(*c))
+            })
         };
-        self.secondary = text;
-        found
+        typed
+            .all(|typed| starts_word(typed, label) || hidden.iter().any(|text| starts_word(typed, text)))
+            .then_some(SCORE)
+    }
+
+    /// Like [`Self::candidate_words`], or else by the query as it is within one of `parts`.
+    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
+        let within = |part: &&&str| find_contiguous_ascii(part.as_bytes(), &self.query_ascii).is_some();
+        let part = parts.iter().find(within).copied();
+        self.candidate_words(label, parts).or_else(|| self.score_only(part?))
     }
 }
 
@@ -1700,7 +1702,7 @@ fn matching_sections_with_hint(
                 continue;
             }
             let label = cmd.label_for(state);
-            if let Some(score) = matcher.candidate_str(label, cmd.keywords()) {
+            if let Some(score) = matcher.candidate_words(label, &[cmd.keywords()]) {
                 commands.push(ScoredItem {
                     row: RowRef::Owned(Item::Command(cmd)),
                     score,
@@ -1723,7 +1725,7 @@ fn matching_sections_with_hint(
                     } else {
                         screen.title.clone()
                     };
-                    if let Some(score) = matcher.candidate_str(&title, plugin_name) {
+                    if let Some(score) = matcher.candidate_words(&title, &[plugin_name]) {
                         aot_items.push(ScoredItem {
                             row: RowRef::Owned(Item::AotScreen {
                                 plugin_id: pid.to_owned(),
@@ -1741,9 +1743,7 @@ fn matching_sections_with_hint(
                     } else {
                         cmd.title.clone()
                     };
-                    if let Some(score) =
-                        matcher.candidate_parts(&title, &[plugin_name, cmd.id.as_str()])
-                    {
+                    if let Some(score) = matcher.candidate_words(&title, &[plugin_name, &cmd.id]) {
                         aot_items.push(ScoredItem {
                             row: RowRef::Owned(Item::AotCommand {
                                 plugin_id: pid.to_owned(),
@@ -1765,7 +1765,7 @@ fn matching_sections_with_hint(
     if include_themes {
         for kind in ThemeKind::ALL {
             let tone = if kind.is_dark() { "dark theme" } else { "light theme" };
-            if let Some(score) = matcher.candidate_str(kind.name(), tone) {
+            if let Some(score) = matcher.candidate_words(kind.name(), &[tone]) {
                 themes.push(ScoredItem {
                     row: RowRef::Owned(Item::Theme(kind)),
                     score,
@@ -1784,7 +1784,7 @@ fn matching_sections_with_hint(
             } else {
                 "light theme plugin"
             };
-            if let Some(score) = matcher.candidate_str(&theme.name, tone) {
+            if let Some(score) = matcher.candidate_words(&theme.name, &[tone]) {
                 themes.push(ScoredItem {
                     row: RowRef::Owned(Item::PluginTheme {
                         palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
@@ -3200,17 +3200,7 @@ fn show_footer(ui: &mut Ui, p: &Palette, height: f32, enter: &str, context: Opti
             .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    row.spacing_mut().item_spacing.x = 6.0;
-    for (keys, label) in [
-        ("Up/Down", "select"),
-        ("Enter", enter),
-        ("Tab", "scope"),
-        ("Esc", "close"),
-    ] {
-        key_cap(&mut row, p, keys);
-        key_cap_label(&mut row, label, p.foreground_extra_muted);
-        row.add_space(6.0);
-    }
+    key_hints(&mut row, p, &[("Up/Down", "select"), ("Enter", enter), ("Tab", "scope"), ("Esc", "close")]);
 
     if let Some(ctx_text) = context {
         let used = row.cursor().left() - inner.left();
@@ -3610,6 +3600,20 @@ mod tests {
         assert_eq!(idx_fuzzy, vec![0, 7]);
         assert!(s_exact > s_fuzzy);
         assert!(Matcher::new("zzz").score("Toggle sidebar").is_none());
+    }
+
+    #[test]
+    fn texts_a_row_does_not_show_match_only_by_whole_words_or_parts() {
+        let find = |query: &str| Matcher::new(query).candidate_words("Restart Paseo", &["reload update relaunch"]);
+        assert!(find("upd").is_some());
+        assert!(find("paseo relo").is_some(), "words from both texts, in any order");
+        assert!(find("arch").is_none(), "letters from here and there");
+        assert!(find("load").is_none(), "the middle of a word");
+        assert!(find("?").is_none());
+        let place = |query: &str| Matcher::new(query).candidate_parts("Fix login", &["acme-web", "/srv/acme/web-shop"]);
+        assert!(place("cme/web").is_some());
+        assert!(place("shop login").is_some());
+        assert!(place("awsp").is_none());
     }
 
     #[test]

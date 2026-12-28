@@ -20,7 +20,7 @@ use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
+    ButtonKind, IconButton, TextButton, dialog_buttons, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
     toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
@@ -1515,8 +1515,7 @@ fn show_request(ui: &mut Ui, state: &mut AppState, screen: Rect, counter: Rect, 
                         ui.add(egui::Label::new(more).wrap());
                     }
                     ui.add_space(10.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    dialog_buttons(ui, |ui| {
                         let p = &state.palette;
                         if can_answer {
                             allow = TextButton::new(ButtonKind::Primary, "Allow (Y)").show(ui, p).clicked();

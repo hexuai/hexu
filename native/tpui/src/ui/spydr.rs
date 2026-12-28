@@ -1352,7 +1352,7 @@ fn tell(event: &Event) -> (Icon, Color32, String) {
         What::Again => (Icon::RotateCcw, ASKS, format!("New attempt. {text}")),
         What::Offered => (Icon::Star, ASKS, "Needs your approval".to_owned()),
         What::Closed => (Icon::CircleCheck, DONE, "Done".to_owned()),
-        What::Failed => (Icon::TriangleAlert, FAILED, format!("Failed. {text}")),
+        What::Failed => (Icon::TriangleAlert, FAILED, text.clone()),
         What::Retried => (Icon::RotateCcw, SOFT_INK, "Tried again".to_owned()),
     }
 }

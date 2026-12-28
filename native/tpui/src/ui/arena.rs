@@ -452,7 +452,8 @@ fn show_sides(ui: &mut Ui, p: &Palette, mut content: impl FnMut(&mut Ui, usize))
         ui.spacing_mut().item_spacing.x = GAP;
         ui.columns(2, |cols| {
             for (side, ui) in cols.iter_mut().enumerate() {
-                card(ui, p, |ui| content(ui, side));
+                // The layout of a column stretches its texts.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| card(ui, p, |ui| content(ui, side)));
             }
         });
     } else {

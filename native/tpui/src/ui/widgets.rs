@@ -761,6 +761,24 @@ pub fn key_cap_label(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(Pos2::new(rect.left(), top), galley, color);
 }
 
+/// Keys and what they do, side by side for as far as there is room.
+pub fn key_hints(ui: &mut Ui, p: &Palette, hints: &[(&str, &str)]) {
+    const GAP: f32 = 6.0;
+    ui.spacing_mut().item_spacing.x = GAP;
+    for &(keys, label) in hints {
+        let width = |text, weight, size| {
+            cached_no_wrap_galley(ui.painter(), text, ui_font(weight, size), Color32::PLACEHOLDER).size().x
+        };
+        let cap = width(keys, Weight::Medium, 11.0) + 10.0;
+        if cap + GAP + width(label, Weight::Regular, 12.0) > ui.available_width() {
+            return;
+        }
+        key_cap(ui, p, keys);
+        key_cap_label(ui, label, p.foreground_extra_muted);
+        ui.add_space(8.0);
+    }
+}
+
 const KEY_CAP_HEIGHT: f32 = 18.0;
 
 /// The baseline that puts the capitals of a key cap in the middle of `rect`.
@@ -2590,8 +2608,7 @@ pub fn confirm_dialog(
         ui.add_space(8.0);
         content(ui);
         ui.add_space(12.0);
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        dialog_buttons(ui, |ui| {
             confirmed = confirm.show(ui, p).clicked();
             cancel |= TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
         });
@@ -2609,6 +2626,16 @@ pub fn confirm_dialog(
                 .show(ui, dialog);
         });
     (confirmed || cancel).then_some(confirmed)
+}
+
+/// The buttons below the content of a dialog, from the right. The row has a height of its own, as a
+/// centred layout would fill the height that the dialog had before.
+pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        buttons(ui);
+    });
 }
 
 /// A tinted message with an icon.
