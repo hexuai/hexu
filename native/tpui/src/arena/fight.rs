@@ -838,7 +838,7 @@ impl Fight {
                 let pick = (self.latest + 1 + (dice * (count - 1) as f32) as usize) % count;
                 self.latest = pick;
                 let (art, suffix) = Art::TECHNIQUES[pick];
-                technique = Some(format!("{} {suffix}", tool.replace('_', " ")));
+                technique = Some(format!("{tool} {suffix}"));
                 art
             }
             Some(Beat::Stumble) => Art::Stumble,
