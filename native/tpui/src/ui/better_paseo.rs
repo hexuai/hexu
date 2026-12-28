@@ -9,7 +9,7 @@ use crate::protocol::{
 };
 use crate::session::{recall, remember, remember_flag};
 use crate::state::{
-    AgentEntry, AppState, TimelineRow, TimelineRowKind, error_text,
+    AgentEntry, AppState, ExplorerTab, TimelineRow, TimelineRowKind, error_text,
     home_relative, model_name, plural, provider_name, relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
@@ -991,6 +991,8 @@ struct KanbanCache {
     lanes: std::sync::Arc<[Vec<String>; 4]>,
     all_providers: std::sync::Arc<BTreeMap<String, String>>,
     card_heights: std::collections::HashMap<String, f32, crate::ui::widgets::FxBuildHasher>,
+    /// Parallel height array per lane (`0.0` = unmeasured) to avoid per-card HashMap lookups.
+    lane_heights: [std::sync::Arc<Vec<f32>>; 4],
 }
 
 thread_local! {
@@ -1010,8 +1012,11 @@ fn kanban_fingerprint(
         h ^= v;
         h = h.wrapping_mul(0x100000001b3);
     };
+    mix(state.agents_version);
+    mix(state.workspaces_version);
     mix(state.agents.len() as u64);
     mix(state.workspaces.len() as u64);
+    mix(state.providers.len() as u64);
     mix(u64::from(show_subagents));
     mix(sort as u64);
     for b in query.as_bytes() {
@@ -1021,19 +1026,6 @@ fn kanban_fingerprint(
     for b in provider_filter.as_bytes() {
         mix(u64::from(*b));
     }
-    // Fold agent statuses + updated timestamps (order-independent XOR sum).
-    let mut ag_xor = 0u64;
-    for (id, entry) in &state.agents {
-        let mut ah: u64 = 0x9e3779b97f4a7c15;
-        for b in id.as_bytes() {
-            ah = ah.wrapping_mul(31).wrapping_add(u64::from(*b));
-        }
-        ah ^= (state.agent_status(id) as u64) << 40;
-        ah ^= (entry.updated_secs.unwrap_or(0) as u64).wrapping_mul(0x517cc1b727220a95);
-        ah ^= u64::from(entry.snapshot.archived_at.is_some()) << 56;
-        ag_xor ^= ah;
-    }
-    mix(ag_xor);
     h
 }
 
@@ -1051,12 +1043,18 @@ pub fn deselect_task() -> bool {
 /// Multi-lane Kanban Tasks board ported from Better Paseo.
 pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let mut filter = recall::<String>("bp/board/filter").unwrap_or_default();
-    let mut provider_filter = recall::<String>("bp/board/provider").unwrap_or_default();
-    let mut show_subagents = recall::<bool>("bp/board/subagents").unwrap_or(false);
-    let mut sort = recall::<BoardSort>("bp/board/sort").unwrap_or_default();
-    let mut show_details = recall::<bool>("bp/board/show_details").unwrap_or(true);
-    let mut selected_id = recall::<Option<String>>(SELECTED_KEY).unwrap_or(None);
+    let orig_filter = recall::<String>("bp/board/filter").unwrap_or_default();
+    let orig_provider = recall::<String>("bp/board/provider").unwrap_or_default();
+    let orig_subagents = recall::<bool>("bp/board/subagents").unwrap_or(false);
+    let orig_sort = recall::<BoardSort>("bp/board/sort").unwrap_or_default();
+    let orig_show_details = recall::<bool>("bp/board/show_details").unwrap_or(true);
+    let orig_selected = recall::<Option<String>>(SELECTED_KEY).unwrap_or(None);
+    let mut filter = orig_filter.clone();
+    let mut provider_filter = orig_provider.clone();
+    let mut show_subagents = orig_subagents;
+    let mut sort = orig_sort;
+    let mut show_details = orig_show_details;
+    let mut selected_id = orig_selected.clone();
     let mut focus_search = false;
     let mut scroll_to_card = false;
     let mut action: Option<KanbanAction> = None;
@@ -1118,9 +1116,18 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     }
                 });
             }
+            let lane_heights = std::array::from_fn(|lane_idx| {
+                std::sync::Arc::new(
+                    lanes[lane_idx]
+                        .iter()
+                        .map(|id| cache.card_heights.get(id).copied().unwrap_or(0.0))
+                        .collect(),
+                )
+            });
             cache.fingerprint = fp;
             cache.lanes = std::sync::Arc::new(lanes);
             cache.all_providers = std::sync::Arc::new(all_providers);
+            cache.lane_heights = lane_heights;
         }
         (
             std::sync::Arc::clone(&cache.lanes),
@@ -1291,12 +1298,24 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             });
     });
 
-    remember("bp/board/filter", filter);
-    remember("bp/board/provider", provider_filter);
-    remember_flag("bp/board/subagents", show_subagents);
-    remember("bp/board/sort", sort);
-    remember("bp/board/show_details", show_details);
-    remember(SELECTED_KEY, selected_id);
+    if filter != orig_filter {
+        remember("bp/board/filter", filter);
+    }
+    if provider_filter != orig_provider {
+        remember("bp/board/provider", provider_filter);
+    }
+    if show_subagents != orig_subagents {
+        remember_flag("bp/board/subagents", show_subagents);
+    }
+    if sort != orig_sort {
+        remember("bp/board/sort", sort);
+    }
+    if show_details != orig_show_details {
+        remember("bp/board/show_details", show_details);
+    }
+    if selected_id != orig_selected {
+        remember(SELECTED_KEY, selected_id);
+    }
 
     match action {
         Some(KanbanAction::OpenAgent(id)) => state.select_agent(id),
@@ -1309,7 +1328,9 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         }
         Some(KanbanAction::OpenTerminals(id)) => {
             state.select_agent(id);
-            state.open_terminal_tabs();
+            state.show_right_explorer = true;
+            state.explorer.active_tab = ExplorerTab::Terminals;
+            state.refresh_explorer_for_selected();
         }
         Some(KanbanAction::Select(_)) | None => {}
     }
@@ -1439,15 +1460,28 @@ fn show_lane_cards(
         };
         let area = egui::ScrollArea::vertical().scroll_bar_visibility(bar);
         area.auto_shrink([false, false]).show(ui, |ui| {
-            for id in ids {
-                let top = ui.cursor().min;
-                let clip = ui.clip_rect();
-                let known = KANBAN_CACHE.with(|c| c.borrow().card_heights.get(id).copied());
-                let away = |h: f32| top.y + h < clip.top() - 120.0 || top.y > clip.bottom() + 120.0;
+            let lane_idx = lane as usize;
+            let clip = ui.clip_rect();
+            let cull_top = clip.top() - 120.0;
+            let cull_bottom = clip.bottom() + 120.0;
+            // Read cached heights once per lane instead of a TLS HashMap lookup per card, and
+            // coalesce consecutive off-screen cards into a single `ui.add_space`.
+            let heights = KANBAN_CACHE.with(|c| std::sync::Arc::clone(&c.borrow().lane_heights[lane_idx]));
+            let mut updates: Vec<(usize, f32)> = Vec::new();
+            let mut pending_space = 0.0_f32;
+            let mut cur_y = ui.cursor().min.y;
+            for (idx, id) in ids.iter().enumerate() {
+                let known = heights.get(idx).copied().unwrap_or(0.0);
                 let wanted = scroll_to.as_ref() == Some(id);
-                if let Some(height) = known.filter(|h| away(*h) && !wanted) {
-                    ui.add_space(height + CARD_GAP);
+                if known > 0.0 && !wanted && (cur_y + known < cull_top || cur_y > cull_bottom) {
+                    let step = known + CARD_GAP;
+                    pending_space += step;
+                    cur_y += step;
                     continue;
+                }
+                if pending_space > 0.0 {
+                    ui.add_space(pending_space);
+                    pending_space = 0.0;
                 }
                 let is_selected = selected == Some(id.as_str());
                 let (rect, picked) = task_card(ui, state, p, id, lane, card_w, is_selected, now_secs);
@@ -1457,8 +1491,30 @@ fn show_lane_cards(
                     ui.scroll_to_rect(rect.expand(CARD_GAP).with_min_y(top), None);
                 }
                 ui.add_space(CARD_GAP);
-                KANBAN_CACHE.with(|c| c.borrow_mut().card_heights.insert(id.clone(), rect.height()));
+                cur_y = ui.cursor().min.y;
+                let h = rect.height();
+                if (h - known).abs() > 0.01 {
+                    updates.push((idx, h));
+                }
                 event = event.take().or(picked.map(TaskEvent::Act));
+            }
+            if pending_space > 0.0 {
+                ui.add_space(pending_space);
+            }
+            if !updates.is_empty() {
+                KANBAN_CACHE.with(|c| {
+                    let mut cache = c.borrow_mut();
+                    let cache = &mut *cache;
+                    let lane_h = std::sync::Arc::make_mut(&mut cache.lane_heights[lane_idx]);
+                    for (idx, h) in updates {
+                        if let Some(slot) = lane_h.get_mut(idx) {
+                            *slot = h;
+                        }
+                        if let Some(id) = ids.get(idx) {
+                            cache.card_heights.insert(id.clone(), h);
+                        }
+                    }
+                });
             }
         });
     });

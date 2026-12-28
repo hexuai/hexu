@@ -393,6 +393,16 @@ pub enum BlockKind {
     Rule,
 }
 
+#[derive(Clone, Debug, Default)]
+struct TableCache {
+    natural_key: Option<LayoutCacheKey>,
+    measured_rows: usize,
+    natural_cols: Vec<f32>,
+    layout_key: Option<(LayoutCacheKey, u32, u32, u32)>,
+    widths: Vec<f32>,
+    row_heights: Vec<f32>,
+}
+
 #[derive(Clone, Debug)]
 struct MdBlock {
     kind: BlockKind,
@@ -400,6 +410,7 @@ struct MdBlock {
     indent: f32,
     quoted: bool,
     cache: CachedJob,
+    table_cache: Option<Box<TableCache>>,
     /// Height when last drawn, or 0 before the first time.
     height: f32,
 }
@@ -789,6 +800,7 @@ impl MdBlock {
             indent,
             quoted,
             cache: CachedJob::default(),
+            table_cache: None,
             height: 0.0,
         }
     }
@@ -910,7 +922,8 @@ impl MdBlock {
                 rows,
             } => {
                 let size = style.font_size - 1.0;
-                render_table(ui, idx, alignments, *has_header, rows, p, size, color, cwd);
+                let tc = self.table_cache.get_or_insert_with(Default::default);
+                render_table(ui, idx, alignments, *has_header, rows, tc, p, size, color, cwd);
             }
             BlockKind::Rule => hairline(ui, p),
         }
@@ -1188,6 +1201,7 @@ fn render_table(
     alignments: &[Alignment],
     has_header: bool,
     rows: &mut [Vec<TableCell>],
+    tc: &mut TableCache,
     p: &Palette,
     font_size: f32,
     color: Color32,
@@ -1208,13 +1222,27 @@ fn render_table(
         }
     };
     let key = LayoutCacheKey::new(p, font_size);
-    let mut natural = vec![0.0_f32; columns];
-    for (r, row) in rows.iter_mut().enumerate() {
-        for (cell, widest) in row.iter_mut().zip(&mut natural) {
+    let (ppp_bits, atlas_resets) = crate::ui::widgets::frame_render_metrics(ui.ctx());
+    if tc.natural_key != Some(key) || tc.natural_cols.len() != columns {
+        tc.natural_key = Some(key);
+        tc.measured_rows = 0;
+        tc.natural_cols.clear();
+        tc.natural_cols.resize(columns, 0.0);
+        tc.row_heights.clear();
+    }
+    let start_row = tc.measured_rows.min(rows.len());
+    for (r, row) in rows.iter_mut().enumerate().skip(start_row) {
+        for (cell, widest) in row.iter_mut().zip(&mut tc.natural_cols) {
             let width = match cell.natural_width {
                 Some((k, width)) if k == key => width,
                 _ => {
                     let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
+                    // Save the built job on `cell.cache` so the subsequent layout pass reuses it
+                    // without rebuilding the inline job twice.
+                    if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
+                        cell.cache.job = Some(Arc::new(job.clone()));
+                        cell.cache.job_key = Some(key);
+                    }
                     job.wrap.max_width = f32::INFINITY;
                     let width = ui.painter().layout_job(job).size().x.ceil() + 1.0;
                     cell.natural_width = Some((key, width));
@@ -1224,20 +1252,59 @@ fn render_table(
             *widest = widest.max(width + 2.0 * PAD_X);
         }
     }
-    let widths = column_widths(&natural, ui.available_width() - 2.0, MIN_COLUMN);
-    let total: f32 = widths.iter().sum();
+    // Keep the last row unmeasured if rows are still streaming so partial last-row edits re-measure.
+    tc.measured_rows = rows.len().saturating_sub(1);
+
+    let avail_w = ui.available_width() - 2.0;
+    let layout_key = (key, avail_w.to_bits(), ppp_bits, atlas_resets);
+    let widths = column_widths(&tc.natural_cols, avail_w, MIN_COLUMN);
+    if tc.layout_key != Some(layout_key) || tc.widths != widths {
+        tc.layout_key = Some(layout_key);
+        tc.widths = widths;
+        tc.row_heights.clear();
+    }
+    let total: f32 = tc.widths.iter().sum();
 
     let framed = |ui: &mut Ui| {
-        let key = format!("table/{:016x}", ui.make_persistent_id(idx).value());
-        kept_scroll(ui, &key, egui::ScrollArea::horizontal(), |ui, area| {
+        let key_str = format!("table/{:016x}", ui.make_persistent_id(idx).value());
+        kept_scroll(ui, &key_str, egui::ScrollArea::horizontal(), |ui, area| {
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.set_width(total);
                 let row_count = rows.len();
+                let clip = ui.clip_rect();
+                let find_active = find::is_active();
+                let origin_x = ui.cursor().left();
+                let mut cur_y = ui.cursor().top();
+                let mut skipped_y = 0.0_f32;
                 for (r, row) in rows.iter_mut().enumerate() {
+                    let has_rule = r + 1 < row_count;
+                    if let Some(&cached_h) = tc.row_heights.get(r) {
+                        let step = cached_h + if has_rule { 1.0 } else { 0.0 };
+                        if cur_y + cached_h < clip.top() - 120.0 || cur_y > clip.bottom() + 120.0 {
+                            if find_active {
+                                let area = Rect::from_min_size(
+                                    pos2(origin_x, cur_y),
+                                    vec2(total, cached_h),
+                                );
+                                find::skip(area, |needle| {
+                                    row.iter()
+                                        .map(|cell| count_spans_matches(&cell.spans, needle))
+                                        .sum()
+                                });
+                            }
+                            skipped_y += step;
+                            cur_y += step;
+                            continue;
+                        }
+                    }
+                    if skipped_y > 0.0 {
+                        ui.add_space(skipped_y);
+                        skipped_y = 0.0;
+                    }
                     let galleys: Vec<_> = row
                         .iter_mut()
-                        .zip(&widths)
+                        .zip(&tc.widths)
                         .map(|(cell, width)| {
                             let spans = &cell.spans;
                             cell.cache.get_or_build_galley(
@@ -1249,13 +1316,18 @@ fn render_table(
                             )
                         })
                         .collect();
-                    let height = galleys
+                    let height = (galleys
                         .iter()
                         .map(|g| g.size().y)
                         .fold(line_height(font_size, 1.4), f32::max)
-                        + 2.0 * PAD_Y;
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(total, height.round()), Sense::hover());
+                        + 2.0 * PAD_Y)
+                        .round();
+                    if r < tc.row_heights.len() {
+                        tc.row_heights[r] = height;
+                    } else if r == tc.row_heights.len() {
+                        tc.row_heights.push(height);
+                    }
+                    let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
                     if r == 0 && has_header {
                         let last = row_count == 1;
                         let bottom = if last { 7 } else { 0 };
@@ -1268,7 +1340,7 @@ fn render_table(
                         ui.painter().rect_filled(rect, radius, hover_fill(p));
                     }
                     let mut x = rect.left();
-                    for (c, (galley, width)) in galleys.into_iter().zip(&widths).enumerate() {
+                    for (c, (galley, width)) in galleys.into_iter().zip(&tc.widths).enumerate() {
                         let slack = width - 2.0 * PAD_X - galley.size().x;
                         let shift = match alignments.get(c) {
                             Some(Alignment::Right) => slack,
@@ -1285,9 +1357,13 @@ fn render_table(
                         inline_text(&mut cell_ui, p, galley, &row[c].spans, cwd);
                         x += width;
                     }
-                    if r + 1 < row_count {
+                    if has_rule {
                         hairline(ui, p);
                     }
+                    cur_y = ui.cursor().top();
+                }
+                if skipped_y > 0.0 {
+                    ui.add_space(skipped_y);
                 }
             })
         });
@@ -1296,6 +1372,13 @@ fn render_table(
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(8))
         .show(ui, framed);
+}
+
+fn count_spans_matches(spans: &[InlineSpan], needle: &[char]) -> usize {
+    match spans {
+        [span] => find::count(span.text(), needle),
+        _ => find::count(&spans.iter().map(InlineSpan::text).collect::<String>(), needle),
+    }
 }
 
 /// A line height on whole even points, so rows land on pixels and text stays centred in them.
@@ -1831,20 +1914,54 @@ fn parse_markdown(input: &str) -> Parsed {
 
 /// Makes links of the web addresses written out in plain text.
 fn link_addresses(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
-    // The parser splits text at characters that could have been markup, such as "_".
-    let mut merged: Vec<InlineSpan> = Vec::with_capacity(spans.len());
-    for span in spans {
-        match (merged.last_mut(), span) {
-            (Some(InlineSpan::Text(text)), InlineSpan::Text(more)) => text.push_str(&more),
-            (_, span) => merged.push(span),
+    // Fast path: skip allocating when there are no adjacent `Text` spans and no `"http"`.
+    let mut needs_merge = false;
+    let mut has_http = false;
+    let mut prev_text = false;
+    for span in &spans {
+        if let InlineSpan::Text(t) = span {
+            if prev_text {
+                needs_merge = true;
+            }
+            if !has_http && t.contains("http") {
+                has_http = true;
+            }
+            prev_text = true;
+        } else {
+            prev_text = false;
         }
     }
+    if !needs_merge && !has_http {
+        return spans;
+    }
+
+    // The parser splits text at characters that could have been markup, such as "_".
+    let merged = if needs_merge {
+        let mut merged: Vec<InlineSpan> = Vec::with_capacity(spans.len());
+        for span in spans {
+            match (merged.last_mut(), span) {
+                (Some(InlineSpan::Text(text)), InlineSpan::Text(more)) => text.push_str(&more),
+                (_, span) => merged.push(span),
+            }
+        }
+        merged
+    } else {
+        spans
+    };
+    if !has_http {
+        return merged;
+    }
+
     let mut out = Vec::with_capacity(merged.len());
     for span in merged {
         let InlineSpan::Text(text) = span else {
             out.push(span);
             continue;
         };
+        if !text.contains("http") || web_address(&text).is_none() {
+            out.push(InlineSpan::Text(text));
+            continue;
+        }
         let mut rest = text.as_str();
         while let Some(range) = web_address(rest) {
             if range.start > 0 {

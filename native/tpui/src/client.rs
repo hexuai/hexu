@@ -649,6 +649,7 @@ pub enum DaemonEvent {
     ProvidersSnapshot(Vec<ProviderSnapshotEntry>),
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     AgentUpsert(AgentSnapshot, Option<ProjectPlacement>),
+    AgentDelta(Box<crate::turbopaseo::AgentDelta>),
     AgentRemove(String),
     ArchiveAnswered { target: ArchiveTarget, result: Result<(), String> },
     AgentCreated { agent: AgentSnapshot, error: Option<String> },
@@ -657,6 +658,7 @@ pub enum DaemonEvent {
         empty_projects: Vec<ProjectDescriptor>,
     },
     WorkspaceUpsert(WorkspaceDescriptor),
+    WorkspaceDelta(Box<crate::turbopaseo::WorkspaceDelta>),
     WorkspaceRemove {
         id: String,
         empty_project: Option<ProjectDescriptor>,
