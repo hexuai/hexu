@@ -100,7 +100,8 @@ class StringSerializeHandler extends BaseSerializeHandler {
   private _rowIndex: number = 0;
   private _allRows: string[] = new Array<string>();
   private _allRowSeparators: string[] = new Array<string>();
-  private _currentRow: string = '';
+  private _currentRowParts: string[] = [];
+  private _sgrSeq: number[] = [];
   private _nullCellCount: number = 0;
 
   // we can see a full colored cell and a null cell that only have background the same style
@@ -145,7 +146,7 @@ class StringSerializeHandler extends BaseSerializeHandler {
     // will missing
     if (this._nullCellCount > 0 && !equalBg(this._cursorStyle, this._backgroundCell)) {
       // use clear right to set background.
-      this._currentRow += `\u001b[${this._nullCellCount}X`;
+      this._currentRowParts.push(`\u001b[${this._nullCellCount}X`);
     }
 
     let rowSeparator = '';
@@ -237,14 +238,20 @@ class StringSerializeHandler extends BaseSerializeHandler {
       }
     }
 
-    this._allRows[this._rowIndex] = this._currentRow;
+    this._allRows[this._rowIndex] = this._currentRowParts.join('');
     this._allRowSeparators[this._rowIndex++] = rowSeparator;
-    this._currentRow = '';
+    this._currentRowParts.length = 0;
     this._nullCellCount = 0;
   }
 
   private _diffStyle(cell: IBufferCell | IAttributeData, oldCell: IBufferCell): number[] {
-    const sgrSeq: number[] = [];
+    const sgrSeq = this._sgrSeq;
+    sgrSeq.length = 0;
+    const cellAny = cell as any;
+    const oldAny = oldCell as any;
+    if (typeof cellAny.fg === 'number' && cellAny.fg === oldAny.fg && cellAny.bg === oldAny.bg) {
+      return sgrSeq;
+    }
     const fgChanged = !equalFg(cell, oldCell);
     const bgChanged = !equalBg(cell, oldCell);
     const flagsChanged = !equalFlags(cell, oldCell);
@@ -299,7 +306,8 @@ class StringSerializeHandler extends BaseSerializeHandler {
     }
 
     // this cell don't have content
-    const isEmptyCell = cell.getChars() === '';
+    const chars = cell.getChars();
+    const isEmptyCell = chars === '';
 
     const sgrSeq = this._diffStyle(cell, this._cursorStyle);
 
@@ -315,17 +323,17 @@ class StringSerializeHandler extends BaseSerializeHandler {
       if (this._nullCellCount > 0) {
         // use clear right to set background.
         if (!equalBg(this._cursorStyle, this._backgroundCell)) {
-          this._currentRow += `\u001b[${this._nullCellCount}X`;
+          this._currentRowParts.push(`\u001b[${this._nullCellCount}X`);
         }
         // use move right to move cursor.
-        this._currentRow += `\u001b[${this._nullCellCount}C`;
+        this._currentRowParts.push(`\u001b[${this._nullCellCount}C`);
         this._nullCellCount = 0;
       }
 
       this._lastContentCursorRow = this._lastCursorRow = row;
       this._lastContentCursorCol = this._lastCursorCol = col;
 
-      this._currentRow += `\u001b[${sgrSeq.join(';')}m`;
+      this._currentRowParts.push(`\u001b[${sgrSeq.join(';')}m`);
 
       // update the last cursor style
       const line = this._buffer.getLine(row);
@@ -347,15 +355,14 @@ class StringSerializeHandler extends BaseSerializeHandler {
         // because style change is handled by previous stage
         // use move right when background is empty, use clear right when there is background.
         if (equalBg(this._cursorStyle, this._backgroundCell)) {
-          this._currentRow += `\u001b[${this._nullCellCount}C`;
+          this._currentRowParts.push(`\u001b[${this._nullCellCount}C`);
         } else {
-          this._currentRow += `\u001b[${this._nullCellCount}X`;
-          this._currentRow += `\u001b[${this._nullCellCount}C`;
+          this._currentRowParts.push(`\u001b[${this._nullCellCount}X`, `\u001b[${this._nullCellCount}C`);
         }
         this._nullCellCount = 0;
       }
 
-      this._currentRow += cell.getChars();
+      this._currentRowParts.push(chars);
 
       // update cursor
       this._lastContentCursorRow = this._lastCursorRow = row;
@@ -374,12 +381,13 @@ class StringSerializeHandler extends BaseSerializeHandler {
       this._lastCursorRow = this._lastContentCursorRow;
     }
 
-    let content = '';
+    const parts: string[] = [];
 
     for (let i = 0; i < rowEnd; i++) {
-      content += this._allRows[i];
+      parts.push(this._allRows[i]);
       if (i + 1 < rowEnd) {
-        content += this._allRowSeparators[i];
+        const sep = this._allRowSeparators[i];
+        if (sep.length > 0) parts.push(sep);
       }
     }
 
@@ -392,16 +400,16 @@ class StringSerializeHandler extends BaseSerializeHandler {
 
       const moveRight = (offset: number): void => {
         if (offset > 0) {
-          content += `\u001b[${offset}C`;
+          parts.push(`\u001b[${offset}C`);
         } else if (offset < 0) {
-          content += `\u001b[${-offset}D`;
+          parts.push(`\u001b[${-offset}D`);
         }
       };
       const moveDown = (offset: number): void => {
         if (offset > 0) {
-          content += `\u001b[${offset}B`;
+          parts.push(`\u001b[${offset}B`);
         } else if (offset < 0) {
-          content += `\u001b[${-offset}A`;
+          parts.push(`\u001b[${-offset}A`);
         }
       };
 
@@ -417,10 +425,10 @@ class StringSerializeHandler extends BaseSerializeHandler {
     const curAttrData: IAttributeData = (this._terminal as any)._core._inputHandler._curAttrData;
     const sgrSeq = this._diffStyle(curAttrData, this._cursorStyle);
     if (sgrSeq.length > 0) {
-      content += `\u001b[${sgrSeq.join(';')}m`;
+      parts.push(`\u001b[${sgrSeq.join(';')}m`);
     }
 
-    return content;
+    return parts.join('');
   }
 }
 

@@ -24,7 +24,9 @@ export function stringFromCodePoint(codePoint: number): string {
  * in a loop (which is a lot faster).
  */
 export function utf32ToString(data: Uint32Array, start: number = 0, end: number = data.length): string {
-  let result = '';
+  const len = end - start;
+  if (len <= 0) return '';
+  const parts: string[] = [];
   for (let i = start; i < end; ++i) {
     let codepoint = data[i];
     if (codepoint > 0xFFFF) {
@@ -34,12 +36,12 @@ export function utf32ToString(data: Uint32Array, start: number = 0, end: number 
       //  - add high 10 bits to 0xD800  --> first surrogate
       //  - add low 10 bits to 0xDC00   --> second surrogate
       codepoint -= 0x10000;
-      result += String.fromCharCode((codepoint >> 10) + 0xD800) + String.fromCharCode((codepoint % 0x400) + 0xDC00);
+      parts.push(String.fromCharCode((codepoint >> 10) + 0xD800), String.fromCharCode((codepoint % 0x400) + 0xDC00));
     } else {
-      result += String.fromCharCode(codepoint);
+      parts.push(String.fromCharCode(codepoint));
     }
   }
-  return result;
+  return parts.join('');
 }
 
 /**
