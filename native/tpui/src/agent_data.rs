@@ -433,12 +433,11 @@ impl Folders {
     }
 }
 
-/// The folders that providers keep their data in, whether they exist or not.
-fn homes() -> Vec<(&'static str, PathBuf)> {
-    let home = std::env::home_dir().unwrap_or_default();
-    let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let data = set("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
-    let mut homes: Vec<_> = [
+type Homes = Vec<(&'static str, PathBuf)>;
+
+/// The folders in a home folder that providers keep their data in, whether they exist or not.
+fn homes_in(home: &Path) -> Homes {
+    let folders = [
         ("claude", ".claude"),
         ("codex", ".codex"),
         ("antigravity", ".gemini/antigravity"),
@@ -453,9 +452,33 @@ fn homes() -> Vec<(&'static str, PathBuf)> {
         ("kiro", ".kiro"),
         ("qwen", ".qwen"),
         ("microagent", ".microagent"),
-    ]
-    .map(|(provider, folder)| (provider, home.join(folder)))
-    .into();
+    ];
+    folders.map(|(provider, folder)| (provider, home.join(folder))).into()
+}
+
+/// The plugin for subscriptions gives each account a folder. Some providers use it as the home
+/// folder, and others as the folder for their data. What accounts share is linked there.
+fn homes_of_accounts(paseo: &Path) -> Homes {
+    let plugin = paseo.join("paseo-subscriptions");
+    let accounts = plugin.join("data/homes");
+    let mut homes = Vec::new();
+    for (name, account, ..) in entries_of(&accounts) {
+        let inside = homes_in(&account);
+        let provider = name.rsplit_once('-').map_or(&*name, |(provider, _)| provider);
+        let known = inside.iter().find(|(known, _)| *known == provider);
+        let provider = known.map_or("paseo", |(known, _)| *known);
+        homes.extend(inside);
+        homes.push((provider, account));
+    }
+    homes.extend([plugin.join("data"), accounts, plugin].map(|folder| ("paseo", folder)));
+    homes
+}
+
+fn homes() -> Homes {
+    let home = std::env::home_dir().unwrap_or_default();
+    let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let data = set("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    let mut homes = homes_in(&home);
     homes.extend(["opencode", "amp", "goose"].map(|provider| (provider, data.join(provider))));
     let moved = [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")];
     homes.extend(moved.iter().filter_map(|(provider, name)| Some((*provider, set(name)?))));
@@ -468,6 +491,7 @@ fn homes() -> Vec<(&'static str, PathBuf)> {
                 Some((*id, PathBuf::from(provider["env"][name].as_str()?)))
             }));
         }
+        homes.extend(homes_of_accounts(&paseo));
         homes.push(("paseo", paseo));
     }
     homes
@@ -1086,7 +1110,7 @@ struct Worker {
     untaken: Receiver<Listing>,
     stop: Arc<AtomicBool>,
     ctx: egui::Context,
-    homes: Vec<(&'static str, PathBuf)>,
+    homes: Homes,
     /// Whether there is nothing to show until it has listed something.
     is_first: bool,
 }
@@ -1436,6 +1460,38 @@ mod tests {
         assert_eq!(project_of(&known.projects, "/p/worktrees/k2/other"), None);
         assert_eq!(project_of(&known.projects, "/w/apple"), None);
         assert_eq!(project_of(&known.projects, "/tmp/test-1"), Some("/tmp"));
+    }
+
+    #[test]
+    fn accounts_have_sessions_and_files_of_their_own() {
+        let temp = Temp::new("accounts");
+        let accounts = "paseo/paseo-subscriptions/data/homes";
+        let agy = format!("{accounts}/antigravity-1a2b");
+        temp.write(&format!("codex/sessions/rollout-1-{ONE}.jsonl"), "{}\n");
+        temp.write(&format!("{agy}/.gemini/antigravity-cli/conversations/{TWO}.db"), vec![b'x'; 9000]);
+        temp.write(&format!("{agy}/.cache/a"), vec![b'x'; 11 << 20]);
+        temp.write(&format!("{accounts}/codex-3c4d/auth.json"), "{}");
+        std::os::unix::fs::symlink(
+            temp.0.join("codex/sessions"),
+            temp.0.join(accounts).join("codex-3c4d/sessions"),
+        )
+        .unwrap();
+        temp.write("paseo/paseo.db", vec![b'x'; 11 << 20]);
+
+        let mut homes = vec![("codex", temp.0.join("codex"))];
+        homes.extend(homes_of_accounts(&temp.0.join("paseo")));
+        homes.push(("paseo", temp.0.join("paseo")));
+        let homes: Vec<_> = homes.iter().map(|(id, home)| (*id, home.to_str().unwrap())).collect();
+        let listing = temp.list(&homes, Places::new(), &mut Index::default());
+        let of = |kind: Kind| -> Vec<_> {
+            let items = listing.items.iter().filter(|item| item.kind == kind);
+            let mut items: Vec<_> = items.map(|item| (item.provider, item.title.as_str())).collect();
+            items.sort_unstable();
+            items
+        };
+        assert_eq!(of(Kind::Session), [("antigravity", ""), ("codex", "")]);
+        let other = [("antigravity", ".cache"), ("codex", "Other files"), ("paseo", "paseo.db")];
+        assert_eq!(of(Kind::Other), other);
     }
 
     #[test]

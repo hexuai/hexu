@@ -320,6 +320,12 @@ fn detail_of(item: &Item, group: &Group) -> String {
     if !item.detail.is_empty() {
         parts.push(item.detail.clone());
     }
+    if item.kind == Kind::Other {
+        // Each account can have files with the same name. The row for the rest has the folder itself.
+        let path = Path::new(&item.path);
+        let folder = if item.path == item.id { path } else { path.parent().unwrap_or(path) };
+        parts.push(home_relative(folder));
+    }
     if let Some(folder) = item.folder.as_ref().filter(|folder| **folder != group.folder) {
         parts.push(home_relative(Path::new(folder)));
     }
@@ -483,6 +489,7 @@ mod tests {
         let group = Group { folder: "/w/app".into(), ..Group::default() };
         assert_eq!(detail_of(&listing.items[1], &group), "");
         assert_eq!(detail_of(&listing.items[2], &group), "/w/trees/fix");
+        assert_eq!(detail_of(&listing.items[4], &group), "/data");
         let lines = describe(&state, &listing.items[1], 0);
         let lines: Vec<_> = lines.iter().map(|(line, _)| line.as_str()).collect();
         assert_eq!(lines[0], "Port the parser");
