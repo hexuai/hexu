@@ -3709,6 +3709,46 @@ impl AppState {
         });
     }
 
+    /// Whether subagent `id` and all that it started are done, so that archiving it stops no work.
+    fn is_finished_subagent(&self, id: &str) -> bool {
+        // Agents that started each other have no owner, which keeps this from going in circles.
+        let mut below = self.subagents.of(id).iter().filter(|c| self.subagents.owner(c).is_some());
+        self.agents.get(id).is_some_and(|a| a.snapshot.is_finished())
+            && below.all(|child| self.is_finished_subagent(child))
+    }
+
+    /// Whether [`Self::archive_finished_subagents`] has something to archive.
+    pub fn has_finished_subagents(&self, parent_id: &str) -> bool {
+        self.subagents.of(parent_id).iter().any(|id| self.is_finished_subagent(id))
+            || self
+                .provider_subagents_of(parent_id)
+                .iter()
+                .any(ProviderSubagentDescriptor::is_finished)
+    }
+
+    /// Archives the subagents of an agent that are done, those of its provider included.
+    pub fn archive_finished_subagents(&mut self, parent_id: &str) {
+        let mut agents = self.subagents.of(parent_id).to_vec();
+        agents.retain(|id| self.is_finished_subagent(id));
+        let of_provider: Vec<_> = self
+            .provider_subagents_of(parent_id)
+            .iter()
+            .filter(|s| s.is_finished())
+            .map(|s| s.id.clone())
+            .collect();
+        let count = agents.len() + of_provider.len();
+        if count == 0 {
+            return;
+        }
+        for id in agents {
+            self.archive_agent(id);
+        }
+        for id in of_provider {
+            self.archive_provider_subagent(parent_id.to_owned(), id);
+        }
+        self.show_toast(format!("{} archived", plural(count, "subagent")));
+    }
+
     /// Top-level (non-subagent) agents belonging to `workspace_id`, oldest first. O(1) indexed lookup.
     pub fn workspace_agents(&self, workspace_id: &str) -> Vec<String> {
         self.workspace_index
@@ -5763,6 +5803,82 @@ mod tests {
             }
         }
         (fetched, subscribed)
+    }
+
+    #[test]
+    fn only_finished_subagents_are_archived_together() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        for (id, parent, status, more) in [
+            ("main", "", "idle", json!({})),
+            ("other", "", "idle", json!({})),
+            ("others-own", "other", "idle", json!({})),
+            ("idle", "main", "idle", json!({"requiresAttention": true})),
+            ("failed", "main", "error", json!({})),
+            ("closed", "main", "closed", json!({"backgroundWork": {"count": 0}, "waitingOn": 0})),
+            ("running", "main", "running", json!({})),
+            ("starting", "main", "initializing", json!({})),
+            ("asking", "main", "idle", json!({"pendingPermissions": [{"id": "p"}]})),
+            ("background", "main", "idle", json!({"backgroundWork": {"count": 1, "runningCount": 0}})),
+            ("waiting", "main", "idle", json!({"waitingOn": 1})),
+            ("leading", "main", "idle", json!({})),
+            ("led", "leading", "running", json!({})),
+            // Started each other.
+            ("loop-a", "loop-b", "idle", json!({})),
+            ("loop-b", "loop-a", "idle", json!({})),
+        ] {
+            let mut agent = json!({
+                "id": id, "cwd": "/w", "status": status, "workspaceId": "w1",
+                "labels": {"paseo.parent-agent-id": parent}
+            });
+            agent.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let snapshot = serde_json::from_value(agent).expect("agent");
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.rebuild_sorted_agents();
+        let of_provider = ["completed", "failed", "canceled", "running"].map(|status| {
+            serde_json::from_value(json!({"id": status, "parentAgentId": "main", "status": status}))
+                .expect("subagent")
+        });
+        state.provider_subagents.insert("main".into(), of_provider.into());
+        state.select_agent("main".into());
+        while sent.try_recv().is_ok() {}
+
+        assert!(state.has_finished_subagents("main"));
+        assert!(state.has_finished_subagents("loop-a"));
+        assert!(!state.has_finished_subagents("leading"));
+        state.archive_finished_subagents("main");
+
+        let mut archived: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|command| match command {
+                UiCommand::ArchiveAgent { agent_id } => Some(agent_id),
+                UiCommand::ArchiveProviderSubagent { parent_agent_id, subagent_id } => {
+                    Some(format!("{parent_agent_id}/{subagent_id}"))
+                }
+                _ => None,
+            })
+            .collect();
+        archived.sort();
+        let expected = ["closed", "failed", "idle", "main/canceled", "main/completed", "main/failed"];
+        assert_eq!(archived, expected);
+        let mut left = state.subagents.of("main").to_vec();
+        left.sort();
+        assert_eq!(left, ["asking", "background", "leading", "running", "starting", "waiting"]);
+        assert_eq!(state.provider_subagents_of("main").len(), 1);
+        assert!(state.agents.contains_key("others-own"));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("main"));
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("6 subagents archived"));
+        assert!(!state.has_finished_subagents("main"));
+        state.archive_finished_subagents("main");
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]

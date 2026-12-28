@@ -821,6 +821,9 @@ pub struct AgentSnapshot {
     pub status: String, // "initializing" | "idle" | "running" | "error" | "closed"
     #[serde(default)]
     pub background_work: Option<BackgroundWorkSummary>,
+    /// Background tasks and other agents it waits to hear from. Absent from older daemons.
+    #[serde(default)]
+    pub waiting_on: Option<usize>,
     #[serde(default)]
     pub current_mode_id: Option<String>,
     #[serde(default)]
@@ -947,6 +950,14 @@ impl AgentSnapshot {
         self.pending_permissions
             .as_ref()
             .is_some_and(|p| !p.is_empty())
+    }
+
+    /// Whether the agent stopped and neither runs anything in the background nor waits for anything.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "idle" | "error" | "closed")
+            && !self.has_pending_permissions()
+            && self.background_work.is_none_or(|work| work.count == 0)
+            && self.waiting_on.unwrap_or(0) == 0
     }
 
     pub fn agent_status(&self) -> AgentStatus {
@@ -1320,6 +1331,10 @@ impl ProviderSubagentDescriptor {
             "failed" => AgentStatus::Failed,
             _ => AgentStatus::Idle,
         }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "completed" | "failed" | "canceled")
     }
 
     pub fn is_archived(&self) -> bool {

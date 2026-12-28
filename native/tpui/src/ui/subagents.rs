@@ -6,9 +6,9 @@ use crate::state::{AppState, plural, relative_time};
 use crate::subagents::parent_id;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, hover_fill, paint_cached_text, paint_icon,
-    paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, tooltip,
-    truncated_galley,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, hover_fill, menu_row, menu_separator,
+    paint_cached_text, paint_icon, paint_status_indicator, paint_truncated_text, pointer_in,
+    row_galley_top, tooltip, truncated_galley,
 };
 use egui::{
     Align2, CornerRadius, Pos2, PopupCloseBehavior, Rect, Response, Sense, Stroke, StrokeKind, Ui,
@@ -22,6 +22,7 @@ const MARK_GAP: f32 = 6.0;
 const PART_GAP: f32 = 10.0;
 const MAX_TITLE: f32 = 240.0;
 const MENU_WIDTH: f32 = 340.0;
+pub const ARCHIVE_FINISHED: &str = "Archive finished subagents";
 
 #[derive(Clone, Copy)]
 pub enum Mark {
@@ -43,6 +44,8 @@ impl Mark {
 pub enum Link {
     Open(String),
     Archive(String),
+    /// Archives the finished subagents of this agent.
+    ArchiveFinished(String),
     OpenProvider { parent_id: String, id: String },
     ArchiveProvider { parent_id: String, id: String },
 }
@@ -81,7 +84,7 @@ pub fn show_agent_links(
         }
     }
     if (!children.is_empty() || !provider_children.is_empty()) && !in_overview {
-        show_children(ui, state, p, children, provider_children, &mut link);
+        show_children(ui, state, p, id, &mut link);
     }
     link
 }
@@ -90,10 +93,11 @@ fn show_children(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
-    children: &[String],
-    provider_children: &[ProviderSubagentDescriptor],
+    parent_id: &str,
     link: &mut Option<Link>,
 ) {
+    let children = state.subagents.of(parent_id);
+    let provider_children = state.provider_subagents_of(parent_id);
     let popup_id = ui.make_persistent_id("subagents");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let total = children.len() + provider_children.len();
@@ -116,6 +120,15 @@ fn show_children(
         .show(|ui| {
             ui.set_width(MENU_WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
+            // The menu grows upwards, so the rows below stay in place when this one appears.
+            if state.has_finished_subagents(parent_id) {
+                let icon = Some(Icon::Archive);
+                let row = MenuRow { icon, label: ARCHIVE_FINISHED, danger: true, ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    *link = Some(Link::ArchiveFinished(parent_id.to_owned()));
+                }
+                menu_separator(ui, p);
+            }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 // The newest are at the end.
                 for id in children.iter().rev() {
@@ -343,6 +356,75 @@ pub fn provider_child_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::AgentEntry;
+    use crate::ui::overview::show_overview;
+    use crate::ui::tests::test_ctx_and_state;
+
+    /// Clicks the text `label` of what `show` draws. Returns whether it is there.
+    fn click(ctx: &egui::Context, label: &str, mut show: impl FnMut(&mut Ui)) -> bool {
+        let mut frame = |events: Vec<egui::Event>| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0)));
+            let input = egui::RawInput { screen_rect, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, &mut show);
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        // A menu is measured before it is shown.
+        let Some(at) = (0..3).filter_map(|_| frame(Vec::new())).last() else {
+            return false;
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        true
+    }
+
+    #[test]
+    fn the_menu_and_the_card_archive_finished_subagents() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (id, parent, status) in
+            [("main", "", "idle"), ("done", "main", "idle"), ("busy", "main", "running")]
+        {
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id": id, "title": id, "cwd": "/w", "status": status,
+                "labels": {"paseo.parent-agent-id": parent}
+            }))
+            .unwrap();
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("main".into());
+
+        let p = state.palette;
+        let mut picked = None;
+        let mut pills = |ui: &mut Ui| {
+            ui.add_space(600.0);
+            if let Some(link) = show_agent_links(ui, &state, &p, "main", false) {
+                picked = Some(link);
+            }
+        };
+        assert!(!click(&ctx, ARCHIVE_FINISHED, &mut pills));
+        assert!(click(&ctx, "1 working", &mut pills));
+        assert!(click(&ctx, ARCHIVE_FINISHED, &mut pills));
+        assert!(matches!(picked, Some(Link::ArchiveFinished(id)) if id == "main"));
+
+        let (ctx, _) = test_ctx_and_state();
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        assert!(click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
+        assert_eq!(state.subagents.of("main"), ["busy"]);
+        assert!(!click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
+    }
 
     #[test]
     fn the_pill_counts_each_state_and_skips_finished_ones() {

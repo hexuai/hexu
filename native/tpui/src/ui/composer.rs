@@ -480,6 +480,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     match link {
         Some(Link::Open(id)) => state.select_agent(id),
         Some(Link::Archive(id)) => state.archive_agent(id),
+        Some(Link::ArchiveFinished(id)) => state.archive_finished_subagents(&id),
         Some(Link::OpenProvider { parent_id, id }) => {
             state.open_provider_subagent(parent_id, id);
         }
