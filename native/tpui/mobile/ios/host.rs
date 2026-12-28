@@ -40,6 +40,7 @@ pub fn run() -> eframe::Result {
         .try_init();
     let mut config = AppConfig::load_fast();
     config.show_cpu_use = false;
+    config.show_fps_hud = false;
     config.experimental_aot_plugins = false;
     let theme = config.theme;
     let preload = StartupPreload::spawn(String::new(), config.ui_font_size);

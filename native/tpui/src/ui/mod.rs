@@ -219,6 +219,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                     if TextButton::new(ButtonKind::Ghost, "Connect").show(ui, &p).clicked() {
                         crate::ios_host::show_connection();
                     }
+                    if !state.show_left_sidebar
+                        && state.active_view == ActiveView::Conversation
+                        && let Some(agent) = state.selected_agent_id.as_ref().and_then(|id| state.agents.get(id))
+                    {
+                        let title = RichText::new(agent.snapshot.display_title())
+                            .font(ui_font(Weight::Medium, 13.0))
+                            .color(p.foreground);
+                        ui.add(egui::Label::new(title).truncate());
+                    }
                 });
                 if state.show_left_sidebar {
                     let mut tree = std::mem::take(&mut state.sidebar_tree);
