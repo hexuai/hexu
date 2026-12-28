@@ -4,6 +4,8 @@ mod alerts;
 mod answers;
 mod ask;
 mod band;
+#[cfg(feature = "bench")]
+mod bench;
 mod client;
 mod clipboard;
 mod config;
@@ -373,7 +375,8 @@ struct CliArgs {
     theme: Option<ThemeKind>,
     size: Option<[f32; 2]>,
     bench: bool,
-    bench_scale: bool,
+    /// The cases to run, all of them when empty.
+    bench_scale: Option<String>,
     bench_startup: bool,
     renderer: Option<eframe::Renderer>,
     test_daemon: bool,
@@ -387,7 +390,7 @@ fn parse_args() -> CliArgs {
     let mut theme = None;
     let mut size = None;
     let mut bench = false;
-    let mut bench_scale = false;
+    let mut bench_scale = None;
     let mut bench_startup = false;
     let mut renderer = None;
     let mut test_daemon = false;
@@ -396,7 +399,7 @@ fn parse_args() -> CliArgs {
     let mut aot_plugins = std::env::var("TPUI_AOT_PLUGINS")
         .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
 
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--url" => {
@@ -423,7 +426,14 @@ fn parse_args() -> CliArgs {
                 }
             }
             "--bench" => bench = true,
-            "--bench-scale" => bench_scale = true,
+            "--bench-scale" => {
+                bench_scale = Some(args.next_if(|v| !v.starts_with("--")).unwrap_or_default());
+            }
+            #[cfg(feature = "bench")]
+            "--bench-digest" => {
+                bench::digest();
+                std::process::exit(0);
+            }
             "--bench-startup" | "--bench-startup-json" => bench_startup = true,
             "--renderer" => {
                 if let Some(v) = args.next() {
@@ -921,185 +931,6 @@ fn run_headless_bench() {
     println!("    retained move:  {i_ret_us:.3} µs/frame ({:.0} FPS, {i_ret_hits}/{heavy_ret_iters} retained)", 1e6 / i_ret_us);
 }
 
-/// Machine-readable JSON benchmark for 12-decade scaling sweeps and latency percentiles.
-fn run_scale_bench() {
-    let ctx = egui::Context::default();
-    egui_extras::install_image_loaders(&ctx);
-    fastframe_icons::install::<Icon>(&ctx);
-    fastframe_icons::install::<FileIcon>(&ctx);
-    let mut fonts = fastframe_fonts::FontSetup::default()
-        .primary(fastframe_fonts::Primary::Inter)
-        .system_fallbacks(false)
-        .definitions();
-    let text_rendering = fastframe_text::detect();
-    text_rendering.apply_to(&mut fonts);
-    ctx.set_fonts(fonts);
-    theme::apply_theme(&ctx, ThemeKind::PaseoDark, &text_rendering);
-
-    // 1. Workspace index + rebuild_sorted_workspaces + SidebarTree::ensure_fresh sweep
-    let mut ws_sweep = Vec::new();
-    for &n in &[1usize, 10, 100, 1_000, 10_000] {
-        let mut st = AppState::new(
-            "ws://127.0.0.1:6767/ws".into(),
-            None,
-            ThemeKind::PaseoDark,
-            text_rendering,
-            None,
-            AppConfig::default(),
-        );
-        for i in 0..n {
-            let ws_id = format!("wks_{i}");
-            st.workspaces.insert(
-                ws_id.clone(),
-                protocol::WorkspaceDescriptor {
-                    id: ws_id.clone(),
-                    name: format!("ws-{i}"),
-                    project_id: Some(format!("proj-{}", i % 16)),
-                    project_display_name: Some(format!("Project {}", i % 16)),
-                    project_root_path: Some(format!("/home/user/projects/repo-{}", i % 16)),
-                    workspace_directory: Some(format!("/home/user/projects/repo-{}/ws-{i}", i % 16)),
-                    updated_at: Some("2026-12-27T02:50:00Z".into()),
-                    ..Default::default()
-                },
-            );
-            let snap = protocol::AgentSnapshot {
-                id: format!("ag-{i}"),
-                provider: "claude".into(),
-                cwd: format!("/home/user/projects/repo-{}/ws-{i}", i % 16),
-                workspace_id: Some(ws_id),
-                status: if i % 10 == 0 { "running".into() } else { "idle".into() },
-                title: Some(format!("Task #{i}")),
-                updated_at: Some("2026-12-27T02:50:00Z".into()),
-                ..Default::default()
-            };
-            st.agents
-                .insert(snap.id.clone(), state::AgentEntry::from_snapshot(snap, None));
-        }
-        let runs = if n <= 100 { 20 } else if n <= 1_000 { 7 } else { 3 };
-        let mut samples = Vec::with_capacity(runs);
-        for _ in 0..runs {
-            let t0 = Instant::now();
-            st.rebuild_sorted_agents();
-            st.rebuild_sorted_workspaces();
-            let mut tree = std::mem::take(&mut st.sidebar_tree);
-            tree.mark_dirty();
-            tree.ensure_fresh(&st, true);
-            st.sidebar_tree = tree;
-            // Also exercise O(1) per-workspace status & updated_secs lookups across all W workspaces
-            let mut sink = 0i64;
-            for ws_id in &st.sorted_workspace_ids {
-                sink = sink.wrapping_add(st.workspace_status(ws_id) as i64);
-                sink = sink.wrapping_add(st.workspace_updated_secs(ws_id).unwrap_or(0));
-            }
-            std::hint::black_box(sink);
-            samples.push(t0.elapsed().as_secs_f64() * 1e6);
-        }
-        samples.sort_by(f64::total_cmp);
-        ws_sweep.push(serde_json::json!({
-            "n": n,
-            "samples": runs,
-            "p50_us": samples[samples.len() / 2],
-            "min_us": samples[0],
-            "max_us": samples[samples.len() - 1],
-        }));
-    }
-
-    // 2. Streaming markdown block-cache preservation sweep (stream N bytes in 64-byte chunks)
-    let raw_input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1280.0, 820.0),
-        )),
-        ..Default::default()
-    };
-    let mut md_sweep = Vec::new();
-    let sample_block = "## Section\n\nParagraph with **bold** and `inline_code` tokens.\n\n```rust\nfn sum(xs: &[u64]) -> u64 { xs.iter().sum() }\n```\n\n";
-    let palette = theme::Palette::for_theme(ThemeKind::PaseoDark);
-    let md_style = markdown::MdStyle {
-        font_size: 15.0,
-        code_font_size: 12.0,
-        muted: false,
-    };
-    for &n in &[10usize, 100, 1_000, 10_000] {
-        let mut doc = String::with_capacity(n + sample_block.len());
-        while doc.len() < n {
-            doc.push_str(sample_block);
-        }
-        doc.truncate(n);
-        let t0 = Instant::now();
-        let mut md = markdown::CachedMarkdown::default();
-        let chunk_sz = (n / 16).max(16);
-        let mut offset = 0;
-        while offset < doc.len() {
-            let end = (offset + chunk_sz).min(doc.len());
-            md.append(&doc[offset..end]);
-            offset = end;
-            let mut out = ctx.run_ui(raw_input.clone(), |ui| {
-                ui::widgets::begin_frame(ui.ctx());
-                egui::CentralPanel::default().show(ui, |ui| {
-                    md.render(ui, &palette, md_style, None);
-                });
-            });
-            out.textures_delta.clear();
-        }
-        let elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
-        md_sweep.push(serde_json::json!({
-            "n": n,
-            "samples": 1,
-            "p50_us": elapsed_us,
-        }));
-    }
-
-    // 3. Galley cache lookup sweep (FxHash + per-frame metrics)
-    let mut galley_sweep = Vec::new();
-    // Warm up 64 distinct labels
-    let labels: Vec<String> = (0..64).map(|i| format!("Workspace label #{i:02}")).collect();
-    let mut out = ctx.run_ui(raw_input.clone(), |ui| {
-        ui::widgets::begin_frame(ui.ctx());
-        let p = ui.painter();
-        let font = theme::ui_font(fastframe_fonts::Weight::Regular, 13.0);
-        for l in &labels {
-            let _ = ui::widgets::cached_no_wrap_galley(p, l, font.clone(), palette.foreground);
-        }
-    });
-    out.textures_delta.clear();
-
-    for &n in &[1usize, 10, 100, 1_000, 10_000, 100_000, 1_000_000] {
-        let mut elapsed_us = 0.0;
-        let mut out = ctx.run_ui(raw_input.clone(), |ui| {
-            ui::widgets::begin_frame(ui.ctx());
-            let p = ui.painter();
-            let font = theme::ui_font(fastframe_fonts::Weight::Regular, 13.0);
-            let t0 = Instant::now();
-            let mut width_acc = 0.0f32;
-            for i in 0..n {
-                let g = ui::widgets::cached_no_wrap_galley(
-                    p,
-                    &labels[i & 63],
-                    font.clone(),
-                    palette.foreground,
-                );
-                width_acc += g.size().x;
-            }
-            std::hint::black_box(width_acc);
-            elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
-        });
-        out.textures_delta.clear();
-        galley_sweep.push(serde_json::json!({
-            "n": n,
-            "samples": 1,
-            "p50_us": elapsed_us,
-        }));
-    }
-
-    let report = serde_json::json!({
-        "workspace_index_rebuild": ws_sweep,
-        "streaming_markdown": md_sweep,
-        "galley_cache_lookup": galley_sweep,
-    });
-    println!("{}", serde_json::to_string_pretty(&report).unwrap());
-}
-
 fn main() -> eframe::Result {
     startup_perf::init_at_main();
     env_logger::init();
@@ -1121,8 +952,11 @@ fn main() -> eframe::Result {
         run_headless_bench();
         return Ok(());
     }
-    if args.bench_scale {
-        run_scale_bench();
+    if let Some(only) = args.bench_scale {
+        #[cfg(feature = "bench")]
+        bench::run(&only);
+        #[cfg(not(feature = "bench"))]
+        eprintln!("Build with --features bench to run {only:?}");
         return Ok(());
     }
     if args.test_daemon {

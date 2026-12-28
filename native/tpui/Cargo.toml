@@ -9,6 +9,10 @@ description = "Ultra-fast native Paseo desktop UI built with fastframe and egui"
 name = "tpui"
 path = "src/main.rs"
 
+[features]
+# Counts allocations and adds `--bench-scale`. Not for builds that are used.
+bench = []
+
 [dependencies]
 egui = { version = "0.38.1", features = ["default_fonts"] }
 eframe = { version = "0.38.1", features = ["glow", "wayland", "x11"] }

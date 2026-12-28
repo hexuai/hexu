@@ -1,163 +1,296 @@
 #!/usr/bin/env python3
-"""Generate 12-decade (10^0..10^11) scaling tables and offline SVG/HTML report for native/tpui."""
+"""Measures how tpui scales and draws the results.
+
+    scripts/tpui-scale-report.py                                 draws docs/tpui-scale.html from docs/tpui-scale.json
+    scripts/tpui-scale-report.py --run Original=old Now=new      measures these binaries first, about 100 s for each
+
+Build a binary with `cargo build --profile bench-fast --features bench` in native/tpui. Sizes that were not measured are
+projected if the model predicts the largest measured size from smaller ones, and are otherwise left out with the reason.
+"""
 
 import argparse
+import html
 import json
 import math
+import os
 import subprocess
-import sys
+import tempfile
+import time
 from pathlib import Path
 
-DECADES = [10**k for k in range(12)]
-DECADE_LABELS = ["1", "10", "100", "1K", "10K", "100K", "1M", "10M", "100M", "1B", "10B", "100B"]
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "docs/tpui-scale.json"
+PAGE = ROOT / "docs/tpui-scale.html"
+SIZES = [10**k for k in range(12)]
+# Cases that run at the same time, balanced to take about as long.
+GROUPS = [
+    "sort,message", "update", "history.load,stream.after", "stream.prose,stream.code", "stream.table,ui",
+    "frame.hover,frame.long", "frame.scroll,frame.sidebar", "frame.board,compose", "palette", "find",
+]
+TITLES = {
+    "sort.agents": "Sort the agents",
+    "sort.workspaces": "Sort the workspaces",
+    "sort.sidebar": "Rebuild the sidebar's tree",
+    "message.agent": "Read an agent update from the daemon",
+    "update.agent": "Show an agent update",
+    "update.workspace": "Show a workspace update",
+    "history.load": "Load a history, per row",
+    "stream.after_history": "Stream text after a history",
+    "stream.prose": "Stream into a long text",
+    "stream.code": "Stream into a long code block",
+    "stream.table": "Stream into a long table",
+    "ui.galley": "Look up a laid out label",
+    "frame.hover": "Frame of a chat, pointer moves",
+    "frame.long_turn": "Frame of a chat with one long turn",
+    "frame.scroll": "Frame of a chat that scrolls",
+    "frame.sidebar": "Frame with a long sidebar",
+    "frame.board": "Frame of the task board",
+    "compose.type": "Type a character into a message",
+    "palette.idle": "Frame of the open palette",
+    "palette.type": "Type a character into the palette",
+    "find.type": "Type a character into Find",
+    "find.idle": "Frame with Find open",
+}
+METRICS = {
+    "instructions": ("Instructions", "per operation, user space"),
+    "allocs": ("Allocations", "per operation"),
+    "peak_extra_bytes": ("Extra memory", "most bytes the case held beyond its input"),
+}
+KEPT = [
+    "n", "unit", "ops", "samples", "instructions", "instructions_range", "cycles", "cache_misses", "branch_misses", "cpu_us",
+    "cpu_us_range", "allocs", "alloc_bytes", "peak_extra_bytes", "input_bytes", "skipped",
+]
 
 
-def fit_power_law(points):
-    """Log-log linear regression: log10(y) = a + b * log10(x). Returns (a, b, r2)."""
-    xs = [math.log10(max(p["n"], 1)) for p in points if p["n"] >= 10 and p["p50_us"] > 0]
-    ys = [math.log10(p["p50_us"]) for p in points if p["n"] >= 10 and p["p50_us"] > 0]
-    if len(xs) < 2:
-        return (0.0, 1.0, 0.0)
-    mx = sum(xs) / len(xs)
-    my = sum(ys) / len(ys)
-    sxx = sum((x - mx) ** 2 for x in xs)
-    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-    b = sxy / sxx if sxx > 0 else 1.0
-    a = my - b * mx
-    ss_tot = sum((y - my) ** 2 for y in ys)
-    ss_res = sum((y - (a + b * x)) ** 2 for x, y in zip(xs, ys))
-    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 1.0
-    return (a, b, r2)
+def measure(label, binary):
+    """Runs the groups in parallel, each in a home of its own."""
+    began, jobs, cases = time.time(), [], {}
+    with tempfile.TemporaryDirectory(prefix="tpui-scale-") as scratch:
+        for i, group in enumerate(GROUPS):
+            home = Path(scratch) / str(i)
+            home.mkdir()
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("PASEO", "TPUI"))}
+            env |= {"HOME": str(home)} | {f"XDG_{kind}_HOME": str(home / kind) for kind in ("CONFIG", "STATE", "CACHE", "DATA")}
+            with open(home / "out.json", "w") as out:
+                jobs.append((group, home, subprocess.Popen([binary, "--bench-scale", group], env=env, stdout=out)))
+        for group, home, job in jobs:
+            try:
+                code = job.wait(timeout=max(1, 300 - (time.time() - began)))
+            except subprocess.TimeoutExpired:
+                for _, _, other in jobs:
+                    other.kill()
+                raise SystemExit(f"{label}: {group} took more than five minutes")
+            if code:
+                raise SystemExit(f"{label}: {group} ended with exit code {code}")
+            report = json.loads((home / "out.json").read_text())
+            for step in report["steps"]:
+                cases.setdefault(step["case"], []).append({k: step[k] for k in KEPT if k in step})
+    print(f"{label}: {sum(map(len, cases.values()))} steps in {time.time() - began:.0f} s")
+    return {"label": label, "cpu": report["cpu"], "profile": report["profile"], "cases": cases}
 
 
-def build_12_decade_series(measured_pts, max_project_n, na_reason):
-    by_n = {p["n"]: p["p50_us"] for p in measured_pts}
-    a, b, r2 = fit_power_law(measured_pts)
+def line_through(a, b):
+    """y = c + k n"""
+    k = (b[1] - a[1]) / (b[0] - a[0])
+    return lambda n: a[1] - k * a[0] + k * n
+
+
+def power_through(a, b):
+    """y = c n^p"""
+    p = math.log(b[1] / a[1]) / math.log(b[0] / a[0])
+    return lambda n: a[1] * (n / a[0]) ** p
+
+
+def project(points):
+    """A model that predicts the last point from the two before it within 15 %, moved up to the last two, or None."""
+    if len(points) < 3 or min(y for _, y in points[-3:]) <= 0:
+        return None
+    (a, b, last), found = points[-3:], None
+    for name, through in (("linear", line_through), ("power", power_through)):
+        error = abs(through(a, b)(last[0]) / last[1] - 1)
+        if error <= 0.15 and (found is None or error < found[1]):
+            found = name, error, through(b, last)
+    return found
+
+
+def series(steps, metric, memory):
+    """A row for each size: (n, "M" | "P" | "N/A", value, note)."""
+    measured = [(s["n"], s[metric]) for s in steps if metric in s]
+    by_size = dict(measured)
+    model = project(measured)
+    fits = [s for s in steps if s.get("input_bytes")]
+    per_item = max((s["input_bytes"] / s["n"] for s in fits[-1:]), default=0)
+    if per_item and len(fits) > 1:
+        # Without the part that does not grow.
+        per_item = max(0, (fits[-1]["input_bytes"] - fits[-2]["input_bytes"]) / (fits[-1]["n"] - fits[-2]["n"]))
     rows = []
-    for n, lbl in zip(DECADES, DECADE_LABELS):
-        if n in by_n:
-            rows.append({"n": n, "label": lbl, "status": "M", "us": by_n[n], "note": ""})
-        elif n <= max_project_n and len(measured_pts) >= 2:
-            proj = 10 ** (a + b * math.log10(n))
-            rows.append({"n": n, "label": lbl, "status": "P", "us": proj, "note": f"power-law b={b:.2f}"})
+    for n in SIZES:
+        if n in by_size:
+            step = next(s for s in steps if s["n"] == n)
+            rows.append((n, "M", by_size[n], f"{step['samples']} samples"))
+        elif measured and n < measured[0][0]:
+            rows.append((n, "N/A", None, f"The case starts at {short(measured[0][0])}"))
+        elif per_item * n > memory:
+            rows.append((n, "N/A", None, f"The input alone would take {short(per_item * n)}B of memory"))
+        elif model is None:
+            rows.append((n, "N/A", None, "No model predicted the last measured size"))
         else:
-            rows.append({"n": n, "label": lbl, "status": "N/A", "us": None, "note": na_reason})
-    return {"slope": b, "r2_log": r2, "rows": rows}
+            name, error, value = model
+            rows.append((n, "P", max(value(n), 0), f"{name} model, {error:.0%} off at {short(measured[-1][0])}"))
+    return rows
 
 
-def render_svg_chart(title, series_map, width=820, height=340):
-    pad_l, pad_r, pad_t, pad_b = 72, 24, 38, 48
-    plot_w = width - pad_l - pad_r
-    plot_h = height - pad_t - pad_b
-
-    all_y = [r["us"] for s in series_map.values() for r in s["rows"] if r["us"] and r["us"] > 0]
-    min_log_y = math.floor(math.log10(min(all_y))) if all_y else -1
-    max_log_y = math.ceil(math.log10(max(all_y))) if all_y else 6
-
-    def x_pos(n):
-        return pad_l + (math.log10(n) / 11.0) * plot_w
-
-    def y_pos(us):
-        ly = math.log10(max(us, 10**min_log_y))
-        return pad_t + plot_h * (1.0 - (ly - min_log_y) / max(max_log_y - min_log_y, 1))
-
-    colors = ["#4f8cff", "#34d399", "#f59e0b", "#f472b6"]
-    lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" style="background:#0f1117;border-radius:10px;font-family:system-ui,sans-serif">',
-        f'<text x="{pad_l}" y="24" fill="#e5e7eb" font-size="14" font-weight="600">{title}</text>',
-    ]
-    # Grid
-    for k, lbl in enumerate(DECADE_LABELS):
-        x = x_pos(10**k)
-        lines.append(f'<line x1="{x:.1f}" y1="{pad_t}" x2="{x:.1f}" y2="{pad_t+plot_h}" stroke="#1f2430" stroke-width="1"/>')
-        lines.append(f'<text x="{x:.1f}" y="{height-16}" fill="#9ca3af" font-size="10" text-anchor="middle">{lbl}</text>')
-    for ly in range(min_log_y, max_log_y + 1):
-        y = y_pos(10**ly)
-        lines.append(f'<line x1="{pad_l}" y1="{y:.1f}" x2="{width-pad_r}" y2="{y:.1f}" stroke="#1f2430" stroke-width="1"/>')
-        unit = f"10^{ly} µs"
-        lines.append(f'<text x="{pad_l-8}" y="{y+3:.1f}" fill="#9ca3af" font-size="10" text-anchor="end">{unit}</text>')
-
-    # Series
-    legend_x = pad_l
-    for idx, (name, s) in enumerate(series_map.items()):
-        color = colors[idx % len(colors)]
-        m_pts = [(x_pos(r["n"]), y_pos(r["us"])) for r in s["rows"] if r["status"] == "M" and r["us"]]
-        p_pts = [(x_pos(r["n"]), y_pos(r["us"])) for r in s["rows"] if r["status"] in ("M", "P") and r["us"]]
-        if len(p_pts) >= 2:
-            pts_str = " ".join(f"{x:.1f},{y:.1f}" for x, y in p_pts)
-            lines.append(f'<polyline fill="none" stroke="{color}" stroke-width="1.5" stroke-dasharray="4,4" opacity="0.65" points="{pts_str}"/>')
-        if len(m_pts) >= 2:
-            pts_str = " ".join(f"{x:.1f},{y:.1f}" for x, y in m_pts)
-            lines.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.2" points="{pts_str}"/>')
-        for x, y in m_pts:
-            lines.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.2" fill="{color}"/>')
-        lines.append(f'<rect x="{legend_x}" y="{height-34}" width="10" height="10" rx="2" fill="{color}"/>')
-        lines.append(f'<text x="{legend_x+14}" y="{height-25}" fill="#d1d5db" font-size="10.5">{name} (b={s["slope"]:.2f}, R²={s["r2_log"]:.3f})</text>')
-        legend_x += 245
-
-    lines.append("</svg>")
-    return "\n".join(lines)
+def short(x):
+    if x is None:
+        return ""
+    for unit in ["", "K", "M", "G", "T", "P", "E"]:
+        if abs(x) < 999.5:
+            return f"{x:.3g}{unit}"
+        x /= 1000
+    return f"{x:.3g}Z"
 
 
-def fmt_us(us):
-    if us is None:
-        return "—"
-    if us >= 1e6:
-        return f"{us/1e6:.2f} s"
-    if us >= 1e3:
-        return f"{us/1e3:.2f} ms"
-    return f"{us:.2f} µs"
+W, H, LEFT, RIGHT, TOP, BOTTOM = 400, 220, 44, 10, 10, 26
+
+
+def chart(case, rows_by_label, unit):
+    values = [y for rows in rows_by_label.values() for _, _, y, _ in rows if y]
+    low, high = math.floor(math.log10(min(values))), math.ceil(math.log10(max(values)))
+    high = max(high, low + 1)
+    x_at = lambda n: LEFT + math.log10(n) / 11 * (W - LEFT - RIGHT)
+    y_at = lambda y: TOP + (high - math.log10(max(y, 10.0**low))) / (high - low) * (H - TOP - BOTTOM)
+    step = max(1, math.ceil((high - low) / 5))
+    out = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{html.escape(TITLES.get(case, case))}">']
+    for e in range(low, high + 1, step):
+        out.append(f'<path class="grid" d="M{LEFT} {y_at(10.0**e):.1f}H{W - RIGHT}"/>')
+        out.append(f'<text x="{LEFT - 6}" y="{y_at(10.0**e) + 3.5:.1f}" text-anchor="end">{short(10.0**e)}</text>')
+    for n in SIZES[::3] + SIZES[-1:]:
+        out.append(f'<text x="{x_at(n):.1f}" y="{H - 8}" text-anchor="{"end" if n == SIZES[-1] else "middle"}">{short(n)}</text>')
+    out.append('<path class="cross" d=""/>')
+    for i, rows in enumerate(rows_by_label.values()):
+        known = [(x_at(n), y_at(y), status) for n, status, y, _ in rows if y is not None]
+        measured = [(x, y) for x, y, status in known if status == "M"]
+        projected = measured[-1:] + [(x, y) for x, y, status in known if status == "P"]
+        for points, kind in ((projected, "projected"), (measured, "measured")):
+            if len(points) > 1:
+                path = "L".join(f"{x:.1f} {y:.1f}" for x, y in points)
+                out.append(f'<path class="s{i} {kind}" d="M{path}"/>')
+        out += [f'<circle class="s{i}" cx="{x:.1f}" cy="{y:.1f}" r="4"/>' for x, y in measured]
+    out.append("</svg>")
+    tips = [[short(n), [[status, short(y), note] for status, y, note in (rows[k][1:] for rows in rows_by_label.values())]] for k, n in enumerate(SIZES)]
+    data = html.escape(json.dumps({"unit": unit, "tips": tips}, separators=(",", ":")))
+    return f'<div class="plot" data-plot="{data}">{"".join(out)}</div>'
+
+
+def headline(case, metric, runs):
+    """What changed at the largest size that the first and the last run share."""
+    first, last = (dict((s["n"], s) for s in run["cases"].get(case, []) if metric in s) for run in (runs[0], runs[-1]))
+    shared = sorted(set(first) & set(last))
+    if not shared:
+        return ""
+    n = shared[-1]
+    before, after = first[n][metric], last[n][metric]
+    change = f"{before / after:.1f}× less" if before > after * 1.05 else f"{after / before:.2f}× as much" if after > before * 1.05 else "the same within 5 %"
+    return f"{short(before)} → {short(after)} at {short(n)} {first[n]['unit']}, {change}"
+
+
+def page(report):
+    runs, memory = report["runs"], report["memory_bytes"]
+    labels = [run["label"] for run in runs]
+    cases = list(dict.fromkeys(case for run in runs for case in run["cases"]))
+    inputs, sections = [], []
+    for k, (metric, (name, about)) in enumerate(METRICS.items()):
+        inputs.append(f'<input type="radio" name="metric" id="m{k}"{" checked" if k == 0 else ""}><label for="m{k}">{name}</label>')
+        cards = []
+        for case in cases:
+            by_label = {run["label"]: series(run["cases"].get(case, []), metric, memory) for run in runs}
+            by_label = {label: rows for label, rows in by_label.items() if any(y for _, _, y, _ in rows)}
+            if len(by_label) < len(runs):
+                continue
+            unit = next(s["unit"] for run in runs for s in run["cases"][case])
+            rows = "".join(
+                f"<tr><td>{short(n)}</td>" + "".join(f"<td>{status}</td><td>{short(y)}</td><td class=note>{html.escape(note)}</td>" for _, status, y, note in (r[i] for r in by_label.values())) + "</tr>"
+                for i, n in enumerate(SIZES)
+            )
+            head = "".join(f"<th colspan=3>{html.escape(label)}</th>" for label in by_label)
+            cards.append(
+                f'<article><h2>{html.escape(TITLES.get(case, case))}</h2><p>{html.escape(headline(case, metric, runs))}</p>{chart(case, by_label, unit)}'
+                f'<details><summary>Table by number of {html.escape(unit)}</summary><div class=scroll><table><tr><th>Size</th>{head}</tr>{rows}</table></div></details></article>'
+            )
+        sections.append(f'<section id="s{k}"><p class="about">{name} {about}.</p><div class="cards">{"".join(cards)}</div></section>')
+    legend = "".join(f'<span><i class="s{i}"></i>{html.escape(label)}</span>' for i, label in enumerate(labels))
+    revisions = ", ".join(f'{html.escape(run["label"])} is {html.escape(run["revision"])}' for run in runs if run.get("revision"))
+    shows = "".join(f"#m{k}:checked~#s{k}{{display:block}}#m{k}:checked+label{{background:var(--chosen);color:var(--text)}}" for k in range(len(METRICS)))
+    colors = "".join(f".s{i}{{--c:var(--series-{i + 1})}}" for i in range(len(runs)))
+    return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>How tpui scales</title>
+<style>
+:root{{color-scheme:light dark;--page:light-dark(#f6f6f6,#111);--surface:light-dark(#fff,#191919);--text:light-dark(#191919,#efefef);--quiet:light-dark(#666,#9c9c9c);--line:light-dark(#e6e6e6,#2c2c2c);--chosen:light-dark(#e2e2e2,#333);--series-1:light-dark(#f47230,#e76624);--series-2:light-dark(#257de0,#338ced);--series-3:light-dark(#00b894,#00a888)}}
+body{{margin:0 auto;max-width:1320px;padding:24px;background:var(--page);color:var(--text);font:14px/1.5 system-ui,sans-serif}}
+h1{{font-size:22px;margin:0 0 4px}}h2{{font-size:14px;margin:0}}p{{margin:0;color:var(--quiet)}}.about{{margin:12px 0}}
+.intro{{max-width:80ch;margin-bottom:16px}}
+.legend{{display:flex;flex-wrap:wrap;gap:16px;margin:0 0 12px}}.legend i{{display:inline-block;width:16px;height:2px;margin-right:6px;vertical-align:middle;background:var(--c)}}.legend .dash{{background:repeating-linear-gradient(90deg,var(--quiet) 0 4px,transparent 4px 7px)}}
+input[name=metric]{{position:absolute;opacity:0}}input[name=metric]+label{{display:inline-block;padding:4px 12px;border-radius:6px;color:var(--quiet);cursor:pointer}}input[name=metric]:focus-visible+label{{outline:2px solid var(--series-2)}}
+section{{display:none}}{shows}{colors}
+.cards{{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr));gap:12px}}
+article{{background:var(--surface);border-radius:8px;padding:14px;min-width:0}}article>p{{font-size:12px}}
+.plot{{position:relative;margin-top:8px}}svg{{display:block;width:100%;height:auto}}
+svg text{{fill:var(--quiet);font-size:10px;font-variant-numeric:tabular-nums}}.grid{{stroke:var(--line);stroke-width:1}}.cross{{stroke:var(--quiet);stroke-width:1}}
+path.measured,path.projected{{fill:none;stroke:var(--c);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}}path.projected{{stroke-dasharray:2 5}}circle{{fill:var(--c);stroke:var(--surface);stroke-width:2}}
+.tip{{position:absolute;top:0;z-index:1;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;white-space:nowrap;box-shadow:0 2px 8px #0003}}.tip b{{margin-right:6px}}.tip i{{display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle;background:var(--c)}}.tip span{{color:var(--quiet)}}
+details{{margin-top:6px;font-size:12px}}summary{{cursor:pointer;color:var(--quiet)}}.scroll{{overflow-x:auto}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}td,th{{padding:2px 8px 2px 0;text-align:left;white-space:nowrap}}.note{{color:var(--quiet)}}
+</style>
+<h1>How tpui scales</h1>
+<p class="intro">The cost of {len(cases)} operations for inputs from 1 to 100 billion items. A dot is a measured size (M). A dotted line is a projection (P) of a model that predicted the largest measured size to within 15 %. A size without either is not available (N/A), with the reason in the table. {revisions}. {html.escape(runs[-1]["cpu"])}, {html.escape(report["date"])}.</p>
+<div class="legend">{legend}<span><i class="dash"></i>Projected</span></div>
+{"".join(inputs)}
+{"".join(sections)}
+<script>
+const labels = {json.dumps(labels).replace("<", "\\u003c")};
+for (const plot of document.querySelectorAll(".plot")) {{
+  const {{ unit, tips }} = JSON.parse(plot.dataset.plot), svg = plot.firstChild, cross = svg.querySelector(".cross");
+  const left = {LEFT}, wide = {W - LEFT - RIGHT};
+  let tip;
+  const hide = () => {{ tip?.remove(); tip = undefined; cross.setAttribute("d", ""); }};
+  const show = (k) => {{
+    const at = Math.max(0, Math.min(tips.length - 1, k));
+    if (!tip) {{ tip = document.createElement("div"); tip.className = "tip"; plot.append(tip); }}
+    const [size, rows] = tips[at], x = left + at / (tips.length - 1) * wide;
+    cross.setAttribute("d", `M${{x}} {TOP}V{H - BOTTOM}`);
+    tip.replaceChildren(document.createTextNode(`${{size}} ${{unit}}`), ...rows.map(([status, value, note], i) => {{
+      const row = document.createElement("div"), key = document.createElement("i"), strong = document.createElement("b"), about = document.createElement("span");
+      key.className = `s${{i}}`; strong.textContent = value || "N/A"; about.textContent = `${{labels[i]}}, ${{status === "P" ? "projected" : status === "M" ? "measured" : note}}`;
+      row.append(key, strong, about); return row;
+    }}));
+    const right = at >= tips.length / 2, share = x / {W} * 100;
+    tip.style.left = right ? "" : `calc(${{share}}% + 10px)`; tip.style.right = right ? `calc(${{100 - share}}% + 10px)` : "";
+  }};
+  svg.addEventListener("pointermove", (e) => {{ const box = svg.getBoundingClientRect(); show(Math.round(((e.clientX - box.left) / box.width * {W} - left) / wide * (tips.length - 1))); }});
+  svg.addEventListener("pointerleave", hide);
+}}
+</script>
+</html>
+"""
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default="native/tpui/target/release/tpui")
-    ap.add_argument("--out-json", default="docs/tpui-scale.json")
-    ap.add_argument("--out-html", default="docs/tpui-scale.html")
-    ap.add_argument("--from-json", default=None)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", nargs="+", metavar="LABEL[@REVISION]=BINARY", default=[], help="measure these binaries, the one to compare with first")
     args = ap.parse_args()
-
-    if args.from_json:
-        raw = json.loads(Path(args.from_json).read_text())
-    else:
-        proc = subprocess.run([args.bin, "--bench-scale"], check=True, capture_output=True, text=True)
-        raw = json.loads(proc.stdout)
-        Path(args.out_json).write_text(json.dumps(raw, indent=2) + "\n")
-
-    series = {
-        "workspace_index_rebuild": build_12_decade_series(
-            raw["workspace_index_rebuild"], 1_000_000, "Exceeds single-desktop workspace RAM budget"
-        ),
-        "streaming_markdown": build_12_decade_series(
-            raw["streaming_markdown"], 10_000_000, "Exceeds single-message UI text buffer limit"
-        ),
-        "galley_cache_lookup": build_12_decade_series(
-            raw["galley_cache_lookup"], 100_000_000_000, ""
-        ),
-    }
-
-    svg = render_svg_chart("native/tpui — 12-Decade Scaling (1 to 100B, Solid = Measured M, Dashed = Projected P)", series)
-    tables = []
-    for name, s in series.items():
-        rows_html = "\n".join(
-            f"<tr><td>{r['label']}</td><td>{r['status']}</td><td>{fmt_us(r['us'])}</td><td>{r['note']}</td></tr>"
-            for r in s["rows"]
-        )
-        tables.append(
-            f"<h3>{name} (slope={s['slope']:.2f}, R²_log={s['r2_log']:.4f})</h3>"
-            f"<table><thead><tr><th>Scale</th><th>Label</th><th>Latency (p50)</th><th>Notes</th></tr></thead>"
-            f"<tbody>{rows_html}</tbody></table>"
-        )
-
-    html = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>tpui 12-Decade Scaling Report</title>
-<style>body{{background:#0b0d12;color:#e5e7eb;font-family:system-ui,sans-serif;max-width:900px;margin:28px auto;padding:0 16px}}
-table{{border-collapse:collapse;width:100%;margin-bottom:24px;font-size:13px}}
-th,td{{border:1px solid #232836;padding:6px 10px;text-align:left}}th{{background:#151924}}</style></head>
-<body><h1>native/tpui 12-Decade Scaling Report</h1>{svg}{''.join(tables)}</body></html>
-"""
-    Path(args.out_html).write_text(html)
-    print(f"Wrote {args.out_json} and {args.out_html}")
+    if args.run:
+        runs = []
+        for spec in args.run:
+            label, _, binary = spec.partition("=")
+            label, _, revision = label.partition("@")
+            runs.append(measure(label, binary) | {"revision": revision})
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        report = {"date": time.strftime("%Y-%m-%d"), "memory_bytes": memory, "runs": runs}
+        DATA.write_text(json.dumps(report, separators=(",", ":")).replace('{"n"', '\n{"n"') + "\n")
+    PAGE.write_text(page(json.loads(DATA.read_text())))
+    print(f"wrote {PAGE.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

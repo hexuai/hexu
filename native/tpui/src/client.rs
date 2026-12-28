@@ -780,6 +780,25 @@ fn emit_daemon_config(payload: &Value, tx: &Sender<DaemonEvent>, ctx: &egui::Con
     }
 }
 
+/// A connection without a daemon: takes the texts one would send.
+#[cfg(feature = "bench")]
+pub struct Replay {
+    tx: Sender<DaemonEvent>,
+    requests: Requests,
+}
+
+#[cfg(feature = "bench")]
+impl Replay {
+    pub fn new() -> (Self, Receiver<DaemonEvent>) {
+        let (tx, rx) = unbounded();
+        (Self { tx, requests: Requests::default() }, rx)
+    }
+
+    pub fn receive(&mut self, text: &str, ctx: &egui::Context) {
+        handle_inbound_text(text, &self.tx, ctx, &mut self.requests);
+    }
+}
+
 fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
     let _ = tx.send(ev);
     ctx.request_repaint();
