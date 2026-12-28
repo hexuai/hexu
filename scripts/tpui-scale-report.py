@@ -69,6 +69,7 @@ MEASURED_METRICS = METRICS | {
     "cache_misses": ("Cache misses", "per operation"),
     "branch_misses": ("Branch misses", "per operation"),
     "alloc_bytes": ("Allocated bytes", "per operation"),
+    "peak_rss_bytes": ("Peak process RSS", "in bytes, including setup and runtime"),
     "throughput": ("Throughput", "in operations per second, from median elapsed time"),
     "speedup": ("Elapsed-time speedup", "as a multiple of the first run at the same size"),
 }
@@ -268,6 +269,8 @@ def page(report, measured_only=False):
         for case in cases:
             if measured_only:
                 by_label = {run["label"]: measured_series(run["cases"].get(case, []), metric) for run in runs}
+                if not any(status == "M" for rows in by_label.values() for _, status, _, _ in rows):
+                    continue
             else:
                 by_label = {run["label"]: series(run["cases"].get(case, []), metric, memory) for run in runs}
                 by_label = {label: rows for label, rows in by_label.items() if any(y for _, _, y, _ in rows)}
@@ -283,7 +286,10 @@ def page(report, measured_only=False):
                 f'<article><h2>{html.escape(TITLES.get(case, case))}</h2><p>{html.escape(headline(case, metric, runs))}</p>{chart(case, by_label, unit, measured_only)}'
                 f'<details><summary>Table by number of {html.escape(unit)}</summary><div class=scroll><table><tr><th>Size</th>{head}</tr>{rows}</table></div></details></article>'
             )
-        sections.append(f'<section id="s{k}"><p class="about">{name} {about}.</p><div class="cards">{"".join(cards)}</div></section>')
+        contents = "".join(cards)
+        if not contents:
+            contents = "<p>No measurements are available for this metric.</p>"
+        sections.append(f'<section id="s{k}"><p class="about">{name} {about}.</p><div class="cards">{contents}</div></section>')
     legend = "".join(f'<span><i class="s{i}"></i>{html.escape(label)}</span>' for i, label in enumerate(labels))
     revisions = ", ".join(f'{html.escape(run["label"])} is {html.escape(run["revision"])}' for run in runs if run.get("revision"))
     shows = "".join(f"#m{k}:checked~#s{k}{{display:block}}#m{k}:checked+label{{background:var(--chosen);color:var(--text)}}" for k in range(len(metrics)))
@@ -294,11 +300,12 @@ def page(report, measured_only=False):
         explanation = ("A dot is a measured size (M). A dotted line is a projection (P) of a model that predicted the "
                        "largest measured size to within 15 %. A size without either is not available (N/A), with the reason in the table.")
         projection_legend = '<span><i class="dash"></i>Projected</span>'
+    title = html.escape(report.get("title", "How tpui scales"))
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>How tpui scales</title>
+<title>{title}</title>
 <style>
 :root{{color-scheme:light dark;--page:light-dark(#f6f6f6,#111);--surface:light-dark(#fff,#191919);--text:light-dark(#191919,#efefef);--quiet:light-dark(#666,#9c9c9c);--line:light-dark(#e6e6e6,#2c2c2c);--chosen:light-dark(#e2e2e2,#333);--series-1:light-dark(#f47230,#e76624);--series-2:light-dark(#257de0,#338ced);--series-3:light-dark(#00b894,#00a888)}}
 body{{margin:0 auto;max-width:1320px;padding:24px;background:var(--page);color:var(--text);font:14px/1.5 system-ui,sans-serif}}
@@ -315,7 +322,7 @@ path.measured,path.projected{{fill:none;stroke:var(--c);stroke-width:2;stroke-li
 .tip{{position:absolute;top:0;z-index:1;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;white-space:nowrap;box-shadow:0 2px 8px #0003}}.tip b{{margin-right:6px}}.tip i{{display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle;background:var(--c)}}.tip span{{color:var(--quiet)}}
 details{{margin-top:6px;font-size:12px}}summary{{cursor:pointer;color:var(--quiet)}}.scroll{{overflow-x:auto}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}td,th{{padding:2px 8px 2px 0;text-align:left;white-space:nowrap}}.note{{color:var(--quiet)}}
 </style>
-<h1>How tpui scales</h1>
+<h1>{title}</h1>
 <p class="intro">The cost of {len(cases)} operations for inputs from 1 to 100 billion items. {explanation} {revisions}. {html.escape(runs[-1]["cpu"])}, {html.escape(report["date"])}.</p>
 <div class="legend">{legend}{projection_legend}</div>
 {"".join(inputs)}
