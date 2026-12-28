@@ -20,7 +20,7 @@ struct Curtain {
     /// A copy of the glyph atlas, when the new theme starts another one.
     atlas: Option<TextureHandle>,
     from_x: f32,
-    /// Seconds since the app started when it began to open.
+    /// When it began to open.
     since: f64,
 }
 
@@ -49,10 +49,6 @@ impl Glyphs {
 
 thread_local! {
     static CURTAIN: RefCell<Option<Curtain>> = const { RefCell::new(None) };
-}
-
-fn seconds(ctx: &egui::Context) -> f64 {
-    ctx.input(|i| i.time)
 }
 
 /// A copy of the glyph atlas, if the style in effect from the next pass on starts another one.
@@ -86,7 +82,7 @@ pub fn hang(ctx: &egui::Context) {
         glyphs: Glyphs::of(ctx),
         atlas,
         from_x: pointer.map_or(screen.center().x, |at| at.x),
-        since: seconds(ctx),
+        since: motion::now(),
     };
     CURTAIN.set(Some(curtain));
 }
@@ -98,7 +94,7 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
             return;
         };
         // The first frame already shows it open a little.
-        let part = ((seconds(ctx) - curtain.since) as f32 + 1.0 / 60.0) / TIME;
+        let part = ((motion::now() - curtain.since) as f32 + 1.0 / 60.0) / TIME;
         let same = curtain.screen == ctx.viewport_rect()
             && (curtain.atlas.is_some() || curtain.glyphs.still_holds(&Glyphs::of(ctx)));
         if part >= 1.0 || !same || !motion::is_on() {

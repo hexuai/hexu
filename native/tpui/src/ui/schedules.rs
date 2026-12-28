@@ -1,5 +1,6 @@
 //! Schedules, which start an agent on a timer, and heartbeats, which prompt a running one.
 
+use crate::flow;
 use crate::icons::Icon;
 use crate::protocol::{ScheduleCadence, ScheduleRun, ScheduleSummary, ScheduleTarget};
 use crate::session::{recall, remember};
@@ -12,8 +13,8 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, IconButton, SUMMARY_LENGTH, TextButton, Tone, badge, cached_no_wrap_galley, confirm_removal,
-    empty_state, hairline, hover_fill, muted, notice, page, page_header, paint_cached_text, paint_icon, paint_spinner,
-    paint_truncated_text, pointer_in, row_galley_top, search_field, segmented_control,
+    empty_state, hairline, muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon,
+    paint_spinner, paint_truncated_text, pointer_in, row_galley_top, search_field, segmented_control,
     show_with_end_fades, single_line_summary, tooltip, wrapped_galley,
 };
 use egui::{
@@ -539,15 +540,14 @@ fn show_schedule_row(
     let mut action = None;
     let size = Vec2::new(ui.available_width(), ui_row(52.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    flow::opens(&resp);
     if resp.clicked() {
         action = Some(RowAction::ToggleExpand(schedule.id.clone()));
     }
     let title = schedule.display_title();
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, row.expanded, &title));
     let hot = pointer_in(ui, rect) || resp.has_focus();
-    if hot {
-        ui.painter().rect_filled(rect, corners, hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, corners, hot);
     if resp.has_focus() {
         let ring = Stroke::new(1.0, p.border_focus);
         ui.painter().rect_stroke(rect, corners, ring, StrokeKind::Inside);

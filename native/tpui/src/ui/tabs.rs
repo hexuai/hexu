@@ -1,6 +1,7 @@
 //! The strip of open agents above the content. Tabs shrink to share the strip, and once they are
 //! at their narrowest it scrolls, with an arrow at each end and a menu of every tab.
 
+use crate::flow;
 use crate::icons::Icon;
 use crate::motion::{self, Pill};
 use crate::protocol::AgentStatus;
@@ -9,10 +10,11 @@ use crate::state::{ActiveView, AgentEntry, AppState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::paint_fade;
 use crate::ui::widgets::{
-    IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu, has_open_menu,
-    hover_fill, menu_row, menu_separator, paint_icon, paint_status_indicator, paint_truncated_text,
+    IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu, has_open_menu, hover_fill,
+    menu_row, menu_separator, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text,
     pointer_in, selected_fill, tooltip,
 };
+use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::ops::RangeInclusive;
@@ -191,6 +193,9 @@ pub fn show_tabs(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
                 let pill = Pill::new(ui, Id::unique("tabs_pill"));
+                // The tabs of another workspace are there at once.
+                let strip = Id::unique(("tabs", &state.selected_workspace_id));
+                let stays = flow::stays(strip);
                 for (at, id) in tabs.iter().enumerate() {
                     let tab = Tab {
                         id,
@@ -202,8 +207,22 @@ pub fn show_tabs(
                         is_last: at + 1 == tabs.len(),
                         is_only: tabs.len() == 1,
                     };
+                    let (from, before, left) = (motion::mark(ui), pill.place(), ui.cursor().left());
                     if let Some(asked) = show_tab(ui, state, p, &pill, &tab) {
                         action = Some(asked);
+                    }
+                    // A new tab opens to the right, and moves those after it out of the way.
+                    let (key, place) = (strip.with(id), left - ui.min_rect().left());
+                    let by = Vec2::new(flow::toward(key, place, 0.3) - place, 0.0);
+                    let start = if stays { 0.0 } else { widths[at] };
+                    let width = flow::toward_from(key.with("width"), start, widths[at], 0.3);
+                    if by.x != 0.0 || width != widths[at] {
+                        let clip = ui.clip_rect().with_min_x(left + by.x).with_max_x(left + by.x + width);
+                        let clip = clip.intersect(ui.clip_rect());
+                        motion::shift(ui, from, TSTransform::from_translation(by), clip);
+                        if pill.place() != before {
+                            pill.carry(by, Rect::EVERYTHING);
+                        }
                     }
                 }
                 pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
@@ -340,11 +359,7 @@ fn show_tab(
     let hot = active || lit;
     // Until the pill is there, the tab under the pointer stays lit.
     let bare = !active || pill.select(ui, Id::unique(("tab", id)), rect);
-    let glow = motion::hover(resp.id, lit && bare);
-    if glow > 0.0 {
-        let fill = hover_fill(p).gamma_multiply(glow);
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), lit && bare);
     let fill = p.surface_sidebar.blend(if active { p.surface_sidebar_selected } else { hover_fill(p) });
     let cy = rect.center().y;
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));

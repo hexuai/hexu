@@ -9,8 +9,8 @@ use crate::ui::composer::{changed_lines, latest_todos, usage_tone};
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
-    IconButton, MENU_ROW_HEIGHT, hover_fill, menu_separator, paint_cached_text, paint_icon,
-    paint_meter, paint_truncated_text, tooltip,
+    IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    paint_truncated_text, tooltip,
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -236,9 +236,7 @@ fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, us
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
     let cy = rect.center().y;
     let color = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, color);

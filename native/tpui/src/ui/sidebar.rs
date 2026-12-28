@@ -1,7 +1,8 @@
 use crate::config::{DensityPreset, SidebarSort, SidebarTrailing};
+use crate::flow;
 use crate::motion::{self, Pill};
 use crate::icons::Icon;
-use crate::session::{kept_scroll, recall, remember};
+use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
@@ -651,12 +652,14 @@ fn show_list(
         remember("sidebar/revealed", current);
     }
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    let mut lit = None;
     kept_scroll(ui, "sidebar", area, |ui, area| {
         area.show_viewport(ui, |ui, viewport| {
             let width = ui.available_width();
             let origin = ui.max_rect().min;
             ui.set_height(total);
             let mut y = 0.0;
+            let mut glides = flow::Rows::default();
             for (i, row) in rows.iter().enumerate() {
                 y += gap(row);
                 let h = height(row);
@@ -669,12 +672,32 @@ fn show_list(
                         Pos2::new(origin.x, origin.y + y),
                         Vec2::new(width, h),
                     );
-                    draw_row(ui, state, row, slot, p, pill, actions);
+                    let before = pill.place();
+                    let slip = glides.row(ui, row_key(row), y, slot.top(), || {
+                        draw_row(ui, state, row, slot, p, pill, actions);
+                    });
+                    if pill.place() != before {
+                        pill.carry(Vec2::new(0.0, slip), Rect::EVERYTHING);
+                        lit = pill.place();
+                    }
                 }
                 y += h + row_spacing;
             }
         })
     });
+    if let Some(place) = lit {
+        let (by, clip) = flow::carried(list_id("sidebar"), place);
+        pill.carry(by, clip);
+    }
+}
+
+fn row_key(row: &SidebarRow) -> egui::Id {
+    let (kind, id) = match &row.kind {
+        SidebarRowKind::GroupHeader { collapse_key, .. } => (0, collapse_key),
+        SidebarRowKind::Workspace { workspace_id, .. } => (1, workspace_id),
+        SidebarRowKind::Agent { agent_id, .. } => (2, agent_id),
+    };
+    egui::Id::unique(("sidebar_row", kind, id))
 }
 
 fn apply_actions(
@@ -826,6 +849,9 @@ fn draw_row(
                     label,
                 )
             });
+            if actions.new_workspace_in_dir.is_none() {
+                flow::opens(&resp);
+            }
             if resp.clicked() && actions.new_workspace_in_dir.is_none() {
                 actions.toggle_group = Some(collapse_key.clone());
             }
@@ -938,6 +964,7 @@ fn draw_workspace_row(
                 p.foreground_muted
             },
         );
+        flow::opens_below(slot, &chev_resp);
         if chev_resp.clicked() {
             actions.toggle_group = Some(collapse_key.clone());
             toggled_expand = true;

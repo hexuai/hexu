@@ -1,5 +1,6 @@
 //! The tab of the process list with what workspaces left in `/tmp` and in `.scratch` folders.
 
+use crate::flow;
 use crate::clipboard::write_clipboard_text;
 use crate::icons::Icon;
 use crate::scratch::{self, Entry, Link, Listing, Owner, Progress};
@@ -12,9 +13,8 @@ use crate::ui::processes::{
 };
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    IconButton, copy_icon, empty_state, hover_fill, lines_tooltip, mark_copied, muted,
-    paint_cached_text, paint_icon, paint_project_icon, paint_spinner, paint_truncated_text,
-    paint_vertical_rule,
+    IconButton, copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text, paint_hover,
+    paint_icon, paint_project_icon, paint_spinner, paint_truncated_text, paint_vertical_rule,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -267,9 +267,8 @@ pub fn show_scratch(
     action
 }
 
-pub fn paint_hover(ui: &Ui, p: &Palette, rect: Rect, (top, bottom): (u8, u8)) {
-    let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
-    ui.painter().rect_filled(rect, radius, hover_fill(p));
+pub const fn rounded((top, bottom): (u8, u8)) -> CornerRadius {
+    CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }
 }
 
 #[expect(clippy::too_many_arguments, reason = "one call site")]
@@ -291,8 +290,9 @@ fn show_group(
     if corners.0 == 0 {
         ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, p.border));
     }
+    flow::opens(&resp);
+    paint_hover(ui, p, id, rect, rounded(corners), hovered);
     if hovered {
-        paint_hover(ui, p, rect, corners);
         if let Some(workspace) = &group.workspace {
             let center = Pos2::new(rect.right() - ACTION_W * 0.5, cy);
             let button = IconButton::new(Icon::ArrowRight, "Open workspace").small();
@@ -406,8 +406,9 @@ fn show_entry(
     let resp = ui.interact(rect, id, sense);
     let cy = rect.center().y;
     let action = agent.filter(|_| resp.clicked()).map(|id| Action::Open(id.clone()));
-    if resp.has_focus() || ui.rect_contains_pointer(rect) {
-        paint_hover(ui, p, rect, corners);
+    let hovered = resp.has_focus() || ui.rect_contains_pointer(rect);
+    paint_hover(ui, p, id, rect, rounded(corners), hovered);
+    if hovered {
         let center = Pos2::new(rect.right() - ACTION_W * 0.5, cy);
         let copy = copy_icon(ui, id, "Copy path").small();
         if copy.show_at(ui, p, center, id.with("copy")).clicked() {

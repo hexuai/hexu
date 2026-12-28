@@ -8,7 +8,7 @@ use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, ROW_HEIGHT, format_cpu, format_memory, paint_name};
 use crate::ui::widgets::{
-    Tone, copy_icon, empty_state, hairline, hover_fill, mark_copied, paint_cached_text, paint_icon,
+    Tone, copy_icon, empty_state, hairline, mark_copied, paint_cached_text, paint_hover, paint_icon,
     paint_project_icon, paint_spinner, paint_vertical_rule, text_tooltip,
 };
 use crate::units::{Unit, UnitState};
@@ -106,10 +106,11 @@ fn show_unit(
     let action = action.map(|agent| Action::Open(agent.snapshot.id.clone()));
     let cy = rect.center().y;
     let mut right = rect.right() - ACTION_W;
-    if resp.has_focus() || ui.rect_contains_pointer(rect) {
-        let bottom = if last { 7 } else { 0 };
-        let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
+    let hovered = resp.has_focus() || ui.rect_contains_pointer(rect);
+    let bottom = if last { 7 } else { 0 };
+    let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
+    paint_hover(ui, p, resp.id, rect, radius, hovered);
+    if hovered {
         let center = Pos2::new(rect.right() - ACTION_W * 0.5, cy);
         let copy = copy_icon(ui, id, "Copy the path of the unit file").small();
         if copy.show_at(ui, p, center, id.with("copy")).clicked() {

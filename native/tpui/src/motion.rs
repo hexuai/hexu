@@ -4,6 +4,7 @@
 //! Motion only offsets or tints what is painted on top of that, and dies out within a third of a
 //! second, or two thirds for sparks. Nothing waits for it, and at rest it asks for no frames.
 
+use crate::flow::Slack;
 use crate::protocol::AgentStatus;
 use crate::state::ActiveView;
 use crate::theme::Palette;
@@ -15,6 +16,8 @@ use std::f32::consts::TAU;
 
 /// Motion starts this far in, so that the frame that starts it already moves.
 const LEAD: f64 = 1.0 / 60.0;
+/// The most that motion goes on in one frame.
+const LONGEST_STEP: f64 = 1.0 / 40.0;
 /// How long a hover takes to fade once the pointer has left.
 const AFTERGLOW: f32 = 0.22;
 const SPARKS: usize = 12;
@@ -37,7 +40,10 @@ thread_local! {
 #[derive(Default)]
 struct Motion {
     on: bool,
+    /// The time of motion. It takes a slow frame for a short one, so that nothing skips ahead.
     now: f64,
+    /// The time of the frame.
+    clock: f64,
     glides: Vec<Glide>,
     hovers: Vec<Touch>,
     presses: Vec<Touch>,
@@ -56,6 +62,9 @@ struct Glide {
     key: u64,
     shown: Rect,
     from: Option<(Rect, f64)>,
+    target: Rect,
+    /// What the edges still have to go when it does not stretch.
+    slack: [Slack; 4],
 }
 
 /// A widget under the pointer, or one the pointer has left at `since`.
@@ -120,11 +129,27 @@ impl Motion {
 
     fn glide(&mut self, id: Id, key: u64, target: Rect, stretch: bool) -> Rect {
         let Some(at) = self.glides.iter().position(|g| g.id == id) else {
-            self.glides.push(Glide { id, key, shown: target, from: None });
+            self.glides.push(Glide { id, key, shown: target, from: None, target, slack: Default::default() });
             return target;
         };
         let now = self.now;
         let glide = &mut self.glides[at];
+        if !stretch {
+            let before = std::mem::replace(&mut glide.target, target);
+            let changed = std::mem::replace(&mut glide.key, key) != key;
+            let (before, edges) = (edges(before), edges(target));
+            let mut shown = edges;
+            for (i, slack) in glide.slack.iter_mut().enumerate() {
+                if !self.on {
+                    *slack = Slack::default();
+                } else if changed {
+                    slack.push(before[i] - edges[i], now);
+                }
+                shown[i] += slack.left(now, 0.3);
+            }
+            glide.shown = Rect::from_min_max(Pos2::new(shown[0], shown[1]), Pos2::new(shown[2], shown[3]));
+            return glide.shown;
+        }
         if glide.key != key {
             glide.key = key;
             glide.from = self.on.then_some((glide.shown, now));
@@ -134,14 +159,8 @@ impl Motion {
             return target;
         };
         let t = (now - start + LEAD) as f32;
-        let (shown, rests) = if stretch {
-            (stretched(from, target, t), spring_rests(t, 34.0, 0.86))
-        } else {
-            let left = left_after(t);
-            let far = (from.min - target.min).abs().max_elem().max((from.max - target.max).abs().max_elem());
-            (target.lerp_towards(&from, left), far * left < 0.4)
-        };
-        if rests {
+        let shown = stretched(from, target, t);
+        if spring_rests(t, 34.0, 0.86) {
             glide.from = None;
             glide.shown = target;
             return target;
@@ -219,6 +238,10 @@ impl Motion {
     }
 }
 
+const fn edges(rect: Rect) -> [f32; 4] {
+    [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
+}
+
 /// The edge in front races ahead and the one behind catches up, so the shape stretches like a
 /// drop on its way.
 fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
@@ -237,7 +260,8 @@ fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
 /// Sets the clock of a frame, before anything reports to it.
 pub fn tick(now: f64, on: bool) {
     MOTION.with_borrow_mut(|m| {
-        m.now = now;
+        m.now += (now - m.clock).clamp(0.0, LONGEST_STEP);
+        m.clock = now;
         m.on = on;
     });
 }
@@ -274,6 +298,11 @@ pub fn is_moving() -> bool {
 /// Keeps frames coming for motion that is kept elsewhere.
 pub fn keep_moving() {
     MOVING.set(true);
+}
+
+/// The time in seconds that motion runs on.
+pub fn now() -> f64 {
+    MOTION.with_borrow(|m| m.now)
 }
 
 pub fn is_on() -> bool {
@@ -359,6 +388,16 @@ impl Pill {
             let glide = m.glides.iter().find(|g| g.id == self.id);
             m.on && glide.is_some_and(|g| g.key != key.value() || g.from.is_some())
         })
+    }
+
+    /// Where the selected row or tab was reported.
+    pub fn place(&self) -> Option<Rect> {
+        self.target.get().map(|(_, rect, _)| rect)
+    }
+
+    /// Moves the fill along with a row or tab that is on its way, and cuts it off at `clip`.
+    pub fn carry(&self, by: Vec2, clip: Rect) {
+        self.target.set(self.target.get().map(|(key, rect, old)| (key, rect.translate(by), old.intersect(clip))));
     }
 
     /// Paints the fill, on its way from the last selection when that was another one.
@@ -457,7 +496,7 @@ pub fn pop_in(ctx: &egui::Context, skip: LayerId) {
     let screen = ctx.viewport_rect();
     let opened: Vec<(LayerId, Rect)> = ctx.memory(|m| {
         m.layer_ids()
-            .filter(|l| matches!(l.order, Order::Foreground | Order::Tooltip) && *l != skip)
+            .filter(|l| matches!(l.order, Order::Middle | Order::Foreground | Order::Tooltip) && *l != skip)
             .filter(|l| m.areas().is_visible(l))
             .filter_map(|l| Some((l, m.area_rect(l.id)?)))
             // One that covers the window is a backdrop or a picture.
@@ -706,7 +745,7 @@ mod tests {
         assert!(MOTION.with_borrow(|m| m.moments[0].what == What::Failed));
         begin_pass();
         assert!(is_moving());
-        tick(3.0, true);
+        (1..=40).for_each(|frame| tick(1.0 + f64::from(frame) / 40.0, true));
         begin_pass();
         assert!(!is_moving());
         assert_eq!(count(), 0);

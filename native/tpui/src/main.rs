@@ -12,6 +12,7 @@ mod config;
 mod dictation;
 mod diff_cache;
 mod diff_stream;
+mod flow;
 mod folder_sizes;
 mod frame_stats;
 mod highlight;

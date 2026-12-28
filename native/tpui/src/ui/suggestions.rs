@@ -17,8 +17,8 @@ use crate::ui::processes::{
 };
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, empty_state, growing_field, hairline,
-    hover_fill, mark_copied, muted, notice, paint_cached_text, paint_icon, text_tooltip,
+    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, empty_state, growing_field,
+    hairline, mark_copied, muted, notice, paint_cached_text, paint_hover, paint_icon, text_tooltip,
 };
 use crate::units::{Unit, UnitState};
 use egui::{Align2, CornerRadius, Key, Pos2, RichText, Sense, Stroke, Ui, Vec2};
@@ -845,10 +845,8 @@ fn show_suggestion(
     let id = slot.id.with(&item.key);
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = resp.has_focus() || ui.rect_contains_pointer(rect);
-    if hovered {
-        let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
-    }
+    let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+    paint_hover(ui, p, id, rect, radius, hovered);
     let mut action = resp.clicked().then(|| match &item.click {
         ClickAction::OpenAgent(agent_id) => Action::Open(agent_id.clone()),
         ClickAction::SwitchTab { view, filter } => Action::SwitchView(*view, filter.clone()),

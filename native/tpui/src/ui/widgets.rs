@@ -1,4 +1,5 @@
 use crate::icons::{FileIcon, Icon};
+use crate::flow;
 use crate::motion;
 use crate::protocol::{AgentModelDefinition, AgentStatus};
 use crate::session::{kept_scroll, restore_focus};
@@ -744,41 +745,26 @@ impl<'a> TextButton<'a> {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
         let hot = resp.hovered() || resp.has_focus();
+        let glow = motion::hover(resp.id, hot);
         let (fill, stroke, text) = match self.kind {
             ButtonKind::Primary => (
-                if hot { p.accent_hover } else { p.accent },
+                p.accent.lerp_to_gamma(p.accent_hover, glow),
                 Color32::TRANSPARENT,
                 p.accent_foreground,
             ),
             ButtonKind::Secondary => (
-                if hot {
-                    hover_fill(p)
-                } else {
-                    Color32::TRANSPARENT
-                },
+                hover_fill(p).gamma_multiply(glow),
                 p.border_accent,
                 p.foreground,
             ),
             ButtonKind::Ghost => (
-                if hot {
-                    hover_fill(p)
-                } else {
-                    Color32::TRANSPARENT
-                },
+                hover_fill(p).gamma_multiply(glow),
                 Color32::TRANSPARENT,
                 if hot { p.foreground } else { p.foreground_muted },
             ),
             ButtonKind::Danger => (
-                if hot {
-                    p.status_danger.gamma_multiply(0.14)
-                } else {
-                    Color32::TRANSPARENT
-                },
-                if hot {
-                    p.status_danger.gamma_multiply(0.5)
-                } else {
-                    p.border_accent
-                },
+                p.status_danger.gamma_multiply(0.14 * glow),
+                p.border_accent.lerp_to_gamma(p.status_danger.gamma_multiply(0.5), glow),
                 p.status_danger,
             ),
         };
@@ -857,11 +843,21 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     resp
 }
 
+/// Paints the hover fill of the row or button `id`. It shows at once, and fades when the pointer
+/// has left.
+pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadius, hot: bool) {
+    let glow = motion::hover(id, hot);
+    if glow > 0.0 {
+        ui.painter().rect_filled(rect, radius, hover_fill(p).gamma_multiply(glow));
+    }
+}
+
 /// Paints a horizontal fill bar for a `0.0..=1.0` fraction.
 pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color32) {
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     ui.painter().rect_filled(rect, radius, neutral_fill(p));
-    let fraction = fraction.clamp(0.0, 1.0);
+    let id = ui.scope_id().with(("meter", rect.left() as i32, rect.top() as i32));
+    let fraction = flow::toward(id, fraction.clamp(0.0, 1.0), 0.3 / rect.width().max(1.0));
     if fraction > 0.0 {
         let filled = Vec2::new(
             (rect.width() * fraction).max(rect.height()),
@@ -1147,9 +1143,9 @@ pub fn select(
             Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
             StrokeKind::Inside,
         );
-    } else if hot {
+    } else {
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
+        paint_hover(ui, p, resp.id, rect, radius, hot);
     }
     let color = if hot || framed {
         style.tint.unwrap_or(p.foreground)
@@ -1312,11 +1308,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let size = Vec2::new(width, ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    let glow = motion::hover(resp.id, hot);
-    if glow > 0.0 {
-        let fill = hover_fill(p).gamma_multiply(glow);
-        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
     let cy = rect.center().y;
     let mut left = rect.left() + 8.0;
     let mut right = rect.right() - 8.0;
@@ -1610,12 +1602,9 @@ pub fn segmented_control<T: Copy + PartialEq>(
         x += width;
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
         let selected = *value == current;
-        if selected {
-            pill.select(ui, resp.id, cell);
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter()
-                .rect_filled(cell, CornerRadius::same(4), hover_fill(p));
-        }
+        let bare = !selected || pill.select(ui, resp.id, cell);
+        let hot = bare && (resp.hovered() || resp.has_focus());
+        paint_hover(ui, p, resp.id, cell, CornerRadius::same(4), hot);
         let pos = cell.center() - galley.size() * 0.5;
         ui.painter().galley(pos, galley, p.foreground);
         resp.widget_info(|| {
@@ -1636,7 +1625,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         *value = !*value;
         resp.mark_changed();
     }
-    let on = ui.ctx().animate_bool_with_time(resp.id, *value, 0.08);
+    let on = flow::presence(resp.id.with("on"), *value);
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
     ui.painter()
@@ -1650,11 +1639,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         );
     }
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, on);
-    let knob = if *value && p.dark {
-        p.accent_foreground
-    } else {
-        Color32::WHITE
-    };
+    let knob = if p.dark { Color32::WHITE.lerp_to_gamma(p.accent_foreground, on) } else { Color32::WHITE };
     ui.painter()
         .circle_filled(Pos2::new(x, rect.center().y), 7.0, knob);
     resp.widget_info(|| {

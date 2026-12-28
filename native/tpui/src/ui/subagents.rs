@@ -1,5 +1,6 @@
 //! The pills above the message box that link an agent to the subagents it started and back.
 
+use crate::motion;
 use crate::icons::Icon;
 use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
 use crate::state::{AppState, plural, relative_time};
@@ -7,7 +8,7 @@ use crate::subagents::parent_id;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, hover_fill, menu_row, menu_separator,
-    paint_cached_text, paint_icon, paint_status_indicator, paint_truncated_text, pointer_in,
+    paint_cached_text, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text, pointer_in,
     row_galley_top, tooltip, truncated_galley,
 };
 use egui::{
@@ -222,11 +223,7 @@ pub fn pill_frame(ui: &mut Ui, p: &Palette, width: f32, open: bool) -> (Rect, Re
     let size = Vec2::new((2.0 * PAD + width).ceil(), ui_row(CONTROL_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus() || open;
-    let fill = if hot {
-        p.surface1.blend(hover_fill(p))
-    } else {
-        p.surface1
-    };
+    let fill = p.surface1.blend(hover_fill(p).gamma_multiply(motion::hover(resp.id, hot)));
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     let stroke = Stroke::new(1.0, p.border_accent);
     ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
@@ -240,10 +237,7 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
     let cy = rect.center().y;
     let mark_at = Pos2::new(rect.left() + 15.0, cy);
     let status = state.agent_status(id);
@@ -294,10 +288,7 @@ pub fn provider_child_row(
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
     let cy = rect.center().y;
     let mark_at = Pos2::new(rect.left() + 15.0, cy);
     paint_status_indicator(ui.painter(), mark_at, desc.agent_status(), p, state.anim_time());

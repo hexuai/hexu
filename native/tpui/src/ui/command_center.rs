@@ -11,7 +11,7 @@ use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_cap_label,
-    neutral_fill, paint_file_icon, paint_icon, paint_status_indicator, paint_truncated_text,
+    neutral_fill, paint_file_icon, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
@@ -1397,10 +1397,7 @@ fn show_search(
             Rect::from_center_size(Pos2::new(right_x - 10.0, cy), Vec2::splat(ui_row(22.0)))
                 .round_to_pixels(ppp);
         let clear_resp = ui.interact(clear_rect, ui.scope_id().with("cmd_clear"), Sense::click());
-        if clear_resp.hovered() {
-            ui.painter()
-                .rect_filled(clear_rect, CornerRadius::same(5), hover_fill(p));
-        }
+        paint_hover(ui, p, clear_resp.id, clear_rect, CornerRadius::same(5), clear_resp.hovered());
         paint_icon(
             ui,
             Icon::X,
@@ -1523,12 +1520,8 @@ fn show_scope_bar(
             ui.scope_id().with(("scope_pill", scope as u8)),
             Sense::click(),
         );
-        if active {
-            pill.select(ui, resp.id, pill_rect);
-        } else if resp.hovered() {
-            ui.painter()
-                .rect_filled(pill_rect, CornerRadius::same(6), hover_fill(p));
-        }
+        let bare = !active || pill.select(ui, resp.id, pill_rect);
+        paint_hover(ui, p, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
         let mut cx = pill_rect.left() + 8.0;
         if let Some(pg) = prefix_galley {
             let pw = pg.size().x;
@@ -1644,12 +1637,8 @@ fn show_sections(
                 let target = rect.with_min_y(rect.top() - above);
                 ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
             }
-            if selected {
-                pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
-            } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
-            }
+            let bare = !selected || pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
+            paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), bare && resp.hovered());
             resp.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, selected, scored.item.label(state))
             });
