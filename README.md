@@ -297,6 +297,10 @@ read every five minutes while TPUI is open. The counts are kept in
 of a subscription account or that of another agent. Open the page before you do, to count the last
 minutes too. **Settings → Plugins** turns the page off.
 
+The app has a list of prices from models.dev. When that list is a week old or older and the page is
+open, the app downloads the current one by itself. No usage data is sent. A model that has left the
+list keeps its last price. **Update prices** on the page downloads the list at once.
+
 ![Cost per day, a calendar of activity and totals for 30 days](docs/tpui-statistics.png)
 
 **Stroll** (Ctrl+Shift+P) takes your agents to the promenade. Running ones walk, idle ones doze on

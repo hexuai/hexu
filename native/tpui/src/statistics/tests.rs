@@ -598,3 +598,22 @@ fn a_run_that_failed_is_not_repeated_at_once() {
     let failed = Statistics { ended, issue: Some("It failed."), ..Statistics::default() };
     assert!(failed.rest(true) > Some(INTERVAL / 2));
 }
+
+#[test]
+fn only_a_download_that_the_user_asked_for_shows_its_failure() {
+    let url = "ws://127.0.0.1:6767/ws".to_owned();
+    let (theme, text) = (crate::theme::ThemeKind::PaseoDark, fastframe_text::detect());
+    let state = AppState::new(url, None, theme, text, None, crate::config::AppConfig::default());
+    for (asked, shown_issue) in [(false, None), (true, Some("It failed."))] {
+        let (tx, download) = crossbeam_channel::bounded(1);
+        tx.send(Err("It failed.")).expect("answer");
+        let prices = Some(Arc::new(Prices::bundled()));
+        let download = Some(download);
+        let mut statistics =
+            Statistics { prices, download, price_asked: asked, ..Statistics::default() };
+        statistics.update(&state, &egui::Context::default(), true);
+        assert!(!statistics.is_downloading());
+        assert_eq!(statistics.price_issue, shown_issue);
+        assert_eq!(statistics.prices().date, prices::BUNDLED_DATE);
+    }
+}

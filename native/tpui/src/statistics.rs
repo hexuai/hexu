@@ -199,6 +199,10 @@ pub struct Statistics {
     run: Option<Run>,
     ended: Option<Instant>,
     download: Option<Receiver<Result<Prices, &'static str>>>,
+    /// Whether the user asked for the download that runs.
+    price_asked: bool,
+    /// When a download was last started without the user.
+    price_tried: Option<Instant>,
     pub price_issue: Option<&'static str>,
 }
 
@@ -225,24 +229,52 @@ impl Statistics {
         self.download.is_some()
     }
 
-    /// Asks models.dev for the current prices.
+    /// Asks models.dev for the current prices, for the user.
     pub fn download_prices(&mut self, ctx: &egui::Context) {
         if self.download.is_some() {
             return;
         }
+        self.price_issue = None;
+        self.start_download(ctx, true);
+    }
+
+    /// Downloads the current prices when those in use are old.
+    fn refresh_prices(&mut self, ctx: &egui::Context) {
+        if self.download.is_some() {
+            return;
+        }
+        let today = jiff::ZonedDateTime::now().date();
+        let now = Instant::now();
+        if prices::is_refresh_due(&self.prices().date, today, self.price_tried, now) {
+            self.price_tried = Some(now);
+            self.start_download(ctx, false);
+        }
+    }
+
+    fn start_download(&mut self, ctx: &egui::Context, asked: bool) {
+        let old = self.prices();
         let (tx, download) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         let today = jiff::ZonedDateTime::now().date().to_string();
         let spawned = std::thread::Builder::new().name("paseo-prices".into()).spawn(move || {
-            let _ = tx.send(Prices::download(today));
+            let _ = tx.send(Prices::download(today, &old));
             ctx.request_repaint();
         });
-        self.price_issue = None;
+        self.price_asked = asked;
         match spawned {
             Ok(_) => self.download = Some(download),
-            Err(_) => self.price_issue = Some("The price list could not be downloaded."),
+            Err(_) => self.price_failed("The price list could not be downloaded."),
         }
         self.revision += 1;
+    }
+
+    /// Only a failure of what the user asked for is shown.
+    fn price_failed(&mut self, issue: &'static str) {
+        if self.price_asked {
+            self.price_issue = Some(issue);
+        } else {
+            log::warn!("cannot refresh the price list: {issue}");
+        }
     }
 
     /// How long it is until the next run, or `None` when that is due.
@@ -265,11 +297,18 @@ impl Statistics {
                 self.download = None;
                 self.revision += 1;
                 match answer {
-                    Ok(Ok(prices)) => self.prices = Some(Arc::new(prices)),
-                    Ok(Err(issue)) => self.price_issue = Some(issue),
-                    Err(_) => self.price_issue = Some("The price list could not be downloaded."),
+                    Ok(Ok(prices)) => {
+                        self.prices = Some(Arc::new(prices));
+                        self.price_issue = None;
+                    }
+                    Ok(Err(issue)) => self.price_failed(issue),
+                    Err(_) => self.price_failed("The price list could not be downloaded."),
                 }
             }
+        }
+        // Before the run, which returns early while it reads. Tests stay off the network.
+        if shown && !cfg!(test) {
+            self.refresh_prices(ctx);
         }
         if let Some(run) = &self.run {
             loop {

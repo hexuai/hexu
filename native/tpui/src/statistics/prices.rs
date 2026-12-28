@@ -3,10 +3,11 @@
 
 use crate::session::{state_dir, write_private};
 use crate::statistics::Amount;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::AddAssign;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// To renew it, press **Update prices** in the app and take `vendors` from its [`FILE`].
 const BUNDLED: &str = include_str!("../../assets/prices/models.json");
@@ -15,6 +16,10 @@ pub const BUNDLED_DATE: &str = "2026-12-29";
 const FILE: &str = "model-prices.json";
 const ADDRESS: &str = "https://models.dev/api.json";
 const MAX_DOWNLOAD: u64 = 64 << 20;
+/// A list of this age is downloaded again while the statistics are shown.
+const MAX_AGE_DAYS: i32 = 7;
+/// How long after an automatic download the next one may start, when the list is still old.
+const RETRY: Duration = Duration::from_secs(60 * 60);
 /// Whoever makes a model is asked for its price before those who resell it.
 const MAKERS: [&str; 14] = [
     "anthropic", "openai", "google", "xai", "deepseek", "zai", "moonshotai", "minimax", "mistral",
@@ -187,6 +192,14 @@ fn without_suffix(model: &str) -> &str {
     }
 }
 
+/// Whether a list of the day `date` is to be downloaded without being asked for. `tried` is when
+/// that was done last. A date that cannot be read counts as old.
+pub fn is_refresh_due(date: &str, today: Date, tried: Option<Instant>, now: Instant) -> bool {
+    let age = date.parse::<Date>().ok().and_then(|date| date.until(today).ok());
+    age.is_none_or(|age| age.get_days() >= MAX_AGE_DAYS)
+        && tried.is_none_or(|tried| now.saturating_duration_since(tried) >= RETRY)
+}
+
 #[derive(Clone, Debug)]
 pub struct Prices {
     /// The day of the table, such as `2026-12-29`.
@@ -200,15 +213,20 @@ impl Prices {
         Self { date: BUNDLED_DATE.into(), vendors }
     }
 
-    /// The table that was downloaded last, or the bundled one when that is newer.
+    /// The newer of the bundled table and the one that was downloaded last, with the models that
+    /// only the other one has.
     pub fn load() -> Self {
         let bundled = Self::bundled();
         let text = state_dir().and_then(|dir| std::fs::read(dir.join(FILE)).ok());
         let saved = text.and_then(|text| serde_json::from_slice::<Saved>(&text).ok());
-        match saved.filter(|saved| *saved.date > *bundled.date) {
-            Some(saved) => Self { date: saved.date, vendors: saved.vendors },
+        match saved.map(|saved| Self { date: saved.date, vendors: saved.vendors }) {
+            Some(saved) => bundled.or_newer(saved),
             None => bundled,
         }
+    }
+
+    fn or_newer(self, saved: Self) -> Self {
+        if saved.date > self.date { saved.keeping(&self) } else { self.keeping(&saved) }
     }
 
     /// Keeps the prices of `text`, which is what [`ADDRESS`] answers.
@@ -227,8 +245,21 @@ impl Prices {
         if has("anthropic") && has("openai") { Ok(prices) } else { Err(UNKNOWN) }
     }
 
-    /// Reads the current list from models.dev and saves it. Nothing about this computer is sent.
-    pub fn download(date: String) -> Result<Self, &'static str> {
+    /// Adds the models of `old` that this list no longer has, so that what was used of them keeps
+    /// its price.
+    fn keeping(mut self, old: &Self) -> Self {
+        for (name, vendor) in &old.vendors {
+            let models = &mut self.vendors.entry(name.clone()).or_default().models;
+            for (name, model) in &vendor.models {
+                models.entry(name.clone()).or_insert_with(|| model.clone());
+            }
+        }
+        self
+    }
+
+    /// Reads the current list from models.dev, adds what only `old` has and saves it. Nothing
+    /// about this computer is sent.
+    pub fn download(date: String, old: &Self) -> Result<Self, &'static str> {
         const FAILED: &str = "The price list could not be downloaded.";
         let config = ureq::Agent::config_builder()
             .https_only(true)
@@ -239,7 +270,7 @@ impl Prices {
             FAILED
         })?;
         let text = response.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec();
-        let prices = Self::parse(&text.map_err(|_| FAILED)?, date)?;
+        let prices = Self::parse(&text.map_err(|_| FAILED)?, date)?.keeping(old);
         let saved = Saved { date: prices.date.clone(), vendors: prices.vendors.clone() };
         if let (Some(dir), Ok(text)) = (state_dir(), serde_json::to_vec(&saved))
             && let Err(error) = write_private(&dir, FILE, &text)
@@ -369,5 +400,66 @@ mod tests {
         let prices = Prices::parse(BUNDLED.as_bytes(), day()).expect("prices");
         assert!(prices.find("openai", "gpt-6.2-sol", false).is_some());
         assert_eq!(prices.date, "2030-01-01");
+    }
+
+    #[test]
+    fn a_list_is_old_after_a_week() {
+        let today = jiff::civil::date(2030, 1, 10);
+        let due = |date| is_refresh_due(date, today, None, Instant::now());
+        assert!(!due("2030-01-10"));
+        assert!(!due("2030-01-04"), "6 days");
+        assert!(due("2030-01-03"), "7 days");
+        assert!(due("2029-01-10"));
+        assert!(!due("2030-02-01"), "in the future");
+        assert!(due("") && due("soon"), "cannot be read");
+    }
+
+    #[test]
+    fn an_old_list_is_not_asked_for_again_within_an_hour() {
+        let today = jiff::civil::date(2030, 1, 10);
+        let tried = Instant::now();
+        let due = |after| is_refresh_due("2030-01-01", today, Some(tried), tried + after);
+        assert!(!due(Duration::ZERO));
+        assert!(!due(RETRY - Duration::from_secs(1)));
+        assert!(due(RETRY));
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_models_that_it_no_longer_has() {
+        let list = |text: &str| Prices {
+            date: String::new(),
+            vendors: serde_json::from_str(text).expect("vendors"),
+        };
+        let old = list(
+            r#"{"anthropic": {"models": {"retired": {"cost": {"input": 1}},
+            "changed": {"cost": {"input": 2}}}}, "gone": {"models": {"last": {"cost": {"input": 3}}}}}"#,
+        );
+        let new = list(r#"{"anthropic": {"models": {"changed": {"cost": {"input": 4}}}}}"#);
+        let merged = new.keeping(&old);
+        let input = |vendor, model| merged.find(vendor, model, false).expect(model).base.input;
+        assert!(close(input("anthropic", "retired"), 1.0));
+        assert!(close(input("anthropic", "changed"), 4.0));
+        assert!(close(input("gone", "last"), 3.0));
+    }
+
+    #[test]
+    fn an_update_of_the_app_keeps_the_models_that_only_the_saved_list_has() {
+        let list = |date: &str, name: &str, input: f64| {
+            let cost = Cost { rates: Rates { input, ..Rates::default() }, tiers: Vec::new() };
+            let model = |cost| Model { cost: Some(cost), experimental: None };
+            let models = [("both".to_owned(), model(cost.clone())), (name.to_owned(), model(cost))];
+            let vendor = Vendor { models: models.into_iter().collect() };
+            Prices { date: date.into(), vendors: [("openai".to_owned(), vendor)].into() }
+        };
+        for (saved_date, date, both) in
+            [("2030-01-01", "2030-02-01", 1.0), ("2030-03-01", "2030-03-01", 2.0)]
+        {
+            let bundled = list("2030-02-01", "bundled", 1.0);
+            let prices = bundled.or_newer(list(saved_date, "saved", 2.0));
+            let input = |model| prices.find("openai", model, false).expect(model).base.input;
+            assert_eq!(prices.date, date);
+            assert!(close(input("both"), both));
+            assert!(close(input("bundled"), 1.0) && close(input("saved"), 2.0));
+        }
     }
 }
