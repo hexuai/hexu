@@ -340,6 +340,8 @@ impl TimelineRow {
 
 /// How many entries of a history are loaded at once.
 const TIMELINE_PAGE: u32 = 100;
+/// How many round trips are kept.
+pub const RTT_HISTORY: usize = 24;
 
 /// Where someone stopped reading a conversation.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -2067,6 +2069,8 @@ pub struct AppState {
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
     pub rtt_ms: Option<u32>,
+    /// The latest round trips to this host in milliseconds, oldest first.
+    pub rtt_history: VecDeque<u32>,
     pub daemon_status: Option<DaemonStatus>,
     /// `None` until the daemon has answered.
     pub daemon_config: Option<DaemonConfig>,
@@ -2349,6 +2353,7 @@ impl AppState {
             daemon_url,
             daemon_password,
             rtt_ms: None,
+            rtt_history: VecDeque::new(),
             daemon_status: None,
             daemon_config: None,
             daemon_drafts: Default::default(),
@@ -4067,6 +4072,10 @@ impl AppState {
                 }
                 DaemonEvent::RttMs(ms) => {
                     self.rtt_ms = Some(ms);
+                    if self.rtt_history.len() >= RTT_HISTORY {
+                        self.rtt_history.pop_front();
+                    }
+                    self.rtt_history.push_back(ms);
                     // The plugin announces no account changes, so ask at each ping.
                     self.refresh_subscriptions();
                 }
@@ -6727,6 +6736,8 @@ impl AppState {
 
     pub fn clear_host_state(&mut self) {
         self.arena.disconnected();
+        self.rtt_ms = None;
+        self.rtt_history.clear();
         self.agent_data.reset_host();
         self.budget_notices = Default::default();
         self.workspaces.clear();

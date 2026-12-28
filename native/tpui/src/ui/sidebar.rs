@@ -8,6 +8,7 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
+use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
@@ -19,7 +20,7 @@ use crate::ui::widgets::{
     paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
     select,
 };
-use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 /// Height of the bar at the top of every panel, its bottom rule included.
@@ -1796,7 +1797,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         StrokeKind::Inside,
     );
 
-    show_footer_help(
+    help::show_button(
         ui,
         state,
         p,
@@ -1897,101 +1898,6 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(host), |ui| {
         show_host_select(ui, state, p, host.width());
-    });
-}
-
-fn show_footer_help(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
-    let id = ui.scope_id().with("help");
-    let popup_id = id.with("popup");
-    let button = IconButton::new(Icon::CircleQuestionMark, "")
-        .small()
-        .active(egui::Popup::is_id_open(ui.ctx(), popup_id))
-        .show_at(ui, p, center, id);
-    button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Help and diagnostics")
-    });
-    crate::render_cache::record_tooltip_rect(button.interact_rect);
-
-    let popup = egui::Popup::menu(&button)
-        .id(popup_id)
-        .align(egui::RectAlign::TOP_START)
-        .gap(6.0)
-        .show(|ui| {
-            show_help_summary(ui, state, p);
-            menu_separator(ui, p);
-            let timing = MenuRow {
-                label: "Frame timing overlay",
-                selected: state.config.show_fps_hud,
-                ..Default::default()
-            };
-            if menu_row(ui, p, timing).clicked() {
-                state.config.show_fps_hud = !state.config.show_fps_hud;
-                state.frame_stats.show_hud = state.config.show_fps_hud;
-                state.config.save();
-            }
-            for (label, url) in [
-                ("Paseo documentation", "https://paseo.sh/docs"),
-                (
-                    "Report a tpui issue",
-                    "https://github.com/maci0/turbopaseo/issues",
-                ),
-            ] {
-                let row = MenuRow { label, ..Default::default() };
-                if menu_row(ui, p, row).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
-            }
-        });
-    if popup.is_none() && button.contains_pointer() {
-        button.on_hover_ui(|ui| show_help_summary(ui, state, p));
-    }
-}
-
-pub(super) fn show_help_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
-    egui::Frame::new().inner_margin(8).show(ui, |ui| {
-        ui.label(
-            RichText::new("Help and diagnostics")
-                .font(ui_font(Weight::SemiBold, 13.0))
-                .color(p.foreground),
-        );
-        ui.add_space(4.0);
-        egui::Grid::new("help_summary")
-            .spacing(Vec2::new(16.0, 4.0))
-            .show(ui, |ui| {
-                let mut row = |label: &str, value: &str| {
-                    ui.label(muted(p, label));
-                    ui.label(
-                        RichText::new(value)
-                            .font(ui_font(Weight::Regular, 12.0))
-                            .color(p.foreground),
-                    );
-                    ui.end_row();
-                };
-                row("tpui", concat!("v", env!("CARGO_PKG_VERSION")));
-                match &state.connection {
-                    ConnectionState::Connected(info) => {
-                        let host = if info.hostname.is_empty() { "local" } else { &info.hostname };
-                        let daemon = if info.version.is_empty() { "Connected" } else { &info.version };
-                        row("Host", host);
-                        row("Paseo daemon", daemon);
-                        let protocol = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
-                            0 => "Paseo".to_owned(),
-                            version => format!("TP{version}"),
-                        };
-                        row("Network protocol", &protocol);
-                        if let Some(rtt) = state.rtt_ms {
-                            row("Latency", &format!("{rtt} ms"));
-                        }
-                    }
-                    ConnectionState::Connecting(_) => row("Paseo daemon", "Connecting"),
-                    ConnectionState::Disconnected(_) => row("Paseo daemon", "Offline"),
-                }
-                row("Workspaces", &state.workspaces.len().to_string());
-                row(
-                    "Layout time",
-                    &format!("{:.2} ms", state.frame_stats.ema_cpu_us / 1_000.0),
-                );
-            });
     });
 }
 
