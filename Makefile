@@ -328,7 +328,7 @@ porffor-worker: porffor-build porffor-terminal-worker $(PORFFOR_SPEECH_TARGET)
 .PHONY: porffor-plugin-runtime
 porffor-plugin-runtime: PLUGIN_RUNTIME := $(BUILD_DIR)/porffor/plugin-runtime
 porffor-plugin-runtime: PLUGIN_RUNTIME_NATIVE := $(BUILD_DIR_NATIVE)/porffor/plugin-runtime
-porffor-plugin-runtime: PORFFOR_DEPS_NATIVE := $(if $(EXE),$(shell cygpath -m "$(HOME)"),$(HOME))/.cache/porffor/deps
+porffor-plugin-runtime: PORFFOR_DEPS_NATIVE := $(if $(EXE),$(shell cygpath -m "$(USERPROFILE)"),$(HOME))/.cache/porffor/deps
 porffor-plugin-runtime: porffor-build
 	$(NODE) "$(PASEO)/packages/server/scripts/build-plugin-runtime.mjs" --outdir "$(PLUGIN_RUNTIME_NATIVE)" \
 	  --porffor-deps "$(PORFFOR_DEPS_NATIVE)" --revision "$(PORFFOR_KEY)"

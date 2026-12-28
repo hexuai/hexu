@@ -1338,10 +1338,25 @@ index e382f37..3f8bece 100644
    const stop = () => {
      uv.readStop(stdin._handle);
 diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
-index a95e669..d675867 100644
+index a95e669..782e618 100644
 --- a/runtime/node/internal/uv.js
 +++ b/runtime/node/internal/uv.js
-@@ -653,9 +653,10 @@ export const setTypeOfService = (handle, tos) => {
+@@ -486,12 +486,14 @@ export const ttySetRaw = (handle, raw) => {
+   if (!restores) {
+     restores = 1;
+     atexit(porf_uv_tty_restore);
++#ifndef _WIN32
+     const i32 signals[] = { SIGINT, SIGTERM };
+     for (i32 i = 0; i < 2; i++) {
+       struct sigaction current;
+       sigaction(signals[i], NULL, &current);
+       if (current.sa_handler == SIG_DFL) signal(signals[i], porf_uv_tty_killed);
+     }
++#endif
+   }
+   ${err} = uv_tty_set_mode(&PORF_UV_H(${handle})->h.tty, porf_jv_val(${raw}) != 0 ? UV_TTY_MODE_RAW : UV_TTY_MODE_NORMAL);
+ }`;
+@@ -653,9 +655,10 @@ export const setTypeOfService = (handle, tos) => {
    socklen_t len = sizeof(addr);
    const i32 v = (i32)porf_jv_val(${tos});
    ${err} = uv_fileno(&PORF_UV_H(${handle})->h.handle, &fd);
@@ -1355,7 +1370,7 @@ index a95e669..d675867 100644
      if (${err}) ${err} = -errno;
    }
  }`;
-@@ -712,7 +713,16 @@ export const tcpOpen = (handle, fd) => {
+@@ -712,7 +715,16 @@ export const tcpOpen = (handle, fd) => {
  export const guessHandle = fd => {
    let out;
    Porffor.c`{
