@@ -2174,29 +2174,22 @@ impl AppState {
         for ev in events {
             match ev {
                 crate::browser::BrowserEvent::TabsChanged(tabs) => {
-                    let prev_ids: HashSet<&str> = self
-                        .browser
-                        .tabs
-                        .iter()
-                        .map(|t| t.browser_id.as_str())
-                        .collect();
-                    let newly_added = tabs
-                        .iter()
-                        .rev()
-                        .find(|t| !prev_ids.contains(t.browser_id.as_str()))
-                        .map(|t| t.browser_id.clone());
                     let existing_selected = self
                         .browser
                         .selected_tab_id
                         .as_ref()
                         .filter(|id| tabs.iter().any(|t| &t.browser_id == *id))
                         .cloned();
-                    self.browser.selected_tab_id = newly_added
-                        .or(existing_selected)
+                    self.browser.selected_tab_id = existing_selected
                         .or_else(|| tabs.last().map(|t| t.browser_id.clone()));
                     let live: HashSet<&str> = tabs.iter().map(|t| t.browser_id.as_str()).collect();
                     self.browser.textures.retain(|k, _| live.contains(k.as_str()));
                     self.browser.tabs = tabs;
+                }
+                crate::browser::BrowserEvent::TabActivated(id) => {
+                    if self.browser.tabs.iter().any(|tab| tab.browser_id == id) {
+                        self.browser.selected_tab_id = Some(id);
+                    }
                 }
                 crate::browser::BrowserEvent::Frame(frame) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied(

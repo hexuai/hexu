@@ -71,6 +71,7 @@ pub struct BrowserFrame {
 #[derive(Clone, Debug)]
 pub enum BrowserEvent {
     TabsChanged(Vec<BrowserTabSummary>),
+    TabActivated(String),
     Frame(BrowserFrame),
     Status {
         binary: Option<String>,
@@ -1197,6 +1198,9 @@ impl Engine {
             self.set_screencast(Some(browser_id.clone())).await;
         }
         self.emit_tabs();
+        if activate {
+            self.emit(BrowserEvent::TabActivated(browser_id.clone()));
+        }
         Ok(browser_id)
     }
 

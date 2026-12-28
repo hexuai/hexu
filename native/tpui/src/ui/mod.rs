@@ -1689,6 +1689,33 @@ mod tests {
         assert_eq!(state.explorer.preview_path.as_deref(), Some("notes.txt"));
     }
 
+    #[test]
+    fn browser_automation_tabs_preserve_workspace_view_and_browser_selection() {
+        use crate::browser::{BrowserEvent, BrowserTabSummary};
+
+        let (ctx, mut state) = test_ctx_and_state();
+        let (events, receiver) = crossbeam_channel::unbounded();
+        state.attach_browser(None, Some(receiver));
+        let tab = |id: &str| BrowserTabSummary {
+            browser_id: id.into(),
+            ..BrowserTabSummary::default()
+        };
+
+        events.send(BrowserEvent::TabsChanged(vec![tab("first")])).unwrap();
+        state.poll_browser_events(&ctx);
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        state.open_browser_view();
+        events.send(BrowserEvent::TabsChanged(vec![tab("first"), tab("background")])).unwrap();
+        state.poll_browser_events(&ctx);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("first"));
+        assert_eq!(state.browser.tabs.len(), 2);
+
+        events.send(BrowserEvent::TabActivated("background".into())).unwrap();
+        state.poll_browser_events(&ctx);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("background"));
+    }
+
     fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
