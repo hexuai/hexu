@@ -1,4 +1,5 @@
 use crate::icons::Icon;
+use egui::emath::GuiRounding;
 use crate::markdown::{
     BlockKind, CachedMarkdown, InlineSpan, ListMarker, MdStyle, TableCell, code_area,
     highlighted_source,
@@ -264,14 +265,18 @@ impl egui::load::ImageLoader for LazySvgLoader {
     fn byte_size(&self) -> usize {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).bytes
     }
+
+    fn has_pending(&self) -> bool {
+        !self.cache.lock().unwrap_or_else(|e| e.into_inner()).pending.is_empty()
+    }
 }
 
 /// Installs raster and lazy-font SVG image loaders without scanning system fonts on startup.
 pub fn install_fast_image_loaders(ctx: &egui::Context) {
+    egui_extras::install_image_loaders(ctx);
     if !ctx.is_loader_installed(LazySvgLoader::ID) {
         ctx.add_image_loader(Arc::new(LazySvgLoader::new()));
     }
-    egui_extras::install_image_loaders(ctx);
 }
 
 #[derive(Clone, Default)]
@@ -1551,6 +1556,32 @@ mod tests {
             image_pixels(&ctx, "bytes://lazy-plain.svg", Some(&plain_svg)).expect("plain svg loads");
         assert_eq!((w, h), (8, 8));
         assert_eq!(rgba[..4], [0x11, 0x22, 0x33, 0xff]);
+    }
+
+    #[test]
+    fn fitted_svg_loads_in_background_with_original_layout_size() {
+        let ctx = egui::Context::default();
+        install_fast_image_loaders(&ctx);
+        let uri = "bytes://fitted.svg";
+        ctx.include_bytes(
+            uri,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"/>"#.as_slice(),
+        );
+        let hint = SizeHint::Size {
+            width: 40,
+            height: 40,
+            maintain_aspect_ratio: true,
+        };
+        assert!(matches!(ctx.try_load_image(uri, hint), Ok(ImagePoll::Pending { .. })));
+        let image = (0..200).find_map(|_| match ctx.try_load_image(uri, hint).unwrap() {
+            ImagePoll::Ready { image } => Some(image),
+            ImagePoll::Pending { .. } => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                None
+            }
+        }).expect("background raster completes");
+        assert_eq!(image.size(), [40, 20]);
+        assert_eq!(image.source_size(), vec2(12.0, 6.0));
     }
 
     #[test]
