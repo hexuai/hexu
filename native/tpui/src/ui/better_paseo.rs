@@ -2,6 +2,7 @@
 //! and Kanban Tasks board with details sidebar and keyboard navigation.
 
 use crate::client::UiCommand;
+use crate::compaction;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::MdStyle;
 use crate::protocol::{
@@ -28,7 +29,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
     copy_button, elided_galley,
     empty_state, hairline, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
-    paint_file_icon, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text, painted_fill,
+    paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
     single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley,
 };
@@ -1892,7 +1893,11 @@ fn task_card(
         ui.painter().rect_filled(track, 1.0, p.foreground.gamma_multiply(0.07));
         let fill_w = (track.width() * ratio).clamp(2.0, track.width());
         let bar = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
-        ui.painter().rect_filled(bar, 1.0, context_bar_color(ratio, p));
+        let full = compaction::fullness(snap).unwrap_or(ratio);
+        ui.painter().rect_filled(bar, 1.0, context_bar_color(full, p));
+        if let Some(at) = compaction::mark(snap) {
+            paint_meter_mark(ui.painter(), p, track, at);
+        }
     }
     (rect, action)
 }
@@ -2013,7 +2018,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                     ];
                     if facts.iter().any(|(_, value)| value.is_some()) {
                         details_heading(ui, p, "Tokens", |_| {});
-                        show_token_meters(ui, p, usage);
+                        show_token_meters(ui, p, snap, usage);
                         show_facts(ui, p, facts);
                     }
                 }
@@ -2099,7 +2104,7 @@ fn context_window_ratio(usage: &crate::protocol::AgentUsage) -> Option<f32> {
     Some((used as f64 / max as f64).clamp(0.0, 1.0) as f32)
 }
 
-/// Colour that escalates as context approaches its limit.
+/// Colour that escalates as the context approaches the point where it compacts.
 fn context_bar_color(ratio: f32, p: &Palette) -> Color32 {
     if ratio >= 0.90 {
         p.status_danger
@@ -2306,7 +2311,12 @@ fn show_board_shortcuts(ui: &mut Ui, p: &Palette) {
 }
 
 /// Visual context-window gauge and prompt-cache mix bar inside Task Details.
-fn show_token_meters(ui: &mut Ui, p: &Palette, usage: &crate::protocol::AgentUsage) {
+fn show_token_meters(
+    ui: &mut Ui,
+    p: &Palette,
+    agent: &crate::protocol::AgentSnapshot,
+    usage: &crate::protocol::AgentUsage,
+) {
     let width = ui.available_width();
     if width < 80.0 {
         return;
@@ -2325,9 +2335,17 @@ fn show_token_meters(ui: &mut Ui, p: &Palette, usage: &crate::protocol::AgentUsa
         if ratio > 0.0 {
             let fill_w = (track.width() * ratio).clamp(3.0, track.width());
             let bar = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
-            ui.painter().rect_filled(bar, 2.5, context_bar_color(ratio, p));
+            let full = compaction::fullness(agent).unwrap_or(ratio);
+            ui.painter().rect_filled(bar, 2.5, context_bar_color(full, p));
         }
-        let tip = format!("Context window: {} of {} tokens", format_tokens(used), format_tokens(max));
+        let mut tip = format!("Context window: {} of {} tokens", format_tokens(used), format_tokens(max));
+        if let Some(at) = compaction::mark(agent) {
+            paint_meter_mark(ui.painter(), p, track, at);
+        }
+        if let Some(point) = compaction::point(agent) {
+            tip += ". ";
+            tip += &point.describe(used, format_tokens);
+        }
         tooltip(resp, p, &tip, None);
         ui.add_space(6.0);
     }

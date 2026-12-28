@@ -1,10 +1,10 @@
 //! A card beside the conversation, where the window is wide enough for one: the workspace's
 //! changes, the context used, the tasks and the subagents of the agent on screen.
 
-use crate::compaction::{self, Point};
+use crate::compaction;
 use crate::icons::Icon;
 use crate::protocol::AgentUsage;
-use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count};
+use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, latest_todos, usage_tone};
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
@@ -15,9 +15,12 @@ use crate::ui::widgets::{
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
+use std::time::Duration;
 
 const WIDTH: f32 = 272.0;
 const MARGIN: f32 = 12.0;
+/// A compaction that is further away is only marked on the bar.
+const SOON: Duration = Duration::from_secs(3600);
 /// Tasks and subagents listed at once.
 const LISTED: usize = 6;
 
@@ -134,18 +137,24 @@ fn show_sections(
     {
         menu_separator(ui, p);
         let share = used as f32 / most as f32;
-        let rect = heading(ui, p, "Context", &format!("{:.0}%", share * 100.0));
-        let tone = usage_tone(f64::from(share) * 100.0);
+        let soon = state.compacting.time_left(agent).filter(|left| *left < SOON);
+        let mut figure = format!("{:.0}%", share * 100.0);
+        if let Some(left) = soon {
+            let minutes = (left.as_secs() / 60).max(1).cast_signed();
+            figure = format!("compacts in ~{} \u{b7} {figure}", format_duration_secs(minutes * 60));
+        }
+        let rect = heading(ui, p, "Context", &figure);
+        let tone = usage_tone(f64::from(compaction::fullness(agent).unwrap_or(share)) * 100.0);
         let color = tone.map_or(p.meter(), |tone| tone.fill(p));
         let bar = meter(ui, p, share, color);
         let tokens = |count: u64| format_compact_count(usize::try_from(count).unwrap_or(usize::MAX));
         let mut tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
+        if let Some(at) = compaction::mark(agent) {
+            paint_meter_mark(ui.painter(), p, bar, at);
+        }
         if let Some(point) = compaction::point(agent) {
-            paint_meter_mark(ui.painter(), p, bar, point.tokens() as f32 / most as f32);
-            tip += &match point {
-                Point::Seen(at) => format!(". This model last compacted at {}", tokens(at)),
-                Point::Default(at) => format!(". Compacts at about {} by default", tokens(at)),
-            };
+            tip += ". ";
+            tip += &point.describe(used, tokens);
         }
         let resp = ui.interact(rect.union(bar), ui.scope_id().with("context"), Sense::hover());
         tooltip(resp, p, &tip, None);

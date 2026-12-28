@@ -2308,7 +2308,7 @@ pub struct AppState {
     pub remote_resources: RemoteResourcesState,
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
-    compacting: compaction::Compacting,
+    pub compacting: compaction::Compacting,
     /// CPU use, in percent of one core, of the agents that keep the processor busy.
     pub busy_agents: HashMap<String, f32>,
     /// CPU use, in percent of one core, rolled up per workspace.
@@ -4022,6 +4022,7 @@ impl AppState {
         max_events: usize,
     ) -> bool {
         let mut had_local = self.poll_local_diff_events(ctx) | self.poll_timeline_cache(ctx, max_budget);
+        self.compacting.learn();
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
             return had_local;
         };
@@ -4309,6 +4310,9 @@ impl AppState {
                     self.agents.clear();
                     // What the contexts did while disconnected is unknown.
                     self.compacting = compaction::Compacting::default();
+                    if let ConnectionState::Connected(info) = &self.connection {
+                        self.compacting.read(&info.server_id, ctx);
+                    }
                     for (snap, proj) in list {
                         if snap.archived_at.is_some() {
                             continue;
@@ -4599,7 +4603,7 @@ impl AppState {
                     {
                         for row in &page.entries {
                             agents_dirty |= note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp);
-                            compaction::note_past(&entry.snapshot, &row.item, &row.timestamp);
+                            compaction::note_past(&entry.snapshot, &row.provider, &row.item, &row.timestamp);
                         }
                     }
                     if !page.is_older && !page.entries.is_empty() {
@@ -11369,6 +11373,7 @@ mod tests {
             events.send(DaemonEvent::TimelineStreamItem { agent_id: "a".into(), live }).unwrap();
         }
         let entry = serde_json::from_value(json!({
+            "provider": "claude",
             "item": {"type": "compaction", "status": "completed", "trigger": "auto", "preTokens": 167_000},
             "timestamp": "2026-12-28T10:00:00Z", "seqStart": 1, "seqEnd": 1
         }))

@@ -1949,7 +1949,8 @@ fn paint_tab_preview_card(
     if let Some((used, most)) = context {
         y += 6.0;
         let share = (used as f32 / most as f32).clamp(0.0, 1.0);
-        let fill_color = usage_tone(f64::from(share) * 100.0)
+        let full = compaction::fullness(&entry.snapshot).unwrap_or(share);
+        let fill_color = usage_tone(f64::from(full) * 100.0)
             .map_or(p.meter(), |tone| tone.fill(p));
         let tokens = |n: u64| format_compact_count(usize::try_from(n).unwrap_or(usize::MAX));
         let label = format!("{}% · {} / {}", (share * 100.0).round() as u32, tokens(used), tokens(most));
@@ -1973,8 +1974,8 @@ fn paint_tab_preview_card(
             let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(4.0));
             painter.rect_filled(filled, CornerRadius::same(2), fill_color);
         }
-        if let Some(point) = compaction::point(&entry.snapshot) {
-            paint_meter_mark(&painter, p, bar, point.tokens() as f32 / most as f32);
+        if let Some(at) = compaction::mark(&entry.snapshot) {
+            paint_meter_mark(&painter, p, bar, at);
         }
         y += 18.0;
     }

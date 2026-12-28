@@ -1,11 +1,19 @@
 //! How full the context of a model gets before it compacts by itself, which the context bars mark.
 //! Daemons do not report the limit, and it depends on the provider's settings, so it is learned from
-//! the compactions of any agent with that model. Until then it is the provider's default.
+//! the compactions of any agent with that model, those in the history of a daemon on this computer
+//! included. Until then it is the provider's default.
 
 use crate::protocol::{AgentSnapshot, TimelineItem};
+use crate::scratch::History;
 use crate::session::{recall, remember};
+use crossbeam_channel::{Receiver, TryRecvError};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Growth over less time than this says little about the pace.
+const LEAST_PACE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Compacted {
@@ -15,7 +23,11 @@ struct Compacted {
 }
 
 fn key(agent: &AgentSnapshot) -> String {
-    format!("compacted/{}/{}", agent.provider, agent.model.as_deref().unwrap_or_default())
+    key_of(&agent.provider, agent.model.as_deref())
+}
+
+fn key_of(provider: &str, model: Option<&str>) -> String {
+    format!("compacted/{provider}/{}", model.unwrap_or_default())
 }
 
 fn used(agent: &AgentSnapshot) -> Option<u64> {
@@ -41,6 +53,19 @@ impl Point {
             Self::Seen(tokens) | Self::Default(tokens) => tokens,
         }
     }
+
+    /// Says where it is and how much fits before it, for a context that holds `used`. `count` writes
+    /// a number of tokens.
+    pub fn describe(self, used: u64, count: impl Fn(u64) -> String) -> String {
+        let text = match self {
+            Self::Seen(at) => format!("This model last compacted at {}", count(at)),
+            Self::Default(at) => format!("Compacts at about {} by default", count(at)),
+        };
+        match self.tokens().saturating_sub(used) {
+            0 => text,
+            left => format!("{text}, {} from now", count(left)),
+        }
+    }
 }
 
 /// Where the model of `agent` compacts by itself, unless that is outside its context window.
@@ -52,12 +77,36 @@ pub fn point(agent: &AgentSnapshot) -> Option<Point> {
         .filter(|point| point.tokens() <= window)
 }
 
+/// How full the context is, from 0 to 1, where 1 is the point at which it compacts. Without a known
+/// point it is the end of the window.
+pub fn fullness(agent: &AgentSnapshot) -> Option<f32> {
+    let end = point(agent).map(Point::tokens).or_else(|| window(agent)).filter(|end| *end > 0)?;
+    Some((used(agent)? as f64 / end as f64).min(1.0) as f32)
+}
+
+/// Where the context compacts as a part of its window, from 0 to 1.
+pub fn mark(agent: &AgentSnapshot) -> Option<f32> {
+    let point = point(agent)?;
+    Some((point.tokens() as f64 / window(agent)? as f64) as f32)
+}
+
 /// The limit a provider starts with. Claude's depends on the model and the account, so it has none.
 fn default_tokens(provider: &str, window: u64) -> Option<u64> {
     let reserve = match provider {
+        // A fixed limit, which its smaller windows end before.
+        "antigravity" => window.checked_sub(512_000).filter(|reserve| *reserve > 0)?,
         // It compacts at 90% of the window and reports 95% of it.
         "codex" => window / 19,
+        "copilot" => window / 5,
+        "cursor" => window / 10,
+        // At 90% of what its answer and a margin leave.
+        "glm-acp-agent" => {
+            let room = window.checked_sub(32_768 + (window / 20).max(4_096))?;
+            window - room * 9 / 10
+        }
         "grok" => window * 15 / 100,
+        // At 80%, or sooner when its answer needs the room.
+        "microagent" => (window / 5).max((window / 2).min(65_536) + (window / 100).min(16_384)),
         "opencode" => (window * 15 / 100).max(16_000),
         "omp" => (window * 15 / 100).max(16_384),
         "pi" => 16_384,
@@ -66,28 +115,67 @@ fn default_tokens(provider: &str, window: u64) -> Option<u64> {
     window.checked_sub(reserve)
 }
 
-fn keep(agent: &AgentSnapshot, tokens: u64, timestamp: &str) {
+fn keep(key: &str, tokens: u64, timestamp: &str) {
     let Ok(at) = timestamp.parse::<jiff::Timestamp>().map(jiff::Timestamp::as_second) else {
         return;
     };
-    let key = key(agent);
-    if tokens > 0 && recall::<Compacted>(&key).is_none_or(|last| last.at <= at) {
-        remember(&key, Compacted { tokens, at });
+    if tokens > 0 && recall::<Compacted>(key).is_none_or(|last| last.at <= at) {
+        remember(key, Compacted { tokens, at });
     }
 }
 
 /// Learns from an entry of the history, which has the tokens only if the provider reports them.
-pub fn note_past(agent: &AgentSnapshot, item: &TimelineItem, timestamp: &str) {
+/// `provider` wrote the entry, which is not the agent's own if it was switched since.
+pub fn note_past(agent: &AgentSnapshot, provider: &str, item: &TimelineItem, timestamp: &str) {
     if let TimelineItem::Compaction { trigger, pre_tokens: Some(tokens), .. } = item
         && trigger.as_deref() == Some("auto")
+        && provider == agent.provider
     {
-        keep(agent, *tokens, timestamp);
+        keep(&key(agent), *tokens, timestamp);
     }
+}
+
+/// An automatic compaction in the daemon's history.
+struct Past {
+    key: String,
+    tokens: u64,
+    timestamp: String,
+}
+
+/// The last automatic compaction of every agent that still has the provider it had then.
+fn read_past(db: &Connection) -> rusqlite::Result<Vec<Past>> {
+    // The order of the joins matters: few agents have compacted, and their records are large.
+    let mut query = db.prepare(
+        "SELECT json_extract(a.record, '$.provider'),
+                json_extract(a.record, '$.config.model'),
+                json_extract(r.row, '$.item.preTokens'),
+                json_extract(r.row, '$.timestamp')
+         FROM timeline_scopes s
+         CROSS JOIN timeline_rows r ON r.rowid = (
+             SELECT rowid FROM timeline_rows
+             WHERE scope_id = s.id AND item_type = 'compaction' AND retired_by IS NULL
+                 AND json_extract(row, '$.item.trigger') = 'auto'
+                 AND json_extract(row, '$.item.preTokens') > 0
+             ORDER BY seq_start DESC LIMIT 1)
+         CROSS JOIN agent_catalog_records a ON a.id = s.agent_id
+         WHERE s.subagent_id IS NULL
+             AND json_extract(r.row, '$.provider') = json_extract(a.record, '$.provider')",
+    )?;
+    let rows = query.query_map([], |row| {
+        let (provider, model): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+        let tokens = row.get::<_, i64>(2)?.cast_unsigned();
+        Ok(Past { key: key_of(&provider, model.as_deref()), tokens, timestamp: row.get(3)? })
+    })?;
+    rows.collect()
 }
 
 /// The context use an agent last reported.
 struct Reported {
+    /// Of the model that reported it.
+    key: String,
     used: u64,
+    /// The context use when it began to grow without a break, and when that was.
+    from: (u64, Instant),
     /// When the user's last message was sent.
     message: Option<String>,
     /// Whether the context has grown since that message.
@@ -100,9 +188,60 @@ pub struct Compacting {
     /// The tokens in the context of those that are compacting when they began.
     started: HashMap<String, u64>,
     reported: HashMap<String, Reported>,
+    /// What a thread reads from the history.
+    past: Option<Receiver<Vec<Past>>>,
+}
+
+/// How long until the context reaches `limit` if it keeps growing as it did over `passed`.
+fn time_left(from: u64, used: u64, limit: u64, passed: Duration) -> Option<Duration> {
+    let grown = used.checked_sub(from).filter(|grown| *grown > 0)?;
+    let left = limit.checked_sub(used)?;
+    (passed >= LEAST_PACE).then(|| passed.mul_f64(left as f64 / grown as f64))
 }
 
 impl Compacting {
+    /// Starts to read the compactions in the history of the daemon `server`, if it is on this computer.
+    pub fn read(&mut self, server: &str, ctx: &egui::Context) {
+        let (tx, past) = crossbeam_channel::bounded(1);
+        let (server, ctx) = (server.to_owned(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("paseo-compactions".into()).spawn(move || {
+            let Ok(history) = History::open(Some(&server)) else {
+                return;
+            };
+            match read_past(&history.db) {
+                Ok(list) => {
+                    let _ = tx.send(list);
+                    ctx.request_repaint();
+                }
+                Err(error) => log::warn!("cannot read past compactions: {error}"),
+            }
+        });
+        match spawned {
+            Ok(_) => self.past = Some(past),
+            Err(error) => log::warn!("cannot read past compactions: {error}"),
+        }
+    }
+
+    /// Learns from the history once it was read.
+    pub fn learn(&mut self) {
+        let Some(past) = &self.past else {
+            return;
+        };
+        match past.try_recv() {
+            Ok(list) => list.iter().for_each(|past| keep(&past.key, past.tokens, &past.timestamp)),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.past = None;
+    }
+
+    /// How long until a working agent compacts, if its context keeps growing as it did since the
+    /// user's last message or the last compaction.
+    pub fn time_left(&self, agent: &AgentSnapshot) -> Option<Duration> {
+        let (from, since) = self.reported.get(&agent.id).filter(|_| agent.is_running())?.from;
+        time_left(from, used(agent)?, point(agent)?.tokens(), since.elapsed())
+    }
+
     /// Learns from the context use of any agent, open or not. Many providers do not say that they
     /// compact, but the context then drops to less than half in the middle of a run. When the user
     /// asks for it, or clears the context, it drops without having grown since the message.
@@ -110,22 +249,26 @@ impl Compacting {
         let Some(used) = used(agent).filter(|used| *used > 0) else {
             return;
         };
-        let Some(last) = self.reported.get_mut(&agent.id) else {
+        let (key, from) = (key(agent), (used, Instant::now()));
+        let Some(last) = self.reported.get_mut(&agent.id).filter(|last| last.key == key) else {
             let message = agent.last_user_message_at.clone();
-            self.reported.insert(agent.id.clone(), Reported { used, message, has_grown: false });
+            self.reported.insert(agent.id.clone(), Reported { key, used, from, message, has_grown: false });
             return;
         };
         if last.message != agent.last_user_message_at {
             last.message.clone_from(&agent.last_user_message_at);
-            last.has_grown = false;
+            (last.from, last.has_grown) = (from, false);
         }
         let before = std::mem::replace(&mut last.used, used);
+        if used < before {
+            last.from = from;
+        }
         if used > before {
             last.has_grown = true;
         } else if used < before / 2 {
             let is_full = window(agent).is_some_and(|window| before >= window / 5);
             if std::mem::take(&mut last.has_grown) && is_full && agent.is_running() {
-                keep(agent, before, agent.updated_at.as_deref().unwrap_or_default());
+                keep(&key, before, agent.updated_at.as_deref().unwrap_or_default());
             }
         }
     }
@@ -148,7 +291,7 @@ impl Compacting {
         if let Some(tokens) = pre_tokens.or(before)
             && !is_manual
         {
-            keep(agent, tokens, timestamp);
+            keep(&key(agent), tokens, timestamp);
         }
     }
 }
@@ -190,12 +333,95 @@ mod tests {
     fn reported_tokens_apply_to_every_agent_of_the_model_and_the_newest_count() {
         let one = agent("one", "claude", "opus", 0);
         let auto = |tokens| compaction(json!({"trigger": "auto", "preTokens": tokens}));
-        note_past(&one, &auto(367_000), "2026-12-28T10:00:00Z");
-        note_past(&one, &auto(150_000), "2026-12-01T10:00:00Z");
-        note_past(&one, &compaction(json!({"trigger": "manual", "preTokens": 9})), "2026-12-29T10:00:00Z");
+        let manual = compaction(json!({"trigger": "manual", "preTokens": 9}));
+        note_past(&one, "claude", &auto(367_000), "2026-12-28T10:00:00Z");
+        note_past(&one, "claude", &auto(150_000), "2026-12-01T10:00:00Z");
+        note_past(&one, "claude", &manual, "2026-12-29T10:00:00Z");
         assert_eq!(seen(&agent("two", "claude", "opus", 0)), Some(367_000));
         assert_eq!(seen(&agent("two", "claude", "haiku", 0)), None);
         assert_eq!(seen(&agent("two", "pi", "opus", 0)), None);
+        // Written before the agent was switched to Codex.
+        note_past(&agent("one", "codex", "sol", 0), "claude", &auto(367_000), "2026-12-28T10:00:00Z");
+        assert_eq!(seen(&agent("two", "codex", "sol", 0)), None);
+    }
+
+    #[test]
+    fn the_history_of_the_daemon_has_the_compactions_of_every_model() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE timeline_scopes (id INTEGER, agent_id TEXT, subagent_id TEXT);
+               CREATE TABLE timeline_rows
+                   (scope_id INTEGER, seq_start INTEGER, retired_by INTEGER, item_type TEXT, row TEXT);
+               CREATE TABLE agent_catalog_records (id TEXT, record TEXT);
+               INSERT INTO agent_catalog_records VALUES
+                   ('a', '{"provider": "claude", "config": {"model": "past-opus"}}'),
+                   ('b', '{"provider": "claude", "config": {"model": "past-haiku"}}'),
+                   ('c', '{"provider": "codex", "config": {"model": "past-sol"}}');
+               INSERT INTO timeline_scopes VALUES (1, 'a', NULL), (2, 'b', NULL), (3, 'c', NULL), (4, 'a', 'sub');"#,
+        )
+        .unwrap();
+        let add = |scope: i64, retired: Option<i64>, day: u32, item: serde_json::Value| {
+            let row = json!({"provider": "claude", "timestamp": format!("2026-12-{day}T10:00:00Z"), "item": item});
+            // The entries of a history are in the order of their days here.
+            db.execute(
+                "INSERT INTO timeline_rows VALUES (?1, ?2, ?3, 'compaction', ?4)",
+                (scope, day, retired, row.to_string()),
+            )
+            .unwrap();
+        };
+        let auto = |tokens: u64| json!({"trigger": "auto", "preTokens": tokens});
+        add(1, None, 20, auto(367_000));
+        add(1, None, 10, auto(150_000));
+        add(1, None, 21, json!({"trigger": "manual", "preTokens": 9}));
+        add(1, None, 22, json!({"status": "loading"}));
+        add(1, Some(5), 23, auto(8));
+        add(4, None, 24, auto(7));
+        add(2, None, 20, auto(180_000));
+        add(3, None, 20, auto(360_000));
+
+        let (tx, past) = crossbeam_channel::bounded(1);
+        tx.send(read_past(&db).unwrap()).unwrap();
+        let mut compacting = Compacting { past: Some(past), ..Default::default() };
+        compacting.learn();
+        assert!(compacting.past.is_none());
+        assert_eq!(seen(&agent("x", "claude", "past-opus", 0)), Some(367_000));
+        assert_eq!(seen(&agent("x", "claude", "past-haiku", 0)), Some(180_000));
+        // Claude wrote it, before the agent was switched.
+        assert_eq!(seen(&agent("x", "codex", "past-sol", 0)), None);
+    }
+
+    #[test]
+    fn the_context_is_full_where_it_compacts() {
+        let half = agent("a", "grok", "full", 425_000);
+        assert_eq!((fullness(&half), mark(&half)), (Some(0.5), Some(0.85)));
+        // Without a known point only the window counts.
+        let unknown = agent("a", "claude", "full", 500_000);
+        assert_eq!((fullness(&unknown), mark(&unknown)), (Some(0.5), None));
+        assert_eq!(fullness(&agent("a", "grok", "full", 900_000)), Some(1.0));
+    }
+
+    #[test]
+    fn the_pace_of_the_context_tells_when_it_compacts() {
+        let minutes = |count: u64| Duration::from_secs(count * 60);
+        assert_eq!(time_left(100_000, 200_000, 300_000, minutes(10)), Some(minutes(10)));
+        assert_eq!(time_left(100_000, 200_000, 250_000, minutes(10)), Some(minutes(5)));
+        assert_eq!(time_left(200_000, 200_000, 300_000, minutes(10)), None);
+        assert_eq!(time_left(100_000, 200_000, 150_000, minutes(10)), None);
+        assert_eq!(time_left(100_000, 200_000, 300_000, Duration::from_secs(5)), None);
+
+        // The pace starts over with a message, with a compaction and with another model.
+        let mut compacting = Compacting::default();
+        let mut from = |provider: &str, used: u64, message: &str| {
+            let mut agent = agent("a", provider, "pace", used);
+            agent.last_user_message_at = Some(message.to_owned());
+            compacting.observe(&agent);
+            compacting.reported["a"].from.0
+        };
+        assert_eq!(from("grok", 100_000, "1"), 100_000);
+        assert_eq!(from("grok", 300_000, "1"), 100_000);
+        assert_eq!(from("grok", 400_000, "2"), 400_000);
+        assert_eq!(from("grok", 50_000, "2"), 50_000);
+        assert_eq!(from("codex", 60_000, "2"), 60_000);
     }
 
     #[test]
@@ -275,13 +501,22 @@ mod tests {
         assert_eq!(limit("omp", 200_000), Some(170_000));
         assert_eq!(limit("pi", 200_000), Some(183_616));
         assert_eq!(limit("pi", 8_000), None);
+        assert_eq!(limit("antigravity", 1_048_576), Some(512_000));
+        assert_eq!(limit("antigravity", 512_000), None);
+        assert_eq!(limit("antigravity", 200_000), None);
+        assert_eq!(limit("copilot", 200_000), Some(160_000));
+        assert_eq!(limit("cursor", 200_000), Some(180_000));
+        assert_eq!(limit("glm-acp-agent", 200_000), Some(141_508));
+        assert_eq!(limit("glm-acp-agent", 32_000), None);
+        assert_eq!(limit("microagent", 1_000_000), Some(800_000));
+        assert_eq!(limit("microagent", 200_000), Some(132_464));
         assert_eq!(limit("claude", 200_000), None);
 
         let grok = agent("a", "grok", "new", 0);
         assert_eq!(point(&grok), Some(Point::Default(850_000)));
-        keep(&grok, 700_000, "2026-12-28T10:00:00Z");
+        keep(&key(&grok), 700_000, "2026-12-28T10:00:00Z");
         assert_eq!(point(&grok), Some(Point::Seen(700_000)));
-        keep(&grok, 1_200_000, "2026-12-28T11:00:00Z");
+        keep(&key(&grok), 1_200_000, "2026-12-28T11:00:00Z");
         assert_eq!(point(&grok), None);
     }
 }

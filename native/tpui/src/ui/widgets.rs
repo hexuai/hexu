@@ -936,7 +936,8 @@ pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color
 /// Marks a fraction of the bar `rect` of [`paint_meter`] with a small column across it.
 pub fn paint_meter_mark(painter: &egui::Painter, p: &Palette, rect: Rect, fraction: f32) {
     let x = rect.left() + rect.width() * fraction.clamp(0.0, 1.0);
-    let column = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(2.0, rect.height() + 6.0));
+    let height = rect.height() + (rect.height() * 2.0).min(4.0);
+    let column = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(2.0, height));
     painter.rect_filled(column, CornerRadius::same(1), p.foreground_muted);
 }
 

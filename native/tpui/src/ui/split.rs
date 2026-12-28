@@ -1,5 +1,6 @@
 //! Recursive horizontal and vertical split panes for viewing multiple agent tabs at once.
 
+use crate::compaction;
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
 use crate::state::AppState;
@@ -10,7 +11,7 @@ use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, cached_no_wrap_galley,
     context_menu, hover_fill, menu_row, menu_separator, muted, paint_hairline, paint_icon, paint_meter,
-    paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, tooltip,
+    paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, tooltip,
 };
 use egui::{
     Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
@@ -609,10 +610,14 @@ fn render_pane_header(
             let total_w = meter_w + 4.0 + pct_g.size().x;
             let meter_left = right - total_w - 2.0;
             if meter_left > rect.left() + 140.0 {
-                let tone = crate::ui::composer::usage_tone(f64::from(share) * 100.0);
+                let full = compaction::fullness(&entry.snapshot).unwrap_or(share);
+                let tone = crate::ui::composer::usage_tone(f64::from(full) * 100.0);
                 let color = tone.map_or(p.meter(), |t| t.fill(p));
                 let bar = Rect::from_min_size(Pos2::new(meter_left, cy - 1.5), Vec2::new(meter_w, 3.0));
                 paint_meter(ui, p, bar, share, color);
+                if let Some(at) = compaction::mark(&entry.snapshot) {
+                    paint_meter_mark(ui.painter(), p, bar, at);
+                }
                 ui.painter().galley(
                     Pos2::new(meter_left + meter_w + 4.0, cy - pct_g.size().y * 0.5),
                     pct_g,

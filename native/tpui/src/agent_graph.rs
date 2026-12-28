@@ -4,6 +4,7 @@
 //! Projects are star systems on a disc around the user. Layout happens on the disc (`x` and `z`),
 //! and `y` only lifts agents off it, so 2D is the same picture seen from above.
 
+use crate::compaction;
 use crate::protocol::{AgentStatus, TimelineCursor};
 use crate::state::AgentEntry;
 use egui::Color32;
@@ -474,6 +475,8 @@ pub struct Body {
     growth: Vec<(i64, u64)>,
     /// The part of the context window in use.
     pub context: Option<f32>,
+    /// Where in its window the context compacts.
+    pub compacts: Option<f32>,
     /// Background tasks that run.
     pub tasks: usize,
     pub seed: u32,
@@ -762,6 +765,7 @@ impl Galaxy {
                     updated: created,
                     growth: Vec::new(),
                     context: None,
+                    compacts: None,
                     tasks: 0,
                     seed,
                     depth: 0,
@@ -790,6 +794,7 @@ impl Galaxy {
             let since = |&(at, entries): &(i64, u64)| (at.max(body.created), entries);
             body.growth = read.map(|read| read.growth.iter().map(since).collect()).unwrap_or_default();
             body.context = window.zip(used).map(|(most, used)| (used as f32 / most as f32).min(1.0));
+            body.compacts = compaction::mark(snap);
             body.tasks = snap.background_tasks();
         }
         self.connect(agents, archived, histories);

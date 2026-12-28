@@ -16,7 +16,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::frame_stats::STRIP;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, cached_no_wrap_galley, elided_galley, hover_fill, menu_separator,
-    paint_cached_text, paint_icon, paint_meter, paint_truncated_text, segmented_control,
+    paint_cached_text, paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, segmented_control,
     truncated_galley,
 };
 use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, light, surface_of};
@@ -861,6 +861,13 @@ impl Scene<'_> {
                     (ring_width, light(tint, ring_clear * 0.95))
                 }));
             }
+            // A short bright piece where the context compacts.
+            if let Some(at) = body.compacts.filter(|at| (from..from + 0.5).contains(at)) {
+                let ends = (turn(at - 0.008), turn(at + 0.008));
+                canvas.beam(&self.orbit(body.at, ring_radius, ends.0, ends.1, 4, |_| {
+                    (ring_width * 2.2, light(Color32::WHITE, ring_clear))
+                }));
+            }
         };
         half_ring(canvas, 0.5);
 
@@ -1553,7 +1560,11 @@ impl Scene<'_> {
             figure(ui, "Context window", format!("{:.0}%", used * 100.0));
             let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, 8.0), Sense::hover());
             let color = galaxy.systems[body.system].color;
-            paint_meter(ui, &p, rect.with_max_y(rect.top() + 4.0), used, color);
+            let bar = rect.with_max_y(rect.top() + 4.0);
+            paint_meter(ui, &p, bar, used, color);
+            if let Some(at) = body.compacts {
+                paint_meter_mark(ui.painter(), &p, bar, at);
+            }
         }
     }
 
