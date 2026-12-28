@@ -1947,7 +1947,7 @@ fn show_footer_help(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
     }
 }
 
-fn show_help_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
+pub(super) fn show_help_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
     egui::Frame::new().inner_margin(8).show(ui, |ui| {
         ui.label(
             RichText::new("Help and diagnostics")
@@ -1974,6 +1974,11 @@ fn show_help_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
                         let daemon = if info.version.is_empty() { "Connected" } else { &info.version };
                         row("Host", host);
                         row("Paseo daemon", daemon);
+                        let protocol = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
+                            0 => "Paseo".to_owned(),
+                            version => format!("TP{version}"),
+                        };
+                        row("Network protocol", &protocol);
                         if let Some(rtt) = state.rtt_ms {
                             row("Latency", &format!("{rtt} ms"));
                         }

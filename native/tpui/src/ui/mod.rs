@@ -1949,6 +1949,29 @@ mod tests {
     }
 
     #[test]
+    fn help_names_the_network_protocol() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (advertised, name) in [(0, "Paseo"), (1, "TP1"), (3, "TP3")] {
+            let info = format!(r#"{{"features":{{"turbopaseo":{advertised}}}}}"#);
+            state.connection = ConnectionState::Connected(serde_json::from_str(&info).unwrap());
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| {
+                sidebar::show_help_summary(ui, &state, &state.palette);
+            });
+            out.textures_delta.clear();
+            let texts: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            let label = texts.iter().position(|text| *text == "Network protocol");
+            assert_eq!(label.map(|at| texts[at + 1]), Some(name), "{texts:?}");
+        }
+    }
+
+    #[test]
     fn escape_leaves_a_text_field_before_it_leaves_the_page() {
         let (ctx, mut state) = test_ctx_and_state();
         state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());
