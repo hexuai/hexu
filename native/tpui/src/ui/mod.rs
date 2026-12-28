@@ -574,7 +574,7 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 
     // The new-tab button follows the last tab and stays put once the tabs overflow.
-    let tabs_right = tabs::show_tabs(ui, state, p, left..=right - 32.0, cy);
+    let tabs_right = tabs::show_tabs(ui, state, p, bar, left..=right - 32.0, cy);
     let (new_tip, new_shortcut) = if state.selected_workspace_id.is_some() {
         ("New agent in workspace", "Ctrl+T")
     } else {
@@ -1813,6 +1813,43 @@ mod tests {
             run_pass(&ctx, &mut state, Vec::new());
         }
         assert!(offset() > 50.0, "{}", offset());
+    }
+
+    #[test]
+    fn a_wheel_over_the_tabs_works_on_the_whole_bar() {
+        let (ctx, mut state) = state_with_tabs(20);
+        let (_, page) = shapes_and_page(&mut state, &ctx);
+        let spots = [
+            ("top edge", Pos2::new(600.0, 1.0)),
+            ("under the tabs", Pos2::new(600.0, BAR_HEIGHT - 2.0)),
+            ("arrow", Pos2::new(page.left() + 21.0, 20.0)),
+            ("buttons after the tabs", Pos2::new(page.right() - 20.0, 20.0)),
+        ];
+        let offset = || crate::session::recall::<[f32; 2]>("scroll/tabs").map_or(0.0, |at| at[0]);
+        let mut wheel_at = |pos, lines| {
+            let before = offset();
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, lines),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            };
+            run_pass(&ctx, &mut state, vec![wheel]);
+            for _ in 0..30 {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            offset() - before
+        };
+        let over_tabs = wheel_at(Pos2::new(600.0, 20.0), -2.0);
+        assert!(over_tabs > 50.0, "{over_tabs}");
+        let moved = spots.map(|(spot, pos)| (spot, wheel_at(pos, -2.0), wheel_at(pos, 2.0)));
+        for (spot, down, up) in moved {
+            assert!((down - over_tabs).abs() < 1.0 && (up + over_tabs).abs() < 1.0, "{spot} of {moved:?}");
+        }
+        let below = wheel_at(Pos2::new(600.0, BAR_HEIGHT + 60.0), -2.0);
+        assert_eq!(below, 0.0, "a wheel over the page leaves the tabs alone");
     }
 
     #[test]

@@ -100,11 +100,13 @@ fn urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
     statuses.filter(calls).min()
 }
 
-/// Draws the open tabs within `span` and returns the right edge of what it took.
+/// Draws the open tabs within `span` and returns the right edge of what it took. A wheel anywhere
+/// over `bar` scrolls them.
 pub fn show_tabs(
     ui: &mut Ui,
     state: &mut AppState,
     p: &Palette,
+    bar: Rect,
     span: RangeInclusive<f32>,
     cy: f32,
 ) -> f32 {
@@ -160,6 +162,14 @@ pub fn show_tabs(
     let mut action = None;
     let page_id = Id::unique("tabs_page");
     let page: Option<f32> = ui.data_mut(|d| d.remove_temp(page_id));
+    // The scroll area takes the wheel over the tabs only, not beside them or at the screen's edge.
+    let beside = scrolls && ui.rect_contains_pointer(bar) && !ui.rect_contains_pointer(row);
+    let wheel = if beside {
+        ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta))
+    } else {
+        Vec2::ZERO
+    };
+    let wheel = wheel.x + wheel.y;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
     // A wheel turns the strip sideways.
     child.style_mut().always_scroll_the_only_direction = true;
@@ -168,7 +178,12 @@ pub fn show_tabs(
     let area = egui::ScrollArea::horizontal()
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     let output = kept_scroll(&mut child, "tabs", area, |ui, area| {
+        // The wheel is smooth already.
+        let area = if wheel == 0.0 { area } else { area.animated(false) };
         area.show(ui, |ui| {
+            if wheel != 0.0 {
+                ui.scroll_with_delta(Vec2::new(wheel, 0.0));
+            }
             if let Some(page) = page {
                 ui.scroll_with_delta(Vec2::new(-page, 0.0));
             }
