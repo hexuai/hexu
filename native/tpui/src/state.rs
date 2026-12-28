@@ -3720,10 +3720,12 @@ impl AppState {
 
     /// Top-level (non-subagent) agents belonging to `workspace_id`, oldest first. O(1) indexed lookup.
     pub fn workspace_agents(&self, workspace_id: &str) -> Vec<String> {
-        self.workspace_index
-            .get(workspace_id)
-            .map(|idx| idx.top_level_agents.clone())
-            .unwrap_or_default()
+        self.agents_in(workspace_id).to_vec()
+    }
+
+    /// [`Self::workspace_agents`] without a copy.
+    pub fn agents_in(&self, workspace_id: &str) -> &[String] {
+        self.workspace_index.get(workspace_id).map_or(&[], |index| &index.top_level_agents)
     }
 
     /// The agent of a workspace that did something last.

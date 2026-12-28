@@ -598,103 +598,128 @@ fn parse_scope_and_query(explicit: CommandScope, raw: &str) -> (CommandScope, &s
     (explicit, raw.trim(), false)
 }
 
-/// Fast fuzzy matcher returning `(score, matched_char_indices_in_text)`.
-/// Prefers exact matches, prefixes, contiguous substrings, and word-boundary hits.
-fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let q_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    if q_chars.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let t_orig: Vec<char> = text.chars().collect();
-    let t_lower: Vec<char> = t_orig
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
+/// Scores texts against one query. Reuses its buffers, as each frame scores everything in the list.
+struct Matcher {
+    query: Vec<char>,
+    text: Vec<char>,
+    lower: Vec<char>,
+    secondary: String,
+}
 
-    if q_chars.len() > t_lower.len() {
-        return None;
-    }
-
-    // Fast path: check contiguous substring first for best visual highlight & top ranking.
-    if let Some(start) = find_contiguous(&t_lower, &q_chars) {
-        let mut score = 260;
-        if start == 0 && q_chars.len() == t_lower.len() {
-            score += 900;
-        } else if start == 0 {
-            score += 420;
-        } else if is_word_boundary(&t_orig, start) {
-            score += 180;
+impl Matcher {
+    fn new(query: &str) -> Self {
+        Self {
+            query: query.chars().flat_map(char::to_lowercase).collect(),
+            text: Vec::new(),
+            lower: Vec::new(),
+            secondary: String::new(),
         }
-        score -= (start as i32) * 3;
-        score -= t_lower.len() as i32;
-        let indices = (start..start + q_chars.len()).collect();
-        return Some((score, indices));
     }
 
-    // Subsequence greedy pass with lookahead preference for word boundaries.
-    let mut indices = Vec::with_capacity(q_chars.len());
-    let mut ti = 0usize;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-
-    for &qc in &q_chars {
-        let mut chosen: Option<usize> = None;
-        let mut scan = ti;
-        while scan < t_lower.len() {
-            if t_lower[scan] == qc {
-                if chosen.is_none() {
-                    chosen = Some(scan);
-                }
-                // Prefer a boundary or consecutive hit when available near the first match.
-                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                if consecutive || is_word_boundary(&t_orig, scan) {
-                    chosen = Some(scan);
-                    break;
-                }
-            }
-            scan += 1;
+    /// Returns the score and the indices of the matched characters in `text`. Prefers exact
+    /// matches, prefixes, contiguous substrings, and word-boundary hits.
+    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
+        let q_chars = &self.query;
+        if q_chars.is_empty() {
+            return Some((0, Vec::new()));
         }
-        let pos = chosen?;
-        if let Some(prev) = prev_match {
-            if pos == prev + 1 {
-                score += 42;
+        self.text.clear();
+        self.text.extend(text.chars());
+        self.lower.clear();
+        self.lower.extend(self.text.iter().map(|c| {
+            if c.is_ascii() {
+                c.to_ascii_lowercase()
             } else {
-                score -= ((pos - prev - 1) as i32) * 4;
+                c.to_lowercase().next().unwrap_or(*c)
             }
-        } else {
-            score -= (pos as i32) * 2;
+        }));
+        let (t_orig, t_lower) = (&self.text, &self.lower);
+
+        if q_chars.len() > t_lower.len() {
+            return None;
         }
-        if is_word_boundary(&t_orig, pos) {
-            score += 36;
+
+        // Fast path: check contiguous substring first for best visual highlight & top ranking.
+        if let Some(start) = find_contiguous(t_lower, q_chars) {
+            let mut score = 260;
+            if start == 0 && q_chars.len() == t_lower.len() {
+                score += 900;
+            } else if start == 0 {
+                score += 420;
+            } else if is_word_boundary(t_orig, start) {
+                score += 180;
+            }
+            score -= (start as i32) * 3;
+            score -= t_lower.len() as i32;
+            let indices = (start..start + q_chars.len()).collect();
+            return Some((score, indices));
         }
-        indices.push(pos);
-        prev_match = Some(pos);
-        ti = pos + 1;
+
+        // Subsequence greedy pass with lookahead preference for word boundaries.
+        let mut indices = Vec::new();
+        let mut ti = 0usize;
+        let mut score: i32 = 0;
+        let mut prev_match: Option<usize> = None;
+
+        for &qc in q_chars {
+            let mut chosen: Option<usize> = None;
+            let mut scan = ti;
+            while scan < t_lower.len() {
+                if t_lower[scan] == qc {
+                    if chosen.is_none() {
+                        chosen = Some(scan);
+                    }
+                    // Prefer a boundary or consecutive hit when available near the first match.
+                    let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
+                    if consecutive || is_word_boundary(t_orig, scan) {
+                        chosen = Some(scan);
+                        break;
+                    }
+                }
+                scan += 1;
+            }
+            let pos = chosen?;
+            if let Some(prev) = prev_match {
+                if pos == prev + 1 {
+                    score += 42;
+                } else {
+                    score -= ((pos - prev - 1) as i32) * 4;
+                }
+            } else {
+                score -= (pos as i32) * 2;
+            }
+            if is_word_boundary(t_orig, pos) {
+                score += 36;
+            }
+            indices.push(pos);
+            prev_match = Some(pos);
+            ti = pos + 1;
+        }
+
+        score -= t_lower.len() as i32;
+        Some((score, indices))
     }
 
-    score -= t_lower.len() as i32;
-    Some((score, indices))
+    /// Scores an item by its label, or else by the `secondary` text a search also finds it by.
+    fn candidate(&mut self, label: &str, secondary: std::fmt::Arguments<'_>) -> Option<(i32, Vec<usize>)> {
+        if self.query.is_empty() {
+            return Some((0, Vec::new()));
+        }
+        if let Some((score, matches)) = self.score(label) {
+            return Some((score + 120, matches));
+        }
+        let mut text = std::mem::take(&mut self.secondary);
+        text.clear();
+        let written = std::fmt::Write::write_fmt(&mut text, secondary);
+        let found = if written.is_ok() && !text.is_empty() { self.score(&text) } else { None };
+        self.secondary = text;
+        found.map(|(score, _)| (score, Vec::new()))
+    }
 }
 
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-    let mut best: Option<usize> = None;
-    for start in 0..=haystack.len() - needle.len() {
-        if haystack[start..start + needle.len()] == *needle {
-            if start == 0 {
-                return Some(0);
-            }
-            if best.is_none() {
-                best = Some(start);
-            }
-        }
-    }
-    best
+    let first = needle.first()?;
+    haystack.windows(needle.len()).position(|part| part[0] == *first && part == needle)
 }
 
 fn is_word_boundary(chars: &[char], idx: usize) -> bool {
@@ -705,22 +730,6 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
     let cur = chars[idx];
     matches!(prev, ' ' | '-' | '_' | '/' | ':' | '.' | '(' | '[')
         || (prev.is_lowercase() && cur.is_uppercase())
-}
-
-/// Scores an item against `query` across its display label and secondary searchable text.
-fn score_candidate(query: &str, label: &str, secondary: &str) -> Option<(i32, Vec<usize>)> {
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    if let Some((score, matches)) = fuzzy_match(query, label) {
-        return Some((score + 120, matches));
-    }
-    if !secondary.is_empty()
-        && let Some((score, _)) = fuzzy_match(query, secondary)
-    {
-        return Some((score, Vec::new()));
-    }
-    None
 }
 
 fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
@@ -737,6 +746,7 @@ fn matching_sections(
 ) -> Vec<(&'static str, Vec<ScoredItem>)> {
     let query = query.trim();
     let has_query = !query.is_empty();
+    let mut matcher = Matcher::new(query);
 
     let include_workspaces = matches!(scope, CommandScope::All | CommandScope::Workspaces);
     let include_commands = matches!(scope, CommandScope::All | CommandScope::Commands);
@@ -753,18 +763,20 @@ fn matching_sections(
         } else {
             &state.listed_agent_ids
         };
-        for id in searched {
+        // Workspaces already lead to every agent when browsing with no query.
+        let browses = !has_query && scope == CommandScope::All && !state.workspaces.is_empty();
+        for id in searched.iter().filter(|_| !browses) {
             let Some(entry) = state.agents.get(id) else {
                 continue;
             };
             let title = entry.snapshot.display_title();
-            let secondary = format!(
+            let secondary = format_args!(
                 "{} {} {}",
                 entry.project_label,
                 entry.snapshot.provider,
                 entry.snapshot.model.as_deref().unwrap_or("")
             );
-            if let Some((score, matches)) = score_candidate(query, title, &secondary) {
+            if let Some((score, matches)) = matcher.candidate(title, secondary) {
                 agents.push(ScoredItem {
                     item: Item::Agent(id.clone()),
                     score,
@@ -775,34 +787,32 @@ fn matching_sections(
         if state.workspaces.is_empty() {
             workspaces = std::mem::take(&mut agents);
         } else {
+            // One row is enough for a workspace and its only agent when they share a title.
+            let mut in_rows: HashSet<&str> = HashSet::new();
             for id in &state.sorted_workspace_ids {
                 let Some(ws) = state.workspaces.get(id) else {
                     continue;
                 };
                 let title = ws.title_across_projects();
-                let secondary = format!(
+                let secondary = format_args!(
                     "{} {} {} {}",
                     ws.name_beside_title(),
                     ws.branch.as_deref().unwrap_or(""),
                     ws.project_display_name.as_deref().unwrap_or(""),
                     ws.directory()
                 );
-                if let Some((score, matches)) = score_candidate(query, title, &secondary) {
+                if let Some((score, matches)) = matcher.candidate(title, secondary) {
                     workspaces.push(ScoredItem {
                         item: Item::Workspace(id.clone()),
                         score,
                         matches,
                     });
-                    // One row is enough for a workspace and its only agent when they share a title.
-                    let its_agents = state.workspace_agents(id);
-                    let same = state.agent_in_row(ws, &its_agents);
-                    agents.retain(|s| !matches!(&s.item, Item::Agent(aid) if Some(aid.as_str()) == same));
+                    if !agents.is_empty() {
+                        in_rows.extend(state.agent_in_row(ws, state.agents_in(id)));
+                    }
                 }
             }
-            // Workspaces already lead to every agent when browsing with no query.
-            if !has_query && scope == CommandScope::All {
-                agents.clear();
-            }
+            agents.retain(|s| !matches!(&s.item, Item::Agent(id) if in_rows.contains(id.as_str())));
         }
         sort_scored(&mut workspaces, has_query);
         sort_scored(&mut agents, has_query);
@@ -815,7 +825,7 @@ fn matching_sections(
         let mut seen_diff_paths = HashSet::new();
         for df in &state.explorer.diff_files {
             let name = df.path.rsplit('/').next().unwrap_or(&df.path);
-            if let Some((score, matches)) = score_candidate(query, name, &df.path) {
+            if let Some((score, matches)) = matcher.candidate(name, format_args!("{}", df.path)) {
                 seen_diff_paths.insert(df.path.as_str());
                 let status = if df.is_new {
                     "A"
@@ -840,7 +850,7 @@ fn matching_sections(
             if seen_diff_paths.contains(fe.path.as_str()) {
                 continue;
             }
-            if let Some((score, matches)) = score_candidate(query, &fe.name, &fe.path) {
+            if let Some((score, matches)) = matcher.candidate(&fe.name, format_args!("{}", fe.path)) {
                 files.push(ScoredItem {
                     item: Item::ExplorerFile {
                         name: fe.name.clone(),
@@ -869,7 +879,7 @@ fn matching_sections(
                 continue;
             }
             let label = cmd.label_for(state);
-            if let Some((score, matches)) = score_candidate(query, label, cmd.keywords()) {
+            if let Some((score, matches)) = matcher.candidate(label, format_args!("{}", cmd.keywords())) {
                 commands.push(ScoredItem {
                     item: Item::Command(cmd),
                     score,
@@ -893,7 +903,7 @@ fn matching_sections(
                     } else {
                         screen.title.clone()
                     };
-                    if let Some((score, matches)) = score_candidate(query, &title, plugin_name) {
+                    if let Some((score, matches)) = matcher.candidate(&title, format_args!("{plugin_name}")) {
                         aot_items.push(ScoredItem {
                             item: Item::AotScreen {
                                 plugin_id: pid.to_owned(),
@@ -912,8 +922,8 @@ fn matching_sections(
                     } else {
                         cmd.title.clone()
                     };
-                    let secondary = format!("{plugin_name} {}", cmd.id);
-                    if let Some((score, matches)) = score_candidate(query, &title, &secondary) {
+                    let secondary = format_args!("{plugin_name} {}", cmd.id);
+                    if let Some((score, matches)) = matcher.candidate(&title, secondary) {
                         aot_items.push(ScoredItem {
                             item: Item::AotCommand {
                                 plugin_id: pid.to_owned(),
@@ -936,7 +946,7 @@ fn matching_sections(
     if include_themes {
         for kind in ThemeKind::ALL {
             let tone = if kind.is_dark() { "dark theme" } else { "light theme" };
-            if let Some((score, matches)) = score_candidate(query, kind.name(), tone) {
+            if let Some((score, matches)) = matcher.candidate(kind.name(), format_args!("{tone}")) {
                 themes.push(ScoredItem {
                     item: Item::Theme(kind),
                     score,
@@ -956,7 +966,7 @@ fn matching_sections(
             } else {
                 "light theme plugin"
             };
-            if let Some((score, matches)) = score_candidate(query, &theme.name, tone) {
+            if let Some((score, matches)) = matcher.candidate(&theme.name, format_args!("{tone}")) {
                 themes.push(ScoredItem {
                     item: Item::PluginTheme {
                         palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
@@ -1625,7 +1635,10 @@ fn show_sections(
         for scored in items {
             let selected = index == state.command_center.selected_index;
             let row_size = Vec2::new(ui.available_width(), ui_row(34.0));
-            let (rect, resp) = ui.allocate_exact_size(row_size, Sense::click());
+            // The id is the place in the list. An automatic one would depend on which rows are in
+            // view, as only those are painted.
+            let (_, rect) = ui.allocate_space(row_size);
+            let resp = ui.interact(rect, ui.scope_id().with(("palette_row", index + i)), Sense::click());
             if selected && moved {
                 let above = if index == 0 { ui_row(32.0) } else { 0.0 };
                 let target = rect.with_min_y(rect.top() - above);
@@ -1637,12 +1650,13 @@ fn show_sections(
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
             }
-            let label = scored.item.label(state);
             resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+                egui::WidgetInfo::selected(egui::Role::Button, true, selected, scored.item.label(state))
             });
-            let asks = selected && state.command_center.confirming;
-            paint_item(ui, state, p, &scored.item, &scored.matches, rect, asks);
+            if ui.is_rect_visible(rect) {
+                let asks = selected && state.command_center.confirming;
+                paint_item(ui, state, p, &scored.item, &scored.matches, rect, asks);
+            }
             if resp.clicked() {
                 *chosen = Some(scored.item.clone());
             }
@@ -2379,12 +2393,12 @@ mod tests {
 
     #[test]
     fn fuzzy_match_scores_word_boundaries_and_returns_highlight_indices() {
-        let (s_exact, idx_exact) = fuzzy_match("sidebar", "Toggle sidebar").expect("exact word");
-        let (s_fuzzy, idx_fuzzy) = fuzzy_match("ts", "Toggle sidebar").expect("initials");
+        let (s_exact, idx_exact) = Matcher::new("sidebar").score("Toggle sidebar").expect("exact word");
+        let (s_fuzzy, idx_fuzzy) = Matcher::new("ts").score("Toggle sidebar").expect("initials");
         assert_eq!(idx_exact, vec![7, 8, 9, 10, 11, 12, 13]);
         assert_eq!(idx_fuzzy, vec![0, 7]);
         assert!(s_exact > s_fuzzy);
-        assert!(fuzzy_match("zzz", "Toggle sidebar").is_none());
+        assert!(Matcher::new("zzz").score("Toggle sidebar").is_none());
     }
 
     #[test]
