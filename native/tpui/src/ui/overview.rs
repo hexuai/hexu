@@ -6,11 +6,11 @@ use crate::protocol::AgentUsage;
 use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, latest_todos, usage_tone};
-use crate::ui::subagents::{Link, child_row, provider_child_row};
+use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
-    IconButton, MENU_ROW_HEIGHT, hover_fill, menu_separator, paint_cached_text, paint_icon,
-    paint_meter, paint_truncated_text, tooltip,
+    IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    paint_truncated_text, tooltip,
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -86,6 +86,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
         }
         Some(Action::Link(Link::Open(id))) => state.select_agent(id),
         Some(Action::Link(Link::Archive(id))) => state.archive_agent(id),
+        Some(Action::Link(Link::ArchiveFinished(id))) => state.archive_finished_subagents(&id),
         Some(Action::Link(Link::OpenProvider { parent_id, id })) => {
             state.open_provider_subagent(parent_id, id);
         }
@@ -176,6 +177,12 @@ fn show_sections(
             shown += 1;
         }
         more(ui, p, total_children.saturating_sub(shown));
+        // Last, so that the rows above stay in place when it appears.
+        if state.has_finished_subagents(agent_id)
+            && link_row(ui, p, Icon::Archive, ARCHIVE_FINISHED, (0, 0))
+        {
+            *action = Some(Action::Link(Link::ArchiveFinished(agent_id.to_owned())));
+        }
     }
 }
 
@@ -229,9 +236,7 @@ fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, us
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
     let cy = rect.center().y;
     let color = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, color);

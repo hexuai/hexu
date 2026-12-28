@@ -1,22 +1,25 @@
-//! What to clean up, from processes, disk space, systemd units and scratch files. An agent can be
+//! What to clean up, from processes, disk space, systemd units, scratch files and agent data. An agent can be
 //! asked to do it with a prepared prompt, which is shown before it is sent.
 
+use crate::agent_data::Kind;
 use crate::clipboard::write_clipboard_text;
 use crate::config::SendBehavior;
 use crate::folder_sizes::{FolderSize, workspace_folders};
+use crate::fs_stats::{HealthLevel, format_compact_count};
 use crate::icons::Icon;
 use crate::processes::{Owner, ProcessInfo};
 use crate::scratch::{self, Listing};
-use crate::state::{AgentEntry, AppState, home_relative, plural};
+use crate::state::{AgentEntry, AppState, home_relative, plural, provider_name};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::agent_data::{GONE, title_of};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{
     Action, ProcessView, end_button, format_cpu, format_memory, paint_name,
 };
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, empty_state, growing_field, hairline,
-    hover_fill, mark_copied, muted, notice, paint_cached_text, paint_icon, text_tooltip,
+    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, empty_state, growing_field,
+    hairline, mark_copied, muted, notice, paint_cached_text, paint_hover, paint_icon, text_tooltip,
 };
 use crate::units::{Unit, UnitState};
 use egui::{Align2, CornerRadius, Key, Pos2, RichText, Sense, Stroke, Ui, Vec2};
@@ -42,6 +45,9 @@ const UNLINKED_SCRATCH_MIN: u64 = 50 * MIB;
 const ACTIVE_SCRATCH_MIN: u64 = 500 * MIB;
 const LARGE_FOLDER_MIN: u64 = 10 * GIB;
 const MAX_LARGE_FOLDERS: usize = 5;
+const GONE_SESSIONS_MIN: u64 = GIB;
+const LARGE_DATA_MIN: u64 = 2 * GIB;
+const MAX_LARGE_DATA: usize = 5;
 
 /// A prepared prompt that waits to be sent to an agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -544,6 +550,84 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
         });
     }
 
+    // 5. Filesystem health, IO PSI, ghost worktrees, and excessive loose Git objects
+    let fs_snap = &state.fs_stats.snapshot;
+    for fs in &fs_snap.filesystems {
+        if fs.health.level == HealthLevel::Ok {
+            continue;
+        }
+        let severity = match fs.health.level {
+            HealthLevel::Crit => Severity::High,
+            HealthLevel::Warn => Severity::Medium,
+            HealthLevel::Ok => continue,
+        };
+        let title = format!("Filesystem {}: {}", fs.mount_point, fs.health.label);
+        let detail = format!("{} · {}", fs.fstype.to_uppercase(), fs.health.reason);
+        let tip = format!("{title}\n{detail}\nClick to inspect in Filesystem");
+        out.push(Suggestion {
+            key: format!("fs-health:{}", fs.id),
+            severity,
+            impact: if severity == Severity::High { 50 * GIB } else { 10 * GIB },
+            icon: Icon::TriangleAlert,
+            title,
+            detail,
+            figure: fs.health.label.clone(),
+            tooltip: tip,
+            click: ClickAction::SwitchTab {
+                view: ProcessView::Filesystem,
+                filter: fs.mount_point.clone(),
+            },
+            trailing: None,
+            cleanup: None,
+        });
+    }
+    if let Some(wt) = &fs_snap.worktrees {
+        if wt.prunable > 0 {
+            let title = format!("{} ready to prune", plural(wt.prunable, "ghost worktree"));
+            let detail = format!("Across {}", plural(wt.repos.iter().filter(|r| r.prunable > 0).count(), "repository"));
+            let tip = format!("{title}\n{detail}\nClick to open Filesystem and prune");
+            out.push(Suggestion {
+                key: "wt-ghosts".into(),
+                severity: if wt.prunable >= 10 { Severity::Medium } else { Severity::Low },
+                impact: (wt.prunable as u64) * 50 * MIB,
+                icon: Icon::Scissors,
+                title,
+                detail,
+                figure: format!("{} ghost", wt.prunable),
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
+        if wt.loose_objects >= 50_000 {
+            let title = format!("{} loose Git objects", format_compact_count(wt.loose_objects));
+            let detail = "Consider running `git gc --auto` on busy worktree repositories".to_owned();
+            let tip = format!("{title}\n{detail}\nClick to inspect repositories in Filesystem");
+            out.push(Suggestion {
+                key: "wt-loose-objects".into(),
+                severity: if wt.loose_objects >= 100_000 { Severity::High } else { Severity::Medium },
+                impact: wt.loose_objects * 4096,
+                icon: Icon::FolderGit2,
+                title,
+                detail,
+                figure: format_compact_count(wt.loose_objects),
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Filesystem,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
+    }
+
+    collect_agent_data_suggestions(state, &mut out);
+
     out.sort_by(|a, b| {
         a.severity
             .cmp(&b.severity)
@@ -551,6 +635,61 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
             .then_with(|| a.title.cmp(&b.title))
     });
     out
+}
+
+/// Sessions cannot be made again, so none of these offers a prompt that removes them.
+fn collect_agent_data_suggestions(state: &AppState, out: &mut Vec<Suggestion>) {
+    let Some(listing) = state.agent_data.listing() else {
+        return;
+    };
+    let gone = listing.items.iter().filter(|item| item.gone && item.kind == Kind::Session);
+    let (mut count, mut bytes, mut folders) = (0, 0, HashSet::new());
+    for item in gone {
+        count += 1;
+        bytes += item.bytes.unwrap_or(0);
+        folders.insert(item.folder.as_deref());
+    }
+    if bytes >= GONE_SESSIONS_MIN {
+        let title = "Sessions of deleted folders".to_owned();
+        let detail = format!("{} from {}", plural(count, "session"), plural(folders.len(), "folder"));
+        let tip = format!("{title}\n{detail}\nClick to show them in Agent data");
+        out.push(Suggestion {
+            key: "data-gone".into(),
+            severity: Severity::Low,
+            impact: bytes,
+            icon: Icon::Unlink,
+            title,
+            detail,
+            figure: format_memory(bytes),
+            tooltip: tip,
+            click: ClickAction::SwitchTab { view: ProcessView::AgentData, filter: GONE.to_owned() },
+            trailing: None,
+            cleanup: None,
+        });
+    }
+    let is_large = |item: &&crate::agent_data::Item| item.bytes.is_some_and(|b| b >= LARGE_DATA_MIN);
+    let mut large: Vec<_> = listing.items.iter().filter(is_large).collect();
+    large.sort_by_key(|item| std::cmp::Reverse(item.bytes));
+    for item in large.into_iter().take(MAX_LARGE_DATA) {
+        let provider = provider_name(&state.providers, item.provider);
+        let what = if item.kind == Kind::Session { "session" } else { "files" };
+        let title = format!("Large {provider} {what}: {}", title_of(item));
+        let detail = home_relative(Path::new(&item.path));
+        let tip = format!("{title}\n{detail}\nClick to show it in Agent data");
+        out.push(Suggestion {
+            key: format!("data-large:{}", item.path),
+            severity: Severity::Low,
+            impact: item.bytes.unwrap_or(0),
+            icon: Icon::for_provider(item.provider),
+            title,
+            detail,
+            figure: format_memory(item.bytes.unwrap_or(0)),
+            tooltip: tip,
+            click: ClickAction::SwitchTab { view: ProcessView::AgentData, filter: item.path.clone() },
+            trailing: Some(TrailingAction::CopyPath { path: item.path.clone(), tip: "Copy path" }),
+            cleanup: None,
+        });
+    }
 }
 
 fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Vec<Suggestion>) {
@@ -731,7 +870,7 @@ pub fn show_suggestions(
         } else {
             (
                 "Nothing to clean up",
-                "Leftover processes, broken units, a full disk and large scratch files show up here.",
+                "Leftover processes, broken units, a full disk and large files of agents show up here.",
             )
         };
         empty_state(ui, p, Icon::CircleCheck, title, detail, None);
@@ -783,10 +922,8 @@ fn show_suggestion(
     let id = slot.id.with(&item.key);
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = resp.has_focus() || ui.rect_contains_pointer(rect);
-    if hovered {
-        let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
-    }
+    let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+    paint_hover(ui, p, id, rect, radius, hovered);
     let mut action = resp.clicked().then(|| match &item.click {
         ClickAction::OpenAgent(agent_id) => Action::Open(agent_id.clone()),
         ClickAction::SwitchTab { view, filter } => Action::SwitchView(*view, filter.clone()),
@@ -1016,6 +1153,29 @@ mod tests {
         let offer = items[1].cleanup.as_ref().expect("idle process offers prompt");
         assert_eq!(offer.agent_id, "a-idle");
         assert!(offer.prompt.contains("PID 11"));
+    }
+
+    #[test]
+    fn surfaces_sessions_of_deleted_folders_and_large_agent_data_without_a_prompt() {
+        use crate::agent_data::{Known, item};
+        let mut state = test_state();
+        let items = vec![
+            item(Kind::Session, "codex", "s1", Some("/w/deleted"), 3 * GIB),
+            item(Kind::Session, "claude", "s2", Some("/w/deleted"), MIB),
+            item(Kind::Other, "codex", "history.sqlite", None, 9 * GIB),
+            item(Kind::Other, "codex", "cache", None, GIB),
+        ];
+        state.agent_data.set(items, &Known::default());
+        let items = collect_suggestions(&state);
+        let keys: Vec<&str> = items.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["data-large:/data/history.sqlite", "data-gone", "data-large:/data/s1"]);
+        assert_eq!(items[1].detail, "2 sessions from 1 folder");
+        assert!(items.iter().all(|s| s.cleanup.is_none()));
+        let find = |filter: &str| match &items[0].click {
+            ClickAction::SwitchTab { view, filter: set } => *view == ProcessView::AgentData && set == filter,
+            ClickAction::OpenAgent(_) => false,
+        };
+        assert!(find("/data/history.sqlite"));
     }
 
     #[test]

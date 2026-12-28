@@ -1,4 +1,5 @@
 use crate::client::UiCommand;
+use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
@@ -10,7 +11,7 @@ use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_cap_label,
-    neutral_fill, paint_file_icon, paint_icon, paint_status_indicator, paint_truncated_text,
+    neutral_fill, paint_file_icon, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
@@ -40,6 +41,17 @@ enum Command {
     CloseTab,
     CloseOtherTabs,
     ReopenClosedTabs,
+    NewTabGroup,
+    RemoveTabFromGroup,
+    SplitHorizontal,
+    SplitVertical,
+    CloseSplitPane,
+    UnsplitAll,
+    NextSplitPane,
+    PrevSplitPane,
+    ToggleBroadcastAll,
+    BroadcastSplitPanes,
+    ClearBroadcast,
     CopyWorkspacePath,
     ArchiveAgent,
     ArchiveWorkspace,
@@ -48,8 +60,11 @@ enum Command {
     NextTab,
     PrevTab,
     FocusComposer,
+    ToggleDictation,
     ToggleSidebar,
     ToggleExplorer,
+    Find,
+    AnswerRequest { allow: bool },
     ToggleFocus,
     ToggleOverview,
     CycleTheme,
@@ -63,6 +78,8 @@ enum Command {
     Settings,
     ToggleHud,
     Stroll,
+    ToggleVibeMode,
+    ToggleYoloMode,
     Restart,
 }
 
@@ -71,6 +88,7 @@ enum Command {
 enum Page {
     Tasks,
     Schedules,
+    AgentGraph,
     Processes,
     Subscriptions,
     Aliases,
@@ -82,6 +100,7 @@ impl Page {
         match self {
             Self::Tasks => ActiveView::BetterPaseoTasks,
             Self::Schedules => ActiveView::Schedules,
+            Self::AgentGraph => ActiveView::AgentGraph,
             Self::Processes => ActiveView::Processes,
             Self::Subscriptions => ActiveView::Subscriptions,
             Self::Aliases => ActiveView::Aliases,
@@ -93,7 +112,7 @@ impl Page {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
-            Self::Schedules => true,
+            Self::Schedules | Self::AgentGraph => true,
             Self::Processes => state.sees_processes(),
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
@@ -105,7 +124,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 44] = [
+    const ALL: [Self; 58] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -114,11 +133,23 @@ impl Command {
         Self::CloseTab,
         Self::CloseOtherTabs,
         Self::ReopenClosedTabs,
+        Self::NewTabGroup,
+        Self::RemoveTabFromGroup,
+        Self::SplitHorizontal,
+        Self::SplitVertical,
+        Self::CloseSplitPane,
+        Self::UnsplitAll,
+        Self::NextSplitPane,
+        Self::PrevSplitPane,
+        Self::ToggleBroadcastAll,
+        Self::BroadcastSplitPanes,
+        Self::ClearBroadcast,
         Self::CopyWorkspacePath,
         Self::ArchiveAgent,
         Self::ArchiveWorkspace,
         Self::Open(Page::Tasks),
         Self::Open(Page::Schedules),
+        Self::Open(Page::AgentGraph),
         Self::Open(Page::Processes),
         Self::Open(Page::Subscriptions),
         Self::Open(Page::Aliases),
@@ -129,8 +160,10 @@ impl Command {
         Self::NextTab,
         Self::PrevTab,
         Self::FocusComposer,
+        Self::ToggleDictation,
         Self::ToggleSidebar,
         Self::ToggleExplorer,
+        Self::Find,
         Self::ToggleFocus,
         Self::ToggleOverview,
         Self::CycleTheme,
@@ -153,7 +186,14 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 4] = [Self::Settings, Self::ToggleHud, Self::Stroll, Self::Restart];
+    const SYSTEM: [Self; 6] = [
+        Self::Settings,
+        Self::ToggleHud,
+        Self::Stroll,
+        Self::ToggleVibeMode,
+        Self::ToggleYoloMode,
+        Self::Restart,
+    ];
 
     fn all_commands() -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().chain(Self::SYSTEM)
@@ -175,7 +215,22 @@ impl Command {
                 .as_ref()
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
-            Self::CloseTab | Self::ArchiveAgent => state.selected_agent_id.is_some(),
+            Self::CloseTab | Self::ArchiveAgent | Self::NewTabGroup => {
+                state.selected_agent_id.is_some()
+            }
+            Self::RemoveTabFromGroup => state
+                .selected_agent_id
+                .as_deref()
+                .is_some_and(|id| state.tab_groups.group_of(id).is_some()),
+            Self::SplitHorizontal | Self::SplitVertical => state.selected_agent_id.is_some(),
+            Self::CloseSplitPane
+            | Self::UnsplitAll
+            | Self::NextSplitPane
+            | Self::PrevSplitPane
+            | Self::BroadcastSplitPanes => state.is_split(),
+            Self::ToggleBroadcastAll => !state.visual_workspace_tabs().is_empty(),
+            Self::ClearBroadcast => state.broadcast.active,
+            Self::AnswerRequest { .. } => state.waits_for_approval(),
             Self::CloseOtherTabs | Self::NextTab | Self::PrevTab => {
                 state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1
             }
@@ -217,11 +272,23 @@ impl Command {
             Self::CloseTab => "Close current tab",
             Self::CloseOtherTabs => "Close other tabs",
             Self::ReopenClosedTabs => "Reopen closed tabs",
+            Self::NewTabGroup => "Add current tab to new group",
+            Self::RemoveTabFromGroup => "Remove current tab from group",
+            Self::SplitHorizontal => "Split pane horizontally (side-by-side)",
+            Self::SplitVertical => "Split pane vertically (stacked)",
+            Self::CloseSplitPane => "Close current split pane",
+            Self::UnsplitAll => "Exit split view",
+            Self::NextSplitPane => "Focus next split pane",
+            Self::PrevSplitPane => "Focus previous split pane",
+            Self::ToggleBroadcastAll => "Toggle multi-send to all tabs",
+            Self::BroadcastSplitPanes => "Multi-send to all split panes",
+            Self::ClearBroadcast => "Clear multi-send targets",
             Self::CopyWorkspacePath => "Copy workspace path",
             Self::ArchiveAgent => "Archive current agent",
             Self::ArchiveWorkspace => "Archive current workspace",
             Self::Open(Page::Tasks) => "Tasks",
             Self::Open(Page::Schedules) => "Schedules",
+            Self::Open(Page::AgentGraph) => "Agent graph",
             Self::Open(Page::Processes) => "Resources",
             Self::Open(Page::Subscriptions) => "Subscriptions",
             Self::Open(Page::Aliases) => "Aliases",
@@ -232,8 +299,12 @@ impl Command {
             Self::NextTab => "Next tab",
             Self::PrevTab => "Previous tab",
             Self::FocusComposer => "Focus message box",
+            Self::ToggleDictation => "Start/stop dictation",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleExplorer => "Toggle explorer",
+            Self::Find => "Find in conversation",
+            Self::AnswerRequest { allow: true } => "Allow the waiting request",
+            Self::AnswerRequest { allow: false } => "Deny the waiting request",
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::CycleTheme => "Cycle theme",
@@ -256,6 +327,8 @@ impl Command {
             Self::Settings => "Settings",
             Self::ToggleHud => "Toggle frame timing",
             Self::Stroll => "Go for a paseo",
+            Self::ToggleVibeMode => "Vibe mode",
+            Self::ToggleYoloMode => "Toggle YOLO mode",
             Self::Restart => "Restart Paseo",
         }
     }
@@ -270,11 +343,23 @@ impl Command {
             Self::CloseTab => "dismiss hide",
             Self::CloseOtherTabs => "clean tabs",
             Self::ReopenClosedTabs => "restore undo tab",
+            Self::NewTabGroup => "tab group organize color folder chip",
+            Self::RemoveTabFromGroup => "ungroup tab remove",
+            Self::SplitHorizontal => "split pane columns right left side by side tab",
+            Self::SplitVertical => "split pane rows down top bottom stacked tab",
+            Self::CloseSplitPane => "pane unsplit close",
+            Self::UnsplitAll => "single pane maximize close split",
+            Self::NextSplitPane => "pane switch cycle focus split",
+            Self::PrevSplitPane => "pane switch cycle focus split",
+            Self::ToggleBroadcastAll => "broadcast multi send multiple tabs message all",
+            Self::BroadcastSplitPanes => "broadcast multi send split panes message",
+            Self::ClearBroadcast => "broadcast multi send stop single tab",
             Self::CopyWorkspacePath => "clipboard cwd folder directory",
             Self::ArchiveAgent => "delete remove hide",
             Self::ArchiveWorkspace => "delete remove hide",
             Self::Open(Page::Tasks) => "kanban board todo issues",
             Self::Open(Page::Schedules) => "cron timer automation",
+            Self::Open(Page::AgentGraph) => "galaxy network 3d 2d history messages replay",
             Self::Open(Page::Processes) => "cpu memory monitor system",
             Self::Open(Page::Subscriptions) => "accounts billing quota usage",
             Self::Open(Page::Aliases) => "slash shortcuts prompts macros",
@@ -285,8 +370,12 @@ impl Command {
             Self::NextTab => "switch forward",
             Self::PrevTab => "switch back",
             Self::FocusComposer => "input prompt chat type",
+            Self::ToggleDictation => "voice speech mic microphone transcribe record talk dictate",
             Self::ToggleSidebar => "left panel navigation hide show",
             Self::ToggleExplorer => "right panel files diff hide show",
+            Self::Find => "search text match history",
+            Self::AnswerRequest { allow: true } => "approve accept permission yes",
+            Self::AnswerRequest { allow: false } => "reject refuse permission no",
             Self::ToggleFocus => "zen distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
             Self::CycleTheme => "appearance colors dark light next",
@@ -300,6 +389,8 @@ impl Command {
             Self::Settings => "preferences config options",
             Self::ToggleHud => "fps performance benchmark stats overlay",
             Self::Stroll => "walk promenade easter egg animation",
+            Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient yolo hands free",
+            Self::ToggleYoloMode => "yolo auto approve permissions allow all",
             Self::Restart => "reload update relaunch",
         }
     }
@@ -311,12 +402,23 @@ impl Command {
             Self::AddProject => Icon::FolderPlus,
             Self::StopAgent => Icon::CircleStop,
             Self::TogglePinWorkspace => Icon::Pin,
-            Self::CloseTab | Self::CloseOtherTabs => Icon::X,
+            Self::CloseTab | Self::CloseOtherTabs | Self::CloseSplitPane | Self::ClearBroadcast => {
+                Icon::X
+            }
             Self::ReopenClosedTabs => Icon::RotateCcw,
+            Self::NewTabGroup => Icon::Blocks,
+            Self::RemoveTabFromGroup => Icon::Unlink,
+            Self::SplitHorizontal => Icon::Columns2,
+            Self::SplitVertical => Icon::Rows2,
+            Self::UnsplitAll => Icon::SquareMinus,
+            Self::NextSplitPane => Icon::ArrowRight,
+            Self::PrevSplitPane => Icon::ArrowLeft,
+            Self::ToggleBroadcastAll | Self::BroadcastSplitPanes => Icon::Users,
             Self::CopyWorkspacePath => Icon::Copy,
             Self::ArchiveAgent | Self::ArchiveWorkspace => Icon::Archive,
             Self::Open(Page::Tasks) => Icon::SquareKanban,
             Self::Open(Page::Schedules) => Icon::Clock,
+            Self::Open(Page::AgentGraph) => Icon::Waypoints,
             Self::Open(Page::Processes) => Icon::Cpu,
             Self::Open(Page::Subscriptions) => Icon::Gauge,
             Self::Open(Page::Aliases) => Icon::SquareSlash,
@@ -327,8 +429,12 @@ impl Command {
             Self::NextTab => Icon::ArrowRight,
             Self::PrevTab => Icon::ArrowLeft,
             Self::FocusComposer => Icon::MessageSquare,
+            Self::ToggleDictation => Icon::MicVocal,
             Self::ToggleSidebar => Icon::PanelLeft,
             Self::ToggleExplorer => Icon::PanelRight,
+            Self::Find => Icon::Search,
+            Self::AnswerRequest { allow: true } => Icon::ShieldCheck,
+            Self::AnswerRequest { allow: false } => Icon::CircleX,
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::CycleTheme => Icon::Palette,
@@ -340,6 +446,8 @@ impl Command {
             Self::Settings => Icon::Settings,
             Self::ToggleHud => Icon::Gauge,
             Self::Stroll => Icon::Bot,
+            Self::ToggleVibeMode => Icon::Disc3,
+            Self::ToggleYoloMode => Icon::Zap,
             Self::Restart => Icon::CircleArrowUp,
         }
     }
@@ -349,14 +457,26 @@ impl Command {
             Self::NewWorkspace => "Ctrl+N",
             Self::NewAgentInWorkspace => "Ctrl+T",
             Self::CloseTab => "Ctrl+W",
+            Self::CloseSplitPane => "Ctrl+Alt+W",
+            Self::SplitHorizontal => "Ctrl+\\",
+            Self::SplitVertical => "Ctrl+Shift+\\",
+            Self::NextSplitPane => "Ctrl+]",
+            Self::PrevSplitPane => "Ctrl+[",
+            Self::NewTabGroup => "Ctrl+Shift+G",
+            Self::ToggleBroadcastAll => "Ctrl+Shift+M",
             Self::NextTab => "Ctrl+Tab",
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::FocusComposer => "Ctrl+L",
+            Self::ToggleDictation => "Ctrl+D",
             Self::ToggleSidebar => "Ctrl+B",
             Self::ToggleExplorer => "Ctrl+E",
+            Self::Find => "Ctrl+F",
+            Self::AnswerRequest { allow: true } => "Alt+Enter",
+            Self::AnswerRequest { allow: false } => "Alt+Shift+Backspace",
             Self::ToggleFocus => "Ctrl+Shift+F",
             Self::CycleTheme => "Ctrl+Alt+T",
             Self::Stroll => "Ctrl+Shift+P",
+            Self::ToggleVibeMode => "Ctrl+Shift+J",
             Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
             _ => "",
         }
@@ -370,6 +490,13 @@ impl Command {
             Self::ToggleFocus => state.focus_mode,
             Self::ToggleOverview => state.config.show_overview,
             Self::ToggleHud => state.frame_stats.show_hud,
+            Self::ToggleDictation => {
+                state.dictation.is_recording() || state.dictation.is_transcribing()
+            }
+            Self::ToggleVibeMode => state.vibe.active,
+            Self::ToggleYoloMode => state.yolo_mode,
+            Self::ToggleBroadcastAll => state.broadcast.active,
+            Self::UnsplitAll => state.is_split(),
             _ => false,
         }
     }
@@ -377,6 +504,18 @@ impl Command {
     fn status_badge(self, state: &AppState) -> Option<(String, bool)> {
         match self {
             Self::Restart if state.update_ready => Some(("Update ready".into(), true)),
+            Self::ToggleDictation if state.dictation.is_recording() => {
+                Some(("Recording".into(), true))
+            }
+            Self::ToggleDictation if state.dictation.is_transcribing() => {
+                Some(("Transcribing".into(), false))
+            }
+            Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
+            Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
+            Self::ToggleBroadcastAll if state.broadcast.active => Some((
+                format!("{} tabs", state.broadcast_valid_targets().len()),
+                true,
+            )),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
             }
@@ -538,103 +677,128 @@ fn parse_scope_and_query(explicit: CommandScope, raw: &str) -> (CommandScope, &s
     (explicit, raw.trim(), false)
 }
 
-/// Fast fuzzy matcher returning `(score, matched_char_indices_in_text)`.
-/// Prefers exact matches, prefixes, contiguous substrings, and word-boundary hits.
-fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let q_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    if q_chars.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let t_orig: Vec<char> = text.chars().collect();
-    let t_lower: Vec<char> = t_orig
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
+/// Scores texts against one query. Reuses its buffers, as each frame scores everything in the list.
+struct Matcher {
+    query: Vec<char>,
+    text: Vec<char>,
+    lower: Vec<char>,
+    secondary: String,
+}
 
-    if q_chars.len() > t_lower.len() {
-        return None;
-    }
-
-    // Fast path: check contiguous substring first for best visual highlight & top ranking.
-    if let Some(start) = find_contiguous(&t_lower, &q_chars) {
-        let mut score = 260;
-        if start == 0 && q_chars.len() == t_lower.len() {
-            score += 900;
-        } else if start == 0 {
-            score += 420;
-        } else if is_word_boundary(&t_orig, start) {
-            score += 180;
+impl Matcher {
+    fn new(query: &str) -> Self {
+        Self {
+            query: query.chars().flat_map(char::to_lowercase).collect(),
+            text: Vec::new(),
+            lower: Vec::new(),
+            secondary: String::new(),
         }
-        score -= (start as i32) * 3;
-        score -= t_lower.len() as i32;
-        let indices = (start..start + q_chars.len()).collect();
-        return Some((score, indices));
     }
 
-    // Subsequence greedy pass with lookahead preference for word boundaries.
-    let mut indices = Vec::with_capacity(q_chars.len());
-    let mut ti = 0usize;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-
-    for &qc in &q_chars {
-        let mut chosen: Option<usize> = None;
-        let mut scan = ti;
-        while scan < t_lower.len() {
-            if t_lower[scan] == qc {
-                if chosen.is_none() {
-                    chosen = Some(scan);
-                }
-                // Prefer a boundary or consecutive hit when available near the first match.
-                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                if consecutive || is_word_boundary(&t_orig, scan) {
-                    chosen = Some(scan);
-                    break;
-                }
-            }
-            scan += 1;
+    /// Returns the score and the indices of the matched characters in `text`. Prefers exact
+    /// matches, prefixes, contiguous substrings, and word-boundary hits.
+    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
+        let q_chars = &self.query;
+        if q_chars.is_empty() {
+            return Some((0, Vec::new()));
         }
-        let pos = chosen?;
-        if let Some(prev) = prev_match {
-            if pos == prev + 1 {
-                score += 42;
+        self.text.clear();
+        self.text.extend(text.chars());
+        self.lower.clear();
+        self.lower.extend(self.text.iter().map(|c| {
+            if c.is_ascii() {
+                c.to_ascii_lowercase()
             } else {
-                score -= ((pos - prev - 1) as i32) * 4;
+                c.to_lowercase().next().unwrap_or(*c)
             }
-        } else {
-            score -= (pos as i32) * 2;
+        }));
+        let (t_orig, t_lower) = (&self.text, &self.lower);
+
+        if q_chars.len() > t_lower.len() {
+            return None;
         }
-        if is_word_boundary(&t_orig, pos) {
-            score += 36;
+
+        // Fast path: check contiguous substring first for best visual highlight & top ranking.
+        if let Some(start) = find_contiguous(t_lower, q_chars) {
+            let mut score = 260;
+            if start == 0 && q_chars.len() == t_lower.len() {
+                score += 900;
+            } else if start == 0 {
+                score += 420;
+            } else if is_word_boundary(t_orig, start) {
+                score += 180;
+            }
+            score -= (start as i32) * 3;
+            score -= t_lower.len() as i32;
+            let indices = (start..start + q_chars.len()).collect();
+            return Some((score, indices));
         }
-        indices.push(pos);
-        prev_match = Some(pos);
-        ti = pos + 1;
+
+        // Subsequence greedy pass with lookahead preference for word boundaries.
+        let mut indices = Vec::new();
+        let mut ti = 0usize;
+        let mut score: i32 = 0;
+        let mut prev_match: Option<usize> = None;
+
+        for &qc in q_chars {
+            let mut chosen: Option<usize> = None;
+            let mut scan = ti;
+            while scan < t_lower.len() {
+                if t_lower[scan] == qc {
+                    if chosen.is_none() {
+                        chosen = Some(scan);
+                    }
+                    // Prefer a boundary or consecutive hit when available near the first match.
+                    let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
+                    if consecutive || is_word_boundary(t_orig, scan) {
+                        chosen = Some(scan);
+                        break;
+                    }
+                }
+                scan += 1;
+            }
+            let pos = chosen?;
+            if let Some(prev) = prev_match {
+                if pos == prev + 1 {
+                    score += 42;
+                } else {
+                    score -= ((pos - prev - 1) as i32) * 4;
+                }
+            } else {
+                score -= (pos as i32) * 2;
+            }
+            if is_word_boundary(t_orig, pos) {
+                score += 36;
+            }
+            indices.push(pos);
+            prev_match = Some(pos);
+            ti = pos + 1;
+        }
+
+        score -= t_lower.len() as i32;
+        Some((score, indices))
     }
 
-    score -= t_lower.len() as i32;
-    Some((score, indices))
+    /// Scores an item by its label, or else by the `secondary` text a search also finds it by.
+    fn candidate(&mut self, label: &str, secondary: std::fmt::Arguments<'_>) -> Option<(i32, Vec<usize>)> {
+        if self.query.is_empty() {
+            return Some((0, Vec::new()));
+        }
+        if let Some((score, matches)) = self.score(label) {
+            return Some((score + 120, matches));
+        }
+        let mut text = std::mem::take(&mut self.secondary);
+        text.clear();
+        let written = std::fmt::Write::write_fmt(&mut text, secondary);
+        let found = if written.is_ok() && !text.is_empty() { self.score(&text) } else { None };
+        self.secondary = text;
+        found.map(|(score, _)| (score, Vec::new()))
+    }
 }
 
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-    let mut best: Option<usize> = None;
-    for start in 0..=haystack.len() - needle.len() {
-        if haystack[start..start + needle.len()] == *needle {
-            if start == 0 {
-                return Some(0);
-            }
-            if best.is_none() {
-                best = Some(start);
-            }
-        }
-    }
-    best
+    let first = needle.first()?;
+    haystack.windows(needle.len()).position(|part| part[0] == *first && part == needle)
 }
 
 fn is_word_boundary(chars: &[char], idx: usize) -> bool {
@@ -645,22 +809,6 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
     let cur = chars[idx];
     matches!(prev, ' ' | '-' | '_' | '/' | ':' | '.' | '(' | '[')
         || (prev.is_lowercase() && cur.is_uppercase())
-}
-
-/// Scores an item against `query` across its display label and secondary searchable text.
-fn score_candidate(query: &str, label: &str, secondary: &str) -> Option<(i32, Vec<usize>)> {
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    if let Some((score, matches)) = fuzzy_match(query, label) {
-        return Some((score + 120, matches));
-    }
-    if !secondary.is_empty()
-        && let Some((score, _)) = fuzzy_match(query, secondary)
-    {
-        return Some((score, Vec::new()));
-    }
-    None
 }
 
 fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
@@ -677,6 +825,7 @@ fn matching_sections(
 ) -> Vec<(&'static str, Vec<ScoredItem>)> {
     let query = query.trim();
     let has_query = !query.is_empty();
+    let mut matcher = Matcher::new(query);
 
     let include_workspaces = matches!(scope, CommandScope::All | CommandScope::Workspaces);
     let include_commands = matches!(scope, CommandScope::All | CommandScope::Commands);
@@ -693,18 +842,20 @@ fn matching_sections(
         } else {
             &state.listed_agent_ids
         };
-        for id in searched {
+        // Workspaces already lead to every agent when browsing with no query.
+        let browses = !has_query && scope == CommandScope::All && !state.workspaces.is_empty();
+        for id in searched.iter().filter(|_| !browses) {
             let Some(entry) = state.agents.get(id) else {
                 continue;
             };
             let title = entry.snapshot.display_title();
-            let secondary = format!(
+            let secondary = format_args!(
                 "{} {} {}",
                 entry.project_label,
                 entry.snapshot.provider,
                 entry.snapshot.model.as_deref().unwrap_or("")
             );
-            if let Some((score, matches)) = score_candidate(query, title, &secondary) {
+            if let Some((score, matches)) = matcher.candidate(title, secondary) {
                 agents.push(ScoredItem {
                     item: Item::Agent(id.clone()),
                     score,
@@ -715,34 +866,32 @@ fn matching_sections(
         if state.workspaces.is_empty() {
             workspaces = std::mem::take(&mut agents);
         } else {
+            // One row is enough for a workspace and its only agent when they share a title.
+            let mut in_rows: HashSet<&str> = HashSet::new();
             for id in &state.sorted_workspace_ids {
                 let Some(ws) = state.workspaces.get(id) else {
                     continue;
                 };
                 let title = ws.title_across_projects();
-                let secondary = format!(
+                let secondary = format_args!(
                     "{} {} {} {}",
                     ws.name_beside_title(),
                     ws.branch.as_deref().unwrap_or(""),
                     ws.project_display_name.as_deref().unwrap_or(""),
                     ws.directory()
                 );
-                if let Some((score, matches)) = score_candidate(query, title, &secondary) {
+                if let Some((score, matches)) = matcher.candidate(title, secondary) {
                     workspaces.push(ScoredItem {
                         item: Item::Workspace(id.clone()),
                         score,
                         matches,
                     });
-                    // One row is enough for a workspace and its only agent when they share a title.
-                    let its_agents = state.workspace_agents(id);
-                    let same = state.agent_in_row(ws, &its_agents);
-                    agents.retain(|s| !matches!(&s.item, Item::Agent(aid) if Some(aid.as_str()) == same));
+                    if !agents.is_empty() {
+                        in_rows.extend(state.agent_in_row(ws, state.agents_in(id)));
+                    }
                 }
             }
-            // Workspaces already lead to every agent when browsing with no query.
-            if !has_query && scope == CommandScope::All {
-                agents.clear();
-            }
+            agents.retain(|s| !matches!(&s.item, Item::Agent(id) if in_rows.contains(id.as_str())));
         }
         sort_scored(&mut workspaces, has_query);
         sort_scored(&mut agents, has_query);
@@ -755,7 +904,7 @@ fn matching_sections(
         let mut seen_diff_paths = HashSet::new();
         for df in &state.explorer.diff_files {
             let name = df.path.rsplit('/').next().unwrap_or(&df.path);
-            if let Some((score, matches)) = score_candidate(query, name, &df.path) {
+            if let Some((score, matches)) = matcher.candidate(name, format_args!("{}", df.path)) {
                 seen_diff_paths.insert(df.path.as_str());
                 let status = if df.is_new {
                     "A"
@@ -780,7 +929,7 @@ fn matching_sections(
             if seen_diff_paths.contains(fe.path.as_str()) {
                 continue;
             }
-            if let Some((score, matches)) = score_candidate(query, &fe.name, &fe.path) {
+            if let Some((score, matches)) = matcher.candidate(&fe.name, format_args!("{}", fe.path)) {
                 files.push(ScoredItem {
                     item: Item::ExplorerFile {
                         name: fe.name.clone(),
@@ -809,7 +958,7 @@ fn matching_sections(
                 continue;
             }
             let label = cmd.label_for(state);
-            if let Some((score, matches)) = score_candidate(query, label, cmd.keywords()) {
+            if let Some((score, matches)) = matcher.candidate(label, format_args!("{}", cmd.keywords())) {
                 commands.push(ScoredItem {
                     item: Item::Command(cmd),
                     score,
@@ -833,7 +982,7 @@ fn matching_sections(
                     } else {
                         screen.title.clone()
                     };
-                    if let Some((score, matches)) = score_candidate(query, &title, plugin_name) {
+                    if let Some((score, matches)) = matcher.candidate(&title, format_args!("{plugin_name}")) {
                         aot_items.push(ScoredItem {
                             item: Item::AotScreen {
                                 plugin_id: pid.to_owned(),
@@ -846,14 +995,14 @@ fn matching_sections(
                         });
                     }
                 }
-                for cmd in &out.commands {
+                for cmd in out.commands.iter().filter(|cmd| !cmd.is_slash()) {
                     let title = if cmd.title.is_empty() {
                         cmd.id.clone()
                     } else {
                         cmd.title.clone()
                     };
-                    let secondary = format!("{plugin_name} {}", cmd.id);
-                    if let Some((score, matches)) = score_candidate(query, &title, &secondary) {
+                    let secondary = format_args!("{plugin_name} {}", cmd.id);
+                    if let Some((score, matches)) = matcher.candidate(&title, secondary) {
                         aot_items.push(ScoredItem {
                             item: Item::AotCommand {
                                 plugin_id: pid.to_owned(),
@@ -876,7 +1025,7 @@ fn matching_sections(
     if include_themes {
         for kind in ThemeKind::ALL {
             let tone = if kind.is_dark() { "dark theme" } else { "light theme" };
-            if let Some((score, matches)) = score_candidate(query, kind.name(), tone) {
+            if let Some((score, matches)) = matcher.candidate(kind.name(), format_args!("{tone}")) {
                 themes.push(ScoredItem {
                     item: Item::Theme(kind),
                     score,
@@ -884,14 +1033,19 @@ fn matching_sections(
                 });
             }
         }
-        for (_, theme) in state.aot_plugins.all_themes() {
+        for (_, theme) in state
+            .aot_plugins
+            .all_themes()
+            .into_iter()
+            .filter(|(pid, _)| state.lists_compiled(pid))
+        {
             let pal = Palette::from_plugin_theme(&theme);
             let tone = if pal.dark {
                 "dark theme plugin"
             } else {
                 "light theme plugin"
             };
-            if let Some((score, matches)) = score_candidate(query, &theme.name, tone) {
+            if let Some((score, matches)) = matcher.candidate(&theme.name, format_args!("{tone}")) {
                 themes.push(ScoredItem {
                     item: Item::PluginTheme {
                         palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
@@ -992,12 +1146,11 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
 
     // Populate workspace files/diffs automatically when entering Files scope.
     if active_scope == CommandScope::Files
-        && state.explorer.files.is_empty()
-        && state.explorer.diff_files.is_empty()
-        && (state.selected_workspace_id.is_some() || state.selected_agent_id.is_some())
+        && (state.command_center.just_opened || !state.command_center.lists_files)
     {
         state.refresh_explorer_for_selected();
     }
+    state.command_center.lists_files = active_scope == CommandScope::Files;
 
     let sections = matching_sections(state, active_scope, &clean_query);
     let flat: Vec<&ScoredItem> = sections.iter().flat_map(|(_, items)| items).collect();
@@ -1323,10 +1476,7 @@ fn show_search(
             Rect::from_center_size(Pos2::new(right_x - 10.0, cy), Vec2::splat(ui_row(22.0)))
                 .round_to_pixels(ppp);
         let clear_resp = ui.interact(clear_rect, ui.scope_id().with("cmd_clear"), Sense::click());
-        if clear_resp.hovered() {
-            ui.painter()
-                .rect_filled(clear_rect, CornerRadius::same(5), hover_fill(p));
-        }
+        paint_hover(ui, p, clear_resp.id, clear_rect, CornerRadius::same(5), clear_resp.hovered());
         paint_icon(
             ui,
             Icon::X,
@@ -1403,6 +1553,7 @@ fn show_scope_bar(
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar.center().y;
     let mut x = bar.left() + 12.0;
+    let pill = Pill::new(ui, egui::Id::unique("palette_scope_pill"));
 
     for scope in CommandScope::ALL {
         let active = scope == active_scope;
@@ -1448,13 +1599,8 @@ fn show_scope_bar(
             ui.scope_id().with(("scope_pill", scope as u8)),
             Sense::click(),
         );
-        if active {
-            ui.painter()
-                .rect_filled(pill_rect, CornerRadius::same(6), selected_fill(p));
-        } else if resp.hovered() {
-            ui.painter()
-                .rect_filled(pill_rect, CornerRadius::same(6), hover_fill(p));
-        }
+        let bare = !active || pill.select(ui, resp.id, pill_rect);
+        paint_hover(ui, p, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
         let mut cx = pill_rect.left() + 8.0;
         if let Some(pg) = prefix_galley {
             let pw = pg.size().x;
@@ -1478,6 +1624,7 @@ fn show_scope_bar(
         }
         x = pill_rect.right() + 5.0;
     }
+    pill.paint(ui, 6, selected_fill(p));
 
     let hint_galley = cached_no_wrap_galley(
         ui.painter(),
@@ -1523,6 +1670,7 @@ fn show_sections(
     }
 
     let mut index = 0;
+    let pill = Pill::new(ui, egui::Id::unique("palette_pill"));
     for (i, (title, items)) in sections.iter().enumerate() {
         if i > 0 {
             ui.add_space(8.0);
@@ -1559,31 +1707,31 @@ fn show_sections(
         for scored in items {
             let selected = index == state.command_center.selected_index;
             let row_size = Vec2::new(ui.available_width(), ui_row(34.0));
-            let (rect, resp) = ui.allocate_exact_size(row_size, Sense::click());
+            // The id is the place in the list. An automatic one would depend on which rows are in
+            // view, as only those are painted.
+            let (_, rect) = ui.allocate_space(row_size);
+            let resp = ui.interact(rect, ui.scope_id().with(("palette_row", index + i)), Sense::click());
             if selected && moved {
                 let above = if index == 0 { ui_row(32.0) } else { 0.0 };
                 let target = rect.with_min_y(rect.top() - above);
                 ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
             }
-            if selected {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(6), selected_fill(p));
-            } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
-            }
-            let label = scored.item.label(state);
+            let bare = !selected || pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
+            paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), bare && resp.hovered());
             resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+                egui::WidgetInfo::selected(egui::Role::Button, true, selected, scored.item.label(state))
             });
-            let asks = selected && state.command_center.confirming;
-            paint_item(ui, state, p, &scored.item, &scored.matches, rect, asks);
+            if ui.is_rect_visible(rect) {
+                let asks = selected && state.command_center.confirming;
+                paint_item(ui, state, p, &scored.item, &scored.matches, rect, asks);
+            }
             if resp.clicked() {
                 *chosen = Some(scored.item.clone());
             }
             index += 1;
         }
     }
+    pill.paint(ui, 6, selected_fill(p));
 }
 
 /// Paints `text` on one truncated line with fuzzy-matched character indices highlighted in accent.
@@ -2092,20 +2240,11 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             command_id,
             ..
         } => {
-            // Open the plugin's screen if it contributes one, and dispatch the command press.
-            let first_screen = state
-                .aot_plugins
-                .loaded_outputs()
-                .find(|(pid, _)| *pid == plugin_id)
-                .and_then(|(_, out)| out.screens.first().map(|s| s.id.clone()));
-            if let Some(screen_id) = first_screen {
-                state.open_aot_screen(plugin_id.clone(), screen_id);
-            }
-            state.dispatch_aot_event(
-                &plugin_id,
-                Some(&crate::plugin_aot::PluginUiEvent::Press(command_id)),
-                ctx,
-            );
+            let command = crate::plugin_aot::PluginUiEvent::Command {
+                id: command_id,
+                args: String::new(),
+            };
+            state.dispatch_aot_event(&plugin_id, &command, ctx);
             return;
         }
         Item::Theme(kind) => {
@@ -2155,6 +2294,54 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                 state.reopen_tabs(ws_id);
             }
         }
+        Command::NewTabGroup => {
+            if let Some(id) = state.selected_agent_id.clone() {
+                let gid = state.create_tab_group(Some(id), None);
+                if let Some(g) = state.tab_groups.get(&gid) {
+                    state.show_toast(format!("Added to {} (right-click group to rename)", g.name));
+                }
+            }
+        }
+        Command::RemoveTabFromGroup => {
+            if let Some(id) = state.selected_agent_id.clone() {
+                state.remove_tab_from_group(&id);
+            }
+        }
+        Command::SplitHorizontal => {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+        Command::SplitVertical => {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        Command::CloseSplitPane => {
+            if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {
+                state.close_split_pane(pane);
+            }
+        }
+        Command::UnsplitAll => {
+            state.unsplit_all(None);
+        }
+        Command::NextSplitPane => {
+            state.focus_next_split_pane(1);
+        }
+        Command::PrevSplitPane => {
+            state.focus_next_split_pane(-1);
+        }
+        Command::ToggleBroadcastAll => {
+            if state.broadcast.active {
+                state.clear_broadcast();
+                state.show_toast("Cleared multi-send");
+            } else {
+                state.broadcast_to_open_tabs();
+            }
+        }
+        Command::BroadcastSplitPanes => {
+            state.broadcast_to_split_panes();
+        }
+        Command::ClearBroadcast => {
+            state.clear_broadcast();
+            state.show_toast("Cleared multi-send");
+        }
         Command::CopyWorkspacePath => {
             if let Some(dir) = state.selected_directory().map(ToOwned::to_owned) {
                 write_clipboard_text(ctx, &dir);
@@ -2186,6 +2373,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::NextTab => tabs::step_tab(state, 1),
         Command::PrevTab => tabs::step_tab(state, -1),
         Command::FocusComposer => state.focus_composer = true,
+        Command::ToggleDictation => state.toggle_dictation(ctx),
         Command::ToggleSidebar => {
             state.show_left_sidebar = !state.show_left_sidebar || state.focus_mode;
             state.focus_mode = false;
@@ -2196,6 +2384,14 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             if state.show_right_explorer {
                 state.refresh_explorer_for_selected();
             }
+        }
+        Command::Find => {
+            state.active_view = ActiveView::Conversation;
+            state.find.open();
+        }
+        Command::AnswerRequest { allow } => {
+            state.active_view = ActiveView::Conversation;
+            state.answer_approval(allow, ctx.input(|i| i.time));
         }
         Command::ToggleFocus => state.focus_mode = !state.focus_mode,
         Command::ToggleOverview => {
@@ -2242,6 +2438,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::Restart => state.restart_requested = true,
+        Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
+        Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
         Command::Stroll => crate::ui::stroll::open(ctx),
         Command::ToggleHud => {
             state.frame_stats.show_hud = !state.frame_stats.show_hud;
@@ -2311,12 +2509,12 @@ mod tests {
 
     #[test]
     fn fuzzy_match_scores_word_boundaries_and_returns_highlight_indices() {
-        let (s_exact, idx_exact) = fuzzy_match("sidebar", "Toggle sidebar").expect("exact word");
-        let (s_fuzzy, idx_fuzzy) = fuzzy_match("ts", "Toggle sidebar").expect("initials");
+        let (s_exact, idx_exact) = Matcher::new("sidebar").score("Toggle sidebar").expect("exact word");
+        let (s_fuzzy, idx_fuzzy) = Matcher::new("ts").score("Toggle sidebar").expect("initials");
         assert_eq!(idx_exact, vec![7, 8, 9, 10, 11, 12, 13]);
         assert_eq!(idx_fuzzy, vec![0, 7]);
         assert!(s_exact > s_fuzzy);
-        assert!(fuzzy_match("zzz", "Toggle sidebar").is_none());
+        assert!(Matcher::new("zzz").score("Toggle sidebar").is_none());
     }
 
     #[test]

@@ -1,22 +1,26 @@
+use crate::motion::Pill;
+use crate::alerts;
 use crate::config::{
-    AgentStepsLevel, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
-    ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE, DEFAULT_DAEMON_URL,
-    DEFAULT_UI_FONT_SIZE, DensityPreset, SendBehavior, SendShortcut, SidebarSort, SidebarTrailing,
-    UI_FONT_RANGE,
+    AgentStepsLevel, AppConfig, BuiltinPluginUisConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE,
+    ChatDisplay, ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
+    DEFAULT_DAEMON_URL, DEFAULT_UI_FONT_SIZE, DensityPreset, PluginUiMode, SendBehavior,
+    SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, WorkspaceNames,
 };
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme, find_client_entry};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
+use crate::protocol::DaemonConfig;
 use crate::session::{recall, remember};
-use crate::state::home_relative;
+use crate::state::{home_relative, plural};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
+use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::processes::format_memory;
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, SelectStyle, TextButton, Tone, card, confirm_removal,
-    hairline, hover_fill, menu_row, muted, page, page_header, paint_cached_text, paint_icon, paint_truncated_text,
-    segmented_control, select, selected_fill, single_line_summary, text_field, text_tooltip, toggle_switch,
-    wrapped_galley,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, confirm_removal,
+    hairline, menu_row, menu_separator, muted, page, page_header, paint_cached_text, paint_hover,
+    paint_icon, paint_truncated_text, segmented_control, select, single_line_summary, text_field,
+    text_tooltip, toggle_switch, wrapped_galley, selected_fill,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -24,6 +28,7 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -42,20 +47,24 @@ enum SettingsSection {
     Appearance,
     Typography,
     Chat,
+    Notifications,
     BetterPaseo,
     Sidebar,
+    Agents,
     Plugins,
     Connection,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Typography,
         Self::Chat,
+        Self::Notifications,
         Self::BetterPaseo,
         Self::Sidebar,
+        Self::Agents,
         Self::Plugins,
         Self::Connection,
         Self::Updates,
@@ -66,8 +75,10 @@ impl SettingsSection {
             Self::Appearance => "Appearance",
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
+            Self::Notifications => "Notifications",
             Self::BetterPaseo => "Better Paseo",
             Self::Sidebar => "Sidebar",
+            Self::Agents => "Agents",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
             Self::Updates => "Updates",
@@ -79,8 +90,10 @@ impl SettingsSection {
             Self::Appearance => Icon::Palette,
             Self::Typography => Icon::Type,
             Self::Chat => Icon::MessageSquare,
+            Self::Notifications => Icon::Bell,
             Self::BetterPaseo => Icon::Sparkles,
             Self::Sidebar => Icon::PanelLeft,
+            Self::Agents => Icon::Bot,
             Self::Plugins => Icon::Blocks,
             Self::Connection => Icon::Plug,
             Self::Updates => Icon::CircleArrowUp,
@@ -98,8 +111,6 @@ pub enum PluginAction {
     FetchCatalog,
     CompileAot(String),
     CompileAllAot,
-    LoadAot(String),
-    UnloadAot(String),
     OpenAotScreen(String, String),
     ApplyPluginTheme(AotPluginTheme),
 }
@@ -122,7 +133,9 @@ pub struct SettingsAction {
     pub reconnect: Option<(String, Option<String>)>,
     pub config_changed: bool,
     pub restart: bool,
-    pub set_daemon_use_ugit: Option<bool>,
+    /// Settings of the daemon to change.
+    pub daemon_patch: Option<Value>,
+    pub test_alert: bool,
     pub plugin_action: Option<PluginAction>,
 }
 
@@ -151,7 +164,7 @@ pub fn show_settings_screen(
     url_draft: &mut String,
     password_draft: &mut String,
     build: (bool, Option<&str>),
-    daemon_use_ugit: Option<bool>,
+    daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
@@ -180,7 +193,7 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
-                daemon_use_ugit,
+                daemon,
                 plugins_view,
                 &mut action,
             );
@@ -209,7 +222,7 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
-                daemon_use_ugit,
+                daemon,
                 plugins_view,
                 &mut action,
             );
@@ -227,18 +240,14 @@ pub fn show_settings_screen(
 
 fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     ui.spacing_mut().item_spacing.y = 2.0;
+    let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
     for item in SettingsSection::ALL {
         let selected = *active == item;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(NAV_WIDTH, ui_row(NAV_ROW_HEIGHT)), Sense::click());
-        if selected || resp.hovered() || resp.has_focus() {
-            let fill = if selected {
-                selected_fill(p)
-            } else {
-                hover_fill(p)
-            };
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-        }
+        let bare = !selected || pill.select(ui, resp.id, rect);
+        let hot = bare && (resp.hovered() || resp.has_focus());
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, item.label())
         });
@@ -261,6 +270,7 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
             *active = item;
         }
     }
+    pill.paint(ui, 6, selected_fill(p));
 }
 
 fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
@@ -296,7 +306,7 @@ fn show_section_body(
     url_draft: &mut String,
     password_draft: &mut String,
     build: (bool, Option<&str>),
-    daemon_use_ugit: Option<bool>,
+    daemon: DaemonView<'_>,
     plugins_view: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
@@ -307,8 +317,10 @@ fn show_section_body(
         }
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
         SettingsSection::Chat => show_chat_section(ui, config, p, action),
+        SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
+        SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
         SettingsSection::Plugins => show_plugins_section(ui, config, p, plugins_view, action),
         SettingsSection::Connection => {
             show_connection_section(
@@ -318,7 +330,7 @@ fn show_section_body(
                 connection,
                 url_draft,
                 password_draft,
-                daemon_use_ugit,
+                daemon.config,
                 action,
             );
         }
@@ -326,12 +338,39 @@ fn show_section_body(
     }
 }
 
-/// What the pointer or a click opened on a plugin's row, for as long as the window is open.
+/// What a click opened on a plugin's row, for as long as the window is open.
 #[derive(Clone, Default)]
 struct OpenPlugin {
     logs: Option<String>,
     /// The plugin whose removal waits for a second click.
     removing: Option<String>,
+}
+
+/// Plugins whose built-in UI also works on a daemon that does not have them.
+const STANDALONE_UIS: [(&str, &str); 2] = [
+    ("better-paseo", "Better Paseo"),
+    ("nested-workspaces", "Nested workspaces"),
+];
+
+/// What the app's own UI for a plugin covers.
+fn builtin_ui_summary(plugin_id: &str) -> Option<&'static str> {
+    Some(match plugin_id {
+        "paseo-subscriptions" => {
+            "Sidebar page, account cards and the account menu of the message box."
+        }
+        "paseo-alias" => "Sidebar page, slash suggestions and expanded drafts.",
+        "paseo-cleanup" => "Sidebar page and the scan for stuck subagents.",
+        "better-paseo" => "Tasks board, timeline steps, details panel and /bp-timeline.",
+        "paseo-daybreak" => {
+            "The switch in the message box of Codex agents and the /daybreak command."
+        }
+        "nested-workspaces" => "Projects inside projects in the sidebar and in Resources.",
+        _ => return None,
+    })
+}
+
+fn plugin_title(plugin: &PluginListItem) -> &str {
+    plugin.name.as_deref().unwrap_or(&plugin.id)
 }
 
 fn show_plugins_section(
@@ -342,118 +381,58 @@ fn show_plugins_section(
     action: &mut SettingsAction,
 ) {
     let refresh_at = Pos2::new(ui.max_rect().right() - 13.0, ui.cursor().top() + ui_row(10.0));
-    section_heading(ui, p, "Installed", "Plugins that the daemon runs.");
+    section_heading(
+        ui,
+        p,
+        "Installed",
+        "The switch runs a plugin on the daemon. The menu picks the UI that the app shows for it.",
+    );
     let refresh = IconButton::new(Icon::RefreshCw, "Read the list again").small();
     if refresh.show_at(ui, p, refresh_at, ui.scope_id().with("refresh_plugins")).clicked() {
         action.plugin_action = Some(PluginAction::RefreshList);
     }
+    let mut plugins: Vec<(&PluginListItem, bool)> = view
+        .plugins
+        .iter()
+        .map(|plugin| {
+            let has_code = !plugin.path.is_empty()
+                && find_client_entry(Path::new(&plugin.path)).is_some();
+            (plugin, has_code)
+        })
+        .collect();
+    plugins.sort_by_cached_key(|(plugin, _)| plugin_title(plugin).to_lowercase());
+
     let key = egui::Id::unique("settings/open_plugin");
     let mut open = ui.data(|data| data.get_temp::<OpenPlugin>(key)).unwrap_or_default();
     card(ui, p, |ui| {
-        if view.plugins.is_empty() {
+        if plugins.is_empty() {
             ui.label(muted(p, "The daemon reports no plugins."));
         }
-        for (i, plugin) in view.plugins.iter().enumerate() {
+        for (i, &(plugin, has_code)) in plugins.iter().enumerate() {
             if i > 0 {
                 row_rule(ui, p);
             }
-            show_plugin(ui, p, plugin, &mut open, action);
+            show_plugin(ui, config, p, plugin, has_code, view, &mut open, action);
             if open.logs.as_ref() == Some(&plugin.id) {
                 ui.add_space(12.0);
-                show_plugin_logs(ui, p, view.logs.get(&plugin.id).map(Vec::as_slice));
+                if show_plugin_logs(ui, p, view.logs.get(&plugin.id).map(Vec::as_slice)) {
+                    open.logs = None;
+                }
             }
+        }
+        for (id, title) in STANDALONE_UIS {
+            if plugins.iter().any(|(plugin, _)| plugin.id == id) {
+                continue;
+            }
+            row_rule(ui, p);
+            let summary = builtin_ui_summary(id).unwrap_or_default();
+            let detail = format!("Not on this daemon. {summary}");
+            setting_row(ui, p, title, &detail, |ui| {
+                action.config_changed |= plugin_ui_picker(ui, config, p, id, false, None);
+            });
         }
     });
     ui.data_mut(|data| data.insert_temp(key, open));
-
-    section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "Built-in plugin UIs",
-        "Screens the app has for these plugins. A compiled plugin shows its own once this is off.",
-    );
-    card(ui, p, |ui| {
-        let builtins = &mut config.builtin_plugin_uis;
-        let mut changed = false;
-        setting_row(
-            ui,
-            p,
-            "Use built-in plugin UIs",
-            "Off turns off everything below.",
-            |ui| {
-                changed |= toggle_switch(ui, p, &mut builtins.enabled, "Use built-in plugin UIs");
-            },
-        );
-        ui.add_enabled_ui(builtins.enabled, |ui| {
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Subscriptions",
-                "Sidebar page, account cards and the account menu of the message box.",
-                |ui| {
-                    changed |= toggle_switch(ui, p, &mut builtins.subscriptions, "Subscriptions");
-                },
-            );
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Aliases",
-                "Sidebar page, slash suggestions and expanded drafts.",
-                |ui| {
-                    changed |= toggle_switch(ui, p, &mut builtins.aliases, "Aliases");
-                },
-            );
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Cleanup",
-                "Sidebar page and the scan for stuck subagents.",
-                |ui| {
-                    changed |= toggle_switch(ui, p, &mut builtins.cleanup, "Cleanup");
-                },
-            );
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Better Paseo",
-                "Tasks board, timeline steps, details panel and /bp-timeline.",
-                |ui| {
-                    changed |= toggle_switch(ui, p, &mut builtins.better_paseo, "Better Paseo");
-                },
-            );
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Daybreak",
-                "The switch in the message box of Codex agents and the /daybreak command.",
-                |ui| {
-                    changed |= toggle_switch(ui, p, &mut builtins.daybreak, "Daybreak");
-                },
-            );
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Nested workspaces",
-                "Projects inside projects in the sidebar and in Resources.",
-                |ui| {
-                    changed |= toggle_switch(
-                        ui,
-                        p,
-                        &mut builtins.nested_workspaces,
-                        "Nested workspaces",
-                    );
-                },
-            );
-        });
-        action.config_changed |= changed;
-    });
 
     section_gap(ui);
     section_heading(
@@ -463,263 +442,159 @@ fn show_plugins_section(
         "Experimental. Porffor builds the client code of a plugin into a library that the app loads.",
     );
     card(ui, p, |ui| {
-        let aot_title = "Run compiled plugins";
-        let aot_subtitle = format!(
-            "Loads the libraries in {}.",
-            home_relative(&AppConfig::aot_cache_dir())
-        );
-        let mut aot_changed = false;
-        setting_row(ui, p, aot_title, &aot_subtitle, |ui| {
-            aot_changed = toggle_switch(ui, p, &mut config.experimental_aot_plugins, aot_title);
+        let title = "Run compiled plugins";
+        let folder = home_relative(&AppConfig::aot_cache_dir());
+        setting_row(ui, p, title, &format!("Loads the libraries in {folder}."), |ui| {
+            action.config_changed |=
+                toggle_switch(ui, p, &mut config.experimental_aot_plugins, title);
         });
-        action.config_changed |= aot_changed;
-
         if config.experimental_aot_plugins {
             row_rule(ui, p);
-            let compilable: Vec<&PluginListItem> = view
-                .plugins
-                .iter()
-                .filter(|item| {
-                    item.enabled
-                        && !item.path.is_empty()
-                        && find_client_entry(Path::new(&item.path)).is_some()
-                })
-                .collect();
-            let summary = if compilable.is_empty() {
+            let count = plugins.iter().filter(|(plugin, has_code)| plugin.enabled && *has_code).count();
+            let summary = if count == 0 {
                 "No enabled plugin has client code.".to_owned()
             } else {
-                format!(
-                    "{} with client code.",
-                    crate::state::plural(compilable.len(), "plugin")
-                )
+                format!("{} with client code.", plural(count, "plugin"))
             };
             setting_row(ui, p, "Build from source", &summary, |ui| {
-                ui.add_enabled_ui(!compilable.is_empty(), |ui| {
-                    if TextButton::new(ButtonKind::Secondary, "Compile all")
-                        .show(ui, p)
-                        .clicked()
-                    {
+                ui.add_enabled_ui(count > 0, |ui| {
+                    if TextButton::new(ButtonKind::Secondary, "Compile all").show(ui, p).clicked() {
                         action.plugin_action = Some(PluginAction::CompileAllAot);
                     }
                 });
             });
-            for plugin in compilable {
-                row_rule(ui, p);
-                let status_view = view
-                    .aot_statuses
-                    .iter()
-                    .find(|s| s.plugin_id == plugin.id);
-                let title = plugin.name.as_deref().unwrap_or(&plugin.id);
-                let (detail, color, is_compiling, is_loaded, first_screen) = match status_view {
-                    Some(sv) => match &sv.status {
-                        AotLoadStatus::Compiling => (
-                            "Compiling".to_owned(),
-                            p.foreground_muted,
-                            true,
-                            false,
-                            None,
-                        ),
-                        AotLoadStatus::Loaded => {
-                            let mut parts = Vec::new();
-                            if sv.screen_count > 0 {
-                                parts.push(crate::state::plural(sv.screen_count, "screen"));
-                            }
-                            if sv.composer_count > 0 {
-                                parts.push(crate::state::plural(sv.composer_count, "composer item"));
-                            }
-                            if sv.command_count > 0 {
-                                parts.push(crate::state::plural(sv.command_count, "command"));
-                            }
-                            if sv.theme_count > 0 {
-                                parts.push(crate::state::plural(sv.theme_count, "theme"));
-                            }
-                            let desc = if parts.is_empty() {
-                                "Loaded".to_owned()
-                            } else {
-                                format!("Loaded · {}", parts.join(", "))
-                            };
-                            (
-                                desc,
-                                Tone::Success.color(p),
-                                false,
-                                true,
-                                sv.first_screen_id.clone(),
-                            )
-                        }
-                        AotLoadStatus::Failed(err) => (
-                            format!("Failed: {}", single_line_summary(err, 220)),
-                            Tone::Danger.color(p),
-                            false,
-                            false,
-                            None,
-                        ),
-                        AotLoadStatus::Idle => (
-                            if sv.so_path.is_some() {
-                                "Not loaded.".to_owned()
-                            } else {
-                                "Not compiled yet.".to_owned()
-                            },
-                            p.foreground_muted,
-                            false,
-                            false,
-                            None,
-                        ),
-                    },
-                    None => (
-                        "Not compiled yet.".to_owned(),
-                        p.foreground_muted,
-                        false,
-                        false,
-                        None,
-                    ),
-                };
-                let is_unloaded = status_view
-                    .is_some_and(|sv| sv.status == AotLoadStatus::Idle && sv.so_path.is_some());
-                let text = setting_row_with(ui, p, (title, &detail, color), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let compile_label = if is_loaded || is_unloaded {
-                        "Recompile"
-                    } else {
-                        "Compile"
-                    };
-                    ui.add_enabled_ui(!is_compiling, |ui| {
-                        if TextButton::new(ButtonKind::Secondary, compile_label)
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action.plugin_action = Some(PluginAction::CompileAot(plugin.id.clone()));
-                        }
-                    });
-                    if is_unloaded
-                        && TextButton::new(ButtonKind::Secondary, "Load")
-                            .show(ui, p)
-                            .clicked()
-                    {
-                        action.plugin_action = Some(PluginAction::LoadAot(plugin.id.clone()));
-                    }
-                    if is_loaded {
-                        if TextButton::new(ButtonKind::Secondary, "Unload")
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action.plugin_action = Some(PluginAction::UnloadAot(plugin.id.clone()));
-                        }
-                        if let Some(screen_id) = first_screen
-                            && TextButton::new(ButtonKind::Secondary, "Open")
-                                .show(ui, p)
-                                .clicked()
-                        {
-                            action.plugin_action =
-                                Some(PluginAction::OpenAotScreen(plugin.id.clone(), screen_id));
-                        }
-                        if let Some(settings_id) = status_view
-                            .and_then(|sv| sv.settings_screen_id.as_ref())
-                            .filter(|sid| Some(*sid) != status_view.and_then(|sv| sv.first_screen_id.as_ref()))
-                            && TextButton::new(ButtonKind::Secondary, "Settings")
-                                .show(ui, p)
-                                .clicked()
-                        {
-                            action.plugin_action = Some(PluginAction::OpenAotScreen(
-                                plugin.id.clone(),
-                                settings_id.clone(),
-                            ));
-                        }
-                        let mut themes =
-                            view.aot_themes.iter().filter(|(pid, _)| pid == &plugin.id);
-                        let in_use = |(_, theme): &(String, AotPluginTheme)| {
-                            config.active_plugin_theme.as_ref() == Some(&theme.id)
-                        };
-                        if !themes.clone().any(in_use)
-                            && let Some((_, theme)) = themes.next()
-                            && TextButton::new(ButtonKind::Secondary, &format!("Use {}", theme.name))
-                                .show(ui, p)
-                                .clicked()
-                        {
-                            action.plugin_action =
-                                Some(PluginAction::ApplyPluginTheme(theme.clone()));
-                        }
-                    }
-                });
-                show_cut_detail(ui, p, text, ("compiled", &plugin.id), &detail, color);
-            }
-        }
-
-        row_rule(ui, p);
-        let title = "Plugin catalog";
-        let subtitle = "Lists the client bundles the daemon reports.";
-        let mut changed = false;
-        setting_row(ui, p, title, subtitle, |ui| {
-            changed = toggle_switch(ui, p, &mut config.experimental_plugin_catalog, title);
-        });
-        if changed {
-            action.config_changed = true;
-        }
-        if !config.experimental_plugin_catalog {
-            return;
         }
         row_rule(ui, p);
-        let detail = match view.catalog.len() {
-            0 => "Not read yet.".to_owned(),
-            count => crate::state::plural(count, "plugin"),
-        };
-        let mut read = changed;
-        setting_row(ui, p, "Contents", &detail, |ui| {
-            read |= TextButton::new(ButtonKind::Secondary, "Read again").show(ui, p).clicked();
-        });
-        if read {
-            action.plugin_action = Some(PluginAction::FetchCatalog);
-        }
-        if !view.catalog.is_empty() {
-            ui.add_space(8.0);
-        }
-        for entry in view.catalog {
-            let size = Vec2::new(ui.available_width(), ui_row(24.0));
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let cy = rect.center().y;
-            let figure = match &entry.client_bundle {
-                Some(code) => format_memory(code.len() as u64),
-                None => "No client code".to_owned(),
-            };
-            let font = ui_font(Weight::Regular, 12.0);
-            let at = Pos2::new(rect.right(), cy);
-            let taken = paint_cached_text(
-                ui.painter(),
-                at,
-                Align2::RIGHT_CENTER,
-                figure,
-                font.clone(),
-                p.foreground_muted,
-            )
-                .width();
-            let room = rect.width() - taken - 16.0;
-            paint_truncated_text(ui.painter(), rect.left(), cy, room, &entry.id, font, p.foreground);
-        }
+        show_plugin_catalog(ui, config, p, view.catalog, action);
     });
 }
 
+/// The client bundles that the daemon reports, for looking into plugins.
+fn show_plugin_catalog(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    catalog: &[PluginCatalogEntry],
+    action: &mut SettingsAction,
+) {
+    let title = "Plugin catalog";
+    let mut read = false;
+    let subtitle = match catalog.len() {
+        count if count > 0 && config.experimental_plugin_catalog => {
+            format!("The daemon reports client bundles for {}.", plural(count, "plugin"))
+        }
+        _ => "Lists the client bundles the daemon reports.".to_owned(),
+    };
+    setting_row(ui, p, title, &subtitle, |ui| {
+        if toggle_switch(ui, p, &mut config.experimental_plugin_catalog, title) {
+            action.config_changed = true;
+            read = config.experimental_plugin_catalog;
+        }
+        if config.experimental_plugin_catalog {
+            ui.add_space(8.0);
+            let again = IconButton::new(Icon::RefreshCw, "Read the catalog again").small();
+            read |= again.show(ui, p).clicked();
+        }
+    });
+    if read {
+        action.plugin_action = Some(PluginAction::FetchCatalog);
+    }
+    if !config.experimental_plugin_catalog || catalog.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    for entry in catalog {
+        let size = Vec2::new(ui.available_width(), ui_row(24.0));
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let cy = rect.center().y;
+        let figure = match &entry.client_bundle {
+            Some(code) => format_memory(code.len() as u64),
+            None => "No client code".to_owned(),
+        };
+        let font = ui_font(Weight::Regular, 12.0);
+        let at = Pos2::new(rect.right(), cy);
+        let align = Align2::RIGHT_CENTER;
+        let taken =
+            paint_cached_text(ui.painter(), at, align, figure, font.clone(), p.foreground_muted);
+        let room = rect.width() - taken.width() - 16.0;
+        paint_truncated_text(ui.painter(), rect.left(), cy, room, &entry.id, font, p.foreground);
+    }
+}
+
+/// Why a plugin's own UI does not show, in place of the plugin's description.
+#[derive(Debug, PartialEq, Eq)]
+struct UiProblem {
+    text: String,
+    failed: bool,
+    /// Whether compiling the plugin is the way out.
+    compile: bool,
+}
+
+/// What keeps the compiled UI of a plugin from showing. A library that is about to load is no
+/// problem.
+fn compiled_ui_problem(
+    compiled_on: bool,
+    status: Option<&AotPluginStatusView>,
+) -> Option<UiProblem> {
+    let problem = |text: &str, compile| UiProblem { text: text.to_owned(), failed: false, compile };
+    if !compiled_on {
+        return Some(problem("Its UI needs compiled plugins, which are off.", false));
+    }
+    let status = status?;
+    match &status.status {
+        AotLoadStatus::Loaded => None,
+        AotLoadStatus::Idle if status.so_path.is_some() => None,
+        AotLoadStatus::Idle => Some(problem("Its UI is not compiled yet.", true)),
+        AotLoadStatus::Compiling => Some(problem("Compiling its UI", false)),
+        AotLoadStatus::Failed(error) => Some(UiProblem {
+            text: format!("Its UI failed: {error}"),
+            failed: true,
+            compile: true,
+        }),
+    }
+}
+
+/// A plugin with its UI, a menu of what else can be done with it, and its switch. The second line
+/// describes the plugin unless something is wrong.
+#[allow(clippy::too_many_arguments)]
 fn show_plugin(
     ui: &mut Ui,
+    config: &mut AppConfig,
     p: &Palette,
     plugin: &PluginListItem,
+    has_code: bool,
+    view: PluginsView<'_>,
     open: &mut OpenPlugin,
     action: &mut SettingsAction,
 ) {
     let id = &plugin.id;
-    let title = plugin.name.as_deref().unwrap_or(id);
+    let title = plugin_title(plugin);
+    let status = view.aot_statuses.iter().find(|status| &status.plugin_id == id);
+    let runs_own_ui =
+        plugin.enabled && has_code && config.plugin_ui_mode(id) == PluginUiMode::Plugin;
+    let problem = runs_own_ui
+        .then(|| compiled_ui_problem(config.experimental_aot_plugins, status))
+        .flatten();
+    let loaded = status.filter(|status| {
+        runs_own_ui && problem.is_none() && status.status == AotLoadStatus::Loaded
+    });
     let error = plugin.error.as_deref().filter(|error| !error.trim().is_empty());
-    let (detail, color) = match error {
-        Some(error) => (format!("Failed: {error}"), Tone::Danger.color(p)),
-        None if plugin.status == "failed" => ("Failed".to_owned(), Tone::Danger.color(p)),
-        None => {
-            let folder = || home_relative(Path::new(&plugin.path));
-            (plugin.description.clone().unwrap_or_else(folder), p.foreground_muted)
-        }
+    let (detail, color) = if let Some(error) = error {
+        (format!("Failed: {error}"), Tone::Danger.color(p))
+    } else if plugin.status == "failed" {
+        ("Failed".to_owned(), Tone::Danger.color(p))
+    } else if let Some(problem) = &problem {
+        let color = if problem.failed { Tone::Danger.color(p) } else { p.foreground_muted };
+        (problem.text.clone(), color)
+    } else {
+        let own = plugin.description.as_deref().filter(|text| !text.trim().is_empty());
+        let text = own.or_else(|| builtin_ui_summary(id)).map(ToOwned::to_owned);
+        (text.unwrap_or_else(|| home_relative(Path::new(&plugin.path))), p.foreground_muted)
     };
     let detail = single_line_summary(&detail, 400);
-    let asks = open.removing.as_ref() == Some(id);
     let text = setting_row_with(ui, p, (title, &detail, color), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if asks {
+        if open.removing.as_ref() == Some(id) {
             if let Some(remove) = confirm_removal(ui, p, "Remove") {
                 open.removing = None;
                 action.plugin_action = remove.then(|| PluginAction::Remove(id.clone()));
@@ -728,35 +603,181 @@ fn show_plugin(
         }
         let mut enabled = plugin.enabled;
         // The daemon needs a required plugin, so it can be neither turned off nor removed.
-        let required = plugin.required == Some(true);
-        ui.add_enabled_ui(!required, |ui| {
+        ui.add_enabled_ui(plugin.required != Some(true), |ui| {
             if toggle_switch(ui, p, &mut enabled, title) {
                 action.plugin_action = Some(PluginAction::SetEnabled(id.clone(), enabled));
             }
         });
         ui.add_space(8.0);
-        if !required {
-            let remove = IconButton::new(Icon::Trash, "Remove").small().danger();
-            if remove.show(ui, p).clicked() {
-                open.removing = Some(id.clone());
+        let more = IconButton::new(Icon::Ellipsis, "More").small().show(ui, p);
+        egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
+            ui.set_min_width(170.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(loaded) = loaded {
+                compiled_plugin_rows(ui, config, p, loaded, view.aot_themes, action);
+                menu_separator(ui, p);
             }
-        } else {
-            // Keeps the buttons of every row in line.
-            ui.add_space(28.0);
+            plugin_rows(ui, p, plugin, open, action);
+        });
+        ui.add_space(4.0);
+        if BuiltinPluginUisConfig::has_builtin(id)
+            || has_code
+            || config.disabled_plugin_uis.contains(id)
+        {
+            action.config_changed |= plugin_ui_picker(ui, config, p, id, has_code, loaded);
         }
-        if IconButton::new(Icon::RotateCcw, "Restart").small().show(ui, p).clicked() {
-            action.plugin_action = Some(PluginAction::Reload(id.clone()));
-        }
-        let shown = open.logs.as_ref() == Some(id);
-        let tip = if shown { "Hide the log" } else { "Show the log" };
-        if IconButton::new(Icon::SquareTerminal, tip).small().active(shown).show(ui, p).clicked() {
-            open.logs = (!shown).then(|| id.clone());
-            if !shown {
-                action.plugin_action = Some(PluginAction::FetchLogs(id.clone()));
+        if problem.as_ref().is_some_and(|problem| problem.compile) {
+            ui.add_space(4.0);
+            if TextButton::new(ButtonKind::Secondary, "Compile").show(ui, p).clicked() {
+                action.plugin_action = Some(PluginAction::CompileAot(id.clone()));
             }
         }
     });
     show_cut_detail(ui, p, text, ("plugin", id), &detail, color);
+}
+
+/// The menu rows for a compiled UI that is loaded.
+fn compiled_plugin_rows(
+    ui: &mut Ui,
+    config: &AppConfig,
+    p: &Palette,
+    loaded: &AotPluginStatusView,
+    themes: &[(String, AotPluginTheme)],
+    action: &mut SettingsAction,
+) {
+    let id = &loaded.plugin_id;
+    let mut row = |ui: &mut Ui, icon, label: &str, detail: &str, picked: PluginAction| {
+        let row = MenuRow { icon: Some(icon), label, detail, ..Default::default() };
+        if menu_row(ui, p, row).clicked() {
+            action.plugin_action = Some(picked);
+        }
+    };
+    let first = loaded.first_screen_id.as_ref();
+    if let Some(screen) = first {
+        let open = PluginAction::OpenAotScreen(id.clone(), screen.clone());
+        row(ui, Icon::ExternalLink, "Open", "", open);
+    }
+    if let Some(screen) = loaded.settings_screen_id.as_ref().filter(|screen| Some(*screen) != first) {
+        let open = PluginAction::OpenAotScreen(id.clone(), screen.clone());
+        row(ui, Icon::Settings, "Settings", "", open);
+    }
+    let mut own = themes.iter().filter(|(plugin_id, _)| plugin_id == id).map(|(_, theme)| theme);
+    let in_use = |theme: &AotPluginTheme| config.active_plugin_theme.as_ref() == Some(&theme.id);
+    if !own.clone().any(in_use)
+        && let Some(theme) = own.next()
+    {
+        let label = format!("Use {}", theme.name);
+        row(ui, Icon::Palette, &label, "Theme", PluginAction::ApplyPluginTheme(theme.clone()));
+    }
+    row(ui, Icon::Wrench, "Recompile", "", PluginAction::CompileAot(id.clone()));
+}
+
+/// What a compiled UI consists of, such as "1 screen, 2 themes".
+fn compiled_ui_summary(loaded: &AotPluginStatusView) -> String {
+    let parts: Vec<String> = [
+        (loaded.screen_count, "screen"),
+        (loaded.composer_count, "composer item"),
+        (loaded.command_count, "command"),
+        (loaded.theme_count, "theme"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, name)| plural(count, name))
+    .collect();
+    parts.join(", ")
+}
+
+/// The menu rows that every plugin has.
+fn plugin_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    plugin: &PluginListItem,
+    open: &mut OpenPlugin,
+    action: &mut SettingsAction,
+) {
+    let id = &plugin.id;
+    let shown = open.logs.as_ref() == Some(id);
+    let log = MenuRow {
+        icon: Some(Icon::SquareTerminal),
+        label: if shown { "Hide the log" } else { "Show the log" },
+        ..Default::default()
+    };
+    if menu_row(ui, p, log).clicked() {
+        open.logs = (!shown).then(|| id.clone());
+        if !shown {
+            action.plugin_action = Some(PluginAction::FetchLogs(id.clone()));
+        }
+    }
+    let restart =
+        MenuRow { icon: Some(Icon::RotateCcw), label: "Restart", ..Default::default() };
+    if menu_row(ui, p, restart).clicked() {
+        action.plugin_action = Some(PluginAction::Reload(id.clone()));
+    }
+    if plugin.required == Some(true) {
+        return;
+    }
+    menu_separator(ui, p);
+    let remove =
+        MenuRow { icon: Some(Icon::Trash), label: "Remove", danger: true, ..Default::default() };
+    if menu_row(ui, p, remove).clicked() {
+        open.removing = Some(id.clone());
+    }
+}
+
+/// Picks which UI the app shows for a plugin. Returns whether the choice changed.
+fn plugin_ui_picker(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    id: &str,
+    has_code: bool,
+    loaded: Option<&AotPluginStatusView>,
+) -> bool {
+    let mode = config.plugin_ui_mode(id);
+    let builtin = builtin_ui_summary(id);
+    let covers = match mode {
+        PluginUiMode::BuiltIn => builtin.unwrap_or_default().to_owned(),
+        PluginUiMode::Plugin => loaded.map(compiled_ui_summary).unwrap_or_default(),
+        PluginUiMode::Off => String::new(),
+    };
+    let style = SelectStyle {
+        tooltip: if covers.is_empty() {
+            "The UI that the app shows for this plugin"
+        } else {
+            &covers
+        },
+        width: Some(ui_row(108.0)),
+        menu_width: 260.0,
+        ..Default::default()
+    };
+    let compiled = if config.experimental_aot_plugins {
+        "Compiled code"
+    } else {
+        "Turned off below"
+    };
+    let choices = [
+        (PluginUiMode::BuiltIn, "Part of this app", builtin.is_some()),
+        (PluginUiMode::Plugin, compiled, has_code || mode == PluginUiMode::Plugin),
+        (PluginUiMode::Off, "", true),
+    ];
+    let mut picked = mode;
+    select(ui, p, ("plugin_ui_mode", id), mode.label(), style, |ui| {
+        for (choice, detail, offered) in choices {
+            let row = MenuRow {
+                label: choice.label(),
+                detail,
+                selected: choice == mode,
+                ..Default::default()
+            };
+            if offered && menu_row(ui, p, row).clicked() {
+                picked = choice;
+            }
+        }
+    });
+    if picked != mode {
+        config.set_plugin_ui_mode(id, picked);
+    }
+    picked != mode
 }
 
 /// Shows the description of a [`setting_row_with`] in a tooltip when the row, whose text is in
@@ -777,9 +798,10 @@ fn show_cut_detail(
     }
 }
 
-/// The last lines a plugin wrote, or `None` before they arrived.
-fn show_plugin_logs(ui: &mut Ui, p: &Palette, entries: Option<&[PluginLogEntry]>) {
+/// The last lines a plugin wrote, or `None` before they arrived. Returns whether to hide them.
+fn show_plugin_logs(ui: &mut Ui, p: &Palette, entries: Option<&[PluginLogEntry]>) -> bool {
     const LINES: usize = 200;
+    let mut hide = false;
     let frame = egui::Frame::new()
         .fill(p.surface0)
         .stroke(Stroke::new(1.0, p.border))
@@ -787,6 +809,13 @@ fn show_plugin_logs(ui: &mut Ui, p: &Palette, entries: Option<&[PluginLogEntry]>
         .inner_margin(egui::Margin::symmetric(10, 8));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(muted(p, "Log"));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                hide = IconButton::new(Icon::X, "Hide the log").tiny().show(ui, p).clicked();
+            });
+        });
+        ui.add_space(4.0);
         let entries = match entries {
             Some([]) => {
                 ui.label(muted(p, "Nothing logged yet."));
@@ -810,6 +839,7 @@ fn show_plugin_logs(ui: &mut Ui, p: &Palette, entries: Option<&[PluginLogEntry]>
             }
         });
     });
+    hide
 }
 
 fn show_appearance_section(
@@ -880,18 +910,27 @@ fn show_appearance_section(
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     section_gap(ui);
-    section_heading(ui, p, "Conversation", "What surrounds the messages.");
+    section_heading(ui, p, "Motion", "Everything answers in the same frame either way.");
     card(ui, p, |ui| {
-        let title = "Overview card";
-        let detail = "Changes, context, tasks and subagents beside a conversation in a wide window.";
+        let title = "Animate the interface";
+        let detail = "Pages, rows, panels and menus glide into place, and a finished agent throws sparks.";
         setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.show_overview, title);
+            action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });
         row_rule(ui, p);
         let title = "Animate the new conversation page";
         let detail = "The dust around the mark moves until the pointer rests.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_home, title);
+        });
+    });
+    section_gap(ui);
+    section_heading(ui, p, "Conversation", "What surrounds the messages.");
+    card(ui, p, |ui| {
+        let title = "Overview card";
+        let detail = "Changes, context, tasks and subagents beside a conversation in a wide window.";
+        setting_row(ui, p, title, detail, |ui| {
+            action.config_changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
     });
 }
@@ -1225,7 +1264,7 @@ fn show_chat_section(
             ui,
             p,
             "While an agent is running",
-            config.send_behavior.description(),
+            config.send_behavior.description(config.send_shortcut),
             |ui| {
                 let choices = SendBehavior::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.send_behavior) {
@@ -1267,6 +1306,67 @@ fn show_chat_section(
                 );
             },
         );
+    });
+    action.config_changed |= changed;
+}
+
+fn show_notifications_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    action: &mut SettingsAction,
+) {
+    section_heading(ui, p, "Notifications", "How agents reach you while you look at another window.");
+    let mut changed = false;
+    ui.add_enabled_ui(alerts::SUPPORTED, |ui| {
+        card(ui, p, |ui| {
+            let hint = if alerts::SUPPORTED {
+                "Off leaves them to your phone, if it is paired."
+            } else {
+                "This system is not supported yet."
+            };
+            setting_row(ui, p, "Desktop notifications", hint, |ui| {
+                changed |= toggle_switch(ui, p, &mut config.desktop_alerts, "Desktop notifications");
+            });
+            row_rule(ui, p);
+            ui.add_enabled_ui(config.desktop_alerts, |ui| {
+                let sound = &mut config.alerts.sound;
+                setting_row(ui, p, "Sound", "Plays with each notification.", |ui| {
+                    changed |= toggle_switch(ui, p, sound, "Sound");
+                });
+                row_rule(ui, p);
+                setting_row(ui, p, "Test", "Shows one as it is set up here.", |ui| {
+                    let send = TextButton::new(ButtonKind::Secondary, "Send a notification");
+                    action.test_alert |= send.show(ui, p).clicked();
+                });
+            });
+        });
+
+        section_gap(ui);
+        section_heading(ui, p, "Reasons", "What you are told about.");
+        ui.add_enabled_ui(config.desktop_alerts, |ui| {
+            card(ui, p, |ui| {
+                let reasons = &mut config.alerts;
+                for (n, (on, title, hint)) in [
+                    (
+                        &mut reasons.permission,
+                        "Agent needs you",
+                        "It asks for permission or has a question.",
+                    ),
+                    (&mut reasons.error, "Agent failed", "It stopped with an error."),
+                    (&mut reasons.finished, "Agent finished", "Its turn is over."),
+                    (&mut reasons.plugins, "Plugins", "Whatever an installed plugin reports."),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if n > 0 {
+                        row_rule(ui, p);
+                    }
+                    setting_row(ui, p, title, hint, |ui| changed |= toggle_switch(ui, p, on, title));
+                }
+            });
+        });
     });
     action.config_changed |= changed;
 }
@@ -1436,6 +1536,20 @@ fn show_sidebar_section(
         setting_row(
             ui,
             p,
+            "Names",
+            "Branch falls back to the title where there is none.",
+            |ui| {
+                let choices = WorkspaceNames::ALL.map(|c| (c, c.label()));
+                if let Some(next) = segmented_control(ui, p, &choices, config.workspace_names) {
+                    config.workspace_names = next;
+                    changed = true;
+                }
+            },
+        );
+        row_rule(ui, p);
+        setting_row(
+            ui,
+            p,
             "Row detail",
             "Shown at the right edge of each row.",
             |ui| {
@@ -1503,7 +1617,7 @@ fn show_connection_section(
     connection: (ConnectionTone, &str),
     url_draft: &mut String,
     password_draft: &mut String,
-    daemon_use_ugit: Option<bool>,
+    daemon: Option<&mut DaemonConfig>,
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Daemon", "The Paseo daemon this window talks to.");
@@ -1587,17 +1701,19 @@ fn show_connection_section(
     section_gap(ui);
     section_heading(ui, p, "Git", "What the daemon runs for git commands.");
     card(ui, p, |ui| {
-        let offered = daemon_use_ugit.filter(|_| tone == ConnectionTone::Connected);
-        let mut use_ugit = offered.unwrap_or(true);
-        let subtitle = match (offered, tone) {
+        let connected = daemon.is_some();
+        let offered = daemon.and_then(|config| config.git.as_mut()?.use_ugit.as_mut());
+        let subtitle = match (&offered, connected) {
             (Some(_), _) => "Runs ugit in place of git.",
-            (None, ConnectionTone::Connected) => "This daemon only runs git.",
-            (None, _) => "Not connected.",
+            (None, true) => "This daemon only runs git.",
+            (None, false) => "Not connected.",
         };
+        let mut not_offered = true;
+        let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut not_offered));
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
-            ui.add_enabled_ui(offered.is_some(), |ui| {
-                if toggle_switch(ui, p, &mut use_ugit, "Use ugit") {
-                    action.set_daemon_use_ugit = Some(use_ugit);
+            ui.add_enabled_ui(offered, |ui| {
+                if toggle_switch(ui, p, use_ugit, "Use ugit") {
+                    action.daemon_patch = Some(json!({ "git": { "useUgit": *use_ugit } }));
                 }
             });
         });
@@ -1657,7 +1773,7 @@ fn show_updates_section(
     });
 }
 
-fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
+pub(super) fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.label(
         RichText::new(text)
             .font(ui_font(Weight::Medium, 13.0))
@@ -1666,7 +1782,7 @@ fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.add_space(6.0);
 }
 
-fn section_gap(ui: &mut Ui) {
+pub(super) fn section_gap(ui: &mut Ui) {
     ui.add_space(28.0);
 }
 
@@ -1674,7 +1790,7 @@ fn heading_font() -> egui::FontId {
     ui_font(Weight::SemiBold, 15.0)
 }
 
-fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
+pub(super) fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
     ui.label(
         RichText::new(title)
             .font(heading_font())
@@ -1686,7 +1802,7 @@ fn section_heading(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
 }
 
 /// A rule between two rows of a card.
-fn row_rule(ui: &mut Ui, p: &Palette) {
+pub(super) fn row_rule(ui: &mut Ui, p: &Palette) {
     ui.add_space(12.0);
     hairline(ui, p);
     ui.add_space(12.0);
@@ -1694,7 +1810,7 @@ fn row_rule(ui: &mut Ui, p: &Palette) {
 
 /// A title over a one-line description, with a control centred at the right edge. In a narrow
 /// card the control moves below the text.
-fn setting_row(
+pub(super) fn setting_row(
     ui: &mut Ui,
     p: &Palette,
     title: &str,
@@ -1705,7 +1821,7 @@ fn setting_row(
 }
 
 /// A [`setting_row`] with a description in its own colour. Returns where the text is.
-fn setting_row_with(
+pub(super) fn setting_row_with(
     ui: &mut Ui,
     p: &Palette,
     (title, subtitle, color): (&str, &str, Color32),
@@ -1761,4 +1877,168 @@ fn setting_row_with(
         color,
     );
     rect.with_max_x(text_right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(status: AotLoadStatus, built: bool) -> AotPluginStatusView {
+        AotPluginStatusView {
+            plugin_id: "a".into(),
+            status,
+            so_path: built.then(|| "a.so".into()),
+            screen_count: 0,
+            composer_count: 0,
+            command_count: 0,
+            theme_count: 0,
+            first_screen_id: None,
+            settings_screen_id: None,
+        }
+    }
+
+    #[test]
+    fn every_built_in_ui_says_what_it_covers() {
+        for id in [
+            "paseo-subscriptions",
+            "paseo-alias",
+            "paseo-cleanup",
+            "better-paseo",
+            "paseo-daybreak",
+            "nested-workspaces",
+            "windows-2000-theme",
+        ] {
+            let builtin = BuiltinPluginUisConfig::has_builtin(id);
+            assert_eq!(builtin_ui_summary(id).is_some(), builtin, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_row_offers_to_compile_only_where_that_helps() {
+        let problem = |on, status: Option<AotPluginStatusView>| {
+            compiled_ui_problem(on, status.as_ref()).map(|p| (p.failed, p.compile))
+        };
+        assert_eq!(problem(false, None), Some((false, false)));
+        assert_eq!(problem(true, None), None, "the app has not looked for a library yet");
+        assert_eq!(problem(true, Some(status(AotLoadStatus::Loaded, true))), None);
+        assert_eq!(problem(true, Some(status(AotLoadStatus::Idle, true))), None, "about to load");
+        assert_eq!(problem(true, Some(status(AotLoadStatus::Idle, false))), Some((false, true)));
+        assert_eq!(problem(true, Some(status(AotLoadStatus::Compiling, false))), Some((false, false)));
+        let failed = AotLoadStatus::Failed("no such file".into());
+        assert_eq!(problem(true, Some(status(failed, true))), Some((true, true)));
+    }
+
+    /// The Plugins section with one plugin, clicked by the names of its controls.
+    struct Section {
+        ctx: egui::Context,
+        plugins: [PluginListItem; 1],
+        config: AppConfig,
+        controls: Vec<(String, Pos2)>,
+        actions: Vec<PluginAction>,
+        changed: bool,
+        time: f64,
+    }
+
+    impl Section {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let plugin = PluginListItem {
+                id: "paseo-alias".into(),
+                name: Some("Alias".into()),
+                enabled: true,
+                status: "running".into(),
+                ..Default::default()
+            };
+            let mut section = Self {
+                ctx,
+                plugins: [plugin],
+                config: AppConfig::default(),
+                controls: Vec::new(),
+                actions: Vec::new(),
+                changed: false,
+                time: 0.0,
+            };
+            section.pass(Vec::new());
+            section
+        }
+
+        fn pass(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 900.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let logs = HashMap::new();
+            let view = PluginsView {
+                plugins: &self.plugins,
+                catalog: &[],
+                logs: &logs,
+                aot_statuses: &[],
+                aot_themes: &[],
+            };
+            let mut action = SettingsAction::default();
+            let mut output = self.ctx.run_ui(input, |ui| {
+                ui.set_width(660.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let p = Palette::for_theme(ThemeKind::Light);
+                show_plugins_section(ui, &mut self.config, &p, view, &mut action);
+            });
+            let update = output.platform_output.accesskit_update.take().expect("accessible names");
+            output.drop_without_applying_deltas();
+            let named = |(_, node): &(_, egui::accesskit::Node)| {
+                let at = node.bounds()?;
+                let center = Pos2::new((at.x0 + at.x1) as f32, (at.y0 + at.y1) as f32) * 0.5;
+                Some((node.label()?.to_owned(), center))
+            };
+            self.controls = update.nodes.iter().filter_map(named).collect();
+            self.actions.extend(action.plugin_action);
+            self.changed |= action.config_changed;
+        }
+
+        fn click(&mut self, name: &str) {
+            // The topmost one, which is in the row of the plugin.
+            let named = self.controls.iter().filter(|(control, _)| control == name);
+            let pos = named.map(|(_, at)| *at).min_by(|a, b| a.y.total_cmp(&b.y));
+            let pos = pos.unwrap_or_else(|| panic!("no {name} in {:?}", self.controls));
+            // Long enough after the last click that the two are no double click.
+            self.time += 1.0;
+            self.pass(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.pass(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            // A menu is measured before it shows.
+            for _ in 0..2 {
+                self.pass(Vec::new());
+            }
+        }
+    }
+
+    #[test]
+    fn a_plugin_is_listed_once_and_its_menu_picks_its_ui() {
+        let mut section = Section::new();
+        let switches = section.controls.iter().filter(|(name, _)| name == "Alias").count();
+        assert_eq!(switches, 1);
+        section.click("Built-in UI");
+        section.click("No UI");
+        assert_eq!(section.config.plugin_ui_mode("paseo-alias"), PluginUiMode::Off);
+        assert!(section.changed && section.actions.is_empty());
+    }
+
+    #[test]
+    fn a_plugin_is_removed_only_after_a_question() {
+        let mut section = Section::new();
+        section.click("More");
+        section.click("Remove");
+        assert!(section.actions.is_empty(), "{:?}", section.actions);
+        section.click("Remove");
+        assert!(matches!(&section.actions[..], [PluginAction::Remove(id)] if id == "paseo-alias"));
+    }
 }

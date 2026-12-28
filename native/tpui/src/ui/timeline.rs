@@ -1,4 +1,6 @@
 use crate::config::{AgentStepsLevel, ChatDisplay};
+use crate::flow;
+use crate::motion;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
 use crate::protocol::{
@@ -7,7 +9,7 @@ use crate::protocol::{
 };
 use crate::session::{forget, kept_scroll, recall, remember, remember_flag};
 use crate::state::{
-    ActiveView, AgentEntry, AppState, ConnectionState, Reading, TimelineRow, TimelineRowKind,
+    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, Reading, TimelineRow, TimelineRowKind,
     format_duration_secs, home_relative, model_name, open_key, plural, reading_key,
 };
 use crate::theme::{Palette, ui_font, ui_row};
@@ -16,17 +18,16 @@ use crate::ui::better_paseo::{
     resolve_tool_icon, thinking_name, tool_copy_text,
 };
 use crate::ui::composer::SIDE_MARGIN;
+use crate::ui::find;
 use crate::ui::question::{show_question, title};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
-    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at, menu_row, muted, notice,
-    paint_cached_text, paint_file_icon, paint_hairline, paint_icon, paint_spinner, paint_status_indicator,
-    paint_text_fades,
-    paint_truncated_text,
-    painted_fill, pointer_in, row_galley_top, scroll_with_key, shimmer_color, single_line_summary,
-    tooltip, wrapped_galley,
+    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
+    menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
+    paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
+    row_galley_top, scroll_with_key, shimmer_color, single_line_summary, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rangef, Rect, Response, Sense,
@@ -155,7 +156,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     .map_or("this workspace", WorkspaceDescriptor::title_across_projects);
                 let agents = state.workspace_agents(&ws_id).len();
                 if agents > 0 {
-                    let hint = format!("{ws_name} still has {}.", plural(agents, "agent"));
+                    let hint = format!("{ws_name} still has {}. Press / to search.", plural(agents, "agent"));
                     let label = if agents == 1 { "Reopen tab" } else { "Reopen tabs" };
                     let reopen = TextButton::new(ButtonKind::Primary, label);
                     if empty_state(ui, p, Icon::MessageSquare, "No open tabs", &hint, Some(reopen)) {
@@ -164,7 +165,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     return;
                 }
                 let new = TextButton::new(ButtonKind::Primary, "New agent").icon(Icon::Plus);
-                let hint = format!("Start an agent in {ws_name}.");
+                let hint = format!("Start an agent in {ws_name}, or press / to search.");
                 if empty_state(ui, p, Icon::MessageSquare, "No agents in workspace", &hint, Some(new)) {
                     state.open_new_agent_in_workspace(Some(ws_id));
                 }
@@ -172,7 +173,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 let hint = if state.agents.is_empty() && state.workspaces.is_empty() {
                     "Start one to give an agent its first task."
                 } else {
-                    "Pick one from the sidebar, or start a new one."
+                    "Pick one from the sidebar, press / to search, or start a new one."
                 };
                 let new = TextButton::new(ButtonKind::Primary, "New workspace").icon(Icon::Plus);
                 let icon = Icon::MessageSquare;
@@ -212,7 +213,28 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         show_no_selection(ui, state, &p);
         return;
     };
+    show_timeline_for(ui, state, opts, agent_id, None, true);
+}
+
+/// Renders the timeline of a specific `agent_id`, optionally inside a split pane (`pane_id`).
+pub fn show_timeline_for(
+    ui: &mut Ui,
+    state: &mut AppState,
+    opts: TimelineOpts,
+    agent_id: String,
+    pane_id: Option<u64>,
+    is_active_pane: bool,
+) {
+    if is_active_pane
+        && let Some((parent_id, subagent_id)) = state.viewing_provider_subagent.clone()
+        && parent_id == agent_id
+    {
+        show_provider_subagent_timeline(ui, state, opts, &parent_id, &subagent_id);
+        return;
+    }
+    let p = state.palette;
     let anim_time = state.anim_time();
+    find::prepare(state, &agent_id);
     let agent = state.agents.get(&agent_id).map(|a| &a.snapshot);
     let permissions = agent
         .and_then(|a| a.pending_permissions.as_deref())
@@ -276,20 +298,71 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         action: &timeline_action,
     };
     let mut decision = None;
-    if std::mem::take(&mut tl.to_end) {
+    let now = ui.input(|i| i.time);
+    let for_this = |key: &mut ApprovalKey| key.agent_id == agent_id;
+    let approval_key = is_active_pane
+        .then(|| {
+            state
+                .approval_key
+                .take_if(for_this)
+                .filter(|key| now - key.pressed < 1.0)
+                .map(|key| key.allow)
+        })
+        .flatten();
+    if is_active_pane {
+        find::begin(&state.find, &p);
+    }
+
+    // In split mode, each pane keeps its own stick_to_bottom and scroll-to-end state so two panes
+    // showing the same agent scroll independently.
+    let pane_state_id = pane_id.map(|pid| ui.scope_id().with(("pane_scroll_state", pid, &agent_id)));
+    let (mut pane_stick, seen_end_seq, mut jump_to_end) = if let Some(id) = pane_state_id {
+        let (mut stick, mut seen_seq, mut jump) = ui
+            .data(|d| d.get_temp::<(bool, u64, bool)>(id))
+            .unwrap_or((tl.stick_to_bottom, tl.to_end_seq, false));
+        if seen_seq != tl.to_end_seq {
+            seen_seq = tl.to_end_seq;
+            stick = true;
+            jump = true;
+        }
+        if is_active_pane && std::mem::take(&mut tl.to_end) {
+            stick = true;
+            jump = true;
+        }
+        (stick, seen_seq, jump)
+    } else {
+        (tl.stick_to_bottom, tl.to_end_seq, std::mem::take(&mut tl.to_end))
+    };
+
+    let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
+    if jump_to_end && flow::go_to_end(list) {
+        jump_to_end = false;
+    }
+    if jump_to_end && is_active_pane {
         ScrollKey::End(1.0).set(ui.ctx());
     }
-    let mut area = egui::ScrollArea::vertical()
-        .id_salt(("timeline_scroll", &agent_id))
-        .stick_to_bottom(tl.stick_to_bottom)
-        .animated(!ScrollKey::jumps(ui.ctx()))
-        .auto_shrink([false, false]);
-    if let Some(offset) = tl.restoring.as_mut().and_then(|r| r.offset.take()) {
+    let mut area = match pane_id {
+        Some(pid) => egui::ScrollArea::vertical().id_salt(("timeline_scroll", pid, &agent_id)),
+        None => egui::ScrollArea::vertical().id_salt(("timeline_scroll", &agent_id)),
+    }
+    .stick_to_bottom(pane_stick)
+    .animated(!ScrollKey::jumps(ui.ctx()))
+    .auto_shrink([false, false]);
+    let can_restore = pane_id.is_none() || is_active_pane;
+    let restored = can_restore.then(|| tl.restoring.as_mut().and_then(|r| r.offset.take())).flatten();
+    if let Some(offset) = restored.or_else(|| flow::trail(ui, list).filter(|_| pane_stick)) {
         area = area.vertical_scroll_offset(offset);
     }
-    let wheel_before = tl.restoring.is_some() && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
+    let from = motion::mark(ui);
+    let wheel_before = can_restore
+        && tl.restoring.is_some()
+        && ui.input(|i| i.smooth_scroll_delta.y != 0.0);
     let scroll = area.show(ui, |ui| {
-            let top = ui.max_rect().min + Vec2::new(side_pad, 20.0);
+            if jump_to_end && !is_active_pane {
+                ui.scroll_with_delta(Vec2::new(0.0, -1e6));
+            }
+            let room = if is_active_pane { find::make_room(ui, &mut state.find) } else { 0.0 };
+            let top = ui.max_rect().min + Vec2::new(side_pad, 20.0 + room);
             let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -300,17 +373,24 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                     ui.set_width(content_w);
                     let shown = rows_before_requests(&tl.rows, permissions);
                     show_rows(ui, &mut tl.rows[..shown], &ctx, running);
+                    if is_active_pane {
+                        find::follow(ui, &mut state.find, find::end());
+                    }
+                    // The keyboard answers the first request that takes a yes or a no.
+                    let mut key = is_active_pane.then_some(approval_key);
                     for request in permissions {
                         ui.add_space(opts.message_gap);
-                        if let Some(answer) = show_permission(ui, request, &ctx) {
+                        if let Some(answer) = show_permission(ui, request, &ctx, &mut key) {
                             decision = Some(answer);
                         }
                     }
                 },
             );
             ui.add_space(20.0);
-            let height = ui.clip_rect().height();
-            scroll_with_key(ui, height, ui.min_rect().height() > height);
+            if is_active_pane {
+                let height = ui.clip_rect().height();
+                scroll_with_key(ui, height, ui.min_rect().height() > height);
+            }
         });
 
     let view = scroll.inner_rect;
@@ -318,39 +398,59 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     let offset = scroll.state.clamped_offset().y;
     let end = scroll.content_size.y - view.height();
+    flow::list(ui, list, from, &scroll);
+    // What is still to go to the end counts as gone.
+    let below = below - flow::trailed(ui, list, &scroll, pane_stick && !toggled.get());
     let wanted_top = wanted_top.get().map(|top| top - view.top());
     let wheeled = wheel_before && ui.rect_contains_pointer(view);
     let mut wants_older = false;
-    if !tl.restore_reading(ui, wanted_top, offset, end, wheeled) {
+    let restoring = can_restore && tl.restore_reading(ui, wanted_top, offset, end, wheeled);
+    if !restoring {
         // Asked for early, so that scrolling up seldom has to wait.
         wants_older = offset < 2.0 * view.height();
         // Following the end would move a row that opens there away from the pointer.
-        tl.stick_to_bottom = below <= 40.0 && !toggled.get();
-        let key = reading_key(&agent_id);
-        match first.get() {
-            Some((row, top)) if !tl.stick_to_bottom => {
-                let rows = tl.rows.len();
-                let top = top - view.top();
-                remember(&key, Reading { row, top, rows });
+        pane_stick = below <= 40.0 && !toggled.get();
+        if can_restore {
+            tl.stick_to_bottom = pane_stick;
+            let key = reading_key(&agent_id);
+            match first.get() {
+                Some((row, top)) if !tl.stick_to_bottom => {
+                    let rows = tl.rows.len();
+                    let top = top - view.top();
+                    remember(&key, Reading { row, top, rows });
+                }
+                _ => forget(&key),
             }
-            _ => forget(&key),
         }
     }
+    jump_to_end = false;
     let fade_left = view.left() + side_pad - ROW_OUTSET;
     let fade_right = (view.left() + side_pad + content_w + ROW_OUTSET)
         .min(view.right() - SCROLL_BAR_SPACE);
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
-    if below > 80.0 && scroll_to_bottom_button(ui, &p, button_at) {
-        tl.go_to_end();
+    if scroll_to_bottom_button(ui, &p, button_at, below > 80.0) {
+        if pane_state_id.is_some() {
+            pane_stick = true;
+            jump_to_end = true;
+        } else {
+            tl.go_to_end();
+        }
         ui.ctx().request_repaint();
+    }
+    if let Some(id) = pane_state_id {
+        ui.data_mut(|d| d.insert_temp(id, (pane_stick, seen_end_seq, jump_to_end)));
     }
 
     if tl.is_fetching_older() && offset < 24.0 {
         let at = Pos2::new(column_center.round(), view.top() + 12.0);
         paint_spinner(ui.painter(), at, 5.0, p.foreground_muted, anim_time);
         ui.ctx().request_repaint();
+    }
+    if is_active_pane {
+        state.find.first_row = first.get().map(|(row, _)| row);
+        find::show_bar(ui, state, &p, view);
     }
     if wants_older {
         state.fetch_older(&agent_id);
@@ -503,14 +603,19 @@ fn show_provider_subagent_timeline(
         first: &first,
         action: &timeline_action,
     };
-    if std::mem::take(&mut tl.to_end) {
+    let list = egui::Id::unique(("timeline_flow", parent_id, subagent_id));
+    if std::mem::take(&mut tl.to_end) && !flow::go_to_end(list) {
         ScrollKey::End(1.0).set(ui.ctx());
     }
-    let area = egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::vertical()
         .id_salt(("provider_subagent_scroll", parent_id, subagent_id))
         .stick_to_bottom(tl.stick_to_bottom)
         .animated(!ScrollKey::jumps(ui.ctx()))
         .auto_shrink([false, false]);
+    if let Some(offset) = flow::trail(ui, list).filter(|_| tl.stick_to_bottom) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let from = motion::mark(ui);
     let scroll = area.show(ui, |ui| {
         let top = ui.max_rect().min + Vec2::new(side_pad, 16.0);
         let column = Rect::from_min_size(top, Vec2::new(content_w, f32::INFINITY));
@@ -531,6 +636,8 @@ fn show_provider_subagent_timeline(
     let view = scroll.inner_rect;
     let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
+    flow::list(ui, list, from, &scroll);
+    let below = below - flow::trailed(ui, list, &scroll, tl.stick_to_bottom && !toggled.get());
     tl.stick_to_bottom = below <= 40.0 && !toggled.get();
     let fade_left = view.left() + side_pad - ROW_OUTSET;
     let fade_right = (view.left() + side_pad + content_w + ROW_OUTSET)
@@ -538,7 +645,7 @@ fn show_provider_subagent_timeline(
     let fade_x = fade_left..=fade_right;
     paint_bottom_fade(ui, &p, Rect::from_x_y_ranges(fade_x, view.y_range()));
     let button_at = Pos2::new(column_center.round(), view.bottom().round() - 28.0);
-    if below > 80.0 && scroll_to_bottom_button(ui, &p, button_at) {
+    if scroll_to_bottom_button(ui, &p, button_at, below > 80.0) {
         tl.go_to_end();
         ui.ctx().request_repaint();
     }
@@ -575,10 +682,15 @@ fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
     ui.painter().add(Shape::mesh(mesh));
 }
 
-fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2) -> bool {
-    let rect = Rect::from_center_size(center, Vec2::splat(32.0));
+fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2, shown: bool) -> bool {
     let id = ui.scope_id().with("scroll_to_bottom");
-    let resp = ui.interact(rect, id, Sense::click());
+    let opacity = flow::presence(id.with("shown"), shown);
+    if opacity == 0.0 {
+        return false;
+    }
+    let from = motion::mark(ui);
+    let rect = Rect::from_center_size(center, Vec2::splat(32.0));
+    let resp = ui.interact(rect, id, if shown { Sense::click() } else { Sense::empty() });
     let painter = ui.painter();
     painter.circle(
         center,
@@ -586,13 +698,11 @@ fn scroll_to_bottom_button(ui: &Ui, p: &Palette, center: Pos2) -> bool {
         p.surface2,
         Stroke::new(1.0, p.border_accent),
     );
-    let tint = if resp.hovered() {
-        painter.circle_filled(center, 15.0, hover_fill(p));
-        p.foreground
-    } else {
-        p.foreground_muted
-    };
+    let glow = motion::hover(id, resp.hovered());
+    painter.circle_filled(center, 15.0, hover_fill(p).gamma_multiply(glow));
+    let tint = p.foreground_muted.lerp_to_gamma(p.foreground, glow);
     paint_icon(ui, Icon::ArrowDown, center, 16.0, tint);
+    flow::fade_since(ui, from, opacity);
     let clicked = resp.clicked();
     let tip = "Scroll to the latest message";
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
@@ -649,6 +759,23 @@ fn folded_until(rows: &[TimelineRow], start: usize, live: bool) -> Option<usize>
     has_work.then_some(start + reply)
 }
 
+/// Opens the turn that `row` is folded into.
+pub fn unfold_turn_of(rows: &[TimelineRow], row: u64) {
+    let Some(at) = rows.iter().position(|r| r.id == row) else {
+        return;
+    };
+    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
+    if let Some(user) = rows[..at].iter().rposition(is_user)
+        && folded_until(rows, user + 1, false).is_some_and(|reply| at < reply)
+    {
+        remember(&turn_key(rows[user].id), true);
+    }
+}
+
+fn turn_key(user_row: u64) -> String {
+    format!("turn/{user_row:016x}")
+}
+
 fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, running: bool) {
     let mut i = 0;
     let mut previous: Option<Spacing> = None;
@@ -657,6 +784,9 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
     let mut rail_top = 0.0;
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
+    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
+    let last_user = rows.iter().rposition(is_user);
+    let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
     while i < rows.len() {
         if matches!(rows[i].kind, TimelineRowKind::User { .. }) {
             turn_start_secs = rows[i].ts_secs;
@@ -699,18 +829,28 @@ fn show_rows(ui: &mut Ui, rows: &mut [TimelineRow], ctx: &RowContext<'_>, runnin
         previous = Some(spacing);
 
         let top = ui.cursor().top();
+        let flying = (sent == Some(i)).then(|| motion::mark(ui));
         let nested = i < nested_until;
+        let turn = Turn {
+            start_secs: turn_start_secs,
+            is_latest: last_user.is_none_or(|user| i >= user),
+        };
         let shown = if nested {
             let area = ui.available_rect_before_wrap();
             let area = area.with_min_x(area.left() + LABEL_X);
             let nested = egui::UiBuilder::new().max_rect(area);
             ui.scope_builder(nested, |ui| {
-                show_next_row(ui, rows, i, ctx, running, true, turn_start_secs)
+                show_next_row(ui, rows, i, ctx, running, true, turn)
             })
             .inner
         } else {
-            show_next_row(ui, rows, i, ctx, running, false, turn_start_secs)
+            show_next_row(ui, rows, i, ctx, running, false, turn)
         };
+        if let Some(from) = flying
+            && let Some(transform) = motion::sent_transform(ctx.agent_id, Pos2::new(ui.max_rect().right(), top))
+        {
+            motion::shift(ui, from, transform, ui.clip_rect());
+        }
         last = Some((rows[i].id, top));
         if ctx.first.get().is_none() && ui.cursor().top() > ui.clip_rect().top() {
             ctx.first.set(last);
@@ -755,6 +895,14 @@ fn hidden_by_steps(kind: &TimelineRowKind, level: Option<AgentStepsLevel>) -> bo
     }
 }
 
+/// The turn a row is part of.
+#[derive(Clone, Copy)]
+struct Turn {
+    start_secs: Option<i64>,
+    /// No message from the user comes after it.
+    is_latest: bool,
+}
+
 /// Shows the row at `i`, or the run of tool calls that starts there. Returns how many rows that was.
 fn show_next_row(
     ui: &mut Ui,
@@ -763,7 +911,7 @@ fn show_next_row(
     ctx: &RowContext<'_>,
     running: bool,
     nested: bool,
-    turn_start_secs: Option<i64>,
+    turn: Turn,
 ) -> usize {
     match ctx.opts.agent_steps {
         // Its tool calls are hidden.
@@ -819,21 +967,21 @@ fn show_next_row(
         )
     });
     let last = i + 1 == rows.len();
-    let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    let latest = !rows[i + 1..].iter().any(is_user);
     let row = &mut rows[i];
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
     if row.last_height > 4.0
         && (top + row.last_height < clip.top() - 160.0 || top > clip.bottom() + 160.0)
     {
+        let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row.last_height));
+        find::skip_row(row.id, area);
         ui.add_space(row.last_height);
     } else {
-        let worked_secs = match (turn_start_secs, row.ts_secs) {
+        let worked_secs = match (turn.start_secs, row.ts_secs) {
             (Some(start), Some(end)) if end > start => Some(end - start),
             _ => None,
         };
-        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, latest);
+        show_row(ui, row, ctx, ends_turn && !(last && running), worked_secs, turn.is_latest);
         row.last_height = (ui.cursor().top() - top).max(0.0);
     }
     1
@@ -846,7 +994,7 @@ fn show_turn_header(
     folded: &[TimelineRow],
     ctx: &RowContext<'_>,
 ) -> bool {
-    let key = format!("turn/{user_row:016x}");
+    let key = turn_key(user_row);
     let (mut calls, mut failed, mut messages) = (0, 0, 0);
     let mut reading = false;
     for row in folded {
@@ -928,10 +1076,14 @@ fn show_row(
     let p = ctx.p;
     match &mut row.kind {
         TimelineRowKind::User { text, image_count, .. } => {
+            find::enter_row(Some(row.id));
             show_user_message(ui, text, *image_count, &row.time, ctx);
+            find::enter_row(None);
         }
         TimelineRowKind::Assistant { md, .. } => {
+            find::enter_row(Some(row.id));
             md.render(ui, p, ctx.md_style(), ctx.cwd);
+            find::enter_row(None);
             if with_footer {
                 ui.add_space(6.0);
                 show_message_footer(ui, ctx, &md.source, &row.time, worked_secs, latest);
@@ -1007,7 +1159,9 @@ fn show_user_message(
     );
     let inner = bubble.shrink2(Vec2::new(PAD_X, PAD_Y));
     if !text.is_empty() {
-        label_at(ui, inner.min, galley);
+        let slot = find::slot(ui);
+        label_at(ui, inner.min, Arc::clone(&galley));
+        find::mark(ui, slot, inner.min, &galley);
     }
     if let Some(label) = images {
         let cy = inner.bottom() - 9.0;
@@ -1241,9 +1395,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         sw: if below { 0 } else { 8 },
         se: if below { 0 } else { 8 },
     };
-    if hovered {
-        ui.painter().rect_filled(row, radius, hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, row, radius, hovered);
     let cy = row.center().y;
     let slot = Pos2::new(row.left() + CARD_PAD + ICON_X, cy);
     if running.is_some() {
@@ -1332,6 +1484,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                 remember_flag(&files_key, listed);
                 ctx.toggled.set(true);
             }
+            flow::opens(&resp);
         }
         for (path, file) in files.iter().filter(|_| listed) {
             let shown = home_relative(Path::new(relative_path(path, ctx.cwd)));
@@ -1376,6 +1529,10 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         ui.add_space(4.0);
     }
 
+    if inline {
+        // The calls come below the files.
+        flow::opens_below(row.with_max_y(ui.cursor().top()), &resp);
+    }
     if open {
         hairline(ui, p);
         egui::Frame::new()
@@ -1410,10 +1567,7 @@ fn work_card_row(
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
     let resp = ui.interact(row, id, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        let fill = row.shrink2(Vec2::new(4.0, 0.0));
-        ui.painter().rect_filled(fill, CornerRadius::same(6), hover_fill(p));
-    }
+    paint_hover(ui, p, id, row.shrink2(Vec2::new(4.0, 0.0)), CornerRadius::same(6), hot);
     content(ui, row.shrink2(Vec2::new(CARD_PAD, 0.0)), hot);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     resp
@@ -1573,19 +1727,9 @@ fn row_header(
         .interact(row, slot.id.with("header"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-    if hovered || in_card {
-        let radius = if in_card {
-            CornerRadius {
-                nw: 8,
-                ne: 8,
-                sw: 0,
-                se: 0,
-            }
-        } else {
-            CornerRadius::same(8)
-        };
-        ui.painter().rect_filled(row, radius, hover_fill(ctx.p));
-    }
+    let bottom = if in_card { 0 } else { 8 };
+    let radius = CornerRadius { nw: 8, ne: 8, sw: bottom, se: bottom };
+    paint_hover(ui, ctx.p, resp.id, row, radius, hovered || in_card);
     let show_tail = !(has_button && pointer_in(ui, row));
     paint_row_header(ui, ctx, header, inner, hovered, open, show_tail);
     resp.widget_info(|| {
@@ -1596,6 +1740,7 @@ fn row_header(
             header.label,
         )
     });
+    flow::opens(&resp);
     resp
 }
 
@@ -2387,10 +2532,17 @@ fn ordered_actions(actions: &[PermissionAction]) -> Vec<(ButtonKind, &Permission
     ordered
 }
 
+/// How long a request has to be on screen before the keyboard answers it, so that a key meant for
+/// something else does not.
+const LEAST_SEEN: f64 = 0.5;
+
+/// Shows a request with its answers. The first card that takes a yes or a no takes `key`, which
+/// holds the answer when one was given from the keyboard.
 fn show_permission(
     ui: &mut Ui,
     request: &AgentPermissionRequest,
     ctx: &RowContext<'_>,
+    key: &mut Option<Option<bool>>,
 ) -> Option<PermissionDecision> {
     let p = ctx.p;
     if let Some(answer) = show_question(ui, p, request, ctx.md_style()) {
@@ -2448,34 +2600,66 @@ fn show_permission(
                     });
             }
             ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
+            let choices = choices(request);
+            let first = key.take();
+            let allow = choices.iter().position(|c| c.kind == ButtonKind::Primary && c.behavior == "allow");
+            let deny = choices.iter().position(|c| c.behavior == "deny");
+            let row = ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                let mut answer = |behavior: &str, action_id: Option<String>| {
-                    let answer = PermissionAnswer::from_behavior(behavior, action_id);
-                    decision = Some((request.id.clone(), answer));
-                };
-                match request.actions.as_deref().filter(|a| !a.is_empty()) {
-                    Some(actions) => {
-                        for (kind, action) in ordered_actions(actions) {
-                            if TextButton::new(kind, &action.label).show(ui, p).clicked() {
-                                answer(&action.behavior, Some(action.id.clone()));
-                            }
-                        }
+                for (index, choice) in choices.iter().enumerate() {
+                    let mut resp = TextButton::new(choice.kind, choice.label).show(ui, p);
+                    if first.is_some() && allow == Some(index) {
+                        resp = tooltip(resp, p, choice.label, Some("Alt+Enter"));
+                    } else if first.is_some() && deny == Some(index) {
+                        resp = tooltip(resp, p, choice.label, Some("Alt+Shift+Backspace"));
                     }
-                    None => {
-                        for (kind, label, behavior) in [
-                            (ButtonKind::Primary, "Allow", "allow"),
-                            (ButtonKind::Danger, "Deny", "deny"),
-                        ] {
-                            if TextButton::new(kind, label).show(ui, p).clicked() {
-                                answer(behavior, None);
-                            }
-                        }
+                    if resp.clicked() {
+                        decision = Some((request.id.clone(), choice.answer()));
                     }
                 }
             });
+            let on_screen = ui.clip_rect().contains(row.response.rect.left_center());
+            let now = ui.input(|i| i.time);
+            let seen = ui.scope_id().with(("permission_seen", &request.id));
+            let since = if on_screen { ui.data_mut(|data| *data.get_temp_mut_or(seen, now)) } else { now };
+            if let Some(allows) = first.flatten() {
+                match if allows { allow } else { deny }.map(|index| &choices[index]) {
+                    Some(choice) if now - since >= LEAST_SEEN => decision = Some((request.id.clone(), choice.answer())),
+                    _ => row.response.scroll_to_me(None),
+                }
+            }
         });
     decision
+}
+
+/// One answer a request offers.
+struct Choice<'a> {
+    kind: ButtonKind,
+    label: &'a str,
+    behavior: &'a str,
+    action_id: Option<&'a str>,
+}
+
+impl Choice<'_> {
+    fn answer(&self) -> PermissionAnswer {
+        PermissionAnswer::from_behavior(self.behavior, self.action_id.map(ToOwned::to_owned))
+    }
+}
+
+fn choices(request: &AgentPermissionRequest) -> Vec<Choice<'_>> {
+    let Some(actions) = request.actions.as_deref().filter(|actions| !actions.is_empty()) else {
+        let plain = |kind, label, behavior| Choice { kind, label, behavior, action_id: None };
+        return vec![plain(ButtonKind::Primary, "Allow", "allow"), plain(ButtonKind::Danger, "Deny", "deny")];
+    };
+    ordered_actions(actions)
+        .into_iter()
+        .map(|(kind, action)| Choice {
+            kind,
+            label: &action.label,
+            behavior: &action.behavior,
+            action_id: Some(&action.id),
+        })
+        .collect()
 }
 
 #[cfg(test)]

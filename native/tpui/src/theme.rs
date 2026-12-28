@@ -212,6 +212,7 @@ pub struct Palette {
     // Sidebar status dots (higher chroma)
     pub dot_running: Color32,
     pub dot_warning: Color32,
+    pub dot_rate_limit: Color32,
     pub dot_danger: Color32,
     pub dot_success: Color32,
     pub dot_idle: Color32,
@@ -369,6 +370,7 @@ impl Palette {
             status_warning: Color32::from_rgb(0xC0, 0x96, 0x64),
             status_merged: Color32::from_rgb(0xA8, 0x90, 0xD5),
             dot_running: Color32::from_rgb(0x5C, 0xAA, 0xF6),
+            dot_rate_limit: Color32::from_rgb(0xB0, 0x8B, 0xFF),
             dot_warning: Color32::from_rgb(0xDB, 0x93, 0x2E),
             dot_danger: Color32::from_rgb(0xF7, 0x79, 0x6D),
             dot_success: Color32::from_rgb(0x35, 0xC2, 0x64),
@@ -635,6 +637,7 @@ impl Palette {
             status_warning: Color32::from_rgb(0x7B, 0x5D, 0x39),
             status_merged: Color32::from_rgb(0x73, 0x47, 0xAF),
             dot_running: Color32::from_rgb(0x26, 0x8A, 0xE0),
+            dot_rate_limit: Color32::from_rgb(0x73, 0x46, 0xC4),
             dot_warning: Color32::from_rgb(0xB3, 0x78, 0x24),
             dot_danger: Color32::from_rgb(0xF1, 0x2E, 0x2F),
             dot_success: Color32::from_rgb(0x29, 0x9F, 0x51),
@@ -802,7 +805,8 @@ pub fn apply_palette(
         style.interaction.tooltip_delay = 0.25;
         // Only text worth copying opts in, so a selection leaves out times and headings.
         style.interaction.selectable_labels = false;
-        style.animation_time = 0.08;
+        // Menus, tooltips and dialogs are opaque in the frame that opens them.
+        style.animation_time = 0.001;
         style.scroll_animation =
             egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18));
     });

@@ -24,11 +24,10 @@ use crate::ui::timeline::{
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, copy_button, elided_galley,
-    empty_state,
-    hairline, hover_fill, label_at, menu_row, menu_separator, notice, page_header,
-    paint_cached_text, paint_file_icon, paint_icon, paint_status_indicator,
-    paint_truncated_text, painted_fill, pointer_in, row_galley_top, search_field, segmented_control,
-    show_with_end_fades, single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley,
+    empty_state, hairline, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
+    paint_file_icon, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text, painted_fill,
+    pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
+    single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense,
@@ -576,10 +575,7 @@ fn show_card_details(
                 continue;
             }
             let hot = resp.hovered() || resp.has_focus();
-            if hot {
-                let fill = rect.shrink2(Vec2::new(4.0, 0.0));
-                ui.painter().rect_filled(fill, CornerRadius::same(6), hover_fill(p));
-            }
+            paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(4.0, 0.0)), CornerRadius::same(6), hot);
             let cy = rect.center().y;
             let slot = Pos2::new(rect.left() + 20.0, cy);
             let icon = tool_row_icon(name, detail.as_ref(), by_program);
@@ -941,7 +937,7 @@ impl KanbanLane {
         match status {
             AgentStatus::NeedsInput => Self::Waiting,
             AgentStatus::Running => Self::Running,
-            AgentStatus::Failed | AgentStatus::Unread => Self::Review,
+            AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread => Self::Review,
             AgentStatus::Idle => Self::Done,
         }
     }
@@ -1225,7 +1221,8 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 }
             });
             let width = ui.available_width().min(220.0);
-            let search = search_field(ui, &p, "board_filter", &mut filter, "Filter tasks", width);
+            let (hint, key) = ("Filter tasks", Some("/"));
+            let search = search_field_with_key(ui, &p, "board_filter", &mut filter, hint, width, key);
             if focus_search {
                 search.request_focus();
             }
@@ -1378,9 +1375,7 @@ fn lane_header(ui: &Ui, p: &Palette, lane: KanbanLane, rect: Rect, count: usize,
     let tint = if hot { p.foreground } else { p.foreground_muted };
     let count_font = ui_font(Weight::Regular, 12.0);
     if folded {
-        if hot {
-            ui.painter().rect_filled(rect, radius, hover_fill(p));
-        }
+        paint_hover(ui, p, resp.id, rect, radius, hot);
         let x = rect.center().x;
         let y = rect.top() + ui_row(LANE_HEADER) * 0.5;
         ui.painter().circle_filled(Pos2::new(x, y), 3.5, lane.accent(p));
@@ -1534,7 +1529,7 @@ fn task_card(
         (Some(request), _) => {
             Some((single_line_summary(&asked(request), 120), p.status_warning))
         }
-        (None, Some(error)) if status == AgentStatus::Failed && !error.is_empty() => {
+        (None, Some(error)) if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) && !error.is_empty() => {
             Some((single_line_summary(error, 120), p.status_danger))
         }
         _ => None,
@@ -1677,7 +1672,7 @@ fn task_buttons(
             KanbanAction::OpenTerminals(id.to_owned()),
         ),
     ];
-    if matches!(status, AgentStatus::Unread | AgentStatus::Failed) {
+    if matches!(status, AgentStatus::Unread | AgentStatus::Failed | AgentStatus::RateLimited) {
         let button = IconButton::new(Icon::Check, "Mark as read").shortcut("U");
         buttons.push((button, KanbanAction::MarkRead(id.to_owned())));
     }

@@ -1,0 +1,835 @@
+//! Tab groups, split conversation panes, and multi-tab message broadcast state.
+
+use egui::Color32;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+// ---------------------------------------------------------------------------
+// Tab groups
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabGroupColor {
+    #[default]
+    Blue,
+    Green,
+    Amber,
+    Purple,
+    Rose,
+    Cyan,
+    Orange,
+    Slate,
+}
+
+impl TabGroupColor {
+    pub const ALL: [Self; 8] = [
+        Self::Blue,
+        Self::Green,
+        Self::Amber,
+        Self::Purple,
+        Self::Rose,
+        Self::Cyan,
+        Self::Orange,
+        Self::Slate,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Green => "Green",
+            Self::Amber => "Amber",
+            Self::Purple => "Purple",
+            Self::Rose => "Rose",
+            Self::Cyan => "Cyan",
+            Self::Orange => "Orange",
+            Self::Slate => "Slate",
+        }
+    }
+
+    /// Accent color tuned for legibility on dark or light surfaces.
+    pub const fn color(self, dark: bool) -> Color32 {
+        if dark {
+            match self {
+                Self::Blue => Color32::from_rgb(0x60, 0xA5, 0xFA),
+                Self::Green => Color32::from_rgb(0x4A, 0xDE, 0x80),
+                Self::Amber => Color32::from_rgb(0xFB, 0xBF, 0x24),
+                Self::Purple => Color32::from_rgb(0xC0, 0x84, 0xFC),
+                Self::Rose => Color32::from_rgb(0xFB, 0x71, 0x85),
+                Self::Cyan => Color32::from_rgb(0x22, 0xD3, 0xEE),
+                Self::Orange => Color32::from_rgb(0xFB, 0x92, 0x3C),
+                Self::Slate => Color32::from_rgb(0x94, 0xA3, 0xB8),
+            }
+        } else {
+            match self {
+                Self::Blue => Color32::from_rgb(0x25, 0x63, 0xEB),
+                Self::Green => Color32::from_rgb(0x16, 0xA3, 0x4A),
+                Self::Amber => Color32::from_rgb(0xD9, 0x77, 0x06),
+                Self::Purple => Color32::from_rgb(0x93, 0x33, 0xEA),
+                Self::Rose => Color32::from_rgb(0xE1, 0x1D, 0x48),
+                Self::Cyan => Color32::from_rgb(0x08, 0x91, 0xB2),
+                Self::Orange => Color32::from_rgb(0xEA, 0x58, 0x0C),
+                Self::Slate => Color32::from_rgb(0x47, 0x55, 0x69),
+            }
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        Self::ALL[idx % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabGroup {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: TabGroupColor,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+/// Ordered items rendered in the tab strip after folding grouped tabs beside their group chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StripEntry {
+    Tab(String),
+    Group {
+        group_id: String,
+        members: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TabGroupsState {
+    pub groups: Vec<TabGroup>,
+    pub next_id: u64,
+}
+
+impl TabGroupsState {
+    /// Creates a new tab group with a rotating color and optionally moves `initial_tab` into it.
+    pub fn create_group(
+        &mut self,
+        initial_tab: Option<String>,
+        name: Option<String>,
+    ) -> String {
+        let num = self.next_id + 1;
+        self.next_id = num;
+        let id = format!("grp-{num}");
+        let color = TabGroupColor::from_index((num as usize).saturating_sub(1));
+        let label = name.unwrap_or_else(|| format!("Group {num}"));
+        let mut members = Vec::new();
+        if let Some(tab) = initial_tab {
+            self.remove_tab(&tab);
+            members.push(tab);
+        }
+        self.groups.push(TabGroup {
+            id: id.clone(),
+            name: label,
+            color,
+            collapsed: false,
+            members,
+        });
+        id
+    }
+
+    pub fn get(&self, group_id: &str) -> Option<&TabGroup> {
+        self.groups.iter().find(|g| g.id == group_id)
+    }
+
+    pub fn get_mut(&mut self, group_id: &str) -> Option<&mut TabGroup> {
+        self.groups.iter_mut().find(|g| g.id == group_id)
+    }
+
+    pub fn group_of(&self, tab_id: &str) -> Option<&TabGroup> {
+        self.groups
+            .iter()
+            .find(|g| g.members.iter().any(|m| m == tab_id))
+    }
+
+    pub fn add_tab(&mut self, tab_id: &str, group_id: &str) {
+        if self.group_of(tab_id).is_some_and(|g| g.id == group_id) {
+            if let Some(g) = self.get_mut(group_id) {
+                g.collapsed = false;
+            }
+            return;
+        }
+        self.remove_tab(tab_id);
+        if let Some(group) = self.get_mut(group_id) {
+            group.members.push(tab_id.to_owned());
+            group.collapsed = false;
+        }
+    }
+
+    pub fn remove_tab(&mut self, tab_id: &str) {
+        for group in &mut self.groups {
+            group.members.retain(|m| m != tab_id);
+        }
+        self.groups.retain(|g| !g.members.is_empty());
+    }
+
+    pub fn ungroup(&mut self, group_id: &str) {
+        self.groups.retain(|g| g.id != group_id);
+    }
+
+    pub fn toggle_collapsed(&mut self, group_id: &str) {
+        if let Some(g) = self.get_mut(group_id) {
+            g.collapsed = !g.collapsed;
+        }
+    }
+
+    /// Expands the group containing `tab_id`, if any.
+    pub fn expand_for_tab(&mut self, tab_id: &str) {
+        for group in &mut self.groups {
+            if group.members.iter().any(|m| m == tab_id) {
+                group.collapsed = false;
+                break;
+            }
+        }
+    }
+
+    pub fn rename(&mut self, group_id: &str, name: String) {
+        if let Some(g) = self.get_mut(group_id) {
+            g.name = name;
+        }
+    }
+
+    pub fn set_color(&mut self, group_id: &str, color: TabGroupColor) {
+        if let Some(g) = self.get_mut(group_id) {
+            g.color = color;
+        }
+    }
+
+    /// Removes unknown agent IDs and empty groups.
+    pub fn prune(&mut self, exists: impl Fn(&str) -> bool) {
+        for group in &mut self.groups {
+            group.members.retain(|m| exists(m));
+        }
+        self.groups.retain(|g| !g.members.is_empty());
+    }
+
+    /// Arranges `raw_tabs` so every group's visible members appear contiguously at the position
+    /// of that group's first visible tab.
+    pub fn ordered_strip(&self, raw_tabs: &[String]) -> Vec<StripEntry> {
+        let present: HashSet<&str> = raw_tabs.iter().map(String::as_str).collect();
+        let mut emitted_groups: HashSet<&str> = HashSet::new();
+        let mut out = Vec::with_capacity(raw_tabs.len());
+        for tab in raw_tabs {
+            if let Some(group) = self.group_of(tab) {
+                if emitted_groups.insert(group.id.as_str()) {
+                    let members: Vec<String> = group
+                        .members
+                        .iter()
+                        .filter(|m| present.contains(m.as_str()))
+                        .cloned()
+                        .collect();
+                    if !members.is_empty() {
+                        out.push(StripEntry::Group {
+                            group_id: group.id.clone(),
+                            members,
+                        });
+                    }
+                }
+            } else {
+                out.push(StripEntry::Tab(tab.clone()));
+            }
+        }
+        out
+    }
+
+    /// Visual tab order matching `ordered_strip`, used for Ctrl+Tab and Alt+1..9.
+    pub fn visual_tabs(&self, raw_tabs: &[String]) -> Vec<String> {
+        let mut out = Vec::with_capacity(raw_tabs.len());
+        for entry in self.ordered_strip(raw_tabs) {
+            match entry {
+                StripEntry::Tab(id) => out.push(id),
+                StripEntry::Group { members, .. } => out.extend(members),
+            }
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Split panes
+// ---------------------------------------------------------------------------
+
+pub const MIN_SPLIT_RATIO: f32 = 0.15;
+pub const MAX_SPLIT_RATIO: f32 = 0.85;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplitAxis {
+    /// Side-by-side columns (left | right).
+    Horizontal,
+    /// Stacked rows (top / bottom).
+    Vertical,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum SplitNode {
+    Leaf {
+        pane_id: u64,
+        agent_id: Option<String>,
+    },
+    Split {
+        axis: SplitAxis,
+        ratio: f32,
+        first: Box<SplitNode>,
+        second: Box<SplitNode>,
+    },
+}
+
+impl SplitNode {
+    pub fn leaf_count(&self) -> usize {
+        match self {
+            Self::Leaf { .. } => 1,
+            Self::Split { first, second, .. } => first.leaf_count() + second.leaf_count(),
+        }
+    }
+
+    pub fn collect_pane_ids(&self, out: &mut Vec<u64>) {
+        match self {
+            Self::Leaf { pane_id, .. } => out.push(*pane_id),
+            Self::Split { first, second, .. } => {
+                first.collect_pane_ids(out);
+                second.collect_pane_ids(out);
+            }
+        }
+    }
+
+    pub fn collect_agents(&self, out: &mut Vec<String>) {
+        match self {
+            Self::Leaf { agent_id: Some(id), .. } => {
+                if !out.contains(id) {
+                    out.push(id.clone());
+                }
+            }
+            Self::Leaf { agent_id: None, .. } => {}
+            Self::Split { first, second, .. } => {
+                first.collect_agents(out);
+                second.collect_agents(out);
+            }
+        }
+    }
+
+    pub fn pane_for_agent(&self, agent_id: &str) -> Option<u64> {
+        match self {
+            Self::Leaf {
+                pane_id,
+                agent_id: Some(id),
+            } if id == agent_id => Some(*pane_id),
+            Self::Leaf { .. } => None,
+            Self::Split { first, second, .. } => first
+                .pane_for_agent(agent_id)
+                .or_else(|| second.pane_for_agent(agent_id)),
+        }
+    }
+
+    pub fn agent_of_pane(&self, target: u64) -> Option<&str> {
+        match self {
+            Self::Leaf { pane_id, agent_id } if *pane_id == target => agent_id.as_deref(),
+            Self::Leaf { .. } => None,
+            Self::Split { first, second, .. } => first
+                .agent_of_pane(target)
+                .or_else(|| second.agent_of_pane(target)),
+        }
+    }
+
+    pub fn set_pane_agent(&mut self, target: u64, next: Option<String>) -> bool {
+        match self {
+            Self::Leaf { pane_id, agent_id } if *pane_id == target => {
+                *agent_id = next;
+                true
+            }
+            Self::Leaf { .. } => false,
+            Self::Split { first, second, .. } => {
+                first.set_pane_agent(target, next.clone()) || second.set_pane_agent(target, next)
+            }
+        }
+    }
+
+    fn split_pane(
+        &mut self,
+        target: u64,
+        axis: SplitAxis,
+        new_pane_id: u64,
+        new_agent: Option<String>,
+    ) -> bool {
+        match self {
+            Self::Leaf { pane_id, agent_id } if *pane_id == target => {
+                let existing = Self::Leaf {
+                    pane_id: *pane_id,
+                    agent_id: agent_id.take(),
+                };
+                let added = Self::Leaf {
+                    pane_id: new_pane_id,
+                    agent_id: new_agent,
+                };
+                *self = Self::Split {
+                    axis,
+                    ratio: 0.5,
+                    first: Box::new(existing),
+                    second: Box::new(added),
+                };
+                true
+            }
+            Self::Leaf { .. } => false,
+            Self::Split { first, second, .. } => {
+                first.split_pane(target, axis, new_pane_id, new_agent.clone())
+                    || second.split_pane(target, axis, new_pane_id, new_agent)
+            }
+        }
+    }
+
+    /// Removes `target` from the tree, returning `None` if this entire subtree was `target`.
+    fn remove_pane(self, target: u64) -> Option<Self> {
+        match self {
+            Self::Leaf { pane_id, .. } if pane_id == target => None,
+            leaf @ Self::Leaf { .. } => Some(leaf),
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => match (first.remove_pane(target), second.remove_pane(target)) {
+                (Some(f), Some(s)) => Some(Self::Split {
+                    axis,
+                    ratio,
+                    first: Box::new(f),
+                    second: Box::new(s),
+                }),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            },
+        }
+    }
+
+    fn set_ratio_at_path(&mut self, path: &[bool], new_ratio: f32) -> bool {
+        let clamped = new_ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+        match (self, path.split_first()) {
+            (Self::Split { ratio, .. }, None) => {
+                *ratio = clamped;
+                true
+            }
+            (Self::Split { first, second, .. }, Some((&go_second, rest))) => {
+                let child = if go_second { second } else { first };
+                child.set_ratio_at_path(rest, clamped)
+            }
+            _ => false,
+        }
+    }
+
+    fn swap_panes(&mut self, a: u64, b: u64) {
+        if a == b {
+            return;
+        }
+        let agent_a = self.agent_of_pane(a).map(ToOwned::to_owned);
+        let agent_b = self.agent_of_pane(b).map(ToOwned::to_owned);
+        self.set_pane_agent(a, agent_b);
+        self.set_pane_agent(b, agent_a);
+    }
+
+    fn prune_agents(self, keep: &impl Fn(&str) -> bool) -> Option<Self> {
+        match self {
+            Self::Leaf {
+                pane_id,
+                agent_id: Some(ref id),
+            } if !keep(id) => Some(Self::Leaf {
+                pane_id,
+                agent_id: None,
+            }),
+            leaf @ Self::Leaf { .. } => Some(leaf),
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let f = first.prune_agents(keep);
+                let s = second.prune_agents(keep);
+                match (f, s) {
+                    (Some(first), Some(second)) => Some(Self::Split {
+                        axis,
+                        ratio: ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO),
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitLayout {
+    pub root: SplitNode,
+    pub active_pane: u64,
+    pub next_pane_id: u64,
+}
+
+impl SplitLayout {
+    pub fn new_split(
+        first_agent: Option<String>,
+        second_agent: Option<String>,
+        axis: SplitAxis,
+    ) -> Self {
+        Self {
+            root: SplitNode::Split {
+                axis,
+                ratio: 0.5,
+                first: Box::new(SplitNode::Leaf {
+                    pane_id: 1,
+                    agent_id: first_agent,
+                }),
+                second: Box::new(SplitNode::Leaf {
+                    pane_id: 2,
+                    agent_id: second_agent,
+                }),
+            },
+            active_pane: 2,
+            next_pane_id: 3,
+        }
+    }
+
+    /// Builds an evenly divided split layout for two or more agents along `axis`.
+    pub fn from_agents(agents: &[String], axis: SplitAxis) -> Option<Self> {
+        if agents.len() < 2 {
+            return None;
+        }
+        fn build(agents: &[String], axis: SplitAxis, next_id: &mut u64) -> SplitNode {
+            if agents.len() == 1 {
+                let pane_id = *next_id;
+                *next_id += 1;
+                return SplitNode::Leaf {
+                    pane_id,
+                    agent_id: Some(agents[0].clone()),
+                };
+            }
+            let ratio = 1.0 / agents.len() as f32;
+            let first = build(&agents[..1], axis, next_id);
+            let second = build(&agents[1..], axis, next_id);
+            SplitNode::Split {
+                axis,
+                ratio: ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO),
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        }
+        let mut next_id = 1u64;
+        let root = build(agents, axis, &mut next_id);
+        Some(Self {
+            root,
+            active_pane: 1,
+            next_pane_id: next_id,
+        })
+    }
+
+    pub fn pane_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.root.collect_pane_ids(&mut ids);
+        ids
+    }
+
+    pub fn visible_agents(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.root.collect_agents(&mut out);
+        out
+    }
+
+    pub fn pane_for_agent(&self, agent_id: &str) -> Option<u64> {
+        self.root.pane_for_agent(agent_id)
+    }
+
+    pub fn agent_of_pane(&self, pane_id: u64) -> Option<&str> {
+        self.root.agent_of_pane(pane_id)
+    }
+
+    pub fn active_agent(&self) -> Option<&str> {
+        self.agent_of_pane(self.active_pane)
+    }
+
+    pub fn split_pane(
+        &mut self,
+        target_pane: u64,
+        axis: SplitAxis,
+        new_agent: Option<String>,
+    ) -> Option<u64> {
+        let new_id = self.next_pane_id;
+        if self.root.split_pane(target_pane, axis, new_id, new_agent) {
+            self.next_pane_id += 1;
+            self.active_pane = new_id;
+            Some(new_id)
+        } else {
+            None
+        }
+    }
+
+    /// Closes `target_pane`. Returns `Some(remaining_agent)` when fewer than 2 panes remain
+    /// (signaling the caller to exit split mode and keep that agent), or `None` when split mode
+    /// continues with `>= 2` panes.
+    pub fn close_pane(&mut self, target_pane: u64) -> Option<Option<String>> {
+        let order = self.pane_ids();
+        let old_pos = order.iter().position(|&id| id == target_pane);
+        let placeholder = SplitNode::Leaf {
+            pane_id: 0,
+            agent_id: None,
+        };
+        let old_root = std::mem::replace(&mut self.root, placeholder);
+        let Some(new_root) = old_root.remove_pane(target_pane) else {
+            return Some(None);
+        };
+        self.root = new_root;
+        if self.root.leaf_count() < 2 {
+            let remaining = match &self.root {
+                SplitNode::Leaf { agent_id, .. } => agent_id.clone(),
+                SplitNode::Split { .. } => None,
+            };
+            return Some(remaining);
+        }
+        let remaining_ids = self.pane_ids();
+        if !remaining_ids.contains(&self.active_pane) {
+            let idx = old_pos
+                .unwrap_or(0)
+                .min(remaining_ids.len().saturating_sub(1));
+            self.active_pane = remaining_ids[idx];
+        }
+        None
+    }
+
+    pub fn set_pane_agent(&mut self, pane_id: u64, agent_id: Option<String>) {
+        self.root.set_pane_agent(pane_id, agent_id);
+    }
+
+    pub fn set_ratio_at_path(&mut self, path: &[bool], ratio: f32) {
+        self.root.set_ratio_at_path(path, ratio);
+    }
+
+    pub fn swap_with_next(&mut self, pane_id: u64) {
+        let ids = self.pane_ids();
+        if ids.len() < 2 {
+            return;
+        }
+        if let Some(pos) = ids.iter().position(|&id| id == pane_id) {
+            let other = ids[(pos + 1) % ids.len()];
+            self.root.swap_panes(pane_id, other);
+        }
+    }
+
+    pub fn focus_step(&mut self, delta: isize) -> Option<String> {
+        let ids = self.pane_ids();
+        if ids.is_empty() {
+            return None;
+        }
+        let cur = ids.iter().position(|&id| id == self.active_pane).unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        self.active_pane = ids[next];
+        self.active_agent().map(ToOwned::to_owned)
+    }
+
+    /// Removes panes whose agent was closed/archived if `close_missing` is true, or clears
+    /// missing agent slots. Returns `true` if at least 2 panes remain.
+    pub fn prune(&mut self, exists: impl Fn(&str) -> bool) -> bool {
+        let placeholder = SplitNode::Leaf {
+            pane_id: 0,
+            agent_id: None,
+        };
+        let old = std::mem::replace(&mut self.root, placeholder);
+        match old.prune_agents(&exists) {
+            Some(root) if root.leaf_count() >= 2 => {
+                self.root = root;
+                let ids = self.pane_ids();
+                if !ids.contains(&self.active_pane) {
+                    self.active_pane = ids[0];
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-tab broadcast
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BroadcastState {
+    pub active: bool,
+    pub targets: Vec<String>,
+}
+
+impl BroadcastState {
+    pub fn toggle_target(&mut self, agent_id: &str, current_selected: Option<&str>) {
+        if !self.active {
+            self.active = true;
+            self.targets.clear();
+            if let Some(cur) = current_selected
+                && cur != agent_id
+            {
+                self.targets.push(cur.to_owned());
+            }
+            self.targets.push(agent_id.to_owned());
+            return;
+        }
+        if let Some(pos) = self.targets.iter().position(|id| id == agent_id) {
+            self.targets.remove(pos);
+            if self.targets.is_empty() {
+                self.active = false;
+            }
+        } else {
+            self.targets.push(agent_id.to_owned());
+        }
+    }
+
+    pub fn set_targets(&mut self, targets: Vec<String>) {
+        let mut deduped = Vec::with_capacity(targets.len());
+        for id in targets {
+            if !deduped.contains(&id) {
+                deduped.push(id);
+            }
+        }
+        self.active = !deduped.is_empty();
+        self.targets = deduped;
+    }
+
+    pub fn remove_target(&mut self, agent_id: &str) {
+        self.targets.retain(|id| id != agent_id);
+        if self.targets.is_empty() {
+            self.active = false;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.active = false;
+        self.targets.clear();
+    }
+
+    pub fn is_targeted(&self, agent_id: &str) -> bool {
+        self.active && self.targets.iter().any(|id| id == agent_id)
+    }
+
+    pub fn prune(&mut self, exists: impl Fn(&str) -> bool) {
+        self.targets.retain(|id| exists(id));
+        if self.targets.is_empty() {
+            self.active = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_groups_order_members_contiguously_and_clean_up_when_emptied() {
+        let mut groups = TabGroupsState::default();
+        let g1 = groups.create_group(Some("b".into()), Some("Backend".into()));
+        groups.add_tab("d", &g1);
+
+        let raw = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        let strip = groups.ordered_strip(&raw);
+        assert_eq!(
+            strip,
+            vec![
+                StripEntry::Tab("a".into()),
+                StripEntry::Group {
+                    group_id: g1.clone(),
+                    members: vec!["b".into(), "d".into()],
+                },
+                StripEntry::Tab("c".into()),
+            ]
+        );
+        assert_eq!(groups.visual_tabs(&raw), vec!["a", "b", "d", "c"]);
+
+        groups.remove_tab("b");
+        groups.remove_tab("d");
+        assert!(groups.groups.is_empty());
+    }
+
+    #[test]
+    fn adding_a_tab_to_another_group_moves_it_and_expands_target() {
+        let mut groups = TabGroupsState::default();
+        let g1 = groups.create_group(Some("a".into()), Some("One".into()));
+        let g2 = groups.create_group(Some("b".into()), Some("Two".into()));
+        groups.toggle_collapsed(&g2);
+        assert!(groups.get(&g2).unwrap().collapsed);
+
+        groups.add_tab("a", &g2);
+        assert!(groups.get(&g1).is_none());
+        let target = groups.get(&g2).unwrap();
+        assert!(!target.collapsed);
+        assert_eq!(target.members, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn split_layout_splits_focuses_resizes_and_collapses_cleanly() {
+        let mut layout =
+            SplitLayout::new_split(Some("a".into()), Some("b".into()), SplitAxis::Horizontal);
+        assert_eq!(layout.pane_ids(), vec![1, 2]);
+        assert_eq!(layout.active_pane, 2);
+
+        let p3 = layout
+            .split_pane(2, SplitAxis::Vertical, Some("c".into()))
+            .unwrap();
+        assert_eq!(layout.pane_ids(), vec![1, 2, p3]);
+        assert_eq!(layout.active_pane, p3);
+        assert_eq!(layout.visible_agents(), vec!["a", "b", "c"]);
+
+        layout.set_ratio_at_path(&[], 0.3);
+        layout.set_ratio_at_path(&[true], 0.99);
+        if let SplitNode::Split { ratio, second, .. } = &layout.root {
+            assert!((*ratio - 0.3).abs() < 1e-4);
+            if let SplitNode::Split { ratio: inner, .. } = second.as_ref() {
+                assert!((*inner - MAX_SPLIT_RATIO).abs() < 1e-4);
+            } else {
+                panic!("expected inner split");
+            }
+        } else {
+            panic!("expected root split");
+        }
+
+        assert_eq!(layout.focus_step(1), Some("a".into()));
+        assert_eq!(layout.active_pane, 1);
+
+        // Close pane 2 -> still 2 panes left
+        assert!(layout.close_pane(2).is_none());
+        assert_eq!(layout.pane_ids(), vec![1, p3]);
+
+        // Close pane 1 -> collapses back to single pane with agent "c"
+        assert_eq!(layout.close_pane(1), Some(Some("c".into())));
+    }
+
+    #[test]
+    fn split_from_agents_creates_balanced_tree() {
+        let layout =
+            SplitLayout::from_agents(&["a".into(), "b".into(), "c".into()], SplitAxis::Horizontal)
+                .unwrap();
+        assert_eq!(layout.visible_agents(), vec!["a", "b", "c"]);
+        assert_eq!(layout.pane_ids().len(), 3);
+    }
+
+    #[test]
+    fn broadcast_toggle_seeds_current_tab_and_clears_when_empty() {
+        let mut bc = BroadcastState::default();
+        bc.toggle_target("b", Some("a"));
+        assert!(bc.active);
+        assert_eq!(bc.targets, vec!["a", "b"]);
+
+        bc.toggle_target("a", Some("a"));
+        assert!(bc.active);
+        assert_eq!(bc.targets, vec!["b"]);
+
+        bc.toggle_target("b", Some("b"));
+        assert!(!bc.active);
+        assert!(bc.targets.is_empty());
+    }
+}

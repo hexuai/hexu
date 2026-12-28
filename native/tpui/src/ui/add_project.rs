@@ -9,7 +9,7 @@ use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::new_workspace::{KnownProject, known_projects};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, cached_no_wrap_galley, dialog_backdrop,
-    hover_fill, key_cap, key_cap_label, notice, paint_icon,
+    paint_hover, key_cap, key_cap_label, notice, paint_icon,
     paint_project_icon, paint_spinner, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, text_field, truncated_galley,
 };
 use egui::{
@@ -498,14 +498,10 @@ fn show_list(
             if selected && moved {
                 ui.scroll_to_rect(rect, None);
             }
-            let fill = if selected {
-                selected_fill(p)
-            } else if resp.hovered() {
-                hover_fill(p)
-            } else {
-                Color32::TRANSPARENT
-            };
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+            if selected {
+                ui.painter().rect_filled(rect, CornerRadius::same(6), selected_fill(p));
+            }
+            paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), !selected && resp.hovered());
             paint_choice(ui, p, choice, rect, dialog.tab == AddProjectTab::Existing);
             let enabled = ui.is_enabled();
             resp.widget_info(|| {

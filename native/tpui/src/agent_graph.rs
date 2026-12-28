@@ -1,0 +1,1151 @@
+//! What the agent graph knows: how long the history of each agent is, who wrote to whom and when,
+//! and where every agent stands. `ui::agent_graph` draws it.
+//!
+//! Projects are star systems on a disc around the user. Layout happens on the disc (`x` and `z`),
+//! and `y` only lifts agents off it, so 2D is the same picture seen from above.
+
+use crate::protocol::{AgentStatus, TimelineCursor};
+use crate::state::AgentEntry;
+use egui::Color32;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::ops::{Add, Mul, Sub};
+use std::time::{Duration, Instant};
+
+/// Histories read at the same time.
+const READERS: usize = 3;
+/// How long after a read the history of a working agent is read again.
+const REREAD: Duration = Duration::from_secs(4);
+/// Points kept of how a history grew.
+const GROWTH_POINTS: usize = 96;
+/// Room around the user that systems stay out of.
+pub const CORE_RADIUS: f32 = 46.0;
+/// Bars of the time line.
+pub const BUCKETS: usize = 160;
+/// Below this the layout rests.
+const REST: f32 = 0.02;
+
+/// The tool calls that the daemon writes when a watched agent changes. They name it by title.
+const REPORTS: [&str; 4] =
+    ["agent_finished", "agent_errored", "agent_needs_permission", "agent_closed"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    pub fn lerp(self, to: Self, t: f32) -> Self {
+        self + (to - self) * t
+    }
+}
+
+impl Add for Vec3 {
+    type Output = Self;
+    fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl Sub for Vec3 {
+    type Output = Self;
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl Mul<f32> for Vec3 {
+    type Output = Self;
+    fn mul(self, k: f32) -> Self {
+        Self::new(self.x * k, self.y * k, self.z * k)
+    }
+}
+
+/// A number from 0 to 1 that is always the same for `seed`.
+pub fn chance(seed: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x85eb_ca6b);
+    x ^= x >> 13;
+    (x % 10_007) as f32 / 10_006.0
+}
+
+fn seed_of(id: &str) -> u32 {
+    id.bytes().fold(2_166_136_261, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619))
+}
+
+fn seconds(iso: &str) -> Option<i64> {
+    iso.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_second)
+}
+
+/// The writer of a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Speaker {
+    /// The person who uses Paseo.
+    You,
+    Agent(String),
+    /// Reports carry the agent's title, or its ID when it has none.
+    Titled(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Talk {
+    pub from: Speaker,
+    /// Unix seconds.
+    pub at: i64,
+    /// The start of the message on one line.
+    pub text: String,
+}
+
+/// What the graph takes from a page of an agent's history.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HistoryRead {
+    /// Entries in the whole history.
+    pub entries: u64,
+    /// The page follows the cursor it was asked for, and does not stand on its own.
+    pub continues: bool,
+    /// Unix seconds, and the entries there were by then.
+    pub growth: Vec<(i64, u64)>,
+    pub talks: Vec<Talk>,
+    pub end: Option<TimelineCursor>,
+    pub has_newer: bool,
+    /// Messages before the page are not counted.
+    pub has_older: bool,
+}
+
+impl HistoryRead {
+    /// Reads the payload of a `fetch_agent_timeline_response`. `None` if it reports an error.
+    pub fn from_page(payload: &Value) -> Option<Self> {
+        if payload.get("error").is_some_and(|error| !error.is_null()) {
+            return None;
+        }
+        let flag = |key: &str| payload.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let mut read = Self {
+            entries: payload.get("window")?.get("maxSeq")?.as_u64()?,
+            continues: payload.get("direction").and_then(Value::as_str) == Some("after")
+                && !flag("reset"),
+            end: payload.get("endCursor").and_then(|c| serde::Deserialize::deserialize(c).ok()),
+            has_newer: flag("hasNewer"),
+            has_older: flag("hasOlder"),
+            ..Self::default()
+        };
+        for entry in payload.get("entries")?.as_array()? {
+            let Some(at) = entry.get("timestamp").and_then(Value::as_str).and_then(seconds) else {
+                continue;
+            };
+            if let Some(seq) = entry.get("seqEnd").and_then(Value::as_u64) {
+                read.growth.push((at, seq));
+            }
+            if let Some(talk) = entry.get("item").and_then(|item| talk(item, at)) {
+                read.talks.push(talk);
+            }
+        }
+        tidy(&mut read.growth);
+        Some(read)
+    }
+}
+
+fn talk(item: &Value, at: i64) -> Option<Talk> {
+    let text = |value: Option<&Value>| {
+        crate::ui::widgets::single_line_summary(value.and_then(Value::as_str).unwrap_or(""), 160)
+    };
+    match item.get("type")?.as_str()? {
+        "user_message" => Some(Talk { from: Speaker::You, at, text: text(item.get("text")) }),
+        "tool_call" => {
+            if let Some(message) = item.get("agentMessage").filter(|m| m.is_object()) {
+                let id = message.get("sender")?.get("id")?.as_str()?;
+                return Some(Talk {
+                    from: Speaker::Agent(id.to_owned()),
+                    at,
+                    text: text(message.get("text")),
+                });
+            }
+            let name = item.get("name")?.as_str()?;
+            let detail = item.get("detail")?;
+            let title = detail.get("label").and_then(Value::as_str)?;
+            REPORTS.contains(&name).then(|| Talk {
+                from: Speaker::Titled(title.to_owned()),
+                at,
+                text: text(detail.get("text")),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Puts the points in order and halves them until few enough are left. The first and the last
+/// stay. Clocks jump and entries arrive late, but a history only ever grows.
+fn tidy(points: &mut Vec<(i64, u64)>) {
+    points.sort_unstable();
+    let mut most = 0;
+    for (_, entries) in points.iter_mut() {
+        most = most.max(*entries);
+        *entries = most;
+    }
+    while points.len() > GROWTH_POINTS {
+        let last = points.len() - 1;
+        let mut at = 0;
+        points.retain(|_| {
+            at += 1;
+            (at - 1) % 2 == 0 || at - 1 == last
+        });
+    }
+}
+
+#[derive(Clone, Debug)]
+struct History {
+    read: HistoryRead,
+    /// The last activity of the agent when this was asked for.
+    of: i64,
+    at: Instant,
+}
+
+/// Everything the graph has learned, and the galaxy made from it.
+#[derive(Default)]
+pub struct AgentGraph {
+    pub archived: HashMap<String, AgentEntry>,
+    archive_asked: bool,
+    histories: HashMap<String, History>,
+    /// Agents whose history is on its way, with their last activity when it was asked for.
+    reading: HashMap<String, i64>,
+    /// Changes with every read.
+    revision: u64,
+    /// Messages that came while the graph was open.
+    arrivals: Vec<(Speaker, String)>,
+    pub galaxy: Galaxy,
+    pub view: crate::ui::agent_graph::View,
+}
+
+impl AgentGraph {
+    /// Whether the archived agents are still to be asked for.
+    pub fn wants_archive(&mut self) -> bool {
+        !std::mem::replace(&mut self.archive_asked, true)
+    }
+
+    pub fn add_archived(&mut self, list: impl IntoIterator<Item = AgentEntry>) {
+        for entry in list {
+            self.archived.insert(entry.snapshot.id.clone(), entry);
+        }
+        self.revision += 1;
+    }
+
+    /// Answers that were on their way are lost.
+    pub fn disconnected(&mut self) {
+        self.reading.clear();
+        self.archive_asked = false;
+    }
+
+    pub fn learn(&mut self, agent_id: String, read: Option<HistoryRead>) {
+        let of = self.reading.remove(&agent_id).unwrap_or(0);
+        let at = Instant::now();
+        self.revision += 1;
+        let Some(read) = read else {
+            // Counts as read, or it would be asked for again at once.
+            let known = self.histories.remove(&agent_id).map(|h| h.read).unwrap_or_default();
+            self.histories.insert(agent_id, History { read: known, of, at });
+            return;
+        };
+        let known = self.histories.get_mut(&agent_id).filter(|_| read.continues);
+        let Some(known) = known else {
+            self.histories.insert(agent_id, History { read, of, at });
+            return;
+        };
+        self.arrivals.extend(read.talks.iter().map(|talk| (talk.from.clone(), agent_id.clone())));
+        known.read.entries = read.entries;
+        known.read.growth.extend(read.growth);
+        tidy(&mut known.read.growth);
+        known.read.talks.extend(read.talks);
+        known.read.end = read.end.or(known.read.end.take());
+        known.read.has_newer = read.has_newer;
+        (known.of, known.at) = (of, at);
+    }
+
+    /// The histories to ask for now, those last active first, and where to go on in each.
+    pub fn next_reads(
+        &mut self,
+        agents: &HashMap<String, AgentEntry>,
+        now: Instant,
+    ) -> Vec<(String, Option<TimelineCursor>)> {
+        let mut next = Vec::new();
+        while self.reading.len() < READERS {
+            let wanted = agents.values().chain(self.archived.values()).filter(|entry| {
+                let id = &entry.snapshot.id;
+                if self.reading.contains_key(id) {
+                    return false;
+                }
+                self.histories.get(id).is_none_or(|history| {
+                    let grew = entry.updated_secs.unwrap_or(0) > history.of;
+                    (grew || history.read.has_newer)
+                        && now.saturating_duration_since(history.at) >= REREAD
+                })
+            });
+            // Unread ones go before those that grew.
+            let first = wanted.max_by_key(|entry| {
+                let unread = !self.histories.contains_key(&entry.snapshot.id);
+                (unread, entry.updated_secs, &entry.snapshot.id)
+            });
+            let Some(entry) = first else {
+                break;
+            };
+            let id = entry.snapshot.id.clone();
+            let after = self.histories.get(&id).and_then(|h| h.read.end.clone());
+            self.reading.insert(id.clone(), entry.updated_secs.unwrap_or(0));
+            next.push((id, after));
+        }
+        next
+    }
+
+    /// How many histories were read, and how many there are.
+    pub fn progress(&self, agents: &HashMap<String, AgentEntry>) -> (usize, usize) {
+        let ids = agents.keys().chain(self.archived.keys());
+        ids.fold((0, 0), |(read, all), id| {
+            (read + usize::from(self.histories.contains_key(id)), all + 1)
+        })
+    }
+
+    pub fn entry<'a>(
+        &'a self,
+        agents: &'a HashMap<String, AgentEntry>,
+        id: &str,
+    ) -> Option<&'a AgentEntry> {
+        agents.get(id).or_else(|| self.archived.get(id))
+    }
+
+    /// Brings the galaxy up to date with the agents.
+    pub fn sync(&mut self, agents: &HashMap<String, AgentEntry>) {
+        self.archived.retain(|id, _| !agents.contains_key(id));
+        let mark = agents.iter().fold(self.revision.wrapping_mul(31), |sum, (id, entry)| {
+            let status = entry.snapshot.agent_status() as u64;
+            let own = (u64::from(seed_of(id)) << 32) ^ entry.updated_secs.unwrap_or(0) as u64;
+            sum.wrapping_add(own.wrapping_mul(0x100_0000_01b3).rotate_left(7) ^ status)
+        });
+        if self.galaxy.mark != Some(mark) {
+            self.galaxy.rebuild(agents, &self.archived, &self.histories);
+            self.galaxy.mark = Some(mark);
+        }
+        for (from, to) in std::mem::take(&mut self.arrivals) {
+            self.galaxy.fly(&from, &to);
+        }
+    }
+}
+
+/// The agents of one project.
+#[derive(Clone, Debug)]
+pub struct System {
+    pub name: String,
+    pub color: Color32,
+    pub at: Vec3,
+    pub radius: f32,
+    pub members: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub id: String,
+    pub title: String,
+    pub provider: String,
+    pub system: usize,
+    pub status: AgentStatus,
+    pub archived: bool,
+    /// Entries in the history, once it was read.
+    pub entries: Option<u64>,
+    /// Older messages than those counted exist.
+    pub partial: bool,
+    pub created: i64,
+    pub updated: i64,
+    growth: Vec<(i64, u64)>,
+    /// The part of the context window in use.
+    pub context: Option<f32>,
+    /// Background tasks that run.
+    pub tasks: usize,
+    pub seed: u32,
+    /// Generations between this agent and the one that nobody started.
+    depth: u8,
+    /// Where the layout has it, from the middle of its system.
+    place: Vec3,
+    /// Where it is drawn. Follows `place`.
+    pub at: Vec3,
+    pub radius: f32,
+    /// 0 for a planet, 1 for a star.
+    pub heat: f32,
+    /// 0 before the agent exists, 1 once it does.
+    pub presence: f32,
+    /// Fades from 1 after a message arrived.
+    pub shock: f32,
+}
+
+impl Body {
+    /// The entries its history had at `time`.
+    pub fn entries_at(&self, time: i64) -> f32 {
+        let all = self.entries.unwrap_or(0) as f32;
+        if time >= self.updated {
+            return all;
+        }
+        let mut before = (self.created, 0);
+        for &point in &self.growth {
+            if point.0 > time {
+                let share = (time - before.0) as f32 / (point.0 - before.0).max(1) as f32;
+                return before.1 as f32 + (point.1 as f32 - before.1 as f32) * share.clamp(0.0, 1.0);
+            }
+            before = point;
+        }
+        all
+    }
+
+    /// Whether something was written to its history in the `window` seconds before `time`.
+    fn worked(&self, time: i64, window: i64) -> bool {
+        self.growth.iter().any(|(at, _)| (time - window..=time).contains(at))
+    }
+}
+
+/// The size of an agent. Its area grows with its history.
+pub fn radius_of(entries: f32) -> f32 {
+    (3.4 + 0.13 * entries.max(0.0).sqrt()).min(38.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    /// `from` started `to`.
+    Started,
+    /// `from` wrote to `to`.
+    Wrote,
+}
+
+#[derive(Clone, Debug)]
+pub struct Link {
+    /// `None` is the user.
+    pub from: Option<usize>,
+    pub to: usize,
+    pub kind: LinkKind,
+    /// When it happened, oldest first.
+    pub times: Vec<i64>,
+    /// The start of the last message.
+    pub text: String,
+}
+
+impl Link {
+    pub fn count_at(&self, time: i64) -> usize {
+        self.times.partition_point(|at| *at <= time)
+    }
+}
+
+/// A message on its way.
+#[derive(Clone, Copy, Debug)]
+pub struct Flight {
+    pub from: Option<usize>,
+    pub to: usize,
+    /// From 0 to 1.
+    pub way: f32,
+}
+
+/// At most this many messages fly at once.
+const MOST_FLIGHTS: usize = 80;
+const FLIGHT_SECS: f32 = 1.5;
+
+#[derive(Default)]
+pub struct Galaxy {
+    pub systems: Vec<System>,
+    pub bodies: Vec<Body>,
+    pub links: Vec<Link>,
+    pub flights: Vec<Flight>,
+    index: HashMap<String, usize>,
+    /// Entries written per bucket of the span, as a share of the busiest.
+    pub activity: Vec<f32>,
+    /// The first agent and now, in Unix seconds.
+    pub span: (i64, i64),
+    mark: Option<u64>,
+    pub hide_archived: bool,
+    /// How much the layout still moves.
+    energy: f32,
+}
+
+impl Galaxy {
+    pub fn find(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    /// How far the outermost system reaches.
+    pub fn radius(&self) -> f32 {
+        let reach = |s: &System| s.at.x.hypot(s.at.z) + s.radius;
+        self.systems.iter().map(reach).fold(150.0, f32::max)
+    }
+
+    /// Messages between agents until `time`.
+    pub fn messages(&self, time: i64) -> usize {
+        let between = |link: &&Link| link.kind == LinkKind::Wrote && link.from.is_some();
+        self.links.iter().filter(between).map(|link| link.count_at(time)).sum()
+    }
+
+    fn speaker(&self, from: &Speaker, to: usize) -> Option<Option<usize>> {
+        match from {
+            Speaker::You => Some(None),
+            Speaker::Agent(id) => self.find(id).map(Some),
+            Speaker::Titled(title) => {
+                if let Some(at) = self.find(title) {
+                    return Some(Some(at));
+                }
+                let named = |at: &usize| self.bodies[*at].title == *title;
+                let own = self.links.iter().filter(|l| l.kind == LinkKind::Started && l.from == Some(to));
+                if let Some(at) = own.map(|link| link.to).find(named) {
+                    return Some(Some(at));
+                }
+                // Two agents with the title leave open which one it was.
+                let mut all = (0..self.bodies.len()).filter(named);
+                all.next().filter(|_| all.next().is_none()).map(Some)
+            }
+        }
+    }
+
+    fn rebuild(
+        &mut self,
+        agents: &HashMap<String, AgentEntry>,
+        archived: &HashMap<String, AgentEntry>,
+        histories: &HashMap<String, History>,
+    ) {
+        let gone = |b: &Body| !agents.contains_key(&b.id) && !archived.contains_key(&b.id);
+        if self.bodies.iter().any(gone) {
+            self.bodies.retain(|body| !gone(body));
+            self.flights.clear();
+        }
+        self.index = self.bodies.iter().enumerate().map(|(at, b)| (b.id.clone(), at)).collect();
+        let mut systems: HashMap<String, usize> =
+            self.systems.iter().enumerate().map(|(at, s)| (s.name.clone(), at)).collect();
+        let mut listed: Vec<&AgentEntry> = agents.values().chain(archived.values()).collect();
+        // New ones take their places in the same order every time.
+        listed.sort_by(|a, b| {
+            let key = |e: &AgentEntry| (e.snapshot.created_at.clone(), e.snapshot.id.clone());
+            key(a).cmp(&key(b))
+        });
+        let (count, size) = (self.bodies.len(), self.layout_size());
+        for entry in listed {
+            let snap = &entry.snapshot;
+            let system = *systems.entry(entry.project_label.clone()).or_insert_with(|| {
+                let at = self.systems.len();
+                // A golden spiral, so that no two start in the same direction.
+                let turn = at as f32 * 2.399_963;
+                let out = 90.0 + 70.0 * (at as f32).sqrt();
+                let lift = (chance(seed_of(&entry.project_label)) - 0.5) * 70.0;
+                self.systems.push(System {
+                    name: entry.project_label.clone(),
+                    color: glowing(entry.identity().0),
+                    at: Vec3::new(turn.cos() * out, lift, turn.sin() * out),
+                    radius: 20.0,
+                    members: 0,
+                });
+                at
+            });
+            let created = snap.created_at.as_deref().and_then(seconds);
+            let created = created.or(entry.updated_secs).unwrap_or(0);
+            let usage = snap.last_usage.as_ref();
+            let window = usage.and_then(|u| u.context_window_max_tokens).filter(|most| *most > 0);
+            let used = usage.and_then(|u| u.context_window_used_tokens);
+            let read = histories.get(&snap.id).map(|history| &history.read);
+            let at = *self.index.entry(snap.id.clone()).or_insert(self.bodies.len());
+            if at == self.bodies.len() {
+                let seed = seed_of(&snap.id);
+                let turn = chance(seed) * std::f32::consts::TAU;
+                let out = 12.0 + 40.0 * chance(seed ^ 0x51);
+                self.bodies.push(Body {
+                    id: snap.id.clone(),
+                    title: String::new(),
+                    provider: String::new(),
+                    system,
+                    status: AgentStatus::Idle,
+                    archived: false,
+                    entries: None,
+                    partial: false,
+                    created,
+                    updated: created,
+                    growth: Vec::new(),
+                    context: None,
+                    tasks: 0,
+                    seed,
+                    depth: 0,
+                    place: Vec3::new(turn.cos() * out, 0.0, turn.sin() * out),
+                    // They all fly out from the user.
+                    at: Vec3::default(),
+                    radius: 0.0,
+                    heat: 0.0,
+                    presence: 0.0,
+                    shock: 0.0,
+                });
+            }
+            let body = &mut self.bodies[at];
+            snap.display_title().clone_into(&mut body.title);
+            snap.provider.clone_into(&mut body.provider);
+            body.system = system;
+            body.status = snap.agent_status();
+            body.archived = snap.archived_at.is_some();
+            body.entries = read.map(|read| read.entries);
+            body.partial = read.is_some_and(|read| read.has_older);
+            body.created = created;
+            body.updated = entry.updated_secs.unwrap_or(created).max(created);
+            // A copied history starts before its agent.
+            let since = |&(at, entries): &(i64, u64)| (at.max(body.created), entries);
+            body.growth = read.map(|read| read.growth.iter().map(since).collect()).unwrap_or_default();
+            body.context = window.zip(used).map(|(most, used)| (used as f32 / most as f32).min(1.0));
+            body.tasks = snap.background_tasks();
+        }
+        for system in &mut self.systems {
+            system.members = 0;
+        }
+        for body in &self.bodies {
+            self.systems[body.system].members += 1;
+        }
+        self.connect(agents, archived, histories);
+        self.measure_activity();
+        if self.bodies.len() != count {
+            self.energy = 1.0;
+        } else if (self.layout_size() - size).abs() > 0.5 {
+            self.energy = self.energy.max(0.4);
+        }
+    }
+
+    fn layout_size(&self) -> f32 {
+        self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)).sum()
+    }
+
+    fn connect(
+        &mut self,
+        agents: &HashMap<String, AgentEntry>,
+        archived: &HashMap<String, AgentEntry>,
+        histories: &HashMap<String, History>,
+    ) {
+        self.links.clear();
+        let parents: Vec<Option<usize>> = self
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(at, body)| {
+                let entry = agents.get(&body.id).or_else(|| archived.get(&body.id))?;
+                let parent = self.find(crate::subagents::parent_id(&entry.snapshot)?)?;
+                (parent != at).then_some(parent)
+            })
+            .collect();
+        for (at, parent) in parents.iter().enumerate() {
+            let mut depth = 0;
+            let mut above = *parent;
+            while let Some(next) = above.filter(|_| depth < 6) {
+                depth += 1;
+                above = parents[next];
+            }
+            self.bodies[at].depth = depth;
+            if parent.is_some() {
+                self.links.push(Link {
+                    from: *parent,
+                    to: at,
+                    kind: LinkKind::Started,
+                    times: vec![self.bodies[at].created],
+                    text: String::new(),
+                });
+            }
+        }
+        let mut wrote: HashMap<(Option<usize>, usize), Link> = HashMap::new();
+        for to in 0..self.bodies.len() {
+            let Some(history) = histories.get(&self.bodies[to].id) else {
+                continue;
+            };
+            for talk in &history.read.talks {
+                let Some(from) = self.speaker(&talk.from, to).filter(|from| *from != Some(to)) else {
+                    continue;
+                };
+                let link = wrote.entry((from, to)).or_insert_with(|| Link {
+                    from,
+                    to,
+                    kind: LinkKind::Wrote,
+                    times: Vec::new(),
+                    text: String::new(),
+                });
+                link.times.push(talk.at);
+                talk.text.clone_into(&mut link.text);
+            }
+        }
+        let start = self.links.len();
+        self.links.extend(wrote.into_values());
+        self.links[start..].sort_by_key(|link| (link.from, link.to));
+        for link in &mut self.links {
+            link.times.sort_unstable();
+        }
+    }
+
+    fn measure_activity(&mut self) {
+        let now = jiff::Timestamp::now().as_second();
+        let first = self.bodies.iter().map(|b| b.created).filter(|at| *at > 0).min();
+        self.span = (first.unwrap_or(now - 3600).min(now - 60), now);
+        let mut sums = vec![0.0_f32; BUCKETS];
+        let bucket = |at: i64| self.bucket(at);
+        for body in &self.bodies {
+            let mut before = (body.created, 0);
+            for &(at, entries) in &body.growth {
+                let (from, to) = (bucket(before.0), bucket(at));
+                let each = entries.saturating_sub(before.1) as f32 / (to - from + 1) as f32;
+                sums[from..=to].iter_mut().for_each(|sum| *sum += each);
+                before = (at, entries);
+            }
+        }
+        let most = sums.iter().copied().fold(1.0, f32::max);
+        self.activity = sums.into_iter().map(|sum| sum / most).collect();
+    }
+
+    pub fn bucket(&self, at: i64) -> usize {
+        let (first, last) = self.span;
+        let share = (at - first) as f64 / (last - first).max(1) as f64;
+        ((share * BUCKETS as f64).max(0.0) as usize).min(BUCKETS - 1)
+    }
+
+    /// Sends a message on its way, if both ends are known.
+    fn fly(&mut self, from: &Speaker, to: &str) {
+        if let Some(to) = self.find(to)
+            && let Some(from) = self.speaker(from, to).filter(|from| *from != Some(to))
+        {
+            self.launch(from, to);
+        }
+    }
+
+    fn launch(&mut self, from: Option<usize>, to: usize) {
+        if self.flights.len() < MOST_FLIGHTS {
+            self.flights.push(Flight { from, to, way: 0.0 });
+        }
+    }
+
+    /// Sends the messages written after `from` and up to `to`.
+    pub fn replay(&mut self, from: i64, to: i64) {
+        let mut due = Vec::new();
+        for link in self.links.iter().filter(|link| link.kind == LinkKind::Wrote) {
+            if link.count_at(to) > link.count_at(from) {
+                due.push((link.from, link.to));
+            }
+        }
+        for (from, to) in due {
+            self.launch(from, to);
+        }
+    }
+
+    /// Moves everything on by `dt` seconds. `time` is the past moment to show, if any.
+    pub fn advance(&mut self, dt: f32, time: Option<i64>) {
+        for _ in 0..2 {
+            self.settle();
+        }
+        let ease = |speed: f32| 1.0 - (-dt * speed).exp();
+        let window = ((self.span.1 - self.span.0) / 150).max(60);
+        for body in &mut self.bodies {
+            let home = self.systems[body.system].at;
+            body.at = body.at.lerp(home + body.place, ease(3.2));
+            let (entries, here, works) = match time {
+                None => (
+                    body.entries.unwrap_or(0) as f32,
+                    true,
+                    matches!(body.status, AgentStatus::Running | AgentStatus::NeedsInput),
+                ),
+                Some(time) => (body.entries_at(time), body.created <= time, body.worked(time, window)),
+            };
+            let here = here && !(self.hide_archived && body.archived);
+            if here && body.presence < 0.02 && time.is_some() {
+                body.shock = 1.0;
+            }
+            body.radius += (radius_of(entries) - body.radius) * ease(4.0);
+            body.presence += (f32::from(u8::from(here)) - body.presence) * ease(5.0);
+            body.heat += (f32::from(u8::from(works)) - body.heat) * ease(3.0);
+            body.shock = (body.shock - dt * 1.1).max(0.0);
+        }
+        for flight in &mut self.flights {
+            flight.way += dt / FLIGHT_SECS;
+            if flight.way >= 1.0 {
+                self.bodies[flight.to].shock = 1.0;
+            }
+        }
+        self.flights.retain(|flight| flight.way < 1.0);
+    }
+
+    /// Whether bodies still look for their places.
+    pub fn is_settling(&self) -> bool {
+        self.energy > REST
+    }
+
+    /// One step of the layout: everything is drawn to its middle, and nothing may overlap.
+    fn settle(&mut self) {
+        if !self.is_settling() {
+            return;
+        }
+        let pull = self.energy * 0.05;
+        let sizes: Vec<f32> =
+            self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)).collect();
+        for body in &mut self.bodies {
+            body.place = body.place * (1.0 - pull);
+        }
+        for link in &self.links {
+            let Some(from) = link.from.filter(|f| self.bodies[*f].system == self.bodies[link.to].system)
+            else {
+                continue;
+            };
+            let way = flat(self.bodies[link.to].place - self.bodies[from].place);
+            let far = way.length().max(0.01);
+            let slack = (far - sizes[from] - sizes[link.to] - 16.0).max(0.0);
+            let step = way * (slack / far * 0.12 * self.energy);
+            self.bodies[from].place = self.bodies[from].place + step;
+            self.bodies[link.to].place = self.bodies[link.to].place - step;
+        }
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.systems.len()];
+        for (at, body) in self.bodies.iter().enumerate() {
+            members[body.system].push(at);
+        }
+        for (system, members) in self.systems.iter_mut().zip(&members) {
+            for (i, &a) in members.iter().enumerate() {
+                for &b in &members[i + 1..] {
+                    let gap = sizes[a] + sizes[b] + 9.0;
+                    let way = flat(self.bodies[b].place - self.bodies[a].place);
+                    let far = way.length();
+                    if far < gap {
+                        let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
+                        // The larger one gives way less.
+                        let share = sizes[b] / (sizes[a] + sizes[b]);
+                        let push = (gap - far) * 0.6;
+                        self.bodies[a].place = self.bodies[a].place - way * (push * share);
+                        self.bodies[b].place = self.bodies[b].place + way * (push * (1.0 - share));
+                    }
+                }
+            }
+            let reach = |at: &usize| flat(self.bodies[*at].place).length() + sizes[*at];
+            system.radius = members.iter().map(reach).fold(10.0, f32::max) + 12.0;
+        }
+        for body in &mut self.bodies {
+            let spread = (chance(body.seed ^ 0x77) - 0.5) * self.systems[body.system].radius * 0.5;
+            body.place.y = spread - f32::from(body.depth) * 24.0;
+        }
+        for system in &mut self.systems {
+            (system.at.x, system.at.z) = (system.at.x * (1.0 - pull), system.at.z * (1.0 - pull));
+        }
+        for _ in 0..2 {
+            for a in 0..self.systems.len() {
+                for b in a + 1..self.systems.len() {
+                    let gap = self.systems[a].radius + self.systems[b].radius + 26.0;
+                    let way = flat(self.systems[b].at - self.systems[a].at);
+                    let far = way.length();
+                    if far < gap {
+                        let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
+                        let push = way * ((gap - far) * 0.5);
+                        self.systems[a].at = self.systems[a].at - push;
+                        self.systems[b].at = self.systems[b].at + push;
+                    }
+                }
+                let system = &mut self.systems[a];
+                let (out, least) = (flat(system.at).length().max(0.01), system.radius + CORE_RADIUS);
+                if out < least {
+                    system.at.x *= least / out;
+                    system.at.z *= least / out;
+                }
+            }
+        }
+        self.energy *= 0.988;
+    }
+
+    /// The bodies that `at` started, was started by, wrote to or heard from, and itself.
+    pub fn around(&self, at: usize) -> HashSet<usize> {
+        let ends = self.links.iter().filter(|link| link.to == at || link.from == Some(at));
+        ends.flat_map(|link| [Some(link.to), link.from]).flatten().chain([at]).collect()
+    }
+}
+
+fn flat(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// An identity colour as light: the same hue at full strength.
+fn glowing(color: Color32) -> Color32 {
+    let most = f32::from(color.r().max(color.g()).max(color.b()).max(1));
+    let lit = |part: u8| (f32::from(part) * 232.0 / most) as u8;
+    Color32::from_rgb(lit(color.r()), lit(color.g()), lit(color.b()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::AgentSnapshot;
+    use serde_json::json;
+
+    fn agents(list: &[(&str, &str, Option<&str>)]) -> HashMap<String, AgentEntry> {
+        let entry = |(at, (id, project, parent)): (usize, &(&str, &str, Option<&str>))| {
+            let snapshot = AgentSnapshot {
+                id: (*id).into(),
+                title: Some(format!("Title of {id}")),
+                cwd: format!("/work/{project}"),
+                status: "idle".into(),
+                created_at: Some(format!("2026-01-01T00:{at:02}:00Z")),
+                updated_at: Some("2026-01-01T02:00:00Z".into()),
+                labels: parent.map(|p| [("paseo.parent-agent-id".to_owned(), p.to_owned())].into()),
+                ..Default::default()
+            };
+            ((*id).to_owned(), AgentEntry::from_snapshot(snapshot, None))
+        };
+        list.iter().enumerate().map(entry).collect()
+    }
+
+    fn said(from: Speaker, at: i64) -> Talk {
+        Talk { from, at, text: "hi".into() }
+    }
+
+    fn page(entries: &[Value], extra: Value) -> Value {
+        let rows: Vec<Value> = entries
+            .iter()
+            .enumerate()
+            .map(|(at, item)| {
+                json!({ "seqEnd": at + 1, "timestamp": format!("2026-01-01T00:00:{at:02}Z"), "item": item })
+            })
+            .collect();
+        let mut page = json!({
+            "direction": "tail", "error": null, "window": { "maxSeq": 90 }, "hasOlder": true,
+            "endCursor": { "epoch": "e", "seq": 90 }, "entries": rows,
+        });
+        page.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        page
+    }
+
+    #[test]
+    fn a_page_tells_who_wrote_and_how_long_the_history_is() {
+        let entries = [
+            json!({ "type": "user_message", "text": "Fix\nit" }),
+            json!({ "type": "assistant_message", "text": "Sure" }),
+            json!({ "type": "tool_call", "name": "agent_message", "detail": { "type": "unknown" },
+                "agentMessage": { "event": "message", "sender": { "id": "a", "title": "A" }, "text": "ping" } }),
+            json!({ "type": "tool_call", "name": "agent_finished",
+                "detail": { "type": "plain_text", "label": "B", "text": "done" } }),
+            json!({ "type": "tool_call", "name": "Bash", "detail": { "type": "shell", "label": "B" } }),
+        ];
+        let read = HistoryRead::from_page(&page(&entries, json!({}))).expect("a read");
+        assert_eq!(read.entries, 90);
+        assert!(read.has_older && !read.continues);
+        assert_eq!(read.end, Some(TimelineCursor { epoch: "e".into(), seq: 90 }));
+        assert_eq!(read.growth.len(), 5);
+        let from: Vec<_> = read.talks.iter().map(|talk| talk.from.clone()).collect();
+        assert_eq!(from, [Speaker::You, Speaker::Agent("a".into()), Speaker::Titled("B".into())]);
+        assert_eq!(read.talks[0].text, "Fix it");
+
+        assert_eq!(HistoryRead::from_page(&page(&[], json!({ "error": "gone" }))), None);
+        assert_eq!(HistoryRead::from_page(&json!({})), None);
+        let after = |reset: bool| page(&[], json!({ "direction": "after", "reset": reset }));
+        assert!(HistoryRead::from_page(&after(false)).unwrap().continues);
+        assert!(!HistoryRead::from_page(&after(true)).unwrap().continues);
+    }
+
+    #[test]
+    fn a_long_history_keeps_its_ends_when_thinned() {
+        let mut points: Vec<(i64, u64)> = (0..1001).map(|at| (at, at as u64)).collect();
+        tidy(&mut points);
+        assert!(points.len() <= GROWTH_POINTS && points.len() > GROWTH_POINTS / 3);
+        assert_eq!((points[0], points[points.len() - 1]), ((0, 0), (1000, 1000)));
+        assert!(points.is_sorted());
+    }
+
+    #[test]
+    fn entries_out_of_order_or_older_than_their_agent_do_no_harm() {
+        let mut points = vec![(50, 9), (10, 2), (30, 4), (40, 3)];
+        tidy(&mut points);
+        assert_eq!(points, [(10, 2), (30, 4), (40, 4), (50, 9)]);
+
+        let agents = agents(&[("a", "p", None), ("b", "p", None)]);
+        let mut graph = AgentGraph::default();
+        let growth = vec![(1, 5), (2, 6)];
+        graph.learn("a".into(), Some(HistoryRead { entries: 6, growth, ..Default::default() }));
+        graph.sync(&agents);
+        let galaxy = &graph.galaxy;
+        let body = &galaxy.bodies[galaxy.find("a").unwrap()];
+        assert!(body.created > 2 && body.growth.iter().all(|(at, _)| *at >= body.created));
+        assert!(galaxy.activity.iter().all(|share| (0.0..=1.0).contains(share)));
+    }
+
+    #[test]
+    fn histories_are_read_a_few_at_a_time_and_again_when_they_grew() {
+        let mut agents = agents(&[("a", "p", None), ("b", "p", None), ("c", "p", None), ("d", "p", None)]);
+        let mut graph = AgentGraph::default();
+        let now = Instant::now();
+        let first = graph.next_reads(&agents, now);
+        assert_eq!(first.len(), READERS);
+        assert!(first.iter().all(|(_, after)| after.is_none()));
+        assert!(graph.next_reads(&agents, now).is_empty());
+
+        let end = Some(TimelineCursor { epoch: "e".into(), seq: 5 });
+        for (id, _) in &first {
+            graph.learn(id.clone(), Some(HistoryRead { entries: 5, end: end.clone(), ..Default::default() }));
+        }
+        let rest = graph.next_reads(&agents, now);
+        assert_eq!(rest.len(), 1);
+        // One that cannot be read is not asked for again.
+        graph.learn(rest[0].0.clone(), None);
+        assert_eq!(graph.progress(&agents), (4, 4));
+        let later = Instant::now() + REREAD;
+        assert!(graph.next_reads(&agents, later).is_empty());
+
+        let id = first[0].0.clone();
+        agents.get_mut(&id).unwrap().updated_secs = Some(2_000_000_000);
+        assert!(graph.next_reads(&agents, Instant::now()).is_empty(), "too soon");
+        assert_eq!(graph.next_reads(&agents, later), [(id.clone(), end)]);
+        let more = HistoryRead {
+            entries: 7,
+            continues: true,
+            talks: vec![said(Speaker::You, 9)],
+            ..Default::default()
+        };
+        graph.learn(id.clone(), Some(more));
+        assert_eq!(graph.histories[&id].read.entries, 7);
+        assert!(graph.histories[&id].read.end.is_some(), "an empty page keeps the place");
+        graph.sync(&agents);
+        assert_eq!(graph.galaxy.flights.len(), 1, "a new message flies");
+
+        // What was asked for before the connection dropped is asked for again.
+        agents.get_mut(&id).unwrap().updated_secs = Some(2_000_000_001);
+        let later = Instant::now() + REREAD;
+        assert_eq!(graph.next_reads(&agents, later).len(), 1);
+        graph.disconnected();
+        assert_eq!(graph.next_reads(&agents, later).len(), 1);
+    }
+
+    #[test]
+    fn links_join_those_who_started_and_wrote_to_each_other() {
+        let agents =
+            agents(&[("a", "p", None), ("b", "p", Some("a")), ("c", "q", Some("b")), ("x", "q", Some("gone"))]);
+        let mut graph = AgentGraph::default();
+        let talks = vec![
+            said(Speaker::Titled("Title of b".into()), 30),
+            said(Speaker::Agent("c".into()), 20),
+            said(Speaker::Agent("c".into()), 10),
+            said(Speaker::Agent("a".into()), 5),
+            said(Speaker::Agent("unknown".into()), 5),
+            said(Speaker::You, 1),
+        ];
+        graph.learn("a".into(), Some(HistoryRead { entries: 6, talks, ..Default::default() }));
+        graph.sync(&agents);
+        let galaxy = &graph.galaxy;
+        let at = |id: &str| galaxy.find(id).unwrap();
+        let ends = |kind: LinkKind| {
+            let of = galaxy.links.iter().filter(|link| link.kind == kind);
+            of.map(|link| (link.from, link.to, link.times.clone())).collect::<Vec<_>>()
+        };
+        let started: Vec<_> = ends(LinkKind::Started).into_iter().map(|(from, to, _)| (from, to)).collect();
+        assert_eq!(started, [(Some(at("a")), at("b")), (Some(at("b")), at("c"))]);
+        let mut wrote = vec![
+            (None, at("a"), vec![1]),
+            (Some(at("b")), at("a"), vec![30]),
+            (Some(at("c")), at("a"), vec![10, 20]),
+        ];
+        wrote.sort();
+        assert_eq!(ends(LinkKind::Wrote), wrote);
+        assert_eq!((galaxy.messages(i64::MAX), galaxy.messages(20)), (3, 2));
+        assert_eq!(galaxy.bodies[at("c")].depth, 2);
+        assert_eq!(galaxy.around(at("a")), HashSet::from([at("a"), at("b"), at("c")]));
+    }
+
+    #[test]
+    fn a_title_that_two_agents_share_names_neither() {
+        let mut agents = agents(&[("a", "p", None), ("b", "p", None), ("c", "p", Some("a")), ("d", "p", None)]);
+        for id in ["b", "c", "d"] {
+            agents.get_mut(id).unwrap().snapshot.title = Some("Same".into());
+        }
+        let mut graph = AgentGraph::default();
+        graph.sync(&agents);
+        let galaxy = &graph.galaxy;
+        let at = |id: &str| galaxy.find(id).unwrap();
+        let same = Speaker::Titled("Same".into());
+        assert_eq!(galaxy.speaker(&same, at("a")), Some(Some(at("c"))), "its own subagent");
+        assert_eq!(galaxy.speaker(&same, at("d")), None);
+    }
+
+    #[test]
+    fn nothing_overlaps_once_the_layout_rests() {
+        let ids: Vec<(String, String)> =
+            (0..90).map(|i| (format!("agent-{i}"), format!("project-{}", i % 7))).collect();
+        let list: Vec<_> = ids.iter().map(|(id, project)| (id.as_str(), project.as_str(), None)).collect();
+        let agents = agents(&list);
+        let mut graph = AgentGraph::default();
+        for (at, (id, _)) in ids.iter().enumerate() {
+            let entries = (at * at * 5) as u64;
+            graph.learn(id.clone(), Some(HistoryRead { entries, ..Default::default() }));
+        }
+        graph.sync(&agents);
+        for _ in 0..400 {
+            graph.galaxy.advance(0.05, None);
+        }
+        let galaxy = &graph.galaxy;
+        assert!(!galaxy.is_settling());
+        for (i, a) in galaxy.bodies.iter().enumerate() {
+            assert!(a.at.x.is_finite() && a.at.y.is_finite() && a.at.z.is_finite());
+            for b in &galaxy.bodies[i + 1..] {
+                let far = flat(a.at - b.at).length();
+                assert!(far > a.radius + b.radius, "{} and {} at {far}", a.id, b.id);
+            }
+        }
+        for (i, a) in galaxy.systems.iter().enumerate() {
+            assert!(flat(a.at).length() >= a.radius + CORE_RADIUS * 0.9);
+            for b in &galaxy.systems[i + 1..] {
+                assert!(flat(a.at - b.at).length() > a.radius + b.radius, "{} and {}", a.name, b.name);
+            }
+        }
+        let radius = |id: &str| galaxy.bodies[galaxy.find(id).unwrap()].radius;
+        assert!(radius("agent-80") > 2.0 * radius("agent-10"));
+
+        // A second look at the same agents leaves everything where it is.
+        let before: Vec<Vec3> = galaxy.bodies.iter().map(|b| b.place).collect();
+        graph.sync(&agents);
+        graph.galaxy.advance(0.05, None);
+        assert_eq!(before, graph.galaxy.bodies.iter().map(|b| b.place).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_past_shows_only_what_had_happened() {
+        let agents = agents(&[("a", "p", None), ("b", "p", Some("a"))]);
+        let start = seconds("2026-01-01T00:00:00Z").unwrap();
+        let mut graph = AgentGraph::default();
+        let read = HistoryRead {
+            entries: 100,
+            growth: vec![(start + 100, 50), (start + 200, 100)],
+            talks: vec![said(Speaker::Agent("b".into()), start + 150)],
+            ..Default::default()
+        };
+        graph.learn("a".into(), Some(read));
+        graph.sync(&agents);
+        let galaxy = &mut graph.galaxy;
+        let (a, b) = (galaxy.find("a").unwrap(), galaxy.find("b").unwrap());
+        let grown = [0, 50, 100, 150, 200, 999_999].map(|at| galaxy.bodies[a].entries_at(start + at));
+        assert_eq!(grown, [0.0, 25.0, 50.0, 75.0, 100.0, 100.0]);
+
+        for _ in 0..60 {
+            galaxy.advance(0.05, Some(start + 30));
+        }
+        assert!(galaxy.bodies[a].presence > 0.9 && galaxy.bodies[b].presence < 0.1);
+        galaxy.replay(start + 100, start + 140);
+        assert!(galaxy.flights.is_empty());
+        galaxy.replay(start + 140, start + 160);
+        assert_eq!(galaxy.flights.iter().map(|f| (f.from, f.to)).collect::<Vec<_>>(), [(Some(b), a)]);
+        for _ in 0..40 {
+            galaxy.advance(0.05, Some(start + 160));
+        }
+        assert!(galaxy.flights.is_empty(), "it arrived");
+    }
+
+    #[test]
+    fn an_agent_that_goes_away_leaves_the_others_in_place() {
+        let mut agents = agents(&[("a", "p", None), ("b", "p", Some("a")), ("c", "p", None)]);
+        let mut graph = AgentGraph::default();
+        graph.sync(&agents);
+        graph.galaxy.fly(&Speaker::Agent("b".into()), "c");
+        let place = graph.galaxy.bodies[graph.galaxy.find("c").unwrap()].place;
+        agents.remove("b");
+        graph.sync(&agents);
+        let galaxy = &graph.galaxy;
+        assert_eq!((galaxy.bodies.len(), galaxy.links.len(), galaxy.flights.len()), (2, 0, 0));
+        assert_eq!(galaxy.bodies[galaxy.find("c").unwrap()].place, place);
+    }
+}

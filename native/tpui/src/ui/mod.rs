@@ -1,10 +1,16 @@
 pub mod add_project;
-pub mod alias_list;
+pub mod agent_data;
+pub mod agent_graph;
 pub mod better_paseo;
 pub mod command_center;
+pub mod completions;
+pub mod daemon_settings;
 pub mod composer;
+pub mod curtain;
 pub mod explorer;
+pub mod find;
 pub mod frame_stats;
+pub mod fs_stats;
 pub mod home;
 pub mod new_workspace;
 pub mod overview;
@@ -12,29 +18,36 @@ pub mod paseo_mark;
 pub mod plugins;
 pub mod processes;
 pub mod question;
+pub mod pull_request;
+pub mod queue;
 pub mod schedules;
 pub mod scratch;
 pub mod settings;
 pub mod sidebar;
+pub mod split;
 pub mod stroll;
 pub mod subagents;
 pub mod suggestions;
 pub mod tabs;
 pub mod timeline;
 pub mod units;
+pub mod vibe;
 pub mod widgets;
 
 use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
+use crate::flow;
+use crate::motion::{self, PageAt};
+use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
-use crate::theme::{self, Palette, ui_font, ui_px};
+use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
 use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, ScrollKey, TextButton, paint_icon, tooltip,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, dialog_backdrop, muted, notice, paint_icon, pulse_phase, tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -64,6 +77,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.apply(&ctx);
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
+    motion::tick(input_snap.now_time, state.config.animate_interface);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -71,9 +85,32 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         state.drain_daemon_events(&ctx)
     };
-    let pending_procs = state.processes.has_pending();
+    had_events |= std::mem::take(&mut state.changed_while_hidden);
+    state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
+    let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
 
-    // 2b. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
+    // 2a. Vibe Mode has the window to itself, and moves in every frame.
+    if state.vibe.active {
+        let _frame_guard = widgets::begin_frame_guard(&ctx);
+        state.apply_next_look(&ctx);
+        let p = state.palette;
+        vibe::render_vibe_mode(ui, state);
+        show_yolo_confirm_modal(&ctx, state);
+        media::show_lightbox_if_open(&ctx, &p);
+        mermaid::show_fullscreen_if_open(&ctx, &p);
+        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, 68.0);
+        show_toast(&ctx, state, toast_anchor);
+        let first_pass = ctx.current_pass_index() == 0;
+        state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
+        return;
+    }
+
+    // 2b. Poll regular voice dictation when active (no-op when idle).
+    if state.dictation.is_active() {
+        state.poll_dictation(&ctx);
+    }
+
+    // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     if !pending_procs
         && !state.config.experimental_aot_plugins
         && state.theme != theme::ThemeKind::Auto
@@ -82,7 +119,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     {
         state.frame_stats.record_pass(frame_start.elapsed(), true);
         if has_any_running {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint_after(spinner_pace(&ctx));
         }
         return;
     }
@@ -91,7 +128,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // so keystrokes, navigation, and scrolling render immediately without background contention.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
     if state.active_view == ActiveView::Processes
-        || (!defer_bg && state.config.show_cpu_use && ctx.cumulative_pass_nr() > 0)
+        || state.fs_stats.is_active()
+        || (!defer_bg
+            && (state.config.show_cpu_use || state.processes.is_active())
+            && ctx.cumulative_pass_nr() > 0)
     {
         had_events |= state.poll_processes(&ctx);
     }
@@ -104,6 +144,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.sync_theme(&ctx);
     }
 
+    motion::begin_pass();
+    widgets::take_animated();
+    flow::begin_pass();
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
@@ -132,7 +175,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if trace_frame0 {
         crate::startup_perf::mark("ui_before_sidebar");
     }
-    if state.show_left_sidebar && !state.focus_mode {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let sidebar_open = state.show_left_sidebar && !state.focus_mode;
+    let explorer_open = state.show_right_explorer && !state.focus_mode;
+    let sidebar_from = motion::mark(ui);
+    if sidebar_open {
         let mut tree = std::mem::take(&mut state.sidebar_tree);
         sidebar::show_left_sidebar(ui, state, &mut tree);
         state.sidebar_tree = tree;
@@ -140,9 +187,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if trace_frame0 {
         crate::startup_perf::mark("ui_after_sidebar");
     }
-    if state.show_right_explorer && !state.focus_mode {
+    let explorer_from = motion::mark(ui);
+    if explorer_open {
         explorer::show_right_explorer(ui, state);
     }
+    let explorer_to = motion::mark(ui);
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
@@ -150,7 +199,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         .show(ui, |ui| {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            show_tab_rail(ui, state, &p);
+            let rail_from = motion::mark(ui);
+            let tabs_from = show_tab_rail(ui, state, &p);
+            let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
             if trace_frame0 {
                 crate::startup_perf::mark("ui_after_tab_rail");
@@ -160,12 +211,23 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if !state.show_left_sidebar || state.focus_mode {
                 card.min.x += CARD_MARGIN;
             }
-            ui.painter().rect_filled(card, CARD_RADIUS, p.surface0);
+            // Where the card is on its way after a panel at its side opened or closed.
+            let panels = u64::from(sidebar_open) | u64::from(explorer_open) << 1;
+            let shown = motion::settle(egui::Id::unique("paseo_card"), panels, card);
+            let window = ui.ctx().viewport_rect();
+            let mut painter = ui.painter().clone();
+            if shown != card {
+                painter.set_clip_rect(window);
+            }
+            painter.rect_filled(shown, CARD_RADIUS, p.surface0);
+            let page_from = motion::mark(ui);
             let mut page = card;
-            // The message boxes leave room for the frame counter themselves.
-            let has_message_box =
-                matches!(state.active_view, ActiveView::Conversation | ActiveView::NewWorkspace);
-            if state.frame_stats.show_hud && !has_message_box {
+            // The message boxes and the graph leave room for the frame counter themselves.
+            let leaves_room = matches!(
+                state.active_view,
+                ActiveView::Conversation | ActiveView::NewWorkspace | ActiveView::AgentGraph
+            );
+            if state.frame_stats.show_hud && !leaves_room {
                 page.max.y -= frame_stats::STRIP;
             }
             let mut content = ui.new_child(
@@ -177,15 +239,29 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if trace_frame0 {
                 crate::startup_perf::mark("ui_after_active_view");
             }
-            paint_card_edge(ui, card, p.surface_sidebar, p.border);
+            if shown != card {
+                // The panels and tabs stay with the edge of the card that they are next to, and the
+                // page with its middle.
+                painter.set(ground, egui::Shape::rect_filled(window, 0.0, p.surface_sidebar));
+                let left = across(shown.left() - card.left());
+                let right = across(shown.right() - card.right());
+                let middle = across(shown.center().x - card.center().x);
+                motion::shift(ui, page_from, middle, shown.shrink(1.0));
+                motion::shift_range(ui, sidebar_from, explorer_from, left, window);
+                motion::shift_range(ui, explorer_from, explorer_to, right, window);
+                motion::shift_range(ui, rail_from, tabs_from, right, window);
+                motion::shift_range(ui, tabs_from, rail_to, left, window);
+            }
+            paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
             toast_anchor
         });
     let toast_anchor = center.inner;
 
-    // 5. Overlays: Command Center (Ctrl+K), Add Project, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
+    // 5. Overlays: Command Center (Ctrl+K), Add Project, YOLO Warning, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
     stroll::show(&ctx, state);
     command_center::show_command_center(&ctx, state);
     add_project::show_add_project(&ctx, state);
+    show_yolo_confirm_modal(&ctx, state);
     media::show_lightbox_if_open(&ctx, &p);
     mermaid::show_fullscreen_if_open(&ctx, &p);
     handle_file_drag_drop(&ctx, state);
@@ -198,6 +274,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         toast_anchor
     };
     show_toast(&ctx, state, toast_anchor);
+    if motion::is_moving() {
+        crate::render_cache::mark_dynamic_animation();
+    }
 
     // A click that changed the view came after parts of this frame were drawn for the old one.
     if shown != (state.active_view, state.selected_agent_id.clone()) {
@@ -216,19 +295,49 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         eligible,
     );
     frame_stats::show_frame_counter(&ctx, state);
+    motion::pop_in(&ctx, crate::render_cache::hud_layer_id());
+    flow::end_pass(&ctx, crate::render_cache::hud_layer_id());
+    if state.apply_next_look(&ctx) {
+        curtain::hang(&ctx);
+        ctx.request_discard("the theme changed");
+        ctx.request_repaint();
+    } else {
+        curtain::show(&ctx, &state.palette);
+    }
+    if motion::is_moving() {
+        ctx.request_repaint();
+    }
 
     // 6. Record CPU frame time (VSync caps presentation to desktop refresh rate)
     let first_pass = ctx.current_pass_index() == 0;
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
-    // ZERO WASTED CPU: sleep completely when idle; throttle spinner cadence to 60Hz when running.
-    if state.has_any_running_agent() {
-        ctx.request_repaint_after(Duration::from_millis(16));
+    if widgets::take_animated() || state.dictation.is_active() {
+        ctx.request_repaint_after(spinner_pace(&ctx));
+    } else if state.has_any_running_agent() {
+        // Only how long it has been at it changes.
+        ctx.request_repaint_after(until_next_second());
     }
 }
 
+/// The time between two frames while only the spinners move: 60 frames a second, and half of that
+/// in a window that the user is not at.
+pub fn spinner_pace(ctx: &egui::Context) -> Duration {
+    let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
+    Duration::from_millis(if at_it { 16 } else { 33 })
+}
+
+fn until_next_second() -> Duration {
+    let past = jiff::Timestamp::now().subsec_nanosecond().unsigned_abs();
+    Duration::from_secs(1).saturating_sub(Duration::from_nanos(past.into()))
+}
+
+fn across(x: f32) -> egui::emath::TSTransform {
+    egui::emath::TSTransform::from_translation(Vec2::new(x, 0.0))
+}
+
 /// Rounds the corners of what was drawn in `card` by covering them with `outside`, and outlines it.
-fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
+fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Color32, border: Color32) {
     type Key = ([u32; 4], Color32);
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(Key, std::sync::Arc<egui::Mesh>)>> =
@@ -276,9 +385,38 @@ fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
         *guard = Some((key, std::sync::Arc::clone(&arc)));
         arc
     });
-    ui.painter().add(egui::Shape::Mesh(mesh));
+    painter.add(egui::Shape::Mesh(mesh));
     let stroke = Stroke::new(1.0, border);
-    ui.painter().rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+    painter.rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+}
+
+/// From where the page now open slides in: from the side of its tab, else from the side of its row in
+/// the sidebar, else from below.
+fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
+    let below = Vec2::new(0.0, 1.0);
+    let conversation = ActiveView::Conversation;
+    if before.view != conversation || state.active_view != conversation {
+        return below;
+    }
+    let side = |from: Option<usize>, to: Option<usize>| {
+        let (from, to) = (from?, to?);
+        (from != to).then_some(if to > from { 1.0 } else { -1.0 })
+    };
+    let tabs = state.visual_workspace_tabs();
+    let tab = |id: Option<&str>| tabs.iter().position(|tab| Some(tab.as_str()) == id);
+    if let Some(x) = side(tab(before.agent.as_deref()), tab(state.selected_agent_id.as_deref())) {
+        return Vec2::new(x, 0.0);
+    }
+    let row = |workspace: Option<&str>, agent: Option<&str>| {
+        state.sidebar_tree.rows().iter().position(|row| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id.as_str()) == workspace,
+            SidebarRowKind::Agent { agent_id, .. } => Some(agent_id.as_str()) == agent,
+            SidebarRowKind::GroupHeader { .. } => false,
+        })
+    };
+    let from = row(before.workspace.as_deref(), before.agent.as_deref());
+    let to = row(state.selected_workspace_id.as_deref(), state.selected_agent_id.as_deref());
+    side(from, to).map_or(below, |y| Vec2::new(0.0, y))
 }
 
 /// Draws the current view into `bounds` and returns where a toast sits: the middle of the content,
@@ -286,6 +424,16 @@ fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
 fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
     let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
     state.enforce_active_view_enabled();
+    // Every pane of a split view stays in place while another one is chosen.
+    let agent = state.selected_agent_id.as_deref().filter(|_| !state.is_split());
+    let slide = motion::page_offset(
+        state.active_view,
+        state.selected_workspace_id.as_deref(),
+        agent,
+        |before| page_direction(state, before),
+    );
+    let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
+    let page_from = motion::mark(ui);
     match state.active_view {
         ActiveView::NewWorkspace => {
             toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
@@ -298,14 +446,21 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             }
         }
         ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
+        ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::Processes => processes::show_processes_screen(ui, state),
         ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
         ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
         ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
+        ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
+            let (from, right) = (motion::mark(ui), ui.available_rect_before_wrap().right());
             better_paseo::show_block_details_panel(ui, state);
+            let to = motion::mark(ui);
+            let details = (to.0 > from.0).then_some(from..to);
+            let page = ui.available_rect_before_wrap();
+            let column = composer::composer_column(ui, state).with_min_y(0.0).with_max_y(0.0);
             let composer = egui::Panel::bottom("paseo_composer_panel")
                 .frame(egui::Frame::new().fill(p.surface0))
                 .show_separator_line(false)
@@ -343,14 +498,40 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(p.surface0))
                 .show(ui, |ui| {
-                    let view = ui.max_rect();
-                    let overview = overview::is_shown(state, view.width());
-                    timeline::show_timeline(ui, state, opts);
-                    if overview {
-                        overview::show_overview(ui, state, view);
+                    let from = motion::mark(ui);
+                    if state.is_split() {
+                        split::show_split_view(ui, state, opts);
+                    } else {
+                        let view = ui.max_rect();
+                        let overview = overview::is_shown(state, view.width());
+                        timeline::show_timeline(ui, state, opts);
+                        let card_from = motion::mark(ui);
+                        if overview {
+                            overview::show_overview(ui, state, view);
+                        }
+                        let card = overview.then(|| card_from..motion::mark(ui));
+                        flow::drawer(ui, egui::Id::unique("overview_drawer"), card, Vec2::new(24.0, 0.0), true);
+                    }
+                    if let Some(slide) = slide {
+                        motion::shift(ui, from, slide, ui.clip_rect());
                     }
                 });
+            // The details panel comes in from the right, and the page makes way for it.
+            let key = u64::from(details.is_some());
+            let shown = motion::settle(egui::Id::unique("conversation_column"), key, column);
+            let by = shown.left() - column.left();
+            if by != 0.0 {
+                motion::shift(ui, to, across(by), ui.clip_rect());
+            }
+            let travel = Vec2::new(right - page.right(), 0.0);
+            flow::drawer(ui, egui::Id::unique("details_drawer"), details, travel, false);
         }
+    }
+    // Between conversations the message box stays where it is.
+    if state.active_view != ActiveView::Conversation
+        && let Some(slide) = slide
+    {
+        motion::shift(ui, page_from, slide, ui.clip_rect());
     }
     toast_anchor
 }
@@ -365,7 +546,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ConnectionState::Disconnected(reason) => (ConnectionTone::Offline, reason.clone()),
     };
     let aot_statuses = state.aot_plugins.status_views();
-    let aot_themes = state.aot_plugins.all_themes();
+    let aot_themes: Vec<_> = state
+        .aot_plugins
+        .all_themes()
+        .into_iter()
+        .filter(|(pid, _)| state.lists_compiled(pid))
+        .collect();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -374,7 +560,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &mut state.settings_url_draft,
         &mut state.settings_password_draft,
         (state.update_ready, state.build_time.as_deref()),
-        state.daemon_use_ugit,
+        daemon_settings::DaemonView {
+            config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
+            providers: &mut state.providers,
+            drafts: &mut state.daemon_drafts,
+        },
         settings::PluginsView {
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
@@ -384,9 +574,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
     );
     state.restart_requested |= action.restart;
-    if let Some(use_ugit) = action.set_daemon_use_ugit {
-        state.daemon_use_ugit = Some(use_ugit);
-        state.send_cmd(UiCommand::SetDaemonUseUgit { use_ugit });
+    if let Some(patch) = action.daemon_patch {
+        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+    if action.test_alert {
+        state.test_alert();
     }
     if let Some(pa) = action.plugin_action {
         match pa {
@@ -416,13 +608,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 let ctx = ui.ctx().clone();
                 state.compile_all_aot_plugins(&ctx);
             }
-            settings::PluginAction::LoadAot(plugin_id) => {
-                state.aot_plugins.load_again(&plugin_id);
-            }
-            settings::PluginAction::UnloadAot(plugin_id) => {
-                state.aot_plugins.unload(&plugin_id);
-                state.enforce_active_view_enabled();
-            }
             settings::PluginAction::OpenAotScreen(plugin_id, screen_id) => {
                 state.open_aot_screen(plugin_id, screen_id);
             }
@@ -438,7 +623,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.set_plugin_theme(ui.ctx(), theme.id);
     }
     if action.config_changed {
+        state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
+        state.sync_theme(ui.ctx());
         state.frame_stats.show_hud = state.config.show_fps_hud;
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
@@ -463,7 +650,8 @@ fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+/// Returns where the tabs begin in the paint order, after the buttons.
+fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) -> egui::layers::ShapeIdx {
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
@@ -516,10 +704,25 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     {
         state.focus_mode = !state.focus_mode;
     }
+    right -= 30.0;
+    let vibe_tip = if state.config.builtin_plugin_uis.use_yolo() {
+        "Vibe mode. Play music and turn on built-in YOLO mode."
+    } else {
+        "Vibe mode. Play music."
+    };
+    if IconButton::new(Icon::Disc3, vibe_tip)
+        .shortcut("Ctrl+Shift+J")
+        .active(state.vibe.active)
+        .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        state.toggle_vibe_mode(&ctx);
+    }
     if sidebar_hidden {
         right -= 30.0;
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
-            .shortcut("Ctrl+K")
+            .shortcut(palette_keys(state))
             .active(state.command_center.open);
         if palette_btn
             .show_at(ui, p, Pos2::new(right, cy), id.with("palette"))
@@ -531,7 +734,41 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
-    if in_conversation && state.block_details.is_none() && overview::fits(state, bar.width() - CARD_MARGIN) {
+    if in_conversation {
+        if state.is_split() {
+            right -= 30.0;
+            let unsplit = IconButton::new(Icon::SquareMinus, "Exit split view").active(true);
+            if unsplit
+                .show_at(ui, p, Pos2::new(right, cy), id.with("unsplit"))
+                .clicked()
+            {
+                state.unsplit_all(None);
+            }
+        }
+        right -= 30.0;
+        let split_v = IconButton::new(Icon::Rows2, "Split vertically (stacked)")
+            .shortcut("Ctrl+Shift+\\");
+        if split_v
+            .show_at(ui, p, Pos2::new(right, cy), id.with("split_v"))
+            .clicked()
+        {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        right -= 30.0;
+        let split_h = IconButton::new(Icon::Columns2, "Split horizontally (side-by-side)")
+            .shortcut("Ctrl+\\");
+        if split_h
+            .show_at(ui, p, Pos2::new(right, cy), id.with("split_h"))
+            .clicked()
+        {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+    }
+    if in_conversation
+        && !state.is_split()
+        && state.block_details.is_none()
+        && overview::fits(state, bar.width() - CARD_MARGIN)
+    {
         right -= 30.0;
         let shown = state.config.show_overview;
         let tip = if shown { "Hide overview" } else { "Show overview" };
@@ -554,9 +791,35 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let tip = "A new build is installed. You come back to this view.";
         state.restart_requested |= tooltip(resp, p, tip, None).clicked();
     }
+    if state.yolo_mode && sidebar_hidden {
+        crate::render_cache::mark_dynamic_animation();
+        let phase = pulse_phase(ui.input(|i| i.time));
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Danger, "YOLO");
+        let resp = button.icon(Icon::Zap).show(&mut child, p);
+        child.painter().rect_filled(
+            resp.rect,
+            CornerRadius::same(6),
+            p.dot_warning.gamma_multiply(0.08 + 0.22 * phase),
+        );
+        child.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.dot_warning.gamma_multiply(0.15 + 0.45 * phase)),
+            StrokeKind::Inside,
+        );
+        right -= resp.rect.width() + 8.0;
+        let tip = "YOLO mode is on. Auto-approves agent approval requests. Click to turn off.";
+        if tooltip(resp, p, tip, None).clicked() {
+            state.disable_yolo_mode();
+        }
+    }
 
     // The new-tab button follows the last tab and stays put once the tabs overflow.
-    let tabs_right = tabs::show_tabs(ui, state, p, left..=right - 32.0, cy);
+    let tabs_from = motion::mark(ui);
+    let tabs_right = tabs::show_tabs(ui, state, p, bar, left..=right - 32.0, cy);
     let (new_tip, new_shortcut) = if state.selected_workspace_id.is_some() {
         ("New agent in workspace", "Ctrl+T")
     } else {
@@ -570,12 +833,94 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     } else {
         left + 14.0
     };
-    if new
-        .show_at(ui, p, Pos2::new(new_x, cy), id.with("new"))
-        .clicked()
-    {
+    let from = motion::mark(ui);
+    let clicked = new.show_at(ui, p, Pos2::new(new_x, cy), id.with("new")).clicked();
+    let glide = id.with(("new", &state.selected_workspace_id));
+    let by = flow::toward(glide, new_x - left, 0.3) - (new_x - left);
+    if by != 0.0 {
+        motion::shift(ui, from, across(by), ui.clip_rect());
+    }
+    if clicked {
         let ws = state.selected_workspace_id.clone();
         state.open_new_agent_in_workspace(ws);
+    }
+    tabs_from
+}
+
+/// Warns the user before enabling YOLO mode.
+fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
+    if !state.yolo_confirm_open {
+        return;
+    }
+    const WIDTH: f32 = 460.0;
+    const PAD: f32 = 20.0;
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        state.yolo_confirm_open = false;
+        return;
+    }
+
+    let p = state.palette;
+    let screen = ctx.viewport_rect();
+    let panel = egui::Id::unique("paseo_yolo_confirm_panel");
+    let mut close = dialog_backdrop(ctx, &p, panel);
+    let mut enable = false;
+    let pending = state.pending_approvable_permission_count();
+
+    let width = (screen.width() - 32.0).min(WIDTH).floor();
+    egui::Area::new(panel)
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(egui::Margin::same(PAD as i8))
+                .show(ui, |ui| {
+                    let width = width - 2.0 * PAD;
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let title = RichText::new("Enable YOLO mode?")
+                        .font(ui_font(Weight::SemiBold, 15.0))
+                        .color(p.foreground);
+                    ui.label(title);
+                    ui.add_space(8.0);
+                    notice(
+                        ui,
+                        &p,
+                        Icon::TriangleAlert,
+                        Tone::Warning,
+                        "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.",
+                    );
+                    ui.add_space(6.0);
+                    let waiting = match pending {
+                        0 => String::new(),
+                        1 => " 1 request that waits now is approved at once.".to_owned(),
+                        n => format!(" {n} requests that wait now are approved at once."),
+                    };
+                    let detail = format!(
+                        "Questions still wait for your answer.{waiting}"
+                    );
+                    ui.add(egui::Label::new(muted(&p, detail)).wrap());
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        enable = TextButton::new(ButtonKind::Danger, "Enable YOLO mode")
+                            .icon(Icon::Zap)
+                            .show(ui, &p)
+                            .clicked();
+                        close |= TextButton::new(ButtonKind::Secondary, "Cancel")
+                            .show(ui, &p)
+                            .clicked();
+                    });
+                });
+        });
+
+    if enable {
+        state.enable_yolo_mode();
+    } else if close {
+        state.yolo_confirm_open = false;
     }
 }
 
@@ -598,11 +943,14 @@ fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
 }
 
 fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
-    if state.active_view != ActiveView::Conversation || state.selected_agent_id.is_none() {
-        return false;
-    }
+    let field = match state.active_view {
+        ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
+        ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),
+        _ => return false,
+    };
     if state.command_center.open
         || state.add_project.open
+        || state.yolo_confirm_open
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || stroll::is_open(ctx)
@@ -610,11 +958,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     {
         return false;
     }
-    let focused = ctx.memory(|m| m.focused());
-    let other_text_focused = focused.is_some()
-        && focused != Some(composer::composer_id())
-        && ctx.egui_wants_keyboard_input();
-    !other_text_focused
+    ctx.memory(|m| m.focused() == Some(field)) || !ctx.text_edit_focused()
 }
 
 /// Translates clipboard shortcuts (Cut/Copy/Paste) and `Event::PasteImage` before widgets run.
@@ -702,9 +1046,7 @@ fn handle_clipboard_events_with(
     for color_img in pasted_color_images {
         let next_id = state.next_pasted_image_id;
         if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
-            state.next_pasted_image_id += 1;
-            state.pasted_images.push(img);
-            state.focus_composer = true;
+            state.paste_images([img]);
         }
     }
 
@@ -713,9 +1055,7 @@ fn handle_clipboard_events_with(
         if chat_image_target {
             match read_chat(state.next_pasted_image_id) {
                 Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
-                    state.next_pasted_image_id += imgs.len() as u64;
-                    state.pasted_images.extend(imgs);
-                    state.focus_composer = true;
+                    state.paste_images(imgs);
                 }
                 Some(crate::clipboard::ClipboardPaste::Text(text)) if !text.is_empty() => {
                     pasted_texts.push(text);
@@ -738,7 +1078,19 @@ fn handle_clipboard_events_with(
     }
 }
 
+fn on_board(state: &AppState) -> bool {
+    state.active_view == ActiveView::BetterPaseoTasks && state.config.use_better_paseo_kanban()
+}
+
+/// The keys that open the palette. On the board `/` goes to its filter.
+fn palette_keys(state: &AppState) -> &'static str {
+    if on_board(state) { "Ctrl+K" } else { "Ctrl+K or /" }
+}
+
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
+    let editing = ctx.text_edit_focused();
+    // egui has taken the focus by the time that Escape gets here.
+    let was_editing = std::mem::replace(&mut state.was_editing, editing);
     let has_shortcut_or_nav_key = ctx.input(|i| {
         i.events.iter().any(|ev| {
             matches!(
@@ -751,6 +1103,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 } if modifiers.ctrl
                     || modifiers.command
                     || modifiers.alt
+                    || (state.dictation.is_recording() && *key == Key::Enter)
                     || matches!(
                         key,
                         Key::Escape
@@ -760,6 +1113,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                             | Key::End
                             | Key::ArrowUp
                             | Key::ArrowDown
+                            | Key::Slash
                     )
             )
         })
@@ -770,20 +1124,25 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut cycle_theme = false;
     let mut stroll = false;
+    let mut toggle_vibe = false;
+    let mut toggle_dictation = false;
+    let mut finish_dictation = false;
+    let mut cancel_dictation = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
     // An open menu closes itself on Escape.
     let covered = state.add_project.open
+        || state.yolo_confirm_open
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
     let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered
         || on_stroll
-        || alias_list::is_open(ctx)
+        || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
-    let on_board = state.active_view == ActiveView::BetterPaseoTasks
-        && state.config.use_better_paseo_kanban();
+    let on_board = on_board(state);
+    let slash_searches = !on_board && !editing;
 
     ctx.input_mut(|i| {
         // Match most-specific modifier combos FIRST (Ctrl+Alt+T before Ctrl+T; Ctrl+Shift+Tab before Ctrl+Tab)
@@ -796,7 +1155,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
             palette_toggle = Some(CommandScope::Commands);
-        } else if i.consume_key(Modifiers::COMMAND, Key::K) {
+        } else if i.consume_key(Modifiers::COMMAND, Key::K)
+            || (slash_searches && i.consume_key(Modifiers::NONE, Key::Slash))
+        {
             palette_toggle = Some(CommandScope::All);
         }
         if on_stroll {
@@ -810,6 +1171,22 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
             state.focus_mode = !state.focus_mode;
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
+            toggle_vibe = true;
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::D) {
+            toggle_dictation = true;
+        }
+        if state.dictation.is_recording()
+            && !state.command_center.open
+            && !overlay_open
+            && i.consume_key(Modifiers::NONE, Key::Enter)
+        {
+            finish_dictation = true;
+        }
+        if state.active_view == ActiveView::Conversation && !state.command_center.open {
+            find::take_keys(i, state);
         }
         if state.config.use_better_paseo_kanban()
             && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)
@@ -830,6 +1207,35 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             tabs::step_tab(state, 1);
         }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash) {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::CloseBracket) {
+            state.focus_next_split_pane(1);
+        }
+        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::OpenBracket) {
+            state.focus_next_split_pane(-1);
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+            && let Some(cur) = state.selected_agent_id.clone()
+        {
+            let gid = state.create_tab_group(Some(cur), None);
+            if let Some(g) = state.tab_groups.get(&gid) {
+                state.show_toast(format!("Added to {} (right-click group to rename)", g.name));
+            }
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
+            if state.broadcast.active {
+                state.clear_broadcast();
+                state.show_toast("Cleared multi-send");
+            } else if state.is_split() {
+                state.broadcast_to_split_panes();
+            } else {
+                state.broadcast_to_open_tabs();
+            }
+        }
         if i.consume_key(Modifiers::COMMAND, Key::N) {
             state.open_new_agent_in_workspace(None);
         }
@@ -837,7 +1243,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             let ws = state.selected_workspace_id.clone();
             state.open_new_agent_in_workspace(ws);
         }
-        if i.consume_key(Modifiers::COMMAND, Key::W)
+        if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+            && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
+        {
+            state.close_split_pane(pane);
+        } else if i.consume_key(Modifiers::COMMAND, Key::W)
             && let Some(cur) = state.selected_agent_id.clone()
         {
             state.close_tab(&cur);
@@ -861,19 +1271,45 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             && !overlay_open
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
-            if state.block_details.is_some() {
+            if state.dictation.is_recording() || state.dictation.is_transcribing() {
+                cancel_dictation = true;
+            } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
+                // Only the bar closed.
+            } else if state.block_details.is_some() {
                 state.block_details = None;
             } else if !state.sidebar_filter.is_empty() {
                 state.sidebar_filter.clear();
                 state.sidebar_tree.mark_dirty();
             } else if on_board && better_paseo::deselect_task() {
                 // Only the details closed.
+            } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
+                // Back from the past, or from the chosen agent.
             } else if state.active_view != ActiveView::Conversation {
-                state.active_view = ActiveView::Conversation;
+                if !was_editing {
+                    state.active_view = ActiveView::Conversation;
+                }
             } else if let Some(id) = state.selected_agent_id.clone()
                 && state.agents.get(&id).is_some_and(|a| a.snapshot.is_running())
             {
                 state.stop_agent(id);
+            }
+        }
+        // The message box would take these as a new line and a deleted word.
+        if state.active_view == ActiveView::Conversation
+            && !state.command_center.open
+            && !overlay_open
+            && state.waits_for_approval()
+        {
+            let keys = [(Modifiers::ALT, Key::Enter, true), (Modifiers::ALT | Modifiers::SHIFT, Key::Backspace, false)];
+            for (modifiers, key, allow) in keys {
+                // A key held down must not answer the next request too.
+                let fresh = |e: &egui::Event| {
+                    matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+                };
+                let fresh = i.events.iter().any(fresh);
+                if i.consume_key(modifiers, key) && fresh {
+                    state.answer_approval(allow, i.time);
+                }
             }
         }
         // Ctrl+1..9 opens a workspace, Alt+1..9 a tab
@@ -931,6 +1367,16 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if stroll {
         stroll::open(ctx);
     }
+    if toggle_vibe {
+        state.toggle_vibe_mode(ctx);
+    }
+    if cancel_dictation {
+        state.cancel_dictation(ctx);
+    } else if finish_dictation {
+        state.finish_dictation(ctx);
+    } else if toggle_dictation {
+        state.toggle_dictation(ctx);
+    }
     if cycle_theme {
         let next = state.theme.next();
         state.set_theme(ctx, next);
@@ -987,17 +1433,18 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
 
 /// Shows the latest toast above `anchor`, fading in and out.
 fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
-    const LIFETIME: Duration = Duration::from_secs(4);
     const FADE: f32 = 0.15;
     let Some((ref message, created)) = state.toast else {
         return;
     };
+    // Long enough to notice a slip and take it back.
+    let lifetime = Duration::from_secs(if state.toast_undo.is_some() { 8 } else { 4 });
     let age = created.elapsed();
-    if age >= LIFETIME {
+    if age >= lifetime {
         state.toast = None;
         return;
     }
-    let remaining = (LIFETIME - age).as_secs_f32();
+    let remaining = (lifetime - age).as_secs_f32();
     let opacity = (age.as_secs_f32() / FADE).min(remaining / FADE).min(1.0);
     if opacity < 1.0 {
         ctx.request_repaint();
@@ -1005,9 +1452,10 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
         ctx.request_repaint_after(Duration::from_secs_f32(remaining - FADE));
     }
     let p = state.palette;
+    let mut undo = false;
     egui::Area::new(egui::Id::unique("paseo_toast"))
         .order(egui::Order::Tooltip)
-        .interactable(false)
+        .interactable(state.toast_undo.is_some())
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(anchor)
         .show(ctx, |ui| {
@@ -1021,9 +1469,21 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
                 .show(ui, |ui| {
                     ui.set_max_width(420.0);
                     let text = RichText::new(message).size(ui_px(13.0)).color(p.foreground);
-                    ui.add(egui::Label::new(text).selectable(true));
+                    if state.toast_undo.is_none() {
+                        ui.add(egui::Label::new(text).selectable(true));
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(ui_row(CONTROL_HEIGHT));
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.add(egui::Label::new(text).selectable(false));
+                        undo = TextButton::new(ButtonKind::Secondary, "Undo").show(ui, &p).clicked();
+                    });
                 });
         });
+    if undo && let Some(workspace_id) = state.toast_undo.take() {
+        state.undo_archive(workspace_id);
+    }
 }
 
 #[cfg(test)]
@@ -1117,6 +1577,119 @@ mod tests {
     }
 
     #[test]
+    fn slash_opens_the_palette_only_outside_text_fields() {
+        let slash = || {
+            let mut events = key_press(Key::Slash);
+            events.push(egui::Event::Text("/".into()));
+            events
+        };
+        let (ctx, mut state) = test_ctx_and_state();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, slash());
+        assert!(!state.command_center.open);
+        assert_eq!(state.composer_text, "/");
+
+        ctx.memory_mut(|m| m.surrender_focus(composer::composer_id()));
+        run_pass(&ctx, &mut state, slash());
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.scope, CommandScope::All);
+        assert_eq!(state.command_center.query, "", "the key itself is not searched for");
+        assert_eq!(state.composer_text, "/");
+
+        run_pass(&ctx, &mut state, slash());
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.query, "/");
+
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::BetterPaseoTasks;
+        state.focus_composer = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, slash());
+        assert!(!state.command_center.open);
+        assert!(ctx.text_edit_focused(), "the board's filter has the focus");
+    }
+
+    #[test]
+    fn the_board_shows_its_slash_key_only_while_the_filter_waits() {
+        let (ctx, mut state) = test_ctx_and_state();
+        assert_eq!(palette_keys(&state), "Ctrl+K or /");
+        state.active_view = ActiveView::BetterPaseoTasks;
+        state.focus_composer = false;
+        assert_eq!(palette_keys(&state), "Ctrl+K", "`/` goes to the filter here");
+        run_pass(&ctx, &mut state, Vec::new());
+        let shows_key = |state: &mut AppState| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "/"))
+        };
+        assert!(shows_key(&mut state));
+        run_pass(&ctx, &mut state, key_press(Key::Slash));
+        assert!(ctx.text_edit_focused());
+        assert!(!shows_key(&mut state));
+    }
+
+    #[test]
+    fn escape_leaves_a_text_field_before_it_leaves_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());
+        state.active_view = ActiveView::Schedules;
+        state.focus_composer = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let hint = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Filter") => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        });
+        let pos = hint.expect("a filter");
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = Modifiers::NONE;
+            let click = egui::Event::PointerButton { pos, button, pressed, modifiers };
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos), click]);
+        }
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(ctx.text_edit_focused());
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!ctx.text_edit_focused());
+        assert_eq!(state.active_view, ActiveView::Schedules);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn slash_works_on_the_empty_page_that_names_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());
+        state.selected_agent_id = None;
+        state.focus_composer = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let rows = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("press / to search") => Some(t.galley.rows.len()),
+            _ => None,
+        });
+        assert_eq!(rows, Some(1), "the hint fits on one line");
+        run_pass(&ctx, &mut state, key_press(Key::Slash));
+        assert!(state.command_center.open);
+    }
+
+    #[test]
+    fn a_tooltip_gives_each_of_its_keys_a_cap() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| {
+            widgets::tooltip_text(ui, &p, "Command palette", Some("Ctrl+K or /"));
+        });
+        out.textures_delta.clear();
+        let texts: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert_eq!(texts, ["Command palette", "Ctrl+K", "/"]);
+    }
+
+    #[test]
     fn a_click_that_opens_the_new_agent_page_leaves_the_focus_in_its_message() {
         let (ctx, mut state) = test_ctx_and_state();
         for _ in 0..4 {
@@ -1161,6 +1734,49 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_answers_a_request_once_it_was_on_screen_for_a_moment() {
+        let (ctx, mut state) = state_with_tabs(1);
+        let id = state.selected_agent_id.clone().unwrap();
+        let requests = serde_json::from_value(serde_json::json!([
+            { "id": "r1", "name": "Bash", "kind": "tool", "title": "One" },
+            { "id": "r2", "name": "Bash", "kind": "tool", "title": "Two" },
+            { "id": "r3", "name": "Bash", "kind": "tool", "title": "Three" }
+        ]));
+        state.agents.get_mut(&id).unwrap().snapshot.pending_permissions = requests.unwrap();
+        state.timelines.entry(id.clone()).or_insert_with(|| AgentTimeline::new(&id)).loaded = true;
+        let mut time = 1.0;
+        let mut pass = |state: &mut AppState, wait: f64, events: Vec<egui::Event>| {
+            time += wait;
+            let input = egui::RawInput { time: Some(time), ..raw_input(events) };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            state.pending_permissions_for_selected().iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+        };
+        let allow = || press_with(Key::Enter, Modifiers::ALT);
+        let release = || {
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }]
+        };
+        pass(&mut state, 0.1, Vec::new());
+        assert_eq!(["r1", "r2", "r3"], pass(&mut state, 0.1, allow()).as_slice(), "it only just appeared");
+        pass(&mut state, 1.0, release());
+        assert_eq!(["r2", "r3"], pass(&mut state, 0.1, allow()).as_slice());
+        assert_eq!(["r2", "r3"], pass(&mut state, 1.0, allow()).as_slice(), "the key was held down");
+        pass(&mut state, 0.1, release());
+        let deny = press_with(Key::Backspace, Modifiers::ALT | Modifiers::SHIFT);
+        assert_eq!(["r3"], pass(&mut state, 1.0, deny).as_slice());
+        state.open_view(ActiveView::Settings);
+        pass(&mut state, 1.0, allow());
+        state.active_view = ActiveView::Conversation;
+        assert_eq!(["r3"], pass(&mut state, 1.0, Vec::new()).as_slice(), "the card was not on screen");
+    }
+
+    #[test]
     fn a_dialog_keeps_the_keys_of_the_window_behind_it() {
         let (ctx, mut state) = state_with_tabs(3);
         let before = state.selected_agent_id.clone();
@@ -1176,6 +1792,64 @@ mod tests {
         run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
         assert!(!state.command_center.open, "the palette closes on a key it lists");
         assert_eq!(state.active_view, ActiveView::NewWorkspace);
+    }
+
+    #[test]
+    fn yolo_confirm_modal_blocks_shortcuts_and_closes_on_escape() {
+        let (ctx, mut state) = state_with_tabs(2);
+        let before = state.selected_agent_id.clone();
+        state.request_toggle_yolo_mode();
+        assert!(state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+
+        // Shortcuts behind the modal must not fire.
+        run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
+        assert_eq!((&state.selected_agent_id, state.active_view), (&before, ActiveView::Conversation));
+        assert!(state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+
+        // Escape dismisses the warning without enabling YOLO mode.
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!state.yolo_confirm_open);
+        assert!(!state.yolo_mode);
+    }
+
+    #[test]
+    fn sidebar_yolo_button_opens_warning_and_disables_directly_when_on() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Bottom-left footer button next to restart/self-update (fifth from right edge of sidebar).
+        let sidebar_w = state.left_sidebar_width - 1.0;
+        let yolo_center = Pos2::new(sidebar_w - 8.0 - 12.0 - 4.0 * 25.0, 820.0 - 20.0);
+        let click = |pos: Pos2, state: &mut AppState| {
+            run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                run_pass(
+                    &ctx,
+                    state,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        click(yolo_center, &mut state);
+        assert!(state.yolo_confirm_open, "clicking the bottom-left YOLO button should show the warning");
+        assert!(!state.yolo_mode);
+
+        // Confirm enabling, then clicking the footer button again turns YOLO mode off directly.
+        state.enable_yolo_mode();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(state.yolo_mode);
+
+        click(yolo_center, &mut state);
+        assert!(!state.yolo_mode);
+        assert!(!state.yolo_confirm_open);
     }
 
     #[test]
@@ -1231,7 +1905,254 @@ mod tests {
         assert!(!state.command_center.open);
         assert_eq!(state.palette.surface0, original_surface);
         assert_eq!(state.theme, original);
-        assert!(state.focus_composer, "closing returns focus to the message box");
+        let focused = ctx.memory(|m| m.focused());
+        assert_eq!(focused, Some(composer::composer_id()), "closing returns focus to the message box");
+    }
+
+    #[test]
+    fn a_panel_that_slides_in_leaves_no_gap_in_the_ground() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+        frames_until_rest(&ctx, &mut state);
+        state.show_right_explorer = !state.show_right_explorer;
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+        out.textures_delta.clear();
+        assert!(motion::is_moving());
+        let window = ctx.viewport_rect();
+        let covers = |s: &egui::epaint::ClippedShape| {
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == state.palette.surface_sidebar && r.rect == window)
+                && s.clip_rect.contains_rect(window)
+        };
+        assert!(out.shapes.iter().any(covers));
+    }
+
+    #[test]
+    fn a_running_agent_out_of_view_does_not_keep_the_window_busy() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.show_cpu_use = false;
+        let delay = |state: &mut AppState| {
+            let mut delay = Duration::ZERO;
+            for _ in 0..40 {
+                let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+                out.textures_delta.clear();
+                delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            delay
+        };
+        assert!(delay(&mut state) <= spinner_pace(&ctx), "its spinner is in view");
+        state.open_view(ActiveView::Settings);
+        state.show_left_sidebar = false;
+        assert!(delay(&mut state) <= spinner_pace(&ctx), "the one on its tab is");
+        state.open_tabs.clear();
+        // The second can be about to change.
+        let longest = (0..5).map(|_| delay(&mut state)).max().expect("five");
+        assert!(longest > spinner_pace(&ctx) && longest <= Duration::from_secs(1), "{longest:?}");
+    }
+
+    /// A state in which nothing but motion asks for frames.
+    fn quiet() -> (egui::Context, AppState) {
+        let (ctx, mut state) = test_ctx_and_state();
+        for agent in state.agents.values_mut() {
+            agent.snapshot.status = "idle".into();
+        }
+        state.frame_stats.show_hud = false;
+        assert!(!state.has_any_running_agent());
+        state.sync_theme(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        frames_until_rest(&ctx, &mut state);
+        (ctx, state)
+    }
+
+    fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {
+        let card = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == state.palette.surface0 && r.rect.area() > 1e5 => Some(r.rect.left()),
+            _ => None,
+        };
+        out.shapes.iter().find_map(card).expect("the card is drawn")
+    }
+
+    #[test]
+    fn a_panel_that_is_reversed_on_its_way_never_jumps() {
+        let (ctx, mut state) = quiet();
+        let frame = |state: &mut AppState| {
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            card_left(&out, state)
+        };
+        let open = frame(&mut state);
+        state.show_left_sidebar = false;
+        let mut at = frame(&mut state);
+        assert!(at < open);
+        let closed = CARD_MARGIN;
+        let mut seen = vec![open, at];
+        let mut step = at - open;
+        for round in 0..12 {
+            state.show_left_sidebar = round % 2 == 0;
+            for _ in 0..1 + round % 3 {
+                let next = frame(&mut state);
+                seen.push(next);
+                assert!((closed - 1.0..=open + 1.0).contains(&next), "past an end: {seen:?}");
+                assert!((next - at - step).abs() < (open - closed) * 0.35, "a jerk: {seen:?}");
+                (step, at) = (next - at, next);
+            }
+        }
+        for theme in [ThemeKind::Light, ThemeKind::Midnight, ThemeKind::Light, ThemeKind::PaseoDark] {
+            state.set_theme(&ctx, theme);
+            frame(&mut state);
+            assert_eq!(state.palette.surface0, crate::theme::Palette::for_theme(theme).surface0);
+        }
+        assert!(frames_until_rest(&ctx, &mut state) < 40);
+    }
+
+    #[test]
+    fn the_last_frame_of_motion_is_the_one_at_rest() {
+        let steps: [fn(&egui::Context, &mut AppState); 4] = [
+            |_, s| s.show_left_sidebar = false,
+            |c, s| s.set_theme(c, ThemeKind::Light),
+            |_, s| s.open_view(ActiveView::Schedules),
+            |_, s| s.show_left_sidebar = true,
+        ];
+        let shapes = |ctx: &egui::Context, state: &mut AppState| {
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let delay = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
+            (out.shapes, delay)
+        };
+        let (ctx, mut state) = quiet();
+        for (at, step) in steps.iter().enumerate() {
+            step(&ctx, &mut state);
+            let mut frames = 0;
+            let last = loop {
+                let (drawn, delay) = shapes(&ctx, &mut state);
+                frames += 1;
+                if !motion::is_moving() {
+                    break drawn;
+                }
+                assert_eq!(delay, Duration::ZERO, "step {at}: a moving frame asks for the next");
+            };
+            assert!((3..60).contains(&frames), "step {at}: {frames} frames");
+            state.config.animate_interface = false;
+            shapes(&ctx, &mut state);
+            let (still, delay) = shapes(&ctx, &mut state);
+            assert!(delay > Duration::ZERO, "step {at}: rest asks for no frame");
+            state.config.animate_interface = true;
+            shapes(&ctx, &mut state);
+            assert_eq!(last.len(), still.len(), "step {at}");
+            for (a, b) in last.iter().zip(&still) {
+                assert!(a == b, "step {at}: the last frame differs from rest");
+            }
+        }
+    }
+
+    #[test]
+    fn replay_never_serves_a_moving_frame() {
+        use crate::render_cache::render_frame;
+        if std::env::var_os("TPUI_REPLAY").is_none() {
+            return;
+        }
+        type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
+        let run = |animate: bool| -> Drawn {
+            let (ctx, mut state) = quiet();
+            state.config.animate_interface = animate;
+            let mut time = 100.0;
+            let mut frame = |state: &mut AppState| -> (bool, Drawn) {
+                time += 1.0 / 120.0;
+                let input = egui::RawInput { time: Some(time), ..raw_input(Vec::new()) };
+                let out = render_frame(&ctx, input, state);
+                let drawn = out.primitives.iter().filter_map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => {
+                        Some((p.clip_rect, m.vertices.iter().map(|v| (v.pos, v.color)).collect()))
+                    }
+                    _ => None,
+                });
+                (out.retained_hit, drawn.collect())
+            };
+            assert!((0..60).any(|_| frame(&mut state).0), "replay starts");
+            state.show_left_sidebar = false;
+            let mut moved = 0;
+            let mut settled = None;
+            for _ in 0..200 {
+                let (hit, drawn) = frame(&mut state);
+                assert!(!(hit && motion::is_moving()), "a moving frame was replayed");
+                moved += usize::from(motion::is_moving());
+                if hit {
+                    settled = Some(drawn);
+                    break;
+                }
+            }
+            let drawn = settled.expect("replay comes back");
+            assert_eq!(moved > 0, animate);
+            drawn
+        };
+        assert!(run(true) == run(false), "the replayed frame is the one at rest");
+    }
+
+    /// Frames until the interface stops asking for the next one.
+    fn frames_until_rest(ctx: &egui::Context, state: &mut AppState) -> usize {
+        (0..200).find(|_| {
+            run_pass(ctx, state, Vec::new());
+            !motion::is_moving()
+        })
+        .expect("motion ends")
+    }
+
+    #[test]
+    fn a_theme_change_is_live_in_its_frame_and_its_curtain_ends() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.sync_theme(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        frames_until_rest(&ctx, &mut state);
+        let paints = |out: &egui::FullOutput, fill: Color32| {
+            let filled = |s: &egui::epaint::ClippedShape| {
+                matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill && r.rect.area() > 1e5)
+            };
+            out.shapes.iter().any(filled)
+        };
+        // From dark to light the glyph atlas starts over.
+        for theme in [ThemeKind::Midnight, ThemeKind::Light] {
+            let card = crate::theme::Palette::for_theme(theme).surface0;
+            state.set_theme(&ctx, theme);
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+            assert_eq!(state.palette.surface0, card);
+            assert!(paints(&out, card), "the card is drawn in {theme:?}");
+            assert!(motion::is_moving(), "the curtain of {theme:?} hangs");
+            let frames = frames_until_rest(&ctx, &mut state);
+            assert!((5..30).contains(&frames), "{frames} frames");
+        }
+    }
+
+    #[test]
+    fn without_motion_every_change_is_done_in_one_frame() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        state.show_left_sidebar = false;
+        state.set_theme(&ctx, ThemeKind::Midnight);
+        state.open_view(ActiveView::Schedules);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(!motion::is_moving());
+    }
+
+    #[test]
+    fn a_click_lands_where_a_page_belongs_while_it_slides_in() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for _ in 0..3 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        frames_until_rest(&ctx, &mut state);
+        state.show_left_sidebar = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(motion::is_moving());
+        // The button that brings the sidebar back is at its place, whatever still moves.
+        let at = Pos2::new(ICON_COLUMN_X, (BAR_HEIGHT - 1.0) * 0.5);
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let click = egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+            run_pass(&ctx, &mut state, vec![click]);
+        }
+        assert!(state.show_left_sidebar);
     }
 
     #[test]
@@ -1364,6 +2285,117 @@ mod tests {
         (out.shapes, page.expect("the page has an outline"))
     }
 
+    /// The height at which `text` is painted in each frame until nothing moves.
+    fn tops_until_rest(ctx: &egui::Context, state: &mut AppState, text: &str) -> Vec<f32> {
+        let mut tops = Vec::new();
+        for _ in 0..200 {
+            let (shapes, _) = shapes_and_page(state, ctx);
+            tops.extend(shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let at = shape.transform_after_tessellation * t.pos;
+                    shape.clip_rect.contains(at + Vec2::splat(1.0)).then_some(at.y)
+                }
+                _ => None,
+            }));
+            if !motion::is_moving() {
+                return tops;
+            }
+        }
+        panic!("motion ends");
+    }
+
+    fn assert_glides(tops: &[f32]) {
+        let way = tops[tops.len() - 1] - tops[0];
+        assert!(way.abs() > 10.0 && tops.len() > 8, "{tops:?}");
+        for step in tops.windows(2).map(|w| (w[1] - w[0]) / way) {
+            assert!((-0.01..0.35).contains(&step), "a step of {step} of the way: {tops:?}");
+        }
+    }
+
+    fn message(text: &str) -> TimelineItem {
+        TimelineItem::UserMessage { text: text.into(), message_id: None, client_message_id: None, images: Vec::new() }
+    }
+
+    #[test]
+    fn what_streams_in_moves_the_conversation_without_a_jump() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state.timelines.entry("agent-0".into()).or_insert_with(|| AgentTimeline::new("agent-0"));
+        for i in 0..60 {
+            tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+        }
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        tops_until_rest(&ctx, &mut state, "Message 59");
+        for i in 60..63 {
+            let before = format!("Message {}", i - 1);
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+            assert_glides(&tops_until_rest(&ctx, &mut state, &before));
+            assert!(state.timelines["agent-0"].stick_to_bottom);
+        }
+        let (shapes, page) = shapes_and_page(&mut state, &ctx);
+        let last = shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(t) => t.galley.text() == "Message 62" && page.contains(t.pos),
+            _ => false,
+        });
+        assert!(last, "the end is in view");
+    }
+
+    #[test]
+    fn a_group_that_folds_moves_the_rows_below_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (id, cwd) in [("a1", "/tmp/aaa"), ("a2", "/tmp/aaa"), ("b1", "/tmp/bbb"), ("b2", "/tmp/bbb")] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                cwd: cwd.into(),
+                title: Some(format!("Task {id}")),
+                ..Default::default()
+            };
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.sidebar_tree.mark_dirty();
+        frames_until_rest(&ctx, &mut state);
+        let mut top = |text: &str| tops_until_rest(&ctx, &mut state, text)[0];
+        let (first, second) = (top("aaa"), top("bbb"));
+        let row = if first < second { "Task b1" } else { "Task a1" };
+        let at_rest = top(row);
+        let pos = Pos2::new(80.0, first.min(second) + 6.0);
+        let click = |state: &mut AppState| {
+            run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                let click = egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+                run_pass(&ctx, state, vec![click]);
+            }
+            tops_until_rest(&ctx, state, row)
+        };
+        let closing = click(&mut state);
+        assert_glides(&closing);
+        assert!(closing[closing.len() - 1] < at_rest - 40.0);
+        let opening = click(&mut state);
+        assert_glides(&opening);
+        assert_eq!(opening[opening.len() - 1], at_rest, "it ends where it began");
+        state.config.animate_interface = false;
+        assert!(click(&mut state).len() <= 2, "without motion it is there at once");
+    }
+
+    #[test]
+    fn a_dialog_that_closed_fades_but_takes_no_clicks() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.yolo_confirm_open = true;
+        frames_until_rest(&ctx, &mut state);
+        let layer = |ctx: &egui::Context| ctx.layer_id_at(Pos2::new(640.0, 410.0)).map(|layer| layer.order);
+        assert_eq!(layer(&ctx), Some(egui::Order::Foreground));
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(motion::is_moving());
+        assert_eq!(layer(&ctx), Some(egui::Order::Background));
+        assert!(frames_until_rest(&ctx, &mut state) < 20);
+    }
+
     #[test]
     fn what_scrolls_on_a_page_stays_inside_its_border() {
         let (ctx, mut state) = test_ctx_and_state();
@@ -1481,6 +2513,43 @@ mod tests {
             run_pass(&ctx, &mut state, Vec::new());
         }
         assert!(offset() > 50.0, "{}", offset());
+    }
+
+    #[test]
+    fn a_wheel_over_the_tabs_works_on_the_whole_bar() {
+        let (ctx, mut state) = state_with_tabs(20);
+        let (_, page) = shapes_and_page(&mut state, &ctx);
+        let spots = [
+            ("top edge", Pos2::new(600.0, 1.0)),
+            ("under the tabs", Pos2::new(600.0, BAR_HEIGHT - 2.0)),
+            ("arrow", Pos2::new(page.left() + 21.0, 20.0)),
+            ("buttons after the tabs", Pos2::new(page.right() - 20.0, 20.0)),
+        ];
+        let offset = || crate::session::recall::<[f32; 2]>("scroll/tabs").map_or(0.0, |at| at[0]);
+        let mut wheel_at = |pos, lines| {
+            let before = offset();
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, lines),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            };
+            run_pass(&ctx, &mut state, vec![wheel]);
+            for _ in 0..30 {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            offset() - before
+        };
+        let over_tabs = wheel_at(Pos2::new(600.0, 20.0), -2.0);
+        assert!(over_tabs > 50.0, "{over_tabs}");
+        let moved = spots.map(|(spot, pos)| (spot, wheel_at(pos, -2.0), wheel_at(pos, 2.0)));
+        for (spot, down, up) in moved {
+            assert!((down - over_tabs).abs() < 1.0 && (up + over_tabs).abs() < 1.0, "{spot} of {moved:?}");
+        }
+        let below = wheel_at(Pos2::new(600.0, BAR_HEIGHT + 60.0), -2.0);
+        assert_eq!(below, 0.0, "a wheel over the page leaves the tabs alone");
     }
 
     #[test]
@@ -1761,6 +2830,126 @@ mod tests {
     }
 
     #[test]
+    fn builtin_schedule_view_runs_with_plugin_ui_disabled_and_failed_pause_restores_state() {
+        use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+        use crate::config::PluginUiMode;
+        use crate::plugins::PluginListItem;
+        use crate::state::ScheduleDerivedState;
+
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        accept_slow_clicks(&ctx);
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig {
+                experimental_aot_plugins: true,
+                ..AppConfig::default()
+            },
+        );
+        state.plugins.push(PluginListItem {
+            id: "paseo-subscriptions".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.plugins.push(PluginListItem {
+            id: "custom-timer-plugin".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        // Disable plugin UI components only while keeping both daemon plugin backends running.
+        state
+            .config
+            .set_plugin_ui_mode("paseo-subscriptions", PluginUiMode::BuiltIn);
+        state
+            .config
+            .set_plugin_ui_mode("custom-timer-plugin", PluginUiMode::Off);
+        assert!(state.has_plugin("paseo-subscriptions"));
+        assert!(state.has_plugin("custom-timer-plugin"));
+        assert!(!state.lists_compiled("paseo-subscriptions"));
+        assert!(!state.lists_compiled("custom-timer-plugin"));
+
+        state.schedules.loaded = true;
+        state.schedules.items = vec![crate::protocol::ScheduleSummary {
+            id: "sched-1".into(),
+            name: Some("Watch CI".into()),
+            prompt: "Check the PR status".into(),
+            cadence: crate::protocol::ScheduleCadence::Every { every_ms: 300_000 },
+            target: crate::protocol::ScheduleTarget::NewAgent {
+                config: crate::protocol::ScheduleNewAgentConfig {
+                    provider: "claude".into(),
+                    cwd: "/tmp/repo".into(),
+                    ..Default::default()
+                },
+            },
+            status: "active".into(),
+            created_at: "2026-12-28T00:00:00Z".into(),
+            updated_at: "2026-12-28T00:00:00Z".into(),
+            next_run_at: Some("2026-12-28T10:05:00Z".into()),
+            last_run_at: None,
+            paused_at: None,
+            expires_at: None,
+            max_runs: None,
+        }];
+        state.open_view(ActiveView::Schedules);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.active_view, ActiveView::Schedules);
+
+        // Initiate pause -> enters pending state and sends PauseSchedule RPC.
+        state.pause_schedule("sched-1".into());
+        assert!(state.schedules.pending_actions.contains("sched-1"));
+        let sent_pause = std::iter::from_fn(|| cmd_rx.try_recv().ok())
+            .any(|cmd| matches!(cmd, UiCommand::PauseSchedule { schedule_id } if schedule_id == "sched-1"));
+        assert!(sent_pause, "pause_schedule should send PauseSchedule RPC");
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Daemon rejects the pause -> pending clears and displayed Active state is restored.
+        event_tx
+            .send(DaemonEvent::ScheduleActionFailed {
+                schedule_id: "sched-1".into(),
+                reason: "Pause rejected by daemon".into(),
+            })
+            .unwrap();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(
+            !state.schedules.pending_actions.contains("sched-1"),
+            "failed pause must clear pending state"
+        );
+        assert_eq!(
+            state.schedule_derived_state(&state.schedules.items[0]),
+            ScheduleDerivedState::Active
+        );
+        assert_eq!(
+            state.toast.as_ref().map(|(msg, _)| msg.as_str()),
+            Some("Pause rejected by daemon")
+        );
+
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let texts: Vec<&str> = shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| *t == "Watch CI"));
+        assert!(
+            !texts.iter().any(|t| *t == "Paused"),
+            "failed pause must not leave Paused displayed"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Next run")),
+            "failed pause must restore active Next run display"
+        );
+    }
+
+    #[test]
     fn ctrl_v_and_paste_image_attach_to_chat_and_focus_composer() {
         let (ctx, mut state) = test_ctx_and_state();
         run_pass(&ctx, &mut state, Vec::new());
@@ -1836,6 +3025,37 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(state.pasted_images.len(), 2);
+    }
+
+    #[test]
+    fn new_agent_paste_keeps_images_out_of_the_previous_chat() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.open_new_agent_in_workspace(None);
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(new_workspace::prompt_id())));
+        let image = egui::ColorImage::new([2, 1], vec![egui::Color32::RED; 2]);
+        let input = raw_input(press_with(Key::V, Modifiers::COMMAND));
+        let _ = ctx.run_ui(input, |ui| {
+            handle_clipboard_events_with(
+                ui.ctx(),
+                &mut state,
+                |id| {
+                    let img = crate::clipboard::pasted_image_from_color_image(id, &image)?;
+                    Some(crate::clipboard::ClipboardPaste::Images(vec![img]))
+                },
+                || panic!("expected a message paste"),
+            );
+        });
+        assert_eq!(state.new_workspace_images.len(), 1);
+        state.selected_agent_id = None;
+        run_pass(&ctx, &mut state, vec![egui::Event::PasteImage(image.into())]);
+        assert_eq!(state.new_workspace_images.len(), 2);
+        assert_ne!(state.new_workspace_images[0].id, state.new_workspace_images[1].id);
+        assert!(state.pasted_images.is_empty());
+        assert!(ctx.memory(|m| m.has_focus(new_workspace::prompt_id())));
+        state.creating = true;
+        assert!(!can_paste_image_to_chat(&ctx, &state));
     }
 
     #[test]
@@ -2070,8 +3290,226 @@ mod tests {
         );
         let scrolled_y = text_y(&mut state, "Message 30").unwrap_or(f32::NEG_INFINITY);
         assert!(
-            scrolled_y < restored_y - 100.0,
+            scrolled_y < restored_y - 2.0 * fastframe_scroll::WHEEL_STEP + 2.0,
             "wheel down during restore should stick: restored_y={restored_y} scrolled_y={scrolled_y}"
         );
+    }
+
+    #[test]
+    fn tab_grouping_split_panes_and_broadcast_shortcuts_work_end_to_end() {
+        let (ctx, mut state) = state_with_tabs(3);
+        for i in 0..3 {
+            let id = format!("tab-{i}");
+            let tl = state
+                .timelines
+                .entry(id.clone())
+                .or_insert_with(|| AgentTimeline::new(&id));
+            tl.loaded = true;
+            tl.push_item(
+                TimelineItem::UserMessage {
+                    text: format!("Hello from {id}"),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-28T10:00:00Z",
+                Some(1),
+            );
+        }
+        state.select_agent("tab-0".into());
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+Shift+G creates a tab group for the active tab.
+        run_pass(&ctx, &mut state, press_with(Key::G, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert_eq!(state.tab_groups.groups.len(), 1);
+        assert!(state.tab_groups.group_of("tab-0").is_some());
+
+        // Ctrl+\ splits horizontally and shows both panes simultaneously.
+        run_pass(&ctx, &mut state, press_with(Key::Backslash, Modifiers::COMMAND));
+        assert!(state.is_split());
+        assert_eq!(state.split_visible_agents().len(), 2);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+Shift+\ splits vertically into 3 panes.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Backslash, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert_eq!(state.split_visible_agents().len(), 3);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Ctrl+] cycles active split pane.
+        let before = state.split_layout.as_ref().unwrap().active_pane;
+        run_pass(&ctx, &mut state, press_with(Key::CloseBracket, Modifiers::COMMAND));
+        assert_ne!(state.split_layout.as_ref().unwrap().active_pane, before);
+
+        // Ctrl+Shift+M toggles multi-send to all split panes.
+        run_pass(&ctx, &mut state, press_with(Key::M, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(state.broadcast.active);
+        assert_eq!(state.broadcast_valid_targets().len(), 3);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        // Pressing Ctrl+Shift+M again clears multi-send.
+        run_pass(&ctx, &mut state, press_with(Key::M, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(!state.broadcast.active);
+
+        // Closing split panes with Ctrl+Alt+W collapses back to single-pane mode.
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::ALT));
+        assert!(state.is_split());
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND | Modifiers::ALT));
+        assert!(!state.is_split());
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+
+    #[test]
+    fn two_split_panes_showing_same_agent_scroll_independently_with_distinct_ids_and_composer_focus() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state
+            .timelines
+            .entry("agent-0".into())
+            .or_insert_with(|| AgentTimeline::new("agent-0"));
+        tl.loaded = true;
+        for i in 0..60 {
+            tl.push_item(
+                TimelineItem::UserMessage {
+                    text: format!("Duplicate-pane msg {i}"),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-28T10:00:00Z",
+                Some(i),
+            );
+        }
+
+        // Open two horizontal panes both showing "agent-0".
+        state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("agent-0".into()));
+        assert!(state.is_split());
+        let panes = state.split_layout.as_ref().unwrap().pane_ids();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(state.split_layout.as_ref().unwrap().agent_of_pane(panes[0]), Some("agent-0"));
+        assert_eq!(state.split_layout.as_ref().unwrap().agent_of_pane(panes[1]), Some("agent-0"));
+
+        // Focus composer and settle layout.
+        state.focus_composer = true;
+        for _ in 0..8 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let focused = ctx.memory(|m| m.focused());
+        assert_eq!(focused, Some(composer::composer_id()), "composer should be focused");
+
+        // Locate each pane's horizontal center from the rendered page bounds.
+        let (_, page) = shapes_and_page(&mut state, &ctx);
+        let mid_x = page.center().x;
+        let left_pane_pt = Pos2::new((page.left() + mid_x) * 0.5, page.top() + 200.0);
+        let right_pane_pt = Pos2::new((mid_x + page.right()) * 0.5, page.top() + 200.0);
+
+        let visible_y_in = |state: &mut AppState, label: &str, x_min: f32, x_max: f32| -> Option<f32> {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label && t.pos.x >= x_min && t.pos.x <= x_max =>
+                {
+                    Some(t.pos.y)
+                }
+                _ => None,
+            })
+        };
+
+        let left_y0 = visible_y_in(&mut state, "Duplicate-pane msg 55", page.left(), mid_x)
+            .expect("msg 55 visible in left pane");
+        let right_y0 = visible_y_in(&mut state, "Duplicate-pane msg 55", mid_x, page.right())
+            .expect("msg 55 visible in right pane");
+
+        // Wheel up over ONLY the left pane: left pane scrolls up while right pane stays pinned at bottom.
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(left_pane_pt)]);
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+
+        let left_y1 = visible_y_in(&mut state, "Duplicate-pane msg 55", page.left(), mid_x)
+            .unwrap_or(f32::INFINITY);
+        let right_y1 = visible_y_in(&mut state, "Duplicate-pane msg 55", mid_x, page.right())
+            .expect("msg 55 still visible in right pane");
+        assert!(
+            left_y1 > left_y0 + 2.0 * fastframe_scroll::WHEEL_STEP - 2.0,
+            "left pane should scroll independently: left_y0={left_y0} left_y1={left_y1}"
+        );
+        assert!(
+            (right_y1 - right_y0).abs() < 2.0,
+            "right pane must stay unaffected: right_y0={right_y0} right_y1={right_y1}"
+        );
+
+        // Appending a new live message keeps left pane scrolled up (independent stick_to_bottom)
+        // while right pane stays at the bottom.
+        state
+            .timelines
+            .get_mut("agent-0")
+            .unwrap()
+            .push_item(
+                TimelineItem::UserMessage {
+                    text: "Duplicate-pane msg 60".into(),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-28T10:01:00Z",
+                Some(60),
+            );
+        for _ in 0..6 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert!(
+            visible_y_in(&mut state, "Duplicate-pane msg 60", mid_x, page.right()).is_some(),
+            "right pane should stick to bottom on new message"
+        );
+        assert!(
+            visible_y_in(&mut state, "Duplicate-pane msg 60", page.left(), mid_x).is_none(),
+            "left pane scrolled up must not snap to bottom when right pane is at bottom"
+        );
+
+        // Composer keeps focus and accepts typed text while two panes show the same agent.
+        assert_eq!(ctx.memory(|m| m.focused()), Some(composer::composer_id()));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("Same agent test".into())]);
+        assert_eq!(state.composer_text, "Same agent test");
+
+        // Clicking left pane activates pane 0; clicking right pane activates pane 1;
+        // re-selecting agent-0 via tab bar preserves active_pane instead of jumping back to pane 0.
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: left_pane_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[0]);
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: right_pane_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
+        state.select_agent("agent-0".into());
+        assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
     }
 }

@@ -1,4 +1,6 @@
+use crate::flow;
 use crate::client::UiCommand;
+use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ChangesLayout, DiffLineKind, DiffTreeRow, DiffViewMode, FileStatusBadge, FlatDiffRow,
@@ -9,15 +11,15 @@ use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::line_height;
 use crate::session::kept_scroll;
-use crate::state::{AppState, ExplorerTab, home_relative};
+use crate::state::{AppState, ConnectionState, ExplorerTab, home_relative};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill,
-    label_at, menu_row, menu_separator, neutral_fill, paint_cached_text, paint_file_icon,
-    paint_icon, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
+    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
+    menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon,
+    paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
     scroll_with_key, search_field, segmented_control, show_with_end_fades, text_field, tooltip,
 };
 use egui::{
@@ -100,17 +102,19 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     // The rule continues the top edge of the page beside it.
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
+        let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count) in [
             (ExplorerTab::Files, "Files", 0),
             (ExplorerTab::Changes, "Changes", changes),
             (ExplorerTab::Terminals, "Terminals", 0),
         ] {
             let active = state.explorer.active_tab == tab;
-            if tab_button(ui, p, label, count, active).clicked() && !active {
+            if tab_button(ui, p, &pill, label, count, active).clicked() && !active {
                 state.explorer.active_tab = tab;
                 reload = true;
             }
         }
+        pill.paint(ui, 6, p.surface_sidebar_selected);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             reload |= IconButton::new(Icon::RefreshCw, "Refresh")
                 .show(ui, p)
@@ -144,7 +148,14 @@ fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnce(&mut Ui))
     hairline(ui, p);
 }
 
-fn tab_button(ui: &mut Ui, p: &Palette, label: &str, count: usize, active: bool) -> Response {
+fn tab_button(
+    ui: &mut Ui,
+    p: &Palette,
+    pill: &Pill,
+    label: &str,
+    count: usize,
+    active: bool,
+) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
     let label_galley =
         ui.painter()
@@ -161,14 +172,8 @@ fn tab_button(ui: &mut Ui, p: &Palette, label: &str, count: usize, active: bool)
     let size = Vec2::new((label_w + count_w + 20.0).ceil(), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
-    if active || hovered {
-        let fill = if active {
-            p.surface_sidebar_selected
-        } else {
-            hover_fill(p)
-        };
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-    }
+    let bare = !active || pill.select(ui, resp.id, rect);
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered && bare);
     let color = if active || hovered {
         p.foreground
     } else {
@@ -191,6 +196,18 @@ fn tab_button(ui: &mut Ui, p: &Palette, label: &str, count: usize, active: bool)
 
 fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
     empty_state(ui, p, Icon::CircleAlert, "Could not load", message, None);
+}
+
+fn show_loading(ui: &mut Ui, p: &Palette) {
+    ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+        let time = ui.input(|i| i.time);
+        paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
+        ui.add_space(8.0);
+        ui.label(muted(p, "Loading changes"));
+    });
+    ui.ctx().request_repaint_after(Duration::from_millis(16));
 }
 
 // ---------------------------------------------------------------------------
@@ -335,10 +352,7 @@ fn crumb(ui: &mut Ui, p: &Palette, name: &str, current: bool) -> Response {
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = !current && (resp.hovered() || resp.has_focus());
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(4), hovered);
     let color = if current || hovered {
         p.foreground
     } else {
@@ -357,10 +371,7 @@ fn file_row(ui: &mut Ui, p: &Palette, entry: &crate::protocol::FileEntry) -> Res
     let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &entry.name));
     let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
-    if resp.hovered() || resp.has_focus() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), resp.hovered() || resp.has_focus());
     let cy = rect.center().y;
     let icon_at = Pos2::new(rect.left() + 16.0, cy);
     if is_dir {
@@ -635,15 +646,48 @@ enum ChangeTreeAction {
     CopyFull(String),
 }
 
+/// Returns whether the button was clicked.
+fn whitespace_button(ui: &mut Ui, p: &Palette, hidden: bool) -> bool {
+    let label = if hidden { "Show whitespace changes" } else { "Hide whitespace changes" };
+    IconButton::new(Icon::Pilcrow, label).active(hidden).show(ui, p).clicked()
+}
+
+fn toggle_whitespace(state: &mut AppState) {
+    state.config.hide_whitespace = !state.config.hide_whitespace;
+    state.config.save();
+    state.refresh_explorer_for_selected();
+}
+
 fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    if let Some(error) = &state.explorer.diff_error {
-        show_error(ui, &p, error);
-        return;
-    }
     if state.explorer.diff_files.is_empty() {
-        let hint = "Edits to tracked files show up here.";
-        empty_state(ui, &p, Icon::FileDiff, "No changes", hint, None);
+        if state.selected_directory().is_none() {
+            let hint = "Open a workspace to see its changes.";
+            empty_state(ui, &p, Icon::FileDiff, "No workspace open", hint, None);
+            return;
+        }
+        if let ConnectionState::Disconnected(reason) = &state.connection {
+            empty_state(ui, &p, Icon::Plug, "Not connected", reason, None);
+            return;
+        }
+        if !state.explorer.diff_loaded {
+            show_loading(ui, &p);
+            return;
+        }
+        if let Some(error) = &state.explorer.diff_error {
+            show_error(ui, &p, error);
+            return;
+        }
+        let hidden = state.config.hide_whitespace;
+        let hint = if hidden {
+            "Changes of whitespace are hidden."
+        } else {
+            "Edits to tracked files show up here."
+        };
+        let show = hidden.then(|| TextButton::new(ButtonKind::Secondary, "Show whitespace"));
+        if empty_state(ui, &p, Icon::FileDiff, "No changes", hint, show) {
+            toggle_whitespace(state);
+        }
         return;
     }
 
@@ -658,6 +702,8 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     let cwd = state.explorer.current_cwd.clone();
     let code_font_size = state.config.code_font_size;
     let mut tree_action: Option<ChangeTreeAction> = None;
+    let hide_whitespace = state.config.hide_whitespace;
+    let mut whitespace_toggled = false;
 
     with_explorer_state(view_id(), |view| {
         let files = &state.explorer.diff_files;
@@ -714,6 +760,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                             }
                         }
                     }
+                    whitespace_toggled = whitespace_button(ui, &p, hide_whitespace);
                     let layouts = [
                         (ChangesLayout::Tree, "Tree"),
                         (ChangesLayout::Diff, "Diff"),
@@ -779,6 +826,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                         view.collapsed.collapse_all(files.len());
                     }
                 }
+                whitespace_toggled = whitespace_button(ui, &p, hide_whitespace);
                 let modes = [
                     (DiffViewMode::Unified, "Unified"),
                     (DiffViewMode::Split, "Split"),
@@ -814,6 +862,9 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if whitespace_toggled {
+        toggle_whitespace(state);
+    }
     match tree_action {
         Some(ChangeTreeAction::OpenFile(path)) => {
             state.explorer.active_tab = ExplorerTab::Files;
@@ -892,8 +943,11 @@ fn paint_diff_summary_labels(
         label_at(ui, Pos2::new(rect.left(), top), galley);
     };
     ui.add_space(4.0);
-    label(ui, &format!("{file_count} {noun}"), 13.0, p.foreground);
-    ui.add_space(4.0);
+    // The tab says it too, so it makes way for the controls in a narrow panel.
+    if ui.available_width() >= 360.0 {
+        label(ui, &format!("{file_count} {noun}"), 13.0, p.foreground);
+        ui.add_space(4.0);
+    }
     for (text, count, color) in [
         (format!("+{}", format_diff_count(added)), added, p.diff_add_text),
         (format!("-{}", format_diff_count(removed)), removed, p.diff_del_text),
@@ -961,10 +1015,7 @@ fn show_diff_tree_row(
             let id = ui.scope_id().with(("diff_tree_dir", dir_path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-            if hot {
-                ui.painter()
-                    .rect_filled(slot, CornerRadius::ZERO, hover_fill(p));
-            }
+            paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
             paint_tree_indent_guides(ui, slot, *depth, p);
 
             let cy = slot.center().y;
@@ -1028,6 +1079,7 @@ fn show_diff_tree_row(
                     action = Some(ChangeTreeAction::CopyRelative(dir_path.clone()));
                 }
             });
+            flow::opens(&resp);
             if resp.clicked() {
                 action = Some(ChangeTreeAction::ToggleFolder(dir_path.clone()));
             }
@@ -1044,10 +1096,7 @@ fn show_diff_tree_row(
             let id = ui.scope_id().with(("diff_tree_file", path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-            if hot {
-                ui.painter()
-                    .rect_filled(slot, CornerRadius::ZERO, hover_fill(p));
-            }
+            paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
             paint_tree_indent_guides(ui, slot, *depth, p);
 
             let cy = slot.center().y;
@@ -1234,6 +1283,10 @@ fn show_single_file_diff(
         });
     });
 
+    if file.is_loading() {
+        show_loading(ui, p);
+        return;
+    }
     let hidden = match file.status.as_deref() {
         Some("binary") => Some("Binary file"),
         _ if file.is_binary => Some("Binary file"),
@@ -1344,6 +1397,7 @@ fn show_diff_rows(
                         };
                         let resp = ui.interact(rect, id, sense);
                         paint_diff_file_header(ui, p, rect, row, &resp, index > 0);
+                        flow::opens(&resp);
                         if resp.clicked() {
                             toggled = Some(*file_idx);
                         }
@@ -1409,9 +1463,7 @@ fn paint_diff_file_header(
         return;
     };
     let painter = ui.painter();
-    if resp.hovered() || resp.has_focus() {
-        painter.rect_filled(rect, CornerRadius::ZERO, hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
     if ruled {
         let y = rect.top() + 0.5;
         painter.hline(rect.x_range(), y, Stroke::new(1.0, p.border));
@@ -1582,6 +1634,7 @@ fn show_terminals_tab(ui: &mut Ui, state: &mut AppState) {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         kept_scroll(ui, "terminals", area, |ui, area| {
             area.show(ui, |ui| {
+                let pill = Pill::new(ui, Id::unique("terminals_pill"));
                 for terminal in &state.explorer.terminals {
                     let id = terminal.id.as_str();
                     let active = state.explorer.selected_terminal_id.as_deref() == Some(id);
@@ -1590,11 +1643,12 @@ fn show_terminals_tab(ui: &mut Ui, state: &mut AppState) {
                         .as_deref()
                         .filter(|s| !s.is_empty())
                         .unwrap_or(&terminal.name);
-                    let resp = tab_button(ui, &p, label, 0, active);
+                    let resp = tab_button(ui, &p, &pill, label, 0, active);
                     if tooltip(resp, &p, &home_relative(terminal.cwd.as_ref()), None).clicked() {
                         picked = Some(terminal.id.clone());
                     }
                 }
+                pill.paint(ui, 6, p.surface_sidebar_selected);
             })
         });
     });
@@ -1651,7 +1705,7 @@ fn show_terminals_tab(ui: &mut Ui, state: &mut AppState) {
             let run = TextButton::new(ButtonKind::Secondary, "Run").show(ui, &p);
             let style = FieldStyle {
                 mono: true,
-                password: false,
+                ..Default::default()
             };
             let width = ui.available_width();
             let input = &mut state.explorer.terminal_input;
@@ -1717,6 +1771,54 @@ mod tests {
         let first_row = moved.iter().filter(|fade| fade.top() < 10.0).count();
         assert_eq!(first_row, 2, "{moved:?}");
         assert!(moved.iter().all(|fade| fade.left() >= 30.0), "{moved:?}");
+    }
+
+    #[test]
+    fn no_changes_are_only_reported_once_the_daemon_has_answered() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            Some(crate::client::DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let workspace = serde_json::json!({ "id": "w", "workspaceDirectory": "/w" });
+        state.workspaces.insert("w".into(), serde_json::from_value(workspace).unwrap());
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        let shows = |state: &mut AppState, text: &str| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 480.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, state));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        };
+        let answer = |state: &mut AppState, error: Option<&str>| {
+            let (cwd, error) = ("/w".to_owned(), error.map(ToOwned::to_owned));
+            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, files: Vec::new(), error, complete: true };
+            events.send(answer).unwrap();
+            state.drain_daemon_events(&ctx);
+        };
+
+        assert!(shows(&mut state, "No workspace open"));
+        state.selected_workspace_id = Some("w".into());
+        for _ in 0..2 {
+            state.refresh_explorer_for_selected();
+            assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchDiff { cwd, .. }) if cwd == "/w"));
+            assert!(shows(&mut state, "Loading changes"));
+            assert!(!shows(&mut state, "No changes"));
+            answer(&mut state, None);
+            assert!(shows(&mut state, "No changes"));
+        }
+        answer(&mut state, Some("Not a git repository"));
+        assert!(shows(&mut state, "Not a git repository"));
+        state.connection = ConnectionState::Disconnected("gone".into());
+        state.refresh_explorer_for_selected();
+        assert!(shows(&mut state, "Not connected"));
     }
 
     #[test]

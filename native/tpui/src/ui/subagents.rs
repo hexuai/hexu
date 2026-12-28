@@ -1,14 +1,15 @@
 //! The pills above the message box that link an agent to the subagents it started and back.
 
+use crate::motion;
 use crate::icons::Icon;
 use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
 use crate::state::{AppState, plural, relative_time};
 use crate::subagents::parent_id;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, hover_fill, paint_cached_text, paint_icon,
-    paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, tooltip,
-    truncated_galley,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, hover_fill, menu_row, menu_separator,
+    paint_cached_text, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text, pointer_in,
+    row_galley_top, tooltip, truncated_galley,
 };
 use egui::{
     Align2, CornerRadius, Pos2, PopupCloseBehavior, Rect, Response, Sense, Stroke, StrokeKind, Ui,
@@ -22,10 +23,12 @@ const MARK_GAP: f32 = 6.0;
 const PART_GAP: f32 = 10.0;
 const MAX_TITLE: f32 = 240.0;
 const MENU_WIDTH: f32 = 340.0;
+pub const ARCHIVE_FINISHED: &str = "Archive finished subagents";
 
 #[derive(Clone, Copy)]
 pub enum Mark {
     Icon(Icon),
+    Tinted(Icon, egui::Color32),
     Status(AgentStatus),
 }
 
@@ -33,7 +36,7 @@ impl Mark {
     /// The width it is drawn in. A dot is smaller than the icons and the rings around it.
     const fn width(self) -> f32 {
         match self {
-            Self::Status(AgentStatus::Failed | AgentStatus::Unread | AgentStatus::Idle) => 8.0,
+            Self::Status(AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread | AgentStatus::Idle) => 8.0,
             _ => MARK,
         }
     }
@@ -42,17 +45,18 @@ impl Mark {
 pub enum Link {
     Open(String),
     Archive(String),
+    /// Archives the finished subagents of this agent.
+    ArchiveFinished(String),
     OpenProvider { parent_id: String, id: String },
     ArchiveProvider { parent_id: String, id: String },
 }
 
-/// Shows the pills when agent `id` is a subagent or has some. The overview card lists those it has.
+/// Shows links to the parent and children of agent `id`.
 pub fn show_agent_links(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     id: &str,
-    in_overview: bool,
 ) -> Option<Link> {
     let parent = state
         .agents
@@ -79,8 +83,8 @@ pub fn show_agent_links(
             link = Some(Link::Open(id.to_owned()));
         }
     }
-    if (!children.is_empty() || !provider_children.is_empty()) && !in_overview {
-        show_children(ui, state, p, children, provider_children, &mut link);
+    if !children.is_empty() || !provider_children.is_empty() {
+        show_children(ui, state, p, id, &mut link);
     }
     link
 }
@@ -89,10 +93,11 @@ fn show_children(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
-    children: &[String],
-    provider_children: &[ProviderSubagentDescriptor],
+    parent_id: &str,
     link: &mut Option<Link>,
 ) {
+    let children = state.subagents.of(parent_id);
+    let provider_children = state.provider_subagents_of(parent_id);
     let popup_id = ui.make_persistent_id("subagents");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let total = children.len() + provider_children.len();
@@ -115,6 +120,15 @@ fn show_children(
         .show(|ui| {
             ui.set_width(MENU_WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
+            // The menu grows upwards, so the rows below stay in place when this one appears.
+            if state.has_finished_subagents(parent_id) {
+                let icon = Some(Icon::Archive);
+                let row = MenuRow { icon, label: ARCHIVE_FINISHED, danger: true, ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    *link = Some(Link::ArchiveFinished(parent_id.to_owned()));
+                }
+                menu_separator(ui, p);
+            }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 // The newest are at the end.
                 for id in children.iter().rev() {
@@ -145,6 +159,7 @@ fn busy_parts(statuses: &[AgentStatus]) -> Vec<(AgentStatus, String)> {
     [
         (AgentStatus::NeedsInput, "needs input", "need input"),
         (AgentStatus::Failed, "failed", "failed"),
+        (AgentStatus::RateLimited, "rate limited", "rate limited"),
         (AgentStatus::Running, "working", "working"),
     ]
     .into_iter()
@@ -188,6 +203,7 @@ pub fn pill(
         let at = Pos2::new(x + mark.width() * 0.5, cy);
         match *mark {
             Mark::Icon(icon) => paint_icon(ui, icon, at, MARK, color),
+            Mark::Tinted(icon, tint) => paint_icon(ui, icon, at, MARK, tint),
             Mark::Status(status) => {
                 paint_status_indicator(ui.painter(), at, status, p, state.anim_time());
             }
@@ -207,11 +223,7 @@ pub fn pill_frame(ui: &mut Ui, p: &Palette, width: f32, open: bool) -> (Rect, Re
     let size = Vec2::new((2.0 * PAD + width).ceil(), ui_row(CONTROL_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus() || open;
-    let fill = if hot {
-        p.surface1.blend(hover_fill(p))
-    } else {
-        p.surface1
-    };
+    let fill = p.surface1.blend(hover_fill(p).gamma_multiply(motion::hover(resp.id, hot)));
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     let stroke = Stroke::new(1.0, p.border_accent);
     ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
@@ -225,10 +237,7 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
     let cy = rect.center().y;
     let mark_at = Pos2::new(rect.left() + 15.0, cy);
     let status = state.agent_status(id);
@@ -279,10 +288,7 @@ pub fn provider_child_row(
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
     let cy = rect.center().y;
     let mark_at = Pos2::new(rect.left() + 15.0, cy);
     paint_status_indicator(ui.painter(), mark_at, desc.agent_status(), p, state.anim_time());
@@ -341,6 +347,85 @@ pub fn provider_child_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::AgentEntry;
+    use crate::ui::composer::show_composer;
+    use crate::ui::overview::{is_shown, show_overview};
+    use crate::ui::tests::test_ctx_and_state;
+
+    /// Clicks the text `label` of what `show` draws. Returns whether it is there.
+    fn click(ctx: &egui::Context, label: &str, mut show: impl FnMut(&mut Ui)) -> bool {
+        let mut frame = |events: Vec<egui::Event>| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 800.0)));
+            let input = egui::RawInput { screen_rect, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, &mut show);
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        // A menu is measured before it is shown.
+        let Some(at) = (0..3).filter_map(|_| frame(Vec::new())).last() else {
+            return false;
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        true
+    }
+
+    #[test]
+    fn the_menu_and_the_card_archive_finished_subagents() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (id, parent, status) in
+            [("main", "", "idle"), ("done", "main", "idle"), ("busy", "main", "running")]
+        {
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "id": id, "title": id, "cwd": "/w", "status": status,
+                "labels": {"paseo.parent-agent-id": parent}
+            }))
+            .unwrap();
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_agent("main".into());
+
+        let p = state.palette;
+        let mut picked = None;
+        let mut pills = |ui: &mut Ui| {
+            ui.add_space(600.0);
+            if let Some(link) = show_agent_links(ui, &state, &p, "main") {
+                picked = Some(link);
+            }
+        };
+        assert!(!click(&ctx, ARCHIVE_FINISHED, &mut pills));
+        assert!(click(&ctx, "1 working", &mut pills));
+        assert!(click(&ctx, ARCHIVE_FINISHED, &mut pills));
+        assert!(matches!(picked, Some(Link::ArchiveFinished(id)) if id == "main"));
+
+        let (ctx, _) = test_ctx_and_state();
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        assert!(click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
+        assert_eq!(state.subagents.of("main"), ["busy"]);
+        assert!(!click(&ctx, ARCHIVE_FINISHED, |ui| show_overview(ui, &mut state, view)));
+
+        let (ctx, _) = test_ctx_and_state();
+        let mut composer = |ui: &mut Ui| {
+            assert!(is_shown(&state, ui.available_width()));
+            egui::Panel::bottom("test_composer").show(ui, |ui| show_composer(ui, &mut state));
+        };
+        assert!(click(&ctx, "1 working", &mut composer));
+        assert!(click(&ctx, "busy", &mut composer));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("busy"));
+    }
 
     #[test]
     fn the_pill_counts_each_state_and_skips_finished_ones() {

@@ -1,0 +1,627 @@
+//! What the app asks the daemon for the agent on screen, and what it does with the answers.
+
+use crate::alerts::{self, Alert, AlertTarget};
+use crate::ask::{Ask, CommandTarget};
+use crate::client::{Presence, UiCommand};
+use crate::config::SendBehavior;
+use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
+use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
+use crate::queue::{MessageQueue, Sender};
+use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind};
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long the slash commands of an agent are taken for current.
+const COMMANDS_KEPT: Duration = Duration::from_secs(300);
+/// How often the daemon hears that the user still does something in this window.
+const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// A slash command of an agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// What the command takes after its name.
+    #[serde(default)]
+    pub argument_hint: String,
+}
+
+pub struct SlashCommands {
+    asked: Instant,
+    pub items: Arc<[SlashCommand]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FileHit {
+    pub path: String,
+    kind: String,
+}
+
+impl FileHit {
+    pub fn is_folder(&self) -> bool {
+        self.kind == "directory"
+    }
+}
+
+/// The files that match what is typed after an `@`.
+#[derive(Default)]
+pub struct FileHits {
+    /// Folder and text of the search that `items` are for.
+    found: Option<(String, String)>,
+    /// The search that has no answer yet.
+    asked: Option<(String, String)>,
+    pub items: Arc<[FileHit]>,
+}
+
+/// Which parts of the window the user looks at, as the daemon last heard.
+#[derive(Default)]
+pub struct PresenceReport {
+    sent: Option<(Presence, Instant)>,
+    /// Whether the daemon was told not to send alerts.
+    no_alerts: bool,
+}
+
+/// A list in an answer. An entry that cannot be read is left out.
+fn list<T: serde::de::DeserializeOwned>(answer: &Value, key: &str) -> Vec<T> {
+    let items = answer.get(key).and_then(Value::as_array);
+    items.into_iter().flatten().filter_map(|item| T::deserialize(item).ok()).collect()
+}
+
+impl AppState {
+    pub fn ask(&self, ask: Ask) {
+        self.send_cmd(UiCommand::Ask(ask));
+    }
+
+    pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
+        match ask {
+            Ask::Queue { agent_id } => {
+                if self.selected_agent_id.as_deref() != Some(&agent_id) {
+                    return;
+                }
+                match output {
+                    Ok(answer) => {
+                        self.queue = MessageQueue::read(&agent_id, &answer).unwrap_or_default();
+                    }
+                    Err(reason) => log::warn!("the message queue could not be read: {reason}"),
+                }
+            }
+            Ask::WithdrawQueued { message_id, edit, .. } => {
+                self.queue.busy.retain(|id| *id != message_id);
+                match output {
+                    Ok(answer) if answer.get("withdrawn") == Some(&Value::Bool(true)) => {
+                        self.queue.items.retain(|item| item.id != message_id);
+                        if edit {
+                            self.edit_withdrawn(&answer["item"]);
+                        }
+                    }
+                    Ok(_) => self.show_toast("The message is being sent already"),
+                    Err(reason) => self.show_toast(format!("The message stays: {reason}")),
+                }
+            }
+            Ask::PromoteQueued { message_id, .. } => {
+                self.queue.busy.retain(|id| *id != message_id);
+                if let Err(reason) = output {
+                    self.show_toast(format!("Message not sent: {reason}"));
+                }
+            }
+            Ask::Commands(target) => match output {
+                Ok(answer) => {
+                    if let Some(known) = self.slash_commands.get_mut(&target) {
+                        known.items = list(&answer, "commands").into();
+                    }
+                }
+                Err(reason) => log::warn!("the slash commands could not be read: {reason}"),
+            },
+            Ask::Files { cwd, query } => {
+                let search = (cwd, query);
+                if self.file_hits.asked.as_ref() == Some(&search) {
+                    self.file_hits.asked = None;
+                }
+                let found = output.inspect_err(|reason| log::warn!("no files for {search:?}: {reason}"));
+                self.file_hits.items = found.map(|answer| list(&answer, "entries")).unwrap_or_default().into();
+                self.file_hits.found = Some(search);
+            }
+            Ask::FindInHistory { agent_id, query, .. } => match output {
+                Ok(answer) => self.find.take_places(&agent_id, &query, &answer),
+                Err(reason) => log::warn!("the history could not be searched: {reason}"),
+            },
+            Ask::UndoArchive { workspace_id } => {
+                let accepted = output.as_ref().is_ok_and(|a| a.get("accepted") == Some(&Value::Bool(true)));
+                if accepted {
+                    self.open_when_back = Some(workspace_id);
+                    self.show_toast("Workspace restored");
+                } else {
+                    let reason = output.err().unwrap_or_else(|| "it is gone".to_owned());
+                    self.show_toast(format!("Workspace not restored: {reason}"));
+                }
+            }
+            Ask::BackgroundWork { agent_id } => {
+                if let Ok(answer) = output {
+                    self.background_work.insert(agent_id, list(&answer, "items"));
+                }
+            }
+            Ask::StopBackgroundWork { item_id, .. } => {
+                self.stopping_work.remove(&item_id);
+                if let Err(reason) = output {
+                    self.show_toast(format!("Not stopped: {reason}"));
+                }
+            }
+        }
+    }
+
+    /// The connection dropped, and with it every answer that was due.
+    pub(crate) fn forget_requests(&mut self) {
+        self.queue = MessageQueue::default();
+        self.file_hits = FileHits::default();
+        self.slash_commands.clear();
+        self.stopping_work.clear();
+    }
+
+    /// Follows the messages that wait for the agent on screen.
+    pub(crate) fn follow_queue(&mut self) {
+        let agent_id = self.selected_agent_id.clone().unwrap_or_default();
+        if self.queue.agent_id == agent_id {
+            return;
+        }
+        self.queue = MessageQueue::default();
+        self.queue.agent_id.clone_from(&agent_id);
+        if !agent_id.is_empty() && self.supports_agent_message_queue() {
+            self.ask(Ask::Queue { agent_id });
+        }
+    }
+
+    pub(crate) fn update_queue(&mut self, update: &Value) {
+        if self.queue.is_for(update) && !self.queue.apply(update) {
+            self.queue.agent_id.clear();
+            self.follow_queue();
+        }
+    }
+
+    /// Sends a waiting message now.
+    pub fn send_queued(&mut self, message_id: &str) {
+        self.queue.busy.push(message_id.to_owned());
+        self.ask(Ask::PromoteQueued {
+            agent_id: self.queue.agent_id.clone(),
+            message_id: message_id.to_owned(),
+            interrupt: self.config.send_behavior == SendBehavior::Interrupt,
+        });
+    }
+
+    /// Takes a waiting message back, to edit it in the message box or to drop it.
+    pub fn withdraw_queued(&mut self, message_id: &str, edit: bool) {
+        self.queue.busy.push(message_id.to_owned());
+        self.ask(Ask::WithdrawQueued {
+            agent_id: self.queue.agent_id.clone(),
+            message_id: message_id.to_owned(),
+            edit,
+        });
+    }
+
+    fn edit_withdrawn(&mut self, item: &Value) {
+        let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
+        if !self.composer_text.trim().is_empty() {
+            self.composer_text.insert_str(0, "\n\n");
+        }
+        self.composer_text.insert_str(0, text);
+        self.focus_composer = true;
+        self.cursor_to_end = true;
+        let setting = |key: &str| {
+            let value = item.pointer("/providerSwitch")?.get(key)?.as_str()?;
+            Some(value.to_owned())
+        };
+        if let (Some(provider), Some(agent_id)) = (setting("provider"), self.selected_agent_id.clone()) {
+            self.staged_switches.insert(
+                agent_id,
+                StagedProviderSwitch {
+                    provider,
+                    model: setting("model"),
+                    mode_id: setting("modeId"),
+                    thinking_option_id: setting("thinkingOptionId"),
+                },
+            );
+        }
+    }
+
+    /// Drops the row of a message that waits in the queue. It comes back once the agent gets it.
+    pub(crate) fn unsend_row(&mut self, agent_id: &str, client_message_id: &str) {
+        if let Some(tl) = self.timelines.get_mut(agent_id) {
+            tl.rows.retain(|row| {
+                !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
+            });
+        }
+    }
+
+    /// Who a waiting message is from, `None` for the user.
+    pub fn queued_sender(&self, sender: &Sender) -> Option<String> {
+        let name = |id: &str, title: &Option<String>| {
+            let known = self.agents.get(id).map(|a| a.snapshot.display_title().to_owned());
+            known.or_else(|| title.clone()).unwrap_or_else(|| "another agent".to_owned())
+        };
+        match sender {
+            Sender::User | Sender::Other => None,
+            Sender::AgentMessage { agent_id, title } => Some(format!("From {}", name(agent_id, title))),
+            Sender::AgentNotification { agent_id, title, event } => {
+                let what = match event.as_str() {
+                    "finished" => "finished",
+                    "errored" => "failed",
+                    "permission-required" => "needs approval",
+                    "closed" => "closed",
+                    _ => "changed",
+                };
+                Some(format!("{}: {what}", name(agent_id, title)))
+            }
+            Sender::ChangeRequestUpdate { .. } => Some("Pull request update".to_owned()),
+        }
+    }
+
+    /// A draft has no agent yet. The daemon looks up commands by folder and provider settings.
+    pub fn slash_commands_for(&mut self, agent_id: Option<&str>) -> Arc<[SlashCommand]> {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            return Arc::default();
+        }
+        let target = if let Some(id) = agent_id {
+            CommandTarget::Agent(id.to_owned())
+        } else {
+            let draft = &self.new_workspace;
+            let cwd = self.new_agent_folder();
+            if draft.provider.is_empty() {
+                return Arc::default();
+            }
+            // Look up user commands in the daemon's home until the draft has a folder.
+            let cwd = if cwd.is_empty() { "~" } else { cwd };
+            let provider = self.providers.iter().find(|p| p.provider == draft.provider);
+            let model = draft.model.clone().or_else(|| {
+                let models = provider?.models.as_ref()?;
+                let default = models.iter().find(|m| m.is_default == Some(true));
+                default.or_else(|| models.first()).map(|m| m.id.clone())
+            });
+            CommandTarget::Draft {
+                provider: draft.provider.clone(),
+                cwd: cwd.to_owned(),
+                model,
+                mode_id: draft.mode_id.clone().or_else(|| provider?.default_mode_id.clone()),
+                thinking_option_id: draft.thinking_option_id.clone(),
+            }
+        };
+        let known = self.slash_commands.get(&target);
+        if known.is_none_or(|known| known.asked.elapsed() > COMMANDS_KEPT) {
+            let items = known.map(|known| known.items.clone()).unwrap_or_default();
+            self.slash_commands.insert(target.clone(), SlashCommands { asked: Instant::now(), items });
+            self.ask(Ask::Commands(target.clone()));
+        }
+        self.slash_commands[&target].items.clone()
+    }
+
+    /// The slash commands of the compiled plugins.
+    pub fn plugin_slash_commands(&self) -> Vec<SlashCommand> {
+        self.compiled_slash_commands()
+            .map(|(_, command)| SlashCommand {
+                name: command.id[1..].to_owned(),
+                description: command.title.clone(),
+                argument_hint: command.hint.clone(),
+            })
+            .collect()
+    }
+
+    fn compiled_slash_commands(&self) -> impl Iterator<Item = (&str, &AotPluginCommand)> {
+        let on = self.config.experimental_aot_plugins;
+        let plugins = self.aot_plugins.loaded_outputs().filter(move |(id, _)| on && self.lists_compiled(id));
+        let draft = self.active_view == ActiveView::NewWorkspace;
+        let workspace = self.new_workspace.workspace_id.is_some();
+        plugins.flat_map(move |(id, out)| {
+            out.commands.iter()
+                .filter(move |c| {
+                    c.is_slash() && match c.context.as_str() {
+                        "agent" => !draft,
+                        "workspace" => !draft || workspace,
+                        _ => true,
+                    }
+                })
+                .map(move |c| (id, c))
+        })
+    }
+
+    /// The compiled plugin that takes `/name args`, with the command for it.
+    pub(crate) fn plugin_command_in(&self, text: &str) -> Option<(String, PluginUiEvent)> {
+        let (word, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let (plugin_id, command) = self.compiled_slash_commands().find(|(_, c)| c.id == word)?;
+        Some((plugin_id.to_owned(), PluginUiEvent::Command { id: command.id.clone(), args: args.trim().to_owned() }))
+    }
+
+    /// The files that match `query`, or those of the search before it until the answer is there.
+    pub fn files_for(&mut self, cwd: &str, query: &str) -> Arc<[FileHit]> {
+        let hits = &self.file_hits;
+        let current = hits.found.as_ref().is_some_and(|(at, text)| at == cwd && text == query);
+        // One search at a time, so that fast typing does not pile them up.
+        if !current && hits.asked.is_none() {
+            let search = (cwd.to_owned(), query.to_owned());
+            self.ask(Ask::Files { cwd: search.0.clone(), query: search.1.clone() });
+            self.file_hits.asked = Some(search);
+        }
+        let same_place = self.file_hits.found.as_ref().is_some_and(|(at, _)| at == cwd);
+        if same_place { self.file_hits.items.clone() } else { Arc::default() }
+    }
+
+    /// Brings an archived workspace back.
+    pub fn undo_archive(&mut self, workspace_id: String) {
+        self.toast = None;
+        self.ask(Ask::UndoArchive { workspace_id });
+    }
+
+    /// What an agent left running, asked for when its list opens. Updates come by themselves then.
+    pub fn list_background_work(&mut self, agent_id: &str) {
+        self.background_work.remove(agent_id);
+        self.ask(Ask::BackgroundWork { agent_id: agent_id.to_owned() });
+    }
+
+    /// Stops a shell or watch that an agent left running.
+    pub fn stop_background_work(&mut self, agent_id: &str, item: &BackgroundWorkItem) {
+        let Some(stop_token) = item.stop_token.clone() else {
+            return;
+        };
+        self.stopping_work.insert(item.id.clone());
+        self.ask(Ask::StopBackgroundWork {
+            agent_id: agent_id.to_owned(),
+            item_id: item.id.clone(),
+            stop_token,
+        });
+    }
+
+    /// Tells the user on the desktop that an agent wants them.
+    pub(crate) fn alert(&mut self, agent_id: String, reason: AttentionReason, body: String) {
+        let wanted = match reason {
+            AttentionReason::Finished => self.config.alerts.finished,
+            AttentionReason::Error => self.config.alerts.error,
+            AttentionReason::Permission => self.config.alerts.permission,
+        };
+        let Some(entry) = self.agents.get(&agent_id).filter(|_| wanted && self.shows_alerts()) else {
+            return;
+        };
+        // YOLO mode has approved it.
+        if self.yolo_mode && reason == AttentionReason::Permission && !entry.snapshot.has_pending_permissions() {
+            return;
+        }
+        let name = entry.snapshot.display_title();
+        let (title, fallback) = match reason {
+            AttentionReason::Finished => (name.to_owned(), "Finished"),
+            AttentionReason::Error => (format!("{name} failed"), "It stopped with an error."),
+            AttentionReason::Permission => (format!("{name} needs you"), "It waits for your answer."),
+        };
+        let body = if body.trim().is_empty() { fallback.to_owned() } else { body };
+        self.alerted.insert(agent_id.clone());
+        self.send_cmd(UiCommand::ShowAlert(Alert {
+            id: agent_id.clone(),
+            target: AlertTarget::Agent(agent_id),
+            title,
+            body,
+            sound: self.config.alerts.sound,
+        }));
+    }
+
+    fn shows_alerts(&self) -> bool {
+        alerts::SUPPORTED && self.config.desktop_alerts
+    }
+
+    /// Passes on what a plugin tells the user: on the desktop while they look at another window.
+    pub(crate) fn plugin_notification(&mut self, notification: PluginNotification) {
+        let PluginNotification { plugin_id, notification_id, title, body, open, should_notify } = notification;
+        let looks_here = self.presence.sent.as_ref().is_some_and(|(sent, _)| sent.focused);
+        if looks_here || !should_notify || !self.config.alerts.plugins || !self.shows_alerts() {
+            self.show_toast(format!("{title}: {body}"));
+            return;
+        }
+        let target = match open {
+            Some(PluginNotificationTarget::Agent { agent_id }) => AlertTarget::Agent(agent_id),
+            Some(PluginNotificationTarget::Workspace { workspace_id }) => AlertTarget::Workspace(workspace_id),
+            Some(PluginNotificationTarget::Other) | None => AlertTarget::Window,
+        };
+        self.send_cmd(UiCommand::ShowAlert(Alert {
+            id: format!("plugin:{plugin_id}/{notification_id}"),
+            target,
+            title,
+            body,
+            sound: self.config.alerts.sound,
+        }));
+    }
+
+    /// Shows a notification as the settings are now.
+    pub fn test_alert(&self) {
+        self.send_cmd(UiCommand::ShowAlert(Alert {
+            id: "test".to_owned(),
+            target: AlertTarget::Window,
+            title: "Notifications work".to_owned(),
+            body: "Agents that need you show up like this.".to_owned(),
+            sound: self.config.alerts.sound,
+        }));
+    }
+
+    /// Takes the notification of an agent away once the user has seen what it was about.
+    pub(crate) fn dismiss_alert(&mut self, agent_id: &str) {
+        if self.alerted.remove(agent_id) {
+            self.send_cmd(UiCommand::DismissAlert { agent_id: agent_id.to_owned() });
+        }
+    }
+
+    /// Opens what a notification that was clicked is about.
+    pub(crate) fn open_alert(&mut self, target: AlertTarget, token: Option<String>, ctx: &egui::Context) {
+        match token {
+            Some(token) => crate::wayland_dnd::activate_window(token),
+            None => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+        }
+        match target {
+            AlertTarget::Agent(id) => {
+                self.alerted.remove(&id);
+                if self.agents.contains_key(&id) {
+                    self.command_center.open = false;
+                    self.select_agent(id);
+                }
+            }
+            AlertTarget::Workspace(id) if self.workspaces.contains_key(&id) => {
+                self.command_center.open = false;
+                self.select_workspace(id);
+            }
+            AlertTarget::Workspace(_) | AlertTarget::Window => {}
+        }
+    }
+
+    /// Takes what the daemon sent while nothing is shown.
+    pub fn work_while_hidden(&mut self, ctx: &egui::Context) {
+        self.changed_while_hidden |= self.drain_daemon_events(ctx);
+        self.report_presence(false, false);
+    }
+
+    /// Tells the daemon what the user looks at, for it to know when and where to alert them.
+    pub fn report_presence(&mut self, focused: bool, has_input: bool) {
+        let watches = self.active_view == ActiveView::Conversation && self.viewing_provider_subagent.is_none();
+        let agent_id = self.selected_agent_id.as_ref().filter(|_| watches);
+        let known = self.presence.sent.as_ref().is_some_and(|(sent, at)| {
+            sent.focused == focused
+                && sent.agent_id.as_ref() == agent_id
+                && !(has_input && at.elapsed() >= PRESENCE_INTERVAL)
+        });
+        if !known {
+            let presence = Presence { agent_id: agent_id.cloned(), focused };
+            self.presence.sent = Some((presence.clone(), Instant::now()));
+            self.send_cmd(UiCommand::Presence(presence));
+        }
+        let alerts = self.shows_alerts();
+        if self.presence.no_alerts == alerts {
+            self.presence.no_alerts = !alerts;
+            self.send_cmd(UiCommand::SetAlerts(alerts));
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::client::{DaemonClientHandle, DaemonEvent};
+    use crate::protocol::AgentSnapshot;
+    use crate::state::AgentEntry;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    fn state() -> (AppState, UnboundedReceiver<UiCommand>, crossbeam_channel::Sender<DaemonEvent>) {
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let snap = AgentSnapshot { id: "a1".into(), ..Default::default() };
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+        (state, sent, events)
+    }
+
+    fn alerts(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<Alert> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|cmd| if let UiCommand::ShowAlert(alert) = cmd { Some(alert) } else { None })
+            .collect()
+    }
+
+    #[test]
+    fn draft_commands_follow_the_workspace_and_model_even_with_late_answers() {
+        use serde_json::json;
+        let (mut state, mut sent, _events) = state();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.new_workspace.cwd = "/other".into();
+        state.new_workspace.provider = "codex".into();
+        state.new_workspace.thinking_option_id = Some("high".into());
+        state.providers = serde_json::from_value(json!([{
+            "provider": "codex", "models": [{"id": "m1", "isDefault": true}]
+        }])).unwrap();
+        let workspace = json!({"id": "w", "workspaceDirectory": "/repo"});
+        state.workspaces.insert("w".into(), serde_json::from_value(workspace).unwrap());
+        state.open_new_agent_in_workspace(Some("w".into()));
+        let mut request = |state: &mut AppState| {
+            assert!(state.slash_commands_for(None).is_empty());
+            std::iter::from_fn(|| sent.try_recv().ok()).find_map(|cmd| match cmd {
+                UiCommand::Ask(ask @ Ask::Commands(_)) => Some(ask),
+                _ => None,
+            }).unwrap()
+        };
+        let first = request(&mut state);
+        let msg: Value = serde_json::from_str(&first.message("r")).unwrap();
+        assert_eq!(msg["message"], json!({
+            "type": "list_commands_request", "requestId": "r", "agentId": "",
+            "draftConfig": {"provider": "codex", "cwd": "/repo", "model": "m1", "thinkingOptionId": "high"}
+        }));
+        state.new_workspace.model = Some("m2".into());
+        let second = request(&mut state);
+        state.take_answer(second, Ok(json!({"commands": [{"name": "review"}]})));
+        state.take_answer(first, Ok(json!({"commands": [{"name": "older"}]})));
+        assert_eq!(state.slash_commands_for(None)[0].name, "review");
+
+        state.new_workspace.workspace_id = None;
+        state.new_workspace.placement = crate::state::WorkspacePlacement::NoProject;
+        let home = request(&mut state);
+        let msg: Value = serde_json::from_str(&home.message("r")).unwrap();
+        assert_eq!(msg["message"]["draftConfig"]["cwd"], "~");
+        assert_eq!(state.new_agent_folder(), "");
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_agent_alerts_for_the_chosen_reasons_only() {
+        let (mut state, mut sent, _events) = state();
+        state.config.alerts.finished = false;
+        state.config.alerts.sound = false;
+        state.alert("a1".into(), AttentionReason::Finished, String::new());
+        assert!(alerts(&mut sent).is_empty());
+        state.alert("a1".into(), AttentionReason::Error, String::new());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert_eq!((alert.id.as_str(), alert.target), ("a1", AlertTarget::Agent("a1".into())));
+        assert!(!alert.sound);
+        state.config.desktop_alerts = false;
+        state.alert("a1".into(), AttentionReason::Error, String::new());
+        assert!(alerts(&mut sent).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_reports_on_the_desktop_unless_the_user_looks_here() {
+        let (mut state, mut sent, _events) = state();
+        let notification: PluginNotification = serde_json::from_value(serde_json::json!({
+            "pluginId": "ci", "notificationId": "n1", "title": "CI", "body": "Red", "shouldNotify": true,
+            "open": { "type": "workspace", "workspaceId": "ws1" },
+        }))
+        .unwrap();
+        state.report_presence(false, false);
+        state.plugin_notification(notification.clone());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert_eq!(alert.target, AlertTarget::Workspace("ws1".into()));
+        assert!(state.toast.is_none());
+        state.report_presence(true, false);
+        state.plugin_notification(notification);
+        assert!(alerts(&mut sent).is_empty());
+        assert_eq!(state.toast.as_ref().map(|toast| toast.0.as_str()), Some("CI: Red"));
+    }
+
+    #[test]
+    fn a_target_from_a_newer_daemon_opens_the_window() {
+        let notification: PluginNotification = serde_json::from_value(serde_json::json!({
+            "pluginId": "p", "notificationId": "n", "open": { "type": "panel", "panelId": "x" },
+        }))
+        .unwrap();
+        assert_eq!(notification.open, Some(PluginNotificationTarget::Other));
+    }
+
+    #[test]
+    fn a_hidden_window_alerts_and_counts_as_not_looked_at() {
+        let (mut state, mut sent, events) = state();
+        state.report_presence(true, false);
+        let error = AttentionReason::Error;
+        events.send(DaemonEvent::AttentionRequired { agent_id: "a1".into(), reason: error, body: "x".into() }).unwrap();
+        state.work_while_hidden(&egui::Context::default());
+        assert!(state.changed_while_hidden, "the next frame must not repeat the last one");
+        let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(sent.iter().any(|cmd| matches!(cmd, UiCommand::ShowAlert(alert) if alert.body == "x")));
+        assert!(matches!(sent.last(), Some(UiCommand::Presence(presence)) if !presence.focused));
+    }
+}

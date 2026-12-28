@@ -1,5 +1,6 @@
 use crate::theme::ThemeKind;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 pub const DEFAULT_DAEMON_URL: &str = "ws://127.0.0.1:6767/ws";
@@ -215,19 +216,51 @@ impl SidebarSort {
 pub enum SidebarTrailing {
     #[default]
     Timestamp,
+    Changes,
     Provider,
     None,
 }
 
 impl SidebarTrailing {
-    pub const ALL: [Self; 3] = [Self::Timestamp, Self::Provider, Self::None];
+    pub const ALL: [Self; 4] = [Self::Timestamp, Self::Changes, Self::Provider, Self::None];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Timestamp => "Timestamp",
+            Self::Changes => "Changes",
             Self::Provider => "Provider",
             Self::None => "None",
         }
+    }
+}
+
+pub use crate::protocol::WorkspaceNames;
+
+impl WorkspaceNames {
+    pub const ALL: [Self; 2] = [Self::Title, Self::Branch];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Branch => "Branch",
+        }
+    }
+}
+
+/// Which desktop notifications are shown while [`AppConfig::desktop_alerts`] is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AlertsConfig {
+    pub permission: bool,
+    pub error: bool,
+    pub finished: bool,
+    pub plugins: bool,
+    pub sound: bool,
+}
+
+impl Default for AlertsConfig {
+    fn default() -> Self {
+        Self { permission: true, error: true, finished: true, plugins: true, sound: true }
     }
 }
 
@@ -269,6 +302,14 @@ pub enum SendBehavior {
 impl SendBehavior {
     pub const ALL: [Self; 3] = [Self::Steer, Self::Queue, Self::Interrupt];
 
+    /// What Ctrl+Enter does where Enter does this.
+    pub const fn alternate(self) -> Self {
+        match self {
+            Self::Queue => Self::Steer,
+            Self::Steer | Self::Interrupt => Self::Queue,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Steer => "Steer",
@@ -277,11 +318,15 @@ impl SendBehavior {
         }
     }
 
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Steer => "Adds the message to the running turn.",
-            Self::Queue => "Sends it once the current turn finishes.",
-            Self::Interrupt => "Cancels the running turn and sends it now.",
+    /// `shortcut` is what sends a message. With Enter, Ctrl+Enter does the [`Self::alternate`].
+    pub const fn description(self, shortcut: SendShortcut) -> &'static str {
+        match (self, shortcut) {
+            (Self::Steer, SendShortcut::Enter) => "Adds the message to the running turn. Ctrl+Enter queues it.",
+            (Self::Queue, SendShortcut::Enter) => "Sends it once the current turn finishes. Ctrl+Enter steers.",
+            (Self::Interrupt, SendShortcut::Enter) => "Cancels the running turn and sends it now. Ctrl+Enter queues it.",
+            (Self::Steer, SendShortcut::ModEnter) => "Adds the message to the running turn.",
+            (Self::Queue, SendShortcut::ModEnter) => "Sends it once the current turn finishes.",
+            (Self::Interrupt, SendShortcut::ModEnter) => "Cancels the running turn and sends it now.",
         }
     }
 }
@@ -503,6 +548,64 @@ impl BuiltinPluginUisConfig {
     pub const fn use_nested_workspaces(&self) -> bool {
         self.enabled && self.nested_workspaces
     }
+
+    pub fn has_builtin(plugin_id: &str) -> bool {
+        matches!(
+            plugin_id,
+            "paseo-subscriptions"
+                | "paseo-alias"
+                | "paseo-cleanup"
+                | "better-paseo"
+                | "paseo-daybreak"
+                | "nested-workspaces"
+        )
+    }
+
+    pub fn uses_builtin_for(&self, plugin_id: &str) -> bool {
+        match plugin_id {
+            "paseo-subscriptions" => self.use_subscriptions(),
+            "paseo-alias" => self.use_aliases(),
+            "paseo-cleanup" => self.use_cleanup(),
+            "better-paseo" => self.use_better_paseo(),
+            "paseo-daybreak" => self.use_daybreak(),
+            "nested-workspaces" => self.use_nested_workspaces(),
+            _ => false,
+        }
+    }
+
+    pub fn set_builtin_for(&mut self, plugin_id: &str, enabled: bool) -> bool {
+        match plugin_id {
+            "paseo-subscriptions" => self.subscriptions = enabled,
+            "paseo-alias" => self.aliases = enabled,
+            "paseo-cleanup" => self.cleanup = enabled,
+            "better-paseo" => self.better_paseo = enabled,
+            "paseo-daybreak" => self.daybreak = enabled,
+            "nested-workspaces" => self.nested_workspaces = enabled,
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// How client UI components for an installed plugin are rendered (independent of daemon enablement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginUiMode {
+    /// Use tpui's built-in Rust UI; suppress the plugin's own compiled UI components.
+    BuiltIn,
+    /// Use the plugin's own compiled UI components.
+    Plugin,
+    /// Disable all client UI components while keeping the daemon plugin running.
+    Off,
+}
+
+impl PluginUiMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "Built-in UI",
+            Self::Plugin => "Plugin UI",
+            Self::Off => "No UI",
+        }
+    }
 }
 
 fn default_ui_font_size() -> f32 {
@@ -547,6 +650,11 @@ pub struct AppConfig {
     #[serde(default)]
     pub sidebar_sort: SidebarSort,
     pub sidebar_trailing: SidebarTrailing,
+    #[serde(default)]
+    pub workspace_names: WorkspaceNames,
+    /// Leaves changes of whitespace out of the diffs.
+    #[serde(default)]
+    pub hide_whitespace: bool,
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
@@ -564,6 +672,11 @@ pub struct AppConfig {
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
+    /// Shows a desktop notification when an agent wants the user, who looks at something else.
+    #[serde(default = "default_true")]
+    pub desktop_alerts: bool,
+    #[serde(default)]
+    pub alerts: AlertsConfig,
     pub chat_display: ChatDisplay,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
@@ -571,11 +684,18 @@ pub struct AppConfig {
     /// Per-plugin switches for built-in Rust reimplementations of Paseo plugins.
     #[serde(default)]
     pub builtin_plugin_uis: BuiltinPluginUisConfig,
+    /// Plugin IDs whose own client UI components are disabled (daemon plugin stays enabled;
+    /// built-in UI is used instead if enabled/available).
+    #[serde(default)]
+    pub disabled_plugin_uis: BTreeSet<String>,
     #[serde(default = "default_true")]
     pub show_fps_hud: bool,
     /// Shows the overview card beside a conversation when the window has room for it.
     #[serde(default = "default_true")]
     pub show_overview: bool,
+    /// Lets selections, pages, panels and menus move to their place.
+    #[serde(default = "default_true")]
+    pub animate_interface: bool,
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
@@ -623,6 +743,8 @@ impl Default for AppConfig {
             nested_workspaces: true,
             sidebar_sort: SidebarSort::StatusPriority,
             sidebar_trailing: SidebarTrailing::Timestamp,
+            workspace_names: WorkspaceNames::Title,
+            hide_whitespace: false,
             sidebar_show_agents: false,
             list_subagents: false,
             show_cpu_use: true,
@@ -630,12 +752,16 @@ impl Default for AppConfig {
             project_location: String::new(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
+            desktop_alerts: true,
+            alerts: AlertsConfig::default(),
             chat_display: ChatDisplay::Full,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
+            disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
             show_overview: true,
+            animate_interface: true,
             animate_home: true,
             restart_on_update: true,
             experimental_plugin_catalog: false,
@@ -672,6 +798,55 @@ impl AppConfig {
 
     pub const fn effective_nested_workspaces(&self) -> bool {
         self.builtin_plugin_uis.use_nested_workspaces() && self.nested_workspaces
+    }
+
+    /// Whether `plugin_id`'s compiled client UI components should load and render.
+    /// Returns `false` when compiled plugins are off, the plugin's UI is disabled, or a built-in UI is active for it.
+    pub fn uses_compiled_plugin_ui(&self, plugin_id: &str) -> bool {
+        self.experimental_aot_plugins
+            && !self.disabled_plugin_uis.contains(plugin_id)
+            && !self.builtin_plugin_uis.uses_builtin_for(plugin_id)
+    }
+
+    /// Current client UI mode for `plugin_id`.
+    pub fn plugin_ui_mode(&self, plugin_id: &str) -> PluginUiMode {
+        if self.builtin_plugin_uis.uses_builtin_for(plugin_id) {
+            PluginUiMode::BuiltIn
+        } else if self.disabled_plugin_uis.contains(plugin_id) {
+            PluginUiMode::Off
+        } else {
+            PluginUiMode::Plugin
+        }
+    }
+
+    /// Sets the client UI mode for `plugin_id` without changing its daemon enabled state.
+    pub fn set_plugin_ui_mode(&mut self, plugin_id: &str, mode: PluginUiMode) {
+        match mode {
+            PluginUiMode::BuiltIn if BuiltinPluginUisConfig::has_builtin(plugin_id) => {
+                if !self.builtin_plugin_uis.enabled {
+                    // The switch for all of them kept the others off, so they stay off.
+                    self.builtin_plugin_uis = BuiltinPluginUisConfig {
+                        enabled: true,
+                        subscriptions: false,
+                        aliases: false,
+                        cleanup: false,
+                        better_paseo: false,
+                        daybreak: false,
+                        nested_workspaces: false,
+                    };
+                }
+                self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
+                self.disabled_plugin_uis.remove(plugin_id);
+            }
+            PluginUiMode::BuiltIn | PluginUiMode::Off => {
+                self.disabled_plugin_uis.insert(plugin_id.to_owned());
+                self.builtin_plugin_uis.set_builtin_for(plugin_id, false);
+            }
+            PluginUiMode::Plugin => {
+                self.disabled_plugin_uis.remove(plugin_id);
+                self.builtin_plugin_uis.set_builtin_for(plugin_id, false);
+            }
+        }
     }
 
     /// Resolves `$XDG_CACHE_HOME/tpui/aot-plugins` for Porffor-compiled plugin `.so` artifacts.
@@ -780,9 +955,18 @@ impl AppConfig {
 
     /// Reads `@paseo:app-settings` from the official Paseo GPUI client storage directory.
     pub fn import_official_paseo_settings(&mut self) -> bool {
-        let Some(val) = read_official_storage_key("@paseo:app-settings") else {
+        let Some(settings) = read_official_storage_key("@paseo:app-settings") else {
             return false;
         };
+        self.apply_official_settings(&settings);
+        let changes = read_official_storage_key("@paseo:changes-preferences");
+        if let Some(hide) = changes.and_then(|v| v.get("hideWhitespace")?.as_bool()) {
+            self.hide_whitespace = hide;
+        }
+        true
+    }
+
+    fn apply_official_settings(&mut self, val: &serde_json::Value) {
         if let Some(t) = val.get("theme").and_then(|v| v.as_str())
             && let Some(kind) = ThemeKind::from_name(t)
         {
@@ -831,11 +1015,28 @@ impl AppConfig {
         if let Some(tr) = val.get("sidebarWorkspaceTrailing").and_then(|v| v.as_str()) {
             self.sidebar_trailing = match tr {
                 "none" => SidebarTrailing::None,
-                "diff" => SidebarTrailing::Provider,
+                "diff" => SidebarTrailing::Changes,
                 _ => SidebarTrailing::Timestamp,
             };
         }
-        true
+        if let Some(source) = val.get("workspaceTitleSource").and_then(|v| v.as_str()) {
+            self.workspace_names = match source {
+                "branch" => WorkspaceNames::Branch,
+                _ => WorkspaceNames::Title,
+            };
+        }
+        let alerts = &mut self.alerts;
+        for (path, on) in [
+            ("/notifications/enabled", &mut self.desktop_alerts),
+            ("/notifications/events/agentPermission", &mut alerts.permission),
+            ("/notifications/events/agentError", &mut alerts.error),
+            ("/notifications/events/agentFinished", &mut alerts.finished),
+            ("/notifications/plugins/enabled", &mut alerts.plugins),
+        ] {
+            if let Some(chosen) = val.pointer(path).and_then(|v| v.as_bool()) {
+                *on = chosen;
+            }
+        }
     }
 
     /// Merges hosts from official Paseo client `@paseo:daemon-registry` and `~/.paseo/hosts.json`.
@@ -1060,4 +1261,37 @@ fn read_official_storage_key(target_key: &str) -> Option<serde_json::Value> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn settings_of_the_official_app_carry_over() {
+        let mut config = AppConfig::default();
+        config.apply_official_settings(&json!({
+            "sidebarWorkspaceTrailing": "diff",
+            "workspaceTitleSource": "branch",
+            "notifications": {
+                "enabled": true,
+                "events": { "agentPermission": true, "agentError": false, "agentFinished": false },
+                "plugins": { "enabled": false, "muted": [] },
+            },
+        }));
+        assert_eq!(config.sidebar_trailing, SidebarTrailing::Changes);
+        assert_eq!(config.workspace_names, WorkspaceNames::Branch);
+        let expected = AlertsConfig { permission: true, error: false, finished: false, plugins: false, sound: true };
+        assert_eq!((config.desktop_alerts, config.alerts), (true, expected));
+    }
+
+    #[test]
+    fn a_config_from_before_these_settings_still_loads() {
+        let old = json!({ "sidebarTrailing": "provider", "desktopAlerts": false });
+        let config: AppConfig = serde_json::from_value(old).unwrap();
+        assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
+        assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
+        assert!(!config.hide_whitespace);
+    }
 }

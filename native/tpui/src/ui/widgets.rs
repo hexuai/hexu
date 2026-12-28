@@ -1,4 +1,6 @@
 use crate::icons::{FileIcon, Icon};
+use crate::flow;
+use crate::motion;
 use crate::protocol::{AgentModelDefinition, AgentStatus};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
@@ -15,9 +17,11 @@ use std::sync::Arc;
 
 /// Height of buttons, fields, selects and segmented controls.
 pub const CONTROL_HEIGHT: f32 = 28.0;
-const CONTROL_RADIUS: CornerRadius = CornerRadius::same(6);
+pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(6);
 pub const MENU_ROW_HEIGHT: f32 = 28.0;
 pub const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
+/// Between the border of a field and its text.
+pub const FIELD_PADDING: f32 = 9.0;
 const MAX_MENU_WIDTH: f32 = 400.0;
 /// More models than this get a filter.
 const PLAIN_MODELS: usize = 15;
@@ -104,10 +108,12 @@ impl std::hash::Hasher for FxHasher {
 }
 
 thread_local! {
-    /// Per-frame cached `(pass_id, ppp_bits, atlas_fill_bits, ctx_uid)` to avoid repeated
+    /// Per-frame cached `(pass_id, ppp_bits, atlas_resets, ctx_uid)` to avoid repeated
     /// `egui::Context` RwLock acquisitions on every icon, label, and markdown block.
     static FRAME_RENDER_METRICS: std::cell::Cell<(u64, u32, u32, u64)> =
         const { std::cell::Cell::new((u64::MAX, 0, 0, 0)) };
+    /// How full the glyph atlas of a context was, and how often it was emptied.
+    static ATLAS: std::cell::Cell<(u64, f32, u32)> = const { std::cell::Cell::new((0, 0.0, 0)) };
     /// True while inside `render_app`'s active frame guard, allowing lock-free metric reads.
     static IN_ACTIVE_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -122,13 +128,25 @@ impl Drop for FrameMetricsGuard {
     }
 }
 
-/// Captures `(pixels_per_point, font_atlas_fill_ratio, ctx_uid)` once per frame for all UI and markdown caches.
+/// Captures `(pixels_per_point, atlas_resets, ctx_uid)` once per frame for all UI and markdown caches.
 pub fn begin_frame(ctx: &egui::Context) {
     let pass_id = ctx.cumulative_pass_nr();
     let ppp_bits = ctx.pixels_per_point().to_bits();
-    let atlas_fill_bits = ctx.fonts(|f| f.font_atlas_fill_ratio()).to_bits();
     let ctx_uid = crate::icon_atlas::ctx_uid(ctx);
-    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp_bits, atlas_fill_bits, ctx_uid)));
+    let resets = atlas_resets(ctx, ctx_uid);
+    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp_bits, resets, ctx_uid)));
+}
+
+/// A number that changes when egui empties the glyph atlas, after which laid out text is void. The
+/// atlas only gets fuller otherwise, and glyphs stay where they are.
+fn atlas_resets(ctx: &egui::Context, ctx_uid: u64) -> u32 {
+    let filled = ctx.fonts(|f| f.font_atlas_fill_ratio());
+    let (last_uid, last_filled, mut resets) = ATLAS.get();
+    if ctx_uid != last_uid || filled < last_filled {
+        resets = resets.wrapping_add(1);
+    }
+    ATLAS.set((ctx_uid, filled, resets));
+    resets
 }
 
 /// Captures per-frame metrics and returns a guard enabling lock-free reads for the duration of the pass.
@@ -138,23 +156,16 @@ pub fn begin_frame_guard(ctx: &egui::Context) -> FrameMetricsGuard {
     FrameMetricsGuard
 }
 
-/// Returns `(ppp_bits, atlas_fill_bits)` from the per-frame cache (or queries `ctx` on miss).
+/// Returns `(ppp_bits, atlas_resets)` from the per-frame cache (or queries `ctx` on miss).
 #[inline]
 pub fn frame_render_metrics(ctx: &egui::Context) -> (u32, u32) {
-    if IN_ACTIVE_FRAME.with(std::cell::Cell::get) {
-        let (_, ppp_bits, atlas_fill_bits, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
-        return (ppp_bits, atlas_fill_bits);
+    let (cached_pass, ppp_bits, resets, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+    if IN_ACTIVE_FRAME.with(std::cell::Cell::get) || cached_pass == ctx.cumulative_pass_nr() {
+        return (ppp_bits, resets);
     }
-    let pass_id = ctx.cumulative_pass_nr();
-    let (cached_pass, ppp_bits, atlas_fill_bits, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
-    if cached_pass == pass_id {
-        return (ppp_bits, atlas_fill_bits);
-    }
-    let ppp = ctx.pixels_per_point().to_bits();
-    let atlas = ctx.fonts(|f| f.font_atlas_fill_ratio()).to_bits();
-    let ctx_uid = crate::icon_atlas::ctx_uid(ctx);
-    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp, atlas, ctx_uid)));
-    (ppp, atlas)
+    begin_frame(ctx);
+    let (_, ppp_bits, resets, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+    (ppp_bits, resets)
 }
 
 #[inline]
@@ -254,6 +265,9 @@ pub fn paint_status_indicator(
         AgentStatus::Failed => {
             painter.circle_filled(center, 3.5, p.dot_danger);
         }
+        AgentStatus::RateLimited => {
+            painter.circle_filled(center, 3.5, p.dot_rate_limit);
+        }
         AgentStatus::Unread => {
             painter.circle_filled(center, 3.5, p.dot_success);
         }
@@ -281,6 +295,22 @@ pub fn paint_status_badge(
     }
 }
 
+thread_local! {
+    /// Whether this frame shows something that looks different in the next one.
+    static ANIMATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn keep_animating(painter: &egui::Painter, area: Rect) {
+    if painter.clip_rect().intersects(area) {
+        ANIMATED.set(true);
+    }
+}
+
+/// Whether a spinner or a shimmer was in view since the last call.
+pub fn take_animated() -> bool {
+    ANIMATED.take()
+}
+
 /// A faint ring with a rotating arc. Every spinner shares one clock, so they stay in phase.
 pub fn paint_spinner(
     painter: &egui::Painter,
@@ -290,6 +320,7 @@ pub fn paint_spinner(
     anim_time: f64,
 ) {
     const STEPS: usize = 16;
+    keep_animating(painter, Rect::from_center_size(center, Vec2::splat(2.0 * radius + 2.0)));
     painter.circle_stroke(center, radius, Stroke::new(1.5, color.gamma_multiply(0.25)));
     let start = (anim_time * 1.1 * f64::from(TAU)) as f32;
     let points = (0..=STEPS)
@@ -307,11 +338,14 @@ pub fn paint_spinner(
 pub struct IconButton<'a> {
     icon: Icon,
     tooltip: &'a str,
+    tooltip_palette: Option<&'a Palette>,
     shortcut: Option<&'a str>,
     size: f32,
     icon_size: f32,
     active: bool,
     accent: bool,
+    warning: bool,
+    pulse: bool,
     danger: bool,
 }
 
@@ -320,15 +354,25 @@ impl<'a> IconButton<'a> {
         Self {
             icon,
             tooltip,
+            tooltip_palette: None,
             shortcut: None,
             size: 28.0,
             icon_size: 16.0,
             active: false,
             accent: false,
+            warning: false,
+            pulse: false,
             danger: false,
         }
     }
 
+    /// For a button with other colours than the theme: tooltips keep those of the theme.
+    pub const fn tooltip_palette(mut self, p: &'a Palette) -> Self {
+        self.tooltip_palette = Some(p);
+        self
+    }
+
+    /// ` or ` separates keys that do the same.
     pub const fn shortcut(mut self, keys: &'a str) -> Self {
         self.shortcut = Some(keys);
         self
@@ -359,6 +403,24 @@ impl<'a> IconButton<'a> {
         self
     }
 
+    /// Fills the button in the warning colour, for an active risky mode.
+    pub const fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
+    }
+
+    /// Pulses the button's fill and icon tint continuously while active.
+    pub const fn pulse(mut self, pulse: bool) -> Self {
+        self.pulse = pulse;
+        self
+    }
+
+    /// A 14 pt icon in a button of the usual size.
+    pub const fn small_icon(mut self) -> Self {
+        self.icon_size = 14.0;
+        self
+    }
+
     /// Tints the icon red on hover.
     pub const fn danger(mut self) -> Self {
         self.danger = true;
@@ -383,21 +445,62 @@ impl<'a> IconButton<'a> {
             crate::render_cache::record_tooltip_rect(rect);
         }
         let hot = resp.hovered() || resp.has_focus();
-        if self.active || self.accent || hot {
-            let fill = if self.accent {
-                p.accent_bright.gamma_multiply(if hot { 0.3 } else { 0.18 })
+        let glow = motion::hover(resp.id, hot);
+        let pulse = if self.pulse {
+            crate::render_cache::mark_dynamic_animation();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+            Some(pulse_phase(ui.input(|i| i.time)))
+        } else {
+            None
+        };
+        let radius = if self.size < 20.0 { 4 } else { 6 };
+        if self.active || self.accent || self.warning || glow > 0.0 {
+            let fill = if self.warning {
+                let alpha = match pulse {
+                    Some(phase) if hot => 0.20 + 0.22 * phase,
+                    Some(phase) => 0.08 + 0.26 * phase,
+                    None if hot => 0.3,
+                    None => 0.18,
+                };
+                p.dot_warning.gamma_multiply(alpha)
+            } else if self.accent {
+                p.accent_bright.gamma_multiply(0.18 + 0.12 * glow)
             } else if self.active {
                 selected_fill(p)
             } else {
-                hover_fill(p)
+                hover_fill(p).gamma_multiply(glow)
             };
-            let radius = if self.size < 20.0 { 4 } else { 6 };
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(radius), fill);
+        }
+        if self.warning
+            && let Some(phase) = pulse
+        {
+            let ring = p.dot_warning.gamma_multiply(0.15 + 0.45 * phase);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(radius),
+                Stroke::new(1.0, ring),
+                StrokeKind::Inside,
+            );
         }
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {
             p.status_danger
+        } else if self.warning {
+            match pulse {
+                Some(phase) => {
+                    let dim = p.status_warning.gamma_multiply(0.5);
+                    let bright = if p.dark {
+                        p.dot_warning.lerp_to_gamma(Color32::WHITE, 0.3)
+                    } else {
+                        p.dot_warning
+                    };
+                    dim.lerp_to_gamma(bright, phase)
+                }
+                None => p.status_warning,
+            }
         } else if self.accent {
             p.accent_bright
         } else if self.active || hot {
@@ -405,11 +508,13 @@ impl<'a> IconButton<'a> {
         } else {
             p.foreground_muted
         };
-        paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+        motion::pressable(ui, &resp, || {
+            paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+        });
         resp.widget_info(|| {
             WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip)
         });
-        tooltip(resp, p, self.tooltip, self.shortcut)
+        tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut)
     }
 }
 
@@ -534,14 +639,16 @@ pub fn tooltip(resp: Response, p: &Palette, text: &str, shortcut: Option<&str>) 
     resp.on_hover_ui(|ui| tooltip_text(ui, p, text, shortcut))
 }
 
-/// The content of a tooltip: one line of text, with its keyboard shortcut in a key cap.
+/// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.
 pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>) {
     egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if let Some(keys) = shortcut {
                 key_cap_label(ui, text, p.foreground);
-                key_cap(ui, p, keys);
+                for keys in keys.split(" or ") {
+                    key_cap(ui, p, keys);
+                }
                 return;
             }
             ui.add(
@@ -640,6 +747,7 @@ pub enum ButtonKind {
 pub struct TextButton<'a> {
     kind: ButtonKind,
     icon: Option<Icon>,
+    busy: bool,
     label: &'a str,
 }
 
@@ -648,12 +756,19 @@ impl<'a> TextButton<'a> {
         Self {
             kind,
             icon: None,
+            busy: false,
             label,
         }
     }
 
     pub const fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Puts a spinner in the place of the icon while what the button started goes on.
+    pub const fn busy(mut self) -> Self {
+        self.busy = true;
         self
     }
 
@@ -664,7 +779,7 @@ impl<'a> TextButton<'a> {
             ui_font(Weight::Medium, 13.0),
             Color32::PLACEHOLDER,
         );
-        let icon_w = if self.icon.is_some() { 20.0 } else { 0.0 };
+        let icon_w = if self.busy || self.icon.is_some() { 20.0 } else { 0.0 };
         let pad = if self.kind == ButtonKind::Ghost {
             8.0
         } else {
@@ -677,41 +792,26 @@ impl<'a> TextButton<'a> {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
         let hot = resp.hovered() || resp.has_focus();
+        let glow = motion::hover(resp.id, hot);
         let (fill, stroke, text) = match self.kind {
             ButtonKind::Primary => (
-                if hot { p.accent_hover } else { p.accent },
+                p.accent.lerp_to_gamma(p.accent_hover, glow),
                 Color32::TRANSPARENT,
                 p.accent_foreground,
             ),
             ButtonKind::Secondary => (
-                if hot {
-                    hover_fill(p)
-                } else {
-                    Color32::TRANSPARENT
-                },
+                hover_fill(p).gamma_multiply(glow),
                 p.border_accent,
                 p.foreground,
             ),
             ButtonKind::Ghost => (
-                if hot {
-                    hover_fill(p)
-                } else {
-                    Color32::TRANSPARENT
-                },
+                hover_fill(p).gamma_multiply(glow),
                 Color32::TRANSPARENT,
                 if hot { p.foreground } else { p.foreground_muted },
             ),
             ButtonKind::Danger => (
-                if hot {
-                    p.status_danger.gamma_multiply(0.14)
-                } else {
-                    Color32::TRANSPARENT
-                },
-                if hot {
-                    p.status_danger.gamma_multiply(0.5)
-                } else {
-                    p.border_accent
-                },
+                p.status_danger.gamma_multiply(0.14 * glow),
+                p.border_accent.lerp_to_gamma(p.status_danger.gamma_multiply(0.5), glow),
                 p.status_danger,
             ),
         };
@@ -724,10 +824,14 @@ impl<'a> TextButton<'a> {
         );
         paint_focus_ring(ui, p, rect, &resp);
         let mut x = rect.left() + pad;
-        if let Some(icon) = self.icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, rect.center().y), 14.0, text);
-            x += icon_w;
+        let mark = Pos2::new(x + 7.0, rect.center().y);
+        if self.busy {
+            paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
+            ui.ctx().request_repaint_after(super::spinner_pace(ui.ctx()));
+        } else if let Some(icon) = self.icon {
+            paint_icon(ui, icon, mark, 14.0, text);
         }
+        x += icon_w;
         let y = row_galley_top(ui.painter(), rect.center().y, &galley);
         ui.painter()
             .galley_with_override_text_color(Pos2::new(x, y), galley, text);
@@ -786,11 +890,21 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     resp
 }
 
+/// Paints the hover fill of the row or button `id`. It shows at once, and fades when the pointer
+/// has left.
+pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadius, hot: bool) {
+    let glow = motion::hover(id, hot);
+    if glow > 0.0 {
+        ui.painter().rect_filled(rect, radius, hover_fill(p).gamma_multiply(glow));
+    }
+}
+
 /// Paints a horizontal fill bar for a `0.0..=1.0` fraction.
 pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color32) {
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     ui.painter().rect_filled(rect, radius, neutral_fill(p));
-    let fraction = fraction.clamp(0.0, 1.0);
+    let id = ui.scope_id().with(("meter", rect.left() as i32, rect.top() as i32));
+    let fraction = flow::toward(id, fraction.clamp(0.0, 1.0), 0.3 / rect.width().max(1.0));
     if fraction > 0.0 {
         let filled = Vec2::new(
             (rect.width() * fraction).max(rect.height()),
@@ -806,6 +920,8 @@ pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color
 pub struct FieldStyle {
     pub mono: bool,
     pub password: bool,
+    /// Room on the left for what the caller draws there, such as a slash.
+    pub inset: f32,
 }
 
 /// A single-line text field, `width` wide.
@@ -827,7 +943,8 @@ pub fn text_field(
     } else {
         ui_font(Weight::Regular, 13.0)
     };
-    let inner = Rect::from_x_y_ranges(rect.left() + 9.0..=rect.right() - 9.0, rect.y_range());
+    let left = rect.left() + FIELD_PADDING + style.inset;
+    let inner = Rect::from_x_y_ranges(left..=rect.right() - FIELD_PADDING, rect.y_range());
     put_line_edit(ui, p, inner, id, text, hint, font, style.password)
 }
 
@@ -840,7 +957,7 @@ pub fn growing_field(
     hint: &str,
     width: f32,
 ) -> Response {
-    const PAD_X: f32 = 9.0;
+    const PAD_X: f32 = FIELD_PADDING;
     let id = ui.make_persistent_id(id_salt);
     let font = ui_font(Weight::Regular, 13.0);
     let line = message_line(ui, font.size);
@@ -884,6 +1001,19 @@ pub fn search_field(
     hint: &str,
     width: f32,
 ) -> Response {
+    search_field_with_key(ui, p, id_salt, text, hint, width, None)
+}
+
+/// A [`search_field`] that shows, while it is empty and unfocused, the key that focuses it.
+pub fn search_field_with_key(
+    ui: &mut Ui,
+    p: &Palette,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    key: Option<&str>,
+) -> Response {
     let id = ui.make_persistent_id(id_salt);
     let size = Vec2::new(width, ui_row(CONTROL_HEIGHT));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -906,18 +1036,23 @@ pub fn search_field(
             text.clear();
             resp.mark_changed();
         }
+    } else if let Some(key) = key
+        && !resp.has_focus()
+    {
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let slot = rect.shrink2(Vec2::new(6.0, 0.0));
+        let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout));
+        slot.multiply_opacity(0.6);
+        key_cap(&mut slot, p, key);
     }
     resp
 }
 
 fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
-    ui.painter().rect(
-        rect,
-        CONTROL_RADIUS,
-        field_fill(p),
-        field_stroke(ui, p, rect, id),
-        StrokeKind::Inside,
-    );
+    // One after the other, or the translucent border would mix with what is behind the field.
+    ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
+    let stroke = field_stroke(ui, p, rect, id);
+    ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
 }
 
 fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
@@ -1055,9 +1190,9 @@ pub fn select(
             Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
             StrokeKind::Inside,
         );
-    } else if hot {
+    } else {
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
+        paint_hover(ui, p, resp.id, rect, radius, hot);
     }
     let color = if hot || framed {
         style.tint.unwrap_or(p.foreground)
@@ -1220,10 +1355,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let size = Vec2::new(width, ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), hover_fill(p));
-    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
     let cy = rect.center().y;
     let mut left = rect.left() + 8.0;
     let mut right = rect.right() - 8.0;
@@ -1507,6 +1639,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
         StrokeKind::Inside,
     );
     let mut picked = None;
+    let pill = motion::Pill::new(ui, slot.id.with("pill"));
     let mut x = rect.left() + INSET;
     for (((value, label), galley), width) in choices.iter().zip(galleys).zip(widths) {
         let cell = Rect::from_min_size(
@@ -1516,16 +1649,9 @@ pub fn segmented_control<T: Copy + PartialEq>(
         x += width;
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
         let selected = *value == current;
-        if selected {
-            ui.painter().rect_filled(
-                cell,
-                CornerRadius::same(4),
-                if p.dark { p.surface3 } else { p.surface0 },
-            );
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter()
-                .rect_filled(cell, CornerRadius::same(4), hover_fill(p));
-        }
+        let bare = !selected || pill.select(ui, resp.id, cell);
+        let hot = bare && (resp.hovered() || resp.has_focus());
+        paint_hover(ui, p, resp.id, cell, CornerRadius::same(4), hot);
         let pos = cell.center() - galley.size() * 0.5;
         ui.painter().galley(pos, galley, p.foreground);
         resp.widget_info(|| {
@@ -1535,6 +1661,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
             picked = Some(*value);
         }
     }
+    pill.paint(ui, 4, if p.dark { p.surface3 } else { p.surface0 });
     picked
 }
 
@@ -1545,7 +1672,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         *value = !*value;
         resp.mark_changed();
     }
-    let on = ui.ctx().animate_bool(resp.id, *value);
+    let on = flow::presence(resp.id.with("on"), *value);
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
     ui.painter()
@@ -1559,11 +1686,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         );
     }
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, on);
-    let knob = if *value && p.dark {
-        p.accent_foreground
-    } else {
-        Color32::WHITE
-    };
+    let knob = if p.dark { Color32::WHITE.lerp_to_gamma(p.accent_foreground, on) } else { Color32::WHITE };
     ui.painter()
         .circle_filled(Pos2::new(x, rect.center().y), 7.0, knob);
     resp.widget_info(|| {
@@ -1873,7 +1996,7 @@ struct UiGalleyKey {
     color_u32: u32,
     max_width_q: u32,
     ppp_bits: u32,
-    atlas_fill_bits: u32,
+    atlas_resets: u32,
 }
 
 fn fnv1a_str(s: &str) -> u64 {
@@ -1893,13 +2016,39 @@ fn font_family_hash(family: &egui::FontFamily) -> u64 {
     }
 }
 
+type GalleyMap = std::collections::HashMap<UiGalleyKey, (Box<str>, Arc<egui::Galley>), FxBuildHasher>;
+
+/// Laid out texts. What was not looked up since the newer half filled up is dropped.
+#[derive(Default)]
+struct GalleyCache {
+    newer: GalleyMap,
+    older: GalleyMap,
+}
+
+impl GalleyCache {
+    const HALF: usize = 1024;
+
+    fn get(&mut self, key: &UiGalleyKey, text: &str) -> Option<Arc<egui::Galley>> {
+        if let Some((stored, galley)) = self.newer.get(key) {
+            return (stored.as_ref() == text).then(|| Arc::clone(galley));
+        }
+        let (stored, galley) = self.older.remove(key)?;
+        let found = (stored.as_ref() == text).then(|| Arc::clone(&galley));
+        self.insert(*key, stored, galley);
+        found
+    }
+
+    fn insert(&mut self, key: UiGalleyKey, text: Box<str>, galley: Arc<egui::Galley>) {
+        if self.newer.len() >= Self::HALF {
+            std::mem::swap(&mut self.newer, &mut self.older);
+            self.newer.clear();
+        }
+        self.newer.insert(key, (text, galley));
+    }
+}
+
 thread_local! {
-    static UI_GALLEY_CACHE: std::cell::RefCell<
-        std::collections::HashMap<UiGalleyKey, (Box<str>, Arc<egui::Galley>), FxBuildHasher>,
-    > = std::cell::RefCell::new(std::collections::HashMap::with_capacity_and_hasher(
-        512,
-        FxBuildHasher,
-    ));
+    static UI_GALLEY_CACHE: std::cell::RefCell<GalleyCache> = std::cell::RefCell::default();
 }
 
 fn cached_galley(
@@ -1911,7 +2060,7 @@ fn cached_galley(
     max_width: f32,
     build: impl FnOnce(FontId) -> Arc<egui::Galley>,
 ) -> Arc<egui::Galley> {
-    let (ppp_bits, atlas_fill_bits) = frame_render_metrics(painter.ctx());
+    let (ppp_bits, atlas_resets) = frame_render_metrics(painter.ctx());
     let key = UiGalleyKey {
         kind,
         text_hash: fnv1a_str(text),
@@ -1925,24 +2074,13 @@ fn cached_galley(
             u32::MAX
         },
         ppp_bits,
-        atlas_fill_bits,
+        atlas_resets,
     };
-    if let Some(hit) = UI_GALLEY_CACHE.with(|c| {
-        let map = c.borrow();
-        map.get(&key)
-            .filter(|(stored, _)| stored.as_ref() == text)
-            .map(|(_, g)| Arc::clone(g))
-    }) {
+    if let Some(hit) = UI_GALLEY_CACHE.with_borrow_mut(|cache| cache.get(&key, text)) {
         return hit;
     }
     let galley = build(font_id);
-    UI_GALLEY_CACHE.with(|c| {
-        let mut map = c.borrow_mut();
-        if map.len() >= 2048 {
-            map.clear();
-        }
-        map.insert(key, (text.into(), Arc::clone(&galley)));
-    });
+    UI_GALLEY_CACHE.with_borrow_mut(|cache| cache.insert(key, text.into(), Arc::clone(&galley)));
     galley
 }
 
@@ -2036,18 +2174,22 @@ pub fn wrapped_galley(
 ) -> Arc<egui::Galley> {
     let painter = ui.painter();
     cached_galley(painter, 1, text, font_id, color, width, |fid| {
-        let mut job = egui::text::LayoutJob::single_section(
-            text.to_owned(),
-            egui::TextFormat {
-                line_height: Some(crate::markdown::line_height(fid.size, 1.4)),
-                font_id: fid,
-                color,
-                ..Default::default()
-            },
-        );
-        job.wrap.max_width = width;
-        painter.layout_job(job)
+        painter.layout_job(wrapped_job(text, fid, color, width))
     })
+}
+
+fn wrapped_job(text: &str, font_id: FontId, color: Color32, width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            line_height: Some(crate::markdown::line_height(font_id.size, 1.4)),
+            font_id,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = width;
+    job
 }
 
 /// Height of a line in a [`message_editor`], where rows are whole pixels tall.
@@ -2081,8 +2223,9 @@ pub fn message_editor(
     }
     let under_caret = ui.painter().add(egui::Shape::Noop);
     let color = p.foreground;
+    // egui keeps the layout while it is in use. The cache would keep one per keystroke.
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
-        wrapped_galley(ui, text.as_str(), font.clone(), color, width)
+        ui.painter().layout_job(wrapped_job(text.as_str(), font.clone(), color, width))
     };
     let resp = ui.add(
         egui::TextEdit::multiline(text)
@@ -2198,9 +2341,15 @@ pub fn empty_state(
     clicked
 }
 
+/// Smooth `0.0..=1.0` pulse phase for active warning indicators.
+pub fn pulse_phase(anim_time: f64) -> f32 {
+    ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
+}
+
 /// Pulses between two tints for the label of a running tool call.
 pub fn shimmer_color(base: Color32, bright: Color32, anim_time: f64) -> Color32 {
     crate::render_cache::mark_dynamic_animation();
+    ANIMATED.set(true);
     let phase = ((anim_time * 2.2).sin() * 0.5 + 0.5) as f32;
     base.lerp_to_gamma(bright, phase)
 }
@@ -2231,6 +2380,7 @@ pub fn paint_shimmer_text(
     let galley = Arc::new(galley);
     let top = row_galley_top(painter, at.y, &galley);
     let pos = Pos2::new(at.x, top);
+    keep_animating(painter, Rect::from_min_size(pos, size));
     let idx = painter.add(egui::epaint::TextShape::new(pos, galley, base));
     crate::render_cache::record_shimmer_text(painter, idx, pos, &base_galley, base, bright);
 }
@@ -2676,7 +2826,7 @@ mod tests {
                     let place = || egui::UiBuilder::new().max_rect(row);
                     for (text, hint) in [("x", ""), ("", "x")] {
                         for mono in [false, true] {
-                            let style = FieldStyle { mono, password: false };
+                            let style = FieldStyle { mono, ..Default::default() };
                             text_field(&mut ui.new_child(place()), &p, (text, mono), &mut text.to_owned(), hint, 90.0, style);
                         }
                         growing_field(&mut ui.new_child(place()), &p, text, &mut text.to_owned(), hint, 90.0);

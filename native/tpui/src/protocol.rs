@@ -4,13 +4,67 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+/// What a workspace goes by in the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceNames {
+    #[default]
+    Title,
+    /// The title where there is no branch.
+    Branch,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerFeatures {
     #[serde(default)]
     pub provider_switching: bool,
     #[serde(default)]
     pub agent_message_queue: bool,
+    #[serde(default)]
+    pub agent_history_search: bool,
+    #[serde(default)]
+    pub agent_background_work: bool,
+    #[serde(default)]
+    pub agent_background_work_stop: bool,
+    #[serde(default)]
+    pub workspace_archive_undo: bool,
+}
+
+/// The settings of the daemon that this window shows. One that is missing is not offered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DaemonConfig {
+    pub git: Option<GitSettings>,
+    pub tools: Option<ToolSettings>,
+    pub auto_archive_after_merge: Option<bool>,
+    pub idle_runtime_cleanup: Option<bool>,
+    pub resume_on_startup: Option<bool>,
+    pub resume_prompt: Option<String>,
+    pub append_system_prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GitSettings {
+    pub use_ugit: Option<bool>,
+}
+
+/// The tools that Paseo and its plugins give to agents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolSettings {
+    pub enabled: Option<bool>,
+    pub groups: ToolGroups,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolGroups {
+    pub orchestration: Option<bool>,
+    pub schedules: Option<bool>,
+    pub change_requests: Option<bool>,
+    pub browser: Option<bool>,
 }
 
 /// Server info delivered upon successful `hello` handshake.
@@ -55,7 +109,9 @@ pub struct ProjectDescriptor {
 impl ProjectDescriptor {
     /// Whether worktrees can be made of it, as far as the daemon says.
     pub fn is_git(&self) -> bool {
-        self.project_kind.as_deref().is_none_or(|kind| kind == "git")
+        self.project_kind
+            .as_deref()
+            .is_none_or(|kind| kind == "git")
     }
 
     pub fn effective_name(&self) -> &str {
@@ -153,9 +209,194 @@ pub struct WorkspaceDescriptor {
     pub diff_stat: Option<WorkspaceDiffStat>,
     #[serde(default)]
     pub project: Option<ProjectPlacement>,
+    /// Passed on to plugins as it came.
+    #[serde(default)]
+    pub git_runtime: Option<Value>,
+    /// The forge that has the pull request. Daemons that leave it out only know GitHub.
+    #[serde(default)]
+    pub forge: Option<String>,
+    /// What any forge reports about the branch, in spite of its name.
+    #[serde(default)]
+    pub github_runtime: Option<ForgeRuntime>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeRuntime {
+    #[serde(default)]
+    pub pull_request: Option<Box<PullRequest>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequest {
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub base_ref_name: String,
+    #[serde(default)]
+    pub head_ref_name: String,
+    #[serde(default)]
+    pub is_merged: bool,
+    #[serde(default)]
+    pub is_draft: Option<bool>,
+    #[serde(default)]
+    pub mergeable: Option<String>,
+    #[serde(default)]
+    pub checks: Option<Vec<PullRequestCheck>>,
+    /// All checks in one word, the only report of forges that do not list them.
+    #[serde(default)]
+    pub checks_status: Option<String>,
+    #[serde(default)]
+    pub review_decision: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestCheck {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub duration: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullRequestState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+impl PullRequestState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "Draft",
+            Self::Open => "Open",
+            Self::Merged => "Merged",
+            Self::Closed => "Closed",
+        }
+    }
+
+    pub const fn is_unfinished(self) -> bool {
+        matches!(self, Self::Draft | Self::Open)
+    }
+}
+
+/// How many checks of a pull request ended or still run. Skipped and cancelled ones do not count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckTally {
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
+}
+
+impl PullRequest {
+    pub fn state(&self) -> PullRequestState {
+        match self.state.to_ascii_lowercase().as_str() {
+            _ if self.is_merged => PullRequestState::Merged,
+            "merged" => PullRequestState::Merged,
+            "open" | "opened" if self.is_draft == Some(true) => PullRequestState::Draft,
+            "open" | "opened" => PullRequestState::Open,
+            _ => PullRequestState::Closed,
+        }
+    }
+
+    fn is_merge_request(&self) -> bool {
+        self.url.contains("/merge_requests/")
+    }
+
+    pub fn noun(&self) -> &'static str {
+        if self.is_merge_request() {
+            "Merge request"
+        } else {
+            "Pull request"
+        }
+    }
+
+    /// The number the forge gave it, which older daemons only have in the link.
+    fn number(&self) -> Option<u64> {
+        let from_link = || {
+            let (_, rest) = ["/pull/", "/pulls/", "/merge_requests/"]
+                .iter()
+                .find_map(|s| self.url.split_once(s))?;
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        };
+        self.number.or_else(from_link)
+    }
+
+    /// `#12`, or `!12` on GitLab.
+    pub fn name(&self) -> String {
+        let sign = if self.is_merge_request() { '!' } else { '#' };
+        self.number().map_or_else(
+            || self.noun().to_owned(),
+            |number| format!("{sign}{number}"),
+        )
+    }
+
+    pub fn tally(&self) -> CheckTally {
+        let mut tally = CheckTally::default();
+        let single = self.checks_status.as_deref().unwrap_or_default();
+        let listed = self.checks.as_deref().unwrap_or_default();
+        let each = listed.iter().map(|check| check.status.as_str());
+        let one = std::iter::once(single).filter(|_| listed.is_empty());
+        for status in each.chain(one) {
+            match status {
+                "success" => tally.passed += 1,
+                "failure" => tally.failed += 1,
+                "skipped" | "cancelled" | "none" | "" => {}
+                _ => tally.running += 1,
+            }
+        }
+        tally
+    }
+
+    /// The checks, with what needs a look first.
+    pub fn sorted_checks(&self) -> Vec<&PullRequestCheck> {
+        let mut checks: Vec<_> = self.checks.iter().flatten().collect();
+        checks.sort_by_key(|check| match check.status.as_str() {
+            "failure" => 0,
+            "success" => 2,
+            "skipped" | "cancelled" => 3,
+            _ => 1,
+        });
+        checks
+    }
 }
 
 impl WorkspaceDescriptor {
+    pub fn pull_request(&self) -> Option<&PullRequest> {
+        self.github_runtime
+            .as_ref()?
+            .pull_request
+            .as_deref()
+            .filter(|pull| !pull.url.is_empty())
+    }
+
+    pub fn forge_name(&self) -> &str {
+        match self.forge.as_deref().filter(|forge| !forge.is_empty()) {
+            None | Some("github") => "GitHub",
+            Some("gitlab") => "GitLab",
+            Some("gitea") => "Gitea",
+            Some("forgejo") => "Forgejo",
+            Some("codeberg") => "Codeberg",
+            Some(_) => "the web",
+        }
+    }
+
     pub fn directory(&self) -> &str {
         self.workspace_directory
             .as_deref()
@@ -165,20 +406,43 @@ impl WorkspaceDescriptor {
     }
 
     pub fn display_name(&self) -> &str {
-        if let Some(t) = self.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(t) = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return t;
         }
         let name = self.name.trim();
         if !name.is_empty() {
             return name;
         }
-        if let Some(b) = self.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(b) = self
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return b;
         }
         self.directory()
             .rsplit('/')
             .find(|s| !s.is_empty())
             .unwrap_or(&self.id)
+    }
+
+    /// What the sidebar calls this workspace.
+    pub fn sidebar_name(&self, names: WorkspaceNames) -> &str {
+        let branch = self
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match names {
+            WorkspaceNames::Branch => branch.unwrap_or_else(|| self.display_name()),
+            WorkspaceNames::Title => self.display_name(),
+        }
     }
 
     /// Whether this is the project's own checkout, which every project has under the same name.
@@ -206,10 +470,14 @@ impl WorkspaceDescriptor {
 
     /// Whether a filter in lower case finds this workspace by name, project or branch.
     pub fn matches(&self, query: &str) -> bool {
-        [Some(self.display_name()), Some(self.effective_project_name()), self.branch.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|text| text.to_ascii_lowercase().contains(query))
+        [
+            Some(self.display_name()),
+            Some(self.effective_project_name()),
+            self.branch.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|text| text.to_ascii_lowercase().contains(query))
     }
 
     /// The branch, when it adds something to the name.
@@ -223,8 +491,16 @@ impl WorkspaceDescriptor {
         self.project_custom_name
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.project_display_name.as_deref().filter(|s| !s.trim().is_empty()))
-            .or_else(|| self.project.as_ref().and_then(ProjectPlacement::effective_name))
+            .or_else(|| {
+                self.project_display_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                self.project
+                    .as_ref()
+                    .and_then(ProjectPlacement::effective_name)
+            })
             .or_else(|| {
                 self.project_root_path
                     .as_deref()
@@ -253,8 +529,10 @@ impl WorkspaceDescriptor {
     }
 }
 
-fn is_main_name(name: &str) -> bool {
-    ["main", "master"].iter().any(|main| name.eq_ignore_ascii_case(main))
+pub fn is_main_name(name: &str) -> bool {
+    ["main", "master"]
+        .iter()
+        .any(|main| name.eq_ignore_ascii_case(main))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -299,7 +577,11 @@ impl From<RawChoice> for AgentMode {
             Some(label) => sentence_label(label, false),
             None => sentence_label(&raw.id, true),
         };
-        Self { id: raw.id, label, description: raw.description }
+        Self {
+            id: raw.id,
+            label,
+            description: raw.description,
+        }
     }
 }
 
@@ -320,8 +602,10 @@ impl From<RawChoice> for ThinkingOption {
 /// A thinking level's label or id as a name. Providers send `xhigh`, `high` and `Extra High`.
 /// Port of `formatThinkingOptionLabel` in `src/agent-controls/labels.ts`.
 pub fn thinking_label(raw: &str) -> String {
-    let compact: String =
-        raw.chars().filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).collect();
+    let compact: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-'))
+        .collect();
     if compact.eq_ignore_ascii_case("xhigh") || compact.eq_ignore_ascii_case("extrahigh") {
         return "Extra high".to_owned();
     }
@@ -372,12 +656,18 @@ pub struct AgentModelDefinition {
 
 impl AgentModelDefinition {
     pub fn name(&self) -> &str {
-        if self.label.is_empty() { &self.id } else { &self.label }
+        if self.label.is_empty() {
+            &self.id
+        } else {
+            &self.label
+        }
     }
 
     /// What tells models with the same name apart: the service in front of the id, or all of it.
     pub fn source(&self) -> &str {
-        self.id.split_once('/').map_or(&self.id, |(service, _)| service)
+        self.id
+            .split_once('/')
+            .map_or(&self.id, |(service, _)| service)
     }
 }
 
@@ -444,22 +734,60 @@ impl AgentPermissionRequest {
     /// The tool call that waits for the answer, where the provider names it.
     pub fn call_id(&self) -> Option<&str> {
         let metadata = self.metadata.as_ref()?;
-        ["toolUseId", "itemId", "callID"].iter().find_map(|key| metadata.get(key)?.as_str())
+        ["toolUseId", "itemId", "callID"]
+            .iter()
+            .find_map(|key| metadata.get(key)?.as_str())
     }
 
     /// The plan that a request asks to approve, as markdown.
     pub fn plan(&self) -> Option<&str> {
-        let kept = self.metadata.as_ref().and_then(|metadata| metadata.get("planText")?.as_str());
+        let kept = self
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("planText")?.as_str());
         let given = || self.input.as_ref()?.get("plan")?.as_str();
-        kept.or_else(given).filter(|plan| self.kind == "plan" && !plan.trim().is_empty())
+        kept.or_else(given)
+            .filter(|plan| self.kind == "plan" && !plan.trim().is_empty())
     }
 
     /// The questions of a request that asks some. `None` for other requests, and for a list this
     /// version cannot read.
     pub fn questions(&self) -> Option<Vec<Question>> {
-        let list = self.input.as_ref()?.get("questions").filter(|_| self.kind == "question")?;
+        let list = self
+            .input
+            .as_ref()?
+            .get("questions")
+            .filter(|_| self.kind == "question")?;
         let questions = Vec::<Question>::deserialize(list).ok()?;
         (!questions.is_empty()).then_some(questions)
+    }
+
+    /// The approval answer for YOLO mode, or `None` for requests that ask a question or offer no
+    /// allow action.
+    pub fn auto_approve_answer(&self) -> Option<PermissionAnswer> {
+        if self.kind == "question" {
+            return None;
+        }
+        match self
+            .actions
+            .as_deref()
+            .filter(|actions| !actions.is_empty())
+        {
+            Some(actions) => {
+                let allow = actions
+                    .iter()
+                    .find(|a| a.behavior == "allow" && a.variant.as_deref() == Some("primary"))
+                    .or_else(|| actions.iter().find(|a| a.behavior == "allow"))?;
+                Some(PermissionAnswer::Allow {
+                    action_id: Some(allow.id.clone()),
+                    updated_input: None,
+                })
+            }
+            None => Some(PermissionAnswer::Allow {
+                action_id: None,
+                updated_input: None,
+            }),
+        }
     }
 }
 
@@ -509,9 +837,15 @@ impl PermissionAnswer {
     /// The answer of a plain button. Everything but "allow" denies.
     pub fn from_behavior(behavior: &str, action_id: Option<String>) -> Self {
         if behavior == "allow" {
-            Self::Allow { action_id, updated_input: None }
+            Self::Allow {
+                action_id,
+                updated_input: None,
+            }
         } else {
-            Self::Deny { action_id, message: None }
+            Self::Deny {
+                action_id,
+                message: None,
+            }
         }
     }
 
@@ -525,8 +859,14 @@ impl PermissionAnswer {
             response["selectedActionId"] = json!(action_id);
         }
         match self {
-            Self::Allow { updated_input: Some(input), .. } => response["updatedInput"] = input.clone(),
-            Self::Deny { message: Some(message), .. } => response["message"] = json!(message),
+            Self::Allow {
+                updated_input: Some(input),
+                ..
+            } => response["updatedInput"] = input.clone(),
+            Self::Deny {
+                message: Some(message),
+                ..
+            } => response["message"] = json!(message),
             _ => {}
         }
         response
@@ -577,6 +917,9 @@ pub struct AgentSnapshot {
     pub status: String, // "initializing" | "idle" | "running" | "error" | "closed"
     #[serde(default)]
     pub background_work: Option<BackgroundWorkSummary>,
+    /// Background tasks and other agents it waits to hear from. Absent from older daemons.
+    #[serde(default)]
+    pub waiting_on: Option<usize>,
     #[serde(default)]
     pub current_mode_id: Option<String>,
     #[serde(default)]
@@ -615,10 +958,73 @@ pub struct BackgroundWorkSummary {
     pub running_count: Option<usize>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundWorkItem {
+    pub id: String,
+    /// `shell`, `monitor` or something newer.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub can_stop: bool,
+    #[serde(default)]
+    pub stop_token: Option<String>,
+}
+
+/// Something a plugin tells the user.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginNotification {
+    pub plugin_id: String,
+    pub notification_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub open: Option<PluginNotificationTarget>,
+    /// The daemon picked this window to show it on the desktop.
+    #[serde(default)]
+    pub should_notify: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PluginNotificationTarget {
+    Agent {
+        agent_id: String,
+    },
+    Workspace {
+        workspace_id: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// Why an agent wants the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttentionReason {
+    Finished,
+    Error,
+    Permission,
+}
+
 impl AgentSnapshot {
     /// How many background tasks run.
     pub fn background_tasks(&self) -> usize {
-        self.background_work.map_or(0, |work| work.running_count.unwrap_or(work.count))
+        self.background_work
+            .map_or(0, |work| work.running_count.unwrap_or(work.count))
     }
 
     pub fn display_title(&self) -> &str {
@@ -651,11 +1057,21 @@ impl AgentSnapshot {
             .is_some_and(|p| !p.is_empty())
     }
 
+    /// Whether the agent stopped and neither runs anything in the background nor waits for anything.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "idle" | "error" | "closed")
+            && !self.has_pending_permissions()
+            && self.background_work.is_none_or(|work| work.count == 0)
+            && self.waiting_on.unwrap_or(0) == 0
+    }
+
     pub fn agent_status(&self) -> AgentStatus {
         if self.has_pending_permissions() {
             AgentStatus::NeedsInput
         } else if self.is_running() {
             AgentStatus::Running
+        } else if self.status != "closed" && self.last_error.as_deref().is_some_and(is_rate_limit_error) {
+            AgentStatus::RateLimited
         } else if self.status == "error" {
             AgentStatus::Failed
         } else if self.requires_attention.unwrap_or(false) {
@@ -666,6 +1082,18 @@ impl AgentSnapshot {
     }
 }
 
+pub(crate) fn is_rate_limit_error(error: &str) -> bool {
+    let error = error.to_lowercase().replace('’', "'");
+    [
+        "rate limit", "rate_limit", "usage_limit_reached", "usage limit has been reached",
+        "hit your usage limit", "hit your limit", "reached your usage limit", "quota exceeded",
+        "quota exhausted", "quota reached", "exhausted your quota", "too many requests",
+        "resource_exhausted",
+    ]
+    .iter()
+    .any(|phrase| error.contains(phrase))
+}
+
 /// What the mark of an agent shows, in the order lists sort by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentStatus {
@@ -673,6 +1101,7 @@ pub enum AgentStatus {
     NeedsInput,
     Running,
     Failed,
+    RateLimited,
     /// Finished, and nobody has looked at it since.
     Unread,
     Idle,
@@ -749,9 +1178,27 @@ impl From<Value> for ToolInput {
 
 fn brief_input(input: &Value) -> String {
     const TELLING: [&str; 21] = [
-        "title", "name", "summary", "description", "caption", "query", "prompt", "initialPrompt",
-        "message", "url", "scriptName", "keys", "text", "command", "file_path", "filename", "path",
-        "code", "function", "agentId", "workspaceId",
+        "title",
+        "name",
+        "summary",
+        "description",
+        "caption",
+        "query",
+        "prompt",
+        "initialPrompt",
+        "message",
+        "url",
+        "scriptName",
+        "keys",
+        "text",
+        "command",
+        "file_path",
+        "filename",
+        "path",
+        "code",
+        "function",
+        "agentId",
+        "workspaceId",
     ];
     let Value::Object(fields) = input else {
         return input.as_str().unwrap_or_default().to_owned();
@@ -763,14 +1210,22 @@ fn brief_input(input: &Value) -> String {
     if let Some(text) = TELLING.iter().find_map(|key| text(fields.get(*key)?)) {
         return text;
     }
-    let mut shown: Vec<_> = fields.iter().filter_map(|(key, value)| Some((key, text(value)?))).collect();
+    let mut shown: Vec<_> = fields
+        .iter()
+        .filter_map(|(key, value)| Some((key, text(value)?)))
+        .collect();
     if shown.is_empty() {
-        let plain = fields.iter().filter(|(_, value)| value.is_number() || value.is_boolean());
+        let plain = fields
+            .iter()
+            .filter(|(_, value)| value.is_number() || value.is_boolean());
         shown = plain.map(|(key, value)| (key, value.to_string())).collect();
     } else if let [(_, only)] = shown.as_slice() {
         return only.clone();
     }
-    let pairs: Vec<_> = shown.iter().map(|(key, text)| format!("{key}: {text}")).collect();
+    let pairs: Vec<_> = shown
+        .iter()
+        .map(|(key, text)| format!("{key}: {text}"))
+        .collect();
     pairs.join(", ")
 }
 
@@ -804,7 +1259,11 @@ fn readable(value: &Value) -> String {
                     Value::String(text) => text.clone(),
                     other => format!("{other:#}"),
                 };
-                let gap = if text.contains('\n') && value.is_string() { '\n' } else { ' ' };
+                let gap = if text.contains('\n') && value.is_string() {
+                    '\n'
+                } else {
+                    ' '
+                };
                 format!("{key}:{gap}{text}")
             };
             fields.iter().map(line).collect::<Vec<_>>().join("\n")
@@ -1002,7 +1461,12 @@ pub struct ProviderSubagentDescriptor {
 
 impl ProviderSubagentDescriptor {
     pub fn display_title(&self) -> &str {
-        if let Some(title) = self.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(title) = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return title;
         }
         if let Some(desc) = self
@@ -1022,6 +1486,10 @@ impl ProviderSubagentDescriptor {
             "failed" => AgentStatus::Failed,
             _ => AgentStatus::Idle,
         }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "completed" | "failed" | "canceled")
     }
 
     pub fn is_archived(&self) -> bool {
@@ -1089,6 +1557,7 @@ pub struct DiffHunk {
 pub struct ParsedDiffFile {
     #[serde(default)]
     pub path: String,
+    /// `binary` and `too_large` files have no lines, and those of a `LOADING` one are on their way.
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
@@ -1103,6 +1572,14 @@ pub struct ParsedDiffFile {
     pub is_binary: bool,
     #[serde(default)]
     pub hunks: Vec<DiffHunk>,
+}
+
+impl ParsedDiffFile {
+    pub const LOADING: &str = "loading";
+
+    pub fn is_loading(&self) -> bool {
+        self.status.as_deref() == Some(Self::LOADING)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1251,15 +1728,29 @@ impl ScheduleSummary {
     }
 
     pub fn display_title(&self) -> String {
-        if let Some(name) = self.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return name.to_owned();
         }
         if let ScheduleTarget::NewAgent { config } = &self.target
-            && let Some(title) = config.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(title) = config
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             return title.to_owned();
         }
-        if let Some(first_line) = self.prompt.lines().map(str::trim).find(|line| !line.is_empty()) {
+        if let Some(first_line) = self
+            .prompt
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+        {
             return first_line.to_owned();
         }
         if self.is_heartbeat() {
@@ -1275,12 +1766,16 @@ pub fn build_hello(client_id: &str, password: Option<&str>) -> String {
     let mut msg = json!({
         "type": "hello",
         "clientId": client_id,
-        "clientType": "cli",
+        "clientType": if cfg!(any(target_os = "ios", target_os = "android")) { "mobile" } else { "cli" },
         "protocolVersion": 1,
         "appVersion": env!("CARGO_PKG_VERSION"),
         "clientInfo": {
             "name": "tpui",
-            "platform": if cfg!(target_os = "macos") {
+            "platform": if cfg!(target_os = "ios") {
+                "ios"
+            } else if cfg!(target_os = "android") {
+                "android"
+            } else if cfg!(target_os = "macos") {
                 "macos"
             } else if cfg!(windows) {
                 "windows"
@@ -1321,10 +1816,13 @@ pub fn wrap_session(message: Value) -> String {
     .to_string()
 }
 
-pub fn build_set_event_subscriptions(request_id: &str) -> String {
+/// `alerts` says whether this window can tell the user what an agent wants. The daemon tells their
+/// phone otherwise.
+pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
     wrap_session(json!({
         "type": "session.events.set_subscription.request",
         "requestId": request_id,
+        "notifications": alerts,
         "events": [
             "providers_snapshot_update",
             "agent_attention_required",
@@ -1332,11 +1830,26 @@ pub fn build_set_event_subscriptions(request_id: &str) -> String {
             "agent_permission_resolved",
             "checkout_status_update",
             "agent.provider_subagents.update",
+            "agent.background_work.update",
             "status.server_info",
+            "status.daemon_config_changed",
             "status.plugin_catalog_changed",
             "status.plugin_settings_changed",
             "plugin.notification"
         ]
+    }))
+}
+
+/// Tells the daemon what the user looks at and when they were last there, from which it works out
+/// where to report that an agent wants something.
+pub fn build_heartbeat(agent_id: Option<&str>, focused: bool, active_at: &str) -> String {
+    wrap_session(json!({
+        "type": "client_heartbeat",
+        "deviceType": "web",
+        "focusedAgentId": agent_id,
+        "focusedTerminalId": null,
+        "lastActivityAt": active_at,
+        "appVisible": focused,
     }))
 }
 
@@ -1516,6 +2029,43 @@ pub fn build_fetch_timeline(
     wrap_session(msg)
 }
 
+/// Asks for the last `limit` entries, or the first ones behind `after`, without completing turns.
+pub fn build_read_history(
+    request_id: &str,
+    agent_id: &str,
+    after: Option<&TimelineCursor>,
+    limit: u32,
+) -> String {
+    let mut msg = json!({
+        "type": "fetch_agent_timeline_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "direction": "tail",
+        "limit": limit,
+        "projection": "projected"
+    });
+    if let Some(after) = after {
+        msg["direction"] = json!("after");
+        msg["cursor"] = json!(after);
+    }
+    wrap_session(msg)
+}
+
+/// Asks for a page of the archived agents, those last active first.
+pub fn build_fetch_archived_agents(request_id: &str, cursor: Option<&str>) -> String {
+    let mut page = json!({ "limit": 200 });
+    if let Some(cursor) = cursor {
+        page["cursor"] = json!(cursor);
+    }
+    wrap_session(json!({
+        "type": "fetch_agent_history_request",
+        "requestId": request_id,
+        "filter": { "includeArchived": true, "archivedOnly": true },
+        "sort": [{ "key": "updated_at", "direction": "desc" }],
+        "page": page
+    }))
+}
+
 pub fn build_release_subscription(request_id: &str, subscription_id: &str) -> String {
     wrap_session(json!({
         "type": "subscription.release.request",
@@ -1586,6 +2136,11 @@ pub fn build_send_message(
         "messageId": client_message_id,
         "activeTurnBehavior": active_turn_behavior
     });
+    add_images(&mut msg, images);
+    wrap_session(msg)
+}
+
+fn add_images(msg: &mut Value, images: &[(String, String)]) {
     if !images.is_empty() {
         let arr: Vec<Value> = images
             .iter()
@@ -1593,7 +2148,6 @@ pub fn build_send_message(
             .collect();
         msg["images"] = Value::Array(arr);
     }
-    wrap_session(msg)
 }
 
 #[derive(Clone, Debug)]
@@ -1627,14 +2181,7 @@ pub fn build_switch_provider(request_id: &str, params: &SwitchProviderParams) ->
     if let Some(ref thinking) = params.thinking_option_id {
         msg["thinkingOptionId"] = json!(thinking);
     }
-    if !params.images.is_empty() {
-        let arr: Vec<Value> = params
-            .images
-            .iter()
-            .map(|(data, mime)| json!({ "data": data, "mimeType": mime }))
-            .collect();
-        msg["images"] = Value::Array(arr);
-    }
+    add_images(&mut msg, &params.images);
     if params.queue_if_running {
         msg["activeTurnBehavior"] = json!("queue");
     }
@@ -1655,21 +2202,27 @@ pub fn build_get_daemon_config(request_id: &str) -> String {
     }))
 }
 
-pub fn build_set_daemon_git_use_ugit(request_id: &str, use_ugit: bool) -> String {
+/// Changes the settings of the daemon that are in `patch`.
+pub fn build_set_daemon_config(request_id: &str, patch: &Value) -> String {
     wrap_session(json!({
         "type": "set_daemon_config_request",
         "requestId": request_id,
-        "config": {
-            "git": {
-                "useUgit": use_ugit
-            }
-        }
+        "config": patch,
     }))
 }
 
 pub fn build_cancel_agent(request_id: &str, agent_id: &str) -> String {
     wrap_session(json!({
         "type": "cancel_agent_request",
+        "requestId": request_id,
+        "agentId": agent_id
+    }))
+}
+
+/// Starts the agent's process anew, which reads its transcript again.
+pub fn build_reload_agent(request_id: &str, agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "refresh_agent_request",
         "requestId": request_id,
         "agentId": agent_id
     }))
@@ -1701,6 +2254,7 @@ pub struct CreateAgentParams {
     pub thinking_option_id: Option<String>,
     pub subscription_account_id: Option<String>,
     pub initial_prompt: Option<String>,
+    pub images: Vec<(String, String)>,
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
@@ -1738,6 +2292,7 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     {
         msg["initialPrompt"] = json!(prompt);
     }
+    add_images(&mut msg, &params.images);
     wrap_session(msg)
 }
 
@@ -1850,7 +2405,10 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
                 s["refName"] = json!(r);
             }
             if *action == WorktreeAction::BranchOff
-                && let Some(b) = branch_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(b) = branch_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
             {
                 s["branchName"] = json!(b);
             }
@@ -1865,7 +2423,12 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
         "subscribe": true,
         "source": source,
     });
-    if let Some(title) = params.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(title) = params
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         msg["title"] = json!(title);
     }
     if let Some(ref ag) = params.agent {
@@ -1894,6 +2457,7 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
             agent_obj["initialPrompt"] = json!(prompt);
             msg["firstAgentContext"] = json!({ "prompt": prompt });
         }
+        add_images(&mut agent_obj, &ag.images);
         msg["agent"] = agent_obj;
     }
     wrap_session(msg)
@@ -1907,11 +2471,7 @@ pub fn build_project_add(request_id: &str, cwd: &str) -> String {
     }))
 }
 
-pub fn build_project_create_directory(
-    request_id: &str,
-    parent_path: &str,
-    name: &str,
-) -> String {
+pub fn build_project_create_directory(request_id: &str, parent_path: &str, name: &str) -> String {
     wrap_session(json!({
         "type": "project.create_directory.request",
         "requestId": request_id,
@@ -1970,6 +2530,46 @@ pub fn build_branch_suggestions(request_id: &str, cwd: &str, query: &str) -> Str
         msg["query"] = json!(query);
     }
     wrap_session(msg)
+}
+
+pub const DICTATION_AUDIO_FORMAT: &str = "audio/pcm;rate=16000;bits=16";
+
+pub fn build_dictation_stream_start(dictation_id: &str, format: &str) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_start",
+        "dictationId": dictation_id,
+        "format": format,
+    }))
+}
+
+pub fn build_dictation_stream_chunk(
+    dictation_id: &str,
+    seq: u32,
+    audio_base64: &str,
+    format: &str,
+) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_chunk",
+        "dictationId": dictation_id,
+        "seq": seq,
+        "audio": audio_base64,
+        "format": format,
+    }))
+}
+
+pub fn build_dictation_stream_finish(dictation_id: &str, final_seq: u32) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_finish",
+        "dictationId": dictation_id,
+        "finalSeq": final_seq,
+    }))
+}
+
+pub fn build_dictation_stream_cancel(dictation_id: &str) -> String {
+    wrap_session(json!({
+        "type": "dictation_stream_cancel",
+        "dictationId": dictation_id,
+    }))
 }
 
 pub fn build_set_model(request_id: &str, agent_id: &str, model_id: Option<&str>) -> String {
@@ -2042,12 +2642,17 @@ pub fn build_file_explorer_read(request_id: &str, cwd: &str, path: &str) -> Stri
     }))
 }
 
-pub fn build_checkout_diff(request_id: &str, cwd: &str) -> String {
+/// Asks for the uncommitted changes in `cwd` as the frames that [`crate::diff_stream`] reads.
+/// Without `highlight: false` the daemon spends seconds on syntax colours, which are not used here.
+pub fn build_subscribe_diff(request_id: &str, cwd: &str, ignore_whitespace: bool) -> String {
     wrap_session(json!({
-        "type": "checkout.diff.get.request",
+        "type": "diff.subscribe.request",
         "requestId": request_id,
         "cwd": cwd,
-        "compare": { "mode": "uncommitted" }
+        "base": { "kind": "rev", "rev": "HEAD" },
+        "head": { "kind": "worktree" },
+        "ignoreWhitespace": ignore_whitespace,
+        "highlight": false
     }))
 }
 
@@ -2144,14 +2749,33 @@ mod tests {
     #[test]
     fn modes_and_thinking_levels_read_as_names() {
         let mode = |value: Value| serde_json::from_value::<AgentMode>(value).unwrap().label;
-        assert_eq!(mode(json!({"id": "auto", "label": "Default Permissions"})), "Default permissions");
-        assert_eq!(mode(json!({"id": "auto-review", "label": "Auto-review"})), "Auto-review");
+        assert_eq!(
+            mode(json!({"id": "auto", "label": "Default Permissions"})),
+            "Default permissions"
+        );
+        assert_eq!(
+            mode(json!({"id": "auto-review", "label": "Auto-review"})),
+            "Auto-review"
+        );
         assert_eq!(mode(json!({"id": "full-access"})), "Full access");
-        assert_eq!(mode(json!({"id": "bypassPermissions"})), "Bypass permissions");
-        let level = |value: Value| serde_json::from_value::<ThinkingOption>(value).unwrap().label;
+        assert_eq!(
+            mode(json!({"id": "bypassPermissions"})),
+            "Bypass permissions"
+        );
+        let level = |value: Value| {
+            serde_json::from_value::<ThinkingOption>(value)
+                .unwrap()
+                .label
+        };
         assert_eq!(level(json!({"id": "high", "label": "high"})), "High");
-        assert_eq!(level(json!({"id": "xhigh", "label": "xhigh"})), "Extra high");
-        assert_eq!(level(json!({"id": "xhigh", "label": "Extra High"})), "Extra high");
+        assert_eq!(
+            level(json!({"id": "xhigh", "label": "xhigh"})),
+            "Extra high"
+        );
+        assert_eq!(
+            level(json!({"id": "xhigh", "label": "Extra High"})),
+            "Extra high"
+        );
         assert_eq!(level(json!({"id": "very_high"})), "Very high");
         assert_eq!(level(json!({"id": ""})), "");
     }
@@ -2164,8 +2788,14 @@ mod tests {
         assert_eq!(sent.text, "agentId: a1\nprompt:\nFix it.\nThen test.");
         assert_eq!(input(json!({"agentId": "a1", "limit": 100})).brief, "a1");
         assert_eq!(input(json!({"task_id": "b7"})).brief, "b7");
-        assert_eq!(input(json!({"scale": "css", "wait": 2, "list": [1]})).brief, "css");
-        assert_eq!(input(json!({"scale": "css", "type": "png"})).brief, "scale: css, type: png");
+        assert_eq!(
+            input(json!({"scale": "css", "wait": 2, "list": [1]})).brief,
+            "css"
+        );
+        assert_eq!(
+            input(json!({"scale": "css", "type": "png"})).brief,
+            "scale: css, type: png"
+        );
         assert_eq!(input(json!({"limit": 5})).brief, "limit: 5");
         assert_eq!(input(json!({})), ToolInput::default());
     }
@@ -2178,11 +2808,16 @@ mod tests {
             detail.output
         };
         assert_eq!(output(json!("{\"a\":1}")).as_deref(), Some("{\"a\":1}"));
-        assert_eq!(output(json!({"output": "{\"a\": 1}"})).as_deref(), Some("a: 1"));
+        assert_eq!(
+            output(json!({"output": "{\"a\": 1}"})).as_deref(),
+            Some("a: 1")
+        );
         let blocks = json!({"content": [{"type": "text", "text": "done"}], "_meta": {}});
         assert_eq!(output(blocks).as_deref(), Some("done"));
-        assert_eq!(output(json!({"content": [{"type": "image"}]})).as_deref(),
-            Some("content: [\n  {\n    \"type\": \"image\"\n  }\n]"));
+        assert_eq!(
+            output(json!({"content": [{"type": "image"}]})).as_deref(),
+            Some("content: [\n  {\n    \"type\": \"image\"\n  }\n]")
+        );
         assert_eq!(output(Value::Null), None);
     }
 
@@ -2214,15 +2849,32 @@ mod tests {
         };
         let texts = |ws: &WorkspaceDescriptor| {
             let branch = ws.telling_branch().map(ToOwned::to_owned);
-            (ws.title_across_projects().to_owned(), ws.name_beside_title().to_owned(), branch)
+            (
+                ws.title_across_projects().to_owned(),
+                ws.name_beside_title().to_owned(),
+                branch,
+            )
         };
         let told = |title: &str, beside: &str, branch: Option<&str>| {
-            (title.to_owned(), beside.to_owned(), branch.map(ToOwned::to_owned))
+            (
+                title.to_owned(),
+                beside.to_owned(),
+                branch.map(ToOwned::to_owned),
+            )
         };
         assert_eq!(texts(&named("Main", "main")), told("App", "Main", None));
-        assert_eq!(texts(&named("master", "dev")), told("App", "master", Some("dev")));
-        assert_eq!(texts(&named("Fix login", "main")), told("Fix login", "App", None));
-        assert_eq!(texts(&named("Fix login", "fix")), told("Fix login", "App", Some("fix")));
+        assert_eq!(
+            texts(&named("master", "dev")),
+            told("App", "master", Some("dev"))
+        );
+        assert_eq!(
+            texts(&named("Fix login", "main")),
+            told("Fix login", "App", None)
+        );
+        assert_eq!(
+            texts(&named("Fix login", "fix")),
+            told("Fix login", "App", Some("fix"))
+        );
         assert_eq!(texts(&named("fix", "fix")), told("fix", "App", None));
     }
 
@@ -2246,7 +2898,10 @@ mod tests {
         .unwrap();
         assert!(heartbeat.is_heartbeat());
         assert_eq!(heartbeat.display_title(), "PR check");
-        assert_eq!(heartbeat.cadence, ScheduleCadence::Every { every_ms: 300_000 });
+        assert_eq!(
+            heartbeat.cadence,
+            ScheduleCadence::Every { every_ms: 300_000 }
+        );
         assert_eq!(heartbeat.max_runs, Some(10));
 
         let cron: ScheduleSummary = serde_json::from_value(json!({
@@ -2276,7 +2931,9 @@ mod tests {
         .unwrap();
         assert!(!cron.is_heartbeat());
         assert_eq!(cron.display_title(), "Run nightly sweep");
-        assert!(matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app"));
+        assert!(
+            matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app")
+        );
     }
 
     #[test]
@@ -2367,12 +3024,14 @@ mod tests {
                 thinking_option_id: Some("high".into()),
                 subscription_account_id: Some("work".into()),
                 initial_prompt: Some("Hi".into()),
+                images: vec![("YWJj".into(), "image/png".into())],
             },
         );
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let msg = &parsed["message"];
         assert_eq!(msg["config"]["thinkingOptionId"], "high");
         assert_eq!(msg["metadata"]["subscriptions.account"], "work");
+        assert_eq!(msg["images"], json!([{ "data": "YWJj", "mimeType": "image/png" }]));
 
         let bare: Value = serde_json::from_str(&build_create_agent(
             "create-2",
@@ -2385,10 +3044,85 @@ mod tests {
                 thinking_option_id: None,
                 subscription_account_id: None,
                 initial_prompt: None,
+                images: Vec::new(),
             },
         ))
         .unwrap();
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());
+        assert!(bare["message"].get("images").is_none());
+    }
+
+    #[test]
+    fn yolo_auto_approve_approves_permissions_and_skips_questions() {
+        let bare: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p1",
+            "kind": "tool",
+            "name": "Bash",
+        }))
+        .unwrap();
+        assert_eq!(
+            bare.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow" })
+        );
+
+        let opencode: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p2",
+            "kind": "tool",
+            "actions": [
+                { "id": "deny", "label": "Deny", "behavior": "deny", "variant": "danger" },
+                { "id": "allow_always", "label": "Allow always", "behavior": "allow", "variant": "secondary" },
+                { "id": "allow_once", "label": "Allow once", "behavior": "allow", "variant": "primary" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            opencode.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow", "selectedActionId": "allow_once" })
+        );
+
+        let plan: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p3",
+            "kind": "plan",
+            "actions": [
+                { "id": "dismiss", "label": "Dismiss", "behavior": "deny", "variant": "danger" },
+                { "id": "implement", "label": "Implement", "behavior": "allow", "variant": "primary" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            plan.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow", "selectedActionId": "implement" })
+        );
+
+        let fallback_allow: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p4",
+            "kind": "other",
+            "actions": [
+                { "id": "deny", "label": "Deny", "behavior": "deny" },
+                { "id": "ok", "label": "Allow", "behavior": "allow" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            fallback_allow.auto_approve_answer().unwrap().to_json(),
+            json!({ "behavior": "allow", "selectedActionId": "ok" })
+        );
+
+        let deny_only: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "p5",
+            "kind": "other",
+            "actions": [{ "id": "reject", "label": "Reject", "behavior": "deny" }],
+        }))
+        .unwrap();
+        assert!(deny_only.auto_approve_answer().is_none());
+
+        let question: AgentPermissionRequest = serde_json::from_value(json!({
+            "id": "q1",
+            "kind": "question",
+            "input": { "questions": [{ "question": "Which env?", "header": "Env", "options": [{ "label": "staging" }] }] },
+        }))
+        .unwrap();
+        assert!(question.auto_approve_answer().is_none());
     }
 }

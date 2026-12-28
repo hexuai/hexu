@@ -5,9 +5,24 @@
 //! This module attaches an independent `wl_event_queue` to `winit`'s existing
 //! `wl_display*` (via `raw-window-handle`), binds `wl_data_device_manager` + `wl_seat`,
 //! forwards drag-and-drop straight to egui, and serves clipboard selection MIME queries
-//! and reads on demand with zero idle CPU usage.
+//! and reads on demand with zero idle CPU usage. The same queue tells whether anyone is at the desk
+//! (`ext_idle_notify_v1`) and brings the window to the front (`xdg_activation_v1`), which `winit`
+//! does not offer on Wayland either.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Whether someone uses the desktop: 0 unknown, 1 yes, 2 no.
+static SESSION: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the desktop got input within the last minute, in this window or another. `None` where
+/// the desktop does not say.
+pub fn session_is_active() -> Option<bool> {
+    match SESSION.load(Ordering::Relaxed) {
+        0 => None,
+        state => Some(state == 1),
+    }
+}
 
 /// Events produced by the Wayland drag-and-drop listener thread.
 #[derive(Debug)]
@@ -69,9 +84,9 @@ fn hex_val(b: u8) -> Option<u8> {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{WaylandDndEvent, parse_uri_list};
+    use super::{SESSION, WaylandDndEvent, parse_uri_list};
     use crossbeam_channel::{Receiver, Sender};
-    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     use std::collections::HashMap;
     use std::io::Read;
     use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -85,11 +100,19 @@ mod imp {
         wl_data_offer::{self, WlDataOffer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
+        wl_surface::WlSurface,
     };
-    use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+    use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+    use wayland_protocols::ext::idle_notify::v1::client::{
+        ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
+    };
+    use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
     const MAX_CLIPBOARD_BYTES: usize = 64 * 1024 * 1024;
     const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_millis(1500);
+    /// How long the desktop goes without input before nobody is there.
+    const IDLE_AFTER_MS: u32 = 60_000;
 
     enum ClipboardRequest {
         ListMimes(Sender<Option<Vec<String>>>),
@@ -97,6 +120,8 @@ mod imp {
             mime: String,
             reply: Sender<Option<OwnedFd>>,
         },
+        /// Brings the window to the front with the token of a click on a notification.
+        Activate(String),
     }
 
     struct ClipboardBridge {
@@ -130,9 +155,45 @@ mod imp {
         offers: HashMap<ObjectId, Vec<String>>,
         active_offer: Option<(WlDataOffer, Option<String>)>,
         selection_offer: Option<(WlDataOffer, Vec<String>)>,
+        surface: Option<WlSurface>,
+        activation: Option<XdgActivationV1>,
+        idle_notifier: Option<ExtIdleNotifierV1>,
+        idle: Option<ExtIdleNotificationV1>,
+    }
+
+    delegate_noop!(DndState: ignore WlSurface);
+    delegate_noop!(DndState: XdgActivationV1);
+    delegate_noop!(DndState: ExtIdleNotifierV1);
+
+    impl Dispatch<ExtIdleNotificationV1, ()> for DndState {
+        fn event(
+            _: &mut Self,
+            _: &ExtIdleNotificationV1,
+            event: ext_idle_notification_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let state = match event {
+                ext_idle_notification_v1::Event::Idled => 2,
+                ext_idle_notification_v1::Event::Resumed => 1,
+                _ => return,
+            };
+            SESSION.store(state, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     impl DndState {
+        fn maybe_watch_idle(&mut self, qh: &QueueHandle<Self>) {
+            if self.idle.is_none()
+                && let (Some(notifier), Some(seat)) = (&self.idle_notifier, &self.seat)
+            {
+                self.idle = Some(notifier.get_idle_notification(IDLE_AFTER_MS, seat, qh, ()));
+                // It only reports changes.
+                SESSION.store(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
         fn maybe_create_device(&mut self, qh: &QueueHandle<Self>) {
             if self.data_device.is_none()
                 && let (Some(mgr), Some(seat)) = (&self.manager, &self.seat)
@@ -170,6 +231,12 @@ mod imp {
                     let seat = registry.bind::<WlSeat, _, _>(name, version.min(9), qh, ());
                     state.seat = Some(seat);
                     state.maybe_create_device(qh);
+                    state.maybe_watch_idle(qh);
+                } else if interface == ExtIdleNotifierV1::interface().name {
+                    state.idle_notifier = Some(registry.bind(name, 1, qh, ()));
+                    state.maybe_watch_idle(qh);
+                } else if interface == XdgActivationV1::interface().name {
+                    state.activation = Some(registry.bind(name, 1, qh, ()));
                 }
             }
         }
@@ -493,6 +560,11 @@ mod imp {
                     });
                     let _ = reply.send(fd);
                 }
+                ClipboardRequest::Activate(token) => {
+                    if let (Some(activation), Some(surface)) = (&state.activation, &state.surface) {
+                        activation.activate(token, surface);
+                    }
+                }
             }
         }
     }
@@ -522,6 +594,13 @@ mod imp {
         read_fd_with_timeout(read_fd, CLIPBOARD_READ_TIMEOUT)
     }
 
+    /// Brings the window to the front. `token` comes from the click that asked for it.
+    pub fn activate_window(token: String) {
+        if let Some(bridge) = CLIPBOARD_BRIDGE.get() {
+            bridge.send(ClipboardRequest::Activate(token));
+        }
+    }
+
     /// Keeps the Wayland DnD thread alive and stops it cleanly before `wl_display` is destroyed.
     pub struct WaylandDndGuard {
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -545,18 +624,30 @@ mod imp {
         }
     }
 
-    /// Extracts the raw `wl_display*` pointer without touching the Wayland socket or spawning threads.
-    pub fn wayland_display_ptr(cc: &eframe::CreationContext<'_>) -> Option<usize> {
-        let handle = cc.display_handle().ok()?;
-        let RawDisplayHandle::Wayland(wl) = handle.as_raw() else {
-            return None;
-        };
-        Some(wl.display.as_ptr() as usize)
+    /// The raw `wl_display*` and `wl_surface*` of the window.
+    #[derive(Clone, Copy)]
+    pub struct WaylandPtrs {
+        display: usize,
+        surface: usize,
     }
 
-    /// Spawns the Wayland DnD/clipboard listener thread from a previously captured `wl_display*`.
-    pub fn spawn_wayland_dnd_from_ptr(
-        display_ptr: usize,
+    /// Extracts the raw pointers without touching the Wayland socket or spawning threads.
+    pub fn wayland_ptrs(cc: &eframe::CreationContext<'_>) -> Option<WaylandPtrs> {
+        let (display, window) = (cc.display_handle().ok()?, cc.window_handle().ok()?);
+        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) =
+            (display.as_raw(), window.as_raw())
+        else {
+            return None;
+        };
+        Some(WaylandPtrs {
+            display: display.display.as_ptr() as usize,
+            surface: window.surface.as_ptr() as usize,
+        })
+    }
+
+    /// Spawns the Wayland DnD/clipboard listener thread from previously captured pointers.
+    pub fn spawn_wayland_dnd_from_ptrs(
+        ptrs: WaylandPtrs,
         ctx: egui::Context,
     ) -> Option<(Receiver<WaylandDndEvent>, WaylandDndGuard)> {
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -573,8 +664,12 @@ mod imp {
                 crate::perf::lower_worker_thread_priority();
                 // SAFETY: `WaylandDndGuard::drop` stops and joins this thread in `on_exit`
                 // before `winit` destroys `wl_display*`.
-                let backend = unsafe { Backend::from_foreign_display(display_ptr as *mut _) };
+                let backend = unsafe { Backend::from_foreign_display(ptrs.display as *mut _) };
                 let conn = Connection::from_backend(backend);
+                // SAFETY: the same guard is dropped before the window, whose surface this is.
+                let surface = unsafe { ObjectId::from_ptr(WlSurface::interface(), ptrs.surface as *mut _) }
+                    .ok()
+                    .and_then(|id| WlSurface::from_id(&conn, id).ok());
                 let mut eq = conn.new_event_queue::<DndState>();
                 let qh = eq.handle();
 
@@ -591,6 +686,10 @@ mod imp {
                     offers: HashMap::new(),
                     active_offer: None,
                     selection_offer: None,
+                    surface,
+                    activation: None,
+                    idle_notifier: None,
+                    idle: None,
                 };
 
                 if stop_thread.load(std::sync::atomic::Ordering::Acquire)
@@ -677,21 +776,28 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 pub use imp::{
-    WaylandDndGuard, read_selection_mime, read_selection_mimes, spawn_wayland_dnd_from_ptr,
-    wayland_display_ptr,
+    WaylandDndGuard, WaylandPtrs, activate_window, read_selection_mime, read_selection_mimes,
+    spawn_wayland_dnd_from_ptrs, wayland_ptrs,
 };
 
 #[cfg(not(target_os = "linux"))]
 pub struct WaylandDndGuard;
 
 #[cfg(not(target_os = "linux"))]
-pub fn wayland_display_ptr(_cc: &eframe::CreationContext<'_>) -> Option<usize> {
+#[derive(Clone, Copy)]
+pub struct WaylandPtrs;
+
+#[cfg(not(target_os = "linux"))]
+pub fn wayland_ptrs(_cc: &eframe::CreationContext<'_>) -> Option<WaylandPtrs> {
     None
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn spawn_wayland_dnd_from_ptr(
-    _display_ptr: usize,
+pub fn activate_window(_token: String) {}
+
+#[cfg(not(target_os = "linux"))]
+pub fn spawn_wayland_dnd_from_ptrs(
+    _ptrs: WaylandPtrs,
     _ctx: egui::Context,
 ) -> Option<(crossbeam_channel::Receiver<WaylandDndEvent>, WaylandDndGuard)> {
     None

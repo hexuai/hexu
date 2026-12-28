@@ -1,5 +1,7 @@
 //! Screens for `paseo-subscriptions`, `paseo-alias` and `paseo-cleanup`, and the task board.
 
+use crate::flow;
+use crate::motion;
 use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, PluginUiEvent, render_plugin_ui_tree};
@@ -13,10 +15,10 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley, empty_state,
-    growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header, paint_cached_text, paint_icon,
-    paint_meter, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, search_field,
-    text_field, toggle_switch, tooltip, wrapped_galley,
+    ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley,
+    empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
+    paint_cached_text, paint_hover, paint_icon, paint_meter, paint_status_indicator, paint_truncated_text,
+    pointer_in, row_galley_top, search_field, text_field, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -123,16 +125,15 @@ fn group_heading(ui: &mut Ui, p: &Palette, title: &str, count: usize, fixed: boo
     let button = Rect::from_x_y_ranges(rect.left() - 8.0..=chevron_at.x + 12.0, rect.y_range());
     let resp = ui.interact(button, ui.scope_id().with(&key), Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    if hot {
-        let fill = egui::Shape::rect_filled(button, CornerRadius::same(6), hover_fill(p));
-        ui.painter().set(background, fill);
-    }
+    let fill = hover_fill(p).gamma_multiply(motion::hover(resp.id, hot));
+    ui.painter().set(background, egui::Shape::rect_filled(button, CornerRadius::same(6), fill));
     let chevron = if folded { Icon::ChevronRight } else { Icon::ChevronDown };
     let tint = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, chevron, chevron_at, 12.0, tint);
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), title)
     });
+    flow::opens(&resp);
     if resp.clicked() {
         remember_flag(&key, !folded);
     }
@@ -141,12 +142,13 @@ fn group_heading(ui: &mut Ui, p: &Palette, title: &str, count: usize, fixed: boo
 
 /// The chevron after the title of a row that has more under it. Clicking it does not open the task.
 /// Returns whether it was clicked.
-fn row_chevron(ui: &Ui, p: &Palette, at: Pos2, open: bool, id: egui::Id) -> bool {
+fn row_chevron(ui: &Ui, p: &Palette, row: Rect, at: Pos2, open: bool, id: egui::Id) -> bool {
     let resp = ui.interact(Rect::from_center_size(at, Vec2::splat(22.0)), id, Sense::click());
     let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     let hot = resp.hovered() || resp.has_focus();
     let tint = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, icon, at, 12.0, tint);
+    flow::opens_below(row, &resp);
     resp.clicked()
 }
 
@@ -186,7 +188,7 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 }
                 let group = match state.workspace_status(ws_id) {
                     AgentStatus::NeedsInput | AgentStatus::Unread => 0,
-                    AgentStatus::Failed => 1,
+                    AgentStatus::Failed | AgentStatus::RateLimited => 1,
                     AgentStatus::Running => 2,
                     AgentStatus::Idle => 3,
                 };
@@ -234,7 +236,7 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 }
                 let group = match state.agent_status(id) {
                     AgentStatus::NeedsInput | AgentStatus::Unread => 0,
-                    AgentStatus::Failed => 1,
+                    AgentStatus::Failed | AgentStatus::RateLimited => 1,
                     AgentStatus::Running => 2,
                     AgentStatus::Idle => 3,
                 };
@@ -335,10 +337,7 @@ fn board_workspace_row(
     let mut toggled = false;
     if ui.is_rect_visible(rect) {
         let hovered = resp.has_focus() || pointer_in(ui, rect);
-        if hovered {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(7), hover_fill(p));
-        }
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(7), hovered);
         let cy = rect.center().y;
         let id = ui.scope_id().with(("board_ws", ws_id));
         let (dot_x, left) = row_columns(rect, 0);
@@ -408,7 +407,7 @@ fn board_workspace_row(
             p.foreground,
         );
         let chevron_at = Pos2::new(left + title_w + 12.0, cy - line);
-        if folds && row_chevron(ui, p, chevron_at, expanded, id.with("toggle")) {
+        if folds && row_chevron(ui, p, rect, chevron_at, expanded, id.with("toggle")) {
             expanded = !expanded;
             remember_flag(&open_key, expanded);
             toggled = true;
@@ -469,10 +468,7 @@ fn board_agent_row(
     let mut toggled = false;
     if ui.is_rect_visible(rect) {
         let hovered = resp.has_focus() || pointer_in(ui, rect);
-        if hovered {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(7), hover_fill(p));
-        }
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(7), hovered);
         let cy = rect.center().y;
         let id = ui.scope_id().with(("board_row", agent_id));
 
@@ -541,7 +537,7 @@ fn board_agent_row(
             p.foreground,
         );
         let chevron_at = Pos2::new(left + title_w + 12.0, cy - line);
-        if folds && row_chevron(ui, p, chevron_at, expanded, id.with("toggle")) {
+        if folds && row_chevron(ui, p, rect, chevron_at, expanded, id.with("toggle")) {
             expanded = !expanded;
             remember_flag(&open_key, expanded);
             toggled = true;
@@ -980,7 +976,7 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
     };
     let mono = FieldStyle {
         mono: true,
-        password: false,
+        ..Default::default()
     };
     // Enter saves and Shift+Enter starts a new line, as in the message composer.
     let expands_to = |ui: &mut Ui, text: &mut String, hint: &str| {
@@ -1383,7 +1379,6 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
-    let mut refresh = false;
     let mut switch_screen: Option<String> = None;
     let mut picked_screen: Option<String> = None;
     let mut ui_event: Option<PluginUiEvent> = None;
@@ -1428,9 +1423,6 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
         if !own_header {
             page_header(ui, &p, title, &subtitle, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_enabled_ui(status == AotLoadStatus::Loaded, |ui| {
-                    refresh = IconButton::new(Icon::RefreshCw, "Refresh").show(ui, &p).clicked();
-                });
                 if let Some((target_id, to_settings)) = &alt_settings {
                     let button = if *to_settings {
                         IconButton::new(Icon::Settings, "Settings")
@@ -1501,10 +1493,8 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
     }
     let ctx = ui.ctx().clone();
     if let Some(ev) = ui_event {
-        state.dispatch_aot_event(&plugin_id, Some(&ev), &ctx);
+        state.dispatch_aot_event(&plugin_id, &ev, &ctx);
         ctx.request_repaint();
-    } else if refresh {
-        state.dispatch_aot_event(&plugin_id, None, &ctx);
     }
 }
 

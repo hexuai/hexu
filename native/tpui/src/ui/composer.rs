@@ -1,23 +1,25 @@
 use crate::client::UiCommand;
-use crate::config::{AgentStepsLevel, SendShortcut};
+use crate::config::{AgentStepsLevel, AppConfig, SendBehavior, SendShortcut};
 use crate::icons::Icon;
+use crate::flow;
+use crate::motion;
 use crate::plugins::{
     DaybreakState, SubscriptionAccount, check_codex_daybreak_eligibility, daybreak_state,
     expand_draft_alias,
 };
-use crate::protocol::{AgentMode, ProviderSnapshotEntry, TodoItem, thinking_label};
+use crate::protocol::{AgentMode, AgentStatus, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
-    AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name,
+    AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name, relative_time,
 };
-use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::{alias_list, overview};
+use crate::tabs_layout::SplitAxis;
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::{overview, pull_request, queue};
+use crate::ui::completions::Completions;
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, Tone, hover_fill, menu_row,
-    menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width,
-    muted, neutral_fill, paint_icon, paint_truncated_text, row_galley_top, select, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_message, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, selected_fill, single_line_summary, text_tooltip, tooltip,
 };
 use egui::{
     Align, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -95,6 +97,17 @@ pub fn take_send_key(ui: &Ui, shortcut: SendShortcut) -> bool {
     })
 }
 
+/// What the pressed shortcut does with the message. Takes the key.
+fn take_send_keys(ui: &Ui, config: &AppConfig) -> Option<SendBehavior> {
+    let behavior = config.send_behavior;
+    if take_send_key(ui, config.send_shortcut) {
+        return Some(behavior);
+    }
+    let alternate = config.send_shortcut == SendShortcut::Enter
+        && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command && !m.shift && !m.alt));
+    alternate.then(|| behavior.alternate())
+}
+
 /// Persistent widget ID of the conversation composer text editor.
 pub fn composer_id() -> egui::Id {
     egui::Id::unique("paseo_composer_textarea")
@@ -151,6 +164,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 live_modes,
             )
         };
+    let live_cwd = state.agents.get(&agent_id).map(|a| a.snapshot.cwd.clone()).unwrap_or_default();
     let is_staged = staged_switch.is_some();
     let queue_switch = is_staged && is_running && state.supports_agent_message_queue();
     let target_provider_label = staged_switch
@@ -161,7 +175,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let is_focused = ui.memory(|m| m.has_focus(composer_id));
 
     let mut link = None;
-    let mut trigger_send = false;
+    let mut trigger_send = None;
     let mut trigger_cancel = false;
     let mut cancel_staged_switch = false;
     let mut new_provider: Option<String> = None;
@@ -170,7 +184,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let mut new_thinking: Option<Option<String>> = None;
     let mut new_sub_account: Option<Option<String>> = None;
     let mut toggle_daybreak: Option<bool> = None;
-    let mut remove_image_idx: Option<usize> = None;
 
     // Live alias expansion preview (from `paseo-alias`)
     let alias_preview = state
@@ -199,8 +212,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     };
 
     let mut pill_action = None;
+    let mut broadcast_action: Option<BroadcastAction> = None;
+    let broadcast_targets = state.broadcast_valid_targets();
+    let broadcast_count = broadcast_targets.len();
 
-    let in_overview = overview::is_shown(state, ui.available_width());
+    let in_overview = !state.is_split() && overview::is_shown(state, ui.available_width());
     let column = composer_column(ui, state);
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -216,7 +232,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
             );
             pills.spacing_mut().item_spacing = Vec2::splat(6.0);
-            link = show_agent_links(&mut pills, state, &p, &agent_id, in_overview);
+            link = show_agent_links(&mut pills, state, &p, &agent_id);
             pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
             if let Some(ref sw) = staged_switch {
                 cancel_staged_switch =
@@ -228,7 +244,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if state.config.experimental_aot_plugins {
                 let mut select_keys: std::collections::HashSet<(String, String)> =
                     std::collections::HashSet::new();
-                for (pid, out) in state.aot_plugins.loaded_outputs() {
+                for (pid, out) in state
+                    .aot_plugins
+                    .loaded_outputs()
+                    .filter(|(pid, _)| state.lists_compiled(pid))
+                {
                     for item in &out.composer_items {
                         if item.tree.render_error().is_none()
                             && !item.tree.is_effectively_empty()
@@ -246,6 +266,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 let pill_items: Vec<(String, crate::plugin_aot::PluginUiNode)> = state
                     .aot_plugins
                     .loaded_outputs()
+                    .filter(|(pid, _)| state.lists_compiled(pid))
                     .flat_map(|(pid, out)| {
                         let non_select_composer = out.composer_items.iter().filter(|item| {
                             item.tree.render_error().is_none()
@@ -283,52 +304,68 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if height > 0.0 {
                 ui.add_space(height + 6.0);
             }
+            queue::show_queue(ui, state, &p);
             if let Some(preview) = &alias_preview {
                 show_alias_preview(ui, &p, preview);
+            }
+            show_dictation_strip(ui, state, &p);
+            if state.broadcast.active && !broadcast_targets.is_empty() {
+                if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {
+                    broadcast_action = Some(act);
+                }
             }
             let frame = composer_frame(&p, is_focused, pad_v)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    remove_image_idx = show_attachments(ui, state, &p);
-                    trigger_send |= show_text(ui, state, &p, composer_id, is_focused, &agent_id);
+                    show_attachments(ui, &mut state.pasted_images, &p);
+                    let keys = show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
+                    trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
 
                     let bar_size =
                         Vec2::new(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
                     let (bar, _) = ui.allocate_exact_size(bar_size, Sense::hover());
                     let cy = bar.center().y;
-                    let attach = IconButton::new(Icon::Plus, "Attach an image from the clipboard")
-                        .shortcut("Ctrl+V")
-                        .show_at(
-                            ui,
-                            &p,
-                            Pos2::new(bar.left() + 14.0, cy),
-                            composer_id.with("attach"),
-                        );
-                    if attach.clicked() {
-                        let next_id = state.next_pasted_image_id;
-                        if let Some(img) = crate::clipboard::read_clipboard_image(next_id) {
-                            state.next_pasted_image_id += 1;
-                            state.pasted_images.push(img);
-                        } else {
-                            state.show_toast("No image on the clipboard. Drop files here instead.");
-                        }
-                    }
+                    attach_button(ui, state, &p, bar, composer_id);
 
                     let can_send =
                         !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty();
                     let disc_at = Pos2::new(bar.right() - DISC * 0.5, cy);
-                    if is_running && !can_send {
+                    if is_running && !can_send && broadcast_count <= 1 {
                         trigger_cancel = stop_disc(ui, &p, disc_at, composer_id);
                     } else {
                         let keys = state.config.send_shortcut.label();
-                        let send_label = match &target_provider_label {
-                            Some(target) if queue_switch => format!("Queue switch to {target}"),
-                            Some(target) => format!("Send and switch to {target}"),
-                            None => "Send".to_owned(),
+                        let send_label = if state.broadcast.active && broadcast_count > 1 {
+                            format!("Send to {}", plural(broadcast_count, "tab"))
+                        } else {
+                            match &target_provider_label {
+                                Some(target) if queue_switch => format!("Queue switch to {target}"),
+                                Some(target) => format!("Send and switch to {target}"),
+                                None => "Send".to_owned(),
+                            }
                         };
-                        trigger_send |= send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send);
+                        if send_disc(ui, &p, disc_at, composer_id, &send_label, keys, can_send) {
+                            trigger_send = Some(state.config.send_behavior);
+                        }
                     }
+
+                    let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, cy);
+                    if dictation_disc(ui, state, &p, mic_at, composer_id) {
+                        let ctx = ui.ctx().clone();
+                        state.toggle_dictation(&ctx);
+                    }
+
+                    // Multi-tab broadcast picker button right before the mic and send discs
+                    let bc_width = show_broadcast_picker(
+                        ui,
+                        state,
+                        &p,
+                        bar.right() - 2.0 * DISC - 10.0,
+                        cy,
+                        composer_id,
+                        broadcast_count,
+                        &mut broadcast_action,
+                    );
 
                     let entry = state.providers.iter().find(|e| e.provider == provider);
                     let account_id = agent_route.as_ref().map(|r| r.account_id.as_str());
@@ -377,7 +414,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     };
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
-                        Pos2::new(bar.right() - DISC - 8.0, bar.bottom()),
+                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
                     );
                     let mut toolbar = ui.new_child(
                         egui::UiBuilder::new()
@@ -416,25 +453,18 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 });
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();
-                state.dispatch_aot_event(&pid, Some(&ev), &ctx);
+                state.dispatch_aot_event(&pid, &ev, &ctx);
             }
-            if is_focused && state.use_builtin_aliases() {
-                let (aliases, draft) = (&state.aliases.aliases, &mut state.composer_text);
+            if is_focused {
+                let completions = Completions { agent_id: Some(&agent_id), cwd: Some(&live_cwd) };
                 let at = frame.response.rect;
-                if alias_list::show(ui, &p, aliases, draft, composer_id, at) {
+                if completions.show(ui, &p, state, composer_id, at, |s| &mut s.composer_text) {
                     state.focus_composer = true;
-                    state.cursor_to_end = true;
                 }
             }
         },
     );
     space_below_composer(ui, state);
-
-    if let Some(idx) = remove_image_idx
-        && idx < state.pasted_images.len()
-    {
-        state.pasted_images.remove(idx);
-    }
 
     match pill_action {
         Some(PillAction::Steps(level)) => {
@@ -447,14 +477,30 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.explorer.active_tab = ExplorerTab::Changes;
             state.refresh_explorer_for_selected();
         }
+        Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
+        Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
         None => {}
     }
-    if trigger_send {
-        state.send_composer_message();
+    match broadcast_action {
+        Some(BroadcastAction::Toggle(id)) => state.toggle_broadcast_target(&id),
+        Some(BroadcastAction::Remove(id)) => state.broadcast.remove_target(&id),
+        Some(BroadcastAction::AllOpenTabs) => state.broadcast_to_open_tabs(),
+        Some(BroadcastAction::AllSplitPanes) => state.broadcast_to_split_panes(),
+        Some(BroadcastAction::Group(gid)) => state.broadcast_to_group(&gid),
+        Some(BroadcastAction::SplitTargets) => {
+            let targets = state.broadcast_valid_targets();
+            state.split_agents(targets, SplitAxis::Horizontal);
+        }
+        Some(BroadcastAction::Clear) => state.clear_broadcast(),
+        None => {}
+    }
+    if let Some(behavior) = trigger_send {
+        state.send_composer_message_as(behavior);
     }
     match link {
         Some(Link::Open(id)) => state.select_agent(id),
         Some(Link::Archive(id)) => state.archive_agent(id),
+        Some(Link::ArchiveFinished(id)) => state.archive_finished_subagents(&id),
         Some(Link::OpenProvider { parent_id, id }) => {
             state.open_provider_subagent(parent_id, id);
         }
@@ -545,6 +591,398 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
 enum PillAction {
     Steps(AgentStepsLevel),
     Changes,
+    ListBackgroundWork,
+    StopBackgroundWork(BackgroundWorkItem),
+}
+
+enum BroadcastAction {
+    Toggle(String),
+    Remove(String),
+    AllOpenTabs,
+    AllSplitPanes,
+    Group(String),
+    SplitTargets,
+    Clear,
+}
+
+/// Shows the active multi-send target strip above the composer frame.
+fn show_broadcast_bar(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    targets: &[String],
+) -> Option<BroadcastAction> {
+    let mut action = None;
+    let area = ui.available_rect_before_wrap();
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
+    );
+    row.spacing_mut().item_spacing = Vec2::splat(6.0);
+
+    // Leading status badge
+    let header_text = format!("Multi-send ({})", targets.len());
+    let font = ui_font(Weight::Medium, 12.0);
+    let galley = row
+        .painter()
+        .layout_no_wrap(header_text, font.clone(), p.accent_bright);
+    let (hrect, _, _) = pill_frame(&mut row, p, 14.0 + 5.0 + galley.size().x, true);
+    let hcy = hrect.center().y;
+    paint_icon(&row, Icon::Users, Pos2::new(hrect.left() + 7.0, hcy), 13.0, p.accent_bright);
+    row.painter().galley(
+        Pos2::new(hrect.left() + 19.0, row_galley_top(row.painter(), hcy, &galley)),
+        galley,
+        p.accent_bright,
+    );
+
+    // Removable target chips
+    const MAX_CHIPS: usize = 6;
+    for id in targets.iter().take(MAX_CHIPS) {
+        let Some(entry) = state.agents.get(id) else {
+            continue;
+        };
+        let title = entry.snapshot.display_title();
+        let chip_font = ui_font(Weight::Regular, 12.0);
+        let title_w = row
+            .painter()
+            .layout_no_wrap(title.to_owned(), chip_font.clone(), p.foreground)
+            .size()
+            .x
+            .min(120.0);
+        let chip_w = 12.0 + title_w + 16.0;
+        let (crect, resp, _) = pill_frame(&mut row, p, chip_w, false);
+        let ccy = crect.center().y;
+        let status = entry.snapshot.agent_status();
+        if status != AgentStatus::Idle {
+            paint_status_indicator(
+                row.painter(),
+                Pos2::new(crect.left() + 4.0, ccy),
+                status,
+                p,
+                state.anim_time(),
+            );
+        } else {
+            let dot_color = state
+                .tab_groups
+                .group_of(id)
+                .map_or(p.accent_bright, |g| g.color.color(p.dark));
+            row.painter()
+                .circle_filled(Pos2::new(crect.left() + 4.0, ccy), 3.0, dot_color);
+        }
+        paint_truncated_text(
+            row.painter(),
+            crect.left() + 12.0,
+            ccy,
+            title_w + 1.0,
+            title,
+            chip_font,
+            p.foreground,
+        );
+        paint_icon(
+            &row,
+            Icon::X,
+            Pos2::new(crect.right() - 5.0, ccy),
+            11.0,
+            p.foreground_muted,
+        );
+        if tooltip(resp, p, &format!("Remove {title} from multi-send"), None).clicked() {
+            action = Some(BroadcastAction::Remove(id.clone()));
+        }
+    }
+    if targets.len() > MAX_CHIPS {
+        let more_text = format!("+{} more", targets.len() - MAX_CHIPS);
+        let mg = row
+            .painter()
+            .layout_no_wrap(more_text, ui_font(Weight::Regular, 12.0), p.foreground_muted);
+        let (mrect, _, _) = pill_frame(&mut row, p, mg.size().x, false);
+        row.painter().galley(
+            Pos2::new(mrect.left(), row_galley_top(row.painter(), mrect.center().y, &mg)),
+            mg,
+            p.foreground_muted,
+        );
+    }
+
+    // Quick Split button for broadcast targets
+    if targets.len() >= 2 {
+        let split_g = row
+            .painter()
+            .layout_no_wrap("Split".into(), font.clone(), p.foreground);
+        let (srect, sresp, _) = pill_frame(&mut row, p, 14.0 + 4.0 + split_g.size().x, false);
+        let scy = srect.center().y;
+        paint_icon(&row, Icon::Columns2, Pos2::new(srect.left() + 7.0, scy), 12.0, p.foreground_muted);
+        row.painter().galley(
+            Pos2::new(srect.left() + 18.0, row_galley_top(row.painter(), scy, &split_g)),
+            split_g,
+            p.foreground,
+        );
+        if tooltip(sresp, p, "View all multi-send tabs side-by-side", None).clicked() {
+            action = Some(BroadcastAction::SplitTargets);
+        }
+    }
+
+    // Clear button
+    let clear_g = row
+        .painter()
+        .layout_no_wrap("Clear".into(), font, p.foreground_muted);
+    let (clrect, clresp, _) = pill_frame(&mut row, p, clear_g.size().x, false);
+    row.painter().galley(
+        Pos2::new(clrect.left(), row_galley_top(row.painter(), clrect.center().y, &clear_g)),
+        clear_g,
+        p.foreground_muted,
+    );
+    if tooltip(clresp, p, "Return to sending to active tab only", None).clicked() {
+        action = Some(BroadcastAction::Clear);
+    }
+
+    let h = row.min_rect().height();
+    if h > 0.0 {
+        ui.add_space(h + 6.0);
+    }
+    action
+}
+
+/// Multi-send button & target checklist popover in the composer toolbar. Returns width consumed.
+#[allow(clippy::too_many_arguments)]
+fn show_broadcast_picker(
+    ui: &Ui,
+    state: &AppState,
+    p: &Palette,
+    right_edge: f32,
+    cy: f32,
+    composer_id: egui::Id,
+    broadcast_count: usize,
+    action: &mut Option<BroadcastAction>,
+) -> f32 {
+    let active = state.broadcast.active && broadcast_count > 0;
+    let count_text = active.then(|| broadcast_count.to_string());
+    let font = ui_font(Weight::Medium, 12.0);
+    let count_galley = count_text
+        .as_ref()
+        .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), p.accent_bright));
+    let height = ui_row(CONTROL_HEIGHT).min(DISC);
+    let width = match &count_galley {
+        Some(g) => (8.0 + 14.0 + 4.0 + g.size().x + 8.0).ceil(),
+        None => DISC,
+    };
+    let rect = Rect::from_min_size(
+        Pos2::new((right_edge - width).round(), (cy - height * 0.5).round()),
+        Vec2::new(width, height),
+    );
+    let btn_id = composer_id.with("broadcast_btn");
+    let popup_id = composer_id.with("broadcast_popup");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let resp = ui.interact(rect, btn_id, Sense::click());
+    let hot = resp.hovered() || resp.has_focus() || open;
+
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.18));
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.accent_bright.gamma_multiply(0.6)),
+            StrokeKind::Inside,
+        );
+    } else if hot {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
+    }
+
+    let tint = if active {
+        p.accent_bright
+    } else if hot {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    if let Some(galley) = count_galley {
+        paint_icon(ui, Icon::Users, Pos2::new(rect.left() + 14.0, cy), 14.0, tint);
+        ui.painter().galley(
+            Pos2::new(rect.left() + 25.0, row_galley_top(ui.painter(), cy, &galley)),
+            galley,
+            tint,
+        );
+    } else {
+        paint_icon(ui, Icon::Users, rect.center(), 15.0, tint);
+    }
+
+    let tip = if active {
+        format!("Multi-send to {} (click to edit targets)", plural(broadcast_count, "tab"))
+    } else {
+        "Send to multiple tabs at once".to_owned()
+    };
+    let resp = tooltip(resp, p, &tip, Some("Ctrl+Shift+M"));
+
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(6.0)
+        .align(egui::RectAlign::TOP_END)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(280.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+
+            let open_tabs = state.visual_workspace_tabs();
+            let open_count = open_tabs.len();
+            let all_label = format!("All open tabs ({open_count})");
+            if open_count > 0
+                && menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::Users),
+                        label: &all_label,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+            {
+                *action = Some(BroadcastAction::AllOpenTabs);
+            }
+
+            if state.is_split() {
+                let split_count = state.split_visible_agents().len();
+                let split_label = format!("All split panes ({split_count})");
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::Columns2),
+                        label: &split_label,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(BroadcastAction::AllSplitPanes);
+                }
+            }
+
+            for group in &state.tab_groups.groups {
+                let count = group
+                    .members
+                    .iter()
+                    .filter(|id| state.agents.contains_key(*id))
+                    .count();
+                if count == 0 {
+                    continue;
+                }
+                let gname = if group.name.trim().is_empty() {
+                    "Tab group"
+                } else {
+                    group.name.trim()
+                };
+                let glabel = format!("Group: {gname} ({count})");
+                let color = group.color.color(p.dark);
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        swatch: Some([color, color]),
+                        label: &glabel,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(BroadcastAction::Group(group.id.clone()));
+                }
+            }
+
+            if active {
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::X),
+                        label: "Clear multi-send",
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(BroadcastAction::Clear);
+                    ui.close();
+                }
+            }
+
+            // Build candidate checklist: workspace tabs + split panes + active targets + other open tabs
+            let mut candidates: Vec<String> = open_tabs;
+            for id in state
+                .split_visible_agents()
+                .into_iter()
+                .chain(state.broadcast.targets.iter().cloned())
+                .chain(state.open_tabs.iter().cloned())
+            {
+                if state.agents.contains_key(&id) && !candidates.contains(&id) {
+                    candidates.push(id);
+                }
+            }
+
+            if !candidates.is_empty() {
+                menu_separator(ui, p);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for id in &candidates {
+                        let Some(entry) = state.agents.get(id) else {
+                            continue;
+                        };
+                        let checked = state.broadcast.is_targeted(id);
+                        let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+                        let (r, r_resp) = ui.allocate_exact_size(size, Sense::click());
+                        let r_hot = r_resp.has_focus() || pointer_in(ui, r);
+                        if r_hot || checked {
+                            let fill = if checked { selected_fill(p) } else { hover_fill(p) };
+                            ui.painter().rect_filled(r, CornerRadius::same(5), fill);
+                        }
+                        let rcy = r.center().y;
+                        let box_rect = Rect::from_center_size(Pos2::new(r.left() + 14.0, rcy), Vec2::splat(14.0));
+                        if checked {
+                            ui.painter().rect_filled(box_rect, CornerRadius::same(3), p.accent);
+                            paint_icon(ui, Icon::Check, box_rect.center(), 10.0, p.accent_foreground);
+                        } else {
+                            ui.painter().rect_stroke(
+                                box_rect,
+                                CornerRadius::same(3),
+                                Stroke::new(1.0, p.border_accent),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let mut tx = r.left() + 28.0;
+                        let status = entry.snapshot.agent_status();
+                        if status != AgentStatus::Idle {
+                            paint_status_indicator(
+                                ui.painter(),
+                                Pos2::new(tx + 4.0, rcy),
+                                status,
+                                p,
+                                state.anim_time(),
+                            );
+                            tx += 14.0;
+                        }
+                        if let Some(group) = state.tab_groups.group_of(id) {
+                            ui.painter()
+                                .circle_filled(Pos2::new(tx + 3.0, rcy), 3.0, group.color.color(p.dark));
+                            tx += 10.0;
+                        }
+                        paint_truncated_text(
+                            ui.painter(),
+                            tx,
+                            rcy,
+                            r.right() - tx - 8.0,
+                            entry.snapshot.display_title(),
+                            ui_font(Weight::Regular, 13.0),
+                            p.foreground,
+                        );
+                        if r_resp.clicked() {
+                            *action = Some(BroadcastAction::Toggle(id.clone()));
+                        }
+                    }
+                });
+            }
+        });
+
+    width
 }
 
 /// The newest task list of an agent.
@@ -571,8 +1009,8 @@ pub fn changed_lines(state: &AppState) -> (usize, usize) {
         .map_or_else(listed, |d| (d.additions, d.deletions))
 }
 
-/// The agent's tasks, how much of its work shows, and the workspace's changed lines. The tasks and
-/// the changes are left to the overview card when that is on screen.
+/// The agent's tasks, how much of its work shows, the workspace's changed lines and its pull
+/// request. The tasks and the changes are left to the overview card when that is on screen.
 fn show_status_pills(
     ui: &mut Ui,
     state: &AppState,
@@ -609,10 +1047,7 @@ fn show_status_pills(
 
     let background = state.agents.get(agent_id).map_or(0, |a| a.snapshot.background_tasks());
     if background > 0 {
-        let label = plural(background, "background task");
-        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::SquareTerminal), label.clone())], false);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-        tooltip(resp, p, "Still running in the background", None);
+        action = show_background_work(ui, state, p, agent_id, background);
     }
 
     if let Some(current) = state.config.use_better_paseo_agent_steps() {
@@ -669,7 +1104,107 @@ fn show_status_pills(
             action = Some(PillAction::Changes);
         }
     }
+    pull_request::show_pill(ui, state, p);
     action
+}
+
+/// How many commands and watches the agent left running, with a list of them in daemons that have it.
+fn show_background_work(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &str, count: usize) -> Option<PillAction> {
+    let mut action = None;
+    let label = plural(count, "background task");
+    let popup_id = ui.make_persistent_id("composer_background");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let resp = pill(ui, state, p, &[(Mark::Icon(Icon::SquareTerminal), label.clone())], open);
+    let features = state.features();
+    if !features.agent_background_work {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        tooltip(resp, p, "Still running in the background", None);
+        return None;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+    if resp.clicked() && !open {
+        action = Some(PillAction::ListBackgroundWork);
+    }
+    egui::Popup::menu(&resp)
+        .id(popup_id)
+        .gap(4.0)
+        .align(egui::RectAlign::TOP_START)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(400.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let Some(items) = state.background_work.get(agent_id) else {
+                menu_message(ui, p, "Loading");
+                return;
+            };
+            if items.is_empty() {
+                menu_message(ui, p, "Nothing runs in the background");
+            }
+            // The popup keeps the height of its first message otherwise.
+            let height = (items.len() as f32 * ui_row(WORK_ROW_HEIGHT)).min(320.0);
+            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                for item in items {
+                    let can_stop = features.agent_background_work_stop && item.can_stop && item.stop_token.is_some();
+                    let stopping = state.stopping_work.contains(&item.id);
+                    if show_background_item(ui, state, p, item, can_stop, stopping) {
+                        action = Some(PillAction::StopBackgroundWork(item.clone()));
+                    }
+                }
+            });
+        });
+    if !open {
+        tooltip(resp, p, "Still running in the background", None);
+    }
+    action
+}
+
+const WORK_ROW_HEIGHT: f32 = 46.0;
+
+/// One running command or watch. Returns whether its stop button was clicked.
+fn show_background_item(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    item: &BackgroundWorkItem,
+    can_stop: bool,
+    stopping: bool,
+) -> bool {
+    let command = item.command.as_deref().map(|text| single_line_summary(text, SUMMARY_LENGTH));
+    let description = item.description.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    let kind = if item.kind == "monitor" { "Watch" } else { "Command" };
+    let title = description.or(command.as_deref()).unwrap_or(kind);
+    let started = item.started_at.parse::<jiff::Timestamp>().ok();
+    let age = started.map(|at| relative_time(at.as_second(), state.frame_now_secs)).unwrap_or_default();
+
+    let size = Vec2::new(ui.available_width(), ui_row(WORK_ROW_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let left = rect.left() + 8.0;
+    let icon = if item.kind == "monitor" { Icon::Eye } else { Icon::SquareTerminal };
+    let (upper, lower) = (rect.center().y - ui_row(9.0), rect.center().y + ui_row(9.0));
+    paint_icon(ui, icon, Pos2::new(left + 8.0, upper), 16.0, p.foreground_muted);
+    let left = left + 24.0;
+    let right = rect.right() - 8.0 - if can_stop { 28.0 } else { 0.0 };
+    let (font, small) = (ui_font(Weight::Regular, 13.0), ui_font(Weight::Regular, 12.0));
+    let mut cut = paint_truncated_text(ui.painter(), left, upper, right - left, title, font, p.foreground) > right - left - 12.0;
+    let mut below = left;
+    if !age.is_empty() {
+        below += paint_truncated_text(ui.painter(), left, lower, right - left, &age, small, p.foreground_muted) + 8.0;
+    }
+    if description.is_some() && let Some(command) = &command {
+        let shown = paint_truncated_text(ui.painter(), below, lower, right - below, command, ui_mono(12.0), p.foreground_muted);
+        cut |= shown > right - below - 12.0;
+    }
+    if let Some(command) = item.command.as_ref().filter(|_| cut) {
+        text_tooltip(resp, p, command, ui_mono(12.0));
+    }
+    let at = Pos2::new(rect.right() - 20.0, rect.center().y);
+    if stopping {
+        paint_spinner(ui.painter(), at, 6.0, p.foreground_muted, ui.input(|i| i.time));
+        ui.ctx().request_repaint();
+        return false;
+    }
+    let id = ui.scope_id().with(("stop_background", &item.id));
+    can_stop && IconButton::new(Icon::CircleStop, "Stop").small().danger().show_at(ui, p, at, id).clicked()
 }
 
 /// What the toolbar needs to know about the selected agent.
@@ -1105,9 +1640,8 @@ fn toggle_pill(
             Stroke::new(1.0, p.accent.gamma_multiply(0.5)),
             StrokeKind::Inside,
         );
-    } else if hot {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
+    } else {
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
     }
     let cy = rect.center().y;
     let tint = pill.tint.unwrap_or(if active || hot {
@@ -1230,11 +1764,24 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
     text_tooltip(resp, p, text, ui_font(Weight::Regular, 12.0));
 }
 
-/// Shows pasted images as thumbnails. Returns the one whose remove button was clicked.
-fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize> {
+pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, field: egui::Id) {
+    let center = Pos2::new(bar.left() + DISC * 0.5, bar.center().y);
+    let attach = IconButton::new(Icon::Plus, "Attach an image from the clipboard")
+        .shortcut("Ctrl+V")
+        .show_at(ui, p, center, field.with("attach"));
+    if attach.clicked() {
+        if let Some(img) = crate::clipboard::read_clipboard_image(state.next_pasted_image_id) {
+            state.paste_images([img]);
+        } else {
+            state.show_toast("No image on the clipboard.");
+        }
+    }
+}
+
+pub fn show_attachments(ui: &mut Ui, images: &mut Vec<crate::clipboard::PastedImage>, p: &Palette) {
     const SIZE: f32 = 56.0;
-    if state.pasted_images.is_empty() {
-        return None;
+    if images.is_empty() {
+        return;
     }
     let mut remove = None;
     egui::Frame::new()
@@ -1242,7 +1789,7 @@ fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize>
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-                for (idx, img) in state.pasted_images.iter().enumerate() {
+                for (idx, img) in images.iter().enumerate() {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::click());
                     let radius = CornerRadius::same(8);
                     egui::Image::from_bytes(
@@ -1278,7 +1825,9 @@ fn show_attachments(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<usize>
             });
         });
     ui.add_space(10.0);
-    remove
+    if let Some(idx) = remove {
+        images.remove(idx);
+    }
 }
 
 /// The centred square crop of a `w` by `h` image.
@@ -1308,20 +1857,24 @@ pub fn take_enter(events: &mut Vec<egui::Event>, wanted: impl Fn(Modifiers) -> b
     take_key(events, Key::Enter, wanted)
 }
 
-fn cursor_char_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
+pub fn cursor_char_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
     egui::TextEdit::load_state(ctx, id)
         .and_then(|s| s.cursor.char_range())
         .map(|r| r.primary.index.into())
 }
 
 pub fn set_cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
-    if let Some(mut edit_state) = egui::TextEdit::load_state(ctx, id) {
-        let end = egui::text::CCursor::new(text.chars().count());
-        edit_state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(end)));
-        edit_state.store(ctx, id);
+    if egui::TextEdit::load_state(ctx, id).is_some() {
+        set_cursor(ctx, id, text.chars().count());
     }
+}
+
+/// Puts the cursor of a text field after `chars` characters.
+pub fn set_cursor(ctx: &egui::Context, id: egui::Id, chars: usize) {
+    let mut edit_state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let at = egui::text::CCursorRange::one(egui::text::CCursor::new(chars));
+    edit_state.cursor.set_char_range(Some(at));
+    edit_state.store(ctx, id);
 }
 
 fn cursor_on_first_line(text: &str, cursor: Option<usize>) -> bool {
@@ -1398,7 +1951,7 @@ fn handle_history_keys(
     false
 }
 
-/// The message editor. Returns whether the send shortcut was pressed.
+/// The message editor. Returns how to send the message if a send shortcut was pressed.
 fn show_text(
     ui: &mut Ui,
     state: &mut AppState,
@@ -1406,15 +1959,14 @@ fn show_text(
     id: egui::Id,
     is_focused: bool,
     agent_id: &str,
-) -> bool {
-    if is_focused
-        && state.use_builtin_aliases()
-        && alias_list::take_keys(ui, &state.aliases.aliases, &mut state.composer_text)
-    {
-        state.cursor_to_end = true;
+    cwd: &str,
+) -> Option<SendBehavior> {
+    if is_focused {
+        let completions = Completions { agent_id: Some(agent_id), cwd: Some(cwd) };
+        completions.take_keys(ui, state, id, |s| &mut s.composer_text);
     }
     // Intercept send shortcut (Shift+Enter NEVER sends when Enter mode is active!)
-    let send = is_focused && take_send_key(ui, state.config.send_shortcut);
+    let send = is_focused.then(|| take_send_keys(ui, &state.config)).flatten();
     let stepped_history = handle_history_keys(ui, state, id, is_focused, agent_id);
     // Without text these keys have nothing to do here, so they scroll the conversation.
     if is_focused && state.composer_text.is_empty() {
@@ -1431,10 +1983,17 @@ fn show_text(
         .show(ui, |ui| {
             restore_focus(ui.ctx(), id);
             let area = egui::ScrollArea::vertical().max_height(max_height);
-            let hint = if state.viewing_provider_subagent.is_some() {
-                "Message the main agent"
+            let bc_targets = state.broadcast_valid_targets();
+            let hint: std::borrow::Cow<'_, str> = if state.broadcast.active && bc_targets.len() > 1 {
+                format!("Send to {} tabs at once", bc_targets.len()).into()
+            } else if state.viewing_provider_subagent.is_some() {
+                "Message the main agent".into()
+            } else if state.is_split()
+                && let Some(entry) = state.agents.get(agent_id)
+            {
+                format!("Message {}", entry.snapshot.display_title()).into()
             } else {
-                "Message the agent"
+                "Message the agent".into()
             };
             kept_scroll(ui, "composer", area, |ui, area| {
                 area.show(ui, |ui| {
@@ -1448,7 +2007,7 @@ fn show_text(
                         &mut state.composer_text,
                         id,
                         font,
-                        hint,
+                        &hint,
                         2,
                     );
                     if to_end {
@@ -1468,6 +2027,172 @@ fn show_text(
 }
 
 /// The round button that sends the message. `label` says what it does.
+/// Voice dictation toggle button seated next to the composer send disc.
+pub fn dictation_disc(
+    ui: &Ui,
+    state: &AppState,
+    p: &Palette,
+    center: Pos2,
+    id: egui::Id,
+) -> bool {
+    let recording = state.dictation.is_recording();
+    let transcribing = state.dictation.is_transcribing();
+    let rect = Rect::from_center_size(center, Vec2::splat(DISC));
+    let resp = ui.interact(rect, id.with("dictate"), Sense::click());
+
+    if recording {
+        let pulse = 0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 5.0).sin();
+        let energy = state.dictation.energy;
+        let halo_r = DISC * 0.5 + 3.0 + energy * 4.5 + pulse * 1.5;
+        ui.painter().circle_filled(
+            center,
+            halo_r,
+            p.destructive.gamma_multiply(0.18 + energy * 0.22),
+        );
+        let fill = if resp.hovered() || resp.has_focus() {
+            p.destructive.lerp_to_gamma(Color32::WHITE, 0.12)
+        } else {
+            p.destructive
+        };
+        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        paint_icon(ui, Icon::MicVocal, center, 15.0, Color32::WHITE);
+    } else if transcribing {
+        ui.painter().circle_filled(center, DISC * 0.5, neutral_fill(p));
+        paint_spinner(
+            ui.painter(),
+            center,
+            7.0,
+            p.accent_bright,
+            ui.input(|i| i.time),
+        );
+    } else {
+        let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
+        ui.painter().circle_filled(center, DISC * 0.5, hover_fill(p).gamma_multiply(glow));
+        let tint = p.foreground_muted.lerp_to_gamma(p.foreground, glow);
+        paint_icon(ui, Icon::MicVocal, center, 15.0, tint);
+    }
+
+    let (label, shortcut) = if recording {
+        ("Finish dictation", Some("Ctrl+D"))
+    } else if transcribing {
+        ("Transcribing speech…", None)
+    } else {
+        ("Dictate", Some("Ctrl+D"))
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !transcribing, label));
+    tooltip(resp, p, label, shortcut).clicked() && !transcribing
+}
+
+/// Live audio-reactive dictation status and partial transcript strip above the composer.
+pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let recording = state.dictation.is_recording();
+    let transcribing = state.dictation.is_transcribing();
+    if !recording && !transcribing {
+        return;
+    }
+
+    let mut finish = false;
+    let mut cancel = false;
+    let border = if recording {
+        p.destructive.gamma_multiply(0.45)
+    } else {
+        p.border_accent
+    };
+    let partial = state.dictation.partial_text.trim().to_owned();
+    let bands = state.dictation.bands;
+    let now = ui.input(|i| i.time);
+
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let row_h = ui_row(24.0);
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+            let cy = rect.center().y;
+
+            // Left: 10 live audio-reactive mini bars (or spinner while transcribing).
+            let bars_left = rect.left() + 2.0;
+            let bars_w = 42.0;
+            if recording {
+                for i in 0..10usize {
+                    let level = bands[(i * 2).min(bands.len() - 1)];
+                    let wave = 0.2 + 0.15 * ((now * 5.5 + i as f64 * 0.7).sin() as f32).abs();
+                    let h = (3.0 + (level * 15.0).max(wave * 4.0)).min(row_h - 4.0);
+                    let x = bars_left + i as f32 * 4.0;
+                    let bar_rect =
+                        Rect::from_center_size(Pos2::new(x + 1.0, cy), Vec2::new(2.2, h));
+                    let color = p.destructive.lerp_to_gamma(p.accent_bright, i as f32 / 9.0);
+                    ui.painter().rect_filled(bar_rect, CornerRadius::same(2), color);
+                }
+            } else {
+                paint_spinner(
+                    ui.painter(),
+                    Pos2::new(bars_left + 12.0, cy),
+                    6.5,
+                    p.accent_bright,
+                    now,
+                );
+            }
+
+            // Right: confirm (Enter) and cancel (Esc) controls.
+            let mut right_x = rect.right() - 12.0;
+            let id = ui.scope_id().with("dictation_strip");
+            if IconButton::new(Icon::X, "Cancel dictation")
+                .small()
+                .shortcut("Esc")
+                .show_at(ui, p, Pos2::new(right_x, cy), id.with("cancel"))
+                .clicked()
+            {
+                cancel = true;
+            }
+            right_x -= 26.0;
+            if recording {
+                if IconButton::new(Icon::Check, "Insert dictation")
+                    .small()
+                    .accent(true)
+                    .shortcut("Enter")
+                    .show_at(ui, p, Pos2::new(right_x, cy), id.with("finish"))
+                    .clicked()
+                {
+                    finish = true;
+                }
+                right_x -= 26.0;
+            }
+
+            // Middle: live partial transcription or calm status text.
+            let text_left = bars_left + bars_w + 6.0;
+            let text_w = (right_x - text_left + 8.0).max(40.0);
+            let (display, color) = if !partial.is_empty() {
+                (partial.as_str(), p.foreground)
+            } else if recording {
+                ("Listening… speak and press Enter or Ctrl+D to insert", p.foreground_muted)
+            } else {
+                ("Transcribing…", p.foreground_muted)
+            };
+            paint_truncated_text(
+                ui.painter(),
+                text_left,
+                cy,
+                text_w,
+                display,
+                ui_font(Weight::Regular, 12.5),
+                color,
+            );
+        });
+    ui.add_space(6.0);
+
+    let ctx = ui.ctx().clone();
+    if cancel {
+        state.cancel_dictation(&ctx);
+    } else if finish {
+        state.finish_dictation(&ctx);
+    }
+}
+
 pub fn send_disc(
     ui: &Ui,
     p: &Palette,
@@ -1479,15 +2204,14 @@ pub fn send_disc(
 ) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("send"), Sense::click());
-    let (fill, tint) = if !enabled {
-        (neutral_fill(p), p.foreground_extra_muted)
-    } else if resp.hovered() || resp.has_focus() {
-        (p.accent_hover, p.accent_foreground)
-    } else {
-        (p.accent, p.accent_foreground)
-    };
-    ui.painter().circle_filled(center, DISC * 0.5, fill);
-    paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
+    let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
+    let ready = flow::presence(resp.id.with("ready"), enabled);
+    let fill = neutral_fill(p).lerp_to_gamma(p.accent.lerp_to_gamma(p.accent_hover, glow), ready);
+    let tint = p.foreground_extra_muted.lerp_to_gamma(p.accent_foreground, ready);
+    motion::pressable(ui, &resp, || {
+        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        paint_icon(ui, Icon::ArrowUp, center, 16.0, tint);
+    });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     tooltip(resp, p, label, Some(keys)).clicked() && enabled
 }
@@ -1495,17 +2219,14 @@ pub fn send_disc(
 fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("stop"), Sense::click());
-    let (fill, tint) = if resp.hovered() || resp.has_focus() {
-        (p.destructive, Color32::WHITE)
-    } else {
-        (p.surface3, p.foreground)
-    };
-    ui.painter().circle_filled(center, DISC * 0.5, fill);
-    ui.painter().rect_filled(
-        Rect::from_center_size(center, Vec2::splat(10.0)),
-        CornerRadius::same(2),
-        tint,
-    );
+    let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
+    let fill = p.surface3.lerp_to_gamma(p.destructive, glow);
+    let tint = p.foreground.lerp_to_gamma(Color32::WHITE, glow);
+    motion::pressable(ui, &resp, || {
+        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        let square = Rect::from_center_size(center, Vec2::splat(10.0));
+        ui.painter().rect_filled(square, CornerRadius::same(2), tint);
+    });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
     tooltip(resp, p, "Stop", Some("Esc")).clicked()
 }
@@ -1559,6 +2280,27 @@ mod tests {
         events.push(press(Modifiers::NONE));
         assert!(take_enter(&mut events, plain));
         assert_eq!(events, [press(Modifiers::SHIFT)]);
+    }
+
+    #[test]
+    fn ctrl_enter_does_the_other_thing_where_enter_sends() {
+        let press = |modifiers, config: &AppConfig| {
+            let key = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![key], ..Default::default() };
+            let mut sent = None;
+            let output = egui::Context::default().run_ui(input, |ui| sent = take_send_keys(ui, config));
+            output.drop_without_applying_deltas();
+            sent
+        };
+        let mut config = AppConfig::default();
+        assert_eq!(press(Modifiers::NONE, &config), Some(SendBehavior::Steer));
+        assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Queue));
+        assert_eq!(press(Modifiers::SHIFT, &config), None);
+        config.send_behavior = SendBehavior::Queue;
+        assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Steer));
+        config.send_shortcut = SendShortcut::ModEnter;
+        assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Queue));
+        assert_eq!(press(Modifiers::NONE, &config), None);
     }
 
     #[test]

@@ -8,14 +8,16 @@ use crate::state::{
     AppState, WorkspacePlacement, home_relative, provider_label, provider_name, relative_time,
 };
 use crate::theme::{Palette, ui_row};
-use crate::ui::alias_list;
+use crate::ui::completions::Completions;
 use crate::ui::composer::{
-    DISC, Pill, account_detail, composer_column, composer_frame, fit_pills, send_disc,
-    set_cursor_to_end, show_alias_preview, space_below_composer, take_send_key, usage_tone,
+    DISC, Pill, account_detail, attach_button, composer_column, composer_frame, dictation_disc,
+    fit_pills, send_disc, set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
+    space_below_composer, take_send_key, usage_tone,
 };
 use crate::ui::home::show_home;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark, SelectStyle, menu_filter,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
+    SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
     message_editor, model_menu, model_menu_width, neutral_fill, paint_spinner, search_field,
     segmented_control, select, single_line_summary, text_field, tooltip,
@@ -70,7 +72,7 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
             } else {
                 "Creating the workspace".to_owned()
             };
-            let starters = draft.prompt.is_empty() && !state.creating;
+            let starters = draft.prompt.is_empty() && state.new_workspace_images.is_empty() && !state.creating;
             let animate = state.config.animate_home;
             if let Some(prompt) = show_home(ui, &p, &title, &detail, starters, animate) {
                 prompt.clone_into(&mut state.new_workspace.prompt);
@@ -80,7 +82,7 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
         });
 
     if create {
-        state.create_new_agent();
+        state.create_new_agent(ui.ctx());
     }
     composer.response.rect.top()
 }
@@ -150,9 +152,13 @@ fn short_path(path: &str, most: usize) -> String {
     format!("…{}", end.unwrap_or(&path[last..]))
 }
 
+pub fn prompt_id() -> egui::Id {
+    egui::Id::unique("new_ws_prompt")
+}
+
 /// The workspace setup strip + message box with its toolbar. Returns whether to start.
 fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
-    let id = ui.make_persistent_id("new_ws_prompt");
+    let id = prompt_id();
     // Opening the page starts in the message, but a restart keeps the focus it had.
     let (pass, last) = (ui.ctx().cumulative_pass_nr(), id.with("last_pass"));
     let shown = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(last, 0), pass));
@@ -160,11 +166,13 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     let focused = ui.memory(|m| m.has_focus(id));
     let creating = state.creating;
     let lack = state.new_workspace_lacks();
-    let use_aliases = state.use_builtin_aliases();
-    let (aliases, draft) = (&state.aliases.aliases, &mut state.new_workspace.prompt);
-    if focused && use_aliases && alias_list::take_keys(ui, aliases, draft) {
-        state.cursor_to_end = true;
+    let use_aliases = state.use_draft_aliases();
+    let cwd = Some(state.new_agent_folder().to_owned()).filter(|cwd| !cwd.is_empty());
+    let completions = Completions { agent_id: None, cwd: cwd.as_deref() };
+    if focused && !creating {
+        completions.take_keys(ui, state, id, |s| &mut s.new_workspace.prompt);
     }
+    let (aliases, draft) = (&state.aliases.aliases, &state.new_workspace.prompt);
     let alias_preview = use_aliases.then(|| expand_draft_alias(aliases, draft)).flatten();
     let mut create = focused && !creating && take_send_key(ui, state.config.send_shortcut);
 
@@ -178,23 +186,42 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             ui.add_enabled_ui(!creating, |ui| show_setup(ui, p, state));
             ui.add_space(6.0);
         }
-        if let Some(preview) = &alias_preview {
-            show_alias_preview(ui, p, preview);
+        if let Some(preview) = alias_preview {
+            let row = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                let expand = preview.is_ok()
+                    && !creating
+                    && TextButton::new(ButtonKind::Ghost, "Expand alias").show(ui, p).clicked();
+                show_alias_preview(ui, p, &preview);
+                if expand && let Ok(text) = preview {
+                    state.new_workspace.prompt = text;
+                    state.focus_composer = true;
+                    state.cursor_to_end = true;
+                }
+            });
         }
+        show_dictation_strip(ui, state, p);
         let frame = composer_frame(p, focused, state.config.density.composer_pad_v());
         let frame = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add_enabled_ui(!creating, |ui| show_message(ui, state, p, id));
+            ui.add_enabled_ui(!creating, |ui| {
+                show_attachments(ui, &mut state.new_workspace_images, p);
+                show_message(ui, state, p, id);
+            });
             ui.add_space(8.0);
 
             let size = Vec2::new(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
             let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
             let new_agent = state.new_workspace.workspace_id.is_some();
-            let label = lack.unwrap_or(match (new_agent, state.new_workspace.prompt.trim()) {
-                (true, "") => "Start agent without a message",
-                (true, _) => "Start agent",
-                (false, "") => "Create workspace without a message",
-                (false, _) => "Create workspace",
+            if !creating {
+                attach_button(ui, state, p, bar, id);
+            }
+            let empty = state.new_workspace.prompt.trim().is_empty() && state.new_workspace_images.is_empty();
+            let label = lack.unwrap_or(match (new_agent, empty) {
+                (true, true) => "Start agent without a message",
+                (true, false) => "Start agent",
+                (false, true) => "Create workspace without a message",
+                (false, false) => "Create workspace",
             });
             let keys = state.config.send_shortcut.label();
             let disc_at = Pos2::new(bar.right() - DISC * 0.5, bar.center().y);
@@ -204,18 +231,21 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                 create |= send_disc(ui, p, disc_at, id, label, keys, lack.is_none());
             }
 
-            let pills = bar.with_max_x(bar.right() - DISC - 8.0);
+            let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, bar.center().y);
+            if !creating && dictation_disc(ui, state, p, mic_at, id) {
+                let ctx = ui.ctx().clone();
+                state.toggle_dictation(&ctx);
+            }
+
+            let pills = bar.with_min_x(bar.left() + DISC + 2.0).with_max_x(bar.right() - 2.0 * DISC - 12.0);
             let layout = Layout::left_to_right(Align::Center);
             let mut toolbar = ui.new_child(egui::UiBuilder::new().max_rect(pills).layout(layout));
             toolbar.spacing_mut().item_spacing.x = 2.0;
             toolbar.add_enabled_ui(!creating, |ui| show_pills(ui, p, state));
         });
-        if focused && use_aliases {
-            let (aliases, draft) = (&state.aliases.aliases, &mut state.new_workspace.prompt);
-            if alias_list::show(ui, p, aliases, draft, id, frame.response.rect) {
-                state.focus_composer = true;
-                state.cursor_to_end = true;
-            }
+        let at = frame.response.rect;
+        if focused && !creating && completions.show(ui, p, state, id, at, |s| &mut s.new_workspace.prompt) {
+            state.focus_composer = true;
         }
     });
     space_below_composer(ui, state);

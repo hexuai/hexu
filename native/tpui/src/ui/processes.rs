@@ -1,22 +1,25 @@
 //! The process list: what every agent runs on this computer, and what that costs.
 
+use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::icons::Icon;
-use crate::processes::{DiskUse, Owner, ProcessInfo};
+use crate::processes::{DiskUse, Owner, PERF_HISTORY_LEN, ProcessInfo};
 use crate::sidebar_tree::{identity_initial, project_location};
 use crate::state::{
     AgentEntry, AppState, ConnectionState, error_text, home_relative, plural, provider_name,
 };
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
+use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
+use crate::ui::fs_stats::{FsPage, GraphSeries, paint_area_graph, show_filesystem};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
-    IconButton, Tone, empty_state, first_baseline, hairline, hover_fill, muted, page, page_header,
-    paint_cached_text, paint_icon, paint_meter, paint_project_icon, paint_spinner,
-    paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, row_galley_top,
-    search_field, segmented_control, text_tooltip, tooltip, truncated_galley,
+    IconButton, Tone, empty_state, first_baseline, hairline, muted, page, page_header, paint_cached_text,
+    paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_status_indicator,
+    paint_truncated_text, paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control,
+    text_tooltip, tooltip, truncated_galley,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -37,6 +40,8 @@ const BAR_W: f32 = 56.0;
 const NARROW_CPU_W: f32 = 64.0;
 /// What each column gives up in a narrow list, so that names stay readable.
 const TIGHTER_BY: f32 = 14.0;
+/// What the spinner beside the tabs takes with the gap before it.
+const SPINNER_ROOM: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortColumn {
@@ -53,8 +58,10 @@ pub enum ProcessView {
     #[default]
     Running,
     Folders,
+    Filesystem,
     Units,
     Scratch,
+    AgentData,
     Suggestions,
 }
 
@@ -80,6 +87,12 @@ pub struct ProcessPage {
     #[serde(skip)]
     scratch: ScratchPage,
     #[serde(skip)]
+    agent_data: AgentDataPage,
+    #[serde(skip)]
+    fs: FsPage,
+    #[serde(skip)]
+    ui_rev: u64,
+    #[serde(skip)]
     pending_prompt: Option<PendingCleanupPrompt>,
     /// The filter that a suggestion set when it opened another tab.
     #[serde(skip)]
@@ -96,6 +109,25 @@ impl ProcessPage {
 
     pub const fn has_prompt(&self) -> bool {
         self.pending_prompt.is_some()
+    }
+
+    /// Fast hash of local Resources view state so retained pre-tessellated frame replay works
+    /// on the Resources screen at >1M FPS while invalidating immediately on any UI interaction.
+    pub fn state_hash(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = crate::ui::widgets::FxHasher::default();
+        (self.view as u8).hash(&mut h);
+        self.filter.hash(&mut h);
+        (self.column as u8).hash(&mut h);
+        self.reversed.hash(&mut h);
+        self.agents_open.hash(&mut h);
+        self.toggled.len().hash(&mut h);
+        self.ui_rev.hash(&mut h);
+        self.confirming.hash(&mut h);
+        self.pending_prompt.is_some().hash(&mut h);
+        self.fs.ui_revision().hash(&mut h);
+        self.agent_data.kind().hash(&mut h);
+        h.finish()
     }
 }
 
@@ -510,14 +542,17 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 let hint = match view.view {
                     ProcessView::Running => "Filter processes",
                     ProcessView::Folders => "Filter folders",
+                    ProcessView::Filesystem => "Filter filesystems or worktrees",
                     ProcessView::Units => "Filter units",
                     ProcessView::Scratch => "Filter files",
+                    ProcessView::AgentData => "Filter sessions and memories",
                     ProcessView::Suggestions => "Filter suggestions",
                 };
                 let filter = &mut view.filter;
                 if search_field(ui, &p, "process_filter", filter, hint, width).changed() {
                     view.built_from = None;
                     view.scratch.invalidate();
+                    view.agent_data.invalidate();
                 }
             }
         });
@@ -548,20 +583,27 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(10.0);
         let mut looking = false;
         let tabs = ui.horizontal(|ui| {
-            let wide = ui.available_width() >= ui_row(460.0);
+            let wide = ui.available_width() >= ui_row(640.0);
             let views = [
                 (ProcessView::Running, "Running"),
                 (ProcessView::Folders, if wide { "Disk space" } else { "Disk" }),
+                (ProcessView::Filesystem, if wide { "Filesystem" } else { "FS" }),
                 (ProcessView::Units, if wide { "Systemd units" } else { "Units" }),
                 (ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }),
+                (ProcessView::AgentData, if wide { "Agent data" } else { "Data" }),
                 (ProcessView::Suggestions, "Suggestions"),
             ];
-            if let Some(picked) = segmented_control(ui, &p, &views, view.view) {
+            let picked = ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - SPINNER_ROOM);
+                segmented_control(ui, &p, &views, view.view)
+            });
+            if let Some(picked) = picked.inner {
                 view.view = picked;
                 if view.jump_filter.take().is_some_and(|filter| filter == view.filter) {
                     view.filter.clear();
                     view.built_from = None;
                     view.scratch.invalidate();
+                    view.agent_data.invalidate();
                 }
             }
             let busy = match view.view {
@@ -570,6 +612,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     left => Some(format!("Measuring {}", plural(left, "folder"))),
                 },
                 ProcessView::Scratch => progress_text(state.scratch.listing()),
+                ProcessView::AgentData => agent_progress_text(state.agent_data.listing()),
                 ProcessView::Suggestions => {
                     if state.units.list().is_none() {
                         Some("Checking systemd units".to_owned())
@@ -577,9 +620,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                         Some(format!("Measuring {}", plural(state.folder_sizes.left(), "folder")))
                     } else {
                         progress_text(state.scratch.listing())
+                            .or_else(|| agent_progress_text(state.agent_data.listing()))
                     }
                 }
-                ProcessView::Running | ProcessView::Units => None,
+                ProcessView::Running | ProcessView::Filesystem | ProcessView::Units => None,
             };
             looking = busy.is_some();
             if let Some(busy) = busy {
@@ -604,6 +648,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 action = show_folders(ui, state, &p, &view.filter);
                 return;
             }
+            ProcessView::Filesystem => {
+                let ProcessPage { fs, filter, .. } = &mut view;
+                action = show_filesystem(ui, state, &p, fs, filter);
+                return;
+            }
             ProcessView::Units => {
                 action = show_units(ui, state, &p, &view.filter);
                 return;
@@ -611,6 +660,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             ProcessView::Scratch => {
                 let ProcessPage { scratch, filter, toggled, .. } = &mut view;
                 action = show_scratch(ui, state, &p, scratch, filter, toggled);
+                return;
+            }
+            ProcessView::AgentData => {
+                let ProcessPage { agent_data, filter, toggled, .. } = &mut view;
+                action = show_agent_data(ui, state, &p, agent_data, filter, toggled);
                 return;
             }
             ProcessView::Suggestions => {
@@ -662,8 +716,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             if !view.toggled.remove(&key) {
                 view.toggled.insert(key);
             }
+            view.ui_rev = view.ui_rev.wrapping_add(1);
             view.built_from = None;
             view.scratch.invalidate();
+            view.agent_data.invalidate();
         }
         Some(Action::Open(id)) => state.select_agent(id),
         Some(Action::OpenWorkspace(id)) => state.select_workspace(id),
@@ -674,6 +730,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             view.confirming = None;
             view.built_from = None;
             view.scratch.invalidate();
+            view.agent_data = AgentDataPage::default();
         }
         Some(Action::AskCleanup(offer)) => {
             view.confirming = None;
@@ -758,11 +815,9 @@ fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Opt
             }
             let resp = ui.interact(rect, slot.id.with(path), Sense::click());
             let hovered = resp.hovered() || resp.has_focus();
-            if hovered {
-                let (top, bottom) = (if i == 0 { 7 } else { 0 }, if i + 1 == count { 7 } else { 0 });
-                let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
-                ui.painter().rect_filled(rect, radius, hover_fill(p));
-            }
+            let (top, bottom) = (if i == 0 { 7 } else { 0 }, if i + 1 == count { 7 } else { 0 });
+            let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+            paint_hover(ui, p, resp.id, rect, radius, hovered);
             let cy = rect.center().y;
             let label = &agent.project_label;
             let icon_at = Pos2::new(rect.left() + 24.0, cy);
@@ -813,12 +868,22 @@ fn show_folders(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> Opt
     action
 }
 
+/// Inline live sparkline inside a summary tile.
+struct TileGraph {
+    primary: Vec<f32>,
+    primary_color: Color32,
+    secondary: Option<(Vec<f32>, Color32)>,
+    y_max: f32,
+    tooltip: String,
+}
+
 /// One figure of the summary.
 struct Tile {
     label: &'static str,
     value: String,
     detail: String,
     foot: Foot,
+    graph: Option<TileGraph>,
 }
 
 /// The last line of a tile.
@@ -857,12 +922,68 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
     };
     let cpu_share = cpu / (cores as f32 * 100.0);
     let memory_share = share(memory, snapshot.total_memory);
+    let history = &state.processes.history;
+    let has_graph = history.len() >= 2;
+
+    let (cpu_graph, mem_graph, disk_graph) = if has_graph {
+        let mut cpu_vals = Vec::with_capacity(history.len());
+        let mut mem_vals = Vec::with_capacity(history.len());
+        let mut read_vals = Vec::with_capacity(history.len());
+        let mut write_vals = Vec::with_capacity(history.len());
+        let (mut peak_cpu, mut peak_mem, mut peak_r, mut peak_w) = (0.0f32, 0u64, 0u64, 0u64);
+        for s in history {
+            cpu_vals.push(s.cpu);
+            mem_vals.push(s.memory as f32);
+            read_vals.push(s.disk_read as f32);
+            write_vals.push(s.disk_write as f32);
+            peak_cpu = peak_cpu.max(s.cpu);
+            peak_mem = peak_mem.max(s.memory);
+            peak_r = peak_r.max(s.disk_read);
+            peak_w = peak_w.max(s.disk_write);
+        }
+        let cpu_y_max = (peak_cpu * 1.15).max(100.0);
+        let mem_y_max = (peak_mem as f32 * 1.15).max(64.0 * 1_048_576.0);
+        let disk_y_max = (peak_r.max(peak_w) as f32 * 1.15).max(64.0 * 1024.0);
+        let n = history.len();
+        (
+            Some(TileGraph {
+                primary: cpu_vals,
+                primary_color: share_color(cpu_share),
+                secondary: None,
+                y_max: cpu_y_max,
+                tooltip: format!("CPU history ({n} samples)\nCurrent: {}\nPeak: {}", format_cpu(cpu), format_cpu(peak_cpu)),
+            }),
+            Some(TileGraph {
+                primary: mem_vals,
+                primary_color: share_color(memory_share),
+                secondary: None,
+                y_max: mem_y_max,
+                tooltip: format!("Memory history ({n} samples)\nCurrent: {}\nPeak: {}", format_memory(memory), format_memory(peak_mem)),
+            }),
+            Some(TileGraph {
+                primary: read_vals,
+                primary_color: Tone::Info.fill(p),
+                secondary: Some((write_vals, Tone::Warning.fill(p))),
+                y_max: disk_y_max,
+                tooltip: format!(
+                    "Disk I/O history ({n} samples)\nCurrent: {}\nPeak: {} read, {} written",
+                    disk_text(disk),
+                    format_rate(peak_r),
+                    format_rate(peak_w),
+                ),
+            }),
+        )
+    } else {
+        (None, None, None)
+    };
+
     let mut tiles = vec![
         Tile {
             label: "CPU",
             value: format_cpu(cpu),
             detail: format!("{:.1} of {cores} cores", cpu / 100.0),
             foot: Foot::Meter(cpu_share, share_color(cpu_share)),
+            graph: cpu_graph,
         },
         Tile {
             label: "Memory",
@@ -872,12 +993,14 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
                 total => format!("of {}", format_memory(total)),
             },
             foot: Foot::Meter(memory_share, share_color(memory_share)),
+            graph: mem_graph,
         },
         Tile {
             label: "Disk activity",
             value: format_rate(disk.total()),
             detail: String::new(),
             foot: Foot::Text(disk_split(disk)),
+            graph: disk_graph,
         },
     ];
     if let Some(space) = snapshot.space {
@@ -888,10 +1011,11 @@ fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
             value: format_memory(used),
             detail: format!("{} free", format_memory(space.free)),
             foot: Foot::Meter(used_share, share_color(used_share)),
+            graph: None,
         });
     }
     let in_row = if ui.available_width() >= ui_row(640.0) { tiles.len() } else { 2 };
-    let height = ui_row(84.0);
+    let height = ui_row(if has_graph { 110.0 } else { 84.0 });
     for (i, tiles) in tiles.chunks(in_row).enumerate() {
         if i > 0 {
             ui.add_space(GAP - ui.spacing().item_spacing.y);
@@ -958,6 +1082,36 @@ fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, tile: &Tile) {
         painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
     }
     painter.galley(Pos2::new(x, value_top), value, p.foreground);
+    if let Some(graph) = &tile.graph {
+        let foot_top = match &tile.foot {
+            Foot::Meter(_, _) => (rect.bottom() - 22.0).round(),
+            Foot::Text(_) => (rect.bottom() - 26.0).round(),
+        };
+        let graph_top = (rect.top() + ui_row(58.0)).round();
+        if foot_top - graph_top >= 12.0 {
+            let graph_rect = Rect::from_min_max(
+                Pos2::new(x, graph_top),
+                Pos2::new(rect.right() - 16.0, foot_top),
+            );
+            let mut series = vec![GraphSeries {
+                values: &graph.primary,
+                color: graph.primary_color,
+                fill_alpha: 0.18,
+            }];
+            if let Some((sec_vals, sec_col)) = &graph.secondary {
+                series.push(GraphSeries {
+                    values: sec_vals,
+                    color: *sec_col,
+                    fill_alpha: 0.16,
+                });
+            }
+            paint_area_graph(painter, p, graph_rect, PERF_HISTORY_LEN, graph.y_max, &series);
+            let resp = ui.interact(rect, ui.scope_id().with(("tile_graph", tile.label)), Sense::hover());
+            if resp.hovered() {
+                text_tooltip(resp, p, &graph.tooltip, ui_mono(11.0));
+            }
+        }
+    }
     match &tile.foot {
         Foot::Meter(share, color) => {
             let bar = Rect::from_min_size(
@@ -1117,16 +1271,10 @@ fn show_row(
     };
     let resp = ui.interact(rect, ui.scope_id().with(&row.key), sense);
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    if hovered {
-        let bottom = if last { 7 } else { 0 };
-        let radius = CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: bottom,
-            se: bottom,
-        };
-        ui.painter().rect_filled(rect, radius, hover_fill(p));
-    }
+    let bottom = if last { 7 } else { 0 };
+    let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
+    paint_hover(ui, p, resp.id, rect, radius, hovered);
+    flow::opens(&resp);
     let columns = Columns::new(rect);
     let cy = rect.center().y;
     for level in 0..row.depth {
@@ -1444,6 +1592,7 @@ mod tests {
             value: "85%".to_owned(),
             detail: "0.9 of 32 cores".to_owned(),
             foot: Foot::Meter(0.1, p.meter()),
+            graph: None,
         };
         for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
             for top in [40.0, 131.2] {

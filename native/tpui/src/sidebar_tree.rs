@@ -1,4 +1,5 @@
-use crate::protocol::{AgentStatus, WorkspaceDescriptor};
+use crate::config::WorkspaceNames;
+use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
 use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name};
 use crate::subagents::parent_id;
 use crate::theme::identity_color;
@@ -256,7 +257,7 @@ impl SidebarTree {
                     });
                     first_section = false;
                     if !collapsed {
-                        self.push_workspace_rows(state, &pinned_ids, false, 0);
+                        self.push_workspace_rows(state, &pinned_ids, false, 1);
                     }
                 }
 
@@ -466,10 +467,11 @@ impl SidebarTree {
 
             let project_name = ws.effective_project_name();
             let meta = build_workspace_meta(state, ws, &agents, inside_project_group);
-            let title = if inside_project_group {
-                ws.display_name()
+            let name = ws.sidebar_name(state.config.workspace_names);
+            let title = if inside_project_group || !is_main_name(name) {
+                name
             } else {
-                ws.title_across_projects()
+                ws.effective_project_name()
             };
 
             self.rows.push(SidebarRow {
@@ -888,9 +890,12 @@ fn build_workspace_meta(
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !inside_project_group {
-        parts.push(ws.name_beside_title().to_owned());
+        let name = ws.sidebar_name(state.config.workspace_names);
+        parts.push(if is_main_name(name) { name } else { ws.effective_project_name() }.to_owned());
     }
-    parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+    if state.config.workspace_names == WorkspaceNames::Title {
+        parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+    }
     parts.extend(state.agents_summary(agents));
     truncate_chars(&parts.join(" · "), MAX_META_CHARS)
 }
@@ -1134,7 +1139,7 @@ pub fn identity_initial(name: &str) -> char {
 
 fn status_bucket(status: AgentStatus) -> u8 {
     match status {
-        AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::Unread => 0,
+        AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread => 0,
         AgentStatus::Running => 1,
         AgentStatus::Idle => 2,
     }
@@ -1238,6 +1243,22 @@ mod tests {
     }
 
     #[test]
+    fn workspaces_go_by_their_branch_if_the_user_wants_that() {
+        let mut state = make_workspace_state();
+        let ws = state.workspaces.get_mut("ws_wt").unwrap();
+        ws.title = Some("Fix the login".into());
+        let ws = &state.workspaces["ws_wt"];
+        assert_eq!(ws.sidebar_name(WorkspaceNames::Title), "Fix the login");
+        assert_eq!(ws.sidebar_name(WorkspaceNames::Branch), "fix-login");
+        assert_eq!(build_workspace_meta(&state, ws, &[], true), "fix-login");
+        state.config.workspace_names = WorkspaceNames::Branch;
+        let ws = &state.workspaces["ws_wt"];
+        assert_eq!(build_workspace_meta(&state, ws, &[], true), "", "the title says it already");
+        let no_branch = WorkspaceDescriptor { name: "Notes".into(), ..Default::default() };
+        assert_eq!(no_branch.sidebar_name(WorkspaceNames::Branch), "Notes");
+    }
+
+    #[test]
     fn option_a_groups_worktrees_as_workspaces_under_project() {
         let state = make_workspace_state();
         let mut tree = SidebarTree::default();
@@ -1314,6 +1335,32 @@ mod tests {
                 ("agent", "a3", 2),
             ]
         );
+    }
+
+    #[test]
+    fn pinned_workspace_keeps_its_agent_hierarchy() {
+        let mut state = make_workspace_state();
+        state.config.sidebar_show_agents = true;
+        state.config.list_subagents = true;
+        state.toggle_workspace_pin("ws_main".into());
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+
+        let pinned_rows: Vec<_> = tree
+            .rows()
+            .iter()
+            .skip(1)
+            .map_while(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { .. } => None,
+                SidebarRowKind::Workspace { workspace_id, guide_depth, .. } => {
+                    Some((workspace_id.as_str(), *guide_depth))
+                }
+                SidebarRowKind::Agent { agent_id, guide_depth, .. } => {
+                    Some((agent_id.as_str(), *guide_depth))
+                }
+            })
+            .collect();
+        assert_eq!(pinned_rows, [("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)]);
     }
 
     #[test]

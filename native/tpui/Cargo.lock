@@ -4926,6 +4926,8 @@ dependencies = [
  "two-face",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
+ "zbus",
 ]
 
 [[package]]

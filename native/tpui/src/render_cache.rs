@@ -929,6 +929,7 @@ pub fn compute_frame_key(
         ActiveView::Cleanup => 8,
         ActiveView::AotPlugin => 9,
         ActiveView::Settings => 10,
+        ActiveView::AgentGraph => 11,
     };
     let flags: u64 = view_tag
         | (u64::from(state.show_left_sidebar) << 8)
@@ -952,13 +953,24 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.cleanup) << 26)
         | (u64::from(state.config.builtin_plugin_uis.nested_workspaces) << 27)
         | (u64::from(state.config.builtin_plugin_uis.daybreak) << 28)
+        | (u64::from(state.yolo_mode) << 29)
+        | (u64::from(state.vibe.active) << 30)
+        | (u64::from(state.dictation.is_active()) << 31)
         | ((state.theme as u64) << 32)
         | ((state.sidebar_grouping as u64) << 40)
         | ((state.config.density as u64) << 44)
         | ((state.config.chat_display as u64) << 48)
         | ((state.config.sidebar_sort as u64) << 52)
-        | ((state.config.sidebar_trailing as u64) << 56);
+        | ((state.config.sidebar_trailing as u64) << 56)
+        | ((state.config.workspace_names as u64) << 60)
+        | (u64::from(state.config.hide_whitespace) << 61)
+        | (u64::from(state.config.desktop_alerts) << 62);
     h = hash_u64(h, flags);
+    h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
+    for id in &state.config.disabled_plugin_uis {
+        h = fnv_bytes(h, id.as_bytes());
+        h = hash_u64(h, 0xff);
+    }
     h = hash_u64(
         h,
         u64::from(u32::from_ne_bytes(state.palette.surface0.to_array()))
@@ -1000,6 +1012,7 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.pinned_ids.len() as u64);
     h = hash_u64(h, state.staged_switches.len() as u64);
     h = hash_u64(h, state.pasted_images.len() as u64);
+    h = hash_u64(h, state.new_workspace_images.len() as u64);
     h = hash_u64(h, state.plugins.len() as u64);
     h = hash_u64(h, state.providers.len() as u64);
     h = hash_u64(h, state.schedules.items.len() as u64);
@@ -1012,8 +1025,73 @@ pub fn compute_frame_key(
         (!state.new_workspace.prompt.is_empty()).then_some(state.new_workspace.prompt.as_str()),
     );
 
-    // Selected agent + timeline state (catches streaming text appends, status flips, permissions)
+    // Tab groups, split layout, and multi-tab broadcast state
+    h = hash_u64(h, state.tab_groups.groups.len() as u64);
+    for g in &state.tab_groups.groups {
+        h = fnv_bytes(h, g.id.as_bytes());
+        h = fnv_bytes(h, g.name.as_bytes());
+        h = hash_u64(h, ((g.color as u64) << 1) | u64::from(g.collapsed));
+        h = hash_u64(h, g.members.len() as u64);
+        for m in &g.members {
+            h = fnv_bytes(h, m.as_bytes());
+        }
+    }
+    h = hash_u64(
+        h,
+        u64::from(state.broadcast.active) | ((state.broadcast.targets.len() as u64) << 1),
+    );
+    for t in &state.broadcast.targets {
+        h = fnv_bytes(h, t.as_bytes());
+    }
+    if let Some(layout) = &state.split_layout {
+        fn hash_split_node(mut h: u64, node: &crate::tabs_layout::SplitNode) -> u64 {
+            match node {
+                crate::tabs_layout::SplitNode::Leaf { pane_id, agent_id } => {
+                    h = hash_u64(h, (*pane_id << 1) | 1);
+                    hash_opt_str(h, agent_id.as_deref())
+                }
+                crate::tabs_layout::SplitNode::Split {
+                    axis,
+                    ratio,
+                    first,
+                    second,
+                } => {
+                    h = hash_u64(
+                        h,
+                        ((*axis as u64) << 33) | (u64::from(ratio.to_bits()) << 1),
+                    );
+                    h = hash_split_node(h, first);
+                    hash_split_node(h, second)
+                }
+            }
+        }
+        h = hash_u64(h, layout.active_pane);
+        h = hash_split_node(h, &layout.root);
+    }
+
+    // Selected agent + visible split pane timeline states (catches streaming text, status flips, permissions)
+    let mut visible_ids: Vec<&str> = Vec::new();
     if let Some(id) = state.selected_agent_id.as_deref() {
+        visible_ids.push(id);
+    }
+    if let Some(layout) = &state.split_layout {
+        fn push_agents<'a>(node: &'a crate::tabs_layout::SplitNode, out: &mut Vec<&'a str>) {
+            match node {
+                crate::tabs_layout::SplitNode::Leaf { agent_id: Some(id), .. } => {
+                    if !out.contains(&id.as_str()) {
+                        out.push(id.as_str());
+                    }
+                }
+                crate::tabs_layout::SplitNode::Leaf { agent_id: None, .. } => {}
+                crate::tabs_layout::SplitNode::Split { first, second, .. } => {
+                    push_agents(first, out);
+                    push_agents(second, out);
+                }
+            }
+        }
+        push_agents(&layout.root, &mut visible_ids);
+    }
+    for id in visible_ids {
         if let Some(a) = state.agents.get(id) {
             h = hash_opt_str(h, Some(a.snapshot.status.as_str()));
             h = hash_opt_str(h, a.snapshot.model.as_deref());
@@ -1049,10 +1127,58 @@ pub fn compute_frame_key(
         }
     }
 
-    // Relative-time bucket (1s) + process sample revision
+    // Relative-time bucket (1s) + Resources revisions & view state
     h = hash_u64(h, state.frame_now_secs as u64);
     h = hash_u64(h, state.processes.revision);
+    h = hash_u64(h, state.fs_stats.revision);
+    if state.active_view == ActiveView::Processes {
+        h = hash_u64(h, state.process_page.state_hash());
+        h = hash_u64(h, state.scratch.revision);
+        h = hash_u64(h, state.agent_data.revision);
+        h = hash_u64(h, state.folder_sizes.left() as u64);
+        h = hash_u64(h, state.units.list().map_or(u64::MAX, |u| u.len() as u64));
+    }
     h
+}
+
+/// Whether the Resources view is currently settled (no active loading spinner or modal) and
+/// therefore eligible for zero-copy retained primitive replay.
+fn processes_view_cache_eligible(state: &AppState) -> bool {
+    if state.active_view != ActiveView::Processes {
+        return true;
+    }
+    if state.process_page.has_prompt() || !state.sees_processes() || state.processes.snapshot.cores == 0 {
+        return false;
+    }
+    use crate::ui::processes::ProcessView;
+    match state.process_page.view() {
+        ProcessView::Running => true,
+        ProcessView::Folders => state.folder_sizes.left() == 0,
+        ProcessView::Filesystem => {
+            state.fs_stats.snapshot.sampled_secs > 0 && !state.fs_stats.is_pruning()
+        }
+        ProcessView::Units => state.units.list().is_some(),
+        ProcessView::Scratch => state
+            .scratch
+            .listing()
+            .is_some_and(|l| l.progress == crate::scratch::Progress::Idle),
+        ProcessView::AgentData => state
+            .agent_data
+            .listing()
+            .is_some_and(|l| l.progress == crate::agent_data::Progress::Idle),
+        ProcessView::Suggestions => {
+            state.units.list().is_some()
+                && state.folder_sizes.left() == 0
+                && state
+                    .agent_data
+                    .listing()
+                    .is_some_and(|l| l.progress == crate::agent_data::Progress::Idle)
+                && state
+                    .scratch
+                    .listing()
+                    .is_some_and(|l| l.progress == crate::scratch::Progress::Idle)
+        }
+    }
 }
 
 /// Checks whether the current frame is eligible to use or bake the retained cache.
@@ -1062,17 +1188,24 @@ pub fn check_cache_eligibility(
     snap: FrameInputSnapshot,
     had_state_updates: bool,
 ) -> bool {
-    if !snap.input_eligible
+    if crate::motion::is_moving()
+        || !snap.input_eligible
         || had_state_updates
         || state.toast.is_some()
         || state.command_center.open
         || state.add_project.open
+        || state.yolo_mode
+        || state.yolo_confirm_open
+        || state.vibe.active
+        || state.dictation.is_active()
+        || state.find.open
         || state.focus_composer
         || state.cursor_to_end
         || state.restart_requested
         || state.wayland_dnd_hovering
         || state.scrolling.is_active()
-        || state.active_view == ActiveView::Processes
+        || !processes_view_cache_eligible(state)
+        || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
@@ -1088,7 +1221,7 @@ pub fn check_cache_eligibility(
     // Reject if any overlay is open (AccessKit is checked at bake/full-frame time to avoid a
     // per-frame write lock on `egui::Context`).
     if crate::ui::stroll::is_open(ctx)
-        || crate::ui::alias_list::is_open(ctx)
+        || crate::ui::completions::is_open(ctx)
         || crate::media::is_lightbox_open(ctx)
         || crate::mermaid::is_fullscreen_open(ctx)
     {
@@ -1513,6 +1646,16 @@ pub fn finish_full_frame(
     state.render_cache.baked_gen = state.render_cache.baked_gen.wrapping_add(1);
 }
 
+/// The frame drawn so far as finished triangles, each clipped to where it shows.
+pub fn picture(ctx: &egui::Context, screen: Rect) -> Vec<(Rect, Shape)> {
+    let layers = ordered_layers(ctx);
+    let shapes = ctx.graphics(|g| {
+        let lists = layers.iter().filter_map(|layer| g.get(*layer));
+        lists.flat_map(|list| list.all_entries().cloned()).collect()
+    });
+    batch_primitives(ctx.tessellate(shapes, ctx.pixels_per_point()), screen)
+}
+
 /// Renders one complete frame (`layout + paint + tessellate`) into GPU-ready `&[ClippedPrimitive]`.
 ///
 /// On steady-state frames (when `TPUI_REPLAY` is enabled and no input/state/hover change requires
@@ -1597,22 +1740,30 @@ fn try_retained_frame_in_place(
     }
 
     // 2. Validate AppState eligibility with zero egui::Context locks.
-    if state.scrolling.is_active()
+    if crate::motion::is_moving()
+        || state.scrolling.is_active()
         || state.client.as_ref().is_some_and(|c| !c.event_rx.is_empty())
         || state.toast.is_some()
         || state.command_center.open
         || state.add_project.open
+        || state.yolo_mode
+        || state.yolo_confirm_open
+        || state.vibe.active
+        || state.dictation.is_active()
+        || state.find.open
         || state.focus_composer
         || state.cursor_to_end
         || state.restart_requested
         || state.wayland_dnd_hovering
-        || state.active_view == ActiveView::Processes
+        || !processes_view_cache_eligible(state)
+        || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Settings
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
         || state.theme == crate::theme::ThemeKind::Auto
         || state.config.experimental_aot_plugins
         || state.processes.has_pending()
+        || state.fs_stats.has_pending()
     {
         return false;
     }

@@ -76,11 +76,14 @@ needs OpenGL and Wayland or X11. It connects to the daemon on port 6767, which `
 `make tpui` builds it from [native/tpui](native/tpui) with Rust 1.98 or newer. The screenshots show
 demo data.
 
+[TPUI mobile](native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
+The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit shell.
+
 ![A conversation with its tool calls, tasks and background work](docs/tpui-chat.png)
 
 **Resources** shows the CPU, memory and disk use of every process that agents, terminals and
 scripts started, grouped by project and agent. Other tabs list disk space per project, leftover
-systemd units and scratch files, and what to clean up.
+systemd units and scratch files, the sessions and memories of agents, and what to clean up.
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
 
@@ -88,6 +91,35 @@ systemd units and scratch files, and what to clean up.
 a bench, and one that finished waits for you with a balloon. Click an agent to open it.
 
 ![Agents walking and dozing on a promenade by the sea](docs/tpui-stroll.png)
+
+**Vibe mode** (Ctrl+Shift+J) fills the screen with a record that your agents play. Each one has a
+groove, and what it does is a note you hear and see: a read is a bell, an edit a pluck that is
+louder the more lines it changes, a command a drum. A phrase that keeps coming back is a question
+for you, and J goes to it. A chord that resolves is a finished turn, and silence means nobody works.
+Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
+other message box takes dictation too, with Ctrl+D or its microphone button. **YOLO mode is on in
+Vibe mode**, so whatever the agents want permission for is approved. Leaving puts it back as it was.
+
+Press **P** or flip the **Potato** switch for a [low-power front panel](docs/tpui-vibe-potato.png).
+Each lamp column follows one agent. Click its numbered switch or name to select it. Press **P** to return to the
+record. Vibe mode remembers your choice.
+
+![A record with a groove for each agent and a mark for everything it did](docs/tpui-vibe.png)
+
+**Agent graph** shows all agents as a galaxy around you, in 3D or 2D. Each project is a system of
+its own, and the longer an agent's history, the larger its planet. A working agent shines as a star,
+and a comet flies for every message between agents. Click an agent for its figures and whom it
+wrote to, or press Space to replay how it all grew.
+
+![Agents as planets and stars, joined by the messages between them](docs/tpui-graph.png)
+
+Panels slide, folds open and close, rows and tabs glide to their places, a conversation glides along
+with text that streams in, and a new theme opens like a curtain from the pointer. Each change is in
+place and clickable in its first frame. **Settings > Motion** turns the movement off.
+
+**Settings** also change the daemon: which providers can be started, which tools agents get, what
+happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
+connected to that daemon gets the change.
 
 | Changes beside the conversation | Subscriptions and their limits |
 |---|---|

@@ -1,0 +1,146 @@
+//! Requests whose answers go back as the daemon sent them, together with what was asked.
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum CommandTarget {
+    Agent(String),
+    Draft {
+        provider: String,
+        cwd: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thinking_option_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// The messages waiting for an agent, and every change of them from now on.
+    Queue { agent_id: String },
+    /// Takes a waiting message back, into the message box if it is to be edited.
+    WithdrawQueued { agent_id: String, message_id: String, edit: bool },
+    /// Sends a waiting message now.
+    PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
+    Commands(CommandTarget),
+    /// Files and folders in `cwd` that match `query`.
+    Files { cwd: String, query: String },
+    /// Where the history of an agent has `query`, from `cursor` on.
+    FindInHistory { agent_id: String, query: String, cursor: Option<u64> },
+    UndoArchive { workspace_id: String },
+    /// The shells and watches an agent left running.
+    BackgroundWork { agent_id: String },
+    StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
+}
+
+impl Ask {
+    pub fn message(&self, request_id: &str) -> String {
+        let mut message = match self {
+            Self::Queue { agent_id } => json!({
+                "type": "agent.queue.sync.request",
+                "args": { "agentId": agent_id },
+                "subscribe": {},
+            }),
+            Self::WithdrawQueued { agent_id, message_id, .. } => json!({
+                "type": "agent.queue.withdraw.request",
+                "agentId": agent_id,
+                "messageId": message_id,
+            }),
+            Self::PromoteQueued { agent_id, message_id, interrupt } => json!({
+                "type": "agent.queue.promote.request",
+                "agentId": agent_id,
+                "messageId": message_id,
+                "activeTurnBehavior": if *interrupt { "interrupt" } else { "steer" },
+            }),
+            Self::Commands(CommandTarget::Agent(agent_id)) => json!({
+                "type": "list_commands_request",
+                "agentId": agent_id,
+            }),
+            Self::Commands(draft @ CommandTarget::Draft { .. }) => json!({
+                "type": "list_commands_request",
+                "agentId": "",
+                "draftConfig": draft,
+            }),
+            Self::Files { cwd, query } => json!({
+                "type": "directory_suggestions_request",
+                "cwd": cwd,
+                "query": query,
+                "includeFiles": true,
+                "includeDirectories": true,
+                "limit": 30,
+            }),
+            Self::FindInHistory { agent_id, query, cursor } => json!({
+                "type": "agent.timeline.search.request",
+                "agentId": agent_id,
+                "query": query,
+                "cursor": cursor,
+            }),
+            Self::UndoArchive { workspace_id } => json!({
+                "type": "workspace.archive.undo.request",
+                "workspaceId": workspace_id,
+            }),
+            Self::BackgroundWork { agent_id } => json!({
+                "type": "agent.background_work.list.request",
+                "agentId": agent_id,
+            }),
+            Self::StopBackgroundWork { agent_id, item_id, stop_token } => json!({
+                "type": "agent.background_work.stop.request",
+                "agentId": agent_id,
+                "itemId": item_id,
+                "stopToken": stop_token,
+            }),
+        };
+        message["requestId"] = json!(request_id);
+        // The daemon takes an absent field for "not given", and refuses null.
+        if let Some(fields) = message.as_object_mut() {
+            fields.retain(|_, value| !value.is_null());
+        }
+        crate::protocol::wrap_session(message)
+    }
+}
+
+/// The payload of an answer, or the reason it gives for having none.
+pub fn outcome(payload: &Value) -> Result<Value, String> {
+    match payload.get("error").and_then(Value::as_str) {
+        Some(reason) => Err(reason.to_owned()),
+        None => Ok(payload.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(ask: &Ask) -> Value {
+        let text = ask.message("r1");
+        serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn a_request_leaves_out_what_it_does_not_have() {
+        let find = |cursor| Ask::FindInHistory { agent_id: "a".into(), query: "fix".into(), cursor };
+        assert_eq!(
+            sent(&find(None)),
+            json!({ "type": "agent.timeline.search.request", "requestId": "r1", "agentId": "a", "query": "fix" })
+        );
+        assert_eq!(sent(&find(Some(7)))["cursor"], 7);
+    }
+
+    #[test]
+    fn a_waiting_message_goes_out_the_way_the_user_chose() {
+        for (interrupt, expected) in [(true, "interrupt"), (false, "steer")] {
+            let ask = Ask::PromoteQueued { agent_id: "a".into(), message_id: "m".into(), interrupt };
+            assert_eq!(sent(&ask)["activeTurnBehavior"], expected);
+        }
+    }
+
+    #[test]
+    fn an_answer_with_a_reason_is_a_refusal() {
+        assert_eq!(outcome(&json!({ "error": "gone" })), Err("gone".into()));
+        assert_eq!(outcome(&json!({ "error": null, "commands": [] })), Ok(json!({ "error": null, "commands": [] })));
+    }
+}

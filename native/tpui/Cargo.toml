@@ -9,6 +9,18 @@ description = "Ultra-fast native Paseo desktop UI built with fastframe and egui"
 name = "tpui"
 path = "src/main.rs"
 
+[features]
+# Counts allocations and adds `--bench-scale`. Not for builds that are used.
+bench = []
+
+[[example]]
+name = "tpui_appkit"
+path = "macos/bridge.rs"
+crate-type = ["staticlib"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.192"
+
 [dependencies]
 egui = { version = "0.38.1", features = ["default_fonts"] }
 eframe = { version = "0.38.1", features = ["glow", "wayland", "x11"] }
@@ -43,7 +55,8 @@ env_logger = "0.11.13"
 raw-window-handle = "0.6.2"
 wayland-client = "0.31.15"
 wayland-backend = { version = "0.3.17", features = ["client_system"] }
-libc = "0.2.192"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [profile.release]
 opt-level = 3
