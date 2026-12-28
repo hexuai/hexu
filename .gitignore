@@ -1,3 +1,30 @@
-builds/
-dist/
-.scratch/
+# Build output
+/builds/
+/dist/
+target/
+node_modules/
+__pycache__/
+*.py[cod]
+
+# makepkg
+/pkg/
+/src/
+*.pkg.tar*
+
+# Local work
+/.scratch/
+/work/
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Editors and systems
+.idea/
+.vscode/
+*.sw[op]
+*~
+.DS_Store
