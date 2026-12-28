@@ -2274,8 +2274,11 @@ fn handle_inbound_text(
                 };
                 emit(tx, ctx, event);
                 if let Some(("dcfgset", _)) = asked {
-                    // The switch shows the refused value.
-                    return Some(vec![build_get_daemon_config(&next_req_id("dcfg"))]);
+                    // The switch shows the refused value. Those of providers are in their own list.
+                    return Some(vec![
+                        build_get_daemon_config(&next_req_id("dcfg")),
+                        build_get_providers_snapshot(&next_req_id("prov")),
+                    ]);
                 }
             }
         }
@@ -2445,7 +2448,11 @@ mod tests {
         let refused = |id: &str| json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "no" } });
         let (events, replies) = receive(&mut Requests::default(), &refused("dcfgset-1"));
         assert!(matches!(events.as_slice(), [DaemonEvent::ErrorBanner(_)]));
-        assert!(matches!(replies.as_slice(), [reply] if reply.contains("get_daemon_config_request")));
+        assert!(matches!(
+            replies.as_slice(),
+            [config, providers]
+                if config.contains("get_daemon_config_request") && providers.contains("get_providers_snapshot_request")
+        ));
         let (_, replies) = receive(&mut Requests::default(), &refused("dcfg-1"));
         assert!(replies.is_empty(), "a failed read is not repeated");
     }
