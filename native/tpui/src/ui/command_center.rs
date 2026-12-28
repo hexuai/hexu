@@ -20,7 +20,10 @@ use egui::{
     Vec2, text::LayoutJob, text::TextWrapping,
 };
 use fastframe_fonts::Weight;
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 const PANEL_WIDTH: f32 = 660.0;
 /// Rows that Page Up and Page Down move by.
@@ -664,12 +667,243 @@ impl Item {
     }
 }
 
-/// One matched row, carrying its fuzzy score and matched character indices in the display label.
+/// Lightweight item reference stored in `PaletteSections`, avoiding cloning 10K–100K `String`s
+/// during search and sorting; materialized into `Item` only for visible rows or on selection.
+#[derive(Clone, Debug)]
+enum RowRef {
+    Workspace(u32),
+    Agent { idx: u32, from_listed: bool },
+    ExplorerFile(u32),
+    Owned(Item),
+}
+
+impl RowRef {
+    fn to_item(&self, state: &AppState) -> Option<Item> {
+        match self {
+            Self::Workspace(idx) => state
+                .sorted_workspace_ids
+                .get(*idx as usize)
+                .cloned()
+                .map(Item::Workspace),
+            Self::Agent { idx, from_listed } => {
+                let list = if *from_listed {
+                    &state.listed_agent_ids
+                } else {
+                    &state.sorted_agent_ids
+                };
+                list.get(*idx as usize).cloned().map(Item::Agent)
+            }
+            Self::ExplorerFile(idx) => state.explorer.files.get(*idx as usize).map(|fe| {
+                Item::ExplorerFile {
+                    name: fe.name.clone(),
+                    path: fe.path.clone(),
+                    is_dir: fe.kind == "directory",
+                }
+            }),
+            Self::Owned(item) => Some(item.clone()),
+        }
+    }
+
+    fn label<'a>(&'a self, state: &'a AppState) -> &'a str {
+        match self {
+            Self::Workspace(idx) => state
+                .sorted_workspace_ids
+                .get(*idx as usize)
+                .and_then(|id| state.workspaces.get(id))
+                .map_or("", |ws| ws.title_across_projects()),
+            Self::Agent { idx, from_listed } => {
+                let list = if *from_listed {
+                    &state.listed_agent_ids
+                } else {
+                    &state.sorted_agent_ids
+                };
+                list.get(*idx as usize)
+                    .and_then(|id| state.agents.get(id))
+                    .map_or("", |a| a.snapshot.display_title())
+            }
+            Self::ExplorerFile(idx) => state
+                .explorer
+                .files
+                .get(*idx as usize)
+                .map_or("", |fe| fe.name.as_str()),
+            Self::Owned(item) => item.label(state),
+        }
+    }
+
+    fn matches_recent_key(&self, state: &AppState, key: &str) -> bool {
+        match self {
+            Self::Workspace(idx) => key
+                .strip_prefix("ws:")
+                .is_some_and(|id| state.sorted_workspace_ids.get(*idx as usize).map(String::as_str) == Some(id)),
+            Self::Agent { idx, from_listed } => key.strip_prefix("ag:").is_some_and(|id| {
+                let list = if *from_listed {
+                    &state.listed_agent_ids
+                } else {
+                    &state.sorted_agent_ids
+                };
+                list.get(*idx as usize).map(String::as_str) == Some(id)
+            }),
+            Self::ExplorerFile(_) => false,
+            Self::Owned(item) => item.recent_key().as_deref() == Some(key),
+        }
+    }
+
+    fn equals_item(&self, state: &AppState, target: &Item) -> bool {
+        match (self, target) {
+            (Self::Workspace(idx), Item::Workspace(id)) => {
+                state.sorted_workspace_ids.get(*idx as usize) == Some(id)
+            }
+            (Self::Agent { idx, from_listed }, Item::Agent(id)) => {
+                let list = if *from_listed {
+                    &state.listed_agent_ids
+                } else {
+                    &state.sorted_agent_ids
+                };
+                list.get(*idx as usize) == Some(id)
+            }
+            (Self::ExplorerFile(idx), Item::ExplorerFile { path, .. }) => {
+                state.explorer.files.get(*idx as usize).is_some_and(|fe| fe.path == *path)
+            }
+            (Self::Owned(a), b) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// One matched row, carrying its fuzzy score. Highlight indices are computed lazily for visible rows.
 #[derive(Clone, Debug)]
 struct ScoredItem {
-    item: Item,
+    row: RowRef,
     score: i32,
-    matches: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaletteStateKey {
+    agents_version: u64,
+    workspaces_version: u64,
+    agents_len: usize,
+    workspaces_len: usize,
+    listed_agents_len: usize,
+    files_ptr: usize,
+    files_len: usize,
+    diff_files_ptr: usize,
+    diff_files_len: usize,
+    recent_hash: u64,
+    selected_workspace_id: Option<String>,
+    selected_agent_id: Option<String>,
+    active_view: ActiveView,
+    flags: u32,
+    aot_count: usize,
+    plugins_len: usize,
+    workspace_names: crate::config::WorkspaceNames,
+    ws_tabs_gt_one: bool,
+    visual_tabs_non_empty: bool,
+    selected_pinned: bool,
+    selected_running: bool,
+    selected_in_group: bool,
+    selected_has_dir: bool,
+}
+
+impl PaletteStateKey {
+    fn from_state(state: &AppState) -> Self {
+        let mut rh = std::collections::hash_map::DefaultHasher::new();
+        state.command_center.recent.hash(&mut rh);
+        let flags = u32::from(state.is_split())
+            | (u32::from(state.broadcast.active) << 1)
+            | (u32::from(state.waits_for_approval()) << 2)
+            | (u32::from(state.closed_tabs.is_empty()) << 3)
+            | (u32::from(state.config.experimental_aot_plugins) << 4)
+            | (u32::from(state.use_builtin_better_paseo()) << 5)
+            | (u32::from(state.sees_processes()) << 6)
+            | (u32::from(state.use_builtin_subscriptions()) << 7)
+            | (u32::from(state.use_builtin_aliases()) << 8)
+            | (u32::from(state.use_builtin_cleanup()) << 9)
+            | (u32::from(state.config.builtin_plugin_uis.use_yolo()) << 10);
+        let selected_pinned = state
+            .selected_workspace_id
+            .as_deref()
+            .is_some_and(|id| state.workspace_is_pinned(id));
+        let selected_running = state
+            .selected_agent_id
+            .as_ref()
+            .and_then(|id| state.agents.get(id))
+            .is_some_and(|a| a.snapshot.is_running());
+        let selected_in_group = state
+            .selected_agent_id
+            .as_deref()
+            .is_some_and(|id| state.tab_groups.group_of(id).is_some());
+        Self {
+            agents_version: state.agents_version,
+            workspaces_version: state.workspaces_version,
+            agents_len: state.agents.len(),
+            workspaces_len: state.workspaces.len(),
+            listed_agents_len: state.listed_agent_ids.len(),
+            files_ptr: state.explorer.files.as_ptr() as usize,
+            files_len: state.explorer.files.len(),
+            diff_files_ptr: state.explorer.diff_files.as_ptr() as usize,
+            diff_files_len: state.explorer.diff_files.len(),
+            recent_hash: rh.finish(),
+            selected_workspace_id: state.selected_workspace_id.clone(),
+            selected_agent_id: state.selected_agent_id.clone(),
+            active_view: state.active_view,
+            flags,
+            aot_count: state.aot_plugins.loaded_outputs().count(),
+            plugins_len: state.plugins.len(),
+            workspace_names: state.config.workspace_names,
+            ws_tabs_gt_one: state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1,
+            visual_tabs_non_empty: !state.visual_workspace_tabs().is_empty(),
+            selected_pinned,
+            selected_running,
+            selected_in_group,
+            selected_has_dir: state.selected_directory().is_some(),
+        }
+    }
+}
+
+type PaletteSections = Vec<(&'static str, Vec<ScoredItem>)>;
+
+#[derive(Default)]
+struct PaletteCache {
+    state_key: Option<PaletteStateKey>,
+    scope: Option<CommandScope>,
+    query: String,
+    sections: Arc<PaletteSections>,
+    /// Candidate indices that matched `query`, used to narrow prefix extensions in O(|prev_matches|).
+    matched_agents: Option<Vec<u32>>,
+    matched_workspaces: Option<Vec<u32>>,
+    matched_files: Option<Vec<u32>>,
+}
+
+thread_local! {
+    static PALETTE_CACHE: RefCell<PaletteCache> = RefCell::new(PaletteCache::default());
+}
+
+fn nth_item<'a>(
+    sections: &'a [(&'static str, Vec<ScoredItem>)],
+    mut index: usize,
+) -> Option<&'a ScoredItem> {
+    for (_, items) in sections {
+        if index < items.len() {
+            return Some(&items[index]);
+        }
+        index -= items.len();
+    }
+    None
+}
+
+fn position_of_item(
+    state: &AppState,
+    sections: &[(&'static str, Vec<ScoredItem>)],
+    target: &Item,
+) -> Option<usize> {
+    let mut base = 0;
+    for (_, items) in sections {
+        if let Some(pos) = items.iter().position(|other| other.row.equals_item(state, target)) {
+            return Some(base + pos);
+        }
+        base += items.len();
+    }
+    None
 }
 
 /// Parses an inline scope prefix (`>`, `@`, `/`, `#`, `:`) when no explicit scope pill is active.
@@ -696,6 +930,8 @@ fn parse_scope_and_query(explicit: CommandScope, raw: &str) -> (CommandScope, &s
 /// Scores texts against one query. Reuses its buffers, as each frame scores everything in the list.
 struct Matcher {
     query: Vec<char>,
+    query_ascii: Vec<u8>,
+    is_ascii: bool,
     text: Vec<char>,
     lower: Vec<char>,
     secondary: String,
@@ -703,12 +939,32 @@ struct Matcher {
 
 impl Matcher {
     fn new(query: &str) -> Self {
+        let is_ascii = query.is_ascii();
+        let query_ascii = if is_ascii {
+            query.bytes().map(|b| b.to_ascii_lowercase()).collect()
+        } else {
+            Vec::new()
+        };
         Self {
             query: query.chars().flat_map(char::to_lowercase).collect(),
+            query_ascii,
+            is_ascii,
             text: Vec::new(),
             lower: Vec::new(),
             secondary: String::new(),
         }
+    }
+
+    /// Zero-allocation score computation (no highlight index vector).
+    #[inline]
+    fn score_only(&mut self, text: &str) -> Option<i32> {
+        if self.query.is_empty() {
+            return Some(0);
+        }
+        if self.is_ascii && text.is_ascii() {
+            return score_ascii_only(text.as_bytes(), &self.query_ascii);
+        }
+        self.score(text).map(|(s, _)| s)
     }
 
     /// Returns the score and the indices of the matched characters in `text`. Prefers exact
@@ -717,6 +973,9 @@ impl Matcher {
         let q_chars = &self.query;
         if q_chars.is_empty() {
             return Some((0, Vec::new()));
+        }
+        if self.is_ascii && text.is_ascii() {
+            return score_ascii_with_indices(text.as_bytes(), &self.query_ascii);
         }
         self.text.clear();
         self.text.extend(text.chars());
@@ -795,21 +1054,206 @@ impl Matcher {
         Some((score, indices))
     }
 
-    /// Scores an item by its label, or else by the `secondary` text a search also finds it by.
-    fn candidate(&mut self, label: &str, secondary: std::fmt::Arguments<'_>) -> Option<(i32, Vec<usize>)> {
+    /// Scores an item by its label, or else by a pre-existing `secondary` string (no formatting).
+    #[inline]
+    fn candidate_str(&mut self, label: &str, secondary: &str) -> Option<i32> {
         if self.query.is_empty() {
-            return Some((0, Vec::new()));
+            return Some(0);
         }
-        if let Some((score, matches)) = self.score(label) {
-            return Some((score + 120, matches));
+        if let Some(score) = self.score_only(label) {
+            return Some(score + 120);
+        }
+        if !secondary.is_empty() {
+            self.score_only(secondary)
+        } else {
+            None
+        }
+    }
+
+    /// Scores an item by its label, or else by space-joined `parts` (avoids `std::fmt::Write`).
+    #[inline]
+    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
+        if self.query.is_empty() {
+            return Some(0);
+        }
+        if let Some(score) = self.score_only(label) {
+            return Some(score + 120);
         }
         let mut text = std::mem::take(&mut self.secondary);
         text.clear();
-        let written = std::fmt::Write::write_fmt(&mut text, secondary);
-        let found = if written.is_ok() && !text.is_empty() { self.score(&text) } else { None };
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                text.push(' ');
+            }
+            text.push_str(part);
+        }
+        let found = if !text.is_empty() {
+            self.score_only(&text)
+        } else {
+            None
+        };
         self.secondary = text;
-        found.map(|(score, _)| (score, Vec::new()))
+        found
     }
+}
+
+#[inline]
+fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let prev = bytes[idx - 1];
+    let cur = bytes[idx];
+    matches!(prev, b' ' | b'-' | b'_' | b'/' | b':' | b'.' | b'(' | b'[')
+        || (prev.is_ascii_lowercase() && cur.is_ascii_uppercase())
+}
+
+#[inline]
+fn find_contiguous_ascii(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    let first = *needle_lower.first()?;
+    let nlen = needle_lower.len();
+    if nlen > haystack.len() {
+        return None;
+    }
+    let first_upper = first.to_ascii_uppercase();
+    let end = haystack.len() - nlen + 1;
+    let rest = &needle_lower[1..];
+    for i in 0..end {
+        let b = haystack[i];
+        if (b == first || b == first_upper)
+            && haystack[i + 1..i + nlen]
+                .iter()
+                .zip(rest)
+                .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[inline]
+fn score_ascii_only(bytes: &[u8], q: &[u8]) -> Option<i32> {
+    let qlen = q.len();
+    let tlen = bytes.len();
+    if qlen > tlen {
+        return None;
+    }
+    if let Some(start) = find_contiguous_ascii(bytes, q) {
+        let mut score = 260;
+        if start == 0 && qlen == tlen {
+            score += 900;
+        } else if start == 0 {
+            score += 420;
+        } else if is_word_boundary_ascii(bytes, start) {
+            score += 180;
+        }
+        score -= (start as i32) * 3;
+        score -= tlen as i32;
+        return Some(score);
+    }
+
+    let mut ti = 0usize;
+    let mut score: i32 = 0;
+    let mut prev_match: Option<usize> = None;
+    for &qc in q {
+        let qc_upper = qc.to_ascii_uppercase();
+        let mut chosen: Option<usize> = None;
+        let mut scan = ti;
+        while scan < tlen {
+            let b = bytes[scan];
+            if b == qc || b == qc_upper {
+                if chosen.is_none() {
+                    chosen = Some(scan);
+                }
+                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
+                if consecutive || is_word_boundary_ascii(bytes, scan) {
+                    chosen = Some(scan);
+                    break;
+                }
+            }
+            scan += 1;
+        }
+        let pos = chosen?;
+        if let Some(prev) = prev_match {
+            if pos == prev + 1 {
+                score += 42;
+            } else {
+                score -= ((pos - prev - 1) as i32) * 4;
+            }
+        } else {
+            score -= (pos as i32) * 2;
+        }
+        if is_word_boundary_ascii(bytes, pos) {
+            score += 36;
+        }
+        prev_match = Some(pos);
+        ti = pos + 1;
+    }
+    score -= tlen as i32;
+    Some(score)
+}
+
+fn score_ascii_with_indices(bytes: &[u8], q: &[u8]) -> Option<(i32, Vec<usize>)> {
+    let qlen = q.len();
+    let tlen = bytes.len();
+    if qlen > tlen {
+        return None;
+    }
+    if let Some(start) = find_contiguous_ascii(bytes, q) {
+        let mut score = 260;
+        if start == 0 && qlen == tlen {
+            score += 900;
+        } else if start == 0 {
+            score += 420;
+        } else if is_word_boundary_ascii(bytes, start) {
+            score += 180;
+        }
+        score -= (start as i32) * 3;
+        score -= tlen as i32;
+        return Some((score, (start..start + qlen).collect()));
+    }
+    let mut indices = Vec::with_capacity(qlen);
+    let mut ti = 0usize;
+    let mut score: i32 = 0;
+    let mut prev_match: Option<usize> = None;
+    for &qc in q {
+        let qc_upper = qc.to_ascii_uppercase();
+        let mut chosen: Option<usize> = None;
+        let mut scan = ti;
+        while scan < tlen {
+            let b = bytes[scan];
+            if b == qc || b == qc_upper {
+                if chosen.is_none() {
+                    chosen = Some(scan);
+                }
+                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
+                if consecutive || is_word_boundary_ascii(bytes, scan) {
+                    chosen = Some(scan);
+                    break;
+                }
+            }
+            scan += 1;
+        }
+        let pos = chosen?;
+        if let Some(prev) = prev_match {
+            if pos == prev + 1 {
+                score += 42;
+            } else {
+                score -= ((pos - prev - 1) as i32) * 4;
+            }
+        } else {
+            score -= (pos as i32) * 2;
+        }
+        if is_word_boundary_ascii(bytes, pos) {
+            score += 36;
+        }
+        indices.push(pos);
+        prev_match = Some(pos);
+        ti = pos + 1;
+    }
+    score -= tlen as i32;
+    Some((score, indices))
 }
 
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
@@ -833,12 +1277,66 @@ fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
     }
 }
 
+/// Maintains the top `limit` `(score, orig_idx)` entries in exact stable-descending-score order
+/// (ties broken by smaller `orig_idx`), avoiding allocations for non-qualifying items.
+#[inline]
+fn push_top_k(top: &mut Vec<(i32, usize)>, limit: usize, score: i32, idx: usize) {
+    if top.len() == limit {
+        let last = top[limit - 1];
+        if score <= last.0 {
+            return;
+        }
+    }
+    let pos = top.partition_point(|&(s, _)| s >= score);
+    if pos < limit {
+        if top.len() == limit {
+            top.pop();
+        }
+        top.insert(pos, (score, idx));
+    }
+}
+
+struct NarrowHint<'a> {
+    agents: Option<&'a [u32]>,
+    workspaces: Option<&'a [u32]>,
+    files: Option<&'a [u32]>,
+}
+
+struct MatchBuild {
+    sections: PaletteSections,
+    matched_agents: Option<Vec<u32>>,
+    matched_workspaces: Option<Vec<u32>>,
+    matched_files: Option<Vec<u32>>,
+}
+
 /// Collects matching sections for `scope` and `query`.
+#[cfg(test)]
 fn matching_sections(
     state: &AppState,
     scope: CommandScope,
     query: &str,
-) -> Vec<(&'static str, Vec<ScoredItem>)> {
+) -> PaletteSections {
+    matching_sections_with_hint(
+        state,
+        scope,
+        query,
+        NarrowHint {
+            agents: None,
+            workspaces: None,
+            files: None,
+        },
+        false,
+    )
+    .sections
+}
+
+fn matching_sections_with_hint(
+    state: &AppState,
+    scope: CommandScope,
+    query: &str,
+    hint: NarrowHint<'_>,
+    record_indices: bool,
+) -> MatchBuild {
     let query = query.trim();
     let has_query = !query.is_empty();
     let mut matcher = Matcher::new(query);
@@ -849,68 +1347,125 @@ fn matching_sections(
         scope == CommandScope::Files || (scope == CommandScope::All && has_query);
     let include_themes = matches!(scope, CommandScope::All | CommandScope::Themes);
 
+    let mut matched_agents_out = (record_indices && include_workspaces && has_query).then(Vec::new);
+    let mut matched_workspaces_out =
+        (record_indices && include_workspaces && has_query && !state.workspaces.is_empty())
+            .then(Vec::new);
+    let mut matched_files_out = (record_indices && include_files && has_query).then(Vec::new);
+
     // 1. Workspaces & Agents
     let mut workspaces: Vec<ScoredItem> = Vec::new();
     let mut agents: Vec<ScoredItem> = Vec::new();
     if include_workspaces {
-        let searched = if has_query || scope == CommandScope::Workspaces {
-            &state.sorted_agent_ids
-        } else {
+        let from_listed = !(has_query || scope == CommandScope::Workspaces);
+        let searched = if from_listed {
             &state.listed_agent_ids
+        } else {
+            &state.sorted_agent_ids
         };
         // Workspaces already lead to every agent when browsing with no query.
         let browses = !has_query && scope == CommandScope::All && !state.workspaces.is_empty();
-        for id in searched.iter().filter(|_| !browses) {
-            let Some(entry) = state.agents.get(id) else {
-                continue;
+        let mut agent_hits: Vec<(i32, u32)> = Vec::new();
+        if !browses {
+            let mut score_agent = |idx: usize, id: &String| {
+                let Some(entry) = state.agents.get(id) else {
+                    return;
+                };
+                let title = entry.snapshot.display_title();
+                let parts = [
+                    entry.project_label.as_str(),
+                    entry.snapshot.provider.as_str(),
+                    entry.snapshot.model.as_deref().unwrap_or(""),
+                ];
+                if let Some(score) = matcher.candidate_parts(title, &parts) {
+                    agent_hits.push((score, idx as u32));
+                    if let Some(ref mut out) = matched_agents_out {
+                        out.push(idx as u32);
+                    }
+                }
             };
-            let title = entry.snapshot.display_title();
-            let secondary = format_args!(
-                "{} {} {}",
-                entry.project_label,
-                entry.snapshot.provider,
-                entry.snapshot.model.as_deref().unwrap_or("")
-            );
-            if let Some((score, matches)) = matcher.candidate(title, secondary) {
-                agents.push(ScoredItem {
-                    item: Item::Agent(id.clone()),
-                    score,
-                    matches,
-                });
+            if let Some(indices) = hint.agents {
+                for &idx in indices {
+                    if let Some(id) = searched.get(idx as usize) {
+                        score_agent(idx as usize, id);
+                    }
+                }
+            } else {
+                for (idx, id) in searched.iter().enumerate() {
+                    score_agent(idx, id);
+                }
             }
         }
         if state.workspaces.is_empty() {
-            workspaces = std::mem::take(&mut agents);
+            if has_query {
+                agent_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+            }
+            workspaces = agent_hits
+                .into_iter()
+                .map(|(score, idx)| ScoredItem {
+                    row: RowRef::Agent { idx, from_listed },
+                    score,
+                })
+                .collect();
         } else {
             // One row is enough for a workspace and its only agent when they share a title.
             let mut in_rows: HashSet<&str> = HashSet::new();
-            for id in &state.sorted_workspace_ids {
+            let mut ws_hits: Vec<(i32, u32)> = Vec::new();
+            let has_agents = !agent_hits.is_empty();
+            let mut score_ws = |idx: usize, id: &String| {
                 let Some(ws) = state.workspaces.get(id) else {
-                    continue;
+                    return;
                 };
                 let title = ws.title_across_projects();
-                let secondary = format_args!(
-                    "{} {} {} {}",
+                let parts = [
                     ws.name_beside_title(),
                     ws.branch.as_deref().unwrap_or(""),
                     ws.project_display_name.as_deref().unwrap_or(""),
-                    ws.directory()
-                );
-                if let Some((score, matches)) = matcher.candidate(title, secondary) {
-                    workspaces.push(ScoredItem {
-                        item: Item::Workspace(id.clone()),
-                        score,
-                        matches,
-                    });
-                    if !agents.is_empty() {
+                    ws.directory(),
+                ];
+                if let Some(score) = matcher.candidate_parts(title, &parts) {
+                    ws_hits.push((score, idx as u32));
+                    if let Some(ref mut out) = matched_workspaces_out {
+                        out.push(idx as u32);
+                    }
+                    if has_agents {
                         in_rows.extend(state.agent_in_row(ws, state.agents_in(id)));
                     }
                 }
+            };
+            if let Some(indices) = hint.workspaces {
+                for &idx in indices {
+                    if let Some(id) = state.sorted_workspace_ids.get(idx as usize) {
+                        score_ws(idx as usize, id);
+                    }
+                }
+            } else {
+                for (idx, id) in state.sorted_workspace_ids.iter().enumerate() {
+                    score_ws(idx, id);
+                }
             }
-            agents.retain(|s| !matches!(&s.item, Item::Agent(id) if in_rows.contains(id.as_str())));
+            if !in_rows.is_empty() {
+                agent_hits.retain(|&(_, idx)| !in_rows.contains(searched[idx as usize].as_str()));
+            }
+            if has_query {
+                ws_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+                agent_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+            }
+            workspaces = ws_hits
+                .into_iter()
+                .map(|(score, idx)| ScoredItem {
+                    row: RowRef::Workspace(idx),
+                    score,
+                })
+                .collect();
+            agents = agent_hits
+                .into_iter()
+                .map(|(score, idx)| ScoredItem {
+                    row: RowRef::Agent { idx, from_listed },
+                    score,
+                })
+                .collect();
         }
-        sort_scored(&mut workspaces, has_query);
-        sort_scored(&mut agents, has_query);
     }
 
     // 2. Files & Git Changes
@@ -918,50 +1473,83 @@ fn matching_sections(
     let mut files: Vec<ScoredItem> = Vec::new();
     if include_files {
         let mut seen_diff_paths = HashSet::new();
-        for df in &state.explorer.diff_files {
+        let top_diff_limit = (scope == CommandScope::All).then_some(6usize);
+        let top_file_limit = (scope == CommandScope::All).then_some(8usize);
+
+        let mut top_diffs: Vec<(i32, usize)> = Vec::new();
+        for (idx, df) in state.explorer.diff_files.iter().enumerate() {
             let name = df.path.rsplit('/').next().unwrap_or(&df.path);
-            if let Some((score, matches)) = matcher.candidate(name, format_args!("{}", df.path)) {
+            if let Some(score) = matcher.candidate_str(name, &df.path) {
                 seen_diff_paths.insert(df.path.as_str());
-                let status = if df.is_new {
-                    "A"
-                } else if df.is_deleted {
-                    "D"
+                let score = score + 40;
+                if let Some(limit) = top_diff_limit {
+                    push_top_k(&mut top_diffs, limit, score, idx);
                 } else {
-                    df.status.as_deref().unwrap_or("M")
-                };
-                diff_files.push(ScoredItem {
-                    item: Item::DiffFile {
-                        path: df.path.clone(),
-                        status: status.to_owned(),
-                        additions: df.additions,
-                        deletions: df.deletions,
-                    },
-                    score: score + 40,
-                    matches,
-                });
+                    top_diffs.push((score, idx));
+                }
             }
         }
-        for fe in &state.explorer.files {
-            if seen_diff_paths.contains(fe.path.as_str()) {
-                continue;
+        if top_diff_limit.is_none() && has_query {
+            top_diffs.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+        }
+        diff_files.reserve(top_diffs.len());
+        for (score, idx) in top_diffs {
+            let df = &state.explorer.diff_files[idx];
+            let status = if df.is_new {
+                "A"
+            } else if df.is_deleted {
+                "D"
+            } else {
+                df.status.as_deref().unwrap_or("M")
+            };
+            diff_files.push(ScoredItem {
+                row: RowRef::Owned(Item::DiffFile {
+                    path: df.path.clone(),
+                    status: status.to_owned(),
+                    additions: df.additions,
+                    deletions: df.deletions,
+                }),
+                score,
+            });
+        }
+
+        let mut top_files: Vec<(i32, usize)> = Vec::new();
+        let has_diffs = !seen_diff_paths.is_empty();
+        let mut score_file = |idx: usize, fe: &crate::protocol::FileEntry| {
+            if has_diffs && seen_diff_paths.contains(fe.path.as_str()) {
+                return;
             }
-            if let Some((score, matches)) = matcher.candidate(&fe.name, format_args!("{}", fe.path)) {
-                files.push(ScoredItem {
-                    item: Item::ExplorerFile {
-                        name: fe.name.clone(),
-                        path: fe.path.clone(),
-                        is_dir: fe.kind == "directory",
-                    },
-                    score,
-                    matches,
-                });
+            if let Some(score) = matcher.candidate_str(&fe.name, &fe.path) {
+                if let Some(ref mut out) = matched_files_out {
+                    out.push(idx as u32);
+                }
+                if let Some(limit) = top_file_limit {
+                    push_top_k(&mut top_files, limit, score, idx);
+                } else {
+                    top_files.push((score, idx));
+                }
+            }
+        };
+        if let Some(indices) = hint.files {
+            for &idx in indices {
+                if let Some(fe) = state.explorer.files.get(idx as usize) {
+                    score_file(idx as usize, fe);
+                }
+            }
+        } else {
+            for (idx, fe) in state.explorer.files.iter().enumerate() {
+                score_file(idx, fe);
             }
         }
-        sort_scored(&mut diff_files, has_query);
-        sort_scored(&mut files, has_query);
-        if scope == CommandScope::All {
-            diff_files.truncate(6);
-            files.truncate(8);
+        if top_file_limit.is_none() && has_query {
+            top_files.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+        }
+        files.reserve(top_files.len());
+        for (score, idx) in top_files {
+            files.push(ScoredItem {
+                row: RowRef::ExplorerFile(idx as u32),
+                score,
+            });
         }
     }
 
@@ -974,11 +1562,10 @@ fn matching_sections(
                 continue;
             }
             let label = cmd.label_for(state);
-            if let Some((score, matches)) = matcher.candidate(label, format_args!("{}", cmd.keywords())) {
+            if let Some(score) = matcher.candidate_str(label, cmd.keywords()) {
                 commands.push(ScoredItem {
-                    item: Item::Command(cmd),
+                    row: RowRef::Owned(Item::Command(cmd)),
                     score,
-                    matches,
                 });
             }
         }
@@ -998,16 +1585,15 @@ fn matching_sections(
                     } else {
                         screen.title.clone()
                     };
-                    if let Some((score, matches)) = matcher.candidate(&title, format_args!("{plugin_name}")) {
+                    if let Some(score) = matcher.candidate_str(&title, plugin_name) {
                         aot_items.push(ScoredItem {
-                            item: Item::AotScreen {
+                            row: RowRef::Owned(Item::AotScreen {
                                 plugin_id: pid.to_owned(),
                                 screen_id: screen.id.clone(),
                                 title,
                                 icon,
-                            },
+                            }),
                             score,
-                            matches,
                         });
                     }
                 }
@@ -1017,17 +1603,17 @@ fn matching_sections(
                     } else {
                         cmd.title.clone()
                     };
-                    let secondary = format_args!("{plugin_name} {}", cmd.id);
-                    if let Some((score, matches)) = matcher.candidate(&title, secondary) {
+                    if let Some(score) =
+                        matcher.candidate_parts(&title, &[plugin_name, cmd.id.as_str()])
+                    {
                         aot_items.push(ScoredItem {
-                            item: Item::AotCommand {
+                            row: RowRef::Owned(Item::AotCommand {
                                 plugin_id: pid.to_owned(),
                                 command_id: cmd.id.clone(),
                                 title,
                                 icon,
-                            },
+                            }),
                             score,
-                            matches,
                         });
                     }
                 }
@@ -1041,11 +1627,10 @@ fn matching_sections(
     if include_themes {
         for kind in ThemeKind::ALL {
             let tone = if kind.is_dark() { "dark theme" } else { "light theme" };
-            if let Some((score, matches)) = matcher.candidate(kind.name(), format_args!("{tone}")) {
+            if let Some(score) = matcher.candidate_str(kind.name(), tone) {
                 themes.push(ScoredItem {
-                    item: Item::Theme(kind),
+                    row: RowRef::Owned(Item::Theme(kind)),
                     score,
-                    matches,
                 });
             }
         }
@@ -1061,16 +1646,15 @@ fn matching_sections(
             } else {
                 "light theme plugin"
             };
-            if let Some((score, matches)) = matcher.candidate(&theme.name, format_args!("{tone}")) {
+            if let Some(score) = matcher.candidate_str(&theme.name, tone) {
                 themes.push(ScoredItem {
-                    item: Item::PluginTheme {
+                    row: RowRef::Owned(Item::PluginTheme {
                         palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
                         dark: pal.dark,
                         id: theme.id,
                         name: theme.name,
-                    },
+                    }),
                     score,
-                    matches,
                 });
             }
         }
@@ -1080,7 +1664,7 @@ fn matching_sections(
     // 5. Recent section when browsing All with empty query
     let mut recent: Vec<ScoredItem> = Vec::new();
     if scope == CommandScope::All && !has_query && !state.command_center.recent.is_empty() {
-        let mut claimed: HashSet<String> = HashSet::new();
+        let mut claimed: HashSet<&str> = HashSet::new();
         for key in &state.command_center.recent {
             let found = workspaces
                 .iter()
@@ -1088,19 +1672,15 @@ fn matching_sections(
                 .chain(&commands)
                 .chain(&aot_items)
                 .chain(&themes)
-                .find(|s| s.item.recent_key().as_deref() == Some(key.as_str()));
+                .find(|s| s.row.matches_recent_key(state, key));
             if let Some(s) = found {
-                claimed.insert(key.clone());
+                claimed.insert(key.as_str());
                 recent.push(s.clone());
             }
         }
         if !claimed.is_empty() {
             let drop_claimed = |list: &mut Vec<ScoredItem>| {
-                list.retain(|s| {
-                    s.item
-                        .recent_key()
-                        .is_none_or(|k| !claimed.contains(&k))
-                });
+                list.retain(|s| !claimed.iter().any(|k| s.row.matches_recent_key(state, k)));
             };
             drop_claimed(&mut workspaces);
             drop_claimed(&mut agents);
@@ -1110,7 +1690,7 @@ fn matching_sections(
         }
     }
 
-    let mut sections: Vec<(&'static str, Vec<ScoredItem>)> = [
+    let mut sections: PaletteSections = [
         ("Recent", recent),
         ("Workspaces", workspaces),
         ("Agents", agents),
@@ -1133,7 +1713,74 @@ fn matching_sections(
         });
     }
 
-    sections
+    MatchBuild {
+        sections,
+        matched_agents: matched_agents_out,
+        matched_workspaces: matched_workspaces_out,
+        matched_files: matched_files_out,
+    }
+}
+
+fn cached_matching_sections(
+    state: &AppState,
+    scope: CommandScope,
+    clean_query: &str,
+) -> Arc<PaletteSections> {
+    let state_key = PaletteStateKey::from_state(state);
+    PALETTE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.scope == Some(scope)
+            && cache.query == clean_query
+            && cache.state_key.as_ref() == Some(&state_key)
+        {
+            return Arc::clone(&cache.sections);
+        }
+        // Prefix-narrowing: appending characters to an ASCII query can only produce a subset of
+        // the previous query's matches under the same state and scope.
+        let can_narrow = cache.scope == Some(scope)
+            && cache.state_key.as_ref() == Some(&state_key)
+            && !cache.query.is_empty()
+            && clean_query.len() > cache.query.len()
+            && cache.query.is_ascii()
+            && clean_query.is_ascii()
+            && clean_query.as_bytes()[..cache.query.len()]
+                .eq_ignore_ascii_case(cache.query.as_bytes());
+        let build = if can_narrow {
+            matching_sections_with_hint(
+                state,
+                scope,
+                clean_query,
+                NarrowHint {
+                    agents: cache.matched_agents.as_deref(),
+                    workspaces: cache.matched_workspaces.as_deref(),
+                    files: cache.matched_files.as_deref(),
+                },
+                true,
+            )
+        } else {
+            matching_sections_with_hint(
+                state,
+                scope,
+                clean_query,
+                NarrowHint {
+                    agents: None,
+                    workspaces: None,
+                    files: None,
+                },
+                true,
+            )
+        };
+        let sections = Arc::new(build.sections);
+        cache.state_key = Some(state_key);
+        cache.scope = Some(scope);
+        cache.query.clear();
+        cache.query.push_str(clean_query);
+        cache.sections = Arc::clone(&sections);
+        cache.matched_agents = build.matched_agents;
+        cache.matched_workspaces = build.matched_workspaces;
+        cache.matched_files = build.matched_files;
+        sections
+    })
 }
 
 /// Everything that matches `query`, under a heading per kind.
@@ -1142,7 +1789,15 @@ fn matching_items(state: &AppState, query: &str) -> Vec<(&'static str, Vec<Item>
     let (scope, clean, _) = parse_scope_and_query(state.command_center.scope, query);
     matching_sections(state, scope, clean)
         .into_iter()
-        .map(|(title, items)| (title, items.into_iter().map(|s| s.item).collect()))
+        .map(|(title, items)| {
+            (
+                title,
+                items
+                    .into_iter()
+                    .filter_map(|s| s.row.to_item(state))
+                    .collect(),
+            )
+        })
         .collect()
 }
 
@@ -1168,9 +1823,8 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     }
     state.command_center.lists_files = active_scope == CommandScope::Files;
 
-    let sections = matching_sections(state, active_scope, &clean_query);
-    let flat: Vec<&ScoredItem> = sections.iter().flat_map(|(_, items)| items).collect();
-    let total_count = flat.len();
+    let sections = cached_matching_sections(state, active_scope, &clean_query);
+    let total_count: usize = sections.iter().map(|(_, items)| items.len()).sum();
     let last = total_count.saturating_sub(1);
     let query_empty = state.command_center.query.is_empty();
     let asked = state
@@ -1196,7 +1850,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         {
             reset_scope_on_backspace = true;
         }
-        if !flat.is_empty() {
+        if total_count > 0 {
             let selected = &mut state.command_center.selected_index;
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 *selected = if *selected == last { 0 } else { *selected + 1 };
@@ -1217,7 +1871,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
                 *selected = last;
                 moved = true;
             } else if i.consume_key(Modifiers::NONE, Key::Enter) {
-                chosen = Some(flat[*selected].item.clone());
+                chosen = nth_item(&sections, *selected).and_then(|s| s.row.to_item(state));
             }
         }
     });
@@ -1233,8 +1887,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     }
 
     // Live theme preview: when the selected item is a theme, preview it instantly on the app.
-    let selected_item = flat.get(state.command_center.selected_index).map(|s| &s.item);
-    match selected_item {
+    let selected_item = nth_item(&sections, state.command_center.selected_index)
+        .and_then(|s| s.row.to_item(state));
+    match selected_item.as_ref() {
         Some(Item::Theme(kind)) => state.preview_theme(ctx, *kind),
         Some(Item::PluginTheme { id, .. }) => state.preview_plugin_theme(ctx, id.clone()),
         _ => state.restore_theme_preview(ctx),
@@ -1248,7 +1903,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
 
-    let enter_hint = match selected_item {
+    let enter_hint = match selected_item.as_ref() {
         Some(Item::Command(c)) if state.command_center.confirming && c.asks_first() => "confirm",
         Some(Item::Command(_)) | Some(Item::AotCommand { .. }) => "run",
         Some(Item::Theme(_) | Item::PluginTheme { .. }) => "apply",
@@ -1256,7 +1911,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         Some(Item::ExplorerFile { is_dir: false, .. }) => "preview",
         _ => "open",
     };
-    let footer_context = selected_item.and_then(|item| item.footer_context(state));
+    let footer_context = selected_item.as_ref().and_then(|item| item.footer_context(state));
 
     let ppp = ctx.pixels_per_point();
     let search_h = ui_row(SEARCH_HEIGHT);
@@ -1301,20 +1956,18 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
                         .max_height(list_max_h)
                         .auto_shrink([false, true]);
                     kept_scroll(ui, "palette", area, |ui, area| {
-                        area.show(ui, |ui| {
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin::same(LIST_PAD as i8))
-                                .show(ui, |ui| {
-                                    show_sections(
-                                        ui,
-                                        state,
-                                        &p,
-                                        active_scope,
-                                        &sections,
-                                        moved,
-                                        &mut chosen,
-                                    );
-                                });
+                        area.show_viewport(ui, |ui, viewport| {
+                            show_sections(
+                                ui,
+                                state,
+                                &p,
+                                active_scope,
+                                &clean_query,
+                                &sections,
+                                viewport,
+                                moved,
+                                &mut chosen,
+                            );
                         })
                     });
                     hairline(ui, &p);
@@ -1332,8 +1985,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         palette.confirming &= !moved && asked == Some(palette.selected_index);
         return;
     };
+    let found_pos = position_of_item(state, &sections, &item);
     let palette = &mut state.command_center;
-    if let Some(at) = flat.iter().position(|other| other.item == item) {
+    if let Some(at) = found_pos {
         palette.selected_index = at;
     }
     let confirmed = asked == Some(palette.selected_index);
@@ -1656,18 +2310,26 @@ fn show_scope_bar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_sections(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     scope: CommandScope,
+    clean_query: &str,
     sections: &[(&'static str, Vec<ScoredItem>)],
+    viewport: Rect,
     moved: bool,
     chosen: &mut Option<Item>,
 ) {
+    let origin = ui.max_rect().min;
+    let left_x = origin.x + LIST_PAD;
+    let inner_w = (ui.available_width() - 2.0 * LIST_PAD).max(0.0);
+
     if sections.is_empty() {
-        let size = Vec2::new(ui.available_width(), ui_row(64.0));
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let empty_h = ui_row(64.0);
+        ui.set_height(empty_h + 2.0 * LIST_PAD);
+        let rect = Rect::from_min_size(Pos2::new(left_x, origin.y + LIST_PAD), Vec2::new(inner_w, empty_h));
         let msg = if scope == CommandScope::Files && state.selected_directory().is_none() {
             "Open a workspace to search files"
         } else {
@@ -1685,48 +2347,109 @@ fn show_sections(
         return;
     }
 
-    let mut index = 0;
+    let header_h = ui_row(24.0);
+    let row_h = ui_row(34.0);
+    let section_gap = 8.0;
+    let mut inner_h = 0.0_f32;
+    for (i, (_, items)) in sections.iter().enumerate() {
+        if i > 0 {
+            inner_h += section_gap;
+        }
+        inner_h += header_h + items.len() as f32 * row_h;
+    }
+    ui.set_height(inner_h + 2.0 * LIST_PAD);
+
+    let mut highlight_matcher = (!clean_query.is_empty()).then(|| Matcher::new(clean_query));
+    let selected_idx = state.command_center.selected_index;
     let pill = Pill::new(ui, egui::Id::unique("palette_pill"));
+    let mut y = LIST_PAD;
+    let mut base_index = 0usize;
+
     for (i, (title, items)) in sections.iter().enumerate() {
         if i > 0 {
-            ui.add_space(8.0);
+            y += section_gap;
         }
-        let header_size = Vec2::new(ui.available_width(), ui_row(24.0));
-        let (hrect, _) = ui.allocate_exact_size(header_size, Sense::hover());
-        let hcy = hrect.center().y;
-        let title_galley = cached_no_wrap_galley(
-            ui.painter(),
-            title,
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_extra_muted,
-        );
-        let title_top = row_galley_top(ui.painter(), hcy, &title_galley);
-        ui.painter().galley(
-            Pos2::new(hrect.left() + 8.0, title_top),
-            title_galley,
-            p.foreground_extra_muted,
-        );
-        let count_str = items.len().to_string();
-        let count_galley = cached_no_wrap_galley(
-            ui.painter(),
-            &count_str,
-            ui_font(Weight::Regular, 11.0),
-            p.foreground_extra_muted,
-        );
-        let count_top = row_galley_top(ui.painter(), hcy, &count_galley);
-        ui.painter().galley(
-            Pos2::new(hrect.right() - 8.0 - count_galley.size().x, count_top),
-            count_galley,
-            p.foreground_extra_muted,
-        );
+        let header_top = y;
+        let header_bottom = header_top + header_h;
+        if header_bottom >= viewport.top() && header_top <= viewport.bottom() {
+            let hrect = Rect::from_min_size(
+                Pos2::new(left_x, origin.y + header_top),
+                Vec2::new(inner_w, header_h),
+            );
+            let hcy = hrect.center().y;
+            let title_galley = cached_no_wrap_galley(
+                ui.painter(),
+                title,
+                ui_font(Weight::Medium, 11.0),
+                p.foreground_extra_muted,
+            );
+            let title_top = row_galley_top(ui.painter(), hcy, &title_galley);
+            ui.painter().galley(
+                Pos2::new(hrect.left() + 8.0, title_top),
+                title_galley,
+                p.foreground_extra_muted,
+            );
+            let count_str = items.len().to_string();
+            let count_galley = cached_no_wrap_galley(
+                ui.painter(),
+                &count_str,
+                ui_font(Weight::Regular, 11.0),
+                p.foreground_extra_muted,
+            );
+            let count_top = row_galley_top(ui.painter(), hcy, &count_galley);
+            ui.painter().galley(
+                Pos2::new(hrect.right() - 8.0 - count_galley.size().x, count_top),
+                count_galley,
+                p.foreground_extra_muted,
+            );
+        }
+        y = header_bottom;
 
-        for scored in items {
-            let selected = index == state.command_center.selected_index;
-            let row_size = Vec2::new(ui.available_width(), ui_row(34.0));
-            // The id is the place in the list. An automatic one would depend on which rows are in
-            // view, as only those are painted.
-            let (_, rect) = ui.allocate_space(row_size);
-            let resp = ui.interact(rect, ui.scope_id().with(("palette_row", index + i)), Sense::click());
+        let section_end_idx = base_index + items.len();
+        let items_top = y;
+        let items_bottom = items_top + items.len() as f32 * row_h;
+
+        // Visible row slice via O(1) division instead of iterating all N rows.
+        let (first_vis, last_vis) = if items_bottom < viewport.top() || items_top > viewport.bottom() {
+            (0, 0)
+        } else {
+            let f = ((viewport.top() - items_top) / row_h).floor().max(0.0) as usize;
+            let l = (((viewport.bottom() - items_top) / row_h).ceil().max(0.0) as usize).min(items.len());
+            (f.min(items.len()), l)
+        };
+
+        // Ensure the selected row always updates its pill & scroll target even when off-viewport.
+        if selected_idx >= base_index && selected_idx < section_end_idx {
+            let j = selected_idx - base_index;
+            if j < first_vis || j >= last_vis {
+                let row_y = items_top + j as f32 * row_h;
+                let rect = Rect::from_min_size(
+                    Pos2::new(left_x, origin.y + row_y),
+                    Vec2::new(inner_w, row_h),
+                );
+                if moved {
+                    let above = if selected_idx == 0 { ui_row(32.0) } else { 0.0 };
+                    let target = rect.with_min_y(rect.top() - above);
+                    ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
+                }
+                let _ = pill.select(ui, egui::Id::unique(("palette_row", selected_idx)), rect);
+            }
+        }
+
+        for j in first_vis..last_vis {
+            let index = base_index + j;
+            let scored = &items[j];
+            let selected = index == selected_idx;
+            let row_y = items_top + j as f32 * row_h;
+            let rect = Rect::from_min_size(
+                Pos2::new(left_x, origin.y + row_y),
+                Vec2::new(inner_w, row_h),
+            );
+            let resp = ui.interact(
+                rect,
+                ui.scope_id().with(("palette_row", index + i)),
+                Sense::click(),
+            );
             if selected && moved {
                 let above = if index == 0 { ui_row(32.0) } else { 0.0 };
                 let target = rect.with_min_y(rect.top() - above);
@@ -1735,17 +2458,29 @@ fn show_sections(
             let bare = !selected || pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), bare && resp.hovered());
             resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, selected, scored.item.label(state))
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    selected,
+                    scored.row.label(state),
+                )
             });
-            if ui.is_rect_visible(rect) {
+            if ui.is_rect_visible(rect)
+                && let Some(item) = scored.row.to_item(state)
+            {
                 let asks = selected && state.command_center.confirming;
-                paint_item(ui, state, p, &scored.item, &scored.matches, rect, asks);
+                let matches = highlight_matcher
+                    .as_mut()
+                    .and_then(|m| m.score(scored.row.label(state)))
+                    .map_or_else(Vec::new, |(_, idx)| idx);
+                paint_item(ui, state, p, &item, &matches, rect, asks);
             }
             if resp.clicked() {
-                *chosen = Some(scored.item.clone());
+                *chosen = scored.row.to_item(state);
             }
-            index += 1;
         }
+        y = items_bottom;
+        base_index = section_end_idx;
     }
     pill.paint(ui, 6, selected_fill(p));
 }
