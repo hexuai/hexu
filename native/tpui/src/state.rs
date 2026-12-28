@@ -1,6 +1,7 @@
 use crate::agent_data::AgentData;
 use crate::client::{ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
 use crate::clipboard::PastedImage;
+use crate::compaction;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
 use crate::dictation::ListenMode;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
@@ -504,6 +505,13 @@ impl AgentTimeline {
         self.rows[..limit.min(self.rows.len())]
             .iter()
             .rposition(|row| matches!(row.kind, TimelineRowKind::User { .. }))
+    }
+
+    /// Whether the user's last message is the command to compact the context.
+    fn asked_to_compact(&self) -> bool {
+        self.last_user_index(self.rows.len()).is_some_and(|index| {
+            matches!(&self.rows[index].kind, TimelineRowKind::User { text, .. } if text.trim_start().starts_with("/compact"))
+        })
     }
 
     fn resolve_timestamp(&mut self, timestamp: &str) -> (String, Option<i64>) {
@@ -1145,7 +1153,7 @@ impl AgentTimeline {
             TimelineItem::Notification { level, message } => {
                 TimelineRowKind::Notification { level, message }
             }
-            TimelineItem::Compaction { status } => {
+            TimelineItem::Compaction { status, .. } => {
                 let text = if status == "loading" {
                     "Compacting context"
                 } else {
@@ -1270,7 +1278,7 @@ fn page_fingerprint(page: &TimelinePage) -> u64 {
                 h = fnv_bytes(h, level.as_bytes());
                 h = fnv_bytes(h, message.as_bytes());
             }
-            TimelineItem::Compaction { status } => {
+            TimelineItem::Compaction { status, .. } => {
                 h = fnv_bytes(h, &[8]);
                 h = fnv_bytes(h, status.as_bytes());
             }
@@ -2251,6 +2259,7 @@ pub struct AppState {
     pub remote_resources: RemoteResourcesState,
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
+    compacting: compaction::Compacting,
     /// CPU use, in percent of one core, of the agents that keep the processor busy.
     pub busy_agents: HashMap<String, f32>,
     /// CPU use, in percent of one core, rolled up per workspace.
@@ -2485,6 +2494,7 @@ impl AppState {
             remote_resources: RemoteResourcesState::default(),
             process_page: ProcessPage::default(),
             skills: crate::skills::Library::default(),
+            compacting: compaction::Compacting::default(),
             busy_agents: HashMap::new(),
             busy_workspaces: HashMap::new(),
             busy_total: 0.0,
@@ -4457,6 +4467,7 @@ impl AppState {
                     {
                         for row in &page.entries {
                             agents_dirty |= note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp);
+                            compaction::note_past(&entry.snapshot, &row.item, &row.timestamp);
                         }
                     }
                     if !page.is_older && !page.entries.is_empty() {
@@ -4483,6 +4494,8 @@ impl AppState {
                     }
                     if let Some(entry) = self.agents.get_mut(&agent_id) {
                         agents_dirty |= note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp);
+                        let asked = self.timelines.get(&agent_id).is_some_and(AgentTimeline::asked_to_compact);
+                        self.compacting.note(&entry.snapshot, &live.item, &live.timestamp, asked);
                     }
                     if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if plugin_id == "paseo-subscriptions")
                     {
@@ -10867,6 +10880,57 @@ mod tests {
                 TimelineRowKind::Marker { text, .. },
             ] if items.len() == 2 && text == "Context compacted"
         ));
+    }
+
+    #[test]
+    fn compactions_mark_the_context_bar_from_live_entries_and_from_the_history() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let agent = |id: &str, provider: &str, used: u64| -> AgentSnapshot {
+            serde_json::from_value(json!({
+                "id": id, "provider": provider, "model": "m",
+                "lastUsage": {"contextWindowUsedTokens": used, "contextWindowMaxTokens": 272_000}
+            }))
+            .unwrap()
+        };
+        let codex = agent("a", "codex", 240_000);
+        let claude = agent("b", "claude", 1_000);
+        let agents = vec![(codex.clone(), None), (claude.clone(), None)];
+        events.send(DaemonEvent::AgentsSnapshot(agents)).unwrap();
+        for (status, second) in [("loading", 1), ("completed", 2)] {
+            let live = LiveItem::new(
+                item(json!({"type": "compaction", "status": status})),
+                format!("2026-12-28T10:00:0{second}Z"),
+                None,
+            );
+            events.send(DaemonEvent::TimelineStreamItem { agent_id: "a".into(), live }).unwrap();
+        }
+        let entry = serde_json::from_value(json!({
+            "item": {"type": "compaction", "status": "completed", "trigger": "auto", "preTokens": 167_000},
+            "timestamp": "2026-12-28T10:00:00Z", "seqStart": 1, "seqEnd": 1
+        }))
+        .unwrap();
+        let page = TimelinePage {
+            entries: vec![entry],
+            is_older: false,
+            start: None,
+            end: None,
+            has_older: false,
+        };
+        events.send(DaemonEvent::TimelineLoaded { agent_id: "b".into(), page }).unwrap();
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(compaction::last_point(&codex), Some(240_000));
+        assert_eq!(compaction::last_point(&claude), Some(167_000));
     }
 
     #[test]

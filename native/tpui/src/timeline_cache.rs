@@ -1061,7 +1061,7 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
                     level: level.clone(),
                     message: message.clone(),
                 },
-                TimelineItem::Compaction { status } => CachedItem::Compaction {
+                TimelineItem::Compaction { status, .. } => CachedItem::Compaction {
                     status: status.clone(),
                 },
                 TimelineItem::ProviderSwitch {
@@ -1173,7 +1173,9 @@ fn decode_cached_page(bytes: &[u8]) -> Option<TimelinePage> {
                 CachedItem::Notification { level, message } => {
                     TimelineItem::Notification { level, message }
                 }
-                CachedItem::Compaction { status } => TimelineItem::Compaction { status },
+                CachedItem::Compaction { status } => {
+                    TimelineItem::Compaction { status, trigger: None, pre_tokens: None }
+                }
                 CachedItem::ProviderSwitch {
                     from_provider,
                     to_provider,

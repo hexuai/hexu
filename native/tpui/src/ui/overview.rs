@@ -1,6 +1,7 @@
 //! A card beside the conversation, where the window is wide enough for one: the workspace's
 //! changes, the context used, the tasks and the subagents of the agent on screen.
 
+use crate::compaction;
 use crate::icons::Icon;
 use crate::protocol::AgentUsage;
 use crate::state::{ActiveView, AppState, ExplorerTab, format_compact_count};
@@ -10,7 +11,7 @@ use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
     IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
-    paint_truncated_text, tooltip,
+    paint_meter_mark, paint_truncated_text, tooltip,
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -126,17 +127,23 @@ fn show_sections(
         *action = Some(Action::Browser);
     }
 
-    let usage = state.agents.get(agent_id).and_then(|a| a.snapshot.last_usage.as_ref());
-    if let Some((used, most)) = usage.and_then(context_use) {
+    let agent = state.agents.get(agent_id).map(|a| &a.snapshot);
+    if let Some(agent) = agent
+        && let Some((used, most)) = agent.last_usage.as_ref().and_then(context_use)
+    {
         menu_separator(ui, p);
         let share = used as f32 / most as f32;
         let rect = heading(ui, p, "Context", &format!("{:.0}%", share * 100.0));
         let tone = usage_tone(f64::from(share) * 100.0);
         let color = tone.map_or(p.meter(), |tone| tone.fill(p));
-        meter(ui, p, share, color);
+        let bar = meter(ui, p, share, color);
         let tokens = |count: u64| format_compact_count(usize::try_from(count).unwrap_or(usize::MAX));
-        let tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
-        let resp = ui.interact(rect, ui.scope_id().with("context"), Sense::hover());
+        let mut tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
+        if let Some(point) = compaction::last_point(agent).filter(|point| *point <= most) {
+            paint_meter_mark(ui.painter(), p, bar, point as f32 / most as f32);
+            tip += &format!(". This model last compacted at {}", tokens(point));
+        }
+        let resp = ui.interact(rect.union(bar), ui.scope_id().with("context"), Sense::hover());
         tooltip(resp, p, &tip, None);
     }
 
@@ -209,13 +216,15 @@ fn heading(ui: &mut Ui, p: &Palette, title: &str, figure: &str) -> Rect {
     rect
 }
 
-fn meter(ui: &mut Ui, p: &Palette, share: f32, color: egui::Color32) {
+/// Returns where the bar is.
+fn meter(ui: &mut Ui, p: &Palette, share: f32, color: egui::Color32) -> Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
     let bar = Rect::from_min_size(
         Pos2::new(rect.left() + 8.0, rect.top() + 1.0),
         Vec2::new(rect.width() - 16.0, 4.0),
     );
     paint_meter(ui, p, bar, share, color);
+    bar
 }
 
 /// How many entries of a list were left out.

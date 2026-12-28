@@ -11,6 +11,7 @@ mod browser;
 mod budgets;
 mod client;
 mod clipboard;
+mod compaction;
 mod config;
 mod cron;
 #[path = "../mobile/src/connection.rs"]

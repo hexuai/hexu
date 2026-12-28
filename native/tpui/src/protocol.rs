@@ -1474,6 +1474,12 @@ pub enum TimelineItem {
     Compaction {
         #[serde(default)]
         status: String,
+        /// `auto` or `manual`. Not every provider says.
+        #[serde(default)]
+        trigger: Option<String>,
+        /// Tokens in the context before it. Not every provider says.
+        #[serde(rename = "preTokens", default)]
+        pre_tokens: Option<u64>,
     },
     ProviderSwitch {
         #[serde(rename = "fromProvider", default)]

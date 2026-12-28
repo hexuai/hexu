@@ -3,6 +3,7 @@
 //! Top tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
 //! at each end and a menu of every tab.
 
+use crate::compaction;
 use crate::flow;
 use crate::icons::Icon;
 use crate::motion::{self, Pill};
@@ -21,7 +22,7 @@ use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu,
     has_open_menu, hover_fill, menu_row, menu_separator, paint_icon, paint_icon_at,
-    paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
+    paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
 };
 use egui::emath::TSTransform;
 use egui::{
@@ -1958,6 +1959,9 @@ fn paint_tab_preview_card(
         if share > 0.0 {
             let filled = bar.with_max_x(bar.left() + (bar.width() * share).max(4.0));
             painter.rect_filled(filled, CornerRadius::same(2), fill_color);
+        }
+        if let Some(point) = compaction::last_point(&entry.snapshot).filter(|point| *point <= most) {
+            paint_meter_mark(&painter, p, bar, point as f32 / most as f32);
         }
         y += 18.0;
     }
