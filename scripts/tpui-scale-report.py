@@ -262,6 +262,11 @@ def page(report, measured_only=False):
     metrics = MEASURED_METRICS if measured_only else METRICS
     if measured_only:
         add_elapsed_metrics(runs, cases)
+        available = {
+            key for run in runs for steps in run["cases"].values()
+            for step in steps for key, value in step.items() if value is not None
+        }
+        metrics = {key: label for key, label in metrics.items() if key in available}
     inputs, sections = [], []
     for k, (metric, (name, about)) in enumerate(metrics.items()):
         inputs.append(f'<input type="radio" name="metric" id="m{k}"{" checked" if k == 0 else ""}><label for="m{k}">{name}</label>')

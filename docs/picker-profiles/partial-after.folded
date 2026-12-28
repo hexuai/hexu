@@ -1,0 +1,9 @@
+tpui;[libc.so.6] 28
+tpui;[tp-once];<tpui::ui::widgets::GalleyCache>::get;[libc.so.6] 1
+tpui;[unknown] 1
+tpui;[unresolved stack] 656
+tpui;hypotf 5
+tpui;realloc 1
+tpui;realloc;[libc.so.6] 1
+tpui;realloc;[libc.so.6];[libc.so.6] 8
+tpui;sincosf32 2
