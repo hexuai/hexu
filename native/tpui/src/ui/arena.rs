@@ -1013,13 +1013,14 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_takes_whole_pixels_and_stays_in_its_room() {
-        for (width, height, ppp) in [(308., 500., 1.), (952., 530., 1.), (952., 530., 2.), (1880., 860., 1.), (700., 200., 1.5)] {
+    fn the_stage_takes_whole_pixels_and_keeps_its_floor() {
+        for (width, height, ppp) in [(308., 500., 1.), (944., 340., 1.), (952., 530., 1.), (952., 530., 2.), (1880., 860., 1.), (700., 200., 1.5)] {
             let (zoom, view) = frame_stage(width, height, ppp);
             assert_eq!(zoom, zoom.round());
             assert!(view.width * zoom <= width * ppp && view.width <= art::STAGE.x);
             assert!(view.height * zoom <= (height * ppp).max(160.), "{width} {height} {ppp}");
-            assert!(view.top >= 0. && view.top + view.height <= art::STAGE.y);
+            assert!(view.top >= 0.);
+            assert_eq!(view.bottom(), art::STAGE.y, "the pit is cut off at {width} {height} {ppp}");
         }
     }
 
