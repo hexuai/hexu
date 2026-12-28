@@ -318,7 +318,7 @@ fn fitting(view: Rect, radius: f32, is_flat: bool) -> f32 {
 }
 
 pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
-    state.read_for_graph();
+    state.read_for_graph(ui.ctx());
     let mut graph = std::mem::take(&mut state.graph);
     let view = ui.available_rect_before_wrap();
     let steering = ui.input(|input| {

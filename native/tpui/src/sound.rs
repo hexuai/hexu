@@ -1,4 +1,4 @@
-//! Plays the [`Band`]: a small synthesizer, and a thread that hands its sound to the system's player.
+//! Plays the [`Band`] and arena effects through the system's audio player.
 
 use crate::band::{Band, Load, Mood, Note, Score, SoundStyle, Touch, hz};
 use std::f32::consts::{FRAC_PI_4, TAU};
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod effects;
 mod samples;
 mod sid;
 mod silk;
@@ -906,7 +907,7 @@ const PLAYERS: &[PlayerSpec] = &[
     },
 ];
 
-/// The music while it is on. Dropping this fades it out.
+/// Dropping the handle tells the audio thread to fade out.
 pub struct Player {
     stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
@@ -914,16 +915,23 @@ pub struct Player {
 
 impl Player {
     pub fn start(band: Arc<Band>) -> Self {
+        Self::spawn("tpui-band", move |stop| {
+            let played = play(stop, |pipe| stream(&band, stop, pipe));
+            band.set_level(0.0);
+            played
+        })
+    }
+
+    fn spawn(name: &str, run: impl FnOnce(&AtomicBool) -> bool + Send + 'static) -> Self {
         let (stop, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (stopped, has_failed) = (Arc::clone(&stop), Arc::clone(&failed));
-        let spawned = std::thread::Builder::new().name("tpui-band".into()).spawn(move || {
-            if !play(&band, &stopped) {
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            if !run(&stopped) {
                 has_failed.store(true, Ordering::Relaxed);
             }
-            band.set_level(0.0);
         });
         if let Err(err) = spawned {
-            log::warn!("could not start the music: {err}");
+            log::warn!("could not start {name}: {err}");
             failed.store(true, Ordering::Relaxed);
         }
         Self { stop, failed }
@@ -942,7 +950,7 @@ impl Drop for Player {
 }
 
 /// Plays until `stop`. Returns `false` when nothing here can play.
-fn play(band: &Band, stop: &AtomicBool) -> bool {
+fn play(stop: &AtomicBool, mut stream: impl FnMut(ChildStdin) -> std::io::Result<()>) -> bool {
     let mut next = 0;
     while let Some(spec) = PLAYERS.get(next) {
         if stop.load(Ordering::Relaxed) {
@@ -963,7 +971,7 @@ fn play(band: &Band, stop: &AtomicBool) -> bool {
             }
         };
         let began = Instant::now();
-        let result = child.stdin.take().map(|pipe| stream(band, stop, pipe));
+        let result = child.stdin.take().map(&mut stream);
         end(&mut child);
         match result {
             Some(Ok(())) => return true,
@@ -991,11 +999,18 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn write_block(pipe: &mut impl std::io::Write, frames: &[[f32; 2]; BLOCK]) -> std::io::Result<()> {
+    let mut bytes = [0; BLOCK * 4];
+    for (sample, pair) in frames.iter().flatten().zip(bytes.chunks_exact_mut(2)) {
+        pair.copy_from_slice(&((sample * f32::from(i16::MAX)) as i16).to_le_bytes());
+    }
+    pipe.write_all(&bytes)
+}
+
 fn stream(band: &Band, stop: &AtomicBool, mut pipe: ChildStdin) -> std::io::Result<()> {
     let mut synth = Synth::new();
     let mut clock = band.now();
     let mut frames = [[0.0f32; 2]; BLOCK];
-    let mut bytes = Vec::with_capacity(BLOCK * 4);
     loop {
         let now = band.now();
         if now - clock > MAX_LATE {
@@ -1012,11 +1027,7 @@ fn stream(band: &Band, stop: &AtomicBool, mut pipe: ChildStdin) -> std::io::Resu
         synth.render(clock, score, &mut frames);
         clock += BLOCK as f64 / RATE as f64;
         band.set_level(synth.level);
-        bytes.clear();
-        for sample in frames.iter().flatten() {
-            bytes.extend_from_slice(&((sample * f32::from(i16::MAX)) as i16).to_le_bytes());
-        }
-        pipe.write_all(&bytes)?;
+        write_block(&mut pipe, &frames)?;
         if is_ending && synth.gain < 1e-3 {
             return pipe.flush();
         }

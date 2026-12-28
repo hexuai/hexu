@@ -33,6 +33,25 @@ const TABLES: &str = "
     ) WITHOUT ROWID;
 ";
 
+/// What Paseo and the folders themselves say about the counts. Either can be gone later. An older
+/// version of this app has no use for these, so they do not raise [`LAYOUT`].
+const NAMES: &str = "
+    CREATE TABLE IF NOT EXISTS agents (
+        session TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS projects (
+        folder TEXT PRIMARY KEY, project TEXT NOT NULL
+    ) WITHOUT ROWID;
+";
+
+#[derive(Debug, Default)]
+pub struct Names {
+    /// The agent in Paseo that had a session, and its title.
+    pub agents: HashMap<String, (String, String)>,
+    /// The project of each folder.
+    pub projects: HashMap<String, String>,
+}
+
 pub struct Store {
     db: Connection,
     contexts: HashMap<Arc<Context>, i64>,
@@ -67,6 +86,7 @@ impl Store {
             begun.execute_batch(TABLES)?;
             begun.pragma_update(None, "user_version", LAYOUT)?;
         }
+        begun.execute_batch(NAMES)?;
         begun.commit()?;
         Ok(Some(Self { db, contexts: HashMap::new() }))
     }
@@ -171,6 +191,34 @@ impl Store {
             }
         }
         done.map(|()| true)
+    }
+
+    pub fn names(&self) -> rusqlite::Result<Names> {
+        let mut query = self.db.prepare("SELECT session, agent, title FROM agents")?;
+        let agents = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        let agents = agents.collect::<rusqlite::Result<_>>()?;
+        let mut query = self.db.prepare("SELECT folder, project FROM projects")?;
+        let projects = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(Names { agents, projects: projects.collect::<rusqlite::Result<_>>()? })
+    }
+
+    /// Adds names, or replaces those that are kept.
+    pub fn keep_names(&mut self, names: &Names) -> rusqlite::Result<()> {
+        if names.agents.is_empty() && names.projects.is_empty() {
+            return Ok(());
+        }
+        let begun = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut agent = begun.prepare("INSERT OR REPLACE INTO agents VALUES (?1, ?2, ?3)")?;
+            for (session, (id, title)) in &names.agents {
+                agent.execute([session, id, title])?;
+            }
+            let mut project = begun.prepare("INSERT OR REPLACE INTO projects VALUES (?1, ?2)")?;
+            for (folder, name) in &names.projects {
+                project.execute([folder, name])?;
+            }
+        }
+        begun.commit()
     }
 
     /// Every sum, the oldest first, with the contexts that they refer to by position.

@@ -1,4 +1,4 @@
-// Fixed-signature wrappers over sherpa-onnx's C API (v1.12.28) for FFI.
+// Fixed-signature wrappers over sherpa-onnx's C API (v2.0.4) for FFI.
 //
 // Callers pass strings and byte spans as (pointer, length) pairs that are
 // borrowed for the call and not NUL-terminated, cannot pass structs, and cannot
@@ -63,7 +63,12 @@ int32_t float_count(size_t n_bytes) { return static_cast<int32_t>(n_bytes / size
 
 // ------------------------------------------------------------ config builder
 
-enum class ConfigKind : int32_t { kVad = 1, kOfflineRecognizer = 2, kOfflineTts = 3 };
+enum class ConfigKind : int32_t {
+  kVad = 1,
+  kOfflineRecognizer = 2,
+  kOfflineTts = 3,
+  kOnlineRecognizer = 4,
+};
 
 // kIgnored accepts a key the addon also accepts and drops (kokoro dictDir:
 // non-streaming-tts.cc never reads it, and c-api.h marks dict_dir unused).
@@ -111,6 +116,16 @@ const Field kOfflineRecognizerFields[] = {
            model_config.sense_voice.use_itn),
     SX_ASR("modelConfig.dolphin.model", kString, model_config.dolphin.model),
     SX_ASR("modelConfig.nemoCtc.model", kString, model_config.nemo_ctc.model),
+    SX_ASR("modelConfig.cohereTranscribe.encoder", kString, model_config.cohere_transcribe.encoder),
+    SX_ASR("modelConfig.cohereTranscribe.decoder", kString, model_config.cohere_transcribe.decoder),
+    SX_ASR("modelConfig.cohereTranscribe.language", kString, model_config.cohere_transcribe.language),
+    SX_ASR("modelConfig.cohereTranscribe.usePunct", kInt32, model_config.cohere_transcribe.use_punct),
+    SX_ASR("modelConfig.cohereTranscribe.useItn", kInt32, model_config.cohere_transcribe.use_itn),
+    SX_ASR("modelConfig.moonshine.preprocessor", kString, model_config.moonshine.preprocessor),
+    SX_ASR("modelConfig.moonshine.encoder", kString, model_config.moonshine.encoder),
+    SX_ASR("modelConfig.moonshine.uncachedDecoder", kString, model_config.moonshine.uncached_decoder),
+    SX_ASR("modelConfig.moonshine.cachedDecoder", kString, model_config.moonshine.cached_decoder),
+    SX_ASR("modelConfig.moonshine.mergedDecoder", kString, model_config.moonshine.merged_decoder),
     SX_ASR("modelConfig.tokens", kString, model_config.tokens),
     SX_ASR("modelConfig.numThreads", kInt32, model_config.num_threads),
     SX_ASR("modelConfig.provider", kString, model_config.provider),
@@ -146,6 +161,24 @@ const Field kOfflineTtsFields[] = {
     SX_TTS("ruleFsts", kString, rule_fsts),
 };
 
+#define SX_ONLINE_ASR(key, type, member) SX_FIELD(SherpaOnnxOnlineRecognizerConfig, key, type, member)
+
+const Field kOnlineRecognizerFields[] = {
+    SX_ONLINE_ASR("featConfig.sampleRate", kInt32, feat_config.sample_rate),
+    SX_ONLINE_ASR("featConfig.featureDim", kInt32, feat_config.feature_dim),
+    SX_ONLINE_ASR("modelConfig.transducer.encoder", kString, model_config.transducer.encoder),
+    SX_ONLINE_ASR("modelConfig.transducer.decoder", kString, model_config.transducer.decoder),
+    SX_ONLINE_ASR("modelConfig.transducer.joiner", kString, model_config.transducer.joiner),
+    SX_ONLINE_ASR("modelConfig.tokens", kString, model_config.tokens),
+    SX_ONLINE_ASR("modelConfig.numThreads", kInt32, model_config.num_threads),
+    SX_ONLINE_ASR("modelConfig.provider", kString, model_config.provider),
+    SX_ONLINE_ASR("modelConfig.debug", kInt32, model_config.debug),
+    SX_ONLINE_ASR("modelConfig.modelType", kString, model_config.model_type),
+    SX_ONLINE_ASR("decodingMethod", kString, decoding_method),
+    SX_ONLINE_ASR("maxActivePaths", kInt32, max_active_paths),
+};
+
+#undef SX_ONLINE_ASR
 #undef SX_TTS
 #undef SX_ASR
 #undef SX_FIELD
@@ -157,6 +190,7 @@ struct Config {
   SherpaOnnxVadModelConfig vad;
   SherpaOnnxOfflineRecognizerConfig asr;
   SherpaOnnxOfflineTtsConfig tts;
+  SherpaOnnxOnlineRecognizerConfig online_asr;
   // Owns strings referenced by the structs. Deque growth preserves their addresses.
   std::deque<std::string> strings;
 
@@ -164,6 +198,7 @@ struct Config {
     std::memset(&vad, 0, sizeof(vad));
     std::memset(&asr, 0, sizeof(asr));
     std::memset(&tts, 0, sizeof(tts));
+    std::memset(&online_asr, 0, sizeof(online_asr));
   }
 
   char *base() {
@@ -174,6 +209,8 @@ struct Config {
         return reinterpret_cast<char *>(&asr);
       case ConfigKind::kOfflineTts:
         return reinterpret_cast<char *>(&tts);
+      case ConfigKind::kOnlineRecognizer:
+        return reinterpret_cast<char *>(&online_asr);
     }
     return nullptr;
   }
@@ -193,6 +230,10 @@ struct Config {
       case ConfigKind::kOfflineTts:
         begin = kOfflineTtsFields;
         n = sizeof(kOfflineTtsFields) / sizeof(kOfflineTtsFields[0]);
+        break;
+      case ConfigKind::kOnlineRecognizer:
+        begin = kOnlineRecognizerFields;
+        n = sizeof(kOnlineRecognizerFields) / sizeof(kOnlineRecognizerFields[0]);
         break;
     }
     for (size_t i = 0; i < n; ++i) {
@@ -309,7 +350,7 @@ SX_API int32_t sx_last_error(uint8_t *out, size_t out_bytes) {
 void *sx_config_new(int32_t kind) {
   try {
     if (kind < static_cast<int32_t>(ConfigKind::kVad) ||
-        kind > static_cast<int32_t>(ConfigKind::kOfflineTts)) {
+        kind > static_cast<int32_t>(ConfigKind::kOnlineRecognizer)) {
       set_error("unknown config kind");
       return nullptr;
     }
@@ -585,6 +626,20 @@ void sx_asr_stream_destroy(void *stream) {
   }
 }
 
+int32_t sx_asr_stream_set_option(void *stream, const uint8_t *key, size_t key_len,
+                                   const uint8_t *value, size_t value_len) {
+  try {
+    std::string k(reinterpret_cast<const char *>(key), key_len);
+    std::string v(reinterpret_cast<const char *>(value), value_len);
+    SherpaOnnxOfflineStreamSetOption(static_cast<SherpaOnnxOfflineStream *>(stream), k.c_str(),
+                                     v.c_str());
+    return 0;
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
 int32_t sx_asr_accept_waveform(void *stream, int32_t sample_rate, const uint8_t *samples,
                                size_t n_bytes) {
   try {
@@ -621,6 +676,126 @@ int32_t sx_asr_result_json(void *stream, uint8_t *out, size_t out_bytes) {
     }
     std::string s(json);
     SherpaOnnxDestroyOfflineStreamResultJson(json);
+    return copy_out(s, out, out_bytes);
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
+// ------------------------------------------------ OnlineRecognizer (Streaming STT)
+
+void *sx_online_asr_create(void *cfg) {
+  try {
+    Config *c = as_config(cfg, ConfigKind::kOnlineRecognizer);
+    if (!c) return nullptr;
+    const SherpaOnnxOnlineRecognizer *rec = SherpaOnnxCreateOnlineRecognizer(&c->online_asr);
+    if (!rec) set_error("SherpaOnnxCreateOnlineRecognizer failed (see stderr)");
+    return const_cast<SherpaOnnxOnlineRecognizer *>(rec);
+  } catch (...) {
+    set_error_from_current_exception();
+    return nullptr;
+  }
+}
+
+void sx_online_asr_destroy(void *rec) {
+  try {
+    SherpaOnnxDestroyOnlineRecognizer(static_cast<SherpaOnnxOnlineRecognizer *>(rec));
+  } catch (...) {
+    set_error_from_current_exception();
+  }
+}
+
+void *sx_online_asr_stream_create(void *rec) {
+  try {
+    const SherpaOnnxOnlineStream *s =
+        SherpaOnnxCreateOnlineStream(static_cast<SherpaOnnxOnlineRecognizer *>(rec));
+    if (!s) set_error("SherpaOnnxCreateOnlineStream failed");
+    return const_cast<SherpaOnnxOnlineStream *>(s);
+  } catch (...) {
+    set_error_from_current_exception();
+    return nullptr;
+  }
+}
+
+void sx_online_asr_stream_destroy(void *stream) {
+  try {
+    SherpaOnnxDestroyOnlineStream(static_cast<SherpaOnnxOnlineStream *>(stream));
+  } catch (...) {
+    set_error_from_current_exception();
+  }
+}
+
+int32_t sx_online_asr_stream_set_option(void *stream, const uint8_t *key, size_t key_len,
+                                          const uint8_t *value, size_t value_len) {
+  try {
+    std::string k(reinterpret_cast<const char *>(key), key_len);
+    std::string v(reinterpret_cast<const char *>(value), value_len);
+    SherpaOnnxOnlineStreamSetOption(static_cast<SherpaOnnxOnlineStream *>(stream), k.c_str(),
+                                    v.c_str());
+    return 0;
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
+int32_t sx_online_asr_accept_waveform(void *stream, int32_t sample_rate, const uint8_t *samples,
+                                      size_t n_bytes) {
+  try {
+    std::vector<float> scratch;
+    SherpaOnnxOnlineStreamAcceptWaveform(static_cast<SherpaOnnxOnlineStream *>(stream), sample_rate,
+                                         as_floats(samples, n_bytes, scratch),
+                                         float_count(n_bytes));
+    return 0;
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
+int32_t sx_online_asr_input_finished(void *stream) {
+  try {
+    SherpaOnnxOnlineStreamInputFinished(static_cast<SherpaOnnxOnlineStream *>(stream));
+    return 0;
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
+int32_t sx_online_asr_is_ready(void *rec, void *stream) {
+  try {
+    return SherpaOnnxIsOnlineStreamReady(static_cast<SherpaOnnxOnlineRecognizer *>(rec),
+                                         static_cast<SherpaOnnxOnlineStream *>(stream)) != 0;
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
+int32_t sx_online_asr_decode(void *rec, void *stream) {
+  try {
+    SherpaOnnxDecodeOnlineStream(static_cast<SherpaOnnxOnlineRecognizer *>(rec),
+                                 static_cast<SherpaOnnxOnlineStream *>(stream));
+    return 0;
+  } catch (...) {
+    set_error_from_current_exception();
+    return -1;
+  }
+}
+
+int32_t sx_online_asr_result_json(void *rec, void *stream, uint8_t *out, size_t out_bytes) {
+  try {
+    const char *json = SherpaOnnxGetOnlineStreamResultAsJson(
+        static_cast<SherpaOnnxOnlineRecognizer *>(rec),
+        static_cast<SherpaOnnxOnlineStream *>(stream));
+    if (!json) {
+      set_error("SherpaOnnxGetOnlineStreamResultAsJson returned null");
+      return -1;
+    }
+    std::string s(json);
+    SherpaOnnxDestroyOnlineStreamResultJson(json);
     return copy_out(s, out, out_bytes);
   } catch (...) {
     set_error_from_current_exception();

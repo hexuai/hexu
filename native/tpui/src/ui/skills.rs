@@ -11,7 +11,7 @@ use crate::ui::widgets::{
 };
 use egui::{Align, Color32, Layout, RichText, Stroke, TextWrapMode, Ui, Vec2};
 use fastframe_fonts::Weight;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
@@ -35,20 +35,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let mut error = None;
     page(ui, "skills_library", PAGE_WIDTH, |ui| {
         let busy = library.busy();
-        let total = library
-            .inventory
-            .skills
-            .iter()
-            .map(|skill| &skill.name)
-            .collect::<HashSet<_>>()
-            .len();
+        let total = library.inventory.unique_name_count;
         let updates = library.inventory.update_count();
-        let unavailable = library
-            .inventory
-            .skills
-            .iter()
-            .filter(|skill| skill.status == Status::Unavailable)
-            .count();
+        let unavailable = library.inventory.unavailable_count;
         let subtitle = if library.applying {
             "Applying skill changes…"
         } else if busy && library.checking {
@@ -94,6 +83,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         if library.filter == Filter::Hygiene {
+            library.ensure_consolidations(ui.ctx());
+            let busy = library.busy();
             show_hygiene(
                 ui,
                 &p,
@@ -139,24 +130,21 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
         library.recent_first = order.unwrap_or(library.recent_first);
         ui.add_space(12.0);
+        let query = library.query_lower().to_owned();
         let inventory = &library.inventory;
-        let query = library.query.trim().to_lowercase();
         let mut shown: Vec<_> = inventory
             .skills
             .iter()
-            .filter(|skill| {
+            .enumerate()
+            .filter(|(index, skill)| {
                 (library.filter != Filter::Updates || skill.status == Status::Update)
-                    && (query.is_empty() || matches_query(skill, &query))
+                    && (query.is_empty() || library.search_haystack(*index).contains(&query))
             })
+            .map(|(_, skill)| skill)
             .collect();
         if library.recent_first {
             shown.sort_by_cached_key(|skill| {
-                std::cmp::Reverse(
-                    library
-                        .usage
-                        .get(&skill.file)
-                        .and_then(|timestamp| timestamp.parse::<jiff::Timestamp>().ok()),
-                )
+                std::cmp::Reverse(library.usage_timestamp(&skill.file))
             });
         }
         let mut groups: Vec<Vec<&Skill>> = Vec::new();
@@ -467,7 +455,9 @@ fn show_hygiene(
                     ui.label(RichText::new(name).font(ui_font(Weight::Medium, 13.0)));
                     for skill in inventory.skills.iter().filter(|skill| skill.name == *name) {
                         ui.label(muted(p, home_relative(&skill.directory)));
-                        if let Ok(index) = inventory
+                        if !inventory.consolidations_ready {
+                            ui.label(muted(p, "Checking identical copies…"));
+                        } else if let Ok(index) = inventory
                             .consolidations
                             .binary_search_by(|copy| copy.path.cmp(&skill.directory))
                         {
@@ -519,21 +509,6 @@ fn hygiene_row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
             ui.spacing_mut().item_spacing.y = 4.0;
             content(ui);
         });
-}
-
-fn matches_query(skill: &Skill, query: &str) -> bool {
-    let matches = |text: &str| text.to_lowercase().contains(query);
-    matches(&skill.name)
-        || matches(&skill.description)
-        || matches(&skill.file.to_string_lossy())
-        || skill
-            .source
-            .as_ref()
-            .is_some_and(|source| matches(&source.source) || matches(&source.source_type))
-        || skill
-            .locations
-            .iter()
-            .any(|location| matches(&location.path.to_string_lossy()))
 }
 
 fn show_browser<'a>(

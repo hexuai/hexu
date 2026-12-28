@@ -38,7 +38,7 @@ use crate::protocol::{
     build_speech_local_models_list,
     build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input, build_unwatch_terminals, build_workspace_create,
 };
-use crate::state::error_text;
+use crate::state::{error_text, parse_iso_secs};
 use crate::turbopaseo::{
     AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
     TurbopaseoClientSession, WorkspaceFastDelta, WorkspaceOrDelta, agent_action, simple_req,
@@ -58,6 +58,8 @@ use tokio_tungstenite::tungstenite::Message;
 const HISTORY_PAGE: u32 = 400;
 /// Pages of 200 archived agents that the agent graph shows.
 const ARCHIVE_PAGES: usize = 2;
+/// Further pages, as long as they have agents that were active after the last look.
+const NEW_ARCHIVE_PAGES: usize = 8;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -133,7 +135,10 @@ pub enum UiCommand {
         agent_id: String,
         after: Option<TimelineCursor>,
     },
-    ListArchivedAgents,
+    /// Asks for the agents that were archived last, and all that were active after `since`.
+    ListArchivedAgents {
+        since: Option<i64>,
+    },
     FetchHostResources {
         include_fs: bool,
     },
@@ -432,6 +437,9 @@ struct Requests {
     image_reads: HashMap<String, String>,
     /// How many more pages of archived agents to ask for.
     archive_pages: usize,
+    /// The same for pages that are only asked for when they have agents active after this.
+    new_archive_pages: usize,
+    archive_since: Option<i64>,
     /// Schedule operation by request.
     schedules: HashMap<String, ScheduleRequest>,
     /// Folder and text of a branch search by request.
@@ -831,7 +839,11 @@ pub enum DaemonEvent {
         read: Option<HistoryRead>,
     },
     /// A page of the archived agents.
-    ArchivedAgentsListed(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
+    ArchivedAgentsListed {
+        list: Vec<(AgentSnapshot, Option<ProjectPlacement>)>,
+        /// No further page follows.
+        is_last: bool,
+    },
     TimelineStreamItem {
         agent_id: String,
         live: LiveItem,
@@ -1718,8 +1730,10 @@ async fn run_client_loop(
                                         canonical: false,
                                     });
                                 }
-                                UiCommand::ListArchivedAgents => {
+                                UiCommand::ListArchivedAgents { since } => {
                                     requests.archive_pages = ARCHIVE_PAGES - 1;
+                                    requests.new_archive_pages = NEW_ARCHIVE_PAGES;
+                                    requests.archive_since = since;
                                     pending_ops.push(TpC2sOp::FetchArchivedAgents {
                                         request_id: next_req_id("arch"),
                                         cursor: None,
@@ -2375,7 +2389,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::FetchTimeline { .. }
         | UiCommand::ArenaRead { .. }
         | UiCommand::ReadHistory { .. }
-        | UiCommand::ListArchivedAgents
+        | UiCommand::ListArchivedAgents { .. }
         | UiCommand::ListSchedules
         | UiCommand::FetchScheduleLogs { .. }
         | UiCommand::PauseSchedule { .. }
@@ -3464,14 +3478,21 @@ fn handle_inbound_session_value(
             return replace_subscription(&mut requests.agent_subscription, payload);
         }
         "fetch_agent_history_response" => {
-            if let Some(mut list) = directory_entries(payload) {
-                // Older daemons send active agents too.
-                list.retain(|(agent, _)| agent.archived_at.is_some());
-                emit(tx, ctx, DaemonEvent::ArchivedAgentsListed(list));
-            }
-            let next = payload.get("pageInfo")?.get("nextCursor")?.as_str()?;
-            requests.archive_pages = requests.archive_pages.checked_sub(1)?;
-            return Some(vec![build_fetch_archived_agents(&next_req_id("arch"), Some(next))]);
+            let mut list = directory_entries(payload)?;
+            let oldest = list.last().and_then(|(agent, _)| parse_iso_secs(agent.updated_at.as_deref()?));
+            let is_new = oldest.zip(requests.archive_since).is_some_and(|(at, since)| at >= since);
+            let left = if requests.archive_pages > 0 || !is_new {
+                &mut requests.archive_pages
+            } else {
+                &mut requests.new_archive_pages
+            };
+            let next = payload.pointer("/pageInfo/nextCursor").and_then(Value::as_str);
+            let next = next.filter(|_| *left > 0);
+            *left = left.saturating_sub(1);
+            // Older daemons send active agents too.
+            list.retain(|(agent, _)| agent.archived_at.is_some());
+            emit(tx, ctx, DaemonEvent::ArchivedAgentsListed { list, is_last: next.is_none() });
+            return Some(vec![build_fetch_archived_agents(&next_req_id("arch"), Some(next?))]);
         }
         "agent_update" => {
             let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -5161,21 +5182,29 @@ mod tests {
 
     #[test]
     fn archived_agents_are_listed_for_a_few_pages() {
-        let mut requests = Requests { archive_pages: 1, ..Default::default() };
         let agent = |id: &str, archived: Value| json!({ "agent": {
             "id": id, "provider": "claude", "cwd": "/w", "status": "idle", "archivedAt": archived,
+            "updatedAt": "2026-01-01T00:00:00Z",
         } });
         let page = json!({ "type": "fetch_agent_history_response", "payload": {
             "requestId": "arch-1", "pageInfo": { "nextCursor": "more" },
             "entries": [agent("a", json!("2026-01-01T00:00:00Z")), agent("b", Value::Null)],
         } });
-        for has_next in [true, false] {
-            let (events, sent) = receive(&mut requests, &page);
-            let [DaemonEvent::ArchivedAgentsListed(list)] = events.as_slice() else {
-                panic!("expected agents, got {events:?}");
-            };
-            assert_eq!(list.iter().map(|(agent, _)| agent.id.as_str()).collect::<Vec<_>>(), ["a"]);
-            assert_eq!(sent.iter().any(|sent| sent.contains("more")), has_next);
+        let updated = parse_iso_secs("2026-01-01T00:00:00Z").unwrap();
+        // More pages follow while they have agents that were active after the last look.
+        let looks = [(None, 1), (Some(updated + 1), 1), (Some(updated), 3)];
+        for (archive_since, more) in looks {
+            let mut requests =
+                Requests { archive_pages: 1, new_archive_pages: 2, archive_since, ..Default::default() };
+            for at in 0..=more {
+                let (events, sent) = receive(&mut requests, &page);
+                let [DaemonEvent::ArchivedAgentsListed { list, is_last }] = events.as_slice() else {
+                    panic!("expected agents, got {events:?}");
+                };
+                assert_eq!(list.iter().map(|(agent, _)| agent.id.as_str()).collect::<Vec<_>>(), ["a"]);
+                assert_eq!(sent.iter().any(|sent| sent.contains("more")), at < more);
+                assert_eq!(*is_last, at == more);
+            }
         }
     }
 

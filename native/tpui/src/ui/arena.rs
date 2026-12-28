@@ -3,14 +3,15 @@ mod art;
 mod canvas;
 mod stage;
 
-use crate::arena::fight::{Activity, Bout, Corner, Doing, Fight, Ruling};
+use crate::arena::fight::{Activity, Bout, Corner, Doing, Fight, Ruling, audio};
 use crate::arena::{self, ModelChoice, ROLES, Round, Stage, Theme};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
+use crate::sound::effects::Effects;
 use crate::state::{ActiveView, AppState, model_name, provider_name};
 
 use super::plugins::PAGE_WIDTH;
 use super::widgets::{
-    ButtonKind, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page, page_column, page_header,
+    ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, growing_field, menu_row, muted, page, page_column, page_header,
     paint_icon, segmented_control, select,
 };
 use super::workspace_tab::{Action, Rail, Tab};
@@ -18,7 +19,7 @@ use crate::icons::Icon;
 use crate::theme::{Palette, ui_font};
 use art::Art;
 use egui::{
-    Align, Color32, Id, Layout, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions, Ui, UiBuilder, pos2, vec2,
+    Color32, Id, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use fastframe_fonts::Weight;
 use std::sync::{Arc, OnceLock};
@@ -27,6 +28,8 @@ use std::time::Duration;
 const FRAME: Duration = Duration::from_millis(16);
 /// Between frames while the window has no focus.
 const SLOW_FRAME: Duration = Duration::from_millis(66);
+/// Longer than the victory cheer, the last and longest clip.
+const AUDIO_IDLE: Duration = Duration::from_secs(4);
 const TITLE: &str = "Agent arena";
 
 pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
@@ -74,20 +77,22 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
     left + rail.width
 }
 
-/// The textures of the stage. They live as long as the arena is the open page.
+/// The stage and its audio live only while the arena is open.
 #[derive(Clone)]
 struct Show {
     theme: Theme,
     art: Arc<OnceLock<Art>>,
     badges: [Option<(Icon, u32, TextureHandle)>; 2],
     last: f64,
+    player: Option<Arc<Effects>>,
+    last_sound: f64,
+    workspace: Option<Arc<str>>,
 }
 
 fn show_id() -> Id {
     Id::unique("arena-show")
 }
 
-/// Frees the artwork once another page is open.
 pub fn release(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Show>(show_id()));
 }
@@ -181,6 +186,9 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
         art: art::load(&ctx, theme),
         badges: [None, None],
         last: ui.input(|i| i.time),
+        player: None,
+        last_sound: 0.0,
+        workspace: workspace.map(Arc::from),
     });
 
     let (zoom, view) = frame_stage(ui.available_width(), height, ppp, state.arena.session(workspace).round.is_none());
@@ -198,8 +206,21 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
     show.last = now;
     let visible = ui.is_rect_visible(rect);
 
+    if show.workspace.as_deref() != workspace {
+        show.workspace = workspace.map(Arc::from);
+        show.player = None;
+    }
+    if show.player.as_ref().is_some_and(|player| player.has_failed()) {
+        state.arena.session_mut(workspace).sound_enabled = false;
+        state.show_toast("No audio player available for arena sounds");
+    }
     let session = state.arena.session_mut(workspace);
     let fight = session.fight.get_or_insert_with(Fight::lobby);
+    let audible = session.sound_enabled && visible && session.round.is_some();
+    if !audible || now - show.last_sound >= AUDIO_IDLE.as_secs_f64() {
+        show.player = None;
+    }
+    let before = audible.then(|| audio::Frame::capture(fight));
     let mut idle = [Activity::default(), Activity::default()];
     let [a, b] = match &mut session.round {
         Some(round) => {
@@ -213,6 +234,15 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> bool {
     } else if visible {
         fight.advance(dt as f32, bout, [a, b]);
         ctx.request_repaint_after(if focused { FRAME } else { SLOW_FRAME });
+    }
+    if let Some(before) = before {
+        before.play(fight, art::set(theme).wet, |sample| {
+            if !cfg!(test) {
+                show.player.get_or_insert_with(|| Arc::new(Effects::start())).play(sample);
+                show.last_sound = now;
+                ctx.request_repaint_after(AUDIO_IDLE);
+            }
+        });
     }
 
     let fight = session.fight.as_ref().expect("the fight is set above");
@@ -332,6 +362,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     ""
                 },
                 |ui| {
+                    let enabled = &mut state.arena.session_mut(workspace).sound_enabled;
+                    let (icon, tip) = if *enabled {
+                        (Icon::Volume2, "Mute arena sounds")
+                    } else {
+                        (Icon::VolumeX, "Unmute arena sounds")
+                    };
+                    if IconButton::new(icon, tip).active(*enabled).show(ui, &p).clicked() {
+                        *enabled = !*enabled;
+                    }
                     if active {
                         if TextButton::new(ButtonKind::Danger, "Stop round")
                             .show(ui, &p)
@@ -363,6 +402,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
         if let Some(theme) = picked_theme {
             state.arena.set_theme(theme);
+        }
+        if reset || replay {
+            ui.ctx().data_mut(|d| {
+                if let Some(mut show) = d.get_temp::<Show>(show_id()) {
+                    show.player = None;
+                    d.insert_temp(show_id(), show);
+                }
+            });
         }
         if reset {
             let session = state.arena.session_mut(workspace);
@@ -680,6 +727,43 @@ fn result(ui: &mut egui::Ui, state: &AppState, round: &Round, index: usize, seal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_is_opt_in_for_each_arena() {
+        for width in [340.0, 980.0] {
+            let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+            ctx.enable_accesskit();
+            state.selected_workspace_id = Some("first".into());
+            state.arena.open_in_workspace(Some("first"));
+            state.arena.open_in_workspace(Some("second"));
+            let frame = |state: &mut AppState, events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| show(ui, state));
+                let update = output.platform_output.accesskit_update.take().unwrap();
+                output.drop_without_applying_deltas();
+                update
+            };
+            assert!(!state.arena.session(Some("first")).sound_enabled);
+            for (tip, enabled) in [("Unmute arena sounds", true), ("Mute arena sounds", false)] {
+                let update = frame(&mut state, vec![]);
+                let (_, node) = update.nodes.iter().find(|(_, node)| node.label() == Some(tip)).expect(tip);
+                let rect = node.bounds().unwrap();
+                let pos = pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5);
+                frame(&mut state, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(&mut state, vec![egui::Event::PointerButton {
+                        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+                assert_eq!(state.arena.session(Some("first")).sound_enabled, enabled);
+                assert!(!state.arena.session(Some("second")).sound_enabled);
+            }
+        }
+    }
 
     #[test]
     fn setup_keeps_the_match_and_action_visible_at_both_widths() {

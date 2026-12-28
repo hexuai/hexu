@@ -168,6 +168,8 @@ fn shell_program_icon(command: &str) -> Option<Icon> {
         "cursor-agent" | "cursor" => Icon::BrandCursor,
         "copilot" => Icon::BrandCopilot,
         "omp" | "pi" => Icon::BrandPi,
+        "microagent" => Icon::BrandMicroagent,
+        "glm-acp-agent" => Icon::BrandZai,
         "rg" | "grep" | "egrep" | "fgrep" | "fd" | "find" | "ag" => Icon::Search,
         "curl" | "wget" | "http" | "xh" | "playwright" | "puppeteer" | "chrome" | "chromium" => {
             Icon::Globe

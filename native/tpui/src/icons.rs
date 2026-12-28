@@ -151,11 +151,13 @@ fastframe_icons::icons! {
         BrandCopilot => "brands/githubcopilot",
         BrandGemini => "brands/googlegemini",
         BrandGrok => "brands/grok",
+        BrandMicroagent => "brands/microagent",
         BrandMistral => "brands/mistralai",
         BrandOpenAi => "brands/openai",
         BrandOpenCode => "brands/opencode",
         BrandPi => "brands/pi",
         BrandQwen => "brands/qwen",
+        BrandZai => "brands/zai",
     }
 }
 
@@ -170,11 +172,13 @@ fastframe_icons::icons! {
         Copilot => "githubcopilot",
         Gemini => "googlegemini",
         Grok => "grok",
+        Microagent => "microagent",
         Mistral => "mistralai",
         OpenAi => "openai",
         OpenCode => "opencode",
         Pi => "pi",
         Qwen => "qwen",
+        Zai => "zai",
     }
 }
 
@@ -271,6 +275,10 @@ impl Icon {
             Self::BrandAntigravity
         } else if has("grok") {
             Self::BrandGrok
+        } else if has("microagent") {
+            Self::BrandMicroagent
+        } else if has("glm") || has("zai") || has("zhipu") {
+            Self::BrandZai
         } else {
             Self::Bot
         }
@@ -304,6 +312,10 @@ impl BrandIcon {
             Some(Self::Antigravity)
         } else if has("grok") {
             Some(Self::Grok)
+        } else if has("microagent") {
+            Some(Self::Microagent)
+        } else if has("glm") || has("zai") || has("zhipu") {
+            Some(Self::Zai)
         } else {
             None
         }
@@ -349,6 +361,8 @@ impl BrandIcon {
             Some(Self::Mistral)
         } else if has("qwen") {
             Some(Self::Qwen)
+        } else if has("glm") || has_token("zai") || has("z.ai") || has("zhipu") {
+            Some(Self::Zai)
         } else {
             Self::for_provider(provider)
         }
@@ -522,6 +536,8 @@ mod tests {
         assert_eq!(Icon::for_provider("claude-work"), Icon::BrandClaude);
         assert_eq!(Icon::for_provider("codex"), Icon::BrandOpenAi);
         assert_eq!(Icon::for_provider("pi"), Icon::BrandPi);
+        assert_eq!(Icon::for_provider("microagent"), Icon::BrandMicroagent);
+        assert_eq!(Icon::for_provider("glm-acp-agent"), Icon::BrandZai);
         assert_eq!(Icon::for_provider("pipeline"), Icon::Bot);
     }
 
@@ -534,8 +550,11 @@ mod tests {
             Some(BrandIcon::Antigravity)
         );
         assert_eq!(BrandIcon::for_model("gpt-5.4", "GPT-5.4", "opencode"), Some(BrandIcon::OpenAi));
+        assert_eq!(BrandIcon::for_model("glm-5.3", "GLM-5.3", "opencode"), Some(BrandIcon::Zai));
+        assert_eq!(BrandIcon::for_model("glm-5.2", "GLM-5.2", "glm-acp-agent"), Some(BrandIcon::Zai));
         assert_eq!(BrandIcon::for_model("custom-local", "Custom", "opencode"), Some(BrandIcon::OpenCode));
-        assert_eq!(BrandIcon::for_model("custom-local", "Custom", "microagent"), None);
+        assert_eq!(BrandIcon::for_model("custom-local", "Custom", "microagent"), Some(BrandIcon::Microagent));
+        assert_eq!(BrandIcon::for_model("custom-local", "Custom", "pipeline"), None);
 
         for icon in BrandIcon::ALL {
             let svg = darken_pale(std::str::from_utf8(icon.bytes()).unwrap());

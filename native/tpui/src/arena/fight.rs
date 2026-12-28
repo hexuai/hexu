@@ -4,6 +4,7 @@
 //! `lift` is the height above it. What the agents stream decides the moves; the health bars are
 //! show and never reach zero before the judge has ruled.
 
+pub mod audio;
 mod moves;
 
 use moves::{Art, Blow, CUT_IN, CUT_THROUGH, FACE_OFF, FALL, FED, FINISH, JUDGED, KICK, Key, LAST_CUT, Move, RAY, SPLASH, STAR};

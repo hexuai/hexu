@@ -2319,10 +2319,16 @@ pub struct TerminalDock {
     pub typed_at: f64,
     /// The colours that the daemon has from this window.
     pub colors: Option<crate::protocol::TerminalColors>,
+    /// Keys whose press was sent to the terminal, so releases match under Kitty report-events.
+    pub held_keys: Vec<egui::Key>,
     /// What was typed before the daemon sent the terminal. The shell gets it afterwards.
     pub typed_ahead: Vec<egui::Event>,
     #[cfg(tpui_ghostty)]
     pub grid: Option<crate::terminal::Terminal>,
+    #[cfg(tpui_ghostty)]
+    pub kitty_textures: HashMap<(u32, u64), (egui::TextureHandle, [u32; 2])>,
+    #[cfg(tpui_ghostty)]
+    pub kitty_storage_gen: u64,
 }
 
 pub struct AppState {
@@ -3982,12 +3988,15 @@ impl AppState {
     }
 
     /// Asks for what the agent graph does not know yet. Only while it is on screen.
-    pub fn read_for_graph(&mut self) {
-        if !matches!(self.connection, ConnectionState::Connected(_)) {
+    pub fn read_for_graph(&mut self, ctx: &egui::Context) {
+        let ConnectionState::Connected(info) = &self.connection else {
+            return;
+        };
+        if !self.graph.recall(&info.server_id, ctx) {
             return;
         }
         if self.graph.wants_archive() {
-            self.send_cmd(UiCommand::ListArchivedAgents);
+            self.send_cmd(UiCommand::ListArchivedAgents { since: self.graph.archive_since() });
         }
         for (agent_id, after) in self.graph.next_reads(&self.agents, Instant::now()) {
             self.send_cmd(UiCommand::ReadHistory { agent_id, after });
@@ -4640,11 +4649,18 @@ impl AppState {
                     }
                     (agents_dirty, listed) = (true, true);
                     warm = true;
+                    self.graph.agents_listed();
                 }
-                DaemonEvent::HistoryRead { agent_id, read } => self.graph.learn(agent_id, read),
-                DaemonEvent::ArchivedAgentsListed(list) => {
+                DaemonEvent::HistoryRead { agent_id, read } => {
+                    self.graph.learn(agent_id.clone(), read);
+                    self.graph.keep(&self.agents, &agent_id);
+                }
+                DaemonEvent::ArchivedAgentsListed { list, is_last } => {
                     let list: Vec<_> = list.into_iter().map(|(snap, proj)| self.agent_entry(snap, proj)).collect();
                     self.graph.add_archived(list);
+                    if is_last {
+                        self.graph.archive_listed();
+                    }
                 }
                 DaemonEvent::AgentFastDelta(delta) => {
                     if budgets_enabled {
@@ -5250,7 +5266,11 @@ impl AppState {
                     }
                     if self.terminal_tabs.cwd.as_deref() == Some(cwd.as_str())
                         && quick.as_ref().is_none_or(|target| {
-                            self.terminal_tabs.workspace.as_ref() == Some(&target.workspace)
+                            self.terminal_tabs
+                                .workspace
+                                .as_deref()
+                                .unwrap_or(cwd.as_str())
+                                == target.workspace
                         })
                     {
                         if quick.is_none() {
@@ -7292,6 +7312,7 @@ impl AppState {
         self.rtt_ms = None;
         self.rtt_history.clear();
         self.agent_data.reset_host();
+        self.graph.reset_host();
         self.budget_notices = Default::default();
         self.workspaces.clear();
         self.empty_projects.clear();
@@ -8621,6 +8642,9 @@ impl AppState {
                     dock.ready = false;
                     dock.anchor = None;
                     dock.error = None;
+                    dock.held_keys.clear();
+                    dock.kitty_textures.clear();
+                    dock.kitty_storage_gen = 0;
                     dock.grid = crate::terminal::Terminal::new(rows, cols);
                     if dock.grid.is_none() {
                         dock.error = Some("Could not initialize Ghostty".into());
@@ -8629,6 +8653,9 @@ impl AppState {
                 Restore(data) => {
                     let (rows, cols) = dock.size.unwrap_or((24, 80));
                     dock.anchor = None;
+                    dock.held_keys.clear();
+                    dock.kitty_textures.clear();
+                    dock.kitty_storage_gen = 0;
                     dock.grid = crate::terminal::Terminal::new(rows, cols);
                     if let Some(grid) = &mut dock.grid {
                         grid.write(&data);
@@ -8637,9 +8664,29 @@ impl AppState {
                         dock.error = Some("Could not initialize Ghostty".into());
                     }
                 }
-                ReplayData(data) | Output(data) => {
+                ReplayData(data) => {
                     if let Some(grid) = &mut dock.grid {
                         grid.write(&data);
+                    }
+                }
+                Output(data) => {
+                    let reply = if let Some(grid) = &mut dock.grid {
+                        if dock.ready {
+                            grid.write_live(&data)
+                        } else {
+                            grid.write(&data);
+                            String::new()
+                        }
+                    } else {
+                        String::new()
+                    };
+                    if !reply.is_empty()
+                        && let Some(terminal_id) = dock.observing.clone()
+                    {
+                        self.send_cmd(UiCommand::SendTerminalInput {
+                            terminal_id,
+                            data: reply,
+                        });
                     }
                 }
                 ReplayEnd => dock.ready = dock.grid.is_some(),
@@ -12327,7 +12374,7 @@ mod tests {
             project_root_path: "/work/app".into(),
             ..Default::default()
         };
-        tx.send(DaemonEvent::ArchivedAgentsListed(vec![(snap("old"), None)])).unwrap();
+        tx.send(DaemonEvent::ArchivedAgentsListed { list: vec![(snap("old"), None)], is_last: true }).unwrap();
         tx.send(DaemonEvent::ProjectsListed(vec![project])).unwrap();
         tx.send(DaemonEvent::AgentUpsert(snap("told"), None)).unwrap();
         tx.send(DaemonEvent::AgentCreated { agent: snap("made"), error: None }).unwrap();

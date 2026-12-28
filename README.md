@@ -263,12 +263,21 @@ first line of the judge's reply names the winner, and the loser goes to the lion
 dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
 **Settings → Appearance → Animate the interface** for a still one.
 
+Each arena starts muted. Use the speaker button in the header to hear the fighters,
+announcer, crowd and battle effects. With animation off, you hear only the result and
+the crowd's reaction.
+
 ![A samurai charges a ray while its rival waits over a pit with a dragon](docs/tpui-arena.png)
 
 **Settings → Budgets** sets token and USD limits per agent session. Both default to
 unlimited. TPUI warns when reported usage reaches a limit and can request that the active
 turn stop. Monitoring requires a connected client. Providers may omit, round or delay
 totals, so spending can exceed the limit.
+
+**Settings → Voice** configures dictation and voice-mode speech models on the daemon. Switch
+between local models (`sherpa-onnx` and `transcribe.cpp` GGUF) and OpenAI-compatible endpoints,
+choose a compute device (`Auto`, `GPU`, or `CPU`), apply benchmark-backed scenario presets in one
+click, and download or remove local models.
 
 **Resources** shows the CPU, memory and disk use of every process that agents, terminals and
 scripts started, grouped by project and agent. Other tabs list disk space per project, leftover
@@ -428,4 +437,5 @@ checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 
 - [Ideas](docs/ideas.md) for model comparison, verified changes and configuration recovery
 - [Performance](docs/performance.md): benchmarks
+- [Transcription benchmark](docs/transcription-benchmark.md): head-to-head comparison of `sherpa-onnx` v2.0.4 and `transcribe.cpp` v0.6.0
 - [Upstream candidates](docs/upstream.md): fixes worth sending to other projects

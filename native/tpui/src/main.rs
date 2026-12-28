@@ -525,6 +525,11 @@ fn parse_args() -> CliArgs {
                 bench::digest();
                 std::process::exit(0);
             }
+            "--bench-skills" => {
+                let workspace = args.next_if(|v| !v.starts_with("--")).map(PathBuf::from);
+                skills::bench_cli(workspace.as_deref());
+                std::process::exit(0);
+            }
             "--bench-startup" | "--bench-startup-json" => bench_startup = true,
             "--renderer" => {
                 if let Some(v) = args.next() {

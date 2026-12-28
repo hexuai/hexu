@@ -25,7 +25,9 @@ use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension as _, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -43,6 +45,14 @@ const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 pub(crate) const MAX_CACHED_TIMELINES: i64 = 256;
 /// Prune the LRU table after every N writes.
 const PRUNE_EVERY_WRITES: usize = 16;
+/// Max queued persist requests flushed in a single SQLite transaction.
+const PERSIST_BATCH_MAX: usize = 32;
+/// Larger SQLite page size to cut overflow-page churn for compressed timeline BLOBs.
+const CACHE_PAGE_SIZE: i64 = 16_384;
+/// High WAL auto-checkpoint threshold so BLOB bursts don't stall inline on checkpoints.
+const CACHE_WAL_AUTOCHECKPOINT: i64 = 4_000;
+/// Minimum interval before touching `updated_ms` for an unchanged payload across restarts.
+const CACHE_TOUCH_INTERVAL_MS: i64 = 86_400_000;
 /// Compressed payload format version prefix byte.
 const CACHE_FORMAT_VERSION: u8 = 2;
 /// Minimum tail rows loaded per agent when reading from the local cache.
@@ -132,7 +142,7 @@ enum WorkItem {
     Urgent(LoadRequest),
     Evict(String, String),
     Warmup(LoadRequest),
-    Persist(PersistRequest),
+    Persist(Vec<PersistRequest>),
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +394,51 @@ impl Drop for TimelineCacheWorker {
 // Worker loop
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlobFingerprint {
+    len: usize,
+    hash1: u64,
+    hash2: u64,
+}
+
+fn blob_fingerprint(bytes: &[u8]) -> BlobFingerprint {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        h1 ^= word;
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x9e37_79b1_85eb_ca87).rotate_left(13) ^ word;
+    }
+    for &b in chunks.remainder() {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x9e37_79b1_85eb_ca87) ^ u64::from(b);
+    }
+    BlobFingerprint {
+        len: bytes.len(),
+        hash1: h1,
+        hash2: h2,
+    }
+}
+
+fn is_sqlite_corrupt(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+fn remove_cache_db_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm"] {
+        let mut s = path.as_os_str().to_os_string();
+        s.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(s));
+    }
+}
+
 struct WorkerState {
     queries: Arc<Mutex<QueryStats>>,
     stats: CacheStats,
@@ -392,6 +447,9 @@ struct WorkerState {
     cache_db: Option<Connection>,
     cache_db_failed: bool,
     writes_since_prune: usize,
+    dirty_wal: bool,
+    /// Fingerprints of payloads known to be present in `timeline-cache.db`.
+    persisted_fingerprints: HashMap<(String, String), BlobFingerprint>,
     /// Read-only connection to the local daemon's `paseo.db`.
     daemon_db: Option<(PathBuf, Connection)>,
     daemon_db_incompatible: bool,
@@ -406,15 +464,30 @@ impl WorkerState {
             cache_db: None,
             cache_db_failed: false,
             writes_since_prune: 0,
+            dirty_wal: false,
+            persisted_fingerprints: HashMap::new(),
             daemon_db: None,
             daemon_db_incompatible: false,
         }
     }
 
-    fn ensure_cache_db(&mut self) -> Option<&Connection> {
+    fn ensure_cache_db(&mut self) -> Option<&mut Connection> {
         if self.cache_db.is_none() && !self.cache_db_failed {
-            if let Some(path) = &self.paths.cache_db {
-                match open_cache_db(path) {
+            if let Some(path) = self.paths.cache_db.clone() {
+                let opened = match open_cache_db(&path) {
+                    Ok(conn) => Ok(conn),
+                    Err(err) if is_sqlite_corrupt(&err) => {
+                        log::warn!(
+                            "recreating corrupt timeline cache DB ({}): {err}",
+                            path.display()
+                        );
+                        remove_cache_db_files(&path);
+                        self.persisted_fingerprints.clear();
+                        open_cache_db(&path)
+                    }
+                    Err(err) => Err(err),
+                };
+                match opened {
                     Ok(mut conn) => {
                         self.profile(&mut conn, "Timeline cache");
                         self.cache_db = Some(conn);
@@ -428,7 +501,31 @@ impl WorkerState {
                 self.cache_db_failed = true;
             }
         }
-        self.cache_db.as_ref()
+        self.cache_db.as_mut()
+    }
+
+    fn handle_cache_db_error(&mut self, err: &rusqlite::Error) {
+        if is_sqlite_corrupt(err) {
+            self.cache_db = None;
+            self.persisted_fingerprints.clear();
+            self.dirty_wal = false;
+            if let Some(path) = &self.paths.cache_db {
+                log::warn!(
+                    "dropping corrupt timeline cache DB ({}): {err}",
+                    path.display()
+                );
+                remove_cache_db_files(path);
+            }
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if self.dirty_wal
+            && let Some(conn) = self.cache_db.as_ref()
+        {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            self.dirty_wal = false;
+        }
     }
 
     fn ensure_daemon_db(&mut self, server_id: Option<&str>, is_local: bool) -> Option<&Connection> {
@@ -510,7 +607,9 @@ impl WorkerState {
             return None;
         };
         match read_cached_page(conn, &req.server_key, &req.agent_id) {
-            Ok(Some(page)) => {
+            Ok(Some((page, fp))) => {
+                self.persisted_fingerprints
+                    .insert((req.server_key.clone(), req.agent_id.clone()), fp);
                 self.stats.disk.hits += 1;
                 Some(page)
             }
@@ -521,69 +620,125 @@ impl WorkerState {
             Err(err) => {
                 self.stats.disk.errors += 1;
                 log::debug!("timeline-cache.db read failed for {}: {err}", req.agent_id);
+                self.handle_cache_db_error(&err);
                 None
             }
         }
     }
 
-    fn persist(&mut self, req: PersistRequest) {
-        let Some(blob) = encode_cached_page(&req.page) else {
-            self.stats.write_errors += 1;
+    fn persist_batch(&mut self, batch: Vec<PersistRequest>) {
+        // Encode and deduplicate before opening the SQLite write transaction.
+        let mut encoded = Vec::with_capacity(batch.len());
+        for req in batch {
+            let Some(blob) = encode_cached_page(&req.page) else {
+                self.stats.write_errors += 1;
+                continue;
+            };
+            let fp = blob_fingerprint(&blob);
+            let key = (req.server_key, req.agent_id);
+            if self.persisted_fingerprints.get(&key) == Some(&fp) {
+                continue;
+            }
+            encoded.push((key, blob, fp));
+        }
+        if encoded.is_empty() {
             return;
-        };
-        let writes = self.writes_since_prune + 1;
-        let prune = writes >= PRUNE_EVERY_WRITES;
+        }
+        let encoded_len = encoded.len();
+        let writes_before = self.writes_since_prune;
         let Some(conn) = self.ensure_cache_db() else {
-            self.stats.write_errors += 1;
+            self.stats.write_errors += encoded_len as u64;
             return;
         };
         let now_ms = now_millis_i64();
-        let res = conn.execute(
-            "INSERT INTO cached_timelines (server_key, agent_id, updated_ms, payload)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(server_key, agent_id)
-             DO UPDATE SET updated_ms = excluded.updated_ms, payload = excluded.payload",
-            params![req.server_key, req.agent_id, now_ms, blob],
-        );
-        if let Err(err) = res {
-            self.stats.write_errors += 1;
-            log::debug!("timeline-cache.db write failed for {}: {err}", req.agent_id);
-            return;
+        let tx_res: rusqlite::Result<(usize, bool, Vec<(String, String)>)> = (|| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut written = 0usize;
+            {
+                let mut upsert = tx.prepare_cached(
+                    "INSERT INTO cached_timelines (server_key, agent_id, updated_ms, payload)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(server_key, agent_id)
+                     DO UPDATE SET updated_ms = excluded.updated_ms, payload = excluded.payload
+                     WHERE cached_timelines.payload IS NOT excluded.payload
+                        OR excluded.updated_ms - cached_timelines.updated_ms >= ?5",
+                )?;
+                for ((server_key, agent_id), blob, _) in &encoded {
+                    written += upsert.execute(params![
+                        server_key,
+                        agent_id,
+                        now_ms,
+                        blob,
+                        CACHE_TOUCH_INTERVAL_MS,
+                    ])?;
+                }
+            }
+            let prune = written > 0 && writes_before + written >= PRUNE_EVERY_WRITES;
+            let mut pruned = Vec::new();
+            if prune {
+                let mut del = tx.prepare_cached(
+                    "DELETE FROM cached_timelines
+                     WHERE rowid IN (
+                         SELECT rowid FROM cached_timelines
+                         ORDER BY updated_ms DESC
+                         LIMIT -1 OFFSET ?1
+                     )
+                     RETURNING server_key, agent_id",
+                )?;
+                let rows = del.query_map(params![MAX_CACHED_TIMELINES], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    pruned.push(row?);
+                }
+            }
+            tx.commit()?;
+            Ok((written, prune, pruned))
+        })();
+
+        match tx_res {
+            Ok((written, prune, pruned)) => {
+                for (key, _, fp) in encoded {
+                    self.persisted_fingerprints.insert(key, fp);
+                }
+                for key in &pruned {
+                    self.persisted_fingerprints.remove(key);
+                }
+                self.stats.writes += written as u64;
+                self.stats.removed += pruned.len() as u64;
+                self.writes_since_prune = if prune { 0 } else { writes_before + written };
+                self.dirty_wal |= written > 0 || !pruned.is_empty();
+            }
+            Err(err) => {
+                self.stats.write_errors += encoded_len as u64;
+                log::debug!("timeline-cache.db batch write failed: {err}");
+                self.handle_cache_db_error(&err);
+            }
         }
-        let removed = if prune {
-            conn.execute(
-                "DELETE FROM cached_timelines
-                 WHERE rowid IN (
-                     SELECT rowid FROM cached_timelines
-                     ORDER BY updated_ms DESC
-                     LIMIT -1 OFFSET ?1
-                 )",
-                params![MAX_CACHED_TIMELINES],
-            )
-        } else {
-            Ok(0)
-        };
-        self.stats.writes += 1;
-        self.record_removal(removed);
-        self.writes_since_prune = if prune { 0 } else { writes };
     }
 
     fn evict(&mut self, server_key: &str, agent_id: &str) {
+        self.persisted_fingerprints
+            .remove(&(server_key.to_owned(), agent_id.to_owned()));
         let Some(conn) = self.ensure_cache_db() else {
             self.stats.removal_errors += 1;
             return;
         };
-        let removed = conn.execute(
-            "DELETE FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
-            params![server_key, agent_id],
-        );
-        self.record_removal(removed);
-    }
-
-    fn record_removal(&mut self, result: rusqlite::Result<usize>) {
-        match result {
-            Ok(count) => self.stats.removed += count as u64,
-            Err(_) => self.stats.removal_errors += 1,
+        let removed = (|| {
+            let mut stmt = conn.prepare_cached(
+                "DELETE FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
+            )?;
+            stmt.execute(params![server_key, agent_id])
+        })();
+        match removed {
+            Ok(count) => {
+                self.stats.removed += count as u64;
+                self.dirty_wal |= count > 0;
+            }
+            Err(err) => {
+                self.stats.removal_errors += 1;
+                self.handle_cache_db_error(&err);
+            }
         }
     }
 }
@@ -632,10 +787,19 @@ fn worker_loop(
                         guard.ctx.clone(),
                     );
                 }
-                if let Some(key) = guard.persist_order.pop_front() {
-                    if let Some(req) = guard.persist.remove(&key) {
+                if !guard.persist_order.is_empty() {
+                    let mut batch = Vec::new();
+                    while batch.len() < PERSIST_BATCH_MAX {
+                        let Some(key) = guard.persist_order.pop_front() else {
+                            break;
+                        };
+                        if let Some(req) = guard.persist.remove(&key) {
+                            batch.push(req);
+                        }
+                    }
+                    if !batch.is_empty() {
                         break (
-                            WorkItem::Persist(req),
+                            WorkItem::Persist(batch),
                             guard.server_id.clone(),
                             guard.is_local,
                             guard.ctx.clone(),
@@ -644,6 +808,8 @@ fn worker_loop(
                     continue;
                 }
                 if guard.closed {
+                    drop(guard);
+                    state.shutdown();
                     return;
                 }
                 guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
@@ -664,8 +830,8 @@ fn worker_loop(
                     }
                 }
             }
-            WorkItem::Persist(req) => {
-                state.persist(req);
+            WorkItem::Persist(batch) => {
+                state.persist_batch(batch);
             }
             WorkItem::Evict(server_key, agent_id) => {
                 state.evict(&server_key, &agent_id);
@@ -877,9 +1043,13 @@ fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+    conn.execute_batch(&format!(
+        "PRAGMA page_size = {CACHE_PAGE_SIZE};
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = OFF;
+         PRAGMA wal_autocheckpoint = {CACHE_WAL_AUTOCHECKPOINT};
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;
          CREATE TABLE IF NOT EXISTS cached_timelines (
              server_key TEXT NOT NULL,
              agent_id TEXT NOT NULL,
@@ -887,8 +1057,8 @@ fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
              payload BLOB NOT NULL,
              PRIMARY KEY (server_key, agent_id)
          );
-         CREATE INDEX IF NOT EXISTS cached_timelines_lru ON cached_timelines (updated_ms);",
-    )?;
+         CREATE INDEX IF NOT EXISTS cached_timelines_lru ON cached_timelines (updated_ms);"
+    ))?;
     Ok(conn)
 }
 
@@ -896,14 +1066,17 @@ fn read_cached_page(
     conn: &Connection,
     server_key: &str,
     agent_id: &str,
-) -> rusqlite::Result<Option<TimelinePage>> {
+) -> rusqlite::Result<Option<(TimelinePage, BlobFingerprint)>> {
     let mut stmt = conn.prepare_cached(
         "SELECT payload FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
     )?;
     let blob: Option<Vec<u8>> = stmt
         .query_row(params![server_key, agent_id], |r| r.get(0))
         .optional()?;
-    Ok(blob.and_then(|bytes| decode_cached_page(&bytes)))
+    Ok(blob.and_then(|bytes| {
+        let fp = blob_fingerprint(&bytes);
+        decode_cached_page(&bytes).map(|page| (page, fp))
+    }))
 }
 
 fn now_millis_i64() -> i64 {
@@ -1631,5 +1804,172 @@ mod tests {
             TimelineRowKind::ToolCall { summary, .. } if summary == "short brief"
         ));
         assert_eq!(hit2.timeline.older_than(), Some(10));
+    }
+
+    fn sample_page(text: &str, seq: u64) -> TimelinePage {
+        TimelinePage {
+            entries: vec![TimelineEntryPayload {
+                provider: "codex".into(),
+                item: TimelineItem::UserMessage {
+                    text: text.into(),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                turn_id: None,
+                timestamp: "2026-12-28T10:00:00Z".into(),
+                seq_start: seq,
+                seq_end: seq,
+                turn_metrics: Vec::new(),
+            }],
+            is_older: false,
+            start: Some(TimelineCursor {
+                epoch: "ep-1".into(),
+                seq,
+            }),
+            end: Some(TimelineCursor {
+                epoch: "ep-1".into(),
+                seq,
+            }),
+            has_older: false,
+        }
+    }
+
+    #[test]
+    fn cache_db_uses_tuned_pragmas_and_recovers_from_corruption() {
+        let dir = TempDir::new("pragmas-corrupt");
+        let cache_db = dir.0.join("timeline-cache.db");
+        std::fs::write(&cache_db, b"not a valid sqlite file").unwrap();
+
+        let queries = Arc::new(Mutex::new(QueryStats::new()));
+        let mut state = WorkerState::new(
+            CachePaths {
+                cache_db: Some(cache_db.clone()),
+                daemon_db_override: None,
+                daemon_server_id_override: None,
+            },
+            queries,
+        );
+        state.persist_batch(vec![PersistRequest {
+            server_key: "wss://host".into(),
+            agent_id: "a1".into(),
+            page: sample_page("hello", 1),
+        }]);
+        assert_eq!(state.stats.writes, 1);
+        assert_eq!(state.stats.write_errors, 0);
+
+        let conn = state.ensure_cache_db().expect("recreated cache db");
+        let page_size: i64 = conn
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .unwrap();
+        let sync_mode: i64 = conn
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .unwrap();
+        let wal_ckpt: i64 = conn
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert_eq!(page_size, CACHE_PAGE_SIZE);
+        assert_eq!(sync_mode, 0);
+        assert_eq!(wal_ckpt, CACHE_WAL_AUTOCHECKPOINT);
+    }
+
+    #[test]
+    fn persist_batch_dedupes_in_memory_and_across_restarts_and_batches_transactions() {
+        let dir = TempDir::new("batch-dedupe");
+        let cache_db = dir.0.join("timeline-cache.db");
+        let server = "wss://host".to_owned();
+        let paths = CachePaths {
+            cache_db: Some(cache_db.clone()),
+            daemon_db_override: None,
+            daemon_server_id_override: None,
+        };
+
+        let queries = Arc::new(Mutex::new(QueryStats::new()));
+        let mut state = WorkerState::new(paths.clone(), Arc::clone(&queries));
+        let p1 = sample_page("first", 1);
+        let p2 = sample_page("second", 2);
+
+        // Batch of 2 writes executes in one transaction.
+        state.persist_batch(vec![
+            PersistRequest {
+                server_key: server.clone(),
+                agent_id: "a1".into(),
+                page: p1.clone(),
+            },
+            PersistRequest {
+                server_key: server.clone(),
+                agent_id: "a2".into(),
+                page: p2.clone(),
+            },
+        ]);
+        assert_eq!(state.stats.writes, 2);
+
+        let upsert_calls = |q: &Arc<Mutex<QueryStats>>| -> u64 {
+            q.lock()
+                .unwrap()
+                .iter()
+                .filter(|((src, sql), _)| {
+                    *src == "Timeline cache" && sql.contains("INSERT INTO cached_timelines")
+                })
+                .map(|(_, t)| t.calls)
+                .sum()
+        };
+        assert_eq!(upsert_calls(&queries), 2);
+
+        // Identical pages are skipped in memory before touching SQLite.
+        state.persist_batch(vec![
+            PersistRequest {
+                server_key: server.clone(),
+                agent_id: "a1".into(),
+                page: p1.clone(),
+            },
+            PersistRequest {
+                server_key: server.clone(),
+                agent_id: "a2".into(),
+                page: p2.clone(),
+            },
+        ]);
+        assert_eq!(state.stats.writes, 2);
+        assert_eq!(upsert_calls(&queries), 2);
+
+        // Evicting clears the in-memory fingerprint so re-persisting writes again.
+        state.evict(&server, "a2");
+        assert_eq!(state.stats.removed, 1);
+        state.persist_batch(vec![PersistRequest {
+            server_key: server.clone(),
+            agent_id: "a2".into(),
+            page: p2.clone(),
+        }]);
+        assert_eq!(state.stats.writes, 3);
+        state.shutdown();
+        drop(state);
+
+        // Cold restart: SQL WHERE guard avoids rewriting unchanged payload within 24h.
+        let queries2 = Arc::new(Mutex::new(QueryStats::new()));
+        let mut state2 = WorkerState::new(paths, Arc::clone(&queries2));
+        state2.persist_batch(vec![PersistRequest {
+            server_key: server.clone(),
+            agent_id: "a1".into(),
+            page: p1.clone(),
+        }]);
+        assert_eq!(state2.stats.writes, 0);
+        assert_eq!(upsert_calls(&queries2), 1);
+
+        // Second identical persist on restarted worker is now skipped in memory too.
+        state2.persist_batch(vec![PersistRequest {
+            server_key: server.clone(),
+            agent_id: "a1".into(),
+            page: p1,
+        }]);
+        assert_eq!(upsert_calls(&queries2), 1);
+
+        // Changed content updates the row.
+        state2.persist_batch(vec![PersistRequest {
+            server_key: server.clone(),
+            agent_id: "a1".into(),
+            page: sample_page("updated", 2),
+        }]);
+        assert_eq!(state2.stats.writes, 1);
+        assert_eq!(upsert_calls(&queries2), 2);
     }
 }

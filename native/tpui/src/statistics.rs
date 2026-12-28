@@ -24,15 +24,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use store::Store;
+use store::{Names, Store};
 
 const FILE: &str = "statistics.db";
 /// Requests are added up for each quarter of an hour, because some time zones are apart by that.
 pub const SLOT_SECS: i64 = 15 * 60;
 /// How long after a run the next one starts while the page is shown.
 const INTERVAL: Duration = Duration::from_secs(60);
-/// The same while it is not. Agents delete transcripts after weeks.
-const HIDDEN_INTERVAL: Duration = Duration::from_secs(1800);
+/// The same while it is not. What is deleted between two runs is never counted, so this is short.
+const HIDDEN_INTERVAL: Duration = Duration::from_secs(300);
+/// How long after the start of the app the first run starts while the page is not shown.
+const FIRST_DELAY: Duration = Duration::from_secs(60);
 /// How often a run shows what it has so far.
 const REPORT: Duration = Duration::from_secs(3);
 
@@ -136,30 +138,45 @@ pub struct Data {
 }
 
 impl Data {
-    fn load(store: &Store, known: &Known) -> rusqlite::Result<Self> {
+    /// Names that are new are kept in the store, for when Paseo or a folder is gone.
+    fn load(store: &mut Store, known: &Known) -> rusqlite::Result<Self> {
         let (contexts, rows) = store.load()?;
+        let Names { mut agents, projects: kept } = store.names()?;
+        let mut new = Names::default();
         let mut folders: HashMap<&str, String> = HashMap::new();
         let mut projects = Vec::with_capacity(contexts.len());
         for context in &contexts {
             let folder = context.folder.as_str();
-            let project = folders.entry(folder).or_insert_with(|| project_of(&known.projects, folder));
+            let project = folders.entry(folder).or_insert_with(|| {
+                let kept = kept.get(folder);
+                let project = project_of(&known.projects, kept, folder);
+                if let Some(project) = project.as_ref().filter(|project| kept != Some(project)) {
+                    new.projects.insert(folder.to_owned(), project.clone());
+                }
+                project.unwrap_or_else(|| folder.to_owned())
+            });
             projects.push(project.clone());
         }
         let sessions: HashSet<&str> = contexts.iter().map(|c| c.session.as_str()).collect();
-        let agents = known.agents.iter().filter(|(session, _)| sessions.contains(session.as_str()));
-        let agents = agents.map(|(session, agent)| (session.clone(), agent.clone())).collect();
+        for (session, agent) in &known.agents {
+            if sessions.contains(session.as_str()) && agents.get(session) != Some(agent) {
+                new.agents.insert(session.clone(), agent.clone());
+            }
+        }
+        store.keep_names(&new)?;
+        agents.extend(new.agents);
         Ok(Self { contexts, projects, rows, agents })
     }
 }
 
-/// The project of a folder as Paseo knows it, else the repository that it is in.
-fn project_of(projects: &Places, folder: &str) -> String {
-    if let Some(project) = agent_data::project_of(projects, folder) {
-        return project.to_owned();
+/// The project of a folder as Paseo knows it, else the one that was `kept`, else the repository that
+/// the folder is in.
+fn project_of(projects: &Places, kept: Option<&String>, folder: &str) -> Option<String> {
+    if let Some(project) = agent_data::project_of(projects, folder).or(kept.map(String::as_str)) {
+        return Some(project.to_owned());
     }
     let mut above = Path::new(folder).ancestors().filter(|above| above.is_absolute());
-    let repository = above.find(|above| above.join(".git").exists()).and_then(Path::to_str);
-    repository.unwrap_or(folder).to_owned()
+    above.find(|above| above.join(".git").exists())?.to_str().map(str::to_owned)
 }
 
 enum News {
@@ -275,12 +292,11 @@ impl Statistics {
             return;
         };
         if !shown && self.ended.is_none() {
-            self.ended = Some(Instant::now());
+            let now = Instant::now();
+            self.ended = now.checked_sub(HIDDEN_INTERVAL - FIRST_DELAY).or(Some(now));
         }
         if let Some(rest) = self.rest(shown) {
-            if shown {
-                ctx.request_repaint_after(rest);
-            }
+            ctx.request_repaint_after(rest);
             return;
         }
         let file = dir.join(FILE);
@@ -317,9 +333,7 @@ impl Statistics {
             }
             drop(tx);
             // The end of a run is noticed on a frame.
-            if shown {
-                ctx.request_repaint();
-            }
+            ctx.request_repaint();
         });
         match spawned {
             Ok(_) => self.run = Some(Run { news, shared }),
@@ -358,14 +372,14 @@ fn run(
     let fail = |error: rusqlite::Error| error.to_string();
     let mut store = Store::open(file)?;
     let marks = store.marks().map_err(fail)?;
-    let mut show = |store: &Store| -> rusqlite::Result<()> {
+    let mut show = |store: &mut Store| -> rusqlite::Result<()> {
         if let Some(known) = known {
             send(News::Data(Data::load(store, known)?));
         }
         Ok(())
     };
     if !marks.is_empty() {
-        show(&store).map_err(fail)?;
+        show(&mut store).map_err(fail)?;
     }
     let mut sources = readers::sources(homes);
     let mark_of = |path: &Path| path.to_str().and_then(|path| marks.get(path));
@@ -374,7 +388,7 @@ fn run(
             .is_none_or(|mark| (mark.size, mark.modified) != (source.size, source.modified))
     });
     if sources.is_empty() {
-        return if marks.is_empty() { show(&store).map_err(fail) } else { Ok(()) };
+        return if marks.is_empty() { show(&mut store).map_err(fail) } else { Ok(()) };
     }
     sources.sort_by_key(|source| Reverse(source.modified));
     let none = Mark::default();
@@ -412,14 +426,14 @@ fn run(
                 return false;
             }
             if shown.elapsed() >= REPORT {
-                result = show(&store);
+                result = show(&mut store);
                 shown = Instant::now();
             }
             result.is_ok()
         },
     );
     result.map_err(fail)?;
-    show(&store).map_err(fail)
+    show(&mut store).map_err(fail)
 }
 
 #[cfg(test)]

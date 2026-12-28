@@ -68,6 +68,7 @@ pub fn available(provider: &ProviderSnapshotEntry) -> bool {
 pub struct ArenaSession {
     pub prompt: String,
     pub workspace: Option<String>,
+    pub sound_enabled: bool,
     pub choices: [ModelChoice; 3],
     pub round: Option<Round>,
     /// The picture of the round, or of the two fighters waiting for one.

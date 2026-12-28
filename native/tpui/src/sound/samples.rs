@@ -1,17 +1,20 @@
-//! One-shot instrument recordings embedded in the player.
+//! Mono 24 kHz recordings embedded in the player.
 
 use super::{RATE, Voice};
 
+pub(super) fn read(pcm: &[u8], cursor: &mut f64, pitch: f32) -> Option<f32> {
+    let index = *cursor as usize * 2;
+    let pair = pcm.get(index..index + 4)?;
+    let a = i16::from_le_bytes([pair[0], pair[1]]) as f32;
+    let b = i16::from_le_bytes([pair[2], pair[3]]) as f32;
+    let value = a + (b - a) * cursor.fract() as f32;
+    *cursor += f64::from(pitch) * 24_000.0 / RATE as f64;
+    Some(value / 32768.0)
+}
+
 impl Voice {
-    /// Interpolate the mono 24 kHz note while the player's pitch changes.
     pub(super) fn sample(&mut self, pcm: &[u8], root: f32, bend: f32) -> f32 {
-        let index = self.cursor as usize * 2;
-        let Some(pair) = pcm.get(index..index + 4) else { return 0.0 };
-        let a = i16::from_le_bytes([pair[0], pair[1]]) as f32;
-        let b = i16::from_le_bytes([pair[2], pair[3]]) as f32;
-        let value = a + (b - a) * self.cursor.fract() as f32;
-        self.cursor += f64::from(self.hz * bend / root) * 24_000.0 / RATE as f64;
-        value / 32768.0
+        read(pcm, &mut self.cursor, self.hz * bend / root).unwrap_or(0.0)
     }
 
     pub(super) fn strings(&mut self) -> f32 {

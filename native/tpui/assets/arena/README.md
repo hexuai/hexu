@@ -1,4 +1,6 @@
-# Arena artwork
+# Arena assets
+
+## Artwork
 
 Pictures of the **Agent arena**, generated for TPUI and reduced to one pixel grid. All sheets
 are lossless WebP with one-bit transparency. An art pixel covers a whole number of screen
@@ -17,3 +19,9 @@ pixels, so do not resample them.
 
 `src/ui/arena/art.rs` holds the cell sizes, the anchors and the places on each stage. Change
 both together. A new theme needs a folder, an entry in `art.rs` and one in `Theme::ALL`.
+
+## Battle audio
+
+`audio/*.pcm` contains one clip per file, in mono 24 kHz signed 16-bit little-endian PCM
+without a header. The `blue-` and `red-` clips voice fighters A and B. Fight events select
+clips in `src/arena/fight/audio.rs`.

@@ -159,6 +159,7 @@ pub struct SpeechSttSettings {
     pub provider: String,
     pub model: Option<String>,
     pub language: Option<String>,
+    pub device: Option<String>,
     pub has_api_key: bool,
     pub base_url: Option<String>,
     pub has_custom_base_url: Option<bool>,
@@ -182,6 +183,8 @@ pub struct LocalSpeechModel {
     pub id: String,
     /// `"stt"` or `"tts"`.
     pub kind: String,
+    /// `"sherpa-onnx"` or `"transcribe-cpp"`.
+    pub runtime: Option<String>,
     pub label: String,
     pub description: String,
     pub languages: Vec<String>,
@@ -3164,8 +3167,9 @@ pub fn build_create_terminal(
         message["workspaceId"] = json!(workspace);
     }
     if let Some(quick) = quick {
-        message["terminalId"] = json!(quick.id);
-        message["workspaceId"] = json!(quick.workspace);
+        if !quick.id.is_empty() {
+            message["terminalId"] = json!(quick.id);
+        }
         message["name"] = json!("Quick Terminal");
     }
     wrap_session(message)

@@ -13,16 +13,23 @@ use crate::{
     client::UiCommand,
     clipboard::write_clipboard_text,
     state::ConnectionState,
-    terminal::{MouseAction, Pointer, mouse_button},
+    terminal::{
+        ImageLayer, KeyAction, KeyCode, KeyInput, MouseAction, Pointer, key_mods, mouse_button,
+    },
     theme::{packed_rgb, ui_font},
     ui::widgets::{MenuRow, context_menu, menu_row},
 };
 #[cfg(tpui_ghostty)]
+use egui::{
+    Align2, Color32, ColorImage, FontId, Key, Pos2, Rect, Sense, Stroke, TextFormat,
+    TextureHandle, TextureOptions, Vec2, text::LayoutJob,
+};
+#[cfg(tpui_ghostty)]
 use fastframe_fonts::Weight;
 #[cfg(tpui_ghostty)]
-use egui::{
-    Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, TextFormat, Vec2, text::LayoutJob,
-};
+use std::collections::{HashMap, HashSet};
+#[cfg(tpui_ghostty)]
+use std::time::Duration;
 
 /// Seconds without a key after which the next one takes the terminal back from another device.
 #[cfg(tpui_ghostty)]
@@ -139,15 +146,14 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
         dock.colors = Some(colors);
     }
 
+    let scale = ui.ctx().pixels_per_point();
+    let cell_width = (metrics.column_width * scale).round().max(1.0) as u32;
+    let cell_height = (metrics.row_height * scale).round().max(1.0) as u32;
     if resize {
-        let scale = ui.ctx().pixels_per_point();
-        grid.resize(
-            rows,
-            cols,
-            (metrics.column_width * scale).round() as u32,
-            (metrics.row_height * scale).round() as u32,
-        );
+        grid.resize(rows, cols, cell_width, cell_height);
         dock.size = Some((rows, cols));
+    } else {
+        grid.set_cell_size(cell_width, cell_height);
     }
     let mut output = Vec::new();
     let mods = ui.input(|input| terminal_mods(input.modifiers));
@@ -189,10 +195,14 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
                 let cell = ui.input(|input| input.pointer.hover_pos()).map(cell_at).unwrap_or_default();
                 output.push(grid.mouse(MouseAction::Press, button, mods, cell).repeat(steps));
             } else if pointer == Pointer::Arrows && dock.ready {
-                let arrow = if lines > 0 { Key::ArrowUp } else { Key::ArrowDown };
-                if let Some(code) = terminal_key(arrow, false) {
-                    output.push(grid.key(code, 0, false).repeat(steps));
-                }
+                let arrow = if lines > 0 { KeyCode::ArrowUp } else { KeyCode::ArrowDown };
+                output.push(
+                    grid.key(KeyInput {
+                        key: arrow,
+                        ..Default::default()
+                    })
+                    .repeat(steps),
+                );
             } else {
                 grid.scroll(-lines);
             }
@@ -260,58 +270,65 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
                 },
             )
         });
-        let (events, alt) = ui.input(|input| (input.events.clone(), input.modifiers.alt));
+        let events = ui.input(|input| input.events.clone());
         let events = with_typed_ahead(&mut dock.typed_ahead, dock.ready, events);
-        for event in events {
-            use egui::Event;
-            match event {
-                Event::Copy => {
-                    if let Some(text) = grid.copy() {
-                        write_clipboard_text(ui.ctx(), &text);
-                    } else if dock.ready && !cfg!(target_os = "macos") {
-                        output.push("\x03".into());
-                    }
-                }
-                Event::Cut if dock.ready && !cfg!(target_os = "macos") => {
-                    output.push("\x18".into())
-                }
-                Event::Paste(text) if dock.ready => output.extend(grid.paste(&text)),
-                Event::Text(text)
-                    if dock.ready
-                        && !text.chars().any(char::is_control)
-                        && !(alt && text.is_ascii()) =>
-                {
-                    output.push(text)
-                }
-                Event::Ime(egui::ImeEvent::Commit(text)) if dock.ready => output.push(text),
-                Event::Key {
-                    key,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } if dock.ready => {
-                    if modifiers.command && modifiers.shift && key == Key::C {
-                        if let Some(text) = grid.copy() {
-                            write_clipboard_text(ui.ctx(), &text);
-                        }
-                    } else if modifiers.command && modifiers.shift && key == Key::V {
-                        if let Some(text) = crate::clipboard::read_clipboard_text() {
-                            output.extend(grid.paste(&text));
-                        }
-                    } else if !modifiers.mac_cmd
-                        && let Some(code) = terminal_key(key, modifiers.ctrl || modifiers.alt)
-                    {
-                        output.push(grid.key(code, terminal_mods(modifiers), repeat));
-                    }
-                }
-                _ => {}
-            }
-        }
+        let ctx = ui.ctx().clone();
+        encode_events(
+            grid,
+            &mut dock.held_keys,
+            dock.ready,
+            &events,
+            &mut output,
+            |text| write_clipboard_text(&ctx, text),
+            crate::clipboard::read_clipboard_text,
+        );
+    } else {
+        dock.held_keys.clear();
     }
 
+    let now_ms = (now * 1000.0).max(0.0) as u64;
+    if let Some(delay_ms) = grid.tick_animations(now_ms) {
+        ui.ctx().request_repaint_after(Duration::from_millis(delay_ms));
+    }
     let frame = grid.render();
-    paint_terminal(ui, pane, area, &metrics, frame, response.has_focus(), &p);
+    if dock.kitty_storage_gen != frame.kitty_storage_gen {
+        dock.kitty_storage_gen = frame.kitty_storage_gen;
+        let visible: HashSet<(u32, u64)> = frame
+            .images
+            .iter()
+            .map(|image| (image.image_id, image.generation))
+            .collect();
+        dock.kitty_textures.retain(|key, _| visible.contains(key));
+    }
+    for placement in &frame.images {
+        let key = (placement.image_id, placement.generation);
+        if !dock.kitty_textures.contains_key(&key)
+            && let Some(pixels) = grid.kitty_image(placement.image_id)
+        {
+            let color_image = ColorImage::from_rgba_unmultiplied(
+                [pixels.width as usize, pixels.height as usize],
+                &pixels.rgba,
+            );
+            let texture = ui.ctx().load_texture(
+                format!("tpui_kitty_{}_{}", placement.image_id, placement.generation),
+                color_image,
+                TextureOptions::LINEAR,
+            );
+            dock.kitty_textures
+                .insert(key, (texture, [pixels.width, pixels.height]));
+        }
+    }
+    paint_terminal(
+        ui,
+        pane,
+        area,
+        &metrics,
+        scale,
+        frame,
+        &dock.kitty_textures,
+        response.has_focus(),
+        &p,
+    );
     if let Some(error) = dock.error.as_deref() {
         let painter = ui.painter().with_clip_rect(pane);
         let font = ui_font(Weight::Regular, 12.0);
@@ -364,6 +381,180 @@ fn terminal_mods(modifiers: egui::Modifiers) -> u8 {
         | (u8::from(modifiers.alt) << 2)
 }
 
+#[cfg(tpui_ghostty)]
+fn key_event_mods(modifiers: egui::Modifiers, held_keys: &[Key]) -> u16 {
+    let mut mods = u16::from(terminal_mods(modifiers));
+    if held_keys.iter().any(|key| matches!(key, Key::SuperLeft | Key::SuperRight)) {
+        mods |= key_mods::SUPER;
+    }
+    mods
+}
+
+#[cfg(tpui_ghostty)]
+fn encode_events(
+    grid: &mut crate::terminal::Terminal,
+    held_keys: &mut Vec<Key>,
+    ready: bool,
+    events: &[egui::Event],
+    output: &mut Vec<String>,
+    mut on_copy: impl FnMut(&str),
+    mut on_paste: impl FnMut() -> Option<String>,
+) {
+    use egui::Event;
+
+    let mut i = 0;
+    while i < events.len() {
+        match &events[i] {
+            Event::Copy => {
+                if let Some(text) = grid.copy() {
+                    on_copy(&text);
+                } else if ready && !cfg!(target_os = "macos") {
+                    if !held_keys.contains(&Key::C) {
+                        held_keys.push(Key::C);
+                    }
+                    output.push(grid.key(KeyInput {
+                        key: KeyCode::C,
+                        action: KeyAction::Press,
+                        mods: key_mods::CTRL,
+                        unshifted: Some('c'),
+                        text: "c",
+                        ..Default::default()
+                    }));
+                }
+            }
+            Event::Cut if ready && !cfg!(target_os = "macos") => {
+                if !held_keys.contains(&Key::X) {
+                    held_keys.push(Key::X);
+                }
+                output.push(grid.key(KeyInput {
+                    key: KeyCode::X,
+                    action: KeyAction::Press,
+                    mods: key_mods::CTRL,
+                    unshifted: Some('x'),
+                    text: "x",
+                    ..Default::default()
+                }));
+            }
+            Event::Paste(text) if ready => output.extend(grid.paste(text)),
+            Event::Text(text) if ready && !text.is_empty() && !text.chars().any(char::is_control) => {
+                output.push(text.clone());
+            }
+            Event::Ime(egui::ImeEvent::Commit(text)) if ready => output.push(text.clone()),
+            Event::Key {
+                key,
+                physical_key,
+                pressed,
+                repeat,
+                modifiers,
+            } if ready => {
+                let paired_text = if *pressed {
+                    match events.get(i + 1) {
+                        Some(Event::Text(text))
+                            if !text.is_empty() && !text.chars().any(char::is_control) =>
+                        {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if *pressed && modifiers.command && modifiers.shift && *key == Key::C {
+                    if let Some(text) = grid.copy() {
+                        on_copy(&text);
+                    }
+                    if paired_text.is_some() {
+                        i += 1;
+                    }
+                } else if *pressed && modifiers.command && modifiers.shift && *key == Key::V {
+                    if let Some(text) = on_paste() {
+                        output.extend(grid.paste(&text));
+                    }
+                    if paired_text.is_some() {
+                        i += 1;
+                    }
+                } else if !modifiers.mac_cmd {
+                    let physical = physical_key.unwrap_or(*key);
+                    let code = ghostty_key(physical);
+                    let functional = is_functional_key(physical);
+                    let unshifted = unshifted_char(*key, *physical_key, *modifiers);
+                    if !*pressed {
+                        if let Some(pos) = held_keys.iter().position(|held| held == key) {
+                            let mods = key_event_mods(*modifiers, held_keys);
+                            held_keys.remove(pos);
+                            if code != KeyCode::Unidentified || unshifted.is_some() {
+                                output.push(grid.key(KeyInput {
+                                    key: code,
+                                    action: KeyAction::Release,
+                                    mods,
+                                    unshifted,
+                                    ..Default::default()
+                                }));
+                            }
+                        }
+                    } else {
+                        if !held_keys.contains(key) {
+                            held_keys.push(*key);
+                        }
+                        let mut mods = key_event_mods(*modifiers, held_keys);
+                        // Modifier key presses may arrive before egui updates `modifiers`.
+                        mods |= modifier_bit_for_key(physical);
+                        let action = if *repeat {
+                            KeyAction::Repeat
+                        } else {
+                            KeyAction::Press
+                        };
+                        let mut consumed_mods = 0u16;
+                        let mut fallback = [0u8; 4];
+                        let text: &str = if functional {
+                            ""
+                        } else if let Some(typed) = paired_text {
+                            i += 1;
+                            if modifiers.shift
+                                && unshifted.is_none_or(|plain| {
+                                    typed != plain.encode_utf8(&mut [0u8; 4])
+                                })
+                            {
+                                consumed_mods |= key_mods::SHIFT;
+                            }
+                            if modifiers.alt && !typed.is_ascii() {
+                                consumed_mods |= key_mods::ALT;
+                            }
+                            typed
+                        } else if mods & (key_mods::CTRL | key_mods::ALT | key_mods::SUPER) != 0 {
+                            if let Some(ch) = shifted_or_unshifted_char(*key, unshifted, modifiers.shift)
+                            {
+                                ch.encode_utf8(&mut fallback)
+                            } else {
+                                ""
+                            }
+                        } else {
+                            // Unmodified non-functional key with no Event::Text (e.g. Compose dead key).
+                            ""
+                        };
+                        if functional
+                            || paired_text.is_some()
+                            || (mods & (key_mods::CTRL | key_mods::ALT | key_mods::SUPER) != 0
+                                && (code != KeyCode::Unidentified || unshifted.is_some()))
+                        {
+                            output.push(grid.key(KeyInput {
+                                key: code,
+                                action,
+                                mods,
+                                consumed_mods,
+                                unshifted,
+                                text,
+                            }));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
 /// Passes presses, releases and drags over the terminal on to the program in it.
 #[cfg(tpui_ghostty)]
 fn send_mouse(
@@ -408,49 +599,276 @@ fn send_mouse(
 }
 
 #[cfg(tpui_ghostty)]
-fn terminal_key(key: Key, modified: bool) -> Option<u8> {
-    let keys = [
-        Key::Enter,
-        Key::Backspace,
-        Key::Tab,
-        Key::Escape,
-        Key::ArrowUp,
-        Key::ArrowDown,
-        Key::ArrowLeft,
-        Key::ArrowRight,
-        Key::Home,
-        Key::End,
-        Key::PageUp,
-        Key::PageDown,
-        Key::Insert,
-        Key::Delete,
-        Key::Space,
-    ];
-    let functions = [
-        Key::F1,
-        Key::F2,
-        Key::F3,
-        Key::F4,
-        Key::F5,
-        Key::F6,
-        Key::F7,
-        Key::F8,
-        Key::F9,
-        Key::F10,
-        Key::F11,
-        Key::F12,
-    ];
-    if let Some(index) = keys.iter().position(|&k| k == key)
-        && (key != Key::Space || modified)
+fn modifier_bit_for_key(key: Key) -> u16 {
+    match key {
+        Key::ShiftLeft | Key::ShiftRight => key_mods::SHIFT,
+        Key::ControlLeft | Key::ControlRight => key_mods::CTRL,
+        Key::AltLeft | Key::AltRight => key_mods::ALT,
+        Key::SuperLeft | Key::SuperRight => key_mods::SUPER,
+        _ => 0,
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn is_functional_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Enter
+            | Key::Backspace
+            | Key::Tab
+            | Key::Escape
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Insert
+            | Key::Delete
+            | Key::F1
+            | Key::F2
+            | Key::F3
+            | Key::F4
+            | Key::F5
+            | Key::F6
+            | Key::F7
+            | Key::F8
+            | Key::F9
+            | Key::F10
+            | Key::F11
+            | Key::F12
+            | Key::F13
+            | Key::F14
+            | Key::F15
+            | Key::F16
+            | Key::F17
+            | Key::F18
+            | Key::F19
+            | Key::F20
+            | Key::F21
+            | Key::F22
+            | Key::F23
+            | Key::F24
+            | Key::F25
+            | Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+            | Key::CapsLock
+            | Key::NumLock
+            | Key::ScrollLock
+            | Key::PrintScreen
+            | Key::Pause
+            | Key::Menu
+    )
+}
+
+#[cfg(tpui_ghostty)]
+fn ghostty_key(key: Key) -> KeyCode {
+    match key {
+        Key::Enter => KeyCode::Enter,
+        Key::Backspace => KeyCode::Backspace,
+        Key::Tab => KeyCode::Tab,
+        Key::Escape => KeyCode::Escape,
+        Key::ArrowUp => KeyCode::ArrowUp,
+        Key::ArrowDown => KeyCode::ArrowDown,
+        Key::ArrowLeft => KeyCode::ArrowLeft,
+        Key::ArrowRight => KeyCode::ArrowRight,
+        Key::Home => KeyCode::Home,
+        Key::End => KeyCode::End,
+        Key::PageUp => KeyCode::PageUp,
+        Key::PageDown => KeyCode::PageDown,
+        Key::Insert => KeyCode::Insert,
+        Key::Delete => KeyCode::Delete,
+        Key::Space => KeyCode::Space,
+        Key::Backtick => KeyCode::Backquote,
+        Key::Minus => KeyCode::Minus,
+        Key::Equals | Key::Plus => KeyCode::Equal,
+        Key::OpenBracket | Key::OpenCurlyBracket => KeyCode::BracketLeft,
+        Key::CloseBracket | Key::CloseCurlyBracket => KeyCode::BracketRight,
+        Key::Backslash | Key::Pipe => KeyCode::Backslash,
+        Key::Semicolon | Key::Colon => KeyCode::Semicolon,
+        Key::Quote => KeyCode::Quote,
+        Key::Comma => KeyCode::Comma,
+        Key::Period => KeyCode::Period,
+        Key::Slash | Key::Questionmark => KeyCode::Slash,
+        Key::Exclamationmark => KeyCode::Digit1,
+        Key::IntlBackslash => KeyCode::IntlBackslash,
+        Key::ShiftLeft => KeyCode::ShiftLeft,
+        Key::ShiftRight => KeyCode::ShiftRight,
+        Key::ControlLeft => KeyCode::ControlLeft,
+        Key::ControlRight => KeyCode::ControlRight,
+        Key::AltLeft => KeyCode::AltLeft,
+        Key::AltRight => KeyCode::AltRight,
+        Key::SuperLeft => KeyCode::MetaLeft,
+        Key::SuperRight => KeyCode::MetaRight,
+        Key::CapsLock => KeyCode::CapsLock,
+        Key::NumLock => KeyCode::NumLock,
+        Key::ScrollLock => KeyCode::ScrollLock,
+        Key::PrintScreen => KeyCode::PrintScreen,
+        Key::Pause => KeyCode::Pause,
+        Key::Menu => KeyCode::ContextMenu,
+        Key::A => KeyCode::A,
+        Key::B => KeyCode::B,
+        Key::C => KeyCode::C,
+        Key::D => KeyCode::D,
+        Key::E => KeyCode::E,
+        Key::F => KeyCode::F,
+        Key::G => KeyCode::G,
+        Key::H => KeyCode::H,
+        Key::I => KeyCode::I,
+        Key::J => KeyCode::J,
+        Key::K => KeyCode::K,
+        Key::L => KeyCode::L,
+        Key::M => KeyCode::M,
+        Key::N => KeyCode::N,
+        Key::O => KeyCode::O,
+        Key::P => KeyCode::P,
+        Key::Q => KeyCode::Q,
+        Key::R => KeyCode::R,
+        Key::S => KeyCode::S,
+        Key::T => KeyCode::T,
+        Key::U => KeyCode::U,
+        Key::V => KeyCode::V,
+        Key::W => KeyCode::W,
+        Key::X => KeyCode::X,
+        Key::Y => KeyCode::Y,
+        Key::Z => KeyCode::Z,
+        Key::Num0 => KeyCode::Digit0,
+        Key::Num1 => KeyCode::Digit1,
+        Key::Num2 => KeyCode::Digit2,
+        Key::Num3 => KeyCode::Digit3,
+        Key::Num4 => KeyCode::Digit4,
+        Key::Num5 => KeyCode::Digit5,
+        Key::Num6 => KeyCode::Digit6,
+        Key::Num7 => KeyCode::Digit7,
+        Key::Num8 => KeyCode::Digit8,
+        Key::Num9 => KeyCode::Digit9,
+        Key::F1 => KeyCode::F1,
+        Key::F2 => KeyCode::F2,
+        Key::F3 => KeyCode::F3,
+        Key::F4 => KeyCode::F4,
+        Key::F5 => KeyCode::F5,
+        Key::F6 => KeyCode::F6,
+        Key::F7 => KeyCode::F7,
+        Key::F8 => KeyCode::F8,
+        Key::F9 => KeyCode::F9,
+        Key::F10 => KeyCode::F10,
+        Key::F11 => KeyCode::F11,
+        Key::F12 => KeyCode::F12,
+        Key::F13 => KeyCode::F13,
+        Key::F14 => KeyCode::F14,
+        Key::F15 => KeyCode::F15,
+        Key::F16 => KeyCode::F16,
+        Key::F17 => KeyCode::F17,
+        Key::F18 => KeyCode::F18,
+        Key::F19 => KeyCode::F19,
+        Key::F20 => KeyCode::F20,
+        Key::F21 => KeyCode::F21,
+        Key::F22 => KeyCode::F22,
+        Key::F23 => KeyCode::F23,
+        Key::F24 => KeyCode::F24,
+        Key::F25 => KeyCode::F25,
+        _ => KeyCode::Unidentified,
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn plain_key_char(key: Key) -> Option<char> {
+    match key {
+        Key::Space => Some(' '),
+        Key::Backtick => Some('`'),
+        Key::Minus => Some('-'),
+        Key::Equals => Some('='),
+        Key::OpenBracket => Some('['),
+        Key::CloseBracket => Some(']'),
+        Key::Backslash => Some('\\'),
+        Key::Semicolon => Some(';'),
+        Key::Quote => Some('\''),
+        Key::Comma => Some(','),
+        Key::Period => Some('.'),
+        Key::Slash => Some('/'),
+        Key::A => Some('a'),
+        Key::B => Some('b'),
+        Key::C => Some('c'),
+        Key::D => Some('d'),
+        Key::E => Some('e'),
+        Key::F => Some('f'),
+        Key::G => Some('g'),
+        Key::H => Some('h'),
+        Key::I => Some('i'),
+        Key::J => Some('j'),
+        Key::K => Some('k'),
+        Key::L => Some('l'),
+        Key::M => Some('m'),
+        Key::N => Some('n'),
+        Key::O => Some('o'),
+        Key::P => Some('p'),
+        Key::Q => Some('q'),
+        Key::R => Some('r'),
+        Key::S => Some('s'),
+        Key::T => Some('t'),
+        Key::U => Some('u'),
+        Key::V => Some('v'),
+        Key::W => Some('w'),
+        Key::X => Some('x'),
+        Key::Y => Some('y'),
+        Key::Z => Some('z'),
+        Key::Num0 => Some('0'),
+        Key::Num1 => Some('1'),
+        Key::Num2 => Some('2'),
+        Key::Num3 => Some('3'),
+        Key::Num4 => Some('4'),
+        Key::Num5 => Some('5'),
+        Key::Num6 => Some('6'),
+        Key::Num7 => Some('7'),
+        Key::Num8 => Some('8'),
+        Key::Num9 => Some('9'),
+        _ => None,
+    }
+}
+
+#[cfg(tpui_ghostty)]
+fn unshifted_char(key: Key, physical_key: Option<Key>, modifiers: egui::Modifiers) -> Option<char> {
+    if let Some(ch) = plain_key_char(key) {
+        return Some(ch);
+    }
+    let shifted_symbol = match key {
+        Key::Colon => Some(':'),
+        Key::Pipe => Some('|'),
+        Key::Questionmark => Some('?'),
+        Key::Exclamationmark => Some('!'),
+        Key::OpenCurlyBracket => Some('{'),
+        Key::CloseCurlyBracket => Some('}'),
+        Key::Plus => Some('+'),
+        _ => None,
+    }?;
+    if modifiers.shift
+        && let Some(ch) = physical_key.and_then(plain_key_char)
     {
-        return Some(index as u8);
+        return Some(ch);
     }
-    if let Some(index) = functions.iter().position(|&k| k == key) {
-        return Some(16 + index as u8);
+    Some(shifted_symbol)
+}
+
+#[cfg(tpui_ghostty)]
+fn shifted_or_unshifted_char(key: Key, unshifted: Option<char>, shift: bool) -> Option<char> {
+    match key {
+        Key::Colon => Some(':'),
+        Key::Pipe => Some('|'),
+        Key::Questionmark => Some('?'),
+        Key::Exclamationmark => Some('!'),
+        Key::OpenCurlyBracket => Some('{'),
+        Key::CloseCurlyBracket => Some('}'),
+        Key::Plus => Some('+'),
+        _ => unshifted.map(|ch| if shift { ch.to_ascii_uppercase() } else { ch }),
     }
-    let bytes = key.name().as_bytes();
-    (modified && bytes.len() == 1 && bytes[0].is_ascii_alphanumeric())
-        .then(|| bytes[0].to_ascii_lowercase())
 }
 
 #[cfg(tpui_ghostty)]
@@ -462,20 +880,60 @@ fn theme_colors(p: &Palette) -> crate::terminal::Colors {
     }
 }
 
-/// Paints the cells into `area`. The rest of `pane` takes the terminal's background.
+/// Paints the cells and Kitty graphics into `area`. The rest of `pane` takes the terminal's background.
 #[cfg(tpui_ghostty)]
+#[allow(clippy::too_many_arguments)]
 fn paint_terminal(
     ui: &Ui,
     pane: Rect,
     area: Rect,
     metrics: &CodeMetrics,
+    scale: f32,
     frame: crate::terminal::Frame,
+    textures: &HashMap<(u32, u64), (TextureHandle, [u32; 2])>,
     focused: bool,
     p: &Palette,
 ) {
     let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
+    let image_painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
     painter.rect_filled(pane, 0.0, color(frame.background));
+
+    let paint_images = |layer: ImageLayer| {
+        for placement in frame.images.iter().filter(|image| image.layer == layer) {
+            let Some((texture, [img_w, img_h])) =
+                textures.get(&(placement.image_id, placement.generation))
+            else {
+                continue;
+            };
+            if *img_w == 0 || *img_h == 0 {
+                continue;
+            }
+            let x = area.min.x
+                + placement.col as f32 * metrics.column_width
+                + placement.offset_x as f32 / scale;
+            let y = area.min.y
+                + placement.row as f32 * metrics.row_height
+                + placement.offset_y as f32 / scale;
+            let w = placement.pixel_width as f32 / scale;
+            let h = placement.pixel_height as f32 / scale;
+            let dest = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+            let uv = Rect::from_min_max(
+                Pos2::new(
+                    placement.source_x as f32 / *img_w as f32,
+                    placement.source_y as f32 / *img_h as f32,
+                ),
+                Pos2::new(
+                    (placement.source_x + placement.source_width) as f32 / *img_w as f32,
+                    (placement.source_y + placement.source_height) as f32 / *img_h as f32,
+                ),
+            );
+            image_painter.image(texture.id(), dest, uv, Color32::WHITE);
+        }
+    };
+
+    paint_images(ImageLayer::BelowBackground);
+
     let selection = p.foreground.gamma_multiply(if p.dark { 0.2 } else { 0.15 });
     let block = frame.cursor.filter(|&(_, _, style)| focused && style == 1);
     let size = Vec2::new(metrics.column_width, metrics.row_height);
@@ -492,6 +950,9 @@ fn paint_terminal(
             painter.rect_filled(rect_at(cell.x, cell.y), 0.0, color(cell.background));
         }
     }
+
+    paint_images(ImageLayer::BelowText);
+
     if let Some((x, y, _)) = block {
         painter.rect_filled(rect_at(x, y), 0.0, p.foreground);
     }
@@ -543,6 +1004,8 @@ fn paint_terminal(
             }
         }
     }
+
+    paint_images(ImageLayer::AboveText);
 }
 
 
@@ -636,5 +1099,177 @@ mod tests {
         ] {
             assert_eq!(short_title(title), short);
         }
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn egui_events_encode_legacy_and_kitty_keyboard_protocol() {
+        use super::encode_events;
+        use crate::terminal::Terminal;
+        use egui::{Event, Key, Modifiers};
+
+        let mut grid = Terminal::new(5, 20).unwrap();
+        let mut held = Vec::new();
+        let run = |grid: &mut Terminal, held: &mut Vec<Key>, events: &[Event]| {
+            let mut out = Vec::new();
+            encode_events(grid, held, true, events, &mut out, |_| {}, || None);
+            out.concat()
+        };
+
+        // Legacy: paired Key + Text emits the character once, not twice.
+        let typed_a = [
+            Event::Key {
+                key: Key::A,
+                physical_key: Some(Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::Text("a".into()),
+            Event::Key {
+                key: Key::A,
+                physical_key: Some(Key::A),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        assert_eq!(run(&mut grid, &mut held, &typed_a), "a");
+        assert!(held.is_empty());
+
+        // Legacy: Enter -> CR, Shift+Enter -> modifyOtherKeys CSI, Ctrl+C (via Copy) -> ETX.
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[Event::Key {
+                    key: Key::Enter,
+                    physical_key: Some(Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            ),
+            "\r"
+        );
+        held.clear();
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[Event::Key {
+                    key: Key::Enter,
+                    physical_key: Some(Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                }]
+            ),
+            "\x1b[27;2;13~"
+        );
+        held.clear();
+        if !cfg!(target_os = "macos") {
+            assert_eq!(run(&mut grid, &mut held, &[Event::Copy]), "\x03");
+            held.clear();
+        }
+
+        // Enable Kitty keyboard protocol: disambiguate + events + alternates + all + associated (31).
+        grid.write(b"\x1b[>31u");
+
+        // Plain 'a' press + release reports associated text and release event.
+        assert_eq!(run(&mut grid, &mut held, &typed_a), "\x1b[97;;97u\x1b[97;1:3u");
+
+        // Shift+Enter -> CSI 13;2 u.
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[
+                    Event::Key {
+                        key: Key::Enter,
+                        physical_key: Some(Key::Enter),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::SHIFT,
+                    },
+                    Event::Key {
+                        key: Key::Enter,
+                        physical_key: Some(Key::Enter),
+                        pressed: false,
+                        repeat: false,
+                        modifiers: Modifiers::SHIFT,
+                    },
+                ]
+            ),
+            "\x1b[13;2u\x1b[13;2:3u"
+        );
+
+        // Shift+1 ('!') reports unshifted '1', shifted '!', and associated '!'.
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[
+                    Event::Key {
+                        key: Key::Exclamationmark,
+                        physical_key: Some(Key::Num1),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::SHIFT,
+                    },
+                    Event::Text("!".into()),
+                ]
+            ),
+            "\x1b[49:33;2;33u"
+        );
+        held.clear();
+
+        // Standalone ShiftLeft modifier press under report-all.
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[Event::Key {
+                    key: Key::ShiftLeft,
+                    physical_key: Some(Key::ShiftLeft),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            ),
+            "\x1b[57441;2u"
+        );
+        held.clear();
+
+        // Ctrl+[ and Ctrl+C under Kitty.
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[Event::Key {
+                    key: Key::OpenBracket,
+                    physical_key: Some(Key::OpenBracket),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                }]
+            ),
+            "\x1b[91;5u"
+        );
+        held.clear();
+        if !cfg!(target_os = "macos") {
+            assert_eq!(run(&mut grid, &mut held, &[Event::Copy]), "\x1b[99;5u");
+            held.clear();
+        }
+
+        // Unpaired IME text passes through cleanly.
+        assert_eq!(
+            run(
+                &mut grid,
+                &mut held,
+                &[Event::Ime(egui::ImeEvent::Commit("é".into()))]
+            ),
+            "é"
+        );
     }
 }

@@ -208,6 +208,9 @@ const scaleFiles = [
   "rust-scale-3.json",
   "rust-scale-without-rowid.json",
   "rust-extreme-seen.json",
+  "rust-libsql-scale-1.json",
+  "rust-libsql-scale-2.json",
+  "rust-libsql-scale-3.json",
 ];
 const allScaleSteps: any[] = [];
 let meta: any = { cpu: "AMD Ryzen 9 9950X 16-Core Processor", sqlite_version: "3.55.0", turso_version: "0.8.4" };
@@ -232,10 +235,14 @@ for (const v of stepMap.values()) allScaleSteps.push(v);
 
 const uringData = readJsonOptional("rust-uring.json");
 const loadData = readJsonOptional("rust-load.json");
+const libsqlLoadData = readJsonOptional("rust-libsql-load.json");
 const coldOpenData = readJsonOptional("rust-cold-open.json");
+const libsqlColdOpenData = readJsonOptional("rust-libsql-cold-open.json");
 const interopData = readJsonOptional("rust-interop.json");
 const highKeyData = readJsonOptional("rust-highkey.json");
+const libsqlHighKeyData = readJsonOptional("rust-libsql-highkey.json");
 const paseoSuiteData = readJsonOptional("paseo-suite-results.json");
+const paseoSuiteLibsqlData = readJsonOptional("paseo-suite-libsql-results.json");
 const paseoStoresData = readJsonOptional("paseo-real-stores-results.json");
 const jsRuntimeData = readJsonOptional("js-runtime-results.json");
 const queryPlansData = readJsonOptional("query-plans.json");
@@ -312,24 +319,34 @@ for (const obj of objectsOrder) {
   const objSteps = allScaleSteps.filter((s) => s.object === obj);
   if (objSteps.length === 0) continue;
   const sqSteps = objSteps.filter((s) => s.engine === "sqlite").sort((a, b) => a.n - b.n);
+  const lsSteps = objSteps.filter((s) => s.engine === "libsql").sort((a, b) => a.n - b.n);
   const tuSteps = objSteps.filter((s) => s.engine === "turso-syscall").sort((a, b) => a.n - b.n);
 
   const sqValid = sqSteps.filter((s) => !s.stopped_reason && s.n > 0);
+  const lsValid = lsSteps.filter((s) => !s.stopped_reason && s.n > 0);
   const tuValid = tuSteps.filter((s) => !s.stopped_reason && s.n > 0);
   const sqBpr = sqValid.length ? sqValid[sqValid.length - 1].bytes_per_row : 0;
+  const lsBpr = lsValid.length ? lsValid[lsValid.length - 1].bytes_per_row : sqBpr;
   const tuBpr = tuValid.length ? tuValid[tuValid.length - 1].bytes_per_row : sqBpr;
 
   // Collect all op names (bulk_insert + read/write ops)
   const opNames = new Set<string>(["bulk_insert"]);
-  for (const s of [...sqValid, ...tuValid]) {
+  for (const s of [...sqValid, ...lsValid, ...tuValid]) {
     for (const o of s.ops ?? []) opNames.add(o.op);
   }
 
-  const opsSeries: Record<string, { sqlite: Record<string, DecadeCell[]>; turso: Record<string, DecadeCell[]> }> = {};
+  const opsSeries: Record<
+    string,
+    {
+      sqlite: Record<string, DecadeCell[]>;
+      libsql: Record<string, DecadeCell[]>;
+      turso: Record<string, DecadeCell[]>;
+    }
+  > = {};
   const metricKeys = ["instructions", "cpu_us", "wall_us", "allocs"] as const;
 
   for (const opName of opNames) {
-    opsSeries[opName] = { sqlite: {}, turso: {} };
+    opsSeries[opName] = { sqlite: {}, libsql: {}, turso: {} };
     for (const mk of metricKeys) {
       const extract = (step: any) => {
         const rec = opName === "bulk_insert" ? step.insert_summary : (step.ops ?? []).find((o: any) => o.op === opName);
@@ -338,6 +355,7 @@ for (const obj of objectsOrder) {
         return { value: rec[mk], samples: rec.samples };
       };
       opsSeries[opName].sqlite[mk] = buildDecadeSeries(sqSteps, extract, sqBpr);
+      opsSeries[opName].libsql[mk] = buildDecadeSeries(lsSteps, extract, lsBpr);
       opsSeries[opName].turso[mk] = buildDecadeSeries(tuSteps, extract, tuBpr);
     }
   }
@@ -346,13 +364,16 @@ for (const obj of objectsOrder) {
     object: obj,
     title: OBJECT_TITLES[obj] ?? obj,
     sqlite_max_measured: sqValid.length ? sqValid[sqValid.length - 1].n : 0,
+    libsql_max_measured: lsValid.length ? lsValid[lsValid.length - 1].n : 0,
     turso_max_measured: tuValid.length ? tuValid[tuValid.length - 1].n : 0,
     sqlite_bytes_per_row: sqBpr,
+    libsql_bytes_per_row: lsBpr,
     turso_bytes_per_row: tuBpr,
     est_1b_bytes: sqBpr * 1e9,
     est_10b_bytes: sqBpr * 1e10,
     est_100b_bytes: sqBpr * 1e11,
     sqlite_steps: sqSteps,
+    libsql_steps: lsSteps,
     turso_steps: tuSteps,
     series: opsSeries,
   });
@@ -362,6 +383,8 @@ const unified = {
   generated_at: new Date().toISOString(),
   meta: {
     ...meta,
+    libsql_rust_version: "0.10.0 (SQLite 3.45.1 fork)",
+    libsql_js_version: "0.5.29 (SQLite 3.45.1 fork)",
     node_version: "v26.15.1",
     bun_version: "1.5.0",
     decades: DECADES,
@@ -370,11 +393,11 @@ const unified = {
   },
   objects: groupedObjects,
   uring_comparison: uringData?.scale_steps ?? [],
-  concurrency: loadData?.concurrency ?? [],
-  cold_open: coldOpenData?.cold_open ?? [],
+  concurrency: [...(loadData?.concurrency ?? []), ...(libsqlLoadData?.concurrency ?? [])],
+  cold_open: [...(coldOpenData?.cold_open ?? []), ...(libsqlColdOpenData?.cold_open ?? [])],
   interop: interopData?.interop ?? [],
-  high_key_64bit: highKeyData?.high_key_64bit ?? [],
-  paseo_suite: paseoSuiteData?.results ?? [],
+  high_key_64bit: [...(highKeyData?.high_key_64bit ?? []), ...(libsqlHighKeyData?.high_key_64bit ?? [])],
+  paseo_suite: [...(paseoSuiteData?.results ?? []), ...(paseoSuiteLibsqlData?.results ?? [])],
   paseo_real_stores: paseoStoresData?.results ?? [],
   js_runtime: jsRuntimeData?.results ?? [],
   query_plans: queryPlansData ?? [],
@@ -388,11 +411,12 @@ console.log(`Wrote unified dataset to ${OUT_JSON} (${groupedObjects.length} obje
 function renderSvgChart(
   title: string,
   sqCells: DecadeCell[],
+  lsCells: DecadeCell[],
   tuCells: DecadeCell[],
 ): string {
   const W = 440, H = 220, L = 52, R = 428, T = 14, B = 192;
   const allVals: number[] = [];
-  for (const c of [...sqCells, ...tuCells]) {
+  for (const c of [...sqCells, ...lsCells, ...tuCells]) {
     if (c.value && c.value > 0) allVals.push(c.value);
   }
   if (allVals.length === 0) {
@@ -417,7 +441,7 @@ function renderSvgChart(
     }
   }
 
-  function drawLine(cells: DecadeCell[], cls: string): string {
+  function drawLine(cells: DecadeCell[], cls: string, label: string): string {
     const mPts: Array<[number, number]> = [];
     const pPts: Array<[number, number]> = [];
     let dots = "";
@@ -427,11 +451,11 @@ function renderSvgChart(
       const x = xOf(i), y = yOf(c.value);
       if (c.kind === "M") {
         mPts.push([x, y]);
-        dots += `<circle class="${cls}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2"><title>${cls === "sq" ? "SQLite" : "Turso"} @ ${shortDecade(c.n)}: ${shortNum(c.value)} (${esc(c.note)})</title></circle>`;
+        dots += `<circle class="${cls}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.0"><title>${label} @ ${shortDecade(c.n)}: ${shortNum(c.value)} (${esc(c.note)})</title></circle>`;
       } else if (c.kind === "P") {
         if (pPts.length === 0 && mPts.length > 0) pPts.push(mPts[mPts.length - 1]);
         pPts.push([x, y]);
-        dots += `<circle class="${cls} proj-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.4"><title>${cls === "sq" ? "SQLite" : "Turso"} (Projected) @ ${shortDecade(c.n)}: ${shortNum(c.value)} (${esc(c.note)})</title></circle>`;
+        dots += `<circle class="${cls} proj-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2"><title>${label} (Projected) @ ${shortDecade(c.n)}: ${shortNum(c.value)} (${esc(c.note)})</title></circle>`;
       }
     }
     const pathOf = (pts: Array<[number, number]>) =>
@@ -443,39 +467,39 @@ function renderSvgChart(
     return svg;
   }
 
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${grid}${drawLine(sqCells, "sq")}${drawLine(tuCells, "tu")}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${grid}${drawLine(sqCells, "sq", "SQLite 3.55")}${drawLine(lsCells, "ls", "libSQL 0.10")}${drawLine(tuCells, "tu", "Turso 0.8.4")}</svg>`;
 }
 
 // Build cards for all objects and their primary operations
 const chartCardsHtml: string[] = [];
 for (const obj of groupedObjects) {
   const opKeys = Object.keys(obj.series);
-  // Show bulk_insert plus up to 3 core operations per object
   const primaryOps = opKeys.slice(0, 4);
   for (const op of primaryOps) {
     const sqIns = obj.series[op].sqlite.instructions;
+    const lsIns = obj.series[op].libsql.instructions;
     const tuIns = obj.series[op].turso.instructions;
-    const svg = renderSvgChart(`${obj.object} — ${op}`, sqIns, tuIns);
+    const svg = renderSvgChart(`${obj.object} — ${op}`, sqIns, lsIns, tuIns);
 
-    // Find largest shared measured decade
-    let sharedN = 0, sharedRatio = "";
+    let sharedN = 0, tuRatio = "", lsRatio = "";
     for (let i = DECADES.length - 1; i >= 0; i--) {
       if (sqIns[i].kind === "M" && tuIns[i].kind === "M" && sqIns[i].value && tuIns[i].value) {
         sharedN = DECADES[i];
-        sharedRatio = `${(tuIns[i].value! / sqIns[i].value!).toFixed(2)}×`;
+        tuRatio = `${(tuIns[i].value! / sqIns[i].value!).toFixed(2)}×`;
+        if (lsIns[i].kind === "M" && lsIns[i].value) lsRatio = `${(lsIns[i].value! / sqIns[i].value!).toFixed(2)}×`;
         break;
       }
     }
     const tableRows = DECADES.map((n, i) => {
-      const a = sqIns[i], b = tuIns[i];
-      const ratio = a.value && b.value ? `${(b.value / a.value).toFixed(2)}×` : "—";
+      const a = sqIns[i], l = lsIns[i], b = tuIns[i];
       return `<tr>
         <td>${shortDecade(n)}</td>
         <td class="tag-${a.kind}">${a.kind}</td>
         <td class="num">${a.value ? shortNum(a.value) : "—"}</td>
+        <td class="tag-${l.kind}">${l.kind}</td>
+        <td class="num">${l.value ? shortNum(l.value) : "—"}</td>
         <td class="tag-${b.kind}">${b.kind}</td>
         <td class="num">${b.value ? shortNum(b.value) : "—"}</td>
-        <td class="num">${ratio}</td>
         <td class="note">${esc(b.kind === "ERR" ? b.note : a.note)}</td>
       </tr>`;
     }).join("");
@@ -485,9 +509,9 @@ for (const obj of groupedObjects) {
         <div class="card-head">
           <h3><code>${esc(obj.object)}</code> · <span>${esc(op)}</span></h3>
           <div class="badges">
-            <span class="badge">SQLite max: ${shortDecade(obj.sqlite_max_measured)}</span>
-            <span class="badge">Turso max: ${shortDecade(obj.turso_max_measured)}</span>
-            ${sharedRatio ? `<span class="badge warn">Turso/SQLite @ ${shortDecade(sharedN)}: ${sharedRatio}</span>` : ""}
+            <span class="badge">SQ ${shortDecade(obj.sqlite_max_measured)} / LS ${shortDecade(obj.libsql_max_measured)} / TU ${shortDecade(obj.turso_max_measured)}</span>
+            ${lsRatio ? `<span class="badge ls">LS/SQ: ${lsRatio}</span>` : ""}
+            ${tuRatio ? `<span class="badge warn">TU/SQ @ ${shortDecade(sharedN)}: ${tuRatio}</span>` : ""}
           </div>
         </div>
         <div class="sub">~${obj.sqlite_bytes_per_row.toFixed(0)} B/row · 1B≈${shortBytes(obj.est_1b_bytes)} · 10B≈${shortBytes(obj.est_10b_bytes)} · 100B≈${shortBytes(obj.est_100b_bytes)}</div>
@@ -495,7 +519,7 @@ for (const obj of groupedObjects) {
         <details>
           <summary>12-decade table (1 → 100B, instructions/op)</summary>
           <div class="scroll"><table>
-            <tr><th>N</th><th>SQ</th><th>SQLite</th><th>TU</th><th>Turso</th><th>Ratio</th><th>Notes / Disk</th></tr>
+            <tr><th>N</th><th>SQ</th><th>SQLite</th><th>LS</th><th>libSQL</th><th>TU</th><th>Turso</th><th>Notes / Disk</th></tr>
             ${tableRows}
           </table></div>
         </details>
@@ -504,19 +528,21 @@ for (const obj of groupedObjects) {
   }
 }
 
-// Paseo suite rows
+// Paseo suite rows (3-way)
 const suiteNames = Array.from(new Set((unified.paseo_suite as any[]).map((r) => r.suite)));
 const suiteRowsHtml = suiteNames.map((suite) => {
   const sq = unified.paseo_suite.find((r: any) => r.suite === suite && r.mode === "sqlite");
+  const ls = unified.paseo_suite.find((r: any) => r.suite === suite && r.mode === "libsql-clean");
   const ta = unified.paseo_suite.find((r: any) => r.suite === suite && r.mode === "turso-adapted");
   const ts = unified.paseo_suite.find((r: any) => r.suite === suite && r.mode === "turso-strict");
-  const sig = ta?.unique_error_signatures?.[0] ?? (ta && ta.passed === 0 && ta.total > 0 ? "SIGABRT panic at core/vdbe/execute.rs:17254" : "—");
+  const sig = ta?.unique_error_signatures?.[0] ?? (ta && ta.passed === 0 && ta.total > 0 ? "Turso SIGABRT panic at core/vdbe/execute.rs:17254" : "—");
   return `<tr>
     <td><code>${esc(suite.replace("src/server/", ""))}</code></td>
     <td class="num">${sq ? `${sq.passed}/${sq.total}` : "—"}</td>
     <td class="num">${sq ? `${(sq.perf.instructions / 1e9).toFixed(2)}G` : "—"}</td>
+    <td class="num ${ls && ls.passed < ls.total && ls.skipped === 0 ? "bad" : "ok"}">${ls ? `${ls.passed}/${ls.total}` : "—"}</td>
+    <td class="num">${ls ? `${(ls.perf.instructions / 1e9).toFixed(2)}G` : "—"}</td>
     <td class="num ${ta && ta.passed < ta.total ? "bad" : "ok"}">${ta ? `${ta.passed}/${ta.total}` : "—"}</td>
-    <td class="num">${ta ? `${(ta.perf.instructions / 1e9).toFixed(2)}G` : "—"}</td>
     <td class="num">${ts ? `${ts.passed}/${ts.total}` : "—"}</td>
     <td class="note">${esc(sig)}</td>
   </tr>`;
@@ -557,10 +583,11 @@ const qpRowsHtml = (unified.query_plans as any[]).map((q) => {
   </tr>`;
 }).join("");
 
-// 52 actual production Paseo/TPUI queries audit rows
+// 52 actual production Paseo/TPUI queries audit rows (3-way)
 const actualQueryRowsHtml = (unified.paseo_actual_queries as any[]).map((q) => {
   const s10 = q.scales?.["10000"] ?? {};
   const sqUs = s10.sqlite?.cpu_us;
+  const lsUs = s10.libsql?.cpu_us;
   const tuUs = s10.turso?.cpu_us;
   const sqPlan = Array.isArray(q.sqlite_plan) ? q.sqlite_plan.join(" → ") : q.sqlite_plan?.error ?? "";
   const tuPlan = Array.isArray(q.turso_plan) ? q.turso_plan.join(" → ") : q.turso_plan?.error ?? "";
@@ -569,10 +596,10 @@ const actualQueryRowsHtml = (unified.paseo_actual_queries as any[]).map((q) => {
     <td><code>${esc(q.id)}</code></td>
     <td class="${q.status === "OK" ? "ok" : "bad"}">${esc(q.status)}</td>
     <td class="num">${sqUs != null ? `${sqUs.toFixed(1)} µs` : "—"}</td>
-    <td class="num">${s10.turso?.error ? "ERR" : tuUs != null ? `${tuUs.toFixed(1)} µs` : "—"}</td>
-    <td class="num">${q.ratio_10k != null ? `${q.ratio_10k.toFixed(1)}×` : "ERR"}</td>
+    <td class="num">${lsUs != null ? `${lsUs.toFixed(1)} µs (${q.libsql_ratio_10k ?? "—"}×)` : "—"}</td>
+    <td class="num">${s10.turso?.error ? "ERR" : tuUs != null ? `${tuUs.toFixed(1)} µs (${q.ratio_10k ?? "—"}×)` : "—"}</td>
     <td class="num">${q.tu_growth_1k_10k != null ? `${q.tu_growth_1k_10k.toFixed(1)}×` : "—"}</td>
-    <td class="note"><b>SQ:</b> ${esc(sqPlan)}<br><b>TU:</b> ${esc(tuPlan)}</td>
+    <td class="note"><b>SQ/LS:</b> ${esc(sqPlan)}<br><b>TU:</b> ${esc(tuPlan)}</td>
   </tr>`;
 }).join("");
 
@@ -601,7 +628,7 @@ const html = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Turso 0.8.4 vs SQLite 3.55.0 — Paseo &amp; TurboPaseo Scale Report (1 → 100B)</title>
 <style>
-  :root { --bg:#0d1117; --card:#161b22; --bd:#30363d; --fg:#e6edf3; --muted:#8b949e; --sq:#58a6ff; --tu:#f97316; --ok:#3fb950; --bad:#f85149; }
+  :root { --bg:#0d1117; --card:#161b22; --bd:#30363d; --fg:#e6edf3; --muted:#8b949e; --sq:#58a6ff; --ls:#3fb950; --tu:#f97316; --ok:#3fb950; --bad:#f85149; }
   * { box-sizing:border-box; }
   body { margin:0; padding:24px; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,-apple-system,sans-serif; max-width:1440px; margin-inline:auto; }
   h1 { font-size:24px; margin:0 0 8px; }
@@ -612,6 +639,7 @@ const html = `<!doctype html>
   .legend span { display:inline-flex; align-items:center; gap:6px; }
   .swatch { width:14px; height:3px; display:inline-block; }
   .swatch.sq { background:var(--sq); }
+  .swatch.ls { background:var(--ls); }
   .swatch.tu { background:var(--tu); }
   .swatch.dash { border-top:2px dashed var(--muted); background:none; height:0; }
   .grid-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(430px, 1fr)); gap:16px; }
@@ -619,15 +647,18 @@ const html = `<!doctype html>
   .card-head { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; }
   .badges { display:flex; gap:6px; flex-wrap:wrap; }
   .badge { font-size:11px; padding:2px 7px; border-radius:999px; background:#21262d; color:var(--muted); border:1px solid var(--bd); }
+  .badge.ls { color:#3fb950; border-color:#1f6f3b; background:#0d2818; }
   .badge.warn { color:#fbbf24; border-color:#92400e; background:#291d0e; }
   .sub { font-size:12px; color:var(--muted); margin:6px 0 8px; }
   svg { width:100%; height:auto; display:block; }
   path.grid { stroke:#21262d; stroke-width:1; }
   text.ax { fill:#8b949e; font-size:10px; font-family:ui-monospace,monospace; }
   path.sq { fill:none; stroke:var(--sq); stroke-width:2; }
+  path.ls { fill:none; stroke:var(--ls); stroke-width:2; }
   path.tu { fill:none; stroke:var(--tu); stroke-width:2; }
   path.projected { stroke-dasharray:4 4; opacity:0.75; }
   circle.sq { fill:var(--sq); }
+  circle.ls { fill:var(--ls); }
   circle.tu { fill:var(--tu); }
   circle.proj-dot { opacity:0.65; }
   details { margin-top:8px; }
@@ -649,28 +680,29 @@ const html = `<!doctype html>
 </style>
 </head>
 <body>
-<h1>Turso 0.8.4 vs SQLite 3.55.0 — Paseo &amp; TurboPaseo Scale Report (1 → 100B)</h1>
+<h1>SQLite 3.55.0 vs libSQL 0.10.0 vs Turso 0.8.4 — Paseo &amp; TurboPaseo Scale Report (1 → 100B)</h1>
 <div class="meta">
-  Host: ${esc(unified.meta.cpu)} · SQLite ${esc(unified.meta.sqlite_version)} vs Turso ${esc(unified.meta.turso_version)} · Node ${esc(unified.meta.node_version)} · Bun ${esc(unified.meta.bun_version)} · Load-independent metric: user-space retired CPU instructions (<code>perf_event_open</code> <code>instructions:u</code>).
+  Host: ${esc(unified.meta.cpu)} · SQLite ${esc(unified.meta.sqlite_version)} vs libSQL ${esc(unified.meta.libsql_rust_version)} vs Turso ${esc(unified.meta.turso_version)} · Node ${esc(unified.meta.node_version)} · Bun ${esc(unified.meta.bun_version)} · Load-independent metric: user-space retired CPU instructions (<code>perf_event_open</code> <code>instructions:u</code>).
 </div>
 <div class="legend">
   <span><i class="swatch sq"></i> SQLite 3.55.0 (bundled <code>rusqlite 0.44</code>)</span>
-  <span><i class="swatch tu"></i> Turso 0.8.4 (<code>turso</code> Rust crate, syscall I/O)</span>
+  <span><i class="swatch ls"></i> libSQL 0.10.0 (SQLite 3.45.1 C fork, <code>libsql</code> crate)</span>
+  <span><i class="swatch tu"></i> Turso 0.8.4 (Rust rewrite, <code>turso</code> crate syscall I/O)</span>
   <span><i class="swatch dash"></i> Dashed = held-out validated projection (≤20% error) through 100B</span>
 </div>
 
 <h2>1. 12-Decade Object Scale Sweeps (1 → 100B Objects, Load-Independent Instructions/Op)</h2>
 <div class="grid-cards">${chartCardsHtml.join("\n")}</div>
 
-<h2>2. Real Paseo Server Test Suite Compatibility &amp; Instruction Cost</h2>
+<h2>2. Real Paseo Server Test Suite Compatibility &amp; Instruction Cost (SQLite vs libSQL vs Turso)</h2>
 <div class="scroll"><table>
-  <tr><th>Test Suite</th><th>SQLite Pass</th><th>SQLite Ins</th><th>Turso-Adapted Pass</th><th>Turso Ins</th><th>Turso-Strict Pass</th><th>Primary Turso Failure Signature</th></tr>
+  <tr><th>Test Suite</th><th>SQLite Pass</th><th>SQLite Ins</th><th>libSQL Pass</th><th>libSQL Ins</th><th>Turso-Adapted</th><th>Turso-Strict</th><th>Primary Turso Failure Signature</th></tr>
   ${suiteRowsHtml}
 </table></div>
 
 <h2>3. Exhaustive 52-Query Paseo &amp; TPUI Production SQL Audit (N = 100 → 10,000)</h2>
 <div class="scroll"><table>
-  <tr><th>Production Query</th><th>Status</th><th>SQLite @ 10K</th><th>Turso @ 10K</th><th>Ratio</th><th>Turso 1K→10K</th><th>EXPLAIN QUERY PLAN Diff</th></tr>
+  <tr><th>Production Query</th><th>Turso Status</th><th>SQLite @ 10K</th><th>libSQL @ 10K</th><th>Turso @ 10K</th><th>Turso 1K→10K</th><th>EXPLAIN QUERY PLAN Diff</th></tr>
   ${actualQueryRowsHtml}
 </table></div>
 

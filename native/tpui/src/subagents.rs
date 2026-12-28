@@ -5,7 +5,7 @@ use crate::protocol::{AgentSnapshot, AgentStatus};
 use crate::state::AgentEntry;
 use std::collections::{HashMap, HashSet};
 
-const PARENT_LABEL: &str = "paseo.parent-agent-id";
+pub const PARENT_LABEL: &str = "paseo.parent-agent-id";
 
 pub fn parent_id(agent: &AgentSnapshot) -> Option<&str> {
     let id = agent.labels.as_ref()?.get(PARENT_LABEL)?.trim();

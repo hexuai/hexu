@@ -295,7 +295,7 @@ endef
 PORFFOR_SPEECH_TARGET := porffor-speech-worker
 SHERPA_INCLUDE := $(BUILD_DIR)/porffor/sherpa-include
 SHERPA_HEADER := $(SHERPA_INCLUDE)/sherpa-onnx/c-api/c-api.h
-SHERPA_HEADER_SHA256 := 47c30e8f60e8cd78ca34acac2623f33aec3a3dc93b1994d36ec789db06e1d9de
+SHERPA_HEADER_SHA256 := 584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b
 ifeq ($(UNAME_S),Darwin)
   SHERPA_PLATFORM_PKG := $(PASEO)/node_modules/sherpa-onnx-$(HOST_NAME)
   PORFFOR_SPEECH_LIB := libpaseo-sherpa.dylib
@@ -320,7 +320,7 @@ PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB)
 $(SHERPA_HEADER):
 	mkdir -p "$(@D)"
 	@set -eu; tmp=$$(mktemp "$(@D)/c-api.h.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
-	  curl -fsSL https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.12.28/sherpa-onnx/c-api/c-api.h -o "$$tmp"; \
+	  curl -fsSL https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/sherpa-onnx/c-api/c-api.h -o "$$tmp"; \
 	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c -; \
 	  mv "$$tmp" "$@"
 

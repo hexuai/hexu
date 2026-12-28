@@ -6,17 +6,25 @@
 
 use crate::compaction;
 use crate::protocol::{AgentStatus, TimelineCursor};
+use crate::session::state_dir;
 use crate::state::AgentEntry;
+use crossbeam_channel::TryRecvError;
 use egui::Color32;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Add, Mul, Sub};
 use std::time::{Duration, Instant};
+use store::{Kept, Memory, Recalled};
+
+mod store;
 
 /// Histories read at the same time.
 const READERS: usize = 3;
 /// How long after a read the history of a working agent is read again.
 const REREAD: Duration = Duration::from_secs(4);
+/// How far before the last look agents are listed again, because clocks differ.
+const LOOK_BACK: i64 = 24 * 3600;
 /// Points kept of how a history grew.
 const GROWTH_POINTS: usize = 96;
 /// Room around the user that systems stay out of.
@@ -100,7 +108,7 @@ fn seconds(iso: &str) -> Option<i64> {
 }
 
 /// The writer of a message.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Speaker {
     /// The person who uses Paseo.
     You,
@@ -119,14 +127,17 @@ pub struct Talk {
 }
 
 /// What the graph takes from a page of an agent's history.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HistoryRead {
     /// Entries in the whole history.
     pub entries: u64,
     /// The page follows the cursor it was asked for, and does not stand on its own.
+    #[serde(skip)]
     pub continues: bool,
     /// Unix seconds, and the entries there were by then.
     pub growth: Vec<(i64, u64)>,
+    #[serde(skip)]
     pub talks: Vec<Talk>,
     pub end: Option<TimelineCursor>,
     pub has_newer: bool,
@@ -263,7 +274,7 @@ fn tidy(points: &mut Vec<(i64, u64)>) {
 }
 
 /// The messages of one sender to one agent.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Heard {
     times: Vec<i64>,
     /// The start of the newest message, and when it was written.
@@ -305,6 +316,17 @@ impl History {
 #[derive(Default)]
 pub struct AgentGraph {
     pub archived: HashMap<String, AgentEntry>,
+    /// Every agent that was read, as it is shown once Paseo no longer lists it.
+    known: HashMap<String, AgentEntry>,
+    /// The daemon whose agents these are.
+    server: Option<String>,
+    memory: Option<Memory>,
+    is_recalling: bool,
+    /// Whether Paseo has listed the agents that are not archived.
+    is_listed: bool,
+    /// When the archived agents were last listed, in Unix seconds, and when they were asked for.
+    looked: Option<i64>,
+    asked: i64,
     archive_asked: bool,
     histories: HashMap<String, History>,
     /// Agents whose history is on its way, with their last activity when it was asked for.
@@ -320,16 +342,94 @@ pub struct AgentGraph {
 }
 
 impl AgentGraph {
+    /// Drops the agents of a daemon, but not what is kept about them.
+    pub fn reset_host(&mut self) {
+        *self = Self { view: std::mem::take(&mut self.view), ..Self::default() };
+    }
+
+    /// Reads what was learned earlier about the agents of `server`. Returns whether that is done.
+    pub fn recall(&mut self, server: &str, ctx: &egui::Context) -> bool {
+        if self.server.as_deref() != Some(server) {
+            if self.server.is_some() {
+                self.reset_host();
+            }
+            self.server = Some(server.to_owned());
+            // Tests would change what the app of this user has saved.
+            let dir = state_dir().filter(|_| !cfg!(test) && !server.is_empty());
+            self.memory = dir.and_then(|dir| Memory::open(&dir, server, ctx));
+            self.is_recalling = self.memory.is_some();
+        }
+        let Some(memory) = self.memory.as_ref().filter(|_| self.is_recalling) else {
+            return true;
+        };
+        match memory.recalled.try_recv() {
+            Ok(recalled) => self.take(recalled),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {}
+        }
+        self.is_recalling = false;
+        true
+    }
+
+    fn take(&mut self, recalled: Recalled) {
+        self.looked = recalled.looked;
+        for (entry, history) in recalled.agents {
+            if let Some(history) = history {
+                self.histories.entry(entry.snapshot.id.clone()).or_insert(history);
+            }
+            self.known.entry(entry.snapshot.id.clone()).or_insert(entry);
+        }
+        self.revision += 1;
+    }
+
+    /// Paseo has listed the agents that are not archived, so others that are known are.
+    pub fn agents_listed(&mut self) {
+        self.is_listed = true;
+        self.revision += 1;
+    }
+
     /// Whether the archived agents are still to be asked for.
     pub fn wants_archive(&mut self) -> bool {
+        self.asked = jiff::Timestamp::now().as_second();
         !std::mem::replace(&mut self.archive_asked, true)
     }
 
+    /// Archived agents that were active after this may be unknown here.
+    pub fn archive_since(&self) -> Option<i64> {
+        Some(self.looked? - LOOK_BACK)
+    }
+
     pub fn add_archived(&mut self, list: impl IntoIterator<Item = AgentEntry>) {
+        let mut kept: Vec<Kept> = Vec::new();
         for entry in list {
+            let known = store::retired(&entry);
+            kept.push((known.clone(), None));
+            self.known.insert(entry.snapshot.id.clone(), known);
             self.archived.insert(entry.snapshot.id.clone(), entry);
         }
+        if let Some(memory) = &self.memory {
+            memory.keep(kept);
+        }
         self.revision += 1;
+    }
+
+    /// All archived agents that can be new were added.
+    pub fn archive_listed(&mut self) {
+        self.looked = Some(self.asked);
+        if let Some(memory) = &self.memory {
+            memory.looked(self.asked);
+        }
+    }
+
+    /// Saves what is known about an agent.
+    pub fn keep(&mut self, agents: &HashMap<String, AgentEntry>, id: &str) {
+        let Some(entry) = self.entry(agents, id).map(store::retired) else { return };
+        // One that could not be read is asked for again next time.
+        let history = self.histories.get(id).filter(|history| history.read.entries > 0);
+        if let Some(memory) = &self.memory {
+            memory.keep(vec![(entry.clone(), history.cloned())]);
+        }
+        self.known.insert(id.to_owned(), entry);
     }
 
     /// Answers that were on their way are lost.
@@ -342,20 +442,28 @@ impl AgentGraph {
         let of = self.reading.remove(&agent_id).unwrap_or(0);
         let at = Instant::now();
         self.revision += 1;
-        let Some(read) = read else {
+        let Some(mut read) = read else {
             // Counts as read, or it would be asked for again at once.
             let new = || History::new(HistoryRead::default(), of, at);
             let known = self.histories.entry(agent_id).or_insert_with(new);
             (known.of, known.at) = (of, at);
             return;
         };
-        let known = self.histories.get_mut(&agent_id).filter(|_| read.continues);
+        // Histories only grow, so one that is shorter was lost and begun anew.
+        let is_kept = |known: &&mut History| read.continues || read.entries < known.read.entries;
+        let known = self.histories.get_mut(&agent_id).filter(is_kept);
         let Some(known) = known else {
             self.histories.insert(agent_id, History::new(read, of, at));
             return;
         };
+        if !read.continues {
+            // It can begin with a copy of what is known.
+            let last = known.read.growth.last().map_or(i64::MIN, |(at, _)| *at);
+            read.growth.retain(|(at, _)| *at > last);
+            read.talks.retain(|talk| talk.at > last);
+        }
         self.arrivals.extend(read.talks.iter().map(|talk| (talk.from.clone(), agent_id.clone())));
-        known.read.entries = read.entries;
+        known.read.entries = known.read.entries.max(read.entries);
         known.read.growth.extend(read.growth);
         tidy(&mut known.read.growth);
         known.hear(read.talks);
@@ -427,6 +535,13 @@ impl AgentGraph {
     /// Brings the galaxy up to date with the agents.
     pub fn sync(&mut self, agents: &HashMap<String, AgentEntry>) {
         self.archived.retain(|id, _| !agents.contains_key(id));
+        if self.is_listed {
+            for (id, entry) in self.known.iter().filter(|(id, _)| !agents.contains_key(*id)) {
+                if !self.archived.contains_key(id) {
+                    self.archived.insert(id.clone(), entry.clone());
+                }
+            }
+        }
         let mark = agents.iter().fold(self.revision.wrapping_mul(31), |sum, (id, entry)| {
             let status = entry.snapshot.agent_status() as u64;
             let own = (u64::from(seed_of(id)) << 32) ^ entry.updated_secs.unwrap_or(0) as u64;

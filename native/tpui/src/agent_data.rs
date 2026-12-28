@@ -487,6 +487,20 @@ fn homes_in(home: &Path) -> Homes {
     folders.map(|(provider, folder)| (provider, home.join(folder))).into()
 }
 
+/// The accounts that the plugin for subscriptions knows.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Accounts {
+    accounts: Vec<Account>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Account {
+    family: String,
+    home: Option<PathBuf>,
+}
+
 /// The plugin for subscriptions gives each account a folder. Some providers use it as the home
 /// folder, and others as the folder for their data. What accounts share is linked there.
 fn homes_of_accounts(paseo: &Path) -> Homes {
@@ -500,6 +514,14 @@ fn homes_of_accounts(paseo: &Path) -> Homes {
         let provider = known.map_or("paseo", |(known, _)| *known);
         homes.extend(inside);
         homes.push((provider, account));
+    }
+    // Those of Claude Code are elsewhere.
+    let state = std::fs::read(plugin.join("data/state.json")).unwrap_or_default();
+    let state: Accounts = serde_json::from_slice(&state).unwrap_or_default();
+    for Account { family, home } in state.accounts {
+        let provider = ["claude", "codex"].into_iter().find(|provider| *provider == family);
+        let home = home.filter(|home| home.is_absolute() && !home.starts_with(&accounts));
+        homes.extend(provider.zip(home));
     }
     homes.extend([plugin.join("data"), accounts, plugin].map(|folder| ("paseo", folder)));
     homes

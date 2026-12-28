@@ -1207,12 +1207,15 @@ impl AppConfig {
 
     /// Queues the latest config for an atomic write on a background thread.
     pub fn save(&self) {
-        #[cfg(test)]
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            write_config_atomic(&Self::config_path(), &json);
+        if let Some(path) = Self::save_path() {
+            self.queue_save(path);
         }
-        #[cfg(not(test))]
-        self.queue_save(Self::config_path());
+    }
+
+    /// Where [`Self::save`] writes. Tests get `None`: they run as the user and would replace the
+    /// user's settings with their own.
+    fn save_path() -> Option<PathBuf> {
+        (!cfg!(test)).then(Self::config_path)
     }
 
     fn queue_save(&self, path: PathBuf) {
@@ -1348,6 +1351,11 @@ mod tests {
         assert_eq!(config.workspace_names, WorkspaceNames::Branch);
         let expected = AlertsConfig { permission: true, error: false, finished: false, plugins: false, sound: true };
         assert_eq!((config.desktop_alerts, config.alerts), (true, expected));
+    }
+
+    #[test]
+    fn tests_leave_the_settings_of_the_user_alone() {
+        assert_eq!(AppConfig::save_path(), None);
     }
 
     #[test]

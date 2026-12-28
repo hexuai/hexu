@@ -113,6 +113,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
+        arena::release(&ctx);
         let _frame_guard = widgets::begin_frame_guard(&ctx);
         state.apply_next_look(&ctx);
         let p = state.palette;

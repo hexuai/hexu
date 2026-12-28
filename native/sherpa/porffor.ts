@@ -35,9 +35,32 @@ const SYMBOLS = {
   sx_asr_destroy: { return: "void", arguments: ["pointer"] },
   sx_asr_stream_create: { return: "pointer", arguments: ["pointer"] },
   sx_asr_stream_destroy: { return: "void", arguments: ["pointer"] },
+  sx_asr_stream_set_option: {
+    return: "int32",
+    arguments: ["pointer", "buffer", "uint64", "buffer", "uint64"],
+  },
   sx_asr_accept_waveform: { return: "int32", arguments: ["pointer", "int32", "buffer", "uint64"] },
   sx_asr_decode: { return: "int32", arguments: ["pointer", "pointer"] },
   sx_asr_result_json: { return: "int32", arguments: ["pointer", "buffer", "uint64"] },
+  sx_online_asr_create: { return: "pointer", arguments: ["pointer"] },
+  sx_online_asr_destroy: { return: "void", arguments: ["pointer"] },
+  sx_online_asr_stream_create: { return: "pointer", arguments: ["pointer"] },
+  sx_online_asr_stream_destroy: { return: "void", arguments: ["pointer"] },
+  sx_online_asr_stream_set_option: {
+    return: "int32",
+    arguments: ["pointer", "buffer", "uint64", "buffer", "uint64"],
+  },
+  sx_online_asr_accept_waveform: {
+    return: "int32",
+    arguments: ["pointer", "int32", "buffer", "uint64"],
+  },
+  sx_online_asr_input_finished: { return: "int32", arguments: ["pointer"] },
+  sx_online_asr_is_ready: { return: "int32", arguments: ["pointer", "pointer"] },
+  sx_online_asr_decode: { return: "int32", arguments: ["pointer", "pointer"] },
+  sx_online_asr_result_json: {
+    return: "int32",
+    arguments: ["pointer", "pointer", "buffer", "uint64"],
+  },
   sx_tts_create: { return: "pointer", arguments: ["pointer"] },
   sx_tts_destroy: { return: "void", arguments: ["pointer"] },
   sx_tts_sample_rate: { return: "int32", arguments: ["pointer"] },
@@ -134,6 +157,17 @@ function sxAsrStreamCreate(recognizer) {
 function sxAsrStreamDestroy(stream) {
   return binding().sx_asr_stream_destroy(stream);
 }
+function sxAsrStreamSetOption(stream, key, value) {
+  const keyBytes = Buffer.from(key, "utf8");
+  const valueBytes = Buffer.from(value, "utf8");
+  return binding().sx_asr_stream_set_option(
+    stream,
+    keyBytes,
+    keyBytes.byteLength,
+    valueBytes,
+    valueBytes.byteLength,
+  );
+}
 function sxAsrAcceptWaveform(stream, sampleRate, samples) {
   return binding().sx_asr_accept_waveform(stream, sampleRate, samples, samples.byteLength);
 }
@@ -142,6 +176,44 @@ function sxAsrDecode(recognizer, stream) {
 }
 function sxAsrResultJson(stream, output) {
   return binding().sx_asr_result_json(stream, output, output.byteLength);
+}
+function sxOnlineAsrCreate(config) {
+  return binding().sx_online_asr_create(config);
+}
+function sxOnlineAsrDestroy(recognizer) {
+  return binding().sx_online_asr_destroy(recognizer);
+}
+function sxOnlineAsrStreamCreate(recognizer) {
+  return binding().sx_online_asr_stream_create(recognizer);
+}
+function sxOnlineAsrStreamDestroy(stream) {
+  return binding().sx_online_asr_stream_destroy(stream);
+}
+function sxOnlineAsrStreamSetOption(stream, key, value) {
+  const keyBytes = Buffer.from(key, "utf8");
+  const valueBytes = Buffer.from(value, "utf8");
+  return binding().sx_online_asr_stream_set_option(
+    stream,
+    keyBytes,
+    keyBytes.byteLength,
+    valueBytes,
+    valueBytes.byteLength,
+  );
+}
+function sxOnlineAsrAcceptWaveform(stream, sampleRate, samples) {
+  return binding().sx_online_asr_accept_waveform(stream, sampleRate, samples, samples.byteLength);
+}
+function sxOnlineAsrInputFinished(stream) {
+  return binding().sx_online_asr_input_finished(stream);
+}
+function sxOnlineAsrIsReady(recognizer, stream) {
+  return binding().sx_online_asr_is_ready(recognizer, stream);
+}
+function sxOnlineAsrDecode(recognizer, stream) {
+  return binding().sx_online_asr_decode(recognizer, stream);
+}
+function sxOnlineAsrResultJson(recognizer, stream, output) {
+  return binding().sx_online_asr_result_json(recognizer, stream, output, output.byteLength);
 }
 function sxTtsCreate(config) {
   return binding().sx_tts_create(config);
@@ -181,6 +253,7 @@ function sxTtsJobStatus(job) {
 const CONFIG_KIND_VAD = 1;
 const CONFIG_KIND_OFFLINE_RECOGNIZER = 2;
 const CONFIG_KIND_OFFLINE_TTS = 3;
+const CONFIG_KIND_ONLINE_RECOGNIZER = 4;
 const SET_OK = 0;
 const SET_UNKNOWN_KEY = 1;
 const SET_WRONG_TYPE = 2;
@@ -414,6 +487,13 @@ export class OfflineStream {
     );
   }
 
+  setOption(key: string, value: string): void {
+    checkStatus(
+      sxAsrStreamSetOption(this.nativeHandle(), key, value),
+      "OfflineStream.setOption",
+    );
+  }
+
   free(): void {
     if (this.handle !== NULL_HANDLE) {
       sxAsrStreamDestroy(this.handle);
@@ -484,6 +564,112 @@ export class OfflineRecognizer {
 
   private live(): bigint {
     if (this.handle === NULL_HANDLE) throw usedAfterFree("OfflineRecognizer");
+    return this.handle;
+  }
+}
+
+export class OnlineStream {
+  private handle: bigint;
+
+  constructor(handle: bigint) {
+    this.handle = handle;
+  }
+
+  acceptWaveform(obj: Waveform): void {
+    checkStatus(
+      sxOnlineAsrAcceptWaveform(this.nativeHandle(), obj.sampleRate, sampleBytes(obj.samples)),
+      "OnlineStream.acceptWaveform",
+    );
+  }
+
+  setOption(key: string, value: string): void {
+    checkStatus(
+      sxOnlineAsrStreamSetOption(this.nativeHandle(), key, value),
+      "OnlineStream.setOption",
+    );
+  }
+
+  inputFinished(): void {
+    checkStatus(sxOnlineAsrInputFinished(this.nativeHandle()), "OnlineStream.inputFinished");
+  }
+
+  free(): void {
+    if (this.handle !== NULL_HANDLE) {
+      sxOnlineAsrStreamDestroy(this.handle);
+      this.handle = NULL_HANDLE;
+    }
+  }
+
+  nativeHandle(): bigint {
+    if (this.handle === NULL_HANDLE) throw usedAfterFree("OnlineStream");
+    return this.handle;
+  }
+}
+
+export class OnlineRecognizer {
+  readonly config: unknown;
+  private handle: bigint;
+
+  constructor(config: unknown) {
+    this.config = config;
+    this.handle = createFromConfig(
+      CONFIG_KIND_ONLINE_RECOGNIZER,
+      "OnlineRecognizer",
+      config,
+      (cfg) => sxOnlineAsrCreate(cfg),
+    );
+  }
+
+  createStream(): OnlineStream {
+    const stream = sxOnlineAsrStreamCreate(this.live());
+    if (stream === NULL_HANDLE) {
+      throw failure("OnlineRecognizer.createStream");
+    }
+    return new OnlineStream(stream);
+  }
+
+  isReady(stream: OnlineStream): boolean {
+    const ready = sxOnlineAsrIsReady(this.live(), stream.nativeHandle());
+    checkStatus(ready, "OnlineRecognizer.isReady");
+    return ready === 1;
+  }
+
+  decode(stream: OnlineStream): void {
+    checkStatus(sxOnlineAsrDecode(this.live(), stream.nativeHandle()), "OnlineRecognizer.decode");
+  }
+
+  getResult(stream: OnlineStream): OfflineRecognizerResult {
+    const rec = this.live();
+    const handle = stream.nativeHandle();
+    let failed = false;
+    const json = copiedText((out) => {
+      const length = sxOnlineAsrResultJson(rec, handle, out);
+      failed = length < 0;
+      return length;
+    });
+    if (failed) {
+      throw failure("OnlineRecognizer.getResult");
+    }
+    const parsed: unknown = JSON.parse(json);
+    const text =
+      parsed !== null && typeof parsed === "object"
+        ? (parsed as { text?: unknown }).text
+        : undefined;
+    if (typeof text !== "string") {
+      throw new Error(`sherpa-onnx OnlineRecognizer.getResult: result has no text: ${json}`);
+    }
+    return { text };
+  }
+
+  free(): void {
+    if (this.handle !== NULL_HANDLE) {
+      sxOnlineAsrDestroy(this.handle);
+      this.handle = NULL_HANDLE;
+    }
+  }
+
+  private live(): bigint {
+    if (this.handle === NULL_HANDLE) throw usedAfterFree("OnlineRecognizer");
     return this.handle;
   }
 }
@@ -598,5 +784,5 @@ export class OfflineTts {
 }
 
 export function loadSherpaOnnxNode() {
-  return { Vad, CircularBuffer, OfflineRecognizer, OfflineTts };
+  return { Vad, CircularBuffer, OfflineRecognizer, OnlineRecognizer, OfflineTts };
 }

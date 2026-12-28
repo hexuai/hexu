@@ -8,6 +8,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 use url::Url;
 
@@ -150,14 +151,36 @@ pub struct Inventory {
     pub duplicates: Vec<String>,
     pub consolidations: Vec<Consolidation>,
     pub notice: Option<String>,
+    pub consolidations_ready: bool,
+    pub unique_name_count: usize,
+    pub unavailable_count: usize,
+    pub update_count: usize,
 }
 
 impl Inventory {
+    pub fn recompute_stats(&mut self) {
+        let mut unique = 0usize;
+        let mut updates = 0usize;
+        let mut unavailable = 0usize;
+        let mut previous: Option<&str> = None;
+        for skill in &self.skills {
+            if previous != Some(skill.name.as_str()) {
+                unique += 1;
+                previous = Some(skill.name.as_str());
+            }
+            match skill.status {
+                Status::Update => updates += 1,
+                Status::Unavailable => unavailable += 1,
+                _ => {}
+            }
+        }
+        self.unique_name_count = unique;
+        self.update_count = updates;
+        self.unavailable_count = unavailable;
+    }
+
     pub fn update_count(&self) -> usize {
-        self.skills
-            .iter()
-            .filter(|skill| skill.status == Status::Update)
-            .count()
+        self.update_count
     }
 }
 
@@ -174,6 +197,10 @@ pub struct Library {
     pub recent_first: bool,
     pub pending: Option<Action>,
     pub usage: HashMap<PathBuf, String>,
+    usage_timestamps: HashMap<PathBuf, jiff::Timestamp>,
+    search_haystacks: Vec<String>,
+    cached_query_raw: String,
+    cached_query_lower: String,
     usage_loaded: bool,
     workspace: Option<PathBuf>,
     result: Option<Receiver<ScanUpdate>>,
@@ -187,12 +214,61 @@ impl Library {
         self.result.is_some()
     }
 
+    pub fn search_haystack(&self, index: usize) -> &str {
+        self.search_haystacks
+            .get(index)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn query_lower(&mut self) -> &str {
+        let trimmed = self.query.trim();
+        if self.cached_query_raw != trimmed {
+            self.cached_query_raw.clear();
+            self.cached_query_raw.push_str(trimmed);
+            self.cached_query_lower = trimmed.to_lowercase();
+        }
+        &self.cached_query_lower
+    }
+
+    pub fn usage_timestamp(&self, file: &Path) -> Option<jiff::Timestamp> {
+        self.usage_timestamps.get(file).copied()
+    }
+
+    fn rebuild_search_index(&mut self) {
+        self.search_haystacks.clear();
+        self.search_haystacks.reserve(self.inventory.skills.len());
+        for skill in &self.inventory.skills {
+            let mut text = String::with_capacity(
+                skill.name.len() + skill.description.len() + 64,
+            );
+            text.push_str(&skill.name);
+            text.push('\n');
+            text.push_str(&skill.description);
+            text.push('\n');
+            text.push_str(&skill.file.to_string_lossy());
+            if let Some(source) = &skill.source {
+                text.push('\n');
+                text.push_str(&source.source);
+                text.push('\n');
+                text.push_str(&source.source_type);
+            }
+            for location in &skill.locations {
+                text.push('\n');
+                text.push_str(&location.path.to_string_lossy());
+            }
+            self.search_haystacks.push(text.to_lowercase());
+        }
+    }
+
     pub fn sync(&mut self, ctx: &egui::Context, workspace: Option<PathBuf>) {
+        let mut updated = false;
         if let Some(result) = &self.result {
             loop {
                 match result.try_recv() {
                     Ok(update) => {
                         self.inventory = update.inventory;
+                        updated = true;
                         if update.done {
                             self.result = None;
                             self.applying = false;
@@ -211,27 +287,42 @@ impl Library {
                 }
             }
         }
+        if updated {
+            self.rebuild_search_index();
+        }
         if !self.applying && (!self.loaded || self.workspace != workspace) {
             self.pending = None;
             self.workspace = workspace;
             self.inventory = Inventory::default();
+            self.search_haystacks.clear();
             self.refresh(ctx, false);
         }
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, check: bool) {
-        self.start(ctx, check, None);
+        self.start(ctx, check, None, false);
+    }
+
+    pub fn ensure_consolidations(&mut self, ctx: &egui::Context) {
+        if !self.busy() && !self.inventory.consolidations_ready && !self.inventory.duplicates.is_empty() {
+            self.start(ctx, false, None, true);
+        }
     }
 
     pub fn apply(&mut self, ctx: &egui::Context, action: Action) {
         if !self.busy() {
-            self.start(ctx, true, Some(action));
+            self.start(ctx, true, Some(action), false);
         }
     }
 
     pub fn load_usage(&mut self) {
         if !self.usage_loaded {
             self.usage = crate::session::recall("skills/observed-usage").unwrap_or_default();
+            self.usage_timestamps = self
+                .usage
+                .iter()
+                .filter_map(|(path, raw)| raw.parse::<jiff::Timestamp>().ok().map(|ts| (path.clone(), ts)))
+                .collect();
             self.usage_loaded = true;
         }
     }
@@ -249,19 +340,26 @@ impl Library {
         };
         self.load_usage();
         if self
-            .usage
+            .usage_timestamps
             .get(&path)
-            .and_then(|previous| previous.parse::<jiff::Timestamp>().ok())
-            .is_some_and(|previous| previous >= observed_at)
+            .is_some_and(|previous| *previous >= observed_at)
         {
             return false;
         }
+        self.usage_timestamps.insert(path.clone(), observed_at);
         self.usage.insert(path, timestamp.to_owned());
         true
     }
 
-    fn start(&mut self, ctx: &egui::Context, check: bool, action: Option<Action>) {
-        let initial_load = self.inventory.skills.is_empty() && !check && action.is_none();
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        check: bool,
+        action: Option<Action>,
+        force_consolidations: bool,
+    ) {
+        let need_consolidations =
+            force_consolidations || self.filter == Filter::Hygiene || action.is_some();
         self.loaded = true;
         self.checking = check;
         self.applying = action.is_some();
@@ -272,14 +370,11 @@ impl Library {
         std::thread::spawn(move || {
             load_disk_cache_once();
             let notice = action.as_ref().map(apply_action);
-            let mut inventory = if initial_load {
-                scan_with_progress(workspace.as_deref(), Some(&tx), &ctx)
-            } else {
-                scan(workspace.as_deref())
-            };
+            let mut inventory = scan_inner(workspace.as_deref(), need_consolidations);
             save_disk_cache_if_dirty();
             if check && matches!(action, None | Some(Action::Update(_))) {
                 check_updates(&mut inventory.skills);
+                inventory.recompute_stats();
             }
             inventory.notice = notice;
             let _ = tx.send(ScanUpdate {
@@ -683,9 +778,20 @@ fn compare_tree_files(
 }
 
 #[cfg(target_os = "linux")]
+enum WatchEvents {
+    None,
+    Scoped {
+        skill_files: HashSet<PathBuf>,
+        dup_groups: HashSet<usize>,
+    },
+    Full,
+}
+
+#[cfg(target_os = "linux")]
 struct DirWatcher {
     fd: i32,
-    watched: HashSet<PathBuf>,
+    wd_to_dir: HashMap<i32, PathBuf>,
+    dir_to_wd: HashMap<PathBuf, i32>,
     complete: bool,
 }
 
@@ -695,7 +801,8 @@ impl DirWatcher {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         (fd >= 0).then(|| Self {
             fd,
-            watched: HashSet::new(),
+            wd_to_dir: HashMap::new(),
+            dir_to_wd: HashMap::new(),
             complete: true,
         })
     }
@@ -703,7 +810,7 @@ impl DirWatcher {
     fn watch(&mut self, dir: &Path) {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
-        if !self.complete || self.watched.contains(dir) {
+        if !self.complete || self.dir_to_wd.contains_key(dir) {
             return;
         }
         let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
@@ -723,7 +830,9 @@ impl DirWatcher {
         if wd < 0 {
             self.complete = false;
         } else {
-            self.watched.insert(dir.to_owned());
+            let owned = dir.to_owned();
+            self.dir_to_wd.insert(owned.clone(), wd);
+            self.wd_to_dir.insert(wd, owned);
         }
     }
 
@@ -739,6 +848,104 @@ impl DirWatcher {
                 continue;
             }
             return err.kind() != io::ErrorKind::WouldBlock;
+        }
+    }
+
+    fn poll_events(
+        &self,
+        skill_md_parents: &HashMap<PathBuf, Vec<PathBuf>>,
+        dup_dir_to_groups: &HashMap<PathBuf, Vec<usize>>,
+    ) -> WatchEvents {
+        const HEADER_LEN: usize = 16;
+        const STRUCTURAL: u32 = libc::IN_Q_OVERFLOW
+            | libc::IN_UNMOUNT
+            | libc::IN_IGNORED
+            | libc::IN_DELETE_SELF
+            | libc::IN_MOVE_SELF
+            | libc::IN_MOVED_FROM
+            | libc::IN_MOVED_TO
+            | libc::IN_CREATE
+            | libc::IN_DELETE;
+        let mut buf = [0u8; 16 * 1024];
+        let mut skill_files = HashSet::new();
+        let mut dup_groups = HashSet::new();
+        loop {
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+                return WatchEvents::Full;
+            }
+            if n == 0 {
+                return WatchEvents::Full;
+            }
+            let len = n as usize;
+            let mut offset = 0usize;
+            while offset + HEADER_LEN <= len {
+                let wd = i32::from_ne_bytes([
+                    buf[offset],
+                    buf[offset + 1],
+                    buf[offset + 2],
+                    buf[offset + 3],
+                ]);
+                let mask = u32::from_ne_bytes([
+                    buf[offset + 4],
+                    buf[offset + 5],
+                    buf[offset + 6],
+                    buf[offset + 7],
+                ]);
+                let name_len = u32::from_ne_bytes([
+                    buf[offset + 12],
+                    buf[offset + 13],
+                    buf[offset + 14],
+                    buf[offset + 15],
+                ]) as usize;
+                let next = offset + HEADER_LEN + name_len;
+                if next > len {
+                    return WatchEvents::Full;
+                }
+                if mask & STRUCTURAL != 0 || mask & libc::IN_ISDIR != 0 {
+                    return WatchEvents::Full;
+                }
+                let Some(dir) = self.wd_to_dir.get(&wd) else {
+                    return WatchEvents::Full;
+                };
+                let raw_name = &buf[offset + HEADER_LEN..next];
+                let name_end = raw_name
+                    .iter()
+                    .position(|&byte| byte == 0)
+                    .unwrap_or(raw_name.len());
+                let name = &raw_name[..name_end];
+                if name.is_empty() {
+                    return WatchEvents::Full;
+                }
+                if name == b"SKILL.md"
+                    && let Some(files) = skill_md_parents.get(dir)
+                {
+                    for file in files {
+                        skill_files.insert(file.clone());
+                    }
+                }
+                if let Some(groups) = dup_dir_to_groups.get(dir) {
+                    for &group in groups {
+                        dup_groups.insert(group);
+                    }
+                }
+                offset = next;
+            }
+        }
+        if skill_files.is_empty() && dup_groups.is_empty() {
+            WatchEvents::None
+        } else {
+            WatchEvents::Scoped {
+                skill_files,
+                dup_groups,
+            }
         }
     }
 }
@@ -796,6 +1003,11 @@ struct CachedScan {
     root_stamps: Vec<(PathBuf, Option<FileStamp>, Option<FileStamp>)>,
     lock_stamps: Vec<(PathBuf, Option<FileStamp>)>,
     broken_stamps: Vec<(PathBuf, Option<FileStamp>)>,
+    consolidation_groups: Vec<(PathBuf, Vec<PathBuf>)>,
+    #[cfg(target_os = "linux")]
+    skill_md_parents: HashMap<PathBuf, Vec<PathBuf>>,
+    #[cfg(target_os = "linux")]
+    dup_dir_to_groups: HashMap<PathBuf, Vec<usize>>,
     watcher: DirWatcher,
     #[cfg(not(target_os = "linux"))]
     file_stamps: Vec<(PathBuf, Option<FileStamp>)>,
@@ -804,10 +1016,7 @@ struct CachedScan {
 }
 
 impl CachedScan {
-    fn is_valid(&self, key: &CacheKey) -> bool {
-        if self.key != *key || !self.watcher.complete || self.watcher.has_events() {
-            return false;
-        }
+    fn stamps_match(&self) -> bool {
         #[cfg(not(target_os = "linux"))]
         {
             if self
@@ -855,6 +1064,14 @@ impl CachedScan {
         }
         true
     }
+
+    #[cfg(not(target_os = "linux"))]
+    fn is_valid(&self, key: &CacheKey) -> bool {
+        self.key == *key
+            && self.watcher.complete
+            && !self.watcher.has_events()
+            && self.stamps_match()
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -864,18 +1081,95 @@ struct Frontmatter {
     version: String,
 }
 
+#[derive(Clone)]
+struct CachedFrontmatter {
+    stamp: FileStamp,
+    fm: Frontmatter,
+    last_used: u64,
+}
+
+#[derive(Clone)]
+struct CachedTreeEqual {
+    left: TreeDigest,
+    right: TreeDigest,
+    equal: bool,
+    last_used: u64,
+}
+
 #[derive(Default)]
 struct ScanCache {
     scans: Vec<CachedScan>,
     locks: HashMap<PathBuf, (FileStamp, HashMap<String, Source>)>,
-    frontmatter: HashMap<PathBuf, (FileStamp, Frontmatter)>,
-    tree_equal: HashMap<(PathBuf, PathBuf), (TreeDigest, TreeDigest, bool)>,
+    frontmatter: HashMap<PathBuf, CachedFrontmatter>,
+    tree_equal: HashMap<(PathBuf, PathBuf), CachedTreeEqual>,
+    etags: HashMap<String, (String, Value)>,
+    generation: u64,
     disk_loaded: bool,
     dirty: bool,
 }
 
+impl ScanCache {
+    fn next_gen(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn insert_frontmatter(&mut self, file: PathBuf, stamp: FileStamp, fm: Frontmatter) {
+        let stamp_gen = self.next_gen();
+        if self.frontmatter.len() >= MAX_CACHED_ENTRIES && !self.frontmatter.contains_key(&file) {
+            self.frontmatter.retain(|path, _| path.exists());
+            if self.frontmatter.len() >= MAX_CACHED_ENTRIES {
+                let mut gens: Vec<u64> = self.frontmatter.values().map(|e| e.last_used).collect();
+                gens.sort_unstable();
+                let cutoff = gens[gens.len() / 2];
+                self.frontmatter.retain(|_, e| e.last_used > cutoff);
+            }
+        }
+        self.frontmatter.insert(
+            file,
+            CachedFrontmatter {
+                stamp,
+                fm,
+                last_used: stamp_gen,
+            },
+        );
+        self.dirty = true;
+    }
+
+    fn insert_tree_equal(
+        &mut self,
+        pair: (PathBuf, PathBuf),
+        left: TreeDigest,
+        right: TreeDigest,
+        equal: bool,
+    ) {
+        let stamp_gen = self.next_gen();
+        if self.tree_equal.len() >= MAX_CACHED_ENTRIES && !self.tree_equal.contains_key(&pair) {
+            self.tree_equal
+                .retain(|(left, right), _| left.exists() && right.exists());
+            if self.tree_equal.len() >= MAX_CACHED_ENTRIES {
+                let mut gens: Vec<u64> = self.tree_equal.values().map(|e| e.last_used).collect();
+                gens.sort_unstable();
+                let cutoff = gens[gens.len() / 2];
+                self.tree_equal.retain(|_, e| e.last_used > cutoff);
+            }
+        }
+        self.tree_equal.insert(
+            pair,
+            CachedTreeEqual {
+                left,
+                right,
+                equal,
+                last_used: stamp_gen,
+            },
+        );
+        self.dirty = true;
+    }
+}
+
 const MAX_CACHED_SCANS: usize = 4;
 const MAX_CACHED_LOCKS: usize = 16;
+const MAX_CACHED_ETAGS: usize = 128;
 const MAX_CACHED_ENTRIES: usize = 2048;
 const DISK_CACHE_VERSION: u32 = 1;
 
@@ -921,11 +1215,37 @@ fn load_disk_cache_once() {
         return;
     }
     with_cache(|cache| {
+        let mut pruned = false;
         for (file, stamp, fm) in disk.frontmatter.into_iter().take(MAX_CACHED_ENTRIES) {
-            cache.frontmatter.entry(file).or_insert((stamp, fm));
+            if file.exists() {
+                let stamp_gen = cache.next_gen();
+                cache
+                    .frontmatter
+                    .entry(file)
+                    .or_insert(CachedFrontmatter {
+                        stamp,
+                        fm,
+                        last_used: stamp_gen,
+                    });
+            } else {
+                pruned = true;
+            }
         }
         for (left, right, ld, rd, equal) in disk.tree_equal.into_iter().take(MAX_CACHED_ENTRIES) {
-            cache.tree_equal.entry((left, right)).or_insert((ld, rd, equal));
+            if left.exists() && right.exists() {
+                let stamp_gen = cache.next_gen();
+                cache.tree_equal.entry((left, right)).or_insert(CachedTreeEqual {
+                    left: ld,
+                    right: rd,
+                    equal,
+                    last_used: stamp_gen,
+                });
+            } else {
+                pruned = true;
+            }
+        }
+        if pruned {
+            cache.dirty = true;
         }
     });
 }
@@ -943,14 +1263,14 @@ fn save_disk_cache_if_dirty() {
             .frontmatter
             .iter()
             .take(MAX_CACHED_ENTRIES)
-            .map(|(file, (stamp, fm))| (file.clone(), *stamp, fm.clone()))
+            .map(|(file, entry)| (file.clone(), entry.stamp, entry.fm.clone()))
             .collect();
         let tree_equal = cache
             .tree_equal
             .iter()
             .take(MAX_CACHED_ENTRIES)
-            .map(|((left, right), (ld, rd, equal))| {
-                (left.clone(), right.clone(), *ld, *rd, *equal)
+            .map(|((left, right), entry)| {
+                (left.clone(), right.clone(), entry.left, entry.right, entry.equal)
             })
             .collect();
         serde_json::to_vec(&DiskCache {
@@ -1361,27 +1681,280 @@ struct DiscoveredSkill {
     location: PathBuf,
     directory: PathBuf,
     file: PathBuf,
+    file_stamp: Option<FileStamp>,
     project: bool,
     linked: bool,
     is_system: bool,
 }
 
 fn scan(workspace: Option<&Path>) -> Inventory {
-    scan_inner(workspace, None)
+    scan_inner(workspace, true)
 }
 
-fn scan_with_progress(
-    workspace: Option<&Path>,
-    tx: Option<&crossbeam_channel::Sender<ScanUpdate>>,
-    ctx: &egui::Context,
-) -> Inventory {
-    scan_inner(workspace, tx.map(|tx| (tx, ctx)))
+fn compare_group_consolidations(
+    target: &Path,
+    candidates: &[PathBuf],
+    group_index: usize,
+    watcher: Option<&mut DirWatcher>,
+    now_secs: i64,
+    #[cfg(target_os = "linux")] dup_dir_to_groups: &mut HashMap<PathBuf, Vec<usize>>,
+    #[cfg(not(target_os = "linux"))] file_stamps: &mut Vec<(PathBuf, Option<FileStamp>)>,
+) -> Vec<Consolidation> {
+    let mut watcher = watcher;
+    let Ok(target_tree) = snapshot_tree(target, watcher.as_deref_mut()) else {
+        return Vec::new();
+    };
+    if !target_tree.is_dir {
+        return Vec::new();
+    }
+    #[cfg(target_os = "linux")]
+    record_dup_dirs(target, &target_tree, group_index, dup_dir_to_groups);
+    #[cfg(not(target_os = "linux"))]
+    collect_tree_file_stamps(target, &target_tree, file_stamps);
+
+    let target_digest = TreeDigest::from_tree(&target_tree, now_secs);
+    let mut matched = Vec::new();
+    let mut pending: Vec<(PathBuf, TreeEntry, TreeDigest)> = Vec::new();
+
+    for path in candidates {
+        if path == target || path.starts_with(target) || target.starts_with(path) {
+            continue;
+        }
+        let Ok(path_tree) = snapshot_tree(path, watcher.as_deref_mut()) else {
+            continue;
+        };
+        if !path_tree.is_dir {
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        record_dup_dirs(path, &path_tree, group_index, dup_dir_to_groups);
+        #[cfg(not(target_os = "linux"))]
+        collect_tree_file_stamps(path, &path_tree, file_stamps);
+
+        let path_digest = TreeDigest::from_tree(&path_tree, now_secs);
+        let cache_pair = (path.clone(), target.to_owned());
+        let cached_equal = if !path_digest.has_racy && !target_digest.has_racy {
+            with_cache(|cache| {
+                if let Some(entry) = cache
+                    .tree_equal
+                    .get_mut(&cache_pair)
+                    .filter(|entry| entry.left == path_digest && entry.right == target_digest)
+                {
+                    let equal = entry.equal;
+                    cache.generation = cache.generation.wrapping_add(1);
+                    entry.last_used = cache.generation;
+                    Some(equal)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        if let Some(equal) = cached_equal {
+            if equal {
+                matched.push(Consolidation {
+                    path: path.clone(),
+                    target: target.to_owned(),
+                });
+            }
+            continue;
+        }
+        if !trees_meta_equal(&path_tree, &target_tree) {
+            if !path_digest.has_racy && !target_digest.has_racy {
+                with_cache(|cache| {
+                    cache.insert_tree_equal(cache_pair, path_digest, target_digest, false);
+                });
+            }
+            continue;
+        }
+        pending.push((path.clone(), path_tree, path_digest));
+    }
+
+    // Compare batches of up to 8 copies in lockstep so each target file is read once per batch.
+    const BATCH: usize = 8;
+    let mut target_buf = vec![0u8; 64 * 1024];
+    let mut target_path = target.to_owned();
+    let mut copy_paths: Vec<PathBuf> = Vec::with_capacity(BATCH);
+    let mut copy_bufs: Vec<Vec<u8>> = Vec::with_capacity(BATCH);
+    for chunk in pending.chunks(BATCH) {
+        let mut active: Vec<bool> = vec![true; chunk.len()];
+        copy_paths.clear();
+        copy_paths.extend(chunk.iter().map(|(path, _, _)| path.clone()));
+        while copy_bufs.len() < chunk.len() {
+            copy_bufs.push(vec![0u8; 64 * 1024]);
+        }
+        let trees: Vec<&TreeEntry> = chunk.iter().map(|(_, tree, _)| tree).collect();
+        compare_tree_files_lockstep(
+            &mut target_path,
+            &target_tree,
+            &mut copy_paths,
+            &trees,
+            &mut active,
+            &mut target_buf,
+            &mut copy_bufs[..chunk.len()],
+        );
+        for ((path, _, path_digest), same) in chunk.iter().zip(active) {
+            if !path_digest.has_racy && !target_digest.has_racy {
+                with_cache(|cache| {
+                    cache.insert_tree_equal(
+                        (path.clone(), target.to_owned()),
+                        *path_digest,
+                        target_digest,
+                        same,
+                    );
+                });
+            }
+            if same {
+                matched.push(Consolidation {
+                    path: path.clone(),
+                    target: target.to_owned(),
+                });
+            }
+        }
+    }
+    matched
 }
 
-fn scan_inner(
-    workspace: Option<&Path>,
-    progress: Option<(&crossbeam_channel::Sender<ScanUpdate>, &egui::Context)>,
-) -> Inventory {
+#[cfg(target_os = "linux")]
+fn record_dup_dirs(
+    dir: &Path,
+    entry: &TreeEntry,
+    group_index: usize,
+    out: &mut HashMap<PathBuf, Vec<usize>>,
+) {
+    let groups = out.entry(dir.to_owned()).or_default();
+    if groups.last() != Some(&group_index) {
+        groups.push(group_index);
+    }
+    let mut path = dir.to_owned();
+    for child in &entry.children {
+        if child.is_dir {
+            path.push(&child.name);
+            record_dup_dirs(&path, child, group_index, out);
+            path.pop();
+        }
+    }
+}
+
+fn compare_tree_files_lockstep(
+    target_path: &mut PathBuf,
+    target: &TreeEntry,
+    copy_paths: &mut [PathBuf],
+    copies: &[&TreeEntry],
+    active: &mut [bool],
+    target_buf: &mut [u8],
+    copy_bufs: &mut [Vec<u8>],
+) {
+    if !target.is_dir || !active.iter().any(|&a| a) {
+        return;
+    }
+    for (idx, t_child) in target.children.iter().enumerate() {
+        if !active.iter().any(|&a| a) {
+            return;
+        }
+        target_path.push(&t_child.name);
+        let mut pushed = [false; 8];
+        for (slot, copy_path) in copy_paths.iter_mut().enumerate() {
+            if active[slot] {
+                copy_path.push(&t_child.name);
+                pushed[slot] = true;
+            }
+        }
+        if t_child.is_dir {
+            let mut sub_copies: Vec<&TreeEntry> = Vec::with_capacity(copies.len());
+            for copy in copies {
+                sub_copies.push(&copy.children[idx]);
+            }
+            compare_tree_files_lockstep(
+                target_path,
+                t_child,
+                copy_paths,
+                &sub_copies,
+                active,
+                target_buf,
+                copy_bufs,
+            );
+        } else if t_child.is_file {
+            let mut need_indices: Vec<usize> = Vec::with_capacity(active.len());
+            for slot in 0..active.len() {
+                if !active[slot] {
+                    continue;
+                }
+                let c_child = &copies[slot].children[idx];
+                #[cfg(unix)]
+                let same_inode = t_child.dev == c_child.dev && t_child.ino == c_child.ino;
+                #[cfg(not(unix))]
+                let same_inode = false;
+                if !same_inode {
+                    need_indices.push(slot);
+                }
+            }
+            if !need_indices.is_empty() {
+                let Ok(mut tf) = fs::File::open(&*target_path) else {
+                    for slot in need_indices {
+                        active[slot] = false;
+                    }
+                    target_path.pop();
+                    for (slot, copy_path) in copy_paths.iter_mut().enumerate() {
+                        if pushed[slot] {
+                            copy_path.pop();
+                        }
+                    }
+                    continue;
+                };
+                let mut open_files: Vec<(usize, fs::File)> = Vec::with_capacity(need_indices.len());
+                for slot in need_indices {
+                    match fs::File::open(&*copy_paths[slot]) {
+                        Ok(file) => open_files.push((slot, file)),
+                        Err(_) => active[slot] = false,
+                    }
+                }
+                let mut remaining = t_child.len;
+                while remaining > 0 && !open_files.is_empty() {
+                    let len = remaining.min(target_buf.len() as u64) as usize;
+                    if tf.read_exact(&mut target_buf[..len]).is_err() {
+                        for (slot, _) in open_files.drain(..) {
+                            active[slot] = false;
+                        }
+                        break;
+                    }
+                    let t_slice = &target_buf[..len];
+                    open_files.retain_mut(|(slot, file)| {
+                        let buf = &mut copy_bufs[*slot][..len];
+                        if file.read_exact(buf).is_err() || buf != t_slice {
+                            active[*slot] = false;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    remaining -= len as u64;
+                }
+                if !open_files.is_empty() {
+                    let target_eof = tf.read(&mut target_buf[..1]).is_ok_and(|n| n == 0);
+                    for (slot, mut file) in open_files {
+                        if !target_eof || !file.read(&mut copy_bufs[slot][..1]).is_ok_and(|n| n == 0) {
+                            active[slot] = false;
+                        }
+                    }
+                }
+            }
+        } else {
+            for a in active.iter_mut() {
+                *a = false;
+            }
+        }
+        target_path.pop();
+        for (slot, copy_path) in copy_paths.iter_mut().enumerate() {
+            if pushed[slot] {
+                copy_path.pop();
+            }
+        }
+    }
+}
+
+fn scan_inner(workspace: Option<&Path>, need_consolidations: bool) -> Inventory {
     let home = std::env::home_dir();
     let codex = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
@@ -1393,21 +1966,94 @@ fn scan_inner(
         xdg_config: xdg_config.clone(),
         workspace: workspace.map(Path::to_owned),
     };
-    let cached = with_cache(|cache| {
-        if let Some(index) = cache.scans.iter().position(|entry| entry.is_valid(&key)) {
-            if index > 0 {
-                let entry = cache.scans.remove(index);
-                cache.scans.insert(0, entry);
-            }
-            return Some(cache.scans[0].inventory.clone());
-        }
-        None
-    });
-    if let Some(inventory) = cached {
-        return inventory;
-    }
 
     let now_secs = now_unix_secs();
+
+    enum CacheHit {
+        Ready(Inventory),
+        NeedConsolidations,
+        #[cfg(target_os = "linux")]
+        Scoped {
+            skill_files: HashSet<PathBuf>,
+            dup_groups: HashSet<usize>,
+        },
+        Miss,
+    }
+
+    let hit = with_cache(|cache| {
+        let Some(index) = cache.scans.iter().position(|entry| entry.key == key) else {
+            return CacheHit::Miss;
+        };
+        if index > 0 {
+            let entry = cache.scans.remove(index);
+            cache.scans.insert(0, entry);
+        }
+        let entry = &cache.scans[0];
+        if !entry.watcher.complete || !entry.stamps_match() {
+            return CacheHit::Miss;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match entry
+                .watcher
+                .poll_events(&entry.skill_md_parents, &entry.dup_dir_to_groups)
+            {
+                WatchEvents::Full => CacheHit::Miss,
+                WatchEvents::None => {
+                    if need_consolidations && !entry.inventory.consolidations_ready {
+                        CacheHit::NeedConsolidations
+                    } else {
+                        CacheHit::Ready(entry.inventory.clone())
+                    }
+                }
+                WatchEvents::Scoped {
+                    skill_files,
+                    dup_groups,
+                } => CacheHit::Scoped {
+                    skill_files,
+                    dup_groups,
+                },
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if entry.is_valid(&key) {
+                if need_consolidations && !entry.inventory.consolidations_ready {
+                    CacheHit::NeedConsolidations
+                } else {
+                    CacheHit::Ready(entry.inventory.clone())
+                }
+            } else {
+                CacheHit::Miss
+            }
+        }
+    });
+
+    match hit {
+        CacheHit::Ready(inventory) => return inventory,
+        CacheHit::NeedConsolidations => {
+            if let Some(inventory) = compute_consolidations_on_cached(&key, now_secs) {
+                return inventory;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        CacheHit::Scoped {
+            skill_files,
+            dup_groups,
+        } => {
+            if let Some(inventory) = apply_scoped_events(
+                &key,
+                skill_files,
+                dup_groups,
+                need_consolidations,
+                now_secs,
+            ) {
+                return inventory;
+            }
+        }
+        CacheHit::Miss => {}
+    }
+
     let mut inventory = Inventory::default();
     let mut lock_stamps = Vec::with_capacity(2);
     let user_lock = home
@@ -1499,6 +2145,8 @@ fn scan_inner(
     let mut fm_buf = Vec::with_capacity(4096);
     #[cfg(not(target_os = "linux"))]
     let mut file_stamps = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut skill_md_parents: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
 
     for entry in discovered {
         let id = entry
@@ -1518,20 +2166,35 @@ fn scan_inner(
         }
         let directory = entry.directory;
         let file = entry.file;
+        let file_stamp = entry.file_stamp;
         let linked = entry.linked;
         let skill = installed.entry(directory.clone()).or_insert_with(|| {
-            let stamp = stamp_path(&file);
+            let stamp = file_stamp.or_else(|| stamp_path(&file));
             #[cfg(not(target_os = "linux"))]
             file_stamps.push((file.clone(), stamp));
+            #[cfg(target_os = "linux")]
+            if let Some(parent) = file.parent() {
+                skill_md_parents
+                    .entry(parent.to_owned())
+                    .or_default()
+                    .push(file.clone());
+            }
             let metadata = stamp
                 .filter(|s| !s.is_racy(now_secs))
                 .and_then(|s| {
                     with_cache(|cache| {
-                        cache
+                        if let Some(saved) = cache
                             .frontmatter
-                            .get(&file)
-                            .filter(|(saved, _)| *saved == s)
-                            .map(|(_, fm)| fm.clone())
+                            .get_mut(&file)
+                            .filter(|saved| saved.stamp == s)
+                        {
+                            let fm = saved.fm.clone();
+                            cache.generation = cache.generation.wrapping_add(1);
+                            saved.last_used = cache.generation;
+                            Some(fm)
+                        } else {
+                            None
+                        }
                     })
                 })
                 .unwrap_or_else(|| {
@@ -1540,13 +2203,7 @@ fn scan_inner(
                         && !s.is_racy(now_secs)
                     {
                         with_cache(|cache| {
-                            if cache.frontmatter.len() >= MAX_CACHED_ENTRIES
-                                && !cache.frontmatter.contains_key(&file)
-                            {
-                                cache.frontmatter.clear();
-                            }
-                            cache.frontmatter.insert(file.clone(), (s, fm.clone()));
-                            cache.dirty = true;
+                            cache.insert_frontmatter(file.clone(), s, fm.clone());
                         });
                     }
                     fm
@@ -1573,8 +2230,7 @@ fn scan_inner(
             } else {
                 user_agents_root.as_deref()
             };
-            let preferred =
-                agents_root.is_some_and(|base| entry.location.starts_with(base));
+            let preferred = agents_root.is_some_and(|base| entry.location.starts_with(base));
             copies
                 .entry((entry.project, skill.name.clone()))
                 .or_default()
@@ -1660,113 +2316,52 @@ fn scan_inner(
             inventory.duplicates.push(pair[0].name.clone());
         }
     }
-    if let Some((tx, ctx)) = progress {
-        let _ = tx.send(ScanUpdate {
-            inventory: inventory.clone(),
-            done: false,
-        });
-        ctx.request_repaint();
-    }
 
-    let mut left_buf = Vec::new();
-    let mut right_buf = Vec::new();
-    let mut left_path = PathBuf::new();
-    let mut right_path = PathBuf::new();
+    let mut consolidation_groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
     for mut locations in copies.into_values() {
         locations.sort();
         locations.dedup();
         if let Some(((_, target), others)) = locations.split_first() {
-            let candidates: Vec<&PathBuf> = others
+            let candidates: Vec<PathBuf> = others
                 .iter()
                 .filter_map(|(fallback, path)| {
                     (*fallback
                         && path != target
                         && !path.starts_with(target)
                         && !target.starts_with(path))
-                    .then_some(path)
+                    .then(|| path.clone())
                 })
                 .collect();
-            if candidates.is_empty() {
-                continue;
+            if !candidates.is_empty() {
+                consolidation_groups.push((target.clone(), candidates));
             }
-            let Ok(target_tree) = snapshot_tree(target, watcher.as_mut()) else {
-                continue;
-            };
-            if !target_tree.is_dir {
-                continue;
-            }
-            let target_digest = TreeDigest::from_tree(&target_tree, now_secs);
-            for path in candidates {
-                let Ok(path_tree) = snapshot_tree(path, watcher.as_mut()) else {
-                    continue;
-                };
-                if !path_tree.is_dir {
-                    continue;
-                }
-                let path_digest = TreeDigest::from_tree(&path_tree, now_secs);
-                let cache_pair = (path.clone(), target.clone());
-                let cached_equal = if !path_digest.has_racy && !target_digest.has_racy {
-                    with_cache(|cache| {
-                        cache
-                            .tree_equal
-                            .get(&cache_pair)
-                            .filter(|(pd, td, _)| *pd == path_digest && *td == target_digest)
-                            .map(|(_, _, equal)| *equal)
-                    })
-                } else {
-                    None
-                };
-                let equal = cached_equal.unwrap_or_else(|| {
-                    let same = if !trees_meta_equal(&path_tree, &target_tree) {
-                        false
-                    } else {
-                        if left_buf.is_empty() {
-                            left_buf.resize(64 * 1024, 0);
-                            right_buf.resize(64 * 1024, 0);
-                        }
-                        left_path.clone_from(path);
-                        right_path.clone_from(target);
-                        compare_tree_files(
-                            &mut left_path,
-                            &mut right_path,
-                            &path_tree,
-                            &target_tree,
-                            &mut left_buf,
-                            &mut right_buf,
-                        )
-                        .unwrap_or(false)
-                    };
-                    if !path_digest.has_racy && !target_digest.has_racy {
-                        with_cache(|cache| {
-                            if cache.tree_equal.len() >= MAX_CACHED_ENTRIES
-                                && !cache.tree_equal.contains_key(&cache_pair)
-                            {
-                                cache.tree_equal.clear();
-                            }
-                            cache
-                                .tree_equal
-                                .insert(cache_pair, (path_digest, target_digest, same));
-                            cache.dirty = true;
-                        });
-                    }
-                    same
-                });
-                if equal {
-                    inventory.consolidations.push(Consolidation {
-                        path: path.clone(),
-                        target: target.clone(),
-                    });
-                }
-                #[cfg(not(target_os = "linux"))]
-                collect_tree_file_stamps(path, &path_tree, &mut file_stamps);
-            }
-            #[cfg(not(target_os = "linux"))]
-            collect_tree_file_stamps(target, &target_tree, &mut file_stamps);
         }
     }
 
-    inventory.consolidations.sort_by(|a, b| a.path.cmp(&b.path));
-    inventory.consolidations.dedup_by(|a, b| a.path == b.path);
+    #[cfg(target_os = "linux")]
+    let mut dup_dir_to_groups: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    if need_consolidations || consolidation_groups.is_empty() {
+        for (group_index, (target, candidates)) in consolidation_groups.iter().enumerate() {
+            let matched = compare_group_consolidations(
+                target,
+                candidates,
+                group_index,
+                watcher.as_mut(),
+                now_secs,
+                #[cfg(target_os = "linux")]
+                &mut dup_dir_to_groups,
+                #[cfg(not(target_os = "linux"))]
+                &mut file_stamps,
+            );
+            inventory.consolidations.extend(matched);
+        }
+        inventory.consolidations.sort_by(|a, b| a.path.cmp(&b.path));
+        inventory.consolidations.dedup_by(|a, b| a.path == b.path);
+        inventory.consolidations_ready = true;
+    } else {
+        inventory.consolidations_ready = false;
+    }
+    inventory.recompute_stats();
 
     if let Some(watcher) = watcher
         && watcher.complete
@@ -1783,6 +2378,11 @@ fn scan_inner(
             root_stamps,
             lock_stamps,
             broken_stamps,
+            consolidation_groups,
+            #[cfg(target_os = "linux")]
+            skill_md_parents,
+            #[cfg(target_os = "linux")]
+            dup_dir_to_groups,
             watcher,
             #[cfg(not(target_os = "linux"))]
             file_stamps,
@@ -1798,6 +2398,230 @@ fn scan_inner(
         });
     }
     inventory
+}
+
+fn compute_consolidations_on_cached(key: &CacheKey, now_secs: i64) -> Option<Inventory> {
+    let groups = with_cache(|cache| {
+        let entry = cache.scans.iter().find(|e| e.key == *key)?;
+        Some(entry.consolidation_groups.clone())
+    })?;
+    let mut watcher_dirs: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+    let mut all_consolidations = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut dup_dir_to_groups: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    #[cfg(not(target_os = "linux"))]
+    let mut file_stamps: Vec<(PathBuf, Option<FileStamp>)> = Vec::new();
+
+    for (group_index, (target, candidates)) in groups.iter().enumerate() {
+        let matched = compare_group_consolidations(
+            target,
+            candidates,
+            group_index,
+            None,
+            now_secs,
+            #[cfg(target_os = "linux")]
+            &mut dup_dir_to_groups,
+            #[cfg(not(target_os = "linux"))]
+            &mut file_stamps,
+        );
+        all_consolidations.extend(matched);
+    }
+    all_consolidations.sort_by(|a, b| a.path.cmp(&b.path));
+    all_consolidations.dedup_by(|a, b| a.path == b.path);
+
+    #[cfg(target_os = "linux")]
+    for (dir, idxs) in &dup_dir_to_groups {
+        watcher_dirs.push((dir.clone(), idxs.clone()));
+    }
+    let _ = &mut watcher_dirs;
+
+    with_cache(|cache| {
+        let entry = cache.scans.iter_mut().find(|e| e.key == *key)?;
+        #[cfg(target_os = "linux")]
+        {
+            for (dir, idxs) in watcher_dirs {
+                entry.watcher.watch(&dir);
+                entry.dup_dir_to_groups.insert(dir, idxs);
+            }
+            if !entry.watcher.complete || entry.watcher.has_events() {
+                return None;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            entry.file_stamps.extend(file_stamps);
+        }
+        entry.inventory.consolidations = all_consolidations;
+        entry.inventory.consolidations_ready = true;
+        Some(entry.inventory.clone())
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn apply_scoped_events(
+    key: &CacheKey,
+    changed_skill_files: HashSet<PathBuf>,
+    changed_dup_groups: HashSet<usize>,
+    need_consolidations: bool,
+    now_secs: i64,
+) -> Option<Inventory> {
+    let mut fm_buf = Vec::with_capacity(4096);
+    let mut updated_fms: Vec<(PathBuf, Option<FileStamp>, Frontmatter)> = Vec::new();
+    for file in &changed_skill_files {
+        let stamp = stamp_path(file);
+        let fm = read_frontmatter(file, &mut fm_buf);
+        updated_fms.push((file.clone(), stamp, fm));
+    }
+
+    let (groups_to_check, consolidations_ready) = with_cache(|cache| {
+        {
+            let entry = cache.scans.iter_mut().find(|e| e.key == *key)?;
+            for (file, _, fm) in &updated_fms {
+                if let Some(skill) = entry.inventory.skills.iter_mut().find(|s| s.file == *file) {
+                    let id = skill
+                        .locations
+                        .first()
+                        .and_then(|l| l.path.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let next_name = if fm.name.is_empty() {
+                        id
+                    } else {
+                        fm.name.clone()
+                    };
+                    // A renamed skill changes duplicate grouping and sort order; fall back to a full rescan.
+                    if next_name != skill.name {
+                        return None;
+                    }
+                    skill.description = fm.description.clone();
+                    skill.version = fm.version.clone();
+                }
+            }
+        }
+        for (file, stamp, fm) in &updated_fms {
+            if let Some(s) = *stamp
+                && !s.is_racy(now_secs)
+            {
+                cache.insert_frontmatter(file.clone(), s, fm.clone());
+            }
+        }
+        let entry = cache.scans.iter().find(|e| e.key == *key)?;
+        let ready = entry.inventory.consolidations_ready;
+        let to_check: Vec<(usize, PathBuf, Vec<PathBuf>)> = if ready {
+            changed_dup_groups
+                .iter()
+                .filter_map(|&idx| {
+                    let (target, cands) = entry.consolidation_groups.get(idx)?;
+                    Some((idx, target.clone(), cands.clone()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Some((to_check, ready))
+    })?;
+
+    if !consolidations_ready && need_consolidations {
+        return compute_consolidations_on_cached(key, now_secs);
+    }
+
+    if !groups_to_check.is_empty() {
+        let mut updates: Vec<(usize, PathBuf, Vec<Consolidation>, HashMap<PathBuf, Vec<usize>>)> =
+            Vec::with_capacity(groups_to_check.len());
+        for (idx, target, cands) in groups_to_check {
+            let mut local_dup_dirs: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+            let matched = compare_group_consolidations(
+                &target,
+                &cands,
+                idx,
+                None,
+                now_secs,
+                &mut local_dup_dirs,
+            );
+            updates.push((idx, target, matched, local_dup_dirs));
+        }
+        with_cache(|cache| {
+            let entry = cache.scans.iter_mut().find(|e| e.key == *key)?;
+            for (idx, target, matched, local_dup_dirs) in updates {
+                entry
+                    .inventory
+                    .consolidations
+                    .retain(|c| c.target != target);
+                entry.inventory.consolidations.extend(matched);
+                for (dir, idxs) in local_dup_dirs {
+                    entry.watcher.watch(&dir);
+                    let list = entry.dup_dir_to_groups.entry(dir).or_default();
+                    for g in idxs {
+                        if !list.contains(&g) {
+                            list.push(g);
+                        }
+                    }
+                    let _ = idx;
+                }
+            }
+            if !entry.watcher.complete || entry.watcher.has_events() {
+                return None;
+            }
+            entry
+                .inventory
+                .consolidations
+                .sort_by(|a, b| a.path.cmp(&b.path));
+            entry
+                .inventory
+                .consolidations
+                .dedup_by(|a, b| a.path == b.path);
+            Some(entry.inventory.clone())
+        })
+    } else {
+        with_cache(|cache| {
+            let entry = cache.scans.iter().find(|e| e.key == *key)?;
+            Some(entry.inventory.clone())
+        })
+    }
+}
+
+pub fn bench_cli(workspace: Option<&Path>) {
+    use std::time::Instant;
+    load_disk_cache_once();
+    let t0 = Instant::now();
+    let inv = scan_inner(workspace, true);
+    let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let mut warm_total = Duration::ZERO;
+    const WARM_ITERS: usize = 500;
+    for i in 0..WARM_ITERS {
+        let t = Instant::now();
+        let r = scan_inner(workspace, true);
+        std::hint::black_box(&r);
+        if i >= 50 {
+            warm_total += t.elapsed();
+        }
+    }
+    let warm_us = warm_total.as_secs_f64() * 1_000_000.0 / (WARM_ITERS - 50) as f64;
+
+    with_cache(|cache| cache.scans.clear());
+    let t1 = Instant::now();
+    let p1 = scan_inner(workspace, false);
+    let phase1_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    let t2 = Instant::now();
+    let p2 = scan_inner(workspace, true);
+    let lazy_consol_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "skills={} unique={} consol={} dups={} broken={}",
+        inv.skills.len(),
+        inv.unique_name_count,
+        inv.consolidations.len(),
+        inv.duplicates.len(),
+        inv.broken_links.len(),
+    );
+    println!("cold full scan       : {:8.3} ms", cold_ms);
+    println!("phase1 (no consol)   : {:8.3} ms", phase1_ms);
+    println!("lazy consol (cached) : {:8.3} ms", lazy_consol_ms);
+    println!("warm inotify hit     : {:8.4} ms ({:.2} us)", warm_us / 1000.0, warm_us);
+    assert_eq!(p1.skills.len(), inv.skills.len());
+    assert_eq!(p2.consolidations.len(), inv.consolidations.len());
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1879,6 +2703,7 @@ fn skill_files(
         }
     };
     let mut stack = vec![(root.to_owned(), root_canon, root_linked, 6u8, entries)];
+    let mut loc_buf = PathBuf::new();
     while let Some((dir, dir_canon, dir_linked, depth, entries)) = stack.pop() {
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -1889,16 +2714,21 @@ fn skill_files(
             if file_type.is_some_and(|kind| kind.is_file()) {
                 continue;
             }
-            let location = dir.join(&name);
-            let skill_path = location.join("SKILL.md");
+            loc_buf.clone_from(&dir);
+            loc_buf.push(&name);
+            loc_buf.push("SKILL.md");
             if file_type.is_some_and(|kind| kind.is_dir()) {
-                let canon = dir_canon.join(&name);
-                match fs::symlink_metadata(&skill_path) {
+                match fs::symlink_metadata(&loc_buf) {
                     Ok(metadata) if metadata.file_type().is_file() => {
+                        let file_stamp = Some(FileStamp::from_metadata(&metadata));
+                        let mut canon = dir_canon.clone();
+                        canon.push(&name);
                         if let Some(watcher) = watcher.as_deref_mut() {
                             watcher.watch(&canon);
                         }
-                        let file = canon.join("SKILL.md");
+                        let mut file = canon.clone();
+                        file.push("SKILL.md");
+                        loc_buf.pop();
                         if is_agents_root && depth == 6 {
                             managed.insert(
                                 name.to_string_lossy().into_owned(),
@@ -1906,18 +2736,22 @@ fn skill_files(
                             );
                         }
                         files.push(DiscoveredSkill {
-                            location,
+                            location: loc_buf.clone(),
                             directory: canon,
                             file,
+                            file_stamp,
                             project,
                             linked: dir_linked,
                             is_system,
                         });
                     }
                     Ok(metadata) if metadata.file_type().is_symlink() => {
-                        if let Ok(file) = skill_path.canonicalize()
+                        if let Ok(file) = loc_buf.canonicalize()
                             && file.is_file()
                         {
+                            let file_stamp = stamp_path(&file);
+                            let mut canon = dir_canon.clone();
+                            canon.push(&name);
                             if let Some(watcher) = watcher.as_deref_mut() {
                                 watcher.watch(&canon);
                                 if let Some(parent) = file.parent() {
@@ -1925,6 +2759,7 @@ fn skill_files(
                                 }
                             }
                             let linked = dir_linked || canon.join("SKILL.md") != file;
+                            loc_buf.pop();
                             if is_agents_root && depth == 6 {
                                 managed.insert(
                                     name.to_string_lossy().into_owned(),
@@ -1932,37 +2767,46 @@ fn skill_files(
                                 );
                             }
                             files.push(DiscoveredSkill {
-                                location,
+                                location: loc_buf.clone(),
                                 directory: canon,
                                 file,
+                                file_stamp,
                                 project,
                                 linked,
                                 is_system,
                             });
                         } else if depth > 0 {
+                            loc_buf.pop();
+                            let mut canon = dir_canon.clone();
+                            canon.push(&name);
                             if let Some(watcher) = watcher.as_deref_mut() {
                                 watcher.watch(&canon);
                             }
-                            if let Ok(sub) = fs::read_dir(&location) {
-                                stack.push((location, canon, dir_linked, depth - 1, sub));
+                            if let Ok(sub) = fs::read_dir(&loc_buf) {
+                                stack.push((loc_buf.clone(), canon, dir_linked, depth - 1, sub));
                             }
                         }
                     }
                     _ if depth > 0 => {
+                        loc_buf.pop();
+                        let mut canon = dir_canon.clone();
+                        canon.push(&name);
                         if let Some(watcher) = watcher.as_deref_mut() {
                             watcher.watch(&canon);
                         }
-                        if let Ok(sub) = fs::read_dir(&location) {
-                            stack.push((location, canon, dir_linked, depth - 1, sub));
+                        if let Ok(sub) = fs::read_dir(&loc_buf) {
+                            stack.push((loc_buf.clone(), canon, dir_linked, depth - 1, sub));
                         }
                     }
                     _ => {}
                 }
             } else if file_type.is_none_or(|kind| kind.is_symlink()) {
-                if let Ok(file) = skill_path.canonicalize()
+                if let Ok(file) = loc_buf.canonicalize()
                     && file.is_file()
                 {
-                    if let Ok(canon) = location.canonicalize() {
+                    loc_buf.pop();
+                    if let Ok(canon) = loc_buf.canonicalize() {
+                        let file_stamp = stamp_path(&file);
                         if let Some(watcher) = watcher.as_deref_mut() {
                             watcher.watch(&canon);
                             if let Some(parent) = file.parent() {
@@ -1970,7 +2814,7 @@ fn skill_files(
                             }
                         }
                         let linked = file_type.is_some_and(|kind| kind.is_symlink())
-                            || absolute_location(&location).map_or(true, |path| path != canon)
+                            || absolute_location(&loc_buf).map_or(true, |path| path != canon)
                             || canon.join("SKILL.md") != file;
                         if is_agents_root && depth == 6 {
                             managed.insert(
@@ -1979,16 +2823,20 @@ fn skill_files(
                             );
                         }
                         files.push(DiscoveredSkill {
-                            location,
+                            location: loc_buf.clone(),
                             directory: canon,
                             file,
+                            file_stamp,
                             project,
                             linked,
                             is_system,
                         });
                     }
-                } else if let Some(link) = broken_link(&location) {
-                    inventory.broken_links.push(link);
+                } else {
+                    loc_buf.pop();
+                    if let Some(link) = broken_link(&loc_buf) {
+                        inventory.broken_links.push(link);
+                    }
                 }
             }
         }
@@ -2126,17 +2974,40 @@ fn valid_digest(value: &str) -> bool {
 }
 
 fn fetch_json(agent: &ureq::Agent, url: &str) -> Option<Value> {
-    let mut response = agent.get(url).call().ok()?;
+    let cached = with_cache(|cache| cache.etags.get(url).cloned());
+    let mut request = agent.get(url);
+    if let Some((etag, _)) = &cached {
+        request = request.header("If-None-Match", etag.as_str());
+    }
+    let mut response = request.call().ok()?;
+    let status = response.status().as_u16();
+    if status == 304 {
+        return cached.map(|(_, value)| value);
+    }
     if !response.status().is_success() {
         return None;
     }
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let bytes = response
         .body_mut()
         .with_config()
         .limit(12_000_000)
         .read_to_vec()
         .ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    if let Some(etag) = etag {
+        with_cache(|cache| {
+            if cache.etags.len() >= MAX_CACHED_ETAGS && !cache.etags.contains_key(url) {
+                cache.etags.clear();
+            }
+            cache.etags.insert(url.to_owned(), (etag, value.clone()));
+        });
+    }
+    Some(value)
 }
 
 fn tree_revision<'a>(tree: &'a Value, folder: &str) -> Option<&'a str> {
@@ -2184,10 +3055,69 @@ fn check_updates(skills: &mut [Skill]) {
         ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
+            .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(8)))
             .build(),
     );
-    let mut responses = HashMap::new();
+    let mut unique_urls: Vec<String> = Vec::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut push_url = |url: String| {
+        if seen_urls.insert(url.clone()) {
+            unique_urls.push(url);
+        }
+    };
+    for skill in skills.iter() {
+        let Some(source) = skill.source.as_ref() else {
+            continue;
+        };
+        match target(source) {
+            Some(Target::Github { endpoint, .. }) => push_url(endpoint),
+            Some(Target::Index { base, .. }) => {
+                let root = base.as_str().trim_end_matches('/');
+                push_url(format!("{root}/.well-known/agent-skills/index.json"));
+                push_url(format!("{root}/.well-known/skills/index.json"));
+            }
+            None => {}
+        }
+    }
+
+    let mut responses: HashMap<String, Option<Value>> = HashMap::with_capacity(unique_urls.len());
+    if unique_urls.len() <= 1 {
+        for url in unique_urls {
+            let value = fetch_json(&agent, &url);
+            responses.insert(url, value);
+        }
+    } else {
+        let next = AtomicUsize::new(0);
+        let threads = unique_urls.len().min(6);
+        let batches: Vec<Vec<(String, Option<Value>)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut out = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(url) = unique_urls.get(idx) else {
+                                break;
+                            };
+                            out.push((url.clone(), fetch_json(&agent, url)));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .collect()
+        });
+        for batch in batches {
+            for (url, value) in batch {
+                responses.insert(url, value);
+            }
+        }
+    }
+
     for skill in skills {
         let Some(source) = skill.source.as_ref() else {
             continue;
@@ -2200,15 +3130,13 @@ fn check_updates(skills: &mut [Skill]) {
                 endpoint,
                 folder,
                 installed,
-            } => {
-                let tree = responses
-                    .entry(endpoint.clone())
-                    .or_insert_with(|| fetch_json(&agent, &endpoint));
-                (
-                    tree.as_ref().and_then(|tree| tree_revision(tree, folder)),
-                    installed,
-                )
-            }
+            } => (
+                responses
+                    .get(&endpoint)
+                    .and_then(Option::as_ref)
+                    .and_then(|tree| tree_revision(tree, folder)),
+                installed,
+            ),
             Target::Index { base, installed } => {
                 let root = base.as_str().trim_end_matches('/');
                 let latest = [
@@ -2220,9 +3148,8 @@ fn check_updates(skills: &mut [Skill]) {
                     let endpoint = format!("{root}/{path}");
                     let url = Url::parse(&endpoint).ok()?;
                     responses
-                        .entry(endpoint.clone())
-                        .or_insert_with(|| fetch_json(&agent, &endpoint))
-                        .as_ref()
+                        .get(&endpoint)
+                        .and_then(Option::as_ref)
                         .and_then(|index| {
                             index_revision(index, &skill.name, &source.source_url, &url)
                         })
@@ -2494,5 +3421,145 @@ mod tests {
         assert!(seventh.skills.iter().any(|s| s.name == format!("{name}-broken")));
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scoped_inotify_update_reuses_watcher_and_handles_unrelated_and_copy_edits() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "tpui-skill-scoped-{}-{}",
+            std::process::id(),
+            nonce.as_nanos()
+        ));
+        let name = format!("tpui-scoped-{}", nonce.as_nanos());
+        let primary = root.join(".agents/skills").join(&name);
+        let copy1 = root.join(".claude/skills").join(&name);
+        let copy2 = root.join(".codex/skills").join(&name);
+        for dir in [&primary, &copy1, &copy2] {
+            fs::create_dir_all(dir.join("scripts")).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: v1\n---\n"),
+            )
+            .unwrap();
+            fs::write(dir.join("scripts/run"), "same").unwrap();
+        }
+        let solo = root.join(".cursor/skills/solo");
+        fs::create_dir_all(&solo).unwrap();
+        fs::write(solo.join("SKILL.md"), "---\nname: solo\n---\n").unwrap();
+        fs::write(solo.join("notes.txt"), "a").unwrap();
+
+        let first = scan(Some(&root));
+        assert_eq!(first.consolidations.len(), 2);
+        let fd_before = with_cache(|cache| {
+            cache
+                .scans
+                .iter()
+                .find(|entry| entry.key.workspace.as_deref() == Some(root.as_path()))
+                .unwrap()
+                .watcher
+                .fd
+        });
+
+        // Unrelated file edit inside non-duplicate skill keeps the same watcher fd.
+        fs::write(solo.join("notes.txt"), "b").unwrap();
+        let _ = scan(Some(&root));
+        let fd_after_unrelated = with_cache(|cache| {
+            cache
+                .scans
+                .iter()
+                .find(|entry| entry.key.workspace.as_deref() == Some(root.as_path()))
+                .unwrap()
+                .watcher
+                .fd
+        });
+        assert_eq!(fd_before, fd_after_unrelated);
+
+        // Editing SKILL.md description in place updates via scoped path without rebuilding fd.
+        let mut f = fs::OpenOptions::new().write(true).open(solo.join("SKILL.md")).unwrap();
+        use std::io::Write;
+        f.write_all(b"---\nname: solo\ndescription: updated\n---\n").unwrap();
+        drop(f);
+        let after_desc = scan(Some(&root));
+        let fd_after_desc = with_cache(|cache| {
+            cache
+                .scans
+                .iter()
+                .find(|entry| entry.key.workspace.as_deref() == Some(root.as_path()))
+                .unwrap()
+                .watcher
+                .fd
+        });
+        assert_eq!(fd_before, fd_after_desc);
+        assert_eq!(
+            after_desc
+                .skills
+                .iter()
+                .find(|s| s.directory == solo)
+                .unwrap()
+                .description,
+            "updated"
+        );
+
+        // Modifying one of two copies drops only that copy while keeping the other identical copy.
+        fs::write(copy2.join("scripts/run"), "diff").unwrap();
+        let after_copy = scan(Some(&root));
+        assert!(after_copy.consolidations.iter().any(|c| c.path == copy1 && c.target == primary));
+        assert!(!after_copy.consolidations.iter().any(|c| c.path == copy2));
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn inventory_stats_and_query_cache_avoid_rework() {
+        let mut lib = Library::default();
+        lib.inventory.skills = vec![
+            Skill {
+                name: "alpha".into(),
+                description: "First".into(),
+                version: String::new(),
+                file: "/a/SKILL.md".into(),
+                directory: "/a".into(),
+                locations: Vec::new(),
+                source: None,
+                status: Status::Update,
+                update: None,
+            },
+            Skill {
+                name: "alpha".into(),
+                description: "Duplicate".into(),
+                version: String::new(),
+                file: "/b/SKILL.md".into(),
+                directory: "/b".into(),
+                locations: Vec::new(),
+                source: None,
+                status: Status::Unavailable,
+                update: None,
+            },
+            Skill {
+                name: "beta".into(),
+                description: "Second".into(),
+                version: String::new(),
+                file: "/c/SKILL.md".into(),
+                directory: "/c".into(),
+                locations: Vec::new(),
+                source: None,
+                status: Status::Current,
+                update: None,
+            },
+        ];
+        lib.inventory.recompute_stats();
+        lib.rebuild_search_index();
+        assert_eq!(lib.inventory.unique_name_count, 2);
+        assert_eq!(lib.inventory.update_count(), 1);
+        assert_eq!(lib.inventory.unavailable_count, 1);
+        lib.query = "  DUPLICATE ".into();
+        let q = lib.query_lower().to_owned();
+        assert_eq!(q, "duplicate");
+        assert!(lib.search_haystack(1).contains(&q));
+        assert!(!lib.search_haystack(0).contains(&q));
     }
 }

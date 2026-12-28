@@ -29,10 +29,101 @@ const OPENAI_VOICES: &[&str] = &[
     "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer",
 ];
 
+struct RecommendedSetup {
+    scenario: &'static str,
+    summary: &'static str,
+    model_id: &'static str,
+    device: &'static str,
+}
+
+const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
+    RecommendedSetup {
+        scenario: "Best overall (GPU)",
+        summary: "Cohere 2.0 Nano · 14 languages, 0% WER in noise, ~225x RT on Vulkan/Metal/CUDA.",
+        model_id: "gguf-cohere-transcribe-2.0-nano-q8",
+        device: "gpu",
+    },
+    RecommendedSetup {
+        scenario: "Fastest English (GPU)",
+        summary: "Parakeet v2 (GGUF) · English, 0% WER down to -5 dB, ~245x RT, lowest RAM.",
+        model_id: "gguf-parakeet-tdt-0.6b-v2-q8",
+        device: "gpu",
+    },
+    RecommendedSetup {
+        scenario: "Best English (CPU only)",
+        summary: "Parakeet v2 (sherpa-onnx) · 0% WER in noise, ~11–14x RT on CPU without a GPU.",
+        model_id: "parakeet-tdt-0.6b-v2-int8",
+        device: "cpu",
+    },
+    RecommendedSetup {
+        scenario: "Fastest lightweight (CPU)",
+        summary: "Moonshine Streaming Medium · 296 MB, ~31 ms cold start, ~18x RT on CPU.",
+        model_id: "gguf-moonshine-streaming-medium-q8",
+        device: "cpu",
+    },
+    RecommendedSetup {
+        scenario: "European multilingual (CPU)",
+        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages with auto-detect, ~18x RT on CPU.",
+        model_id: "parakeet-tdt-0.6b-v3-int8",
+        device: "cpu",
+    },
+    RecommendedSetup {
+        scenario: "Multilingual streaming (40 locales)",
+        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5x faster than ONNX on CPU, GPU-ready.",
+        model_id: "gguf-nemotron-3.5-asr-streaming-0.6b-q8",
+        device: "auto",
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProviderChoice {
     Local,
     OpenAi,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RuntimeFilter {
+    #[default]
+    All,
+    SherpaOnnx,
+    TranscribeCpp,
+}
+
+impl RuntimeFilter {
+    fn matches(self, runtime: Option<&str>) -> bool {
+        let effective = runtime.unwrap_or("sherpa-onnx");
+        match self {
+            Self::All => true,
+            Self::SherpaOnnx => effective == "sherpa-onnx",
+            Self::TranscribeCpp => effective == "transcribe-cpp",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DeviceChoice {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+impl DeviceChoice {
+    fn from_opt(device: Option<&str>) -> Self {
+        match device.map(str::trim) {
+            Some("gpu") => Self::Gpu,
+            Some("cpu") => Self::Cpu,
+            _ => Self::Auto,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gpu => "gpu",
+            Self::Cpu => "cpu",
+        }
+    }
 }
 
 impl ProviderChoice {
@@ -68,6 +159,7 @@ pub struct VoiceDrafts {
     pub dictation: SiteDraft,
     pub voice_stt: SiteDraft,
     pub voice_tts: SiteDraft,
+    runtime_filter: RuntimeFilter,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -249,6 +341,22 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         match features.dictation.stt.provider.as_str() {
             "local" => {
                 row_rule(ui, p);
+                show_local_device_row(
+                    ui,
+                    p,
+                    "features.dictation.stt",
+                    &mut features.dictation.stt,
+                    &env_overrides,
+                    &mut out,
+                    |device| {
+                        json!({
+                            "features": {
+                                "dictation": { "stt": { "provider": "local", "device": device } }
+                            }
+                        })
+                    },
+                );
+                row_rule(ui, p);
                 show_local_language_row(
                     ui,
                     p,
@@ -297,10 +405,38 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
     if features.dictation.stt.provider == "local" {
         section_gap(ui);
         let model_env = env_overrides.get("features.dictation.stt.model");
+        let device_env = env_overrides.get("features.dictation.stt.device");
+        let saved_dictation_model = features.dictation.stt.model.clone();
+        let saved_dictation_device = features.dictation.stt.device.clone();
+        show_recommended_setups(
+            ui,
+            p,
+            saved_dictation_model.as_deref(),
+            saved_dictation_device.as_deref(),
+            model_env.is_some() || device_env.is_some(),
+            &models.models,
+            &mut out,
+            |model_id, device| {
+                features.dictation.stt.model = Some(model_id.to_owned());
+                features.dictation.stt.device = Some(device.to_owned());
+                json!({
+                    "features": {
+                        "dictation": {
+                            "stt": {
+                                "provider": "local",
+                                "model": model_id,
+                                "device": device
+                            }
+                        }
+                    }
+                })
+            },
+        );
+        section_gap(ui);
         let subtitle = model_env
-            .map(|v| format!("Locked by {v}. Models run locally via sherpa-onnx on CPU."))
+            .map(|v| format!("Locked by {v}. Choose between sherpa-onnx (CPU) and transcribe.cpp (GPU/CPU GGUF)."))
             .unwrap_or_else(|| {
-                "The model runs on the daemon. Choosing one that is not installed downloads it first."
+                "Choose between sherpa-onnx (ONNX/CPU) and transcribe.cpp (GGUF, Vulkan/Metal/CUDA GPU or CPU)."
                     .to_owned()
             });
         section_heading(ui, p, "Local transcription model", &subtitle);
@@ -311,6 +447,7 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
             "stt",
             saved_dictation_model.as_deref(),
             model_env.is_some(),
+            &mut drafts.runtime_filter,
             models,
             &mut out,
             |model_id| {
@@ -378,6 +515,22 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
                         json!({
                             "features": {
                                 "voiceMode": { "stt": { "provider": "local", "model": id } }
+                            }
+                        })
+                    },
+                );
+                row_rule(ui, p);
+                show_local_device_row(
+                    ui,
+                    p,
+                    "features.voiceMode.stt",
+                    &mut features.voice_mode.stt,
+                    &env_overrides,
+                    &mut out,
+                    |device| {
+                        json!({
+                            "features": {
+                                "voiceMode": { "stt": { "provider": "local", "device": device } }
                             }
                         })
                     },
@@ -549,6 +702,39 @@ fn show_tts_provider_row(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn show_local_device_row(
+    ui: &mut Ui,
+    p: &Palette,
+    site_path: &str,
+    stt: &mut SpeechSttSettings,
+    env_overrides: &BTreeMap<String, String>,
+    out: &mut VoiceOutcome,
+    build_patch: impl FnOnce(&str) -> Value,
+) {
+    let device_env = env_overrides.get(&format!("{site_path}.device"));
+    let hint = device_env
+        .map(|v| format!("Set by {v}"))
+        .unwrap_or_else(|| {
+            "Hardware backend for transcribe.cpp GGUF models (sherpa-onnx always runs on CPU)."
+                .to_owned()
+        });
+    setting_row(ui, p, "Compute device", &hint, |ui| {
+        ui.add_enabled_ui(device_env.is_none(), |ui| {
+            let current = DeviceChoice::from_opt(stt.device.as_deref());
+            let choices = [
+                (DeviceChoice::Auto, "Auto"),
+                (DeviceChoice::Gpu, "GPU"),
+                (DeviceChoice::Cpu, "CPU"),
+            ];
+            if let Some(next) = segmented_control(ui, p, &choices, current) {
+                stt.device = Some(next.as_str().to_owned());
+                out.daemon_patch = Some(build_patch(next.as_str()));
+            }
+        });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_local_language_row(
     ui: &mut Ui,
     p: &Palette,
@@ -588,24 +774,90 @@ fn show_local_language_row(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn show_recommended_setups(
+    ui: &mut Ui,
+    p: &Palette,
+    saved_model: Option<&str>,
+    saved_device: Option<&str>,
+    locked: bool,
+    models: &[LocalSpeechModel],
+    out: &mut VoiceOutcome,
+    mut on_apply: impl FnMut(&str, &str) -> Value,
+) {
+    let available: Vec<&RecommendedSetup> = RECOMMENDED_SETUPS
+        .iter()
+        .filter(|preset| models.iter().any(|m| m.kind == "stt" && m.id == preset.model_id))
+        .collect();
+    if available.is_empty() {
+        return;
+    }
+
+    let current_model = saved_model
+        .filter(|id| !id.is_empty())
+        .or_else(|| models.iter().find(|m| m.kind == "stt" && m.is_default).map(|m| m.id.as_str()));
+    let current_device = saved_device.filter(|d| !d.is_empty()).unwrap_or("auto");
+
+    section_heading(
+        ui,
+        p,
+        "Recommended setups",
+        "Benchmark-tested combinations of runtime, model, and compute device for common hosts.",
+    );
+    card(ui, p, |ui| {
+        for (index, preset) in available.iter().enumerate() {
+            if index > 0 {
+                row_rule(ui, p);
+            }
+            let model_matches = current_model == Some(preset.model_id);
+            let is_sherpa = !preset.model_id.starts_with("gguf-");
+            let active = model_matches && (is_sherpa || current_device == preset.device);
+            setting_row(ui, p, preset.scenario, preset.summary, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if active {
+                    badge(ui, p, Tone::Success, "Active");
+                } else {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        let resp = TextButton::new(ButtonKind::Secondary, "Apply").show(ui, p);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                !locked,
+                                format!("Apply {}", preset.scenario),
+                            )
+                        });
+                        if resp.clicked() {
+                            out.daemon_patch = Some(on_apply(preset.model_id, preset.device));
+                        }
+                    });
+                }
+            });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_local_model_catalog(
     ui: &mut Ui,
     p: &Palette,
     kind: &str,
     saved_model: Option<&str>,
     locked: bool,
+    filter: &mut RuntimeFilter,
     models: &VoiceModelsState,
     out: &mut VoiceOutcome,
     mut build_patch: impl FnMut(&str) -> Value,
 ) {
-    let kind_models: Vec<&LocalSpeechModel> = models
+    let all_kind_models: Vec<&LocalSpeechModel> = models
         .models
         .iter()
         .filter(|m| m.kind == kind)
         .collect();
+    let has_multiple_runtimes = all_kind_models
+        .iter()
+        .any(|m| m.runtime.as_deref() == Some("transcribe-cpp"));
 
     card(ui, p, |ui| {
-        if kind_models.is_empty() {
+        if all_kind_models.is_empty() {
             if let Some(err) = &models.error {
                 setting_row_with(
                     ui,
@@ -628,9 +880,35 @@ fn show_local_model_catalog(
             return;
         }
 
+        if has_multiple_runtimes {
+            setting_row(
+                ui,
+                p,
+                "Engine filter",
+                "Compare sherpa-onnx (ONNX) and transcribe.cpp (GGUF) models side by side.",
+                |ui| {
+                    let choices = [
+                        (RuntimeFilter::All, "All"),
+                        (RuntimeFilter::SherpaOnnx, "sherpa-onnx"),
+                        (RuntimeFilter::TranscribeCpp, "transcribe.cpp"),
+                    ];
+                    if let Some(next) = segmented_control(ui, p, &choices, *filter) {
+                        *filter = next;
+                    }
+                },
+            );
+            row_rule(ui, p);
+        }
+
+        let kind_models: Vec<&LocalSpeechModel> = all_kind_models
+            .iter()
+            .copied()
+            .filter(|m| filter.matches(m.runtime.as_deref()))
+            .collect();
+
         let selected_id = saved_model
             .filter(|id| !id.is_empty())
-            .or_else(|| kind_models.iter().find(|m| m.is_default).map(|m| m.id.as_str()));
+            .or_else(|| all_kind_models.iter().find(|m| m.is_default).map(|m| m.id.as_str()));
 
         for (index, model) in kind_models.iter().enumerate() {
             if index > 0 {
@@ -719,6 +997,14 @@ fn show_local_model_row(
             }
             if model.is_default {
                 badge(ui, p, Tone::Neutral, "Default");
+            }
+            if let Some(runtime) = model.runtime.as_deref() {
+                let tone = if runtime == "transcribe-cpp" {
+                    Tone::Info
+                } else {
+                    Tone::Neutral
+                };
+                badge(ui, p, tone, runtime);
             }
         })
         .response
@@ -1567,6 +1853,125 @@ mod tests {
                         "stt": {
                             "provider": "local",
                             "model": "whisper-base"
+                        }
+                    }
+                }
+            }))
+        );
+    }
+
+    #[test]
+    fn recommended_setup_applies_model_and_device() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = sample_config();
+        let mut models = sample_models();
+        models.models.push(LocalSpeechModel {
+            id: "gguf-cohere-transcribe-2.0-nano-q8".into(),
+            kind: "stt".into(),
+            runtime: Some("transcribe-cpp".into()),
+            label: "Cohere Transcribe 2.0 Nano (GGUF)".into(),
+            description: "450M multilingual model.".into(),
+            languages: vec!["en".into(), "ja".into()],
+            download_size_bytes: 527_797_280,
+            is_default: false,
+            in_use: false,
+            status: "installed".into(),
+            ..Default::default()
+        });
+        let mut drafts = VoiceDrafts::default();
+        let mut controls = Vec::new();
+        let mut time = 0.0;
+
+        let mut pass = |events: Vec<egui::Event>,
+                        config: &mut DaemonConfig,
+                        models: &mut VoiceModelsState,
+                        drafts: &mut VoiceDrafts,
+                        controls: &mut Vec<(String, Pos2)>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 2000.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut outcome = VoiceOutcome::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(680.0);
+                outcome = show(
+                    ui,
+                    &Palette::for_theme(ThemeKind::Light),
+                    VoiceView {
+                        connected: true,
+                        supported: true,
+                        config: Some(config),
+                        models,
+                        drafts,
+                    },
+                );
+            });
+            let update = output.platform_output.accesskit_update.take().expect("accesskit");
+            output.drop_without_applying_deltas();
+            controls.clear();
+            for (_, node) in &update.nodes {
+                if let Some(bounds) = node.bounds()
+                    && let Some(label) = node.label().or_else(|| node.value())
+                {
+                    let center =
+                        Pos2::new((bounds.x0 + bounds.x1) as f32, (bounds.y0 + bounds.y1) as f32)
+                            * 0.5;
+                    controls.push((label.to_owned(), center));
+                }
+            }
+            outcome
+        };
+
+        pass(Vec::new(), &mut config, &mut models, &mut drafts, &mut controls);
+        let pos = controls
+            .iter()
+            .find(|(label, _)| label == "Apply Best overall (GPU)")
+            .unwrap_or_else(|| panic!("no Apply Best overall (GPU) in {controls:?}"))
+            .1;
+        pass(
+            vec![egui::Event::PointerMoved(pos)],
+            &mut config,
+            &mut models,
+            &mut drafts,
+            &mut controls,
+        );
+        pass(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut models,
+            &mut drafts,
+            &mut controls,
+        );
+        let outcome = pass(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut models,
+            &mut drafts,
+            &mut controls,
+        );
+        assert_eq!(
+            outcome.daemon_patch,
+            Some(json!({
+                "features": {
+                    "dictation": {
+                        "stt": {
+                            "provider": "local",
+                            "model": "gguf-cohere-transcribe-2.0-nano-q8",
+                            "device": "gpu"
                         }
                     }
                 }

@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::slice;
+use std::sync::Once;
 
 type Raw = *mut c_void;
 
@@ -11,12 +12,43 @@ struct Writer {
 }
 
 type VisitCell = unsafe extern "C" fn(Raw, u16, u16, u32, u32, u8, *const u8, usize);
+type VisitImagePlacement = unsafe extern "C" fn(
+    Raw,
+    u32,
+    u64,
+    u8,
+    i32,
+    i32,
+    i32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+);
+type VisitImagePixels = unsafe extern "C" fn(Raw, u32, u32, u8, *const u8, usize);
+type AllocFn = unsafe extern "C" fn(Raw, usize) -> *mut u8;
+type PngDecodeFn = unsafe extern "C" fn(
+    *const u8,
+    usize,
+    *mut u32,
+    *mut u32,
+    Raw,
+    AllocFn,
+    *mut *mut u8,
+    *mut usize,
+) -> bool;
 
 unsafe extern "C" {
+    fn tpui_vt_set_png_decoder(decoder: Option<PngDecodeFn>);
     fn tpui_vt_new(cols: u16, rows: u16) -> Raw;
     fn tpui_vt_free(terminal: Raw);
     fn tpui_vt_set_colors(terminal: Raw, foreground: u32, background: u32, ansi: *const u32);
     fn tpui_vt_write(terminal: Raw, data: *const u8, len: usize);
+    fn tpui_vt_write_live(terminal: Raw, data: *const u8, len: usize, reply: Writer);
     fn tpui_vt_resize(
         terminal: Raw,
         cols: u16,
@@ -25,20 +57,32 @@ unsafe extern "C" {
         cell_height: u32,
     ) -> bool;
     fn tpui_vt_scroll(terminal: Raw, delta: i32);
+    fn tpui_vt_tick_animations(terminal: Raw, now_ms: u64) -> i64;
+    fn tpui_vt_kitty_image(
+        terminal: Raw,
+        image_id: u32,
+        visit: VisitImagePixels,
+        context: Raw,
+    ) -> bool;
     fn tpui_vt_render(
         terminal: Raw,
         visit: VisitCell,
-        context: Raw,
+        cell_context: Raw,
+        visit_image: VisitImagePlacement,
+        image_context: Raw,
         background: &mut u32,
         cursor_x: &mut i32,
         cursor_y: &mut i32,
         cursor_style: &mut u8,
+        kitty_storage_gen: &mut u64,
     ) -> bool;
     fn tpui_vt_select(terminal: Raw, x1: u16, y1: u16, x2: u16, y2: u16) -> bool;
     fn tpui_vt_clear_selection(terminal: Raw);
     fn tpui_vt_copy(terminal: Raw, writer: Writer) -> bool;
     fn tpui_vt_paste(terminal: Raw, data: *const u8, len: usize, writer: Writer) -> bool;
     fn tpui_vt_pointer(terminal: Raw) -> u8;
+    #[cfg(test)]
+    fn tpui_vt_kitty_flags(terminal: Raw) -> u8;
     fn tpui_vt_mouse(
         terminal: Raw,
         action: u8,
@@ -53,19 +97,69 @@ unsafe extern "C" {
     ) -> usize;
     fn tpui_vt_key(
         terminal: Raw,
-        key: u8,
-        mods: u8,
-        repeat: bool,
-        out: *mut u8,
-        cap: usize,
-    ) -> usize;
+        key: u16,
+        action: u8,
+        mods: u16,
+        consumed_mods: u16,
+        unshifted: u32,
+        utf8: *const u8,
+        utf8_len: usize,
+        output: Writer,
+    ) -> bool;
+}
+
+static PNG_DECODER_INIT: Once = Once::new();
+
+unsafe extern "C" fn decode_png(
+    data: *const u8,
+    len: usize,
+    out_width: *mut u32,
+    out_height: *mut u32,
+    alloc_ctx: Raw,
+    alloc: AllocFn,
+    out_pixels: *mut *mut u8,
+    out_len: *mut usize,
+) -> bool {
+    if data.is_null() || len == 0 {
+        return false;
+    }
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    let Ok(image) = image::load_from_memory_with_format(bytes, image::ImageFormat::Png) else {
+        return false;
+    };
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let raw = rgba.as_raw();
+    if width == 0 || height == 0 || raw.is_empty() {
+        return false;
+    }
+    let dst = unsafe { alloc(alloc_ctx, raw.len()) };
+    if dst.is_null() {
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(raw.as_ptr(), dst, raw.len());
+        *out_width = width;
+        *out_height = height;
+        *out_pixels = dst;
+        *out_len = raw.len();
+    }
+    true
+}
+
+fn ensure_png_decoder() {
+    PNG_DECODER_INIT.call_once(|| unsafe {
+        tpui_vt_set_png_decoder(Some(decode_png));
+    });
 }
 
 #[derive(Default)]
 pub struct Frame {
     pub cells: Vec<Cell>,
+    pub images: Vec<ImagePlacement>,
     pub background: u32,
     pub cursor: Option<(u16, u16, u8)>,
+    pub kitty_storage_gen: u64,
 }
 
 pub struct Cell {
@@ -75,6 +169,38 @@ pub struct Cell {
     pub background: u32,
     pub flags: u8,
     pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum ImageLayer {
+    BelowBackground = 0,
+    BelowText = 1,
+    AboveText = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImagePlacement {
+    pub image_id: u32,
+    pub generation: u64,
+    pub layer: ImageLayer,
+    pub z: i32,
+    pub col: i32,
+    pub row: i32,
+    pub offset_x: u32,
+    pub offset_y: u32,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub source_x: u32,
+    pub source_y: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+}
+
+pub struct KittyImagePixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// The colours a program gets when it does not name an RGB value, each as `0xRRGGBB`.
@@ -114,21 +240,184 @@ pub mod mouse_button {
     pub const WHEEL_DOWN: u8 = 5;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyAction {
+    Release = 0,
+    Press = 1,
+    Repeat = 2,
+}
+
+/// Modifier bitmask matching `GhosttyMods`.
+pub mod key_mods {
+    pub const SHIFT: u16 = 1 << 0;
+    pub const CTRL: u16 = 1 << 1;
+    pub const ALT: u16 = 1 << 2;
+    pub const SUPER: u16 = 1 << 3;
+}
+
+/// Bitmask matching `GhosttyKittyKeyFlags`.
+#[cfg(test)]
+pub mod kitty_flags {
+    pub const DISAMBIGUATE: u8 = 1 << 0;
+    pub const REPORT_EVENTS: u8 = 1 << 1;
+    pub const REPORT_ALTERNATES: u8 = 1 << 2;
+    pub const REPORT_ALL: u8 = 1 << 3;
+    pub const REPORT_ASSOCIATED: u8 = 1 << 4;
+}
+
+/// Stable physical key codes mapped to `GhosttyKey` in `native/ghostty/tpui.c`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum KeyCode {
+    Unidentified = 0,
+    Enter = 1,
+    Backspace = 2,
+    Tab = 3,
+    Escape = 4,
+    ArrowUp = 5,
+    ArrowDown = 6,
+    ArrowLeft = 7,
+    ArrowRight = 8,
+    Home = 9,
+    End = 10,
+    PageUp = 11,
+    PageDown = 12,
+    Insert = 13,
+    Delete = 14,
+    Space = 15,
+    Backquote = 16,
+    Minus = 17,
+    Equal = 18,
+    BracketLeft = 19,
+    BracketRight = 20,
+    Backslash = 21,
+    Semicolon = 22,
+    Quote = 23,
+    Comma = 24,
+    Period = 25,
+    Slash = 26,
+    IntlBackslash = 27,
+    ShiftLeft = 28,
+    ShiftRight = 29,
+    ControlLeft = 30,
+    ControlRight = 31,
+    AltLeft = 32,
+    AltRight = 33,
+    MetaLeft = 34,
+    MetaRight = 35,
+    CapsLock = 36,
+    NumLock = 37,
+    ScrollLock = 38,
+    PrintScreen = 39,
+    Pause = 40,
+    ContextMenu = 41,
+    A = 64,
+    B = 65,
+    C = 66,
+    D = 67,
+    E = 68,
+    F = 69,
+    G = 70,
+    H = 71,
+    I = 72,
+    J = 73,
+    K = 74,
+    L = 75,
+    M = 76,
+    N = 77,
+    O = 78,
+    P = 79,
+    Q = 80,
+    R = 81,
+    S = 82,
+    T = 83,
+    U = 84,
+    V = 85,
+    W = 86,
+    X = 87,
+    Y = 88,
+    Z = 89,
+    Digit0 = 96,
+    Digit1 = 97,
+    Digit2 = 98,
+    Digit3 = 99,
+    Digit4 = 100,
+    Digit5 = 101,
+    Digit6 = 102,
+    Digit7 = 103,
+    Digit8 = 104,
+    Digit9 = 105,
+    F1 = 112,
+    F2 = 113,
+    F3 = 114,
+    F4 = 115,
+    F5 = 116,
+    F6 = 117,
+    F7 = 118,
+    F8 = 119,
+    F9 = 120,
+    F10 = 121,
+    F11 = 122,
+    F12 = 123,
+    F13 = 124,
+    F14 = 125,
+    F15 = 126,
+    F16 = 127,
+    F17 = 128,
+    F18 = 129,
+    F19 = 130,
+    F20 = 131,
+    F21 = 132,
+    F22 = 133,
+    F23 = 134,
+    F24 = 135,
+    F25 = 136,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KeyInput<'a> {
+    pub key: KeyCode,
+    pub action: KeyAction,
+    pub mods: u16,
+    pub consumed_mods: u16,
+    pub unshifted: Option<char>,
+    pub text: &'a str,
+}
+
+impl Default for KeyInput<'_> {
+    fn default() -> Self {
+        Self {
+            key: KeyCode::Unidentified,
+            action: KeyAction::Press,
+            mods: 0,
+            consumed_mods: 0,
+            unshifted: None,
+            text: "",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Terminal {
     handle: NonNull<c_void>,
     colors: Option<Colors>,
     pub rows: u16,
     pub cols: u16,
+    cell_width: u32,
+    cell_height: u32,
 }
 
 impl Terminal {
     pub fn new(rows: u16, cols: u16) -> Option<Self> {
+        ensure_png_decoder();
         Some(Self {
             handle: NonNull::new(unsafe { tpui_vt_new(cols, rows) })?,
             colors: None,
             rows,
             cols,
+            cell_width: 8,
+            cell_height: 16,
         })
     }
 
@@ -145,10 +434,37 @@ impl Terminal {
         unsafe { tpui_vt_write(self.handle.as_ptr(), bytes.as_ptr(), bytes.len()) }
     }
 
+    /// Feeds live PTY output and returns any Kitty graphics APC replies to write back to the PTY.
+    pub fn write_live(&mut self, bytes: &[u8]) -> String {
+        let mut replies = Vec::new();
+        unsafe {
+            tpui_vt_write_live(
+                self.handle.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len(),
+                writer(&mut replies),
+            )
+        }
+        String::from_utf8_lossy(&replies).into_owned()
+    }
+
     pub fn resize(&mut self, rows: u16, cols: u16, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
         if unsafe { tpui_vt_resize(self.handle.as_ptr(), cols, rows, width, height) } {
             self.rows = rows;
             self.cols = cols;
+            self.cell_width = width;
+            self.cell_height = height;
+        }
+    }
+
+    /// Updates pixel cell dimensions for Kitty graphics without changing grid dimensions.
+    pub fn set_cell_size(&mut self, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if (self.cell_width, self.cell_height) != (width, height) {
+            self.resize(self.rows, self.cols, width, height);
         }
     }
 
@@ -156,8 +472,73 @@ impl Terminal {
         unsafe { tpui_vt_scroll(self.handle.as_ptr(), lines) }
     }
 
-    pub fn render(&mut self) -> Frame {
+    /// Advances playing Kitty graphics animations and returns the delay in ms until the next frame.
+    pub fn tick_animations(&mut self, now_ms: u64) -> Option<u64> {
+        let delay = unsafe { tpui_vt_tick_animations(self.handle.as_ptr(), now_ms) };
+        u64::try_from(delay).ok()
+    }
+
+    /// Reads the decoded RGBA pixels for a Kitty graphics image by ID.
+    pub fn kitty_image(&self, image_id: u32) -> Option<KittyImagePixels> {
         unsafe extern "C" fn visit(
+            context: Raw,
+            width: u32,
+            height: u32,
+            format: u8,
+            pixels: *const u8,
+            len: usize,
+        ) {
+            let slot = unsafe { &mut *context.cast::<Option<KittyImagePixels>>() };
+            let src = unsafe { slice::from_raw_parts(pixels, len) };
+            let pixel_count = (width as usize).saturating_mul(height as usize);
+            let rgba = match format {
+                // GHOSTTY_KITTY_IMAGE_FORMAT_RGB
+                0 if src.len() >= pixel_count.saturating_mul(3) => {
+                    let mut out = Vec::with_capacity(pixel_count * 4);
+                    for chunk in src[..pixel_count * 3].chunks_exact(3) {
+                        out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+                    }
+                    out
+                }
+                // GHOSTTY_KITTY_IMAGE_FORMAT_RGBA
+                1 if src.len() >= pixel_count.saturating_mul(4) => {
+                    src[..pixel_count * 4].to_vec()
+                }
+                // GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA
+                3 if src.len() >= pixel_count.saturating_mul(2) => {
+                    let mut out = Vec::with_capacity(pixel_count * 4);
+                    for chunk in src[..pixel_count * 2].chunks_exact(2) {
+                        out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
+                    }
+                    out
+                }
+                // GHOSTTY_KITTY_IMAGE_FORMAT_GRAY
+                4 if src.len() >= pixel_count => {
+                    let mut out = Vec::with_capacity(pixel_count * 4);
+                    for &g in &src[..pixel_count] {
+                        out.extend_from_slice(&[g, g, g, 255]);
+                    }
+                    out
+                }
+                _ => return,
+            };
+            *slot = Some(KittyImagePixels { width, height, rgba });
+        }
+
+        let mut out: Option<KittyImagePixels> = None;
+        unsafe {
+            tpui_vt_kitty_image(
+                self.handle.as_ptr(),
+                image_id,
+                visit,
+                (&mut out as *mut Option<KittyImagePixels>).cast(),
+            );
+        }
+        out
+    }
+
+    pub fn render(&mut self) -> Frame {
+        unsafe extern "C" fn visit_cell(
             context: Raw,
             x: u16,
             y: u16,
@@ -181,23 +562,68 @@ impl Terminal {
             });
         }
 
+        unsafe extern "C" fn visit_image(
+            context: Raw,
+            image_id: u32,
+            generation: u64,
+            layer: u8,
+            z: i32,
+            col: i32,
+            row: i32,
+            offset_x: u32,
+            offset_y: u32,
+            pixel_width: u32,
+            pixel_height: u32,
+            source_x: u32,
+            source_y: u32,
+            source_width: u32,
+            source_height: u32,
+        ) {
+            let images = unsafe { &mut *context.cast::<Vec<ImagePlacement>>() };
+            let layer = match layer {
+                0 => ImageLayer::BelowBackground,
+                1 => ImageLayer::BelowText,
+                _ => ImageLayer::AboveText,
+            };
+            images.push(ImagePlacement {
+                image_id,
+                generation,
+                layer,
+                z,
+                col,
+                row,
+                offset_x,
+                offset_y,
+                pixel_width,
+                pixel_height,
+                source_x,
+                source_y,
+                source_width,
+                source_height,
+            });
+        }
+
         let mut frame = Frame::default();
         let (mut x, mut y, mut style) = (-1, -1, 0);
         unsafe {
             tpui_vt_render(
                 self.handle.as_ptr(),
-                visit,
+                visit_cell,
                 (&mut frame.cells as *mut Vec<Cell>).cast(),
+                visit_image,
+                (&mut frame.images as *mut Vec<ImagePlacement>).cast(),
                 &mut frame.background,
                 &mut x,
                 &mut y,
                 &mut style,
+                &mut frame.kitty_storage_gen,
             );
         }
         frame.cursor = u16::try_from(x)
             .ok()
             .zip(u16::try_from(y).ok())
             .map(|(x, y)| (x, y, style));
+        frame.images.sort_by_key(|image| (image.layer, image.z));
         frame
     }
 
@@ -236,6 +662,11 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
+    pub fn kitty_flags(&self) -> u8 {
+        unsafe { tpui_vt_kitty_flags(self.handle.as_ptr()) }
+    }
+
     /// What a program that follows the mouse reads, empty when it does not ask for this event.
     pub fn mouse(&mut self, action: MouseAction, button: u8, mods: u8, (x, y): (u16, u16)) -> String {
         let mut bytes = [0; 64];
@@ -256,19 +687,27 @@ impl Terminal {
         String::from_utf8_lossy(&bytes[..len]).into_owned()
     }
 
-    pub fn key(&mut self, key: u8, mods: u8, repeat: bool) -> String {
-        let mut bytes = [0; 128];
-        let len = unsafe {
+    pub fn key(&mut self, input: KeyInput<'_>) -> String {
+        let mut bytes = Vec::new();
+        let (utf8_ptr, utf8_len) = if input.text.is_empty() {
+            (std::ptr::null(), 0)
+        } else {
+            (input.text.as_ptr(), input.text.len())
+        };
+        unsafe {
             tpui_vt_key(
                 self.handle.as_ptr(),
-                key,
-                mods,
-                repeat,
-                bytes.as_mut_ptr(),
-                bytes.len(),
-            )
-        };
-        String::from_utf8_lossy(&bytes[..len]).into_owned()
+                input.key as u16,
+                input.action as u8,
+                input.mods,
+                input.consumed_mods,
+                input.unshifted.map_or(0, u32::from),
+                utf8_ptr,
+                utf8_len,
+                writer(&mut bytes),
+            );
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 }
 
@@ -354,16 +793,195 @@ mod tests {
     #[test]
     fn ghostty_encodes_terminal_keys_and_bracketed_paste() {
         let mut terminal = Terminal::new(3, 20).unwrap();
-        assert_eq!(terminal.key(0, 0, false), "\r");
-        assert_eq!(terminal.key(b'c', 2, false), "\x03");
-        assert_eq!(terminal.key(4, 0, false), "\x1b[A");
+        assert_eq!(
+            terminal.key(KeyInput { key: KeyCode::Enter, ..Default::default() }),
+            "\r"
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::C,
+                mods: key_mods::CTRL,
+                unshifted: Some('c'),
+                text: "c",
+                ..Default::default()
+            }),
+            "\x03"
+        );
+        assert_eq!(
+            terminal.key(KeyInput { key: KeyCode::ArrowUp, ..Default::default() }),
+            "\x1b[A"
+        );
         terminal.write(b"\x1b[?1h\x1b[?2004h");
-        assert_eq!(terminal.key(4, 0, false), "\x1bOA");
+        assert_eq!(
+            terminal.key(KeyInput { key: KeyCode::ArrowUp, ..Default::default() }),
+            "\x1bOA"
+        );
         assert_eq!(
             terminal.paste("one\ntwo").as_deref(),
             Some("\x1b[200~one\ntwo\x1b[201~")
         );
         terminal.write(b"\x1b[?2004l");
         assert_eq!(terminal.paste("one\ntwo").as_deref(), Some("one\rtwo"));
+    }
+
+    #[test]
+    fn kitty_keyboard_protocol_disambiguates_events_alternates_and_text() {
+        let mut terminal = Terminal::new(3, 20).unwrap();
+        assert_eq!(terminal.kitty_flags(), 0);
+
+        // Push disambiguate + report events (1 | 2 = 3).
+        terminal.write(b"\x1b[>3u");
+        assert_eq!(terminal.kitty_flags(), kitty_flags::DISAMBIGUATE | kitty_flags::REPORT_EVENTS);
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::Enter,
+                mods: key_mods::SHIFT,
+                ..Default::default()
+            }),
+            "\x1b[13;2u"
+        );
+        assert_eq!(
+            terminal.key(KeyInput { key: KeyCode::Escape, ..Default::default() }),
+            "\x1b[27u"
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::BracketLeft,
+                mods: key_mods::CTRL,
+                unshifted: Some('['),
+                text: "[",
+                ..Default::default()
+            }),
+            "\x1b[91;5u"
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::A,
+                action: KeyAction::Repeat,
+                mods: key_mods::CTRL,
+                unshifted: Some('a'),
+                text: "a",
+                ..Default::default()
+            }),
+            "\x1b[97;5:2u"
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::A,
+                action: KeyAction::Release,
+                mods: key_mods::CTRL,
+                unshifted: Some('a'),
+                text: "a",
+                ..Default::default()
+            }),
+            "\x1b[97;5:3u"
+        );
+
+        // Push all flags (31): report all keys, alternates, associated text, events, disambiguate.
+        terminal.write(b"\x1b[>31u");
+        assert_eq!(
+            terminal.kitty_flags(),
+            kitty_flags::DISAMBIGUATE
+                | kitty_flags::REPORT_EVENTS
+                | kitty_flags::REPORT_ALTERNATES
+                | kitty_flags::REPORT_ALL
+                | kitty_flags::REPORT_ASSOCIATED
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::A,
+                mods: key_mods::SHIFT,
+                consumed_mods: key_mods::SHIFT,
+                unshifted: Some('a'),
+                text: "A",
+                ..Default::default()
+            }),
+            "\x1b[97:65;2;65u"
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::ShiftLeft,
+                mods: key_mods::SHIFT,
+                ..Default::default()
+            }),
+            "\x1b[57441;2u"
+        );
+
+        // Pop both stack entries back to legacy mode.
+        terminal.write(b"\x1b[<2u");
+        assert_eq!(terminal.kitty_flags(), 0);
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::Enter,
+                mods: key_mods::SHIFT,
+                ..Default::default()
+            }),
+            "\x1b[27;2;13~"
+        );
+        assert_eq!(
+            terminal.key(KeyInput {
+                key: KeyCode::Enter,
+                ..Default::default()
+            }),
+            "\r"
+        );
+    }
+
+    #[test]
+    fn kitty_graphics_decodes_png_raw_virtual_placeholders_and_replies() {
+        let mut terminal = Terminal::new(10, 40).unwrap();
+        terminal.resize(10, 40, 8, 16);
+
+        // Live write answers Kitty graphics query but does NOT echo DA1 or Kitty keyboard queries.
+        let reply = terminal.write_live(
+            b"\x1b[c\x1b[?u\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
+        );
+        assert_eq!(reply, "\x1b_Gi=31;OK\x1b\\");
+
+        // 1x1 PNG (RGBA) transmitted and displayed at cell (0, 0).
+        let png_cmd = concat!(
+            "\x1b_Ga=T,f=100,i=1,q=1;",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA",
+            "DUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+            "\x1b\\"
+        );
+        let reply = terminal.write_live(png_cmd.as_bytes());
+        assert_eq!(reply, "");
+        let img = terminal.kitty_image(1).expect("PNG should decode into RGBA storage");
+        assert_eq!((img.width, img.height), (1, 1));
+        assert_eq!(img.rgba.len(), 4);
+
+        // Virtual placement with Unicode placeholder cells (U+10EEEE) should render via images, not text.
+        let virtual_cmd = concat!(
+            "\x1b_Ga=T,U=1,f=32,i=3,s=1,v=1,c=2,r=1,q=2;AP8A/w==\x1b\\",
+            "\r\n\x1b[38;5;3m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}\x1b[39m"
+        );
+        terminal.write(virtual_cmd.as_bytes());
+        let frame = terminal.render();
+        assert!(frame.images.iter().any(|p| p.image_id == 1));
+        assert!(frame.images.iter().any(|p| p.image_id == 3));
+        assert!(
+            !frame.cells.iter().any(|cell| cell.text.contains('\u{10EEEE}')),
+            "placeholder cells should not render tofu glyphs"
+        );
+        let green = terminal.kitty_image(3).expect("RGBA image should be readable");
+        assert_eq!(green.rgba, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn kitty_graphics_animation_ticks_frames() {
+        let mut terminal = Terminal::new(5, 20).unwrap();
+        let cmds = concat!(
+            "\x1b_Ga=T,f=32,i=2,s=1,v=1,q=2;/wAA/w==\x1b\\",
+            "\x1b_Ga=f,f=32,i=2,s=1,v=1,z=40,q=2;AAD//w==\x1b\\",
+            "\x1b_Ga=a,i=2,r=1,z=30,q=2\x1b\\",
+            "\x1b_Ga=a,i=2,s=3,q=2\x1b\\"
+        );
+        terminal.write(cmds.as_bytes());
+        let delay = terminal.tick_animations(0).expect("animation should schedule next tick");
+        assert!(delay >= 8);
+        assert_eq!(terminal.kitty_image(2).unwrap().rgba, [255, 0, 0, 255]);
+        assert!(terminal.tick_animations(delay).is_some());
+        assert_eq!(terminal.kitty_image(2).unwrap().rgba, [0, 0, 255, 255]);
     }
 }
