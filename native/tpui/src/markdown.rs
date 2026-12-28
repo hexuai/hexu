@@ -485,7 +485,6 @@ enum OpenTail {
         fence_char: u8,
         fence_len: usize,
         body_start: usize,
-        trailing_newlines: usize,
     },
     Table {
         header_prefix: String,
@@ -579,8 +578,7 @@ impl CachedMarkdown {
             fence_char,
             fence_len,
             body_start,
-            trailing_newlines,
-        } = &mut self.open
+        } = self.open
         else {
             return false;
         };
@@ -588,12 +586,12 @@ impl CachedMarkdown {
         if delta.as_bytes().contains(&b'\r') {
             return false;
         }
-        let line_start = self.source[*body_start..self.parsed_len]
+        let line_start = self.source[body_start..self.parsed_len]
             .rfind('\n')
-            .map_or(*body_start, |i| *body_start + i + 1);
+            .map_or(body_start, |i| body_start + i + 1);
         let touched = &self.source[line_start..];
-        if touched.as_bytes().contains(fence_char)
-            && has_closing_fence_candidate(touched, *fence_char, *fence_len)
+        if touched.as_bytes().contains(&fence_char)
+            && has_closing_fence_candidate(touched, fence_char, fence_len)
         {
             return false;
         }
@@ -603,17 +601,12 @@ impl CachedMarkdown {
         let BlockKind::CodeBlock { code, .. } = &mut last_block.kind else {
             return false;
         };
-        let delta_trailing = delta.bytes().rev().take_while(|&b| b == b'\n').count();
-        if delta_trailing == delta.len() {
-            *trailing_newlines += delta.len();
-        } else {
-            if *trailing_newlines > 0 {
-                for _ in 0..*trailing_newlines {
-                    code.push('\n');
-                }
-            }
-            code.push_str(&delta[..delta.len() - delta_trailing]);
-            *trailing_newlines = delta_trailing;
+        let body = &self.source[body_start..];
+        let new_len = effective_fence_body_len(body);
+        if new_len < code.len() {
+            code.truncate(new_len);
+        } else if new_len > code.len() {
+            code.push_str(&body[code.len()..new_len]);
         }
         last_block.cache.grows = true;
         last_block.cache.galley_key = None;
@@ -668,7 +661,7 @@ impl CachedMarkdown {
             return false;
         }
         let mut parsed_blocks = parsed.blocks;
-        let mut first_block = parsed_blocks.remove(0);
+        let first_block = parsed_blocks.remove(0);
         let BlockKind::Table {
             rows: mut frag_rows,
             ..
@@ -757,7 +750,7 @@ impl CachedMarkdown {
                     let mut prefix_open = true;
                     for (new_row, old_row) in new_rows.iter_mut().zip(old_rows) {
                         let mut row_same = new_row.len() == old_row.len();
-                        for (new_cell, mut old_cell) in new_row.iter_mut().zip(old_row) {
+                        for (new_cell, old_cell) in new_row.iter_mut().zip(old_row) {
                             if new_cell.spans == old_cell.spans {
                                 new_cell.cache = std::mem::take(&mut old_cell.cache);
                                 new_cell.natural_width = old_cell.natural_width;
@@ -917,6 +910,27 @@ fn has_closing_fence_candidate(text: &str, fence_char: u8, fence_len: usize) -> 
     false
 }
 
+/// Effective length of an unclosed fenced code block body matching `pulldown_cmark` +
+/// `trim_end_matches('\n')`: `pulldown_cmark` holds back an incomplete trailing line consisting
+/// solely of 1..=3 ASCII spaces (potential closing-fence indentation) at EOF.
+fn effective_fence_body_len(body: &str) -> usize {
+    let bytes = body.as_bytes();
+    let line_start = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let last_line = &bytes[line_start..];
+    let mut end = if (1..=3).contains(&last_line.len()) && last_line.iter().all(|&b| b == b' ') {
+        line_start
+    } else {
+        bytes.len()
+    };
+    while end > 0 && bytes[end - 1] == b'\n' {
+        end -= 1;
+    }
+    end
+}
+
 fn rebase_open_tail(open: OpenTail, prefix_len: usize, tail_start: usize) -> OpenTail {
     match open {
         OpenTail::None => OpenTail::None,
@@ -924,12 +938,10 @@ fn rebase_open_tail(open: OpenTail, prefix_len: usize, tail_start: usize) -> Ope
             fence_char,
             fence_len,
             body_start,
-            trailing_newlines,
         } if body_start >= prefix_len => OpenTail::FencedCode {
             fence_char,
             fence_len,
             body_start: tail_start + (body_start - prefix_len),
-            trailing_newlines,
         },
         OpenTail::Table {
             header_prefix,
@@ -2198,6 +2210,7 @@ fn detect_open_tail(
     if let (BlockKind::CodeBlock { code, .. }, Some(start), Some(end)) =
         (&last.kind, top_fenced_start, top_fenced_end)
         && end == input.len()
+        && (start == 0 || input.as_bytes()[start - 1] == b'\n')
     {
         let slice = &input[start..];
         if let Some(nl) = slice.find('\n') {
@@ -2210,14 +2223,12 @@ fn detect_open_tail(
                     && !body.as_bytes().contains(&b'\r')
                     && !has_closing_fence_candidate(body, fence_char, fence_len)
                 {
-                    let trailing_newlines =
-                        body.bytes().rev().take_while(|&b| b == b'\n').count();
-                    if code.as_str() == &body[..body.len() - trailing_newlines] {
+                    let eff_len = effective_fence_body_len(body);
+                    if code.as_str() == &body[..eff_len] {
                         return OpenTail::FencedCode {
                             fence_char,
                             fence_len,
                             body_start: base_offset + start + nl + 1,
-                            trailing_newlines,
                         };
                     }
                 }
@@ -2235,6 +2246,7 @@ fn detect_open_tail(
         Some(end),
     ) = (&last.kind, top_table_start, top_table_settled, top_table_end)
         && end == input.len()
+        && (start == 0 || input.as_bytes()[start - 1] == b'\n')
         && settled_rows >= 2
         && settled_rows <= rows.len()
     {
