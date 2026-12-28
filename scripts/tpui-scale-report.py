@@ -6,6 +6,7 @@
 
 Build a binary with `cargo build --profile bench-fast --features bench` in native/tpui. Sizes that were not measured are
 projected if the model predicts the largest measured size from smaller ones, and are otherwise left out with the reason.
+Use --output-stem NAME to save or redraw a measured-only report under docs/NAME.{json,html}.
 """
 
 import argparse
@@ -13,9 +14,11 @@ import html
 import json
 import math
 import os
+import re
 import subprocess
 import tempfile
 import time
+from itertools import groupby
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +47,9 @@ TITLES = {
     "frame.long_turn": "Frame of a chat with one long turn",
     "frame.scroll": "Frame of a chat that scrolls",
     "frame.sidebar": "Frame with a long sidebar",
+    "frame.mention": "Frame with the mention picker open",
+    "frame.partial": "Frame with a partial agent-name match",
+    "frame.split_empty": "Frame with the split picker open and no query",
     "frame.board": "Frame of the task board",
     "compose.type": "Type a character into a message",
     "palette.idle": "Frame of the open palette",
@@ -55,6 +61,16 @@ METRICS = {
     "instructions": ("Instructions", "per operation, user space"),
     "allocs": ("Allocations", "per operation"),
     "peak_extra_bytes": ("Extra memory", "most bytes the case held beyond its input"),
+}
+MEASURED_METRICS = METRICS | {
+    "cpu_us": ("CPU time", "in microseconds per operation"),
+    "wall_us": ("Elapsed time", "in microseconds per operation"),
+    "cycles": ("CPU cycles", "per operation"),
+    "cache_misses": ("Cache misses", "per operation"),
+    "branch_misses": ("Branch misses", "per operation"),
+    "alloc_bytes": ("Allocated bytes", "per operation"),
+    "throughput": ("Throughput", "in operations per second, from median elapsed time"),
+    "speedup": ("Elapsed-time speedup", "as a multiple of the first run at the same size"),
 }
 KEPT = [
     "n", "unit", "ops", "samples", "instructions", "instructions_range", "cycles", "cache_misses", "branch_misses", "cpu_us",
@@ -140,6 +156,40 @@ def series(steps, metric, memory):
     return rows
 
 
+def measured_series(steps, metric):
+    by_size = {s["n"]: s for s in steps}
+    rows = []
+    for n in SIZES:
+        step = by_size.get(n)
+        if step is None:
+            rows.append((n, "N/A", None, "No benchmark step recorded at this size"))
+        elif step.get(metric) is not None:
+            rows.append((n, "M", step[metric], f"{step['samples']} samples"))
+        else:
+            reason = step.get("skipped") or {
+                "throughput": "Positive elapsed time required",
+                "speedup": "Positive elapsed times required for this run and the first run",
+                "cycles": "CPU cycle counter unavailable",
+                "cache_misses": "Cache miss counter unavailable",
+                "branch_misses": "Branch miss counter unavailable",
+            }.get(metric, "Metric unavailable in this sample")
+            rows.append((n, "N/A", None, reason))
+    return rows
+
+
+def add_elapsed_metrics(runs, cases):
+    for case in cases:
+        reference = {s["n"]: s.get("wall_us") for s in runs[0]["cases"].get(case, [])}
+        for run in runs:
+            for step in run["cases"].get(case, []):
+                elapsed = step.get("wall_us")
+                baseline = reference.get(step["n"])
+                if elapsed is not None and elapsed > 0:
+                    step["throughput"] = 1e6 / elapsed
+                    if baseline is not None and baseline > 0:
+                        step["speedup"] = baseline / elapsed
+
+
 def short(x):
     if x is None:
         return ""
@@ -153,9 +203,10 @@ def short(x):
 W, H, LEFT, RIGHT, TOP, BOTTOM = 400, 220, 44, 10, 10, 26
 
 
-def chart(case, rows_by_label, unit):
-    values = [y for rows in rows_by_label.values() for _, _, y, _ in rows if y]
-    low, high = math.floor(math.log10(min(values))), math.ceil(math.log10(max(values)))
+def chart(case, rows_by_label, unit, measured_only):
+    values = [y for rows in rows_by_label.values() for _, _, y, _ in rows if y is not None and y > 0]
+    low = math.floor(math.log10(min(values, default=1)))
+    high = math.ceil(math.log10(max(values, default=1)))
     high = max(high, low + 1)
     x_at = lambda n: LEFT + math.log10(n) / 11 * (W - LEFT - RIGHT)
     y_at = lambda y: TOP + (high - math.log10(max(y, 10.0**low))) / (high - low) * (H - TOP - BOTTOM)
@@ -171,7 +222,14 @@ def chart(case, rows_by_label, unit):
         known = [(x_at(n), y_at(y), status) for n, status, y, _ in rows if y is not None]
         measured = [(x, y) for x, y, status in known if status == "M"]
         projected = measured[-1:] + [(x, y) for x, y, status in known if status == "P"]
-        for points, kind in ((projected, "projected"), (measured, "measured")):
+        if measured_only:
+            lines = [
+                ([(x_at(n), y_at(y)) for n, _, y, _ in segment if y is not None], "measured")
+                for status, segment in groupby(rows, key=lambda row: row[1]) if status == "M"
+            ]
+        else:
+            lines = [(projected, "projected"), (measured, "measured")]
+        for points, kind in lines:
             if len(points) > 1:
                 path = "L".join(f"{x:.1f} {y:.1f}" for x, y in points)
                 out.append(f'<path class="s{i} {kind}" d="M{path}"/>')
@@ -184,44 +242,58 @@ def chart(case, rows_by_label, unit):
 
 def headline(case, metric, runs):
     """What changed at the largest size that the first and the last run share."""
-    first, last = (dict((s["n"], s) for s in run["cases"].get(case, []) if metric in s) for run in (runs[0], runs[-1]))
+    first, last = (dict((s["n"], s) for s in run["cases"].get(case, []) if s.get(metric) is not None) for run in (runs[0], runs[-1]))
     shared = sorted(set(first) & set(last))
     if not shared:
         return ""
     n = shared[-1]
     before, after = first[n][metric], last[n][metric]
+    if before == 0 or after == 0 or metric in ("throughput", "speedup"):
+        return f"{short(before)} → {short(after)} at {short(n)} {first[n]['unit']}"
     change = f"{before / after:.1f}× less" if before > after * 1.05 else f"{after / before:.2f}× as much" if after > before * 1.05 else "the same within 5 %"
     return f"{short(before)} → {short(after)} at {short(n)} {first[n]['unit']}, {change}"
 
 
-def page(report):
+def page(report, measured_only=False):
     runs, memory = report["runs"], report["memory_bytes"]
     labels = [run["label"] for run in runs]
     cases = list(dict.fromkeys(case for run in runs for case in run["cases"]))
+    metrics = MEASURED_METRICS if measured_only else METRICS
+    if measured_only:
+        add_elapsed_metrics(runs, cases)
     inputs, sections = [], []
-    for k, (metric, (name, about)) in enumerate(METRICS.items()):
+    for k, (metric, (name, about)) in enumerate(metrics.items()):
         inputs.append(f'<input type="radio" name="metric" id="m{k}"{" checked" if k == 0 else ""}><label for="m{k}">{name}</label>')
         cards = []
         for case in cases:
-            by_label = {run["label"]: series(run["cases"].get(case, []), metric, memory) for run in runs}
-            by_label = {label: rows for label, rows in by_label.items() if any(y for _, _, y, _ in rows)}
-            if len(by_label) < len(runs):
-                continue
-            unit = next(s["unit"] for run in runs for s in run["cases"][case])
+            if measured_only:
+                by_label = {run["label"]: measured_series(run["cases"].get(case, []), metric) for run in runs}
+            else:
+                by_label = {run["label"]: series(run["cases"].get(case, []), metric, memory) for run in runs}
+                by_label = {label: rows for label, rows in by_label.items() if any(y for _, _, y, _ in rows)}
+                if len(by_label) < len(runs):
+                    continue
+            unit = next(s["unit"] for run in runs for s in run["cases"].get(case, []))
             rows = "".join(
                 f"<tr><td>{short(n)}</td>" + "".join(f"<td>{status}</td><td>{short(y)}</td><td class=note>{html.escape(note)}</td>" for _, status, y, note in (r[i] for r in by_label.values())) + "</tr>"
                 for i, n in enumerate(SIZES)
             )
             head = "".join(f"<th colspan=3>{html.escape(label)}</th>" for label in by_label)
             cards.append(
-                f'<article><h2>{html.escape(TITLES.get(case, case))}</h2><p>{html.escape(headline(case, metric, runs))}</p>{chart(case, by_label, unit)}'
+                f'<article><h2>{html.escape(TITLES.get(case, case))}</h2><p>{html.escape(headline(case, metric, runs))}</p>{chart(case, by_label, unit, measured_only)}'
                 f'<details><summary>Table by number of {html.escape(unit)}</summary><div class=scroll><table><tr><th>Size</th>{head}</tr>{rows}</table></div></details></article>'
             )
         sections.append(f'<section id="s{k}"><p class="about">{name} {about}.</p><div class="cards">{"".join(cards)}</div></section>')
     legend = "".join(f'<span><i class="s{i}"></i>{html.escape(label)}</span>' for i, label in enumerate(labels))
     revisions = ", ".join(f'{html.escape(run["label"])} is {html.escape(run["revision"])}' for run in runs if run.get("revision"))
-    shows = "".join(f"#m{k}:checked~#s{k}{{display:block}}#m{k}:checked+label{{background:var(--chosen);color:var(--text)}}" for k in range(len(METRICS)))
+    shows = "".join(f"#m{k}:checked~#s{k}{{display:block}}#m{k}:checked+label{{background:var(--chosen);color:var(--text)}}" for k in range(len(metrics)))
     colors = "".join(f".s{i}{{--c:var(--series-{i + 1})}}" for i in range(len(runs)))
+    explanation = "A dot is a measured size (M). A gap is unavailable (N/A), with the reason in the table."
+    projection_legend = ""
+    if not measured_only:
+        explanation = ("A dot is a measured size (M). A dotted line is a projection (P) of a model that predicted the "
+                       "largest measured size to within 15 %. A size without either is not available (N/A), with the reason in the table.")
+        projection_legend = '<span><i class="dash"></i>Projected</span>'
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -244,8 +316,8 @@ path.measured,path.projected{{fill:none;stroke:var(--c);stroke-width:2;stroke-li
 details{{margin-top:6px;font-size:12px}}summary{{cursor:pointer;color:var(--quiet)}}.scroll{{overflow-x:auto}}table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}td,th{{padding:2px 8px 2px 0;text-align:left;white-space:nowrap}}.note{{color:var(--quiet)}}
 </style>
 <h1>How tpui scales</h1>
-<p class="intro">The cost of {len(cases)} operations for inputs from 1 to 100 billion items. A dot is a measured size (M). A dotted line is a projection (P) of a model that predicted the largest measured size to within 15 %. A size without either is not available (N/A), with the reason in the table. {revisions}. {html.escape(runs[-1]["cpu"])}, {html.escape(report["date"])}.</p>
-<div class="legend">{legend}<span><i class="dash"></i>Projected</span></div>
+<p class="intro">The cost of {len(cases)} operations for inputs from 1 to 100 billion items. {explanation} {revisions}. {html.escape(runs[-1]["cpu"])}, {html.escape(report["date"])}.</p>
+<div class="legend">{legend}{projection_legend}</div>
 {"".join(inputs)}
 {"".join(sections)}
 <script>
@@ -280,7 +352,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", nargs="+", metavar="LABEL[@REVISION]=BINARY", default=[], help="measure these binaries, the one to compare with first")
     ap.add_argument("--cases", nargs="+", default=GROUPS, help="benchmark groups, each a comma-separated list of case prefixes")
+    ap.add_argument("--output-stem", metavar="NAME", help="save or redraw a measured-only report as docs/NAME.{json,html}")
     args = ap.parse_args()
+    data, output = DATA, PAGE
+    if args.output_stem is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", args.output_stem):
+            ap.error("--output-stem must be a filename stem")
+        data = DATA.with_name(f"{args.output_stem}.json")
+        output = PAGE.with_name(f"{args.output_stem}.html")
     if args.run:
         runs = []
         for spec in args.run:
@@ -289,9 +368,9 @@ def main():
             runs.append(measure(label, binary, args.cases) | {"revision": revision})
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         report = {"date": time.strftime("%Y-%m-%d"), "memory_bytes": memory, "runs": runs}
-        DATA.write_text(json.dumps(report, separators=(",", ":")).replace('{"n"', '\n{"n"') + "\n")
-    PAGE.write_text(page(json.loads(DATA.read_text())))
-    print(f"wrote {PAGE.relative_to(ROOT)}")
+        data.write_text(json.dumps(report, separators=(",", ":")).replace('{"n"', '\n{"n"') + "\n")
+    output.write_text(page(json.loads(data.read_text()), measured_only=args.output_stem is not None))
+    print(f"wrote {output.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

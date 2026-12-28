@@ -575,6 +575,30 @@ pub fn run(only: &str) {
             app.frame(vec![egui::Event::PointerMoved(egui::pos2(500.0, 200.0 + 24.0 * i as f32))]);
         }
     });
+    for (case, draft) in [("frame.split_empty", ""), ("frame.mention", "@"), ("frame.partial", "@task")] {
+        bench.sweep(case, "agents", &TO_100K, |_| 4, |n| {
+            let mut app = App::with_workspaces(n);
+            app.state.select_agent("ag-0".into());
+            if draft.is_empty() {
+                use crate::tabs_layout::{SplitAxis, SplitLayout};
+                app.state.split_layout = Some(SplitLayout::new_split(Some("ag-0".into()), None, SplitAxis::Horizontal));
+            } else {
+                app.state.focus_composer = true;
+                app.settle();
+                app.frame(vec![egui::Event::Text(draft.into())]);
+            }
+            app.settle();
+            assert_eq!(app.state.listed_agent_ids.len(), n);
+            if !draft.is_empty() && n > 1 {
+                assert!(ui::completions::is_open(&app.ctx));
+            }
+            app
+        }, |app, _| {
+            for i in 0..4 {
+                app.frame(vec![egui::Event::PointerMoved(egui::pos2(500.0, 240.0 + i as f32))]);
+            }
+        });
+    }
     // A message of n characters is written.
     bench.sweep("compose.type", "characters", &[1, 10, 100, 1_000, 3_000], |n| n, |_| {
         let mut app = App::with_history(10);
