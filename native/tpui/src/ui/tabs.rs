@@ -501,7 +501,8 @@ pub fn show_tabs(
                             let is_active = selected.as_deref() == Some(id.as_str());
                             let in_split = state.is_split() && split_visible.contains(id);
                             let in_broadcast = state.broadcast.is_targeted(id);
-                            let visual_pos = visual_tabs.iter().position(|t| t == id).unwrap_or(0);
+                            let is_last = visual_tabs.last().is_some_and(|t| t == id)
+                                || visual_tabs.len() == 1;
                             let dragged_in_bar = bar_drag.as_ref().filter(|bd| {
                                 matches!(&bd.source, DragSource::Tab { id: did } if did == id)
                             });
@@ -517,7 +518,7 @@ pub fn show_tabs(
                                 group_id: group_id.as_deref(),
                                 group_color: *group_color,
                                 reveal: reveal && bar_drag.is_none(),
-                                is_last: visual_pos + 1 == visual_tabs.len(),
+                                is_last,
                                 is_only: visual_tabs.len() == 1,
                                 vertical: false,
                             };
