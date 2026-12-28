@@ -730,9 +730,10 @@ impl Scene<'_> {
             // Small lights show which way messages went.
             if link.kind == LinkKind::Wrote && (link.from.is_some() || is_focus) && self.graph.view.time.is_none() {
                 let lights = (1.0 + (count as f32).log2()).min(5.0) as u16;
-                let own = chance(link.to as u32 * 31 + link.from.map_or(0, |at| at as u32 + 1));
+                // Neither another agent nor one more message moves the lights that are there.
+                let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
                 for i in 0..lights {
-                    let way = (t * 0.16 + own + f32::from(i) / f32::from(lights)).fract();
+                    let way = (t * 0.16 + own + f32::from(i) * 0.618_034).fract();
                     if let Some(seen) = seen(way) {
                         let fade = (PI * way).sin().sqrt();
                         let tint = start.lerp_to_gamma(end, way).lerp_to_gamma(Color32::WHITE, 0.4);

@@ -4202,10 +4202,7 @@ impl AppState {
                         if snap.archived_at.is_some() {
                             continue;
                         }
-                        let mut entry = AgentEntry::from_snapshot(snap, proj);
-                        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
-                            entry.project_label = custom.to_owned();
-                        }
+                        let entry = self.agent_entry(snap, proj);
                         self.agents.insert(entry.snapshot.id.clone(), entry);
                     }
                     if self.yolo_mode {
@@ -4229,14 +4226,7 @@ impl AppState {
                 }
                 DaemonEvent::HistoryRead { agent_id, read } => self.graph.learn(agent_id, read),
                 DaemonEvent::ArchivedAgentsListed(list) => {
-                    let entry = |(snap, proj)| {
-                        let mut entry = AgentEntry::from_snapshot(snap, proj);
-                        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
-                            entry.project_label = custom.to_owned();
-                        }
-                        entry
-                    };
-                    let list: Vec<_> = list.into_iter().map(entry).collect();
+                    let list: Vec<_> = list.into_iter().map(|(snap, proj)| self.agent_entry(snap, proj)).collect();
                     self.graph.add_archived(list);
                 }
                 DaemonEvent::AgentFastDelta(delta) => {
@@ -4248,7 +4238,7 @@ impl AppState {
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
-                        self.agents.insert(id, AgentEntry::from_snapshot(snap, None));
+                        self.agents.insert(id, self.agent_entry(snap, None));
                     }
                     agents_dirty = true;
                 }
@@ -4280,7 +4270,7 @@ impl AppState {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
-                        self.agents.insert(id, AgentEntry::from_snapshot(snap, proj));
+                        self.agents.insert(id, self.agent_entry(snap, proj));
                     }
                     agents_dirty = true;
                 }
@@ -4323,10 +4313,7 @@ impl AppState {
                                 }
                                 note_status(&snap, previous.agent_status());
                             }
-                            let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
-                            if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
-                                entry.project_label = custom.to_owned();
-                            }
+                            let entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
                             self.agents.insert(id.clone(), entry);
                             if self.yolo_mode {
@@ -4381,7 +4368,7 @@ impl AppState {
                             crate::arena::prefer_create_snapshot(&entry.snapshot, &snapshot)
                         }) {
                             let project = previous.and_then(|entry| entry.project.clone());
-                            self.agents.insert(id, AgentEntry::from_snapshot(snapshot, project));
+                            self.agents.insert(id, self.agent_entry(snapshot, project));
                             agents_dirty = true;
                         }
                     }
@@ -4845,7 +4832,7 @@ impl AppState {
                         self.projects.insert(prj.project_id.clone(), prj);
                     }
                     // Apply custom project names to already-loaded agents!
-                    for entry in self.agents.values_mut() {
+                    for entry in self.agents.values_mut().chain(self.graph.archived.values_mut()) {
                         let cwd = entry.snapshot.cwd.trim_end_matches('/');
                         if let Some(pid) = self.project_by_root.get(cwd)
                             && let Some(prj) = self.projects.get(pid)
@@ -6344,10 +6331,7 @@ impl AppState {
         }
         note_status(&snap, previous.agent_status());
         let created_changed = snap.created_at != old_created;
-        let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
-        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
-            entry.project_label = custom.to_owned();
-        }
+        let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
         let new_is_running = entry.snapshot.is_running();
         self.agents.insert(id.clone(), entry);
@@ -6709,6 +6693,15 @@ impl AppState {
         }
         self.agents_version = self.agents_version.wrapping_add(1);
         self.sidebar_tree.mark_dirty();
+    }
+
+    /// An agent under the name its project has here, which can differ from that of its folder.
+    fn agent_entry(&self, snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> AgentEntry {
+        let mut entry = AgentEntry::from_snapshot(snapshot, project);
+        if let Some(name) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
+            entry.project_label = name.to_owned();
+        }
+        entry
     }
 
     pub fn custom_project_name_for_cwd(&self, cwd: &str) -> Option<&str> {
@@ -8548,7 +8541,7 @@ impl AppState {
     /// If only the first message failed, keep it in the new agent's chat for retry.
     fn accept_new_agent(&mut self, agent: AgentSnapshot, error: Option<String>) -> String {
         let id = agent.id.clone();
-        self.agents.insert(id.clone(), AgentEntry::from_snapshot(agent, None));
+        self.agents.insert(id.clone(), self.agent_entry(agent, None));
         if self.yolo_mode {
             self.auto_approve_agent_permissions(&id);
         }
@@ -11390,6 +11383,36 @@ mod tests {
         assert_eq!(state.new_workspace.prompt, "");
         assert!(state.new_workspace_images.is_empty());
         assert!(state.pasted_images.is_empty());
+    }
+
+    #[test]
+    fn an_agent_has_the_name_of_its_project_however_it_arrives() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let snap = |id: &str| crate::protocol::AgentSnapshot { id: id.into(), cwd: "/work/app".into(), ..Default::default() };
+        let project = ProjectDescriptor {
+            project_id: "p".into(),
+            project_display_name: "me/app".into(),
+            project_root_path: "/work/app".into(),
+            ..Default::default()
+        };
+        tx.send(DaemonEvent::ArchivedAgentsListed(vec![(snap("old"), None)])).unwrap();
+        tx.send(DaemonEvent::ProjectsListed(vec![project])).unwrap();
+        tx.send(DaemonEvent::AgentUpsert(snap("told"), None)).unwrap();
+        tx.send(DaemonEvent::AgentCreated { agent: snap("made"), error: None }).unwrap();
+        state.drain_daemon_events(&ctx);
+        for entry in [&state.agents["told"], &state.agents["made"], &state.graph.archived["old"]] {
+            assert_eq!(entry.project_label, "me/app", "{}", entry.snapshot.id);
+        }
     }
 
     #[test]

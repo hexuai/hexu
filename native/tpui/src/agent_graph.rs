@@ -26,6 +26,10 @@ pub const BUCKETS: usize = 160;
 const REST: f32 = 0.02;
 /// At most this many steps push overlapping agents apart after a change.
 const SPREAD_STEPS: u16 = 200;
+/// The layout leaves every agent room for this many entries, so that short histories grow in place.
+const ROOM_ENTRIES: u64 = 1000;
+/// How fast agents and projects follow the layout.
+const FOLLOW: f32 = 3.2;
 
 /// The tool calls that the daemon writes when a watched agent changes. They name it by title.
 const REPORTS: [&str; 4] =
@@ -442,6 +446,10 @@ impl AgentGraph {
 pub struct System {
     pub name: String,
     pub color: Color32,
+    /// Where the layout has it, and its reach there. Without agents it has no reach.
+    place: Vec3,
+    reach: f32,
+    /// Where it is drawn. Follows `place` and `reach`.
     pub at: Vec3,
     pub radius: f32,
     pub members: usize,
@@ -493,6 +501,16 @@ impl Body {
             return self.entries.unwrap_or(0) as f32;
         }
         self.growth[..end].last().map_or(0.0, |&(_, count)| count as f32)
+    }
+
+    /// How far it reaches from the middle of its system.
+    fn reach(&self) -> f32 {
+        flat(self.place).length() + self.room()
+    }
+
+    /// Its radius for the layout.
+    fn room(&self) -> f32 {
+        radius_of(self.entries.unwrap_or(0).max(ROOM_ENTRIES) as f32)
     }
 
     /// Whether something was written to its history in the `window` seconds before `time`.
@@ -674,10 +692,9 @@ impl Galaxy {
             key(a).cmp(&key(b))
         });
         let count = self.bodies.len();
-        // One agent more or a longer history must not move the others, so only many arrange all anew.
-        let many = (count / 10).max(4);
-        let is_loading = self.bodies.iter().filter(|b| b.entries.is_none()).count() > many;
-        let is_filling = count == 0 || listed.len() > count + many;
+        let known_systems = self.systems.len();
+        // Those in place stay there. Only a galaxy that is mostly new is arranged as a whole.
+        let is_filling = count * 4 < listed.len();
         for entry in listed {
             let snap = &entry.snapshot;
             let system = *systems.entry(entry.project_label.clone()).or_insert_with(|| {
@@ -689,8 +706,10 @@ impl Galaxy {
                 self.systems.push(System {
                     name: entry.project_label.clone(),
                     color: glowing(entry.identity().0),
-                    at: Vec3::new(turn.cos() * out, lift, turn.sin() * out),
-                    radius: 20.0,
+                    place: Vec3::new(turn.cos() * out, lift, turn.sin() * out),
+                    reach: 0.0,
+                    at: Vec3::default(),
+                    radius: 0.0,
                     members: 0,
                 });
                 at
@@ -702,17 +721,25 @@ impl Galaxy {
             let used = usage.and_then(|u| u.context_window_used_tokens);
             let read = histories.get(&snap.id).map(|history| &history.read);
             let at = *self.index.entry(snap.id.clone()).or_insert(self.bodies.len());
-            if at == self.bodies.len() {
-                let seed = seed_of(&snap.id);
+            let is_new = at == self.bodies.len();
+            let seed = seed_of(&snap.id);
+            let parent = crate::subagents::parent_id(snap).and_then(|id| self.index.get(id));
+            let parent = parent.and_then(|at| self.bodies.get(*at));
+            let place = if !is_new && self.bodies[at].system == system {
+                self.bodies[at].place
+            } else {
                 let turn = chance(seed) * std::f32::consts::TAU;
-                let place = if is_filling {
+                if is_filling {
                     let out = 12.0 + 40.0 * chance(seed ^ 0x51);
                     Vec3::new(turn.cos() * out, 0.0, turn.sin() * out)
                 } else {
-                    let parent = crate::subagents::parent_id(snap).and_then(|id| self.index.get(id));
-                    let parent = parent.and_then(|at| self.bodies.get(*at)).filter(|b| b.system == system);
-                    self.free_place(system, parent.map_or(Vec3::default(), |b| b.place), turn)
-                };
+                    let near = parent.filter(|b| b.system == system).map_or(Vec3::default(), |b| b.place);
+                    self.free_place(system, near, turn)
+                }
+            };
+            if is_new {
+                // They all fly out from the user, and later ones from the agent that started them.
+                let from = parent.filter(|_| !is_filling).map_or(Vec3::default(), |b| b.at);
                 self.bodies.push(Body {
                     id: snap.id.clone(),
                     title: String::new(),
@@ -730,8 +757,7 @@ impl Galaxy {
                     seed,
                     depth: 0,
                     place,
-                    // They all fly out from the user.
-                    at: Vec3::default(),
+                    at: from,
                     radius: 0.0,
                     heat: 0.0,
                     presence: 0.0,
@@ -741,7 +767,7 @@ impl Galaxy {
             let body = &mut self.bodies[at];
             snap.display_title().clone_into(&mut body.title);
             snap.provider.clone_into(&mut body.provider);
-            body.system = system;
+            (body.system, body.place) = (system, place);
             body.status = snap.agent_status();
             body.archived = snap.archived_at.is_some();
             body.entries = read.map(|read| read.entries);
@@ -758,30 +784,31 @@ impl Galaxy {
         self.measure_activity();
         if is_filling {
             self.energy = 1.0;
-        } else if is_loading {
-            self.energy = self.energy.max(0.4);
+        } else {
+            self.place_systems(known_systems);
         }
         self.crowded = SPREAD_STEPS;
     }
 
     /// The place closest to `near` where a new agent of `system` overlaps none, searched from `turn` on.
     fn free_place(&self, system: usize, near: Vec3, turn: f32) -> Vec3 {
-        // Leaves room for a history to start with.
-        let own = radius_of(1000.0) + 9.0;
-        let taken: Vec<(Vec3, f32)> = self.bodies.iter()
-            .filter(|b| b.system == system)
-            .map(|b| (b.place, radius_of(b.entries.unwrap_or(0) as f32) + own))
-            .collect();
-        let mut out = 0.0;
-        loop {
-            for step in 0..16_u8 {
-                let turn = turn + f32::from(step) * std::f32::consts::TAU / 16.0;
-                let at = flat(near) + Vec3::new(turn.cos() * out, 0.0, turn.sin() * out);
-                if taken.iter().all(|(place, gap)| flat(*place - at).length() >= *gap) {
-                    return at;
-                }
-            }
-            out += 6.0;
+        let own = radius_of(ROOM_ENTRIES as f32) + 9.0;
+        let taken: Vec<(Vec3, f32)> =
+            self.bodies.iter().filter(|b| b.system == system).map(|b| (b.place, b.room() + own)).collect();
+        free_spot(&taken, near, turn)
+    }
+
+    /// Gives the systems from `first` on a free place, those before them stay where they are.
+    fn place_systems(&mut self, first: usize) {
+        for at in first..self.systems.len() {
+            let own = self.bodies.iter().filter(|b| b.system == at).map(Body::reach).fold(10.0, f32::max) + 12.0;
+            let mut taken: Vec<(Vec3, f32)> =
+                self.systems[..at].iter().filter(|s| s.reach > 0.0).map(|s| (s.place, s.reach + own + 26.0)).collect();
+            taken.push((Vec3::default(), own + CORE_RADIUS));
+            let system = &mut self.systems[at];
+            let spot = free_spot(&taken, Vec3::default(), system.place.z.atan2(system.place.x));
+            (system.place.x, system.place.z, system.reach) = (spot.x, spot.z, own);
+            system.at = system.place;
         }
     }
 
@@ -944,13 +971,16 @@ impl Galaxy {
         if let Some(at) = time {
             self.flights.retain(|flight| flight.launched <= at);
         }
+        let follow = ease(FOLLOW);
         for system in &mut self.systems {
             system.members = 0;
+            system.at = system.at.lerp(system.place, follow);
+            system.radius += (system.reach - system.radius) * follow;
         }
         let window = ((self.span.1 - self.span.0) / 150).max(60);
         for body in &mut self.bodies {
-            let home = self.systems[body.system].at;
-            body.at = body.at.lerp(home + body.place, ease(3.2));
+            let home = self.systems[body.system].place;
+            body.at = body.at.lerp(home + body.place, follow);
             let (entries, here, works) = match time {
                 None => (
                     body.entries.unwrap_or(0) as f32,
@@ -1006,7 +1036,7 @@ impl Galaxy {
         let mut overlap = 0.0_f32;
         let mut sizes = std::mem::take(&mut self.settle_sizes);
         sizes.clear();
-        sizes.extend(self.bodies.iter().map(|b| radius_of(b.entries.unwrap_or(0) as f32)));
+        sizes.extend(self.bodies.iter().map(Body::room));
         for body in &mut self.bodies {
             body.place = body.place * (1.0 - pull);
         }
@@ -1047,38 +1077,47 @@ impl Galaxy {
                     }
                 }
             }
-            let reach = |at: &usize| flat(self.bodies[*at].place).length() + sizes[*at];
-            system.radius = sys_members.iter().map(reach).fold(10.0, f32::max) + 12.0;
+            let reach = sys_members.iter().map(|at| self.bodies[*at].reach()).fold(10.0, f32::max) + 12.0;
+            system.reach = if sys_members.is_empty() {
+                0.0
+            } else if self.energy > 0.0 {
+                reach
+            } else {
+                // One that shrank and grew again would push the others back and forth.
+                reach.max(system.reach)
+            };
         }
         self.settle_sizes = sizes;
         self.settle_members = members;
         for body in &mut self.bodies {
-            let spread = (chance(body.seed ^ 0x77) - 0.5) * self.systems[body.system].radius * 0.5;
+            let spread = (chance(body.seed ^ 0x77) - 0.5) * self.systems[body.system].reach * 0.5;
             body.place.y = spread - f32::from(body.depth) * 24.0;
         }
         for system in &mut self.systems {
-            (system.at.x, system.at.z) = (system.at.x * (1.0 - pull), system.at.z * (1.0 - pull));
+            let place = &mut system.place;
+            (place.x, place.z) = (place.x * (1.0 - pull), place.z * (1.0 - pull));
         }
+        let used: Vec<usize> = (0..self.systems.len()).filter(|at| self.systems[*at].reach > 0.0).collect();
         for _ in 0..2 {
-            for a in 0..self.systems.len() {
-                for b in a + 1..self.systems.len() {
-                    let gap = self.systems[a].radius + self.systems[b].radius + 26.0;
-                    let way = flat(self.systems[b].at - self.systems[a].at);
+            for (i, &a) in used.iter().enumerate() {
+                for &b in &used[i + 1..] {
+                    let gap = self.systems[a].reach + self.systems[b].reach + 26.0;
+                    let way = flat(self.systems[b].place - self.systems[a].place);
                     let far_sq = way.x * way.x + way.z * way.z;
                     if far_sq < gap * gap {
                         let far = far_sq.sqrt();
                         overlap = overlap.max(gap - far);
                         let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
                         let push = way * ((gap - far) * 0.5);
-                        self.systems[a].at = self.systems[a].at - push;
-                        self.systems[b].at = self.systems[b].at + push;
+                        self.systems[a].place = self.systems[a].place - push;
+                        self.systems[b].place = self.systems[b].place + push;
                     }
                 }
                 let system = &mut self.systems[a];
-                let (out, least) = (flat(system.at).length().max(0.01), system.radius + CORE_RADIUS);
+                let (out, least) = (flat(system.place).length().max(0.01), system.reach + CORE_RADIUS);
                 if out < least {
-                    system.at.x *= least / out;
-                    system.at.z *= least / out;
+                    system.place.x *= least / out;
+                    system.place.z *= least / out;
                 }
             }
         }
@@ -1108,6 +1147,21 @@ impl Galaxy {
             (link.to == at || link.from == Some(at)) && link.count_at(time) > 0
         });
         ends.flat_map(|link| [Some(link.to), link.from]).flatten().chain([at]).collect()
+    }
+}
+
+/// The point closest to `near` that keeps its distance to every `taken` one, searched from `turn` on.
+fn free_spot(taken: &[(Vec3, f32)], near: Vec3, turn: f32) -> Vec3 {
+    let mut out = 0.0;
+    loop {
+        for step in 0..16_u8 {
+            let turn = turn + f32::from(step) * std::f32::consts::TAU / 16.0;
+            let at = flat(near) + Vec3::new(turn.cos() * out, 0.0, turn.sin() * out);
+            if taken.iter().all(|(place, gap)| flat(*place - at).length() >= *gap) {
+                return at;
+            }
+        }
+        out += 6.0;
     }
 }
 
@@ -1637,6 +1691,7 @@ mod tests {
             assert!(flat(body.place - place).length() >= gap, "{} is in the way", body.id);
         }
         assert!(flat(galaxy.bodies[parent].place - place).length() < 120.0);
+        assert_eq!(galaxy.bodies[new].at, galaxy.bodies[parent].at, "it comes from its parent");
         let before: Vec<(Vec3, Vec3)> = galaxy.bodies.iter().map(|b| (flat(b.place), b.at)).collect();
         // Its project may need more room, so whole projects slide, straight to where they stay.
         for (at, way) in travelled(galaxy, 240).into_iter().enumerate() {
@@ -1644,5 +1699,43 @@ mod tests {
             assert!((flat(body.place) - before[at].0).length() < 0.1, "{} lost its place", body.id);
             assert!(way < (body.at - before[at].1).length() + 0.5, "{} took a detour of {way}", body.id);
         }
+    }
+
+    #[test]
+    fn reading_the_histories_moves_agents_straight_to_where_they_stay() {
+        let (agents, read) = families();
+        let mut graph = AgentGraph::default();
+        graph.sync(&agents);
+        travelled(&mut graph.galaxy, 240);
+        let start: Vec<Vec3> = graph.galaxy.bodies.iter().map(|b| b.at).collect();
+        let mut path = 0.0;
+        for ids in read.galaxy.bodies.chunks(3) {
+            for body in ids {
+                graph.learn(body.id.clone(), Some(HistoryRead { entries: body.entries.unwrap(), ..Default::default() }));
+            }
+            graph.sync(&agents);
+            for _ in 0..6 {
+                let before: Vec<Vec3> = graph.galaxy.bodies.iter().map(|b| b.at).collect();
+                graph.galaxy.advance(1.0 / 60.0, None);
+                path += graph.galaxy.bodies.iter().zip(before).map(|(b, before)| (b.at - before).length()).sum::<f32>();
+            }
+        }
+        path += travelled(&mut graph.galaxy, 240).iter().sum::<f32>();
+        let net: f32 = graph.galaxy.bodies.iter().zip(start).map(|(b, start)| (b.at - start).length()).sum();
+        assert!(path < net * 1.5, "{path} to get {net} away");
+    }
+
+    #[test]
+    fn an_agent_that_changes_its_project_moves_alone() {
+        let (mut all, mut graph) = families();
+        let at = graph.galaxy.find("agent-1").unwrap();
+        let before: Vec<Vec3> = graph.galaxy.bodies.iter().map(|b| b.at).collect();
+        let entry = all.get_mut("agent-1").unwrap();
+        (entry.project_label, entry.updated_secs) = ("new-project".into(), Some(1));
+        graph.sync(&all);
+        assert_eq!(graph.galaxy.bodies[at].at, before[at], "it does not jump");
+        let ways = travelled(&mut graph.galaxy, 240);
+        assert!(ways[at] > 50.0);
+        assert!(ways.iter().enumerate().all(|(other, way)| other == at || *way < 0.5), "{ways:?}");
     }
 }
