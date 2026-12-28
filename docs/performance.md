@@ -1,5 +1,7 @@
 # Performance
 
+See [desktop picker and web turn benchmarks](picker-performance.md) for the optimization pass starting at `4d7c17e`, including the [25-workload desktop check](tpui-desktop-check.html).
+
 ## Full-repository optimization pass (`8dd4e99` → `b4a6358`)
 
 2026-12-28, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X (16C/32T), `perf_event_paranoid = 1` (`instructions:u` hardware counters; `bpftrace` unavailable without `CAP_DAC_READ_SEARCH`). TPUI compares clean `bench-fast` (`--features bench`) builds at `8dd4e99` (Before) and `b4a6358` (After) across all 22 cases in the [12-decade scale report](tpui-perf.html) ([raw JSON](tpui-perf.json)).
