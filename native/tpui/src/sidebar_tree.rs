@@ -1296,7 +1296,7 @@ fn build_workspace_meta(
     match agents {
         [] => {}
         [id] => {
-            let summary = provider_name(&state.providers, &state.agents[id].snapshot.provider);
+            let summary = provider_name_cow(&state.providers, &state.agents[id].snapshot.provider);
             push_meta_part(&mut out, &summary);
         }
         _ => {

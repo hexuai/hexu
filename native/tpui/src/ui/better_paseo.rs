@@ -9,7 +9,7 @@ use crate::protocol::{
 };
 use crate::session::{recall, remember, remember_flag};
 use crate::state::{
-    AgentEntry, AppState, ExplorerTab, TimelineRow, TimelineRowKind, error_text,
+    AgentEntry, AppState, TimelineRow, TimelineRowKind, error_text,
     home_relative, model_name, plural, provider_name, relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
@@ -1328,9 +1328,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         }
         Some(KanbanAction::OpenTerminals(id)) => {
             state.select_agent(id);
-            state.show_right_explorer = true;
-            state.explorer.active_tab = ExplorerTab::Terminals;
-            state.refresh_explorer_for_selected();
+            state.open_terminal_tabs();
         }
         Some(KanbanAction::Select(_)) | None => {}
     }
