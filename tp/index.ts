@@ -29,6 +29,8 @@ const RELEASES = `${process.env.TP_GITHUB ?? "https://github.com"}/${REPO}/relea
 const PREFIX = process.env.TP_PREFIX ?? join(homedir(), ".local");
 /** Without data for this long a download fails. */
 const STALL_MS = 30_000;
+/** Read at the start: Linux reports another path once an update has replaced the file. */
+const SELF = process.execPath;
 const OPT = join(PREFIX, "opt", "turbopaseo");
 const BIN = join(PREFIX, "bin");
 const IS_WIN = process.platform === "win32";
@@ -280,7 +282,7 @@ function installLocal(tarball: string): string {
 
 /** Replaces the running tp with the release's. Returns false if they are the same. */
 async function updateTp(tag: string): Promise<boolean> {
-  const self = process.execPath;
+  const self = SELF;
   const bytes = await download(tag, `tp-${HOST}${EXE}`);
   if (sha256(bytes) === sha256(readFileSync(self))) return false;
   writeFileSync(`${self}.new`, bytes);
@@ -369,7 +371,15 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     case "update": {
       const tag = await latestTag();
       checkPaseoLink();
-      const [tpChanged, paseoChanged] = await locked(async () => [await updateTp(tag), await install(tag)]);
+      // The new tp installs its release, as this one may not know all of it.
+      const tpChanged = process.env.TP_UPDATED === tag;
+      if (!tpChanged && (await locked(() => updateTp(tag)))) {
+        const env = { ...process.env, TP_UPDATED: tag };
+        const next = spawnSync(SELF, process.argv.slice(2), { stdio: "inherit", env });
+        if (next.status === null) fail("io", `cannot run the new ${SELF}`, "run it again: tp update");
+        process.exit(next.status);
+      }
+      const paseoChanged = await locked(() => install(tag));
       const line = (name: string, changed: boolean) => `${name} ${changed ? "updated to" : "is up to date:"} ${tag}`;
       result(
         { tag, tp_changed: tpChanged, paseo_changed: paseoChanged, changed: tpChanged || paseoChanged },
