@@ -2254,7 +2254,7 @@ pub fn message_editor(
     // Cache the last shaped editor galley per widget id: `TextEdit::multiline` invokes the
     // layouter twice per edited frame (pre-edit with last frame's unchanged text, then post-edit),
     // so a 1-entry cache eliminates the redundant pre-edit clone & shape pass.
-    type EditorGalleyEntry = (egui::Id, String, u32, Color32, u32, u32, u32, Arc<Galley>);
+    type EditorGalleyEntry = (egui::Id, String, u32, Color32, u32, u32, u32, Arc<egui::Galley>);
     thread_local! {
         static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<EditorGalleyEntry>> =
             const { std::cell::RefCell::new(None) };
