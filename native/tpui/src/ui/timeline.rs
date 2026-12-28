@@ -3119,8 +3119,13 @@ pub(super) fn show_linked_subagents(
                             anim_time,
                         );
                         let title = desc.display_title();
+                        let explicit_title = desc
+                            .title
+                            .as_deref()
+                            .map(str::trim)
+                            .is_some_and(|t| !t.is_empty());
                         let show_title = linked.len() > 1
-                            || (!title.is_empty() && title != row_label && title != desc.id);
+                            || (explicit_title && title != row_label && title != desc.id);
                         if show_title {
                             let label = single_line_summary(title, SUMMARY_LENGTH);
                             ui.label(
