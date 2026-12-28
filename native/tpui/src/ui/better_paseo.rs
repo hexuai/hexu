@@ -27,7 +27,8 @@ use crate::ui::widgets::{
     empty_state,
     hairline, hover_fill, label_at, menu_row, menu_separator, notice, page_header,
     paint_cached_text, paint_file_icon, paint_icon, paint_status_indicator,
-    paint_truncated_text, painted_fill, pointer_in, row_galley_top, search_field, segmented_control,
+    paint_truncated_text, painted_fill, pointer_in, row_galley_top, search_field_with_key,
+    segmented_control,
     show_with_end_fades, single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley,
 };
 use egui::{
@@ -1225,7 +1226,8 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 }
             });
             let width = ui.available_width().min(220.0);
-            let search = search_field(ui, &p, "board_filter", &mut filter, "Filter tasks", width);
+            let (hint, key) = ("Filter tasks", Some("/"));
+            let search = search_field_with_key(ui, &p, "board_filter", &mut filter, hint, width, key);
             if focus_search {
                 search.request_focus();
             }

@@ -524,7 +524,7 @@ fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if sidebar_hidden {
         right -= 30.0;
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
-            .shortcut("Ctrl+K")
+            .shortcut(palette_keys(state))
             .active(state.command_center.open);
         if palette_btn
             .show_at(ui, p, Pos2::new(right, cy), id.with("palette"))
@@ -833,6 +833,15 @@ fn handle_clipboard_events_with(
     }
 }
 
+fn on_board(state: &AppState) -> bool {
+    state.active_view == ActiveView::BetterPaseoTasks && state.config.use_better_paseo_kanban()
+}
+
+/// The keys that open the palette. On the board `/` goes to its filter.
+fn palette_keys(state: &AppState) -> &'static str {
+    if on_board(state) { "Ctrl+K" } else { "Ctrl+K or /" }
+}
+
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let has_shortcut_or_nav_key = ctx.input(|i| {
         i.events.iter().any(|ev| {
@@ -879,9 +888,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || on_stroll
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
-    let on_board = state.active_view == ActiveView::BetterPaseoTasks
-        && state.config.use_better_paseo_kanban();
-    // On the board `/` goes to its filter.
+    let on_board = on_board(state);
     let slash_searches = !on_board && !ctx.text_edit_focused();
 
     ctx.input_mut(|i| {
@@ -1269,6 +1276,56 @@ mod tests {
         run_pass(&ctx, &mut state, slash());
         assert!(!state.command_center.open);
         assert!(ctx.text_edit_focused(), "the board's filter has the focus");
+    }
+
+    #[test]
+    fn the_board_shows_its_slash_key_only_while_the_filter_waits() {
+        let (ctx, mut state) = test_ctx_and_state();
+        assert_eq!(palette_keys(&state), "Ctrl+K or /");
+        state.active_view = ActiveView::BetterPaseoTasks;
+        state.focus_composer = false;
+        assert_eq!(palette_keys(&state), "Ctrl+K", "`/` goes to the filter here");
+        run_pass(&ctx, &mut state, Vec::new());
+        let shows_key = |state: &mut AppState| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "/"))
+        };
+        assert!(shows_key(&mut state));
+        run_pass(&ctx, &mut state, key_press(Key::Slash));
+        assert!(ctx.text_edit_focused());
+        assert!(!shows_key(&mut state));
+    }
+
+    #[test]
+    fn slash_works_on_the_empty_page_that_names_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(serde_json::from_str("{}").unwrap());
+        state.selected_agent_id = None;
+        state.focus_composer = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let rows = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("press / to search") => Some(t.galley.rows.len()),
+            _ => None,
+        });
+        assert_eq!(rows, Some(1), "the hint fits on one line");
+        run_pass(&ctx, &mut state, key_press(Key::Slash));
+        assert!(state.command_center.open);
+    }
+
+    #[test]
+    fn a_tooltip_gives_each_of_its_keys_a_cap() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| {
+            widgets::tooltip_text(ui, &p, "Command palette", Some("Ctrl+K or /"));
+        });
+        out.textures_delta.clear();
+        let texts: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert_eq!(texts, ["Command palette", "Ctrl+K", "/"]);
     }
 
     #[test]

@@ -161,7 +161,7 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.open_new_agent_in_workspace(None);
     }
     let search = IconButton::new(Icon::Search, "Command palette")
-        .shortcut("Ctrl+K")
+        .shortcut(super::palette_keys(state))
         .active(state.command_center.open);
     if search
         .show_at(ui, p, Pos2::new(right - 30.0, cy), id.with("search"))

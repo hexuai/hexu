@@ -331,6 +331,7 @@ impl<'a> IconButton<'a> {
         }
     }
 
+    /// ` or ` separates keys that do the same.
     pub const fn shortcut(mut self, keys: &'a str) -> Self {
         self.shortcut = Some(keys);
         self
@@ -546,14 +547,16 @@ pub fn tooltip(resp: Response, p: &Palette, text: &str, shortcut: Option<&str>) 
     resp.on_hover_ui(|ui| tooltip_text(ui, p, text, shortcut))
 }
 
-/// The content of a tooltip: one line of text, with its keyboard shortcut in a key cap.
+/// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.
 pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>) {
     egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if let Some(keys) = shortcut {
                 key_cap_label(ui, text, p.foreground);
-                key_cap(ui, p, keys);
+                for keys in keys.split(" or ") {
+                    key_cap(ui, p, keys);
+                }
                 return;
             }
             ui.add(
@@ -899,6 +902,19 @@ pub fn search_field(
     hint: &str,
     width: f32,
 ) -> Response {
+    search_field_with_key(ui, p, id_salt, text, hint, width, None)
+}
+
+/// A [`search_field`] that shows, while it is empty and unfocused, the key that focuses it.
+pub fn search_field_with_key(
+    ui: &mut Ui,
+    p: &Palette,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    key: Option<&str>,
+) -> Response {
     let id = ui.make_persistent_id(id_salt);
     let size = Vec2::new(width, ui_row(CONTROL_HEIGHT));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -921,6 +937,14 @@ pub fn search_field(
             text.clear();
             resp.mark_changed();
         }
+    } else if let Some(key) = key
+        && !resp.has_focus()
+    {
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let slot = rect.shrink2(Vec2::new(6.0, 0.0));
+        let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout));
+        slot.multiply_opacity(0.6);
+        key_cap(&mut slot, p, key);
     }
     resp
 }

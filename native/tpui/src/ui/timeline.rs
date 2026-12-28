@@ -156,7 +156,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     .map_or("this workspace", WorkspaceDescriptor::title_across_projects);
                 let agents = state.workspace_agents(&ws_id).len();
                 if agents > 0 {
-                    let hint = format!("{ws_name} still has {}.", plural(agents, "agent"));
+                    let hint = format!("{ws_name} still has {}. Press / to search.", plural(agents, "agent"));
                     let label = if agents == 1 { "Reopen tab" } else { "Reopen tabs" };
                     let reopen = TextButton::new(ButtonKind::Primary, label);
                     if empty_state(ui, p, Icon::MessageSquare, "No open tabs", &hint, Some(reopen)) {
@@ -165,7 +165,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     return;
                 }
                 let new = TextButton::new(ButtonKind::Primary, "New agent").icon(Icon::Plus);
-                let hint = format!("Start an agent in {ws_name}.");
+                let hint = format!("Start an agent in {ws_name}, or press / to search.");
                 if empty_state(ui, p, Icon::MessageSquare, "No agents in workspace", &hint, Some(new)) {
                     state.open_new_agent_in_workspace(Some(ws_id));
                 }
@@ -173,7 +173,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 let hint = if state.agents.is_empty() && state.workspaces.is_empty() {
                     "Start one to give an agent its first task."
                 } else {
-                    "Pick one from the sidebar, or start a new one."
+                    "Pick one from the sidebar, press / to search, or start a new one."
                 };
                 let new = TextButton::new(ButtonKind::Primary, "New workspace").icon(Icon::Plus);
                 let icon = Icon::MessageSquare;
