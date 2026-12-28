@@ -453,6 +453,8 @@ pub struct System {
     pub at: Vec3,
     pub radius: f32,
     pub members: usize,
+    /// How much of its name shows.
+    pub named: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -488,6 +490,12 @@ pub struct Body {
     pub presence: f32,
     /// Fades from 1 after a message arrived.
     pub shock: f32,
+    /// How far it is lit: 1 for the agent one looks at.
+    pub lit: f32,
+    /// How far it steps back because another agent is lit that it has nothing to do with.
+    pub dimmed: f32,
+    /// How much of its name shows.
+    pub named: f32,
 }
 
 impl Body {
@@ -711,6 +719,7 @@ impl Galaxy {
                     at: Vec3::default(),
                     radius: 0.0,
                     members: 0,
+                    named: 0.0,
                 });
                 at
             });
@@ -762,6 +771,9 @@ impl Galaxy {
                     heat: 0.0,
                     presence: 0.0,
                     shock: 0.0,
+                    lit: 0.0,
+                    dimmed: 0.0,
+                    named: 0.0,
                 });
             }
             let body = &mut self.bodies[at];
