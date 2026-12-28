@@ -1730,6 +1730,7 @@ pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
         "copilot" => Cow::Borrowed("GitHub Copilot"),
         "gemini" => Cow::Borrowed("Gemini"),
         "antigravity" => Cow::Borrowed("Antigravity"),
+        "muse" => Cow::Borrowed("Muse Code"),
         _ => Cow::Owned(capitalize(id)),
     }
 }

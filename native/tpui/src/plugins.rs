@@ -136,6 +136,21 @@ impl SubscriptionAccount {
         self.auth == "api" || self.plan.as_deref() == Some("API key")
     }
 
+    /// The plan by the name its provider sells it under. The provider reports some by an id.
+    pub fn plan_name(&self) -> Option<String> {
+        let plan = self.plan.as_deref().filter(|plan| !plan.is_empty())?;
+        let known = match plan.to_ascii_lowercase().as_str() {
+            "prolite" => "Pro Lite",
+            "edu_plus" => "Edu Plus",
+            "edu_pro" => "Edu Pro",
+            "ent26" => "Enterprise",
+            id if id.starts_with("self_serve_business") => "Business",
+            id if id.starts_with("enterprise_cbp") => "Enterprise",
+            _ => return Some(crate::state::capitalize(plan)),
+        };
+        Some(known.to_owned())
+    }
+
     /// Why agents can't use the account, such as "Signed out". A limit has its own fields.
     pub fn problem(&self) -> Option<String> {
         if self.disabled || matches!(self.status.as_str(), "" | "ready" | "disabled" | "limited") {
@@ -719,6 +734,19 @@ mod daybreak_tests {
 #[cfg(test)]
 mod quota_tests {
     use super::*;
+
+    #[test]
+    fn plans_have_the_names_they_are_sold_under() {
+        let name = |plan: &str| {
+            let account = SubscriptionAccount { plan: Some(plan.to_owned()), ..Default::default() };
+            account.plan_name()
+        };
+        assert_eq!(name("pro").as_deref(), Some("Pro"));
+        assert_eq!(name("prolite").as_deref(), Some("Pro Lite"));
+        assert_eq!(name("self_serve_business_usage_based").as_deref(), Some("Business"));
+        assert_eq!(name("API key").as_deref(), Some("API key"));
+        assert_eq!(name(""), None);
+    }
 
     #[test]
     fn antigravity_summary_uses_gemini_quota() {

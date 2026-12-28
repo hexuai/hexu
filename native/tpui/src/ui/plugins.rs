@@ -797,11 +797,10 @@ fn account_card(
                     });
                 });
             });
-            let mut facts: Vec<String> = [&account.email, &account.plan]
+            let mut facts: Vec<String> = [account.email.clone(), account.plan_name()]
                 .into_iter()
                 .flatten()
-                .filter(|fact| !fact.is_empty() && **fact != account.label)
-                .cloned()
+                .filter(|fact| !fact.is_empty() && *fact != account.label)
                 .collect();
             if account.agent_count > 0 {
                 facts.push(plural(account.agent_count as usize, "agent"));

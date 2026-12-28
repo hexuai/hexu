@@ -2472,7 +2472,7 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
     }
     match account.max_used_percent() {
         Some(used) => format!("{used:.0}% used"),
-        None => account.plan.clone().unwrap_or_else(|| "No usage data".to_owned()),
+        None => account.plan_name().unwrap_or_else(|| "No usage data".to_owned()),
     }
 }
 
