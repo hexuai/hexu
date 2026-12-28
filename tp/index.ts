@@ -18,8 +18,9 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 const REPO = "maci0/turbopaseo";
-// Overridable so a fork, a mirror or a test server can stand in for api.github.com.
-const API = process.env.TP_API ?? "https://api.github.com";
+// Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
+// mirror or a test server can stand in.
+const RELEASES = `${process.env.TP_GITHUB ?? "https://github.com"}/${REPO}/releases`;
 const PREFIX = process.env.TP_PREFIX ?? join(homedir(), ".local");
 const OPT = join(PREFIX, "opt", "turbopaseo");
 const BIN = join(PREFIX, "bin");
@@ -28,41 +29,41 @@ const EXE = IS_WIN ? ".exe" : "";
 const OS_NAME = IS_WIN ? "windows" : process.platform;
 const HOST = `${OS_NAME}-${process.arch}`;
 
-type Asset = { name: string; browser_download_url: string };
-type Release = { tag_name: string; assets: Asset[] };
-
 function fail(message: string): never {
   console.error(`tp: ${message}`);
   process.exit(1);
 }
 
-async function get(url: string, accept: string): Promise<Response> {
-  const response = await fetch(url, { headers: { accept, "user-agent": "tp" } });
+async function get(url: string): Promise<Response> {
+  const response = await fetch(url, { headers: { "user-agent": "tp" } });
   if (!response.ok) fail(`${url}: HTTP ${response.status}`);
   return response;
 }
 
-async function latestRelease(): Promise<Release> {
-  const response = await get(`${API}/repos/${REPO}/releases/latest`, "application/vnd.github+json");
-  return (await response.json()) as Release;
+/** The tag that the latest release page redirects to. */
+async function latestTag(): Promise<string> {
+  const url = `${RELEASES}/latest`;
+  const response = await fetch(url, { headers: { "user-agent": "tp" }, redirect: "manual" });
+  const tag = /\/releases\/tag\/([\w.-]+)$/.exec(response.headers.get("location") ?? "")?.[1];
+  if (tag === undefined) fail(`${url}: no release found (HTTP ${response.status})`);
+  return tag;
 }
 
-function asset(release: Release, match: (name: string) => boolean, what: string): Asset {
-  const found = release.assets.find((a) => match(a.name));
-  if (!found) fail(`release ${release.tag_name} has no ${what}`);
-  return found;
+/** The release's Paseo tarball. `v0.22.4-12` is the twelfth build of Paseo 0.22.4. */
+function tarballName(tag: string): string {
+  return `paseo-${tag.replace(/^v/, "").replace(/-\d+$/, "")}-porffor-${HOST}.tar.gz`;
 }
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Downloads an asset and checks it against the `<name>.sha256` asset beside it. */
-async function download(release: Release, file: Asset): Promise<Uint8Array> {
-  const sum = asset(release, (n) => n === `${file.name}.sha256`, `${file.name}.sha256`);
-  const expected = (await (await get(sum.browser_download_url, "application/octet-stream")).text()).split(/\s/)[0];
-  const bytes = new Uint8Array(await (await get(file.browser_download_url, "application/octet-stream")).arrayBuffer());
-  if (sha256(bytes) !== expected) fail(`checksum mismatch for ${file.name}`);
+/** Downloads a file of a release and checks it against the `<name>.sha256` beside it. */
+async function download(tag: string, name: string): Promise<Uint8Array> {
+  const url = `${RELEASES}/download/${tag}/${name}`;
+  const expected = (await (await get(`${url}.sha256`)).text()).split(/\s/)[0];
+  const bytes = new Uint8Array(await (await get(url)).arrayBuffer());
+  if (sha256(bytes) !== expected) fail(`checksum mismatch for ${name}`);
   return bytes;
 }
 
@@ -140,25 +141,24 @@ function unpack(tarball: string, tag: string): void {
   console.log("a running daemon keeps the old binary until: paseo daemon restart");
 }
 
-async function install(release: Release): Promise<void> {
+async function install(tag: string): Promise<void> {
   checkPaseoLink();
-  const tarball = asset(release, (n) => n.startsWith("paseo-") && n.endsWith(`-${HOST}.tar.gz`), "Paseo tarball");
-  console.log(`downloading ${tarball.name} from ${release.tag_name}`);
-  const bytes = await download(release, tarball);
+  const name = tarballName(tag);
+  console.log(`downloading ${name} from ${tag}`);
+  const bytes = await download(tag, name);
   mkdirSync(OPT, { recursive: true });
-  const path = join(OPT, tarball.name);
+  const path = join(OPT, name);
   writeFileSync(path, bytes);
-  unpack(path, release.tag_name);
+  unpack(path, tag);
   rmSync(path, { force: true });
 }
 
 /** Replaces the running tp with the release's, unless they are the same. */
-async function updateTp(release: Release): Promise<void> {
+async function updateTp(tag: string): Promise<void> {
   const self = process.execPath;
-  const file = asset(release, (n) => n === `tp-${HOST}${EXE}`, "tp binary");
-  const bytes = await download(release, file);
+  const bytes = await download(tag, `tp-${HOST}${EXE}`);
   if (sha256(bytes) === sha256(readFileSync(self))) {
-    console.log(`tp is up to date (${release.tag_name})`);
+    console.log(`tp is up to date (${tag})`);
     return;
   }
   writeFileSync(`${self}.new`, bytes);
@@ -169,14 +169,14 @@ async function updateTp(release: Release): Promise<void> {
     renameSync(self, old);
   }
   renameSync(`${self}.new`, self);
-  console.log(`tp updated to ${release.tag_name}`);
+  console.log(`tp updated to ${tag}`);
 }
 
 async function update(): Promise<void> {
-  const release = await latestRelease();
-  await updateTp(release);
-  if (installedTag() === release.tag_name) console.log(`paseo is up to date (${release.tag_name})`);
-  else await install(release);
+  const tag = await latestTag();
+  await updateTp(tag);
+  if (installedTag() === tag) console.log(`paseo is up to date (${tag})`);
+  else await install(tag);
 }
 
 function remove(): void {
@@ -223,7 +223,7 @@ async function main(args: string[]): Promise<void> {
     const sum = readFileSync(`${arg}.sha256`, "utf8").split(/\s/)[0];
     if (sha256(readFileSync(arg)) !== sum) fail(`checksum mismatch for ${arg}`);
     unpack(arg, `local:${basename(arg)}`);
-  } else if (command === "install") await install(await latestRelease());
+  } else if (command === "install") await install(await latestTag());
   else if (command === "update" || command === "upgrade") await update();
   else if (command === "remove") remove();
   else if (command === "status") status();

@@ -27,16 +27,33 @@ tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
 tp remove        # delete the release and the paseo link; ~/.paseo and tp stay
 ```
 
-`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for the GitHub releases API: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. A running daemon keeps the old binary until `paseo daemon restart`. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
 ## tpui
 
 `tpui` is a native desktop client for Paseo, in development and not in the releases yet. The
 screenshots show demo data.
 
-![A conversation in tpui](docs/tpui-chat.png)
+![A conversation with its tool calls, tasks and background work](docs/tpui-chat.png)
 
-![The tpui task board](docs/tpui-tasks.png)
+**Resources** shows the CPU, memory and disk use of every process that agents, terminals and
+scripts started, grouped by project and agent. Other tabs list disk space per project, leftover
+systemd units and scratch files, and what to clean up.
+
+![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
+
+**Stroll** (Ctrl+Shift+P) takes your agents to the promenade. Running ones walk, idle ones doze on
+a bench, and one that finished waits for you with a balloon. Click an agent to open it.
+
+![Agents walking and dozing on a promenade by the sea](docs/tpui-stroll.png)
+
+| Changes beside the conversation | Subscriptions and their limits |
+|---|---|
+| ![Changed files in a side panel](docs/tpui-changes.png) | ![Usage of each account](docs/tpui-subscriptions.png) |
+
+| Task board | Schedules and heartbeats |
+|---|---|
+| ![Agents in columns by what they need](docs/tpui-tasks.png) | ![Agents that run on a timer](docs/tpui-schedules.png) |
 
 ## Porffor port
 
