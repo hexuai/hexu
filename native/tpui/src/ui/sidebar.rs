@@ -113,7 +113,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             if tree.rows().is_empty() {
                 show_empty_list(ui, state, &p);
             } else {
-                show_list(ui, state, tree.rows(), &p, &pill, &mut actions);
+                show_list(ui, state, tree, &p, &pill, &mut actions);
             }
         });
         pill.paint(ui, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
@@ -319,13 +319,7 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
 }
 
 fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
-    let not_idle = if state.workspaces.is_empty() {
-        let ids = state.listed_agent_ids.iter();
-        ids.filter(|id| state.agent_status(id) != AgentStatus::Idle).count()
-    } else {
-        let ids = state.sorted_workspace_ids.iter();
-        ids.filter(|id| state.workspace_status(id) != AgentStatus::Idle).count()
-    };
+    let not_idle = state.non_idle_count();
     let density = state.config.density;
     let mut open = None;
     let mut row = |ui: &mut Ui, icon: Icon, label: &str, figure: NavFigure, view: ActiveView| {
@@ -738,7 +732,7 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
 fn show_list(
     ui: &mut Ui,
     state: &AppState,
-    rows: &[SidebarRow],
+    tree: &mut SidebarTree,
     p: &Palette,
     pill: &Pill,
     actions: &mut ListActions,
@@ -748,52 +742,58 @@ fn show_list(
     let header_h = ui_row(density.sidebar_row_height().min(32.0));
     let row_spacing = density.sidebar_row_spacing();
     let group_gap = density.sidebar_group_gap();
-    let gap = |row: &SidebarRow| match &row.kind {
-        SidebarRowKind::GroupHeader { has_top_gap, .. } if *has_top_gap => group_gap,
-        _ => 0.0,
-    };
-    let height = |row: &SidebarRow| match &row.kind {
-        SidebarRowKind::GroupHeader { .. } => header_h,
-        SidebarRowKind::Workspace { .. } | SidebarRowKind::Agent { .. } => row_h,
-    };
     let tail_pad = if density == DensityPreset::Compact { 4.0 } else { 8.0 };
-    let total: f32 = rows
-        .iter()
-        .map(|r| gap(r) + height(r) + row_spacing)
-        .sum::<f32>()
-        + tail_pad;
-    // A conversation opened elsewhere brings its row into view.
-    let shown = (state.active_view == ActiveView::Conversation)
-        .then(|| rows.iter().rposition(|row| is_shown(state, row)))
-        .flatten();
-    let current = (&state.selected_workspace_id, &state.selected_agent_id);
-    let reveal_id = egui::Id::unique("sidebar_revealed_mem");
-    let reveal = shown.filter(|_| {
-        let last = ui
-            .data(|d| d.get_temp::<(Option<String>, Option<String>)>(reveal_id))
+    // A conversation opened elsewhere brings its row into view. Check if selection changed
+    // in O(1) before scanning `rows` with `rposition`.
+    let reveal = if state.active_view == ActiveView::Conversation {
+        let current = (&state.selected_workspace_id, &state.selected_agent_id);
+        let reveal_id = egui::Id::unique("sidebar_revealed_mem");
+        let cached = ui.data(|d| d.get_temp::<(Option<String>, Option<String>)>(reveal_id));
+        let last = cached
+            .as_ref()
+            .cloned()
             .or_else(|| recall::<(Option<String>, Option<String>)>("sidebar/revealed"));
         let changed = last
             .as_ref()
             .is_none_or(|(workspace, agent)| (workspace, agent) != current);
-        if !changed && ui.data(|d| d.get_temp::<(Option<String>, Option<String>)>(reveal_id).is_none()) {
-            ui.data_mut(|d| {
-                d.insert_temp(
-                    reveal_id,
-                    (state.selected_workspace_id.clone(), state.selected_agent_id.clone()),
-                );
-            });
+        if !changed {
+            if cached.is_none() {
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        reveal_id,
+                        (
+                            state.selected_workspace_id.clone(),
+                            state.selected_agent_id.clone(),
+                        ),
+                    );
+                });
+            }
+            None
+        } else {
+            let shown = tree.rows().iter().rposition(|row| is_shown(state, row));
+            if shown.is_some() {
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        reveal_id,
+                        (
+                            state.selected_workspace_id.clone(),
+                            state.selected_agent_id.clone(),
+                        ),
+                    );
+                });
+                remember("sidebar/revealed", current);
+            }
+            shown
         }
-        changed
-    });
-    if reveal.is_some() {
-        ui.data_mut(|d| {
-            d.insert_temp(
-                reveal_id,
-                (state.selected_workspace_id.clone(), state.selected_agent_id.clone()),
-            );
-        });
-        remember("sidebar/revealed", current);
-    }
+    } else {
+        None
+    };
+
+    let group_busy = (!state.busy_workspaces.is_empty() || !state.busy_agents.is_empty())
+        .then(|| tree.compute_group_busy(state));
+    let (rows, layout) = tree.rows_and_layout(row_h, header_h, row_spacing, group_gap, tail_pad);
+    let total = layout.total;
+
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     let mut lit = None;
     kept_scroll(ui, "sidebar", area, |ui, area| {
@@ -801,30 +801,35 @@ fn show_list(
             let width = ui.available_width();
             let origin = ui.max_rect().min;
             ui.set_height(total);
-            let mut y = 0.0;
+            if let Some(i) = reveal
+                && i < rows.len()
+            {
+                let y = layout.row_tops[i];
+                let h = layout.row_bottoms[i] - y;
+                let top = Pos2::new(origin.x, origin.y + y);
+                ui.scroll_to_rect(Rect::from_min_size(top, Vec2::new(1.0, h)), None);
+            }
+            let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();
-            for (i, row) in rows.iter().enumerate() {
-                y += gap(row);
-                let h = height(row);
-                if reveal == Some(i) {
-                    let top = Pos2::new(origin.x, origin.y + y);
-                    ui.scroll_to_rect(Rect::from_min_size(top, Vec2::new(1.0, h)), None);
+            for i in first..rows.len() {
+                let y = layout.row_tops[i];
+                if y > viewport.bottom() {
+                    break;
                 }
-                if y + h >= viewport.top() && y <= viewport.bottom() {
-                    let slot = Rect::from_min_size(
-                        Pos2::new(origin.x, origin.y + y),
-                        Vec2::new(width, h),
-                    );
-                    let before = pill.place();
-                    let slip = glides.row(ui, row_key(row), y, slot.top(), || {
-                        draw_row(ui, state, row, slot, p, pill, actions);
-                    });
-                    if pill.place() != before {
-                        pill.carry(Vec2::new(0.0, slip), Rect::EVERYTHING);
-                        lit = pill.place();
-                    }
+                let h = layout.row_bottoms[i] - y;
+                let row = &rows[i];
+                let slot = Rect::from_min_size(
+                    Pos2::new(origin.x, origin.y + y),
+                    Vec2::new(width, h),
+                );
+                let before = pill.place();
+                let slip = glides.row(ui, row_key(row), y, slot.top(), || {
+                    draw_row(ui, state, row, group_busy.as_ref(), slot, p, pill, actions);
+                });
+                if pill.place() != before {
+                    pill.carry(Vec2::new(0.0, slip), Rect::EVERYTHING);
+                    lit = pill.place();
                 }
-                y += h + row_spacing;
             }
         })
     });
@@ -897,10 +902,12 @@ fn apply_actions(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_row(
     ui: &Ui,
     state: &AppState,
     row: &SidebarRow,
+    group_busy: Option<&std::collections::HashMap<String, f32>>,
     slot: Rect,
     p: &Palette,
     pill: &Pill,
@@ -911,8 +918,6 @@ fn draw_row(
             collapse_key,
             label,
             count_label,
-            workspace_ids,
-            agent_ids,
             collapsed,
             identity,
             project_root,
@@ -952,17 +957,10 @@ fn draw_row(
                 right = slot.right() - ROW_INSET_X - if compact { 22.0 } else { 28.0 };
             } else {
                 right -= paint_trailing_text(ui, p, slot, cy, count_label);
-                let busy_sum: f32 = if !workspace_ids.is_empty() {
-                    workspace_ids
-                        .iter()
-                        .filter_map(|id| state.busy_workspaces.get(id).copied())
-                        .sum()
-                } else {
-                    agent_ids
-                        .iter()
-                        .filter_map(|id| state.busy_agents.get(id).copied())
-                        .sum()
-                };
+                let busy_sum: f32 = group_busy
+                    .and_then(|m| m.get(collapse_key))
+                    .copied()
+                    .unwrap_or(0.0);
                 if busy_sum > 0.0 {
                     let cores = state.processes.snapshot.cores;
                     right -= paint_cpu_use(ui, p, right, cy, busy_sum, cores) + 6.0;

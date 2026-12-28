@@ -10,7 +10,7 @@ use crate::plugins::{
 use crate::protocol::{AgentMode, AgentStatus, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
-    AppState, ExplorerTab, TimelineRowKind, format_compact_count, plural, provider_name, relative_time,
+    AppState, ExplorerTab, format_compact_count, plural, provider_name, relative_time,
 };
 use crate::tabs_layout::SplitAxis;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -1022,10 +1022,7 @@ fn show_broadcast_picker(
 
 /// The newest task list of an agent.
 pub fn latest_todos<'a>(state: &'a AppState, agent_id: &str) -> Option<&'a [TodoItem]> {
-    state.timelines.get(agent_id)?.rows.iter().rev().find_map(|row| match &row.kind {
-        TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
-        _ => None,
-    })
+    state.timelines.get(agent_id)?.latest_todos()
 }
 
 /// The lines added and removed in the selected workspace.

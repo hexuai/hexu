@@ -192,18 +192,20 @@ impl AgentEntry {
             .as_ref()
             .and_then(|p| p.effective_name().map(ToOwned::to_owned))
             .unwrap_or_else(|| snapshot.project_name().to_owned());
-        let title_lower = format!(
-            "{} {} {}",
-            snapshot.display_title().to_ascii_lowercase(),
-            project_label.to_ascii_lowercase(),
-            snapshot.provider.to_ascii_lowercase()
+        let mut title_lower = String::with_capacity(
+            snapshot.display_title().len() + project_label.len() + snapshot.provider.len() + 2,
         );
+        title_lower.push_str(snapshot.display_title());
+        title_lower.push(' ');
+        title_lower.push_str(&project_label);
+        title_lower.push(' ');
+        title_lower.push_str(&snapshot.provider);
+        title_lower.make_ascii_lowercase();
         let updated_secs = snapshot
             .updated_at
             .as_deref()
             .or(snapshot.created_at.as_deref())
-            .and_then(|iso| iso.parse::<jiff::Timestamp>().ok())
-            .map(jiff::Timestamp::as_second);
+            .and_then(parse_iso_secs);
         Self {
             snapshot,
             project,
@@ -367,6 +369,18 @@ pub struct AgentTimeline {
     /// The oldest entry shown, if there are older ones.
     older: Option<TimelineCursor>,
     fetching_older: bool,
+    /// Number of unconfirmed `sent: Some(_)` user rows, avoiding O(N) scans in `confirm`.
+    unconfirmed_sent: usize,
+    /// Maps non-empty `ToolCall.call_id` to its index in `rows` for O(1) updates.
+    call_id_index: HashMap<String, usize>,
+    /// Index of the newest non-empty `Todo` row for O(1) `latest_todos`.
+    latest_todo_row: Option<usize>,
+    /// Index of the newest `User` row for O(1) `last_user` lookup.
+    last_user_row: Option<usize>,
+    /// Cached timestamp parse/format for repeated identical timestamps.
+    last_ts_raw: String,
+    last_ts_secs: Option<i64>,
+    last_clock: String,
 }
 
 impl AgentTimeline {
@@ -386,7 +400,74 @@ impl AgentTimeline {
             end: None,
             older: None,
             fetching_older: false,
+            unconfirmed_sent: 0,
+            call_id_index: HashMap::new(),
+            latest_todo_row: None,
+            last_user_row: None,
+            last_ts_raw: String::new(),
+            last_ts_secs: None,
+            last_clock: String::new(),
         }
+    }
+
+    /// Recomputes auxiliary row indices after bulk replacement, prepending, or removal.
+    pub fn rebuild_indices(&mut self) {
+        self.unconfirmed_sent = 0;
+        self.call_id_index.clear();
+        self.latest_todo_row = None;
+        self.last_user_row = None;
+        for (idx, row) in self.rows.iter().enumerate() {
+            match &row.kind {
+                TimelineRowKind::User { sent, .. } => {
+                    if sent.is_some() {
+                        self.unconfirmed_sent += 1;
+                    }
+                    self.last_user_row = Some(idx);
+                }
+                TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
+                    self.call_id_index.insert(call_id.clone(), idx);
+                }
+                TimelineRowKind::Todo { items } if !items.is_empty() => {
+                    self.latest_todo_row = Some(idx);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Newest non-empty task list in O(1).
+    pub fn latest_todos(&self) -> Option<&[TodoItem]> {
+        let idx = self.latest_todo_row?;
+        match &self.rows.get(idx)?.kind {
+            TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// Index of the newest `User` row strictly before `limit` (O(1) on the common full-slice path).
+    pub fn last_user_index(&self, limit: usize) -> Option<usize> {
+        if let Some(idx) = self.last_user_row
+            && idx < limit
+        {
+            return Some(idx);
+        }
+        self.rows[..limit.min(self.rows.len())]
+            .iter()
+            .rposition(|row| matches!(row.kind, TimelineRowKind::User { .. }))
+    }
+
+    fn resolve_timestamp(&mut self, timestamp: &str) -> (String, Option<i64>) {
+        if !timestamp.is_empty() && timestamp == self.last_ts_raw {
+            return (self.last_clock.clone(), self.last_ts_secs);
+        }
+        let parsed = timestamp.parse::<jiff::Timestamp>().ok();
+        let ts_secs = parsed.map(jiff::Timestamp::as_second);
+        let clock = parsed.map_or_else(String::new, clock_time_from_timestamp);
+        self.last_ts_raw.clear();
+        self.last_ts_raw.push_str(timestamp);
+        self.last_ts_secs = ts_secs;
+        self.last_clock.clone_from(&clock);
+        (clock, ts_secs)
     }
 
     /// The place in the history before which messages are not loaded, if there are any.
@@ -423,6 +504,10 @@ impl AgentTimeline {
             return; // The rows it belongs above are gone.
         }
         let mut old = std::mem::take(&mut self.rows);
+        self.unconfirmed_sent = 0;
+        self.call_id_index.clear();
+        self.latest_todo_row = None;
+        self.last_user_row = None;
         // What was sent since the page was asked for is not in it.
         let sent = if page.is_older {
             Vec::new()
@@ -438,6 +523,7 @@ impl AgentTimeline {
         self.older = page.start.filter(|_| page.has_older);
         if page.is_older {
             self.rows.extend(old);
+            self.rebuild_indices();
             if !self.stick_to_bottom {
                 self.restore_view(agent_id);
             }
@@ -455,6 +541,7 @@ impl AgentTimeline {
                 row.kind = before.kind;
             }
         }
+        self.rebuild_indices();
         self.end = page.end;
         self.loaded = true;
         self.error = None;
@@ -487,6 +574,9 @@ impl AgentTimeline {
     /// Marks a message sent from here as part of the history. The agent may have gone on before it
     /// got the message, which then belongs below that. Returns whether there was one.
     fn confirm(&mut self, item: &TimelineItem) -> bool {
+        if self.unconfirmed_sent == 0 || !matches!(item, TimelineItem::UserMessage { .. }) {
+            return false;
+        }
         let Some(at) = self.rows.iter().position(|row| row.is_confirmed_by(item)) else {
             return false;
         };
@@ -519,6 +609,7 @@ impl AgentTimeline {
             }
         }
         self.rows.push(row);
+        self.rebuild_indices();
         true
     }
 
@@ -612,15 +703,29 @@ impl AgentTimeline {
         if let TimelineRowKind::ToolCall { expanded, .. }
         | TimelineRowKind::Reasoning { expanded, .. } = &mut kind
         {
-            *expanded = recall(&open_key(id)).unwrap_or(false);
+            *expanded = crate::session::recall_open_flag(id);
         }
+        let idx = self.rows.len();
+        match &kind {
+            TimelineRowKind::User { sent, .. } => {
+                if sent.is_some() {
+                    self.unconfirmed_sent += 1;
+                }
+                self.last_user_row = Some(idx);
+            }
+            TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
+                self.call_id_index.insert(call_id.clone(), idx);
+            }
+            TimelineRowKind::Todo { items } if !items.is_empty() => {
+                self.latest_todo_row = Some(idx);
+            }
+            _ => {}
+        }
+        let (time, ts_secs) = self.resolve_timestamp(timestamp);
         self.rows.push(TimelineRow {
             id,
-            time: clock_time(timestamp),
-            ts_secs: timestamp
-                .parse::<jiff::Timestamp>()
-                .ok()
-                .map(jiff::Timestamp::as_second),
+            time,
+            ts_secs,
             last_height: 0.0,
             kind,
         });
@@ -646,14 +751,23 @@ impl AgentTimeline {
                 }
             }
             TimelineItem::AssistantMessage { text, message_id } => {
-                if let Some(last) = self.rows.last_mut()
-                    && let TimelineRowKind::Assistant { md, message_id: shown } = &mut last.kind
-                    && continues(shown.as_deref(), message_id.as_deref())
-                {
-                    md.append(&text);
-                    if let Ok(ts) = timestamp.parse::<jiff::Timestamp>() {
-                        last.ts_secs = Some(ts.as_second());
-                        last.time = clock_time(timestamp);
+                let can_merge = self.rows.last().is_some_and(|last| {
+                    matches!(
+                        &last.kind,
+                        TimelineRowKind::Assistant { message_id: shown, .. }
+                            if continues(shown.as_deref(), message_id.as_deref())
+                    )
+                });
+                if can_merge {
+                    let (clock, ts_secs) = self.resolve_timestamp(timestamp);
+                    if let Some(last) = self.rows.last_mut()
+                        && let TimelineRowKind::Assistant { md, .. } = &mut last.kind
+                    {
+                        md.append(&text);
+                        if ts_secs.is_some() {
+                            last.ts_secs = ts_secs;
+                            last.time = clock;
+                        }
                     }
                     return;
                 }
@@ -698,17 +812,20 @@ impl AgentTimeline {
                 let error = error.as_ref().map(tool_error_text);
                 let diff_stats = detail.as_ref().map(ToolCallDetail::diff_stats);
                 if !call_id.is_empty()
-                    && let Some(TimelineRowKind::ToolCall {
-                        name: shown,
-                        status: st,
-                        summary: sum,
-                        detail: det,
-                        error: err,
-                        diff_stats: stats,
+                    && let Some(&existing_idx) = self.call_id_index.get(&call_id)
+                    && let Some(TimelineRow {
+                        kind:
+                            TimelineRowKind::ToolCall {
+                                name: shown,
+                                status: st,
+                                summary: sum,
+                                detail: det,
+                                error: err,
+                                diff_stats: stats,
+                                ..
+                            },
                         ..
-                    }) = self.rows.iter_mut().rev().map(|r| &mut r.kind).find(|kind| {
-                        matches!(kind, TimelineRowKind::ToolCall { call_id: cid, .. } if cid == &call_id)
-                    })
+                    }) = self.rows.get_mut(existing_idx)
                 {
                     *st = status;
                     if plan.is_some() {
@@ -742,7 +859,16 @@ impl AgentTimeline {
                 if let Some(last) = self.rows.last_mut()
                     && let TimelineRowKind::Todo { items: shown } = &mut last.kind
                 {
+                    let non_empty = !items.is_empty();
                     *shown = items;
+                    let last_idx = self.rows.len() - 1;
+                    if non_empty {
+                        self.latest_todo_row = Some(last_idx);
+                    } else if self.latest_todo_row == Some(last_idx) {
+                        self.latest_todo_row = self.rows[..last_idx].iter().rposition(|row| {
+                            matches!(&row.kind, TimelineRowKind::Todo { items } if !items.is_empty())
+                        });
+                    }
                     return;
                 }
                 TimelineRowKind::Todo { items }
@@ -959,12 +1085,88 @@ pub fn capitalize(text: &str) -> String {
 }
 
 /// A provider's display name, for text written before the daemon's provider list is known.
-pub fn provider_label(id: &str) -> String {
+pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
     match id {
-        "opencode" => "OpenCode".to_owned(),
-        "copilot" => "GitHub Copilot".to_owned(),
-        _ => capitalize(id),
+        "claude" => Cow::Borrowed("Claude"),
+        "codex" => Cow::Borrowed("Codex"),
+        "opencode" => Cow::Borrowed("OpenCode"),
+        "copilot" => Cow::Borrowed("GitHub Copilot"),
+        "gemini" => Cow::Borrowed("Gemini"),
+        "antigravity" => Cow::Borrowed("Antigravity"),
+        _ => Cow::Owned(capitalize(id)),
     }
+}
+
+pub fn provider_label(id: &str) -> String {
+    provider_label_cow(id).into_owned()
+}
+
+/// Fast UTC ISO-8601 timestamp parser (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`) using Howard Hinnant's
+/// `days_from_civil` formula (<https://howardhinnant.github.io/date_algorithms.html#days_from_civil>).
+/// Falls back to `jiff::Timestamp::parse` for offsets or non-canonical forms.
+pub fn parse_iso_secs(iso: &str) -> Option<i64> {
+    let b = iso.as_bytes();
+    if b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[b.len() - 1] == b'Z'
+        && (b.len() == 20
+            || (b[19] == b'.'
+                && b.len() > 21
+                && b[20..b.len() - 1].iter().all(u8::is_ascii_digit)))
+    {
+        let d2 = |i: usize| -> Option<i64> {
+            let a = b[i].checked_sub(b'0')?;
+            let c = b[i + 1].checked_sub(b'0')?;
+            (a < 10 && c < 10).then(|| i64::from(a) * 10 + i64::from(c))
+        };
+        if let (Some(y_hi), Some(y_lo), Some(month), Some(day), Some(hour), Some(min), Some(sec)) =
+            (d2(0), d2(2), d2(5), d2(8), d2(11), d2(14), d2(17))
+        {
+            let year = y_hi * 100 + y_lo;
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            let max_day = match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => if leap { 29 } else { 28 },
+                _ => 0,
+            };
+            if (1..=max_day).contains(&day) && hour <= 23 && min <= 59 && sec <= 59 {
+                let y = if month <= 2 { year - 1 } else { year };
+                let era = y.div_euclid(400);
+                let yoe = y.rem_euclid(400);
+                let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+                let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+                let days = era * 146_097 + doe - 719_468;
+                return Some(days * 86_400 + hour * 3_600 + min * 60 + sec);
+            }
+        }
+    }
+    iso.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_second)
+}
+
+fn workspace_own_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
+    ws.activity_at
+        .as_deref()
+        .or(ws.updated_at.as_deref())
+        .or(ws.created_at.as_deref())
+        .and_then(parse_iso_secs)
+}
+
+/// Zero-allocation ASCII case-insensitive lexicographical comparison, matching
+/// `a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())`.
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes()) {
+        let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 /// A count with its noun, such as "1 file" or "2 files".
@@ -995,14 +1197,26 @@ pub fn home_relative(path: &std::path::Path) -> String {
     path.display().to_string()
 }
 
-/// The name the daemon reports for a provider, or one derived from its id.
-pub fn provider_name(providers: &[ProviderSnapshotEntry], id: &str) -> String {
-    providers
+/// The name the daemon reports for a provider, or one derived from its id, without allocating
+/// for built-in providers when the daemon provides no custom label.
+pub fn provider_name_cow<'a>(
+    providers: &'a [ProviderSnapshotEntry],
+    id: &str,
+) -> std::borrow::Cow<'a, str> {
+    if let Some(label) = providers
         .iter()
         .find(|e| e.provider == id)
-        .and_then(|e| e.label.clone())
+        .and_then(|e| e.label.as_deref())
         .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| provider_label(id))
+    {
+        return std::borrow::Cow::Borrowed(label);
+    }
+    provider_label_cow(id)
+}
+
+/// The name the daemon reports for a provider, or one derived from its id.
+pub fn provider_name(providers: &[ProviderSnapshotEntry], id: &str) -> String {
+    provider_name_cow(providers, id).into_owned()
 }
 
 /// The name of a model in its provider's list, or the last part of its id.
@@ -1306,6 +1520,7 @@ impl CommandCenterState {
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceIndex {
     pub top_level_agents: Vec<String>,
+    pub all_agent_count: usize,
     pub best_agent_status: Option<AgentStatus>,
     pub latest_agent_updated_secs: Option<i64>,
 }
@@ -1490,6 +1705,8 @@ pub struct AppState {
     pub empty_projects: Vec<ProjectDescriptor>,
     /// Every workspace, in the order of the sidebar.
     pub sorted_workspace_ids: Vec<String>,
+    pub workspaces_version: u64,
+    non_idle_workspace_count: usize,
     pub selected_workspace_id: Option<String>,
     /// Last active agent tab per workspace.
     pub active_agent_by_workspace: HashMap<String, String>,
@@ -1498,6 +1715,9 @@ pub struct AppState {
     pub sorted_agent_ids: Vec<String>,
     /// The agents that lists show: all of them, or without the subagents.
     pub listed_agent_ids: Vec<String>,
+    pub agents_version: u64,
+    non_idle_agent_count: usize,
+    non_idle_subagents: bool,
     pub subagents: Subagents,
     pub provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>>,
     pub provider_subagent_timelines: HashMap<(String, String), AgentTimeline>,
@@ -1730,11 +1950,16 @@ impl AppState {
             workspace_index: HashMap::new(),
             empty_projects: Vec::new(),
             sorted_workspace_ids: Vec::new(),
+            workspaces_version: 0,
+            non_idle_workspace_count: 0,
             selected_workspace_id: None,
             active_agent_by_workspace: HashMap::new(),
             agents: HashMap::new(),
             sorted_agent_ids: Vec::new(),
             listed_agent_ids: Vec::new(),
+            agents_version: 0,
+            non_idle_agent_count: 0,
+            non_idle_subagents: false,
             subagents: Subagents::default(),
             provider_subagents: HashMap::new(),
             provider_subagent_timelines: HashMap::new(),
@@ -3432,16 +3657,31 @@ impl AppState {
                     workspaces_dirty = true;
                 }
                 DaemonEvent::WorkspaceUpsert(ws) => {
-                    if ws.archiving_at.is_some() {
-                        self.workspaces.remove(&ws.id);
-                    } else {
-                        if let Some(ref pid) = ws.project_id {
-                            self.empty_projects.retain(|p| &p.project_id != pid);
+                    if !workspaces_dirty && !agents_dirty {
+                        if let Err(ws) = self.try_upsert_workspace_fast(ws) {
+                            if ws.archiving_at.is_some() {
+                                self.workspaces.remove(&ws.id);
+                            } else {
+                                if let Some(ref pid) = ws.project_id {
+                                    self.empty_projects.retain(|p| &p.project_id != pid);
+                                }
+                                restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                                self.workspaces.insert(ws.id.clone(), ws);
+                            }
+                            workspaces_dirty = true;
                         }
-                        restored |= self.open_when_back.as_ref() == Some(&ws.id);
-                        self.workspaces.insert(ws.id.clone(), ws);
+                    } else {
+                        if ws.archiving_at.is_some() {
+                            self.workspaces.remove(&ws.id);
+                        } else {
+                            if let Some(ref pid) = ws.project_id {
+                                self.empty_projects.retain(|p| &p.project_id != pid);
+                            }
+                            restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                            self.workspaces.insert(ws.id.clone(), ws);
+                        }
+                        workspaces_dirty = true;
                     }
-                    workspaces_dirty = true;
                 }
                 DaemonEvent::WorkspaceDelta(delta) => {
                     if delta.archiving_at.is_some() {
@@ -3553,56 +3793,63 @@ impl AppState {
                     }
                     agents_dirty = true;
                 }
-                DaemonEvent::AgentUpsert(mut snap, proj) => {
-                    if snap.archived_at.is_some() {
-                        if self.agents.contains_key(&snap.id)
-                            && self.pending_archives.contains(&ArchiveTarget::Agent(snap.id.clone()))
-                        {
-                            self.remove_archived_agent(&snap.id);
-                        } else {
-                            self.agents.remove(&snap.id);
-                            self.staged_switches.remove(&snap.id);
-                            self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
-                        }
+                DaemonEvent::AgentUpsert(snap, proj) => {
+                    let fallback = if !agents_dirty && !workspaces_dirty && !self.yolo_mode {
+                        self.try_upsert_agent_fast(snap, proj)
                     } else {
-                        if self
-                            .staged_switches
-                            .get(&snap.id)
-                            .is_some_and(|sw| sw.provider == snap.provider)
-                        {
-                            self.staged_switches.remove(&snap.id);
-                        }
-                        let existing_proj =
-                            proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
-                        if let Some(before) = self.agents.get(&snap.id) {
-                            let previous = &before.snapshot;
-                            if snap.provider == previous.provider
-                                && (!snap.is_running() || previous.is_running())
+                        Err((snap, proj))
+                    };
+                    if let Err((mut snap, proj)) = fallback {
+                        if snap.archived_at.is_some() {
+                            if self.agents.contains_key(&snap.id)
+                                && self.pending_archives.contains(&ArchiveTarget::Agent(snap.id.clone()))
                             {
-                                snap.rate_limit_notice_at = previous.rate_limit_notice_at;
+                                self.remove_archived_agent(&snap.id);
+                            } else {
+                                self.agents.remove(&snap.id);
+                                self.staged_switches.remove(&snap.id);
+                                self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
                             }
-                            note_status(&snap, previous.agent_status());
+                        } else {
+                            if self
+                                .staged_switches
+                                .get(&snap.id)
+                                .is_some_and(|sw| sw.provider == snap.provider)
+                            {
+                                self.staged_switches.remove(&snap.id);
+                            }
+                            let existing_proj =
+                                proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                            if let Some(before) = self.agents.get(&snap.id) {
+                                let previous = &before.snapshot;
+                                if snap.provider == previous.provider
+                                    && (!snap.is_running() || previous.is_running())
+                                {
+                                    snap.rate_limit_notice_at = previous.rate_limit_notice_at;
+                                }
+                                note_status(&snap, previous.agent_status());
+                            }
+                            let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
+                            if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
+                                entry.project_label = custom.to_owned();
+                            }
+                            let id = entry.snapshot.id.clone();
+                            self.agents.insert(id.clone(), entry);
+                            if self.yolo_mode {
+                                let live: HashSet<String> = self
+                                    .agents
+                                    .get(&id)
+                                    .into_iter()
+                                    .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
+                                    .map(|req| req.id.clone())
+                                    .collect();
+                                self.yolo_approved
+                                    .retain(|(aid, rid)| aid != &id || live.contains(rid));
+                                self.auto_approve_agent_permissions(&id);
+                            }
                         }
-                        let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
-                        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
-                            entry.project_label = custom.to_owned();
-                        }
-                        let id = entry.snapshot.id.clone();
-                        self.agents.insert(id.clone(), entry);
-                        if self.yolo_mode {
-                            let live: HashSet<String> = self
-                                .agents
-                                .get(&id)
-                                .into_iter()
-                                .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
-                                .map(|req| req.id.clone())
-                                .collect();
-                            self.yolo_approved
-                                .retain(|(aid, rid)| aid != &id || live.contains(rid));
-                            self.auto_approve_agent_permissions(&id);
-                        }
+                        agents_dirty = true;
                     }
-                    agents_dirty = true;
                 }
                 DaemonEvent::ArchiveAnswered { target, result } => {
                     self.finish_archive(target, result);
@@ -3827,16 +4074,22 @@ impl AppState {
                         if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
                             self.respond_permission(&agent_id, &request.id, answer);
                         }
-                    } else if let Some(entry) = self.agents.get_mut(&agent_id) {
-                        let before = entry.snapshot.agent_status();
-                        let perms = entry
-                            .snapshot
-                            .pending_permissions
-                            .get_or_insert_with(Vec::new);
-                        if !perms.iter().any(|p| p.id == request.id) {
-                            perms.push(request);
+                    } else if self.agents.contains_key(&agent_id) {
+                        let before_agent = self.agent_status(&agent_id);
+                        let ws_id = self.agents[&agent_id].snapshot.workspace_id.clone();
+                        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                        if let Some(entry) = self.agents.get_mut(&agent_id) {
+                            let before = entry.snapshot.agent_status();
+                            let perms = entry
+                                .snapshot
+                                .pending_permissions
+                                .get_or_insert_with(Vec::new);
+                            if !perms.iter().any(|p| p.id == request.id) {
+                                perms.push(request);
+                            }
+                            note_status(&entry.snapshot, before);
                         }
-                        note_status(&entry.snapshot, before);
+                        self.note_agent_status_mutation(&agent_id, ws_id.as_deref(), before_agent, before_ws);
                     }
                 }
                 DaemonEvent::PermissionResolved {
@@ -3844,10 +4097,22 @@ impl AppState {
                     request_id,
                 } => {
                     self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    let before_agent = self.agent_status(&agent_id);
+                    let ws_id = self
+                        .agents
+                        .get(&agent_id)
+                        .and_then(|e| e.snapshot.workspace_id.clone());
+                    let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                    let mut changed = false;
                     if let Some(entry) = self.agents.get_mut(&agent_id)
                         && let Some(perms) = &mut entry.snapshot.pending_permissions
                     {
+                        let len = perms.len();
                         perms.retain(|p| p.id != request_id);
+                        changed = perms.len() != len;
+                    }
+                    if changed {
+                        self.note_agent_status_mutation(&agent_id, ws_id.as_deref(), before_agent, before_ws);
                     }
                 }
                 DaemonEvent::FileListLoaded {
@@ -4725,11 +4990,96 @@ impl AppState {
     }
 
     /// Who works in a workspace: the provider of its only agent, or how many agents there are.
-    pub fn agents_summary(&self, agents: &[String]) -> Option<String> {
+    pub fn agents_summary_cow<'a>(&'a self, agents: &[String]) -> Option<std::borrow::Cow<'a, str>> {
         match agents {
             [] => None,
-            [id] => Some(provider_name(&self.providers, &self.agents[id].snapshot.provider)),
-            _ => Some(plural(agents.len(), "agent")),
+            [id] => Some(provider_name_cow(&self.providers, &self.agents[id].snapshot.provider)),
+            _ => Some(std::borrow::Cow::Owned(plural(agents.len(), "agent"))),
+        }
+    }
+
+    /// Who works in a workspace: the provider of its only agent, or how many agents there are.
+    pub fn agents_summary(&self, agents: &[String]) -> Option<String> {
+        self.agents_summary_cow(agents).map(std::borrow::Cow::into_owned)
+    }
+
+    /// Count of non-idle workspaces (or non-idle listed agents when no workspaces exist). O(1).
+    pub fn non_idle_count(&self) -> usize {
+        if self.workspaces.is_empty() {
+            if self.non_idle_subagents == self.lists_subagents() {
+                self.non_idle_agent_count
+            } else {
+                self.listed_agent_ids
+                    .iter()
+                    .filter(|id| self.agent_status(id) != AgentStatus::Idle)
+                    .count()
+            }
+        } else {
+            self.non_idle_workspace_count
+        }
+    }
+
+    fn note_agent_status_mutation(
+        &mut self,
+        agent_id: &str,
+        ws_id: Option<&str>,
+        before_agent: AgentStatus,
+        before_ws: Option<AgentStatus>,
+    ) {
+        self.agents_version = self.agents_version.wrapping_add(1);
+        let after_agent = self.agent_status(agent_id);
+        if (before_agent != AgentStatus::Idle) != (after_agent != AgentStatus::Idle)
+            && self.listed_agent(agent_id) == agent_id
+            && !self.is_left_out(agent_id)
+        {
+            if after_agent != AgentStatus::Idle {
+                self.non_idle_agent_count += 1;
+            } else {
+                self.non_idle_agent_count = self.non_idle_agent_count.saturating_sub(1);
+            }
+        }
+        if let Some(ws_id) = ws_id
+            && let Some(slot) = self.workspace_index.get(ws_id)
+        {
+            let best = if slot.all_agent_count == slot.top_level_agents.len() {
+                let mut best = None;
+                for id in &slot.top_level_agents {
+                    let st = self.agent_status(id);
+                    best = Some(match best {
+                        Some(prev) => AgentStatus::min(prev, st),
+                        None => st,
+                    });
+                }
+                best
+            } else {
+                // Workspace has subagents; update conservatively via full agent scan for this workspace.
+                let mut best = None;
+                for (id, entry) in &self.agents {
+                    if entry.snapshot.workspace_id.as_deref() == Some(ws_id) {
+                        let st = self.agent_status(id);
+                        best = Some(match best {
+                            Some(prev) => AgentStatus::min(prev, st),
+                            None => st,
+                        });
+                    }
+                }
+                best
+            };
+            if let Some(slot) = self.workspace_index.get_mut(ws_id) {
+                slot.best_agent_status = best;
+            }
+            if let Some(before_ws) = before_ws {
+                let after_ws = self.workspace_status(ws_id);
+                if (before_ws != AgentStatus::Idle) != (after_ws != AgentStatus::Idle) {
+                    if after_ws != AgentStatus::Idle {
+                        self.non_idle_workspace_count += 1;
+                    } else {
+                        self.non_idle_workspace_count =
+                            self.non_idle_workspace_count.saturating_sub(1);
+                    }
+                }
+            }
+            self.workspaces_version = self.workspaces_version.wrapping_add(1);
         }
     }
 
@@ -5060,44 +5410,396 @@ impl AppState {
         self.open_new_workspace_for_project(None, dir);
     }
 
+    /// Total order matching `rebuild_sorted_workspaces`.
+    pub fn compare_workspace_ids(&self, id_a: &str, id_b: &str) -> std::cmp::Ordering {
+        let (Some(ws_a), Some(ws_b)) = (self.workspaces.get(id_a), self.workspaces.get(id_b)) else {
+            return id_a.cmp(id_b);
+        };
+        let unpinned_a = !self.workspace_is_pinned(id_a);
+        let unpinned_b = !self.workspace_is_pinned(id_b);
+        unpinned_a
+            .cmp(&unpinned_b)
+            .then_with(|| match self.config.sidebar_sort {
+                SidebarSort::StatusPriority => self
+                    .workspace_status(id_a)
+                    .cmp(&self.workspace_status(id_b))
+                    .then_with(|| self.workspace_updated_secs(id_b).cmp(&self.workspace_updated_secs(id_a))),
+                SidebarSort::UpdatedAt => {
+                    self.workspace_updated_secs(id_b).cmp(&self.workspace_updated_secs(id_a))
+                }
+                SidebarSort::CreatedAt => ws_b.created_at.cmp(&ws_a.created_at),
+                SidebarSort::AlphabeticalAsc => {
+                    let names = self.config.workspace_names;
+                    cmp_ascii_ci(ws_a.sidebar_name(names), ws_b.sidebar_name(names))
+                }
+                SidebarSort::AlphabeticalDesc => {
+                    let names = self.config.workspace_names;
+                    cmp_ascii_ci(ws_b.sidebar_name(names), ws_a.sidebar_name(names))
+                }
+            })
+            .then_with(|| id_a.cmp(id_b))
+    }
+
+    /// Total order matching `rebuild_sorted_agents`.
+    pub fn compare_agent_ids(&self, id_a: &str, id_b: &str) -> std::cmp::Ordering {
+        let (Some(a), Some(b)) = (self.agents.get(id_a), self.agents.get(id_b)) else {
+            return id_a.cmp(id_b);
+        };
+        let unpinned_a = !self.pinned_ids.contains(id_a);
+        let unpinned_b = !self.pinned_ids.contains(id_b);
+        unpinned_a
+            .cmp(&unpinned_b)
+            .then_with(|| match self.config.sidebar_sort {
+                SidebarSort::StatusPriority => self
+                    .agent_status(id_a)
+                    .cmp(&self.agent_status(id_b))
+                    .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at)),
+                SidebarSort::UpdatedAt => b.snapshot.updated_at.cmp(&a.snapshot.updated_at),
+                SidebarSort::CreatedAt => b.snapshot.created_at.cmp(&a.snapshot.created_at),
+                SidebarSort::AlphabeticalAsc => a.title_lower.cmp(&b.title_lower),
+                SidebarSort::AlphabeticalDesc => b.title_lower.cmp(&a.title_lower),
+            })
+            .then_with(|| id_a.cmp(id_b))
+    }
+
+    fn reposition_workspace_id(&mut self, old_pos: usize) {
+        let len = self.sorted_workspace_ids.len();
+        if old_pos >= len {
+            return;
+        }
+        let target_id = self.sorted_workspace_ids[old_pos].as_str();
+        let left_bad = old_pos > 0
+            && self.compare_workspace_ids(&self.sorted_workspace_ids[old_pos - 1], target_id)
+                == std::cmp::Ordering::Greater;
+        if left_bad {
+            let new_pos = self.sorted_workspace_ids[..old_pos].partition_point(|other| {
+                self.compare_workspace_ids(other, target_id) == std::cmp::Ordering::Less
+            });
+            self.sorted_workspace_ids[new_pos..=old_pos].rotate_right(1);
+            return;
+        }
+        let right_bad = old_pos + 1 < len
+            && self.compare_workspace_ids(target_id, &self.sorted_workspace_ids[old_pos + 1])
+                == std::cmp::Ordering::Greater;
+        if right_bad {
+            let rel = self.sorted_workspace_ids[old_pos + 1..].partition_point(|other| {
+                self.compare_workspace_ids(other, target_id) == std::cmp::Ordering::Less
+            });
+            self.sorted_workspace_ids[old_pos..=old_pos + rel].rotate_left(1);
+        }
+    }
+
+    fn reposition_agent_in_list(
+        &self,
+        list: &mut [String],
+        old_pos: usize,
+    ) {
+        let len = list.len();
+        if old_pos >= len {
+            return;
+        }
+        let target_id = list[old_pos].as_str();
+        let left_bad = old_pos > 0
+            && self.compare_agent_ids(&list[old_pos - 1], target_id)
+                == std::cmp::Ordering::Greater;
+        if left_bad {
+            let new_pos = list[..old_pos].partition_point(|other| {
+                self.compare_agent_ids(other, target_id) == std::cmp::Ordering::Less
+            });
+            list[new_pos..=old_pos].rotate_right(1);
+            return;
+        }
+        let right_bad = old_pos + 1 < len
+            && self.compare_agent_ids(target_id, &list[old_pos + 1])
+                == std::cmp::Ordering::Greater;
+        if right_bad {
+            let rel = list[old_pos + 1..].partition_point(|other| {
+                self.compare_agent_ids(other, target_id) == std::cmp::Ordering::Less
+            });
+            list[old_pos..=old_pos + rel].rotate_left(1);
+        }
+    }
+
+    /// Incremental O(log W + shift) fast path for a single existing workspace upsert.
+    /// Falls back by returning `Err(ws)` whenever grouping, pinning, empty projects, or order
+    /// invariants could be affected.
+    fn try_upsert_workspace_fast(
+        &mut self,
+        ws: WorkspaceDescriptor,
+    ) -> Result<(), WorkspaceDescriptor> {
+        if ws.archiving_at.is_some()
+            || self.open_when_back.as_ref() == Some(&ws.id)
+            || self.sorted_workspace_ids.len() != self.workspaces.len()
+            || (self.selected_workspace_id.is_none() && self.selected_agent_id.is_some())
+        {
+            return Err(ws);
+        }
+        let Some(old_ws) = self.workspaces.get(&ws.id) else {
+            return Err(ws);
+        };
+        if old_ws.project_id != ws.project_id
+            || old_ws.project_root_path != ws.project_root_path
+            || old_ws.pinned_at.is_some() != ws.pinned_at.is_some()
+        {
+            return Err(ws);
+        }
+        if let Some(ref pid) = ws.project_id
+            && self.empty_projects.iter().any(|p| &p.project_id == pid)
+        {
+            return Err(ws);
+        }
+        let Ok(old_ws_pos) = self
+            .sorted_workspace_ids
+            .binary_search_by(|other| self.compare_workspace_ids(other, &ws.id))
+        else {
+            return Err(ws);
+        };
+        let old_status = self.workspace_status(&ws.id);
+        let tree_loc = self.sidebar_tree.locate_workspace_for_update(self, &ws.id);
+        let ws_id = ws.id.clone();
+        if let Some(secs) = workspace_own_secs(&ws) {
+            if let Some(slot) = self.workspace_own_updated_secs.get_mut(&ws_id) {
+                *slot = secs;
+            } else {
+                self.workspace_own_updated_secs.insert(ws_id.clone(), secs);
+            }
+        } else {
+            self.workspace_own_updated_secs.remove(&ws_id);
+        }
+        self.workspaces.insert(ws_id.clone(), ws);
+        let new_status = self.workspace_status(&ws_id);
+        if (old_status != AgentStatus::Idle) != (new_status != AgentStatus::Idle) {
+            if new_status != AgentStatus::Idle {
+                self.non_idle_workspace_count += 1;
+            } else {
+                self.non_idle_workspace_count = self.non_idle_workspace_count.saturating_sub(1);
+            }
+        }
+        self.workspaces_version = self.workspaces_version.wrapping_add(1);
+        self.reposition_workspace_id(old_ws_pos);
+
+        let mut tree = std::mem::take(&mut self.sidebar_tree);
+        if let Some(loc) = tree_loc {
+            if !tree.finish_workspace_update(self, &ws_id, old_status, new_status, loc) {
+                tree.mark_dirty();
+            }
+        } else {
+            tree.mark_dirty();
+        }
+        self.sidebar_tree = tree;
+        Ok(())
+    }
+
+    /// Incremental O(log A + log W + shift) fast path for a single existing top-level agent upsert.
+    fn try_upsert_agent_fast(
+        &mut self,
+        mut snap: AgentSnapshot,
+        proj: Option<ProjectPlacement>,
+    ) -> Result<(), (AgentSnapshot, Option<ProjectPlacement>)> {
+        if snap.archived_at.is_some()
+            || self.sorted_agent_ids.len() != self.agents.len()
+            || (self.use_builtin_cleanup() && !self.cleanup_initial_scanned)
+            || (self.selected_workspace_id.is_none() && self.selected_agent_id.is_some())
+        {
+            return Err((snap, proj));
+        }
+        let Some(before) = self.agents.get(&snap.id) else {
+            return Err((snap, proj));
+        };
+        if before.snapshot.workspace_id != snap.workspace_id
+            || self.subagents.owner(&snap.id).is_some()
+            || self.subagents.is_orphan(&snap.id)
+            || !self.subagents.of(&snap.id).is_empty()
+            || crate::subagents::parent_id(&snap).is_some()
+        {
+            return Err((snap, proj));
+        }
+        let Ok(old_sorted_pos) = self
+            .sorted_agent_ids
+            .binary_search_by(|other| self.compare_agent_ids(other, &snap.id))
+        else {
+            return Err((snap, proj));
+        };
+        let Ok(old_listed_pos) = self
+            .listed_agent_ids
+            .binary_search_by(|other| self.compare_agent_ids(other, &snap.id))
+        else {
+            return Err((snap, proj));
+        };
+        let ws_ctx = if let Some(ws_id) = snap.workspace_id.as_deref()
+            && self.workspaces.contains_key(ws_id)
+        {
+            if self.sorted_workspace_ids.len() != self.workspaces.len() {
+                return Err((snap, proj));
+            }
+            let Some(slot) = self.workspace_index.get(ws_id) else {
+                return Err((snap, proj));
+            };
+            if slot.all_agent_count != slot.top_level_agents.len() {
+                return Err((snap, proj));
+            }
+            let Ok(old_ws_pos) = self
+                .sorted_workspace_ids
+                .binary_search_by(|other| self.compare_workspace_ids(other, ws_id))
+            else {
+                return Err((snap, proj));
+            };
+            let old_ws_status = self.workspace_status(ws_id);
+            let tree_loc = self.sidebar_tree.locate_workspace_for_update(self, ws_id);
+            Some((ws_id.to_owned(), old_ws_pos, old_ws_status, tree_loc))
+        } else {
+            None
+        };
+
+        let old_agent_status = self.agent_status(&snap.id);
+        let old_created = before.snapshot.created_at.clone();
+        if self
+            .staged_switches
+            .get(&snap.id)
+            .is_some_and(|sw| sw.provider == snap.provider)
+        {
+            self.staged_switches.remove(&snap.id);
+        }
+        let existing_proj = proj.or_else(|| before.project.clone());
+        let previous = &before.snapshot;
+        if snap.provider == previous.provider && (!snap.is_running() || previous.is_running()) {
+            snap.rate_limit_notice_at = previous.rate_limit_notice_at;
+        }
+        note_status(&snap, previous.agent_status());
+        let created_changed = snap.created_at != old_created;
+        let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
+        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
+            entry.project_label = custom.to_owned();
+        }
+        let id = entry.snapshot.id.clone();
+        self.agents.insert(id.clone(), entry);
+
+        let new_agent_status = self.agent_status(&id);
+        if (old_agent_status != AgentStatus::Idle) != (new_agent_status != AgentStatus::Idle) {
+            if new_agent_status != AgentStatus::Idle {
+                self.non_idle_agent_count += 1;
+            } else {
+                self.non_idle_agent_count = self.non_idle_agent_count.saturating_sub(1);
+            }
+        }
+        self.agents_version = self.agents_version.wrapping_add(1);
+
+        let mut sorted = std::mem::take(&mut self.sorted_agent_ids);
+        self.reposition_agent_in_list(&mut sorted, old_sorted_pos);
+        self.sorted_agent_ids = sorted;
+        let mut listed = std::mem::take(&mut self.listed_agent_ids);
+        self.reposition_agent_in_list(&mut listed, old_listed_pos);
+        self.listed_agent_ids = listed;
+
+        if let Some((ws_id, old_ws_pos, old_ws_status, tree_loc)) = ws_ctx {
+            let mut ws_index = std::mem::take(&mut self.workspace_index);
+            if let Some(slot) = ws_index.get_mut(&ws_id) {
+                let mut best = None;
+                let mut latest = None;
+                for aid in &slot.top_level_agents {
+                    let st = self.agent_status(aid);
+                    best = Some(match best {
+                        Some(prev) => AgentStatus::min(prev, st),
+                        None => st,
+                    });
+                    if let Some(secs) = self.agents.get(aid).and_then(|e| e.updated_secs) {
+                        latest = Some(match latest {
+                            Some(prev) => i64::max(prev, secs),
+                            None => secs,
+                        });
+                    }
+                }
+                slot.best_agent_status = best;
+                slot.latest_agent_updated_secs = latest;
+                if created_changed && slot.top_level_agents.len() > 1 {
+                    slot.top_level_agents.sort_by(|a, b| {
+                        let ca = self.agents[a].snapshot.created_at.as_deref();
+                        let cb = self.agents[b].snapshot.created_at.as_deref();
+                        ca.cmp(&cb).then_with(|| a.cmp(b))
+                    });
+                }
+            }
+            self.workspace_index = ws_index;
+            let new_ws_status = self.workspace_status(&ws_id);
+            if (old_ws_status != AgentStatus::Idle) != (new_ws_status != AgentStatus::Idle) {
+                if new_ws_status != AgentStatus::Idle {
+                    self.non_idle_workspace_count += 1;
+                } else {
+                    self.non_idle_workspace_count =
+                        self.non_idle_workspace_count.saturating_sub(1);
+                }
+            }
+            self.workspaces_version = self.workspaces_version.wrapping_add(1);
+            self.reposition_workspace_id(old_ws_pos);
+
+            let mut tree = std::mem::take(&mut self.sidebar_tree);
+            if let Some(loc) = tree_loc {
+                if !tree.finish_workspace_update(self, &ws_id, old_ws_status, new_ws_status, loc) {
+                    tree.mark_dirty();
+                }
+            } else {
+                tree.mark_dirty();
+            }
+            self.sidebar_tree = tree;
+        } else {
+            self.sidebar_tree.mark_dirty();
+        }
+        Ok(())
+    }
+
     pub fn rebuild_sorted_workspaces(&mut self) {
-        self.workspace_own_updated_secs.clear();
-        self.workspace_own_updated_secs
-            .reserve(self.workspaces.len());
+        if self.workspace_own_updated_secs.len() > self.workspaces.len() {
+            self.workspace_own_updated_secs
+                .retain(|id, _| self.workspaces.contains_key(id));
+        } else {
+            self.workspace_own_updated_secs
+                .reserve(self.workspaces.len().saturating_sub(self.workspace_own_updated_secs.len()));
+        }
         for (id, ws) in &self.workspaces {
-            if let Some(secs) = ws
-                .activity_at
-                .as_deref()
-                .or(ws.updated_at.as_deref())
-                .or(ws.created_at.as_deref())
-                .and_then(|iso| iso.parse::<jiff::Timestamp>().ok())
-                .map(jiff::Timestamp::as_second)
-            {
-                self.workspace_own_updated_secs.insert(id.clone(), secs);
+            if let Some(secs) = workspace_own_secs(ws) {
+                if let Some(slot) = self.workspace_own_updated_secs.get_mut(id) {
+                    *slot = secs;
+                } else {
+                    self.workspace_own_updated_secs.insert(id.clone(), secs);
+                }
+            } else {
+                self.workspace_own_updated_secs.remove(id);
             }
         }
         let sort_mode = self.config.sidebar_sort;
         let names = self.config.workspace_names;
+        let mut non_idle = 0usize;
         let mut keyed: Vec<_> = self
             .workspaces
             .iter()
             .map(|(id, ws)| {
-                let status = match sort_mode {
-                    SidebarSort::StatusPriority => self.workspace_status(id),
+                let status = self.workspace_status(id);
+                if status != AgentStatus::Idle {
+                    non_idle += 1;
+                }
+                let sort_status = match sort_mode {
+                    SidebarSort::StatusPriority => status,
                     _ => AgentStatus::Idle,
                 };
                 let name = match sort_mode {
                     SidebarSort::AlphabeticalAsc | SidebarSort::AlphabeticalDesc => {
-                        ws.sidebar_name(names).to_ascii_lowercase()
+                        ws.sidebar_name(names)
                     }
-                    _ => String::new(),
+                    _ => "",
                 };
-                (!self.workspace_is_pinned(id), status, self.workspace_updated_secs(id), name, ws, id)
+                (
+                    !self.workspace_is_pinned(id),
+                    sort_status,
+                    self.workspace_updated_secs(id),
+                    name,
+                    ws.created_at.as_deref(),
+                    id.as_str(),
+                )
             })
             .collect();
         keyed.sort_unstable_by(|a, b| {
-            let (unpinned_a, status_a, updated_a, name_a, ws_a, id_a) = a;
-            let (unpinned_b, status_b, updated_b, name_b, ws_b, id_b) = b;
+            let (unpinned_a, status_a, updated_a, name_a, created_a, id_a) = a;
+            let (unpinned_b, status_b, updated_b, name_b, created_b, id_b) = b;
             unpinned_a
                 .cmp(unpinned_b)
                 .then_with(|| match sort_mode {
@@ -5105,14 +5807,28 @@ impl AppState {
                         status_a.cmp(status_b).then_with(|| updated_b.cmp(updated_a))
                     }
                     SidebarSort::UpdatedAt => updated_b.cmp(updated_a),
-                    SidebarSort::CreatedAt => ws_b.created_at.cmp(&ws_a.created_at),
-                    SidebarSort::AlphabeticalAsc => name_a.cmp(name_b),
-                    SidebarSort::AlphabeticalDesc => name_b.cmp(name_a),
+                    SidebarSort::CreatedAt => created_b.cmp(created_a),
+                    SidebarSort::AlphabeticalAsc => cmp_ascii_ci(name_a, name_b),
+                    SidebarSort::AlphabeticalDesc => cmp_ascii_ci(name_b, name_a),
                 })
                 .then_with(|| id_a.cmp(id_b))
         });
-        let ids = keyed.into_iter().map(|(.., id)| id.clone()).collect();
-        self.sorted_workspace_ids = ids;
+        let n = keyed.len();
+        self.sorted_workspace_ids.truncate(n);
+        if self.sorted_workspace_ids.capacity() < n {
+            self.sorted_workspace_ids
+                .reserve(n - self.sorted_workspace_ids.len());
+        }
+        for (i, (.., id)) in keyed.into_iter().enumerate() {
+            if let Some(slot) = self.sorted_workspace_ids.get_mut(i) {
+                slot.clear();
+                slot.push_str(id);
+            } else {
+                self.sorted_workspace_ids.push(id.to_owned());
+            }
+        }
+        self.non_idle_workspace_count = non_idle;
+        self.workspaces_version = self.workspaces_version.wrapping_add(1);
         self.sidebar_tree.mark_dirty();
     }
 
@@ -5142,15 +5858,26 @@ impl AppState {
 
     pub fn rebuild_sorted_agents(&mut self) {
         self.subagents = Subagents::new(&self.agents);
-        // Rebuild O(1) per-workspace agent index in a single O(A) pass.
-        let mut ws_index: HashMap<String, WorkspaceIndex> =
-            HashMap::with_capacity(self.workspaces.len().max(16));
+        // Rebuild O(1) per-workspace agent index in a single O(A) pass, reusing map capacity.
+        let mut ws_index = std::mem::take(&mut self.workspace_index);
+        for slot in ws_index.values_mut() {
+            slot.top_level_agents.clear();
+            slot.all_agent_count = 0;
+            slot.best_agent_status = None;
+            slot.latest_agent_updated_secs = None;
+        }
+        ws_index.reserve(self.workspaces.len().saturating_sub(ws_index.len()));
         for (id, entry) in &self.agents {
             let Some(ws_id) = entry.snapshot.workspace_id.as_deref() else {
                 continue;
             };
             let status = self.agent_status(id);
-            let slot = ws_index.entry(ws_id.to_owned()).or_default();
+            let slot = if let Some(slot) = ws_index.get_mut(ws_id) {
+                slot
+            } else {
+                ws_index.entry(ws_id.to_owned()).or_default()
+            };
+            slot.all_agent_count += 1;
             slot.best_agent_status = Some(match slot.best_agent_status {
                 Some(prev) => prev.min(status),
                 None => status,
@@ -5165,6 +5892,7 @@ impl AppState {
                 slot.top_level_agents.push(id.clone());
             }
         }
+        ws_index.retain(|_, slot| slot.all_agent_count > 0);
         for slot in ws_index.values_mut() {
             if slot.top_level_agents.len() > 1 {
                 slot.top_level_agents.sort_by(|a, b| {
@@ -5181,34 +5909,69 @@ impl AppState {
             .agents
             .iter()
             .map(|(id, entry)| {
-                let status = match sort_mode {
-                    SidebarSort::StatusPriority => self.agent_status(id),
+                let status = self.agent_status(id);
+                let sort_status = match sort_mode {
+                    SidebarSort::StatusPriority => status,
                     _ => AgentStatus::Idle,
                 };
-                (!self.pinned_ids.contains(id), status, entry, id)
+                (!self.pinned_ids.contains(id), sort_status, status, entry, id.as_str())
             })
             .collect();
-        keyed.sort_unstable_by(|(unpinned_a, status_a, a, id_a), (unpinned_b, status_b, b, id_b)| {
-            unpinned_a
-                .cmp(unpinned_b)
-                .then_with(|| match sort_mode {
-                    SidebarSort::StatusPriority => status_a
-                        .cmp(status_b)
-                        .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at)),
-                    SidebarSort::UpdatedAt => b.snapshot.updated_at.cmp(&a.snapshot.updated_at),
-                    SidebarSort::CreatedAt => b.snapshot.created_at.cmp(&a.snapshot.created_at),
-                    SidebarSort::AlphabeticalAsc => a.title_lower.cmp(&b.title_lower),
-                    SidebarSort::AlphabeticalDesc => b.title_lower.cmp(&a.title_lower),
-                })
-                .then_with(|| id_a.cmp(id_b))
-        });
-        let ids: Vec<String> = keyed.into_iter().map(|(.., id)| id.clone()).collect();
-        self.listed_agent_ids = ids
-            .iter()
-            .filter(|id| self.listed_agent(id) == id.as_str() && !self.is_left_out(id))
-            .cloned()
-            .collect();
-        self.sorted_agent_ids = ids;
+        keyed.sort_unstable_by(
+            |(unpinned_a, status_a, _, a, id_a), (unpinned_b, status_b, _, b, id_b)| {
+                unpinned_a
+                    .cmp(unpinned_b)
+                    .then_with(|| match sort_mode {
+                        SidebarSort::StatusPriority => status_a
+                            .cmp(status_b)
+                            .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at)),
+                        SidebarSort::UpdatedAt => b.snapshot.updated_at.cmp(&a.snapshot.updated_at),
+                        SidebarSort::CreatedAt => b.snapshot.created_at.cmp(&a.snapshot.created_at),
+                        SidebarSort::AlphabeticalAsc => a.title_lower.cmp(&b.title_lower),
+                        SidebarSort::AlphabeticalDesc => b.title_lower.cmp(&a.title_lower),
+                    })
+                    .then_with(|| id_a.cmp(id_b))
+            },
+        );
+        let n = keyed.len();
+        self.sorted_agent_ids.truncate(n);
+        if self.sorted_agent_ids.capacity() < n {
+            self.sorted_agent_ids
+                .reserve(n - self.sorted_agent_ids.len());
+        }
+        let mut listed_len = 0usize;
+        let mut non_idle_agents = 0usize;
+        for (i, (_, _, status, _, id)) in keyed.into_iter().enumerate() {
+            if let Some(slot) = self.sorted_agent_ids.get_mut(i) {
+                slot.clear();
+                slot.push_str(id);
+            } else {
+                self.sorted_agent_ids.push(id.to_owned());
+            }
+            if self.listed_agent(id) == id && !self.is_left_out(id) {
+                if status != AgentStatus::Idle {
+                    non_idle_agents += 1;
+                }
+                if let Some(slot) = self.listed_agent_ids.get_mut(listed_len) {
+                    slot.clear();
+                    slot.push_str(id);
+                } else {
+                    self.listed_agent_ids.push(id.to_owned());
+                }
+                listed_len += 1;
+            }
+        }
+        self.listed_agent_ids.truncate(listed_len);
+        self.non_idle_agent_count = non_idle_agents;
+        self.non_idle_subagents = self.lists_subagents();
+        if !self.workspaces.is_empty() {
+            self.non_idle_workspace_count = self
+                .workspaces
+                .keys()
+                .filter(|id| self.workspace_status(id) != AgentStatus::Idle)
+                .count();
+        }
+        self.agents_version = self.agents_version.wrapping_add(1);
         self.sidebar_tree.mark_dirty();
     }
 
@@ -5229,12 +5992,18 @@ impl AppState {
         self.new_workspace.workspace_id = None;
         self.new_workspace.set_project(None, String::new());
         self.sorted_workspace_ids.clear();
+        self.workspace_own_updated_secs.clear();
+        self.workspace_index.clear();
+        self.non_idle_workspace_count = 0;
+        self.workspaces_version = self.workspaces_version.wrapping_add(1);
         self.selected_workspace_id = None;
         self.active_agent_by_workspace.clear();
         self.busy_workspaces.clear();
         self.agents.clear();
         self.sorted_agent_ids.clear();
         self.listed_agent_ids.clear();
+        self.non_idle_agent_count = 0;
+        self.agents_version = self.agents_version.wrapping_add(1);
         self.subagents = Subagents::default();
         self.open_tabs.clear();
         self.tab_order.clear();
@@ -5320,6 +6089,7 @@ impl AppState {
             tl.rows.retain(|row| {
                 !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
             });
+            tl.rebuild_indices();
         }
         // The daemon may have kept the message, and the agent still shows as running.
         self.fetch_timeline(agent_id);
@@ -6908,14 +7678,25 @@ impl AppState {
         answer: PermissionAnswer,
     ) {
         // Optimistically dismiss permission card on the exact click frame.
+        let before_agent = self.agent_status(agent_id);
+        let ws_id = self
+            .agents
+            .get(agent_id)
+            .and_then(|e| e.snapshot.workspace_id.clone());
+        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+        let mut changed = false;
         if let Some(entry) = self.agents.get_mut(agent_id)
             && let Some(perms) = &mut entry.snapshot.pending_permissions
         {
             let before = perms.len();
             perms.retain(|p| p.id != request_id);
             if perms.len() != before {
+                changed = true;
                 self.sidebar_tree.mark_dirty();
             }
+        }
+        if changed {
+            self.note_agent_status_mutation(agent_id, ws_id.as_deref(), before_agent, before_ws);
         }
         self.send_cmd(UiCommand::RespondPermission {
             agent_id: agent_id.to_owned(),
@@ -7153,6 +7934,12 @@ impl AppState {
         if !self.yolo_mode {
             return 0;
         }
+        let before_agent = self.agent_status(agent_id);
+        let ws_id = self
+            .agents
+            .get(agent_id)
+            .and_then(|e| e.snapshot.workspace_id.clone());
+        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
         let mut to_send = Vec::new();
         let mut dismissed_any = false;
         if let Some(entry) = self.agents.get_mut(agent_id)
@@ -7174,6 +7961,9 @@ impl AppState {
                 }
             }
             *perms = kept;
+        }
+        if dismissed_any {
+            self.note_agent_status_mutation(agent_id, ws_id.as_deref(), before_agent, before_ws);
         }
         if dismissed_any {
             self.sidebar_tree.mark_dirty();
@@ -7257,10 +8047,7 @@ pub fn relative_time(secs: i64, now: i64) -> String {
 }
 
 /// The local time of an ISO timestamp, such as "14:32", or "Dec 24, 14:32" on another day.
-pub fn clock_time(iso: &str) -> String {
-    let Ok(timestamp) = iso.parse::<jiff::Timestamp>() else {
-        return String::new();
-    };
+fn clock_time_from_timestamp(timestamp: jiff::Timestamp) -> String {
     let zone = jiff::tz::TimeZone::system();
     let at = timestamp.to_zoned_datetime(zone.clone());
     let today = jiff::Timestamp::now().to_zoned_datetime(zone).date();
@@ -7577,6 +8364,13 @@ fn parse_remote_resources_payload(
             sampled_secs,
         },
     ))
+}
+
+pub fn clock_time(iso: &str) -> String {
+    let Ok(timestamp) = iso.parse::<jiff::Timestamp>() else {
+        return String::new();
+    };
+    clock_time_from_timestamp(timestamp)
 }
 
 #[cfg(test)]
