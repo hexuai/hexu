@@ -294,26 +294,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             } else {
                 (Vec::new(), Vec::new())
             };
-            if !pill_items.is_empty() {
-                let pill_h = ui_row(CONTROL_HEIGHT);
-                for (pid, tree) in pill_items {
-                    let ev = if matches!(tree, crate::plugin_aot::PluginUiNode::Pill { .. }) {
-                        crate::plugin_aot::render_plugin_ui_tree(&mut pills, &p, &tree)
-                    } else {
-                        pills
-                            .allocate_ui_with_layout(
-                                Vec2::new(0.0, pill_h),
-                                egui::Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.set_min_height(pill_h);
-                                    crate::plugin_aot::render_plugin_ui_tree(ui, &p, &tree)
-                                },
-                            )
-                            .inner
-                    };
-                    if let Some(ev) = ev {
-                        aot_event = Some((pid, ev));
-                    }
+            for (pid, item) in pill_items {
+                if let Some(ev) = crate::plugin_aot::show_composer_item(&mut pills, &p, &item) {
+                    aot_event = Some((pid, ev));
                 }
             }
             if let Some(action) = show_cpu_pill(&mut pills, state, &p, &agent_id) {
@@ -666,7 +649,7 @@ fn partition_aot_composer_items<'a>(
     outputs: impl Iterator<Item = (&'a str, &'a crate::plugin_aot::AotPluginOutput)>,
 ) -> (
     Vec<(String, String, crate::plugin_aot::PluginUiNode)>,
-    Vec<(String, crate::plugin_aot::PluginUiNode)>,
+    Vec<(String, crate::plugin_aot::AotPluginScreen)>,
 ) {
     let loaded: Vec<_> = outputs.collect();
     let mut seen_keys: std::collections::HashSet<(String, String)> =
@@ -691,12 +674,12 @@ fn partition_aot_composer_items<'a>(
                 && item.tree.as_select().is_none()
                 && seen_keys.insert((pid.to_owned(), item.id.clone()))
             {
-                pills.push((pid.to_owned(), item.tree.clone()));
+                pills.push((pid.to_owned(), item.clone()));
             }
         }
         for item in &out.chat_footers {
             if item.tree.render_error().is_none() && !item.tree.is_effectively_empty() {
-                pills.push((pid.to_owned(), item.tree.clone()));
+                pills.push((pid.to_owned(), item.clone()));
             }
         }
     }

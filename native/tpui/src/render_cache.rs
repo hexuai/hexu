@@ -1378,6 +1378,7 @@ pub fn check_cache_eligibility(
         || crate::ui::completions::is_open(ctx)
         || crate::media::is_lightbox_open(ctx)
         || crate::mermaid::is_fullscreen_open(ctx)
+        || crate::plugin_aot::is_dialog_open(ctx)
     {
         return false;
     }

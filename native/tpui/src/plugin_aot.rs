@@ -8,13 +8,13 @@ use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, CONTROL_RADIUS, FIELD_PADDING, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
-    badge, cached_no_wrap_galley, growing_field, hairline, hover_fill, menu_row, paint_icon,
+    badge, cached_no_wrap_galley, dialog_backdrop, growing_field, hairline, hover_fill, menu_row, paint_icon,
     paint_spinner, paint_truncated_text, put_line_edit, row_galley_top, search_field, select,
-    text_field, toggle_switch, tooltip, truncated_galley,
+    text_field, toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Pos2, Rect, RichText, Role,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, Role,
     Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
@@ -170,6 +170,20 @@ pub struct AotPluginScreen {
     pub asleep: bool,
     #[serde(default = "PluginUiNode::nothing")]
     pub tree: PluginUiNode,
+    /// What an item above the message box opened with `openPopover`.
+    #[serde(default)]
+    pub popover: Option<PluginUiNode>,
+    /// The action that closes the popover.
+    #[serde(default)]
+    pub close_id: String,
+}
+
+/// A part of a text with a colour of its own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TextRun {
+    pub text: String,
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// Flattened React Native style subset emitted by the Porffor TSX shim.
@@ -230,6 +244,7 @@ pub struct PluginStyle {
     pub opacity: Option<f32>,
     pub color: Option<String>,
     pub font_size: Option<f32>,
+    pub line_height: Option<f32>,
     pub font_weight: Option<String>,
     pub text_align: Option<String>,
     pub mono: bool,
@@ -376,7 +391,8 @@ impl PluginUiNode {
     /// Puts `text` into the input `id`. Returns whether the tree has it.
     fn type_into(&mut self, id: &str, text: &str) -> bool {
         match self {
-            Self::Vstack { children, .. }
+            Self::Dialog { children, .. }
+            | Self::Vstack { children, .. }
             | Self::Hstack { children, .. }
             | Self::Pressable { children, .. } => {
                 children.iter_mut().any(|child| child.type_into(id, text))
@@ -445,6 +461,15 @@ pub enum PluginUiEvent {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PluginUiNode {
+    /// Shown over the window, wherever it is in the tree.
+    Dialog {
+        #[serde(default)]
+        title: String,
+        #[serde(default, rename = "closeId")]
+        close_id: String,
+        #[serde(default)]
+        children: Vec<PluginUiNode>,
+    },
     Vstack {
         #[serde(default)]
         children: Vec<PluginUiNode>,
@@ -482,6 +507,9 @@ pub enum PluginUiNode {
         number_of_lines: Option<usize>,
         #[serde(default)]
         selectable: bool,
+        /// The same text in the colours of its parts, when it has several.
+        #[serde(default)]
+        runs: Vec<TextRun>,
     },
     Icon {
         #[serde(default)]
@@ -636,7 +664,8 @@ impl PluginUiNode {
             | Self::Input { style, .. }
             | Self::Button { style, .. }
             | Self::Badge { style, .. } => style.as_ref(),
-            Self::Icon { .. }
+            Self::Dialog { .. }
+            | Self::Icon { .. }
             | Self::Spinner { .. }
             | Self::Switch { .. }
             | Self::Select { .. }
@@ -646,7 +675,18 @@ impl PluginUiNode {
     }
 
     fn is_hidden(&self) -> bool {
-        self.style().is_some_and(|s| s.hidden)
+        matches!(self, Self::Dialog { .. }) || self.style().is_some_and(|s| s.hidden)
+    }
+
+    /// The dialog that is open in the tree. One in another dialog lies over it.
+    fn open_dialog(&self) -> Option<&Self> {
+        match self {
+            Self::Dialog { children, .. } => children.iter().rev().find_map(Self::open_dialog).or(Some(self)),
+            Self::Vstack { children, .. } | Self::Hstack { children, .. } if !self.is_hidden() => {
+                children.iter().rev().find_map(Self::open_dialog)
+            }
+            _ => None,
+        }
     }
 
     fn is_absolute(&self) -> bool {
@@ -700,6 +740,15 @@ impl PluginUiNode {
 
     fn is_stack(&self) -> bool {
         matches!(self, Self::Vstack { .. } | Self::Hstack { .. })
+    }
+
+    /// Whether a part of the node takes the width that the others leave.
+    fn fills_width(&self) -> bool {
+        match self {
+            Self::Hstack { children, .. } => children.iter().any(|c| c.flex_weight() > 0.0 || c.fills_width()),
+            Self::Vstack { children, .. } => children.iter().any(Self::fills_width),
+            _ => false,
+        }
     }
 
     /// Whether the node is a card, or grows one in it, and so is as high as its line.
@@ -1211,6 +1260,7 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
     let (left, right) = node.side_margins();
     let avail = (avail - left - right).max(1.0);
     let size = match node {
+        PluginUiNode::Dialog { .. } => Vec2::ZERO,
         PluginUiNode::Vstack { children, style } => {
             let style = style.as_ref();
             if overlaid_search_input(children).is_some() {
@@ -1246,7 +1296,7 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
                 let height = style
                     .and_then(|s| s.height.or(s.min_height))
                     .map_or_else(|| ui_row(CONTROL_HEIGHT), |h| ui_row(h.clamp(24.0, CONTROL_HEIGHT)));
-                let content = row_content_width(ui, p, children, row_gap(style));
+                let content = row_content_width(ui, p, children, row_gap(style), avail);
                 Vec2::new((content + 2.0 * pad).ceil(), height)
             }
         }
@@ -1259,8 +1309,10 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
         } => {
             let font = text_font(style.as_ref(), *bold);
             let indent = style.as_ref().and_then(|s| s.margin_left).unwrap_or(0.0);
-            let lh = line_height(ui, &font);
-            if *number_of_lines == Some(1) {
+            let lh = text_line_height(ui, style.as_ref(), &font);
+            let width = style.as_ref().and_then(|s| s.width);
+            let avail = width.map_or(avail, |width| width.min(avail));
+            let mut size = if *number_of_lines == Some(1) {
                 let line = text.lines().next().unwrap_or_default();
                 let natural = text_size(ui, line, font).x.ceil() + indent;
                 Vec2::new(natural.min(avail), lh)
@@ -1269,23 +1321,17 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
                 if single_w <= avail {
                     Vec2::new(single_w, lh)
                 } else {
-                    let galley = ui.painter().layout(
-                        text.clone(),
-                        font,
-                        Color32::PLACEHOLDER,
-                        (avail - indent).max(1.0),
-                    );
+                    let galley = wrapped_galley(ui, text, font, Color32::PLACEHOLDER, (avail - indent).max(1.0));
                     Vec2::new(galley.size().x.ceil() + indent, galley.size().y.ceil())
                 }
             } else {
-                let galley = ui.painter().layout(
-                    text.clone(),
-                    font,
-                    Color32::PLACEHOLDER,
-                    (avail - indent).max(1.0),
-                );
+                let galley = wrapped_galley(ui, text, font, Color32::PLACEHOLDER, (avail - indent).max(1.0));
                 Vec2::new(galley.size().x.ceil() + indent, galley.size().y.ceil())
+            };
+            if width.is_some() {
+                size.x = avail;
             }
+            size
         }
         PluginUiNode::Icon { size, .. } => Vec2::splat(icon_size(*size)),
         PluginUiNode::Spinner { size, .. } => Vec2::splat(spinner_size(*size)),
@@ -1323,9 +1369,10 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
             } else {
                 0.0
             };
-            let arrow_w = if options.is_empty() { 0.0 } else { 18.0 };
+            // As `select` draws it, or the pill for one without options.
+            let around = if options.is_empty() { 20.0 } else { 32.0 };
             Vec2::new(
-                (text.x + icon_w + arrow_w + 20.0).min(avail).ceil(),
+                (text.x + icon_w + around).min(avail).ceil(),
                 ui_row(CONTROL_HEIGHT),
             )
         }
@@ -1387,6 +1434,14 @@ fn line_height(ui: &Ui, font: &FontId) -> f32 {
     ui.fonts_mut(|f| f.row_height(font)).ceil()
 }
 
+/// The height of a line of text. A plugin sets it much taller than the text beside something of
+/// that height, such as the number of a step; other lines keep the app's.
+fn text_line_height(ui: &Ui, style: Option<&PluginStyle>, font: &FontId) -> f32 {
+    let own = line_height(ui, font);
+    let asked = style.and_then(|s| s.line_height.filter(|asked| *asked >= 1.5 * s.font_size.unwrap_or(14.0)));
+    asked.map_or(own, |asked| asked.clamp(own, 2.0 * CONTROL_HEIGHT))
+}
+
 fn is_row(style: Option<&PluginStyle>) -> bool {
     style.and_then(|s| s.flex_direction.as_deref()) == Some("row")
 }
@@ -1398,10 +1453,13 @@ fn is_row_button(p: &Palette, children: &[PluginUiNode], style: Option<&PluginSt
     let grows = style.is_some_and(PluginStyle::is_flex)
         || is_row(style) && children.iter().any(|c| c.flex_weight() > 0.0);
     let flex_row = grows && transparent_or_page;
+    // Such as a choice with a line under its title, or a row of a table.
+    let boxed_row = is_row(style) && children.iter().any(|c| c.is_stack() && c.flex_weight() > 0.0)
+        || children.iter().any(PluginUiNode::fills_width);
     let bleed_nav_row = style.is_some_and(|s| {
         s.margin_left.is_some_and(|m| m < 0.0) && s.margin_right.is_some_and(|m| m < 0.0)
     }) && transparent_or_page;
-    flex_row || bleed_nav_row
+    flex_row || boxed_row || bleed_nav_row
 }
 
 /// A stack without a style is a fragment, whose children belong to the stack around it.
@@ -1461,6 +1519,9 @@ fn stack_size(
             content.x = content.x.max(size.x);
             content.y += size.y;
         }
+        // A negative margin moves up what follows, but the stack around it doesn't get lower.
+        let last = flow.last().and_then(|c| c.style()?.margin_bottom).unwrap_or(0.0);
+        content.y -= last.min(0.0);
     }
     let mut size = content + edges;
     if let Some(width) = width {
@@ -1497,11 +1558,12 @@ fn row_widths_slice(
                 0.0
             } else {
                 let width = node_size(ui, p, c, avail, 0.0).x;
-                // Cards of a third of the page would not fit on their line if they were rounded.
-                if c.style().is_some_and(|s| s.width.is_some()) {
-                    width
-                } else {
-                    width.ceil()
+                match c.style() {
+                    // Cards of a third of the page would not fit on their line if they were rounded.
+                    Some(s) if s.width.is_some() => width,
+                    // Nor would two halves of an odd width.
+                    Some(s) if s.width_percent.is_some() => width.floor(),
+                    _ => width.ceil(),
                 }
             }
         })
@@ -1522,10 +1584,11 @@ fn row_widths_slice(
     widths
 }
 
-fn row_content_width(ui: &Ui, p: &Palette, children: &[PluginUiNode], gap: f32) -> f32 {
+/// The width of a button's content, each part of which gets at most `avail`.
+fn row_content_width(ui: &Ui, p: &Palette, children: &[PluginUiNode], gap: f32, avail: f32) -> f32 {
     children
         .iter()
-        .map(|c| node_size(ui, p, c, f32::INFINITY, 0.0).x)
+        .map(|c| node_size(ui, p, c, avail, 0.0).x)
         .sum::<f32>()
         + gap * children.len().saturating_sub(1) as f32
 }
@@ -1544,8 +1607,83 @@ pub fn render_plugin_ui_tree(
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         event = render_node(ui, p, node, 0.0, Vec2::ZERO);
     });
+    if let Some(dialog) = node.open_dialog() {
+        event = show_dialog(ui.ctx(), p, dialog).or(event);
+    }
     SIZES.set(None);
     event
+}
+
+fn dialog_seen_id() -> egui::Id {
+    egui::Id::unique("aot_dialog_seen")
+}
+
+/// Whether a plugin shows a dialog, which takes the keys of the window.
+pub fn is_dialog_open(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(dialog_seen_id())).is_some_and(|seen| seen + 1 >= now)
+}
+
+/// Shows a dialog over the window. It stays until the plugin has run its close action.
+fn show_dialog(ctx: &egui::Context, p: &Palette, dialog: &PluginUiNode) -> Option<PluginUiEvent> {
+    const WIDTH: f32 = 520.0;
+    const PAD: f32 = 20.0;
+    const EDGE: f32 = 16.0;
+    const GAP: f32 = 16.0;
+    // The scroll bar runs in the padding, and not over the fields.
+    const BAR: f32 = 14.0;
+    let PluginUiNode::Dialog { title, close_id, children } = dialog else {
+        return None;
+    };
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(dialog_seen_id(), now));
+    // The first click or Escape closes only the open menu of a dialog.
+    let menu = egui::Popup::is_any_open(ctx);
+    let escape = !menu && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let panel = egui::Id::unique(("aot_dialog", title));
+    let mut close = dialog_backdrop(ctx, p, panel) && !menu || escape;
+    let mut event = None;
+    let screen = ctx.viewport_rect();
+    let width = (screen.width() - 2.0 * EDGE).min(WIDTH).floor() - 2.0 * PAD;
+    let height = (screen.height() - 2.0 * (EDGE + PAD) - CONTROL_HEIGHT - GAP).max(120.0);
+    egui::Area::new(panel)
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(Margin { right: (PAD - BAR) as i8, ..Margin::same(PAD as i8) })
+                .show(ui, |ui| {
+                    ui.set_width(width + BAR);
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let size = Vec2::new(width, CONTROL_HEIGHT);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let font = ui_font(Weight::SemiBold, 15.0);
+                    let room = width - CONTROL_HEIGHT - GAP;
+                    paint_truncated_text(ui.painter(), rect.left(), rect.center().y, room, title, font, p.foreground);
+                    if !close_id.is_empty() {
+                        // The cross ends at the right edge of what is below.
+                        let at = Rect::from_min_size(rect.right_top() - Vec2::new(22.0, 0.0), Vec2::splat(CONTROL_HEIGHT));
+                        let mut corner = ui.new_child(UiBuilder::new().max_rect(at));
+                        close |= IconButton::new(Icon::X, "Close").show(&mut corner, p).clicked();
+                    }
+                    ui.add_space(GAP);
+                    // Without the least height it would stay as low as what it held before.
+                    let scroll = egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .max_height(height)
+                        .min_scrolled_height(height);
+                    scroll.show(ui, |ui| {
+                        ui.set_width(width);
+                        render_stack(ui, p, children, None, GAP, 0.0, &mut event);
+                    });
+                });
+        });
+    event.or_else(|| close.then(|| press_event(close_id)).flatten())
 }
 
 /// Shows a node. A stack is at least `least` in size.
@@ -1607,6 +1745,7 @@ fn render_opaque_node(
 
     let mut event = None;
     match node {
+        PluginUiNode::Dialog { .. } => {}
         PluginUiNode::Vstack { children, style } => {
             let style = style.as_ref();
             if children.is_empty() {
@@ -1652,6 +1791,7 @@ fn render_opaque_node(
             style,
             number_of_lines,
             selectable,
+            runs,
         } => {
             let font = text_font(style.as_ref(), *bold);
             let color = text_color(p, style.as_ref(), *muted);
@@ -1659,8 +1799,11 @@ fn render_opaque_node(
             let right_aligned =
                 style.as_ref().and_then(|s| s.text_align.as_deref()) == Some("right");
             let avail = ui.available_width();
-            let lh = line_height(ui, &font);
-            if *number_of_lines == Some(1) || right_aligned {
+            let lh = text_line_height(ui, style.as_ref(), &font);
+            if !runs.is_empty() && !right_aligned && !*selectable {
+                let one_line = *number_of_lines == Some(1);
+                show_text_runs(ui, runs, &font, color, indent, one_line);
+            } else if *number_of_lines == Some(1) || right_aligned {
                 let line = text.lines().next().unwrap_or_default();
                 let width = style.as_ref().and_then(|s| s.width).unwrap_or_else(|| {
                     if right_aligned {
@@ -1673,15 +1816,9 @@ fn render_opaque_node(
                     ui.allocate_exact_size(Vec2::new(width.min(avail), lh), Sense::hover());
                 if right_aligned {
                     let galley = cached_no_wrap_galley(ui.painter(), line, font, color);
-                    let pos = Pos2::new(rect.right(), rect.center().y);
-                    ui.painter().galley(
-                        Pos2::new(
-                            (pos.x - galley.size().x).round(),
-                            (pos.y - galley.size().y * 0.5).round(),
-                        ),
-                        galley,
-                        color,
-                    );
+                    let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+                    let left = (rect.right() - galley.size().x).round();
+                    ui.painter().galley(Pos2::new(left, top), galley, color);
                 } else {
                     paint_truncated_text(
                         ui.painter(),
@@ -1703,18 +1840,12 @@ fn render_opaque_node(
                     Sense::hover(),
                 );
                 let galley = cached_no_wrap_galley(ui.painter(), text, font, color);
-                ui.painter().galley(
-                    Pos2::new(
-                        (rect.left() + indent).round(),
-                        (rect.center().y - galley.size().y * 0.5).round(),
-                    ),
-                    galley,
-                    color,
-                );
+                let top = row_galley_top(ui.painter(), rect.center().y, &galley);
+                ui.painter().galley(Pos2::new((rect.left() + indent).round(), top), galley, color);
             } else {
-                let label = egui::Label::new(RichText::new(text).font(font).color(color))
-                    .wrap()
-                    .selectable(*selectable);
+                let width = tidy_width(ui, text, &font, (avail - indent).max(1.0));
+                let galley = wrapped_galley(ui, text, font, color, width);
+                let label = egui::Label::new(galley).selectable(*selectable);
                 let resp = if indent > 0.0 {
                     egui::Frame::new()
                         .inner_margin(Margin {
@@ -1726,9 +1857,9 @@ fn render_opaque_node(
                 } else {
                     ui.add(label)
                 };
-                let frac = resp.rect.height().ceil() - resp.rect.height();
-                if frac > 0.001 {
-                    ui.add_space(frac);
+                let rest = resp.rect.height().ceil().max(lh) - resp.rect.height();
+                if rest > 0.001 && !ui.layout().is_horizontal() {
+                    ui.add_space(rest);
                 }
             }
         }
@@ -1918,7 +2049,7 @@ fn render_opaque_node(
             disabled,
         } => {
             let resolved_icon = icon.as_deref().and_then(resolve_icon);
-            event = paint_composer_pill(ui, p, resolved_icon, label, tip, action_id, *disabled);
+            event = paint_composer_pill(ui, p, resolved_icon, label, tip, action_id, *disabled).1;
         }
         PluginUiNode::Divider => {
             hairline(ui, p);
@@ -1937,6 +2068,99 @@ fn press_event(action_id: &str) -> Option<PluginUiEvent> {
     (!action_id.is_empty()).then(|| PluginUiEvent::Press(action_id.to_owned()))
 }
 
+/// Shows an item above the message box, with the popover it opened.
+pub fn show_composer_item(ui: &mut Ui, p: &Palette, item: &AotPluginScreen) -> Option<PluginUiEvent> {
+    let (rect, event) = if let PluginUiNode::Pill {
+        icon,
+        label,
+        tooltip: tip,
+        action_id,
+        disabled,
+    } = &item.tree
+    {
+        let icon = icon.as_deref().and_then(resolve_icon);
+        paint_composer_pill(ui, p, icon, label, tip, action_id, *disabled)
+    } else {
+        let height = ui_row(CONTROL_HEIGHT);
+        let row = egui::Layout::left_to_right(egui::Align::Center);
+        let shown = ui.allocate_ui_with_layout(Vec2::new(0.0, height), row, |ui| {
+            ui.set_min_height(height);
+            render_plugin_ui_tree(ui, p, &item.tree)
+        });
+        (shown.response.rect, shown.inner)
+    };
+    // The click on the pill that closes its popover would open another one.
+    show_popover(ui, p, rect, item).or(event)
+}
+
+/// The width at which a wrapped text does not end in a line of a single short word, or `width`.
+fn tidy_width(ui: &Ui, text: &str, font: &FontId, width: f32) -> f32 {
+    let lines = |width: f32| {
+        let galley = wrapped_galley(ui, text, font.clone(), Color32::PLACEHOLDER, width);
+        (galley.rows.len(), galley.rows.last().map_or(0.0, |row| row.size.x))
+    };
+    let short = width * 0.12;
+    let (count, last) = lines(width);
+    if count < 2 || last >= short {
+        return width;
+    }
+    let narrower = [0.96, 0.92, 0.88, 0.84].map(|part| (width * part).floor());
+    let fits = |width: &f32| {
+        let (rows, last) = lines(*width);
+        rows == count && last >= short
+    };
+    narrower.into_iter().find(fits).unwrap_or(width)
+}
+
+/// Shows a text in the colours of its parts, wrapped or cut off at the available width.
+fn show_text_runs(ui: &mut Ui, runs: &[TextRun], font: &FontId, color: Color32, indent: f32, one_line: bool) {
+    let mut job = egui::text::LayoutJob::default();
+    for run in runs {
+        let color = css(run.color.as_deref()).unwrap_or(color);
+        let mut format = egui::TextFormat::simple(font.clone(), color);
+        format.line_height = (!one_line).then(|| crate::markdown::line_height(font.size, 1.4));
+        job.append(&run.text, 0.0, format);
+    }
+    let avail = ui.available_width();
+    // A text that was measured to fit is not wrapped over a fraction of a pixel.
+    job.wrap.max_width = (avail - indent).max(1.0) + 1.0;
+    if one_line {
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+    }
+    let galley = ui.painter().layout_job(job);
+    let height = if galley.rows.len() == 1 { line_height(ui, font) } else { galley.size().y.ceil() };
+    let width = (galley.size().x.ceil() + indent).min(avail);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let top = if galley.rows.len() == 1 { row_galley_top(ui.painter(), rect.center().y, &galley) } else { rect.top() };
+    ui.painter().galley(Pos2::new((rect.left() + indent).round(), top), galley, color);
+}
+
+/// Shows the popover of an item above `anchor`. It stays until the plugin has run its close action.
+fn show_popover(ui: &Ui, p: &Palette, anchor: Rect, item: &AotPluginScreen) -> Option<PluginUiEvent> {
+    const WIDTH: f32 = 320.0;
+    const GAP: f32 = 6.0;
+    let content = item.popover.as_ref()?;
+    let id = egui::Id::unique(("aot_popover", &item.id));
+    let room = anchor.top() - ui.ctx().viewport_rect().top() - 4.0 * GAP;
+    let mut open = true;
+    let mut event = None;
+    egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .align(egui::RectAlign::TOP_START)
+        .gap(GAP)
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(WIDTH.min(ui.ctx().viewport_rect().width() - 4.0 * GAP));
+            egui::ScrollArea::vertical()
+                .max_height(room.max(120.0))
+                .min_scrolled_height(room.max(120.0))
+                .show(ui, |ui| event = render_plugin_ui_tree(ui, p, content));
+        });
+    event.or_else(|| if open { None } else { press_event(&item.close_id) })
+}
+
 /// Paints a 28 px pill matching `subagents::pill` in the composer status row.
 fn paint_composer_pill(
     ui: &mut Ui,
@@ -1946,7 +2170,7 @@ fn paint_composer_pill(
     tip: &str,
     action_id: &str,
     disabled: bool,
-) -> Option<PluginUiEvent> {
+) -> (Rect, Option<PluginUiEvent>) {
     const PAD: f32 = 10.0;
     const GAP: f32 = 6.0;
     const MAX_TITLE: f32 = 240.0;
@@ -2007,7 +2231,7 @@ fn paint_composer_pill(
     if !tip.is_empty() && tip != label {
         tooltip(resp, p, tip, None);
     }
-    clicked.then(|| press_event(action_id)).flatten()
+    (rect, clicked.then(|| press_event(action_id)).flatten())
 }
 
 /// Gives a field the focus in the first frame that shows it.
@@ -2109,12 +2333,14 @@ fn show_absolute_children(
     event: &mut Option<PluginUiEvent>,
 ) {
     let shift = field_shift(children);
+    // Stacks beside each other have the same scope, and would move each other's boxes.
+    let motion_id = ui.next_auto_id();
     for (index, child) in children.iter().enumerate() {
         if child.is_hidden() || !child.is_absolute() {
             continue;
         }
         if child.is_only_boxes() {
-            paint_absolute_box(ui, p, container_rect, child, ui.scope_id().with(("abs", index)));
+            paint_absolute_box(ui, p, container_rect, child, motion_id.with(("abs", index)));
         } else if let Some(mut rect) = absolute_rect(ui, p, container_rect, child) {
             if child.style().is_some_and(|s| s.left.is_some() && s.right.is_none()) {
                 rect = rect.translate(Vec2::new(shift, 0.0));
@@ -2375,6 +2601,7 @@ fn render_stack(
         Some("flex-end") => Align::Max,
         _ => Align::Min,
     };
+    let stretch = style.and_then(|s| s.align_items.as_deref()).is_none_or(|a| a == "stretch");
     let width = ui.available_width();
     let content: f32 = flow
         .iter()
@@ -2418,7 +2645,7 @@ fn render_stack(
             };
             let (left, right) = child.side_margins();
             let least = Vec2::new(
-                if align == Align::Min { child.stretched(width - left - right) } else { 0.0 },
+                if stretch { child.stretched(width - left - right) } else { 0.0 },
                 least_height,
             );
             let shown = match child.side_margins() {
@@ -2524,6 +2751,8 @@ fn render_row(
         Some("flex-end") => Align::Max,
         Some("center") => Align::Center,
         _ if explicit_wrap => Align::Min,
+        // Beside several lines, a number or icon belongs to the first one.
+        _ if sizes.iter().any(|size| size.y > 2.0 * CONTROL_HEIGHT) => Align::Min,
         _ => Align::Center,
     };
     let stretch = style
@@ -2614,7 +2843,7 @@ fn render_row(
                 ui.add_space(free);
             }
             let shown = if let (Some((active_idx, _, _)), Some(pill)) = (seg, &seg_pill)
-                && index == active_idx
+                && (index == active_idx || child.flex_weight() > 0.0)
                 && let PluginUiNode::Pressable {
                     children,
                     style: btn_style,
@@ -2628,7 +2857,9 @@ fn render_row(
                 ui.add_enabled_ui(!disabled, |ui| {
                     let resp =
                         paint_own_button_styled(ui, p, children, btn_style.as_ref(), true, min_w);
-                    pill.select(ui, egui::Id::new(("aot_seg_tab", index)), resp.rect);
+                    if index == active_idx {
+                        pill.select(ui, egui::Id::new(("aot_seg_tab", index)), resp.rect);
+                    }
                     let clicked = resp.clicked();
                     if !tip.is_empty() && !tip.eq_ignore_ascii_case(plain_text_of(children).trim())
                     {
@@ -2673,9 +2904,10 @@ fn segmented_active(
         else {
             return None;
         };
+        let label_only = matches!(children.as_slice(), [PluginUiNode::Text { .. }]);
         if action_id.is_empty()
             || icon_button(children, "").is_some()
-            || is_row_button(p, children, style.as_ref())
+            || !(boxed_track && label_only) && is_row_button(p, children, style.as_ref())
         {
             return None;
         }
@@ -2752,11 +2984,20 @@ fn render_row_button(
                 .id_salt(("aot_row", action_id))
                 .sense(Sense::click()),
             |ui| {
-                let fill = ui.painter().add(egui::Shape::Noop);
                 let resp = ui.response();
-                let rect = egui::Frame::new()
-                    .inner_margin(style.map_or(Margin::ZERO, PluginStyle::margin_box))
+                let mut frame = egui::Frame::new().inner_margin(style.map_or(Margin::ZERO, PluginStyle::margin_box));
+                let boxed = style.filter(|s| s.has_box());
+                if let Some(s) = boxed {
+                    let border = Stroke::new(box_stroke_width(s), css(s.border_color.as_deref()).unwrap_or(p.border));
+                    frame = frame
+                        .fill(css(s.background_color.as_deref()).unwrap_or(Color32::TRANSPARENT))
+                        .stroke(border)
+                        .corner_radius(s.corners(24.0));
+                }
+                let mut fill = None;
+                let rect = frame
                     .show(ui, |ui| {
+                        fill = Some(ui.painter().add(egui::Shape::Noop));
                         ui.set_width(ui.available_width());
                         let height = box_inner_height(style, children, 0.0);
                         if is_row(style) {
@@ -2771,23 +3012,18 @@ fn render_row_button(
                     .rect;
                 let hot = ui.is_enabled() && (resp.contains_pointer() || resp.has_focus());
                 let glow = crate::motion::hover(resp.id, hot);
-                if glow > 0.0 {
-                    // Clear of the border and corners of the card around it.
-                    let rect = rect.shrink(4.0);
-                    ui.painter().set(
-                        fill,
-                        egui::Shape::rect_filled(
-                            rect,
-                            CornerRadius::same(6),
-                            hover_fill(p).gamma_multiply(glow),
-                        ),
-                    );
+                // Clear of the border and corners of the card around it, or its own.
+                let (rect, radius) = boxed.map_or((rect.shrink(4.0), CornerRadius::same(6)), |s| {
+                    (rect.shrink(1.0), s.corners(24.0) - 1)
+                });
+                if let Some(fill) = fill.filter(|_| glow > 0.0) {
+                    let hover = hover_fill(p).gamma_multiply(glow);
+                    ui.painter().set(fill, egui::Shape::rect_filled(rect, radius, hover));
                 }
                 if ui.is_enabled() && resp.has_focus() {
-                    let rect = rect.shrink(4.0);
                     ui.painter().rect_stroke(
                         rect,
-                        CornerRadius::same(6),
+                        radius,
                         Stroke::new(1.5, p.border_focus),
                         StrokeKind::Inside,
                     );
@@ -2837,11 +3073,12 @@ fn paint_own_button_styled(
 ) -> egui::Response {
     let pad = own_button_padding(style);
     let gap = row_gap(style);
-    let content = row_content_width(ui, p, children, gap);
+    let content = row_content_width(ui, p, children, gap, ui.available_width());
     let height = style
         .and_then(|s| s.height.or(s.min_height))
         .map_or_else(|| ui_row(CONTROL_HEIGHT), |h| ui_row(h.clamp(24.0, CONTROL_HEIGHT)));
     let width = (content + 2.0 * pad).ceil().max(min_width);
+    let pad = ((width - content) * 0.5).floor().max(pad);
     let size = Vec2::new(width, height);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_enabled() {
@@ -3124,6 +3361,9 @@ impl AotPluginEntry {
         for screen in shown {
             for (id, text) in &self.typed {
                 screen.tree.type_into(id, text);
+                if let Some(popover) = &mut screen.popover {
+                    popover.type_into(id, text);
+                }
             }
         }
     }
@@ -3303,8 +3543,8 @@ fn newest_cached_so(cache_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
 
 /// The input of a plugin run as JSON. `versions` tells the plugin which parts are as they were.
 pub fn input_with_versions(root: &serde_json::Value) -> String {
-    const PARTS: [&str; 7] =
-        ["agents", "hosts", "projects", "settings", "settingsRevisions", "theme", "workspaces"];
+    const PARTS: [&str; 8] =
+        ["agents", "host", "hosts", "projects", "settings", "settingsRevisions", "theme", "workspaces"];
     let mut versions = serde_json::Map::new();
     let mut text = String::from("{");
     for (key, value) in root.as_object().into_iter().flatten() {
@@ -4162,6 +4402,297 @@ mod tests {
         assert!(kind(Some("#ff00ff"), "#000000").is_none());
     }
 
+    /// The red boxes that `show` paints in a window of 800 by 600.
+    fn red_boxes(ctx: &egui::Context, events: Vec<egui::Event>, mut show: impl FnMut(&mut Ui)) -> Vec<Rect> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| show(ui));
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let red = |shape: egui::epaint::ClippedShape| match shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == Color32::RED => Some(rect.rect),
+            _ => None,
+        };
+        shapes.into_iter().filter_map(red).collect()
+    }
+
+    #[test]
+    fn bars_do_not_move_each_other() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let track = |percent: f32| {
+            let fill = serde_json::json!({
+                "absolute": true, "widthPercent": percent, "height": 6.0, "backgroundColor": "#ff0000",
+            });
+            serde_json::json!({
+                "kind": "vstack", "style": { "height": 6.0 },
+                "children": [{ "kind": "vstack", "children": [], "style": fill }],
+            })
+        };
+        let bars = node(serde_json::json!({ "kind": "vstack", "children": [track(20.0), track(60.0)] }));
+        let ctx = egui::Context::default();
+        for frame in 0..3 {
+            crate::motion::tick(f64::from(frame) * 0.016, true);
+            let red = red_boxes(&ctx, Vec::new(), |ui| {
+                render_plugin_ui_tree(ui, &p, &bars);
+            });
+            assert_eq!(red.len(), 2, "{red:?}");
+            assert_eq!(red[0].left(), red[1].left(), "{red:?}");
+            assert!((red[1].width() - 3.0 * red[0].width()).abs() <= 2.0, "{red:?}");
+        }
+    }
+
+    #[test]
+    fn a_dialog_lies_over_the_window_and_escape_closes_it() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let red = serde_json::json!({ "height": 40.0, "backgroundColor": "#ff0000" });
+        let page = node(serde_json::json!({
+            "kind": "vstack", "children": [{
+                "kind": "dialog", "title": "Add account", "closeId": "p_1",
+                "children": [{ "kind": "vstack", "style": red }],
+            }],
+        }));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let frame = |events: Vec<egui::Event>| {
+            let mut event = None;
+            let mut height = 0.0;
+            let red = red_boxes(&ctx, events, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let top = ui.cursor().top();
+                event = render_plugin_ui_tree(ui, &p, &page);
+                height = ui.cursor().top() - top;
+            });
+            assert_eq!(height, 0.0, "a dialog takes no room in the page");
+            (event, red.first().copied())
+        };
+        assert!(!is_dialog_open(&ctx));
+        for _ in 0..3 {
+            assert_eq!(frame(Vec::new()).0, None);
+        }
+        assert!(is_dialog_open(&ctx));
+        let content = frame(Vec::new()).1.expect("content");
+        assert_eq!(content.width(), 480.0);
+        assert!((content.center().x - 400.0).abs() <= 1.0, "{content:?}");
+        assert!((content.center().y - 322.0).abs() <= 1.0, "{content:?}");
+        let escape = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(frame(vec![escape]).0, Some(PluginUiEvent::Press("p_1".into())));
+    }
+
+    #[test]
+    fn a_choice_with_a_line_under_its_title_is_a_box_around_both() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let choice = node(serde_json::json!({
+            "kind": "pressable", "actionId": "p_1",
+            "style": {
+                "flexDirection": "row", "paddingTop": 12.0, "paddingBottom": 12.0, "paddingLeft": 12.0,
+                "paddingRight": 12.0, "borderWidth": 1.0, "backgroundColor": "#ff0000",
+            },
+            "children": [{
+                "kind": "vstack", "style": { "flex": 1.0, "gap": 4.0 },
+                "children": [{ "kind": "text", "text": "API key" }, { "kind": "text", "text": "Billed per use." }],
+            }],
+        }));
+        let mut want = Vec2::ZERO;
+        let red = red_boxes(&egui::Context::default(), Vec::new(), |ui| {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 100.0));
+            let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+            want.y = node_size(&ui, &p, &choice, 480.0, 0.0).y;
+            render_plugin_ui_tree(&mut ui, &p, &choice);
+        });
+        assert_eq!(red.len(), 1, "{red:?}");
+        assert!((red[0].width() - 480.0).abs() <= 2.0, "{red:?}");
+        assert!(red[0].height() > 50.0 && (red[0].height() - want.y).abs() <= 2.0, "{red:?} {want:?}");
+    }
+
+    #[test]
+    fn a_wrapped_text_does_not_end_in_a_single_short_word() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let text = "Use a Google Cloud service account. Billed per use; used only when you choose it.";
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = text_font(None, false);
+            let whole = text_size(ui, text, font.clone()).x;
+            let word = text_size(ui, " it.", font.clone()).x;
+            // Only the last word falls off the first line.
+            let width = whole - word * 0.5;
+            let tidy = tidy_width(ui, text, &font, width);
+            assert!(tidy < width);
+            let galley = wrapped_galley(ui, text, font.clone(), Color32::RED, tidy);
+            assert_eq!(galley.rows.len(), 2);
+            assert!(galley.rows[1].size.x > 2.0 * word);
+            assert_eq!(tidy_width(ui, text, &font, whole + 1.0), whole + 1.0);
+            assert_eq!(tidy_width(ui, text, &font, whole * 0.7), whole * 0.7);
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_table_row_is_as_wide_as_the_table() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let row = node(serde_json::json!({
+            "kind": "pressable", "actionId": "p_1",
+            "style": { "borderWidth": 1.0, "backgroundColor": "#ff0000", "paddingLeft": 12.0, "paddingRight": 12.0 },
+            "children": [{
+                "kind": "hstack", "style": { "flexDirection": "row", "alignItems": "center" },
+                "children": [
+                    { "kind": "text", "text": "Work", "numberOfLines": 1, "style": { "flex": 1.0 } },
+                    { "kind": "text", "text": "Ready", "style": { "width": 74.0 } },
+                    { "kind": "vstack", "style": { "width": 20.0, "height": 9.0, "backgroundColor": "#ff0000" } },
+                ],
+            }],
+        }));
+        let red = red_boxes(&egui::Context::default(), Vec::new(), |ui| {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 100.0));
+            render_plugin_ui_tree(&mut ui.new_child(UiBuilder::new().max_rect(area)), &p, &row);
+        });
+        assert_eq!(red.len(), 2, "{red:?}");
+        assert!((red[0].width() - 480.0).abs() <= 2.0, "{red:?}");
+        // The columns end at the right, whatever their texts are.
+        assert!((red[1].right() - (480.0 - 13.0)).abs() <= 1.0, "{red:?}");
+        assert_eq!(node_width_of_ready(&p), 74.0);
+    }
+
+    fn node_width_of_ready(p: &Palette) -> f32 {
+        let ready = node(serde_json::json!({ "kind": "text", "text": "Ready", "style": { "width": 74.0 } }));
+        let mut width = 0.0;
+        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            width = node_size(ui, p, &ready, 480.0, 0.0).x;
+        });
+        output.drop_without_applying_deltas();
+        width
+    }
+
+    #[test]
+    fn a_line_set_much_taller_than_its_text_keeps_that_height() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let title = |line: serde_json::Value| {
+            node(serde_json::json!({ "kind": "text", "text": "Title", "style": { "fontSize": 14.0, "lineHeight": line } }))
+        };
+        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let height = |line| node_size(ui, &p, &title(line), 480.0, 0.0).y;
+            assert_eq!(height(24.0.into()), 24.0);
+            assert_eq!(height(19.0.into()), height(serde_json::Value::Null));
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_number_stands_at_the_first_line_of_a_long_step() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let step = |height: f32| {
+            let number = serde_json::json!({ "width": 24.0, "height": 24.0, "backgroundColor": "#ff0000" });
+            node(serde_json::json!({
+                "kind": "hstack", "style": { "flexDirection": "row" },
+                "children": [
+                    { "kind": "vstack", "style": number, "children": [{ "kind": "text", "text": "1" }] },
+                    { "kind": "vstack", "style": { "height": height, "width": 100.0, "backgroundColor": "#00ff00" } },
+                ],
+            }))
+        };
+        let top = |height: f32| {
+            let red = red_boxes(&egui::Context::default(), Vec::new(), |ui| {
+                let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 300.0));
+                render_plugin_ui_tree(&mut ui.new_child(UiBuilder::new().max_rect(area)), &p, &step(height));
+            });
+            red[0].top()
+        };
+        assert_eq!(top(100.0), 0.0);
+        assert_eq!(top(32.0), 4.0);
+    }
+
+    #[test]
+    fn two_halves_of_an_odd_width_share_a_line() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let half = serde_json::json!({
+            "kind": "vstack", "style": { "widthPercent": 50.0, "height": 20.0, "backgroundColor": "#ff0000" },
+        });
+        let row = node(serde_json::json!({
+            "kind": "hstack", "style": { "flexDirection": "row", "flexWrap": "wrap" }, "children": [half, half],
+        }));
+        let red = red_boxes(&egui::Context::default(), Vec::new(), |ui| {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(451.0, 100.0));
+            render_plugin_ui_tree(&mut ui.new_child(UiBuilder::new().max_rect(area)), &p, &row);
+        });
+        assert_eq!(red.len(), 2, "{red:?}");
+        assert_eq!(red[0].top(), red[1].top(), "{red:?}");
+    }
+
+    #[test]
+    fn parts_of_a_text_keep_their_colours() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let text = node(serde_json::json!({
+            "kind": "text", "text": "77% left", "style": { "color": "#0000ff" },
+            "runs": [{ "text": "77%", "color": "#ff0000" }, { "text": " left" }],
+        }));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_plugin_ui_tree(ui, &p, &text);
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let shown: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(&text.galley),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].text(), "77% left");
+        assert_eq!(shown[0].rows.len(), 1);
+        let colors: Vec<_> = shown[0].job.sections.iter().map(|part| part.format.color).collect();
+        assert_eq!(colors, [Color32::RED, Color32::BLUE]);
+    }
+
+    #[test]
+    fn a_popover_is_shown_above_its_item_until_a_click_outside() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let item: AotPluginScreen = serde_json::from_value(serde_json::json!({
+            "id": "account",
+            "tree": { "kind": "pill", "label": "Work", "actionId": "p_0" },
+            "popover": { "kind": "vstack", "style": { "height": 40.0, "backgroundColor": "#ff0000" } },
+            "closeId": "p_1",
+        }))
+        .expect("item");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        // A popup that fades in has no plain red yet.
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let pill = Pos2::new(120.0, 510.0);
+        let frame = |events: Vec<egui::Event>| {
+            let mut event = None;
+            let red = red_boxes(&ctx, events, |ui| {
+                let area = Rect::from_min_max(Pos2::new(100.0, 500.0), ui.max_rect().max);
+                let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+                event = show_composer_item(&mut ui, &p, &item);
+            });
+            (event, red.first().copied())
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: pill,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            assert_eq!(frame(Vec::new()).0, None);
+        }
+        let popover = frame(vec![egui::Event::PointerMoved(pill)]).1.expect("popover");
+        assert!(popover.bottom() < 500.0, "{popover:?}");
+        assert!(popover.width() > 300.0, "{popover:?}");
+        assert_eq!(frame(vec![button(true)]).0, None);
+        // The pill's own action would open the popover again.
+        assert_eq!(frame(vec![button(false)]).0, Some(PluginUiEvent::Press("p_1".into())));
+    }
+
     #[test]
     fn parses_declarative_plugin_ui_tree() {
         let raw = r#"{"screens":[{"id":"demo","title":"Demo","tree":{"kind":"vstack","children":[{"kind":"text","text":"Hi","bold":true},{"kind":"badge","text":"AOT"},{"kind":"button","label":"Run","actionId":"run"}]}}]}"#;
@@ -4339,6 +4870,14 @@ mod tests {
         }));
         let tabs = [&tab_a, &tab_b];
         assert!(segmented_active(&p, &tabs, Some(&track_style)).is_some());
+        // Tabs that share the width of the strip.
+        let mut wide = [tab_a.clone(), tab_b.clone()];
+        for tab in &mut wide {
+            let PluginUiNode::Pressable { style, .. } = tab else { unreachable!() };
+            style.get_or_insert_default().flex_grow = Some(1.0);
+        }
+        let wide: Vec<_> = wide.iter().collect();
+        assert!(segmented_active(&p, &wide, Some(&track_style)).is_some());
         // A bare 2-button form footer (e.g. Save + Cancel) is not a segmented strip.
         assert!(segmented_active(&p, &tabs, None).is_none());
     }

@@ -1190,6 +1190,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || crate::markdown::is_file_preview_open(ctx)
+        || crate::plugin_aot::is_dialog_open(ctx)
         || stroll::is_open(ctx)
         || egui::Popup::is_any_open(ctx)
     {
@@ -1380,6 +1381,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || crate::markdown::is_file_preview_open(ctx)
+        || crate::plugin_aot::is_dialog_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
     let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered

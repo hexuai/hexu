@@ -3172,17 +3172,18 @@ impl AppState {
         let empty = self.empty_projects.iter().filter(|prj| !self.projects.contains_key(&prj.project_id));
         let projects_list: Vec<_> = self.projects.values().chain(empty).map(plugin_facts::project).collect();
         let now_secs = self.frame_now_secs;
+        let connection = match self.connection {
+            ConnectionState::Connected(_) => "online",
+            ConnectionState::Connecting(_) => "connecting",
+            ConnectionState::Disconnected(_) => "offline",
+        };
         let hosts_list: Vec<serde_json::Value> = self
             .config
             .hosts
             .iter()
             .map(|h| {
                 let status = if h.ws_url == self.daemon_url {
-                    match self.connection {
-                        ConnectionState::Connected(_) => "online",
-                        ConnectionState::Connecting(_) => "connecting",
-                        ConnectionState::Disconnected(_) => "offline",
-                    }
+                    connection
                 } else if h.status.is_empty() {
                     "saved"
                 } else {
@@ -3196,6 +3197,14 @@ impl AppState {
                 })
             })
             .collect();
+        let saved_host = self.config.hosts.iter().position(|h| h.ws_url == self.daemon_url);
+        let host = saved_host.map_or_else(
+            || {
+                let label = self.last_connected_hostname.as_ref().unwrap_or(&self.daemon_url);
+                json!({ "id": self.daemon_url, "label": label, "status": connection })
+            },
+            |at| hosts_list[at].clone(),
+        );
         let viewport_w = self.aot_viewport_width.max(320.0);
         let draft = self.active_view == ActiveView::NewWorkspace;
         let mut root = json!({
@@ -3208,6 +3217,7 @@ impl AppState {
                 "width": viewport_w,
                 "compact": viewport_w < 620.0,
             },
+            "host": host,
             "hosts": hosts_list,
             "theme": {
                 "colors": {

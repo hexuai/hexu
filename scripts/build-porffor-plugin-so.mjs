@@ -314,6 +314,45 @@ export function __endSurface(surfaceKey) {
       }
     }
   }
+  // A component that comes back has a new state, and is told its width again.
+  const widths = Object.keys(__layoutWidths);
+  for (let i = 0; i < widths.length; i++) {
+    const path = widths[i].slice(0, widths[i].lastIndexOf(":L"));
+    if ((path === surfaceKey || path.indexOf(prefix) === 0) && !__visitedPaths[path]) delete __layoutWidths[widths[i]];
+  }
+}
+
+// What the items above the message box opened with openPopover, by surface.
+const __popovers = {};
+let __popoverSeq = 0;
+
+export function __withPopover(surfaceKey, props) {
+  return Object.assign({}, props, {
+    openPopover(Content) {
+      __closePopover(surfaceKey);
+      __popovers[surfaceKey] = { Content, key: surfaceKey + ":popover" + (++__popoverSeq) };
+      __stateChanged = true;
+    },
+  });
+}
+
+function __closePopover(surfaceKey) {
+  const open = __popovers[surfaceKey];
+  if (!open) return;
+  delete __popovers[surfaceKey];
+  __visitedPaths = {};
+  __endSurface(open.key);
+  __stateChanged = true;
+}
+
+/** The open popover of a surface, with what closes it and the action for that. */
+export function __openPopover(surfaceKey) {
+  const open = __popovers[surfaceKey];
+  if (!open) return null;
+  const close = () => { if (__popovers[surfaceKey] === open) __closePopover(surfaceKey); };
+  const closeId = "p_" + (__cbSeq++);
+  __pressCallbacks[closeId] = close;
+  return { key: open.key, Content: open.Content, close, closeId };
 }
 
 /**
@@ -762,6 +801,7 @@ function mergeStyleInto(out, s) {
   if (typeof s.opacity === "number") out.opacity = s.opacity;
   if (typeof s.color === "string") out.color = s.color;
   if (typeof s.fontSize === "number") out.fontSize = s.fontSize;
+  if (typeof s.lineHeight === "number") out.lineHeight = s.lineHeight;
   if (s.fontWeight !== undefined) out.fontWeight = "" + s.fontWeight;
   if (typeof s.textAlign === "string") out.textAlign = s.textAlign;
   if (typeof s.fontFamily === "string" && (s.fontFamily.indexOf("mono") >= 0 || s.fontFamily.indexOf("Mono") >= 0 || s.fontFamily.indexOf("Menlo") >= 0 || s.fontFamily.indexOf("Courier") >= 0)) {
@@ -969,6 +1009,26 @@ function extractText(children) {
   return out;
 }
 
+/** Adds the parts of a text in the colours that the texts inside it set. */
+function addTextRuns(runs, children, color) {
+  if (!Array.isArray(children)) return runs;
+  for (let i = 0; i < children.length; i++) {
+    const c = children[i];
+    if (!c) continue;
+    const own = (c.style && c.style.color) || c.color || color;
+    if (Array.isArray(c.runs) || Array.isArray(c.children)) {
+      addTextRuns(runs, c.runs || c.children, own);
+      continue;
+    }
+    const text = extractText([c]);
+    const last = runs[runs.length - 1];
+    if (!text) continue;
+    if (last && last.color === own) last.text += text;
+    else runs.push({ text, color: own });
+  }
+  return runs;
+}
+
 export function View(props) {
   const style = flattenStyle(props && props.style);
   if (props && typeof props.onLayout === "function") {
@@ -1071,6 +1131,8 @@ export function Text(props) {
     bold,
   };
   if (style) node.style = style;
+  const runs = addTextRuns([], props && props.children, style && style.color);
+  if (runs.length > 1) node.runs = runs;
   if (typeof (props && props.numberOfLines) === "number") node.numberOfLines = props.numberOfLines;
   if (props && props.selectable) node.selectable = true;
   // The app draws no box for a text itself.
@@ -1098,6 +1160,10 @@ export function Pressable(props) {
   }
   const disabled = !!(props && props.disabled);
   const tooltip = (props && props.accessibilityLabel) || "";
+  // An entry is as wide as its menu, not as its label.
+  if (style && props.accessibilityRole === "menuitem" && style.flex === undefined) style.flex = 1;
+  // Nothing to press, such as an area with a tip: a button would pad it and cut off what it holds.
+  if (!actionId && !disabled && children.length > 0) return View({ style: props.style, children });
   if (children.length > 0) {
     const node = { kind: "pressable", children, actionId, disabled };
     if (style) node.style = style;
@@ -1280,49 +1346,25 @@ export function ProviderIcon(props) {
 
 export function Modal(props) {
   if (props && (props.visible === false || props.open === false)) return null;
-  const c = useTheme().colors;
-  const kids = [];
-  const headerKids = [];
-  if (props && props.title) {
-    headerKids.push({ kind: "text", text: "" + props.title, bold: true, style: { flex: 1, fontSize: 15, fontWeight: "600", color: c.foreground } });
-  }
+  const node = { kind: "dialog", title: displayString(props && props.title), children: (props && props.children) || [] };
   if (props && (typeof props.onOpenChange === "function" || typeof props.onRequestClose === "function")) {
-    const closeId = "p_" + (__cbSeq++);
-    __pressCallbacks[closeId] = () => {
+    node.closeId = "p_" + (__cbSeq++);
+    __pressCallbacks[node.closeId] = () => {
       if (typeof props.onOpenChange === "function") props.onOpenChange(false);
-      else if (typeof props.onRequestClose === "function") props.onRequestClose();
+      else props.onRequestClose();
     };
-    headerKids.push({
-      kind: "pressable",
-      actionId: closeId,
-      tooltip: "Close",
-      children: [{ kind: "icon", name: "X", size: 15, color: c.foregroundMuted }],
-    });
   }
-  if (headerKids.length > 0) {
-    kids.push({ kind: "hstack", style: { flexDirection: "row", alignItems: "center", gap: 8 }, children: headerKids });
-  }
-  const body = (props && props.children) || [];
-  for (let i = 0; i < body.length; i++) kids.push(body[i]);
-  return {
-    kind: "vstack",
-    style: {
-      gap: 12,
-      paddingTop: 14,
-      paddingBottom: 14,
-      paddingLeft: 16,
-      paddingRight: 16,
-      marginTop: 12,
-      borderWidth: 1,
-      borderRadius: 8,
-      borderColor: c.border,
-      backgroundColor: c.surface1,
-    },
-    children: kids,
-  };
+  return node;
 }
 Modal.__primitive = true;
-Modal.Content = View;
+// Its parts are as far apart as those of the dialog.
+Modal.Content = (props) => {
+  const node = { kind: "vstack", children: (props && props.children) || [] };
+  const style = flattenStyle(props && props.style);
+  if (style) node.style = Object.assign({ gap: 16 }, style);
+  return node;
+};
+Modal.Content.__primitive = true;
 Modal.Header = View;
 Modal.Footer = View;
 
@@ -1601,7 +1643,7 @@ export function SettingsSection(props) {
   if (props && Array.isArray(props.children)) {
     for (let i = 0; i < props.children.length; i++) kids.push(props.children[i]);
   }
-  return { kind: "vstack", style: { gap: 8, marginTop: 8 }, children: kids };
+  return { kind: "vstack", style: { gap: 8, marginBottom: 24 }, children: kids };
 }
 SettingsSection.__primitive = true;
 
@@ -2282,6 +2324,8 @@ import {
   __currentRun,
   __beginSurface,
   __endSurface,
+  __withPopover,
+  __openPopover,
   __letSleep,
   __runEffects,
   __didSubTrigger,
@@ -2368,7 +2412,7 @@ export function __paseo_render_frame() {
       agentId: parsedInput.agentId || "ag_1",
       params: parsedInput.params || {},
       theme: useTheme(),
-      host: { id: "local", label: "Local Daemon", status: "connected" },
+      host: parsedInput.host || { id: "local", label: "Local Daemon", status: "online" },
       layout: { compact: !!(parsedInput.layout && parsedInput.layout.compact), platform: "native" },
       currentScreen: parsedInput.currentScreen || null,
       openScreen(opts) {
@@ -2447,9 +2491,17 @@ export function __paseo_render_frame() {
     const renderedComposer = [];
     for (let i = 0; i < __composerItems.length; i++) {
       const item = __composerItems[i];
-      const tree = renderComponent("composer:" + i, item.Component || item.component, commonProps);
+      const key = "composer:" + i;
+      const tree = renderComponent(key, item.Component || item.component, __withPopover(key, commonProps));
       if (tree) {
-        renderedComposer.push({ id: item.id || "composer", title: item.title || "Composer", tree });
+        const entry = { id: item.id || "composer", title: item.title || "Composer", tree };
+        const open = __openPopover(key);
+        if (open) {
+          const props = Object.assign({}, commonProps, { close: open.close });
+          entry.popover = renderComponent(open.key, open.Content, props);
+          entry.closeId = open.closeId;
+        }
+        renderedComposer.push(entry);
       }
     }
 
