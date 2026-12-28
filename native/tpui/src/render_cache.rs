@@ -958,6 +958,7 @@ pub fn compute_frame_key(
         ActiveView::Terminal => 14,
         ActiveView::Browser => 15,
         ActiveView::Arena => 16,
+        ActiveView::Statistics => 17,
     };
     h = hash_u64(h, u64::from(state.terminal_tabs.creating));
     for terminal in &state.terminal_tabs.entries {
@@ -1007,6 +1008,7 @@ pub fn compute_frame_key(
         | (u64::from(state.config.desktop_alerts) << 62)
         | (u64::from(state.config.builtin_plugin_uis.yolo) << 63);
     h = hash_u64(h, flags);
+    h = hash_u64(h, u64::from(state.config.builtin_plugin_uis.statistics));
     let sections = u64::from(state.inbox_open)
         | (u64::from(state.working_open) << 1)
         | (u64::from(state.tools_open) << 2)
@@ -1277,6 +1279,7 @@ pub fn check_cache_eligibility(
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Settings
+        || state.active_view == ActiveView::Statistics
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
     {
@@ -1843,6 +1846,7 @@ fn try_retained_frame_in_place(
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Settings
+        || state.active_view == ActiveView::Statistics
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
         || state.theme == crate::theme::ThemeKind::Auto

@@ -350,7 +350,7 @@ fn session_id(handle: &str) -> Option<String> {
 }
 
 impl Known {
-    fn load(places: Places, server: Option<&str>) -> Self {
+    pub(crate) fn load(places: Places, server: Option<&str>) -> Self {
         let mut known = Self { projects: places::with_worktrees(places), ..Self::default() };
         if server.is_some() {
             known.history_issue = History::open(server)
@@ -408,7 +408,7 @@ impl Known {
     }
 }
 
-fn project_of<'a>(projects: &'a Places, folder: &str) -> Option<&'a str> {
+pub(crate) fn project_of<'a>(projects: &'a Places, folder: &str) -> Option<&'a str> {
     let mut above = Path::new(folder).ancestors().filter_map(Path::to_str);
     let project = above.find_map(|above| projects.get(above)).map(String::as_str);
     let is_temporary = ["/tmp/", "/private/tmp/"].iter().any(|tmp| folder.starts_with(tmp));
@@ -464,7 +464,7 @@ impl Folders {
     }
 }
 
-type Homes = Vec<(&'static str, PathBuf)>;
+pub(crate) type Homes = Vec<(&'static str, PathBuf)>;
 
 /// The folders in a home folder that providers keep their data in, whether they exist or not.
 fn homes_in(home: &Path) -> Homes {
@@ -505,7 +505,7 @@ fn homes_of_accounts(paseo: &Path) -> Homes {
     homes
 }
 
-fn homes() -> Homes {
+pub(crate) fn homes() -> Homes {
     let home = std::env::home_dir().unwrap_or_default();
     let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let data = set("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
@@ -544,7 +544,7 @@ fn modified(meta: &Metadata) -> i64 {
 }
 
 /// The folder in a `file:` address or an escaped name.
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
     let text = text.strip_prefix("file://").unwrap_or(text).as_bytes();
     let (mut out, mut at) = (Vec::with_capacity(text.len()), 0);
     while at < text.len() {

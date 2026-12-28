@@ -510,6 +510,8 @@ pub struct BuiltinPluginUisConfig {
     pub daybreak: bool,
     #[serde(default = "default_true")]
     pub nested_workspaces: bool,
+    #[serde(default = "default_true")]
+    pub statistics: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -523,6 +525,7 @@ impl Default for BuiltinPluginUisConfig {
             better_paseo: true,
             daybreak: true,
             nested_workspaces: true,
+            statistics: true,
         }
     }
 }
@@ -556,6 +559,10 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.nested_workspaces
     }
 
+    pub const fn use_statistics(&self) -> bool {
+        self.enabled && self.statistics
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -566,6 +573,7 @@ impl BuiltinPluginUisConfig {
                 | "better-paseo"
                 | "paseo-daybreak"
                 | "nested-workspaces"
+                | "paseo-statistics"
         )
     }
 
@@ -578,6 +586,7 @@ impl BuiltinPluginUisConfig {
             "better-paseo" => self.use_better_paseo(),
             "paseo-daybreak" => self.use_daybreak(),
             "nested-workspaces" => self.use_nested_workspaces(),
+            "paseo-statistics" => self.use_statistics(),
             _ => false,
         }
     }
@@ -591,6 +600,7 @@ impl BuiltinPluginUisConfig {
             "better-paseo" => self.better_paseo = enabled,
             "paseo-daybreak" => self.daybreak = enabled,
             "nested-workspaces" => self.nested_workspaces = enabled,
+            "paseo-statistics" => self.statistics = enabled,
             _ => return false,
         }
         true
@@ -849,6 +859,7 @@ impl AppConfig {
                         better_paseo: false,
                         daybreak: false,
                         nested_workspaces: false,
+                        statistics: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);

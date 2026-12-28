@@ -521,6 +521,9 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         };
         row(ui, Icon::Cpu, "Resources", figure, ActiveView::Processes);
     }
+    if state.config.builtin_plugin_uis.use_statistics() {
+        row(ui, Icon::ChartColumn, "Statistics", count(0), ActiveView::Statistics);
+    }
     // Plugins report after the connection opens. Until then every row stays, so none pops in.
     let loading = state.plugins.is_empty();
     if state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")) {

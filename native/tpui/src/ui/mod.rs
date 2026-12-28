@@ -32,6 +32,7 @@ pub mod scratch;
 pub mod settings;
 pub mod sidebar;
 pub mod split;
+pub mod statistics;
 pub mod stroll;
 pub mod subagents;
 pub mod suggestions;
@@ -155,6 +156,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             && ctx.cumulative_pass_nr() > 0)
     {
         had_events |= state.poll_processes(&ctx);
+    }
+    if !defer_bg {
+        state.poll_statistics(&ctx);
     }
     if state.config.experimental_aot_plugins
         && (!defer_bg || state.active_view == ActiveView::AotPlugin)
@@ -526,6 +530,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
         ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
         ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
+        ActiveView::Statistics => statistics::show(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {

@@ -113,7 +113,7 @@ The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit
 
 **Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
 excludes finished work. When only unread results remain, **Finished** shows their count.
-**Working** lists running agents. Expand **Tools** for tasks, schedules and resources.
+**Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
 
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.
@@ -143,6 +143,15 @@ scripts started, grouped by project and agent. Other tabs list disk space per pr
 systemd units and scratch files, the sessions and memories of agents, and what to clean up.
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
+
+**Statistics** counts the tokens that Claude Code, Codex, OpenCode, Antigravity and microagent
+used on this computer, what those tokens would cost at API list prices, and the lines that agents
+wrote with their edit tools. Break the numbers down by model, thinking level, provider, project,
+agent or subagent. A calendar shows the activity of the last year. Click a day or a row to see
+only that. The first look reads all transcripts, which can take several minutes. The counts stay
+when an agent deletes its transcripts. **Settings → Plugins** turns the page off.
+
+![Cost per day, a calendar of activity and totals for 30 days](docs/tpui-statistics.png)
 
 **Stroll** (Ctrl+Shift+P) takes your agents to the promenade. Running ones walk, idle ones doze on
 a bench, and one that finished waits for you with a balloon. Click an agent to open it.

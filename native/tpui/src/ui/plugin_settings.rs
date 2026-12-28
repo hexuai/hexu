@@ -156,6 +156,14 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         page: Some(ActiveView::Yolo),
         standalone: true,
     },
+    BuiltinUi {
+        id: "paseo-statistics",
+        name: "Statistics",
+        summary: "Tokens, cost and lines written, from the transcripts of your agents.",
+        adds: &[(Place::Page, "Page with tokens, cost and lines written")],
+        page: Some(ActiveView::Statistics),
+        standalone: true,
+    },
 ];
 
 fn builtin_ui(plugin_id: &str) -> Option<&'static BuiltinUi> {
@@ -1191,6 +1199,7 @@ mod tests {
             "better-paseo",
             "paseo-daybreak",
             "nested-workspaces",
+            "paseo-statistics",
             "windows-2000-theme",
         ] {
             let builtin = BuiltinPluginUisConfig::has_builtin(id);

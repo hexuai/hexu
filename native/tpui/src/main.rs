@@ -54,6 +54,7 @@ mod sidebar_tree;
 mod smooth_scroll;
 mod sound;
 mod startup_perf;
+mod statistics;
 mod skills;
 mod state;
 #[cfg(tpui_ghostty)]

@@ -58,6 +58,7 @@ fastframe_icons::icons! {
         FolderPen => "lucide/folder-pen",
         FolderPlus => "lucide/folder-plus",
         Gauge => "lucide/gauge",
+        ChartColumn => "lucide/chart-column",
         GitBranch => "lucide/git-branch",
         GitFork => "lucide/git-fork",
         GitMerge => "lucide/git-merge",

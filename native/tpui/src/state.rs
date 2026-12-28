@@ -108,6 +108,7 @@ pub enum ActiveView {
     Arena,
     Terminal,
     Browser,
+    Statistics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2257,6 +2258,8 @@ pub struct AppState {
     pub processes: ProcessMonitor,
     pub folder_sizes: FolderSizes,
     pub agent_data: AgentData,
+    pub statistics: crate::statistics::Statistics,
+    pub statistics_page: crate::ui::statistics::StatisticsPage,
     pub units: Units,
     pub scratch: Scratch,
     pub fs_stats: FsMonitor,
@@ -2493,6 +2496,8 @@ impl AppState {
             processes: ProcessMonitor::default(),
             folder_sizes: FolderSizes::default(),
             agent_data: AgentData::default(),
+            statistics: crate::statistics::Statistics::default(),
+            statistics_page: crate::ui::statistics::StatisticsPage::default(),
             units: Units::default(),
             scratch: Scratch::default(),
             fs_stats: FsMonitor::default(),
@@ -2702,6 +2707,7 @@ impl AppState {
             ActiveView::Aliases => !self.use_builtin_aliases(),
             ActiveView::Cleanup => !self.use_builtin_cleanup(),
             ActiveView::Yolo => !self.config.builtin_plugin_uis.use_yolo(),
+            ActiveView::Statistics => !self.config.builtin_plugin_uis.use_statistics(),
             ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
@@ -3605,6 +3611,17 @@ impl AppState {
     /// Global synchronized animation clock in seconds (used by Paseo StatusRing & LabelShimmer).
     pub fn anim_time(&self) -> f64 {
         self.start_instant.elapsed().as_secs_f64()
+    }
+
+    /// Counts what agents have used since the last look, and stops when the page is switched off.
+    pub fn poll_statistics(&mut self, ctx: &egui::Context) {
+        if !self.config.builtin_plugin_uis.use_statistics() {
+            return self.statistics.stop();
+        }
+        let shown = self.active_view == ActiveView::Statistics;
+        let mut statistics = std::mem::take(&mut self.statistics);
+        statistics.update(self, ctx, shown);
+        self.statistics = statistics;
     }
 
     /// Shows a screen and asks for the data it needs.
