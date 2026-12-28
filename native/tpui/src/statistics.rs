@@ -327,9 +327,6 @@ impl Statistics {
             self.revision += 1;
             self.ended = Some(Instant::now());
         }
-        let Some(dir) = state_dir().filter(|_| !cfg!(test)) else {
-            return;
-        };
         if !shown && self.ended.is_none() {
             let now = Instant::now();
             self.ended = now.checked_sub(HIDDEN_INTERVAL - FIRST_DELAY).or(Some(now));
@@ -338,6 +335,9 @@ impl Statistics {
             ctx.request_repaint_after(rest);
             return;
         }
+        let Some(dir) = state_dir().filter(|_| !cfg!(test)) else {
+            return;
+        };
         let file = dir.join(FILE);
         if !shown && !file.exists() {
             self.ended = Some(Instant::now());

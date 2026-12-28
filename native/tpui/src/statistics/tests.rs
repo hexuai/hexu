@@ -620,11 +620,27 @@ fn a_run_that_failed_is_not_repeated_at_once() {
     assert!(failed.rest(true) > Some(INTERVAL / 2));
 }
 
-#[test]
-fn only_a_download_that_the_user_asked_for_shows_its_failure() {
+fn state() -> AppState {
     let url = "ws://127.0.0.1:6767/ws".to_owned();
     let (theme, text) = (crate::theme::ThemeKind::PaseoDark, fastframe_text::detect());
-    let state = AppState::new(url, None, theme, text, None, crate::config::AppConfig::default());
+    AppState::new(url, None, theme, text, None, crate::config::AppConfig::default())
+}
+
+#[test]
+fn a_hidden_window_wakes_for_the_next_run() {
+    let mut state = state();
+    state.active_view = crate::state::ActiveView::Statistics;
+    let (tx, wakes) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    ctx.set_request_repaint_callback(move |info| drop(tx.send(info.delay)));
+    state.work_while_hidden(&ctx);
+    assert!(state.statistics.rest(false).is_some_and(|rest| rest <= FIRST_DELAY));
+    assert!(wakes.try_iter().any(|delay| !delay.is_zero() && delay <= FIRST_DELAY));
+}
+
+#[test]
+fn only_a_download_that_the_user_asked_for_shows_its_failure() {
+    let state = state();
     for (asked, shown_issue) in [(false, None), (true, Some("It failed."))] {
         let (tx, download) = crossbeam_channel::bounded(1);
         tx.send(Err("It failed.")).expect("answer");

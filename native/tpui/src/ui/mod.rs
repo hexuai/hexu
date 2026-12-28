@@ -174,7 +174,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         had_events |= state.poll_processes(&ctx);
     }
     if !defer_bg {
-        state.poll_statistics(&ctx);
+        state.poll_statistics(&ctx, true);
     }
     if state.config.experimental_aot_plugins
         && (!defer_bg || state.active_view == ActiveView::AotPlugin)

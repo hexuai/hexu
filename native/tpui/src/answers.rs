@@ -475,10 +475,11 @@ impl AppState {
         }
     }
 
-    /// Takes what the daemon sent while nothing is shown.
+    /// Takes what the daemon sent while nothing is shown, and goes on counting what agents use.
     pub fn work_while_hidden(&mut self, ctx: &egui::Context) {
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
         crate::spydr::tick(self, ctx);
+        self.poll_statistics(ctx, false);
         self.report_presence(false, false);
     }
 

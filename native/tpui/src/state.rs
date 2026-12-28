@@ -3960,11 +3960,12 @@ impl AppState {
     }
 
     /// Counts what agents have used since the last look, and stops when the page is switched off.
-    pub fn poll_statistics(&mut self, ctx: &egui::Context) {
+    /// `is_visible` is whether the window is.
+    pub fn poll_statistics(&mut self, ctx: &egui::Context, is_visible: bool) {
         if !self.config.builtin_plugin_uis.use_statistics() {
             return self.statistics.stop();
         }
-        let shown = self.active_view == ActiveView::Statistics;
+        let shown = is_visible && self.active_view == ActiveView::Statistics;
         let mut statistics = std::mem::take(&mut self.statistics);
         statistics.update(self, ctx, shown);
         self.statistics = statistics;
