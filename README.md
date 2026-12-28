@@ -212,10 +212,15 @@ Launch the client to connect to the local daemon on port 6767.
 Use `tpui` in place of `./builds/tpui/tpui` if the binary is on your PATH. For a daemon on
 another host or port, pass its WebSocket URL to `--url`.
 
-The workspace tab bar has buttons for a new libghostty-vt terminal or an embedded browser tab.
-Press the backtick key (`` ` ``) to open the workspace's Quick Terminal. Press it again to dock the
-same running shell in the tab bar. Each workspace can have one Quick Terminal. You can turn off
-the shortcut in **Settings → Plugins**.
+The **+** menu of the workspace tab bar opens a libghostty-vt terminal or an embedded browser tab.
+Terminals are shared with other Paseo clients on the same daemon, such as the mobile app: each one
+shows the same tabs and shells, and a shell takes the size and colours of the client that was used
+last. This works with a stock Paseo 0.23.0 daemon as well.
+
+Press **Ctrl+`** to open the workspace's Quick Terminal. Press it again to dock the same running
+shell in the tab bar. The backtick key alone does the same while neither a text field nor a terminal
+has the focus. Each workspace can have one Quick Terminal. You can turn off the shortcut in
+**Settings → Plugins**.
 The screenshots show demo data.
 
 In **Settings → Skills**, use **Install TPUI skills** to install the

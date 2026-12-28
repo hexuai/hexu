@@ -35,6 +35,12 @@ fn scaled_icon(size: f32, scale: f32) -> f32 {
     (size * scale.clamp(0.85, 1.17) * 0.5).round() * 2.0
 }
 
+/// `color` as `0xRRGGBB`.
+pub fn packed_rgb(color: Color32) -> u32 {
+    let [r, g, b, _] = color.to_array();
+    u32::from_be_bytes([0, r, g, b])
+}
+
 pub fn ui_font(weight: Weight, size: f32) -> FontId {
     weight.font_id(ui_px(size))
 }
@@ -232,6 +238,41 @@ pub struct Palette {
 impl Palette {
     pub const fn for_theme(kind: ThemeKind) -> Self {
         Self::for_theme_resolved(kind, true)
+    }
+
+    /// The terminal's 16 ANSI colours. The hues are the web app's. Black, white and their bright
+    /// forms come from the theme, so that each can be read on its background.
+    pub fn terminal_ansi(&self) -> [Color32; 16] {
+        let (black, bright_black, white, bright_white) = if self.dark {
+            let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
+            (self.surface4, self.foreground_extra_muted, white, Color32::from_rgb(0xF0, 0xF0, 0xF2))
+        } else {
+            let muted = self.foreground_muted;
+            (self.foreground, muted, muted, self.foreground_extra_muted)
+        };
+        let hues: [u32; 12] = if self.dark {
+            [
+                0xE07070, 0x5DBA80, 0xD4A44A, 0x6A9DE0, 0xB07AD0, 0x4AABB8, 0xE89090, 0x7ECF9A,
+                0xE0BE6E, 0x8AB4E8, 0xC49AE0, 0x6EC2CC,
+            ]
+        } else {
+            [
+                0xDC2626, 0x16A34A, 0xCA8A04, 0x2563EB, 0x9333EA, 0x0891B2, 0xEF4444, 0x22C55E,
+                0xF59E0B, 0x3B82F6, 0xA855F7, 0x06B6D4,
+            ]
+        };
+        let mut hues = hues.map(|rgb| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            Color32::from_rgb(r, g, b)
+        });
+        let (normal, bright) = hues.split_at_mut(6);
+        let mut colors = [black; 16];
+        colors[1..7].copy_from_slice(normal);
+        colors[7] = white;
+        colors[8] = bright_black;
+        colors[9..15].copy_from_slice(bright);
+        colors[15] = bright_white;
+        colors
     }
 
     pub const fn for_theme_resolved(kind: ThemeKind, system_dark: bool) -> Self {

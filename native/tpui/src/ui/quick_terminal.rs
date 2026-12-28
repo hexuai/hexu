@@ -88,6 +88,9 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
     ) else {
         return;
     };
+    // A text field and the shell of a terminal tab keep a plain backtick.
+    let typing = ctx.text_edit_focused()
+        || (state.quick_terminal.open_id().is_none() && state.terminal_has_focus(ctx));
     let pressed = ctx.input_mut(|input| {
         let mut backtick = false;
         let mut pressed = false;
@@ -96,9 +99,10 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
                 key: egui::Key::Backtick,
                 pressed: true,
                 repeat,
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
                 ..
             } = event
+                && (modifiers.command_only() || (modifiers.is_none() && !typing))
             {
                 backtick = true;
                 pressed |= !repeat;
@@ -141,10 +145,13 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         .any(|terminal| terminal.id == target.id)
         && state.quick_terminal.pending.insert(target.id.clone())
     {
+        let colors = crate::protocol::TerminalColors::from(&state.palette);
         state.send_cmd(crate::client::UiCommand::CreateTerminal {
             cwd,
+            workspace: Some(target.workspace.clone()),
             rows: 24,
             cols: 80,
+            colors,
             quick: Some(target),
         });
     }
@@ -190,7 +197,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, card: egui::Rect) {
                                     .quick_terminal
                                     .error
                                     .as_deref()
-                                    .unwrap_or("Opening Quick Terminal…"),
+                                    .unwrap_or("Opening the Quick Terminal"),
                             );
                         });
                     }

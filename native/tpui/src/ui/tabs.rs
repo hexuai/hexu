@@ -34,7 +34,7 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-const HEIGHT: f32 = 28.0;
+const HEIGHT: f32 = super::workspace_tab::HEIGHT;
 const LEFT_TAB_HEIGHT: f32 = 34.0;
 const GAP: f32 = 4.0;
 const WIDEST: f32 = 220.0;

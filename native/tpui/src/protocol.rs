@@ -38,6 +38,8 @@ pub struct ServerFeatures {
     pub skill_management: bool,
     #[serde(default)]
     pub terminal_create_with_id: bool,
+    #[serde(default, rename = "terminal-palette-ownership")]
+    pub terminal_palette_ownership: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -2072,11 +2074,21 @@ pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
 /// Tells the daemon what the user looks at and when they were last there, from which it works out
 /// where to report that an agent wants something.
 pub fn build_heartbeat(agent_id: Option<&str>, focused: bool, active_at: &str) -> String {
+    build_terminal_heartbeat(agent_id, None, focused, active_at)
+}
+
+/// A heartbeat that names the terminal on screen too.
+pub fn build_terminal_heartbeat(
+    agent_id: Option<&str>,
+    terminal_id: Option<&str>,
+    focused: bool,
+    active_at: &str,
+) -> String {
     wrap_session(json!({
         "type": "client_heartbeat",
         "deviceType": "web",
         "focusedAgentId": agent_id,
-        "focusedTerminalId": null,
+        "focusedTerminalId": terminal_id,
         "lastActivityAt": active_at,
         "appVisible": focused,
     }))
@@ -2920,25 +2932,86 @@ pub struct QuickTerminalTarget {
     pub id: String,
 }
 
+/// The colours that the daemon reports to a program that asks for them, each as `0xRRGGBB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalColors {
+    pub foreground: u32,
+    pub background: u32,
+}
+
+impl From<&crate::theme::Palette> for TerminalColors {
+    fn from(p: &crate::theme::Palette) -> Self {
+        let packed = crate::theme::packed_rgb;
+        Self { foreground: packed(p.foreground), background: packed(p.surface0) }
+    }
+}
+
+impl TerminalColors {
+    fn to_json(self) -> Value {
+        let [text, back] = [self.foreground, self.background].map(|rgb| format!("#{rgb:06x}"));
+        json!({ "foreground": text, "background": back, "cursor": text })
+    }
+}
+
+/// Without a workspace the daemon picks one by the folder.
 pub fn build_create_terminal(
     request_id: &str,
     cwd: &str,
-    rows: u16,
-    cols: u16,
+    workspace: Option<&str>,
+    (rows, cols): (u16, u16),
+    colors: TerminalColors,
     quick: Option<&QuickTerminalTarget>,
 ) -> String {
     let mut message = json!({
         "type": "create_terminal_request",
         "requestId": request_id,
         "cwd": cwd,
+        "defaultColors": colors.to_json(),
         "size": { "rows": rows, "cols": cols }
     });
+    if let Some(workspace) = workspace {
+        message["workspaceId"] = json!(workspace);
+    }
     if let Some(quick) = quick {
         message["terminalId"] = json!(quick.id);
         message["workspaceId"] = json!(quick.workspace);
         message["name"] = json!("Quick Terminal");
     }
     wrap_session(message)
+}
+
+/// Asks for the terminals of a workspace now and after each change.
+pub fn build_watch_terminals(request_id: &str, cwd: &str, workspace: Option<&str>) -> String {
+    let mut message = json!({
+        "type": "subscribe_terminals_request",
+        "requestId": request_id,
+        "cwd": cwd
+    });
+    if let Some(workspace) = workspace {
+        message["workspaceId"] = json!(workspace);
+    }
+    wrap_session(message)
+}
+
+/// Ends the watch of a daemon that gave it no ID.
+pub fn build_unwatch_terminals(cwd: &str, workspace: Option<&str>) -> String {
+    let mut message = json!({ "type": "unsubscribe_terminals_request", "cwd": cwd });
+    if let Some(workspace) = workspace {
+        message["workspaceId"] = json!(workspace);
+    }
+    wrap_session(message)
+}
+
+pub fn build_terminal_colors(terminal_id: &str, colors: TerminalColors, claim: bool) -> String {
+    wrap_session(json!({
+        "type": "terminal_input",
+        "terminalId": terminal_id,
+        "message": {
+            "type": "palette",
+            "defaultColors": colors.to_json(),
+            "intent": if claim { "claim" } else { "update" }
+        }
+    }))
 }
 
 pub fn build_subscribe_terminal(request_id: &str, terminal_id: &str, rows: u16, cols: u16) -> String {

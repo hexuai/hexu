@@ -101,6 +101,7 @@ fn show_blank_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &BrowserTabSu
         handle.send(BrowserCommand::Navigate { browser_id: tab.browser_id.clone(), url });
     }
 }
+
 pub fn rail_width(state: &AppState, available: f32) -> f32 {
     workspace_tab::rail_width(visible_tabs(state).count(), available)
 }
@@ -137,6 +138,7 @@ pub fn show_rail(
 
     child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
     let strip_w = child.available_width();
+    let tab_width = workspace_tab::tab_width(visible_tabs(state).count(), strip_w);
     if strip_w > 0.0 {
         child.allocate_ui_with_layout(
             Vec2::new(strip_w, inner.height()),
@@ -154,13 +156,14 @@ pub fn show_rail(
                             let entry = Tab {
                                 id: &tab.browser_id,
                                 title: &title,
+                                tooltip: &title,
                                 icon: Icon::Globe,
                                 selected: is_active,
                                 loading: tab.is_loading,
                                 pinned: false,
                                 close_label: "Close browser tab",
                             };
-                            match entry.show(ui, p, workspace_tab::WIDTH.min(strip_w.max(48.0))) {
+                            match entry.show(ui, p, tab_width) {
                                 Some(Action::Select) => select_id = Some(tab.browser_id.clone()),
                                 Some(Action::Close) => close_id = Some(tab.browser_id.clone()),
                                 None => {}
@@ -528,8 +531,8 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
 
 fn tab_label(tab: &BrowserTabSummary) -> String {
     let url = tab.url.trim();
-    if url.is_empty() || url == "about:blank" {
-        return "Blank page".to_owned();
+    if is_blank(tab) {
+        return "New tab".to_owned();
     }
     let title = tab.title.trim();
     if !title.is_empty() {

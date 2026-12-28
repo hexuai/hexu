@@ -19,10 +19,11 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
-    message_editor, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner, search_field,
+    message_editor, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
+    paint_truncated_text, search_field,
     segmented_control, select, single_line_summary, text_field, tooltip,
 };
-use egui::{Align, CornerRadius, Frame, Label, Layout, Margin, Pos2, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Align, Layout, Pos2, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -297,47 +298,20 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
         (Icon::FolderOpen, "Edit in the project folder", folder, true)
     };
 
-    Frame::new()
-        .fill(p.surface1)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(9, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (mark, _) = ui.allocate_exact_size(Vec2::splat(ui_row(30.0)), Sense::hover());
-                ui.painter().rect_filled(
-                    mark,
-                    CornerRadius::same(6),
-                    p.accent.gamma_multiply(0.13),
-                );
-                paint_icon(ui, icon, mark.center(), ui_row(16.0), p.accent);
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(
-                        Label::new(
-                            RichText::new(title)
-                                .font(ui_font(Weight::Medium, 12.0))
-                                .color(p.foreground),
-                        )
-                        .truncate()
-                        .selectable(false),
-                    );
-                    let font = if is_path {
-                        ui_mono(11.0)
-                    } else {
-                        ui_font(Weight::Regular, 11.0)
-                    };
-                    let response = ui.add(
-                        Label::new(RichText::new(detail).font(font).color(p.foreground_muted))
-                            .truncate()
-                            .selectable(false),
-                    );
-                    tooltip(response, p, detail, None);
-                });
-            });
-        });
-    ui.add_space(8.0);
+    let shown = if is_path { home_relative(Path::new(detail)) } else { detail.to_owned() };
+    let size = Vec2::new(ui.available_width(), ui_row(22.0));
+    let (row, response) = ui.allocate_exact_size(size, Sense::hover());
+    // In line with the pills above.
+    let (left, cy) = (row.left() + 18.0, row.center().y);
+    paint_icon(ui, icon, Pos2::new(left + 7.0, cy), 14.0, p.foreground_muted);
+    let left = left + 22.0;
+    let room = row.right() - 9.0 - left;
+    let font = ui_font(Weight::Regular, 12.0);
+    let after = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, title, font.clone(), p.foreground_muted);
+    let font = if is_path { ui_mono(12.0) } else { font };
+    paint_truncated_text(ui.painter(), left + after, cy, room - after, &shown, font, p.foreground_extra_muted);
+    tooltip(response, p, &format!("{title}\n{detail}"), None);
+    ui.add_space(6.0);
 }
 
 /// Turns where [`send_disc`] was while the daemon makes the agent.

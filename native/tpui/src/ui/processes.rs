@@ -26,7 +26,7 @@ use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, s
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
-    muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
     tooltip, truncated_galley,
@@ -898,6 +898,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         if sampled {
             if view.mode != ResourceMode::Simple {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(ui_row(CONTROL_HEIGHT));
                     ui.label(
                         egui::RichText::new("Performance")
                             .font(ui_font(Weight::SemiBold, 14.0))
@@ -1853,7 +1854,7 @@ fn show_summary(
             .iter()
             .map(|(_, sample)| sample.total.saturating_sub(sample.free))
             .min();
-        let graph = min_used.filter(|_| samples.len() >= 2).map(|min_used| {
+        let graph = min_used.filter(|_| has_graph && samples.len() >= 2).map(|min_used| {
             let baseline = min_used.saturating_sub(1024);
             let values: Vec<f32> = samples
                 .iter()
@@ -1864,7 +1865,8 @@ fn show_summary(
                 primary: values,
                 primary_color: share_color(used_share),
                 secondary: None,
-                y_max: (peak * 1.15).max(1024.0),
+                // A few megabytes are no slope on a disk.
+                y_max: (peak * 1.15).max(1024.0_f32.powi(3)),
                 window,
                 scrub: TileScrubKind::DiskUsedBase(baseline),
             }
@@ -1890,7 +1892,8 @@ fn show_summary(
         }
         _ => &state.fs_stats.history,
     };
-    let net_graph = (net_history.len() >= 2 && !net.ifaces.is_empty()).then(|| {
+    let has_net_graph = mode != ResourceMode::Simple && net_history.len() >= 2 && !net.ifaces.is_empty();
+    let net_graph = has_net_graph.then(|| {
         let peak = net_history
             .iter()
             .map(|s| s.rx_bps.max(s.tx_bps))

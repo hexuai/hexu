@@ -39,6 +39,7 @@ fastframe_icons::icons! {
         CircleStop => "lucide/circle-stop",
         CircleUserRound => "lucide/circle-user-round",
         CircleX => "lucide/circle-x",
+        ClipboardPaste => "lucide/clipboard-paste",
         Clock => "lucide/clock",
         Cloud => "lucide/cloud",
         Columns2 => "lucide/columns-2",

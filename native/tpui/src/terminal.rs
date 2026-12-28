@@ -15,6 +15,7 @@ type VisitCell = unsafe extern "C" fn(Raw, u16, u16, u32, u32, u8, *const u8, us
 unsafe extern "C" {
     fn tpui_vt_new(cols: u16, rows: u16) -> Raw;
     fn tpui_vt_free(terminal: Raw);
+    fn tpui_vt_set_colors(terminal: Raw, foreground: u32, background: u32, ansi: *const u32);
     fn tpui_vt_write(terminal: Raw, data: *const u8, len: usize);
     fn tpui_vt_resize(
         terminal: Raw,
@@ -37,6 +38,19 @@ unsafe extern "C" {
     fn tpui_vt_clear_selection(terminal: Raw);
     fn tpui_vt_copy(terminal: Raw, writer: Writer) -> bool;
     fn tpui_vt_paste(terminal: Raw, data: *const u8, len: usize, writer: Writer) -> bool;
+    fn tpui_vt_pointer(terminal: Raw) -> u8;
+    fn tpui_vt_mouse(
+        terminal: Raw,
+        action: u8,
+        button: u8,
+        mods: u8,
+        x: u16,
+        y: u16,
+        cols: u16,
+        rows: u16,
+        out: *mut u8,
+        cap: usize,
+    ) -> usize;
     fn tpui_vt_key(
         terminal: Raw,
         key: u8,
@@ -63,9 +77,47 @@ pub struct Cell {
     pub text: String,
 }
 
+/// The colours a program gets when it does not name an RGB value, each as `0xRRGGBB`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub foreground: u32,
+    pub background: u32,
+    pub ansi: [u32; 16],
+}
+
+/// Who takes the wheel and the buttons over the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    /// The wheel scrolls back, and a drag selects text.
+    Shell,
+    /// A full-screen program, such as `less`, scrolls with the arrow keys.
+    Arrows,
+    /// A program, such as `htop`, follows the mouse.
+    Program,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MouseAction {
+    Press = 0,
+    Release = 1,
+    Motion = 2,
+}
+
+/// The buttons as libghostty-vt counts them.
+pub mod mouse_button {
+    pub const NONE: u8 = 0;
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const MIDDLE: u8 = 3;
+    pub const WHEEL_UP: u8 = 4;
+    pub const WHEEL_DOWN: u8 = 5;
+}
+
 #[derive(Debug)]
 pub struct Terminal {
     handle: NonNull<c_void>,
+    colors: Option<Colors>,
     pub rows: u16,
     pub cols: u16,
 }
@@ -74,9 +126,19 @@ impl Terminal {
     pub fn new(rows: u16, cols: u16) -> Option<Self> {
         Some(Self {
             handle: NonNull::new(unsafe { tpui_vt_new(cols, rows) })?,
+            colors: None,
             rows,
             cols,
         })
+    }
+
+    pub fn set_colors(&mut self, colors: Colors) {
+        if self.colors.replace(colors) != Some(colors) {
+            let Colors { foreground, background, ansi } = colors;
+            unsafe {
+                tpui_vt_set_colors(self.handle.as_ptr(), foreground, background, ansi.as_ptr())
+            }
+        }
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
@@ -166,6 +228,34 @@ impl Terminal {
         .then(|| String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    pub fn pointer(&self) -> Pointer {
+        match unsafe { tpui_vt_pointer(self.handle.as_ptr()) } {
+            1 => Pointer::Arrows,
+            2 => Pointer::Program,
+            _ => Pointer::Shell,
+        }
+    }
+
+    /// What a program that follows the mouse reads, empty when it does not ask for this event.
+    pub fn mouse(&mut self, action: MouseAction, button: u8, mods: u8, (x, y): (u16, u16)) -> String {
+        let mut bytes = [0; 64];
+        let len = unsafe {
+            tpui_vt_mouse(
+                self.handle.as_ptr(),
+                action as u8,
+                button,
+                mods,
+                x,
+                y,
+                self.cols,
+                self.rows,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+            )
+        };
+        String::from_utf8_lossy(&bytes[..len]).into_owned()
+    }
+
     pub fn key(&mut self, key: u8, mods: u8, repeat: bool) -> String {
         let mut bytes = [0; 128];
         let len = unsafe {
@@ -219,6 +309,46 @@ mod tests {
         assert_eq!(terminal.copy().as_deref(), Some("😀!"));
         terminal.clear_selection();
         assert_eq!(terminal.copy(), None);
+    }
+
+    #[test]
+    fn the_mouse_goes_to_the_program_that_asks_for_it() {
+        let mut terminal = Terminal::new(10, 40).unwrap();
+        assert_eq!(terminal.pointer(), Pointer::Shell);
+        assert_eq!(terminal.mouse(MouseAction::Press, mouse_button::LEFT, 0, (4, 2)), "");
+        terminal.write(b"\x1b[?1049h");
+        assert_eq!(terminal.pointer(), Pointer::Arrows);
+        terminal.write(b"\x1b[?1002h\x1b[?1006h");
+        assert_eq!(terminal.pointer(), Pointer::Program);
+        let mut at = |action, button, mods| terminal.mouse(action, button, mods, (4, 2));
+        assert_eq!(at(MouseAction::Press, mouse_button::LEFT, 0), "\x1b[<0;5;3M");
+        assert_eq!(at(MouseAction::Motion, mouse_button::LEFT, 0), "\x1b[<32;5;3M");
+        assert_eq!(at(MouseAction::Release, mouse_button::LEFT, 0), "\x1b[<0;5;3m");
+        assert_eq!(at(MouseAction::Press, mouse_button::WHEEL_UP, 0), "\x1b[<64;5;3M");
+        assert_eq!(at(MouseAction::Press, mouse_button::WHEEL_DOWN, 2), "\x1b[<81;5;3M");
+        assert_eq!(at(MouseAction::Motion, mouse_button::NONE, 0), "", "only drags are asked for");
+        terminal.write(b"\x1b[?1002l\x1b[?1049l");
+        assert_eq!(terminal.pointer(), Pointer::Shell);
+    }
+
+    #[test]
+    fn text_on_screen_follows_the_theme() {
+        let mut terminal = Terminal::new(2, 20).unwrap();
+        terminal.write(b"a\x1b[31mb\x1b[38;5;196mc\x1b[38;2;1;2;3md");
+        let mut ansi = [0; 16];
+        ansi[1] = 0xdc2626;
+        let light = Colors { foreground: 0x1a1a1e, background: 0xffffff, ansi };
+        terminal.set_colors(light);
+        let frame = terminal.render();
+        let shown: Vec<u32> = frame.cells[..4].iter().map(|cell| cell.foreground).collect();
+        assert_eq!(frame.background, 0xffffff);
+        assert_eq!(shown, [0x1a1a1e, 0xdc2626, 0xff0000, 0x010203]);
+
+        ansi[1] = 0xe07070;
+        terminal.set_colors(Colors { foreground: 0xfafafa, background: 0x181b1a, ansi });
+        let frame = terminal.render();
+        assert_eq!(frame.background, 0x181b1a);
+        assert_eq!(frame.cells[1].foreground, 0xe07070);
     }
 
     #[test]

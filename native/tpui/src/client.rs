@@ -33,7 +33,7 @@ use crate::protocol::{
     build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
     build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
     build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
-    build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_input, build_workspace_create,
+    build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input, build_unwatch_terminals, build_workspace_create,
 };
 use crate::state::error_text;
 use crate::turbopaseo::{
@@ -92,6 +92,8 @@ fn now_millis() -> u64 {
 pub struct Presence {
     /// The agent on screen.
     pub agent_id: Option<String>,
+    /// The terminal on screen.
+    pub terminal_id: Option<String>,
     /// The window has the focus.
     pub focused: bool,
 }
@@ -205,10 +207,20 @@ pub enum UiCommand {
     ListTerminals {
         cwd: Option<String>,
     },
-    CreateTerminal { cwd: String, rows: u16, cols: u16, quick: Option<crate::protocol::QuickTerminalTarget> },
+    /// Follows the terminals of a folder and workspace, in place of the ones followed before.
+    WatchTerminals(Option<(String, Option<String>)>),
+    CreateTerminal {
+        cwd: String,
+        workspace: Option<String>,
+        rows: u16,
+        cols: u16,
+        colors: crate::protocol::TerminalColors,
+        quick: Option<crate::protocol::QuickTerminalTarget>,
+    },
     CloseTerminal { terminal_id: String },
     ObserveTerminal { terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
     ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
+    ColorTerminal { terminal_id: String, colors: crate::protocol::TerminalColors, claim: bool },
     SendTerminalInput {
         terminal_id: String,
         data: String,
@@ -422,6 +434,7 @@ struct Requests {
     browser_host_subscription: Option<String>,
     diff: Option<DiffRead>,
     terminal: Option<TerminalObservation>,
+    terminals: Option<TerminalsWatch>,
     terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
     turbopaseo_version: u8,
     pending_shm_path: Option<String>,
@@ -451,6 +464,27 @@ struct UnansweredMessage {
     client_message_id: String,
     payload: String,
     is_switch: bool,
+}
+
+/// The subscription to a workspace's list of terminals.
+struct TerminalsWatch {
+    request_id: String,
+    cwd: String,
+    workspace: Option<String>,
+    /// The first list is here.
+    answered: bool,
+    /// Daemons before 0.8 give none.
+    subscription_id: Option<String>,
+}
+
+impl TerminalsWatch {
+    /// Nothing to end before the first list: [`Requests::watched`] does it when that comes.
+    fn release(&self) -> Option<String> {
+        if let Some(id) = &self.subscription_id {
+            return Some(build_release_subscription(&next_req_id("unsub"), id));
+        }
+        self.answered.then(|| build_unwatch_terminals(&self.cwd, self.workspace.as_deref()))
+    }
 }
 
 struct TerminalObservation {
@@ -522,18 +556,41 @@ impl Requests {
         true
     }
 
+    /// Whether a list is from the current watch, and else the message that ends the old one.
+    fn watched(&mut self, payload: &Value) -> Result<(), Option<String>> {
+        let text = |key: &str| payload.get(key).and_then(Value::as_str);
+        let (request, id) = (text("requestId"), text("subscriptionId"));
+        if let Some(watch) = &mut self.terminals {
+            if request == Some(watch.request_id.as_str()) {
+                watch.answered = true;
+                watch.subscription_id = id.map(str::to_owned);
+                return Ok(());
+            }
+            let current = watch.subscription_id.as_deref() == id;
+            if request.is_none() && watch.answered && current && text("cwd") == Some(&watch.cwd) {
+                return Ok(());
+            }
+        }
+        // Only the first list names its request.
+        Err(request.and_then(|_| match id {
+            Some(id) => Some(build_release_subscription(&next_req_id("unsub"), id)),
+            None => Some(build_unwatch_terminals(text("cwd")?, text("workspaceId"))),
+        }))
+    }
+
     /// Someone who works in another window is still at the desk.
     fn heartbeat_fields(&self) -> (Option<&str>, bool, u64) {
         let at_desk = crate::wayland_dnd::session_is_active() == Some(true);
         let active_at = if at_desk { now_millis() } else { self.active_at };
-        let Presence { agent_id, focused } = &self.presence;
+        let Presence { agent_id, focused, .. } = &self.presence;
         (agent_id.as_deref(), *focused, active_at)
     }
 
     fn heartbeat(&self) -> String {
         let (agent_id, focused, active_at) = self.heartbeat_fields();
         let active_at = jiff::Timestamp::from_millisecond(active_at as i64).unwrap_or_default();
-        build_heartbeat(agent_id, focused, &active_at.to_string())
+        let terminal_id = self.presence.terminal_id.as_deref();
+        build_terminal_heartbeat(agent_id, terminal_id, focused, &active_at.to_string())
     }
 
     /// Takes the message that `request_id` sent.
@@ -838,6 +895,8 @@ pub enum DaemonEvent {
         cwd: Option<String>,
         terminals: Vec<TerminalInfo>,
     },
+    /// The daemon cannot reach the terminals of `cwd`.
+    TerminalsRefused { cwd: String, error: String },
     TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, result: Result<TerminalInfo, String> },
     TerminalClosed { terminal_id: String, success: bool },
     TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
@@ -1390,7 +1449,7 @@ async fn run_client_loop(
                             };
                             // Drain all immediately queued commands and coalesce bursts into one batch frame.
                             let mut burst = vec![cmd];
-                            while let Ok(next) = cmd_rx.try_recv() {
+                            while let Ok(mut next) = cmd_rx.try_recv() {
                                 if let (
                                     Some(UiCommand::SendTerminalInput { terminal_id: prev_tid, data: prev_data }),
                                     UiCommand::SendTerminalInput { terminal_id: next_tid, data: next_data },
@@ -1413,11 +1472,12 @@ async fn run_client_loop(
                                     continue;
                                 }
                                 if let (
-                                    Some(UiCommand::ResizeTerminal { terminal_id: prev_tid, .. }),
-                                    UiCommand::ResizeTerminal { terminal_id: next_tid, .. },
-                                ) = (burst.last(), &next)
+                                    Some(UiCommand::ResizeTerminal { terminal_id: prev_tid, claim: claimed, .. }),
+                                    UiCommand::ResizeTerminal { terminal_id: next_tid, claim, .. },
+                                ) = (burst.last(), &mut next)
                                     && prev_tid == next_tid
                                 {
+                                    *claim |= claimed;
                                     *burst.last_mut().unwrap() = next;
                                     continue;
                                 }
@@ -1484,6 +1544,11 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
+                                    // The short form has no room for a terminal.
+                                    if requests.presence.terminal_id.is_some() {
+                                        pending_ops.push(TpC2sOp::RawJson(requests.heartbeat()));
+                                        continue;
+                                    }
                                     let (agent_id, focused, active_at) = requests.heartbeat_fields();
                                     pending_ops.push(TpC2sOp::Heartbeat {
                                         focused_agent_id: agent_id.map(str::to_owned),
@@ -1772,9 +1837,24 @@ async fn run_client_loop(
                                         pending_ops.push(TpC2sOp::RawJson(message));
                                     }
                                 }
-                                UiCommand::CreateTerminal { cwd, rows, cols, quick } => {
+                                UiCommand::WatchTerminals(folder) => {
+                                    let end = requests.terminals.take().and_then(|old| old.release());
+                                    pending_ops.extend(end.map(TpC2sOp::RawJson));
+                                    if let Some((cwd, workspace)) = folder {
+                                        let request_id = next_req_id("terms");
+                                        pending_ops.push(TpC2sOp::RawJson(crate::protocol::build_watch_terminals(
+                                            &request_id, &cwd, workspace.as_deref(),
+                                        )));
+                                        requests.terminals = Some(TerminalsWatch {
+                                            request_id, cwd, workspace, answered: false, subscription_id: None,
+                                        });
+                                    }
+                                }
+                                UiCommand::CreateTerminal { cwd, workspace, rows, cols, colors, quick } => {
                                     let request_id = next_req_id("terminal_new");
-                                    let message = crate::protocol::build_create_terminal(&request_id, &cwd, rows, cols, quick.as_ref());
+                                    let message = crate::protocol::build_create_terminal(
+                                        &request_id, &cwd, workspace.as_deref(), (rows, cols), colors, quick.as_ref(),
+                                    );
                                     requests.terminal_create.insert(request_id, (cwd, quick));
                                     pending_ops.push(TpC2sOp::RawJson(message));
                                 }
@@ -1944,7 +2024,9 @@ async fn run_client_loop(
                             // A failure shows up at the ping; TP3/TP1 combines heartbeat + ping into 1 frame.
                             let ping_req = next_req_id("ping");
                             let sent_at = now_millis();
-                            let ping_res = if let Some(tp) = socket.tp_mut() {
+                            let ping_res = if requests.presence.terminal_id.is_none()
+                                && let Some(tp) = socket.tp_mut()
+                            {
                                 let (agent_id, focused, active_at) = requests.heartbeat_fields();
                                 let active_iso = (active_at != sent_at).then(|| {
                                     jiff::Timestamp::from_millisecond(active_at as i64)
@@ -1961,8 +2043,7 @@ async fn run_client_loop(
                                 socket.send(Message::Binary(bytes.into())).await
                             } else {
                                 let _ = socket.send_json(requests.heartbeat()).await;
-                                let ping = build_session_ping(&ping_req, sent_at);
-                                socket.send(Message::Text(ping.into())).await
+                                socket.send_json(build_session_ping(&ping_req, sent_at)).await
                             };
                             if let Err(err) = ping_res {
                                 let reason = error_text(&err);
@@ -2133,6 +2214,9 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::ResizeTerminal { terminal_id, rows, cols, claim } => {
             Some(crate::protocol::build_terminal_resize(&terminal_id, rows, cols, claim))
         }
+        UiCommand::ColorTerminal { terminal_id, colors, claim } => {
+            Some(crate::protocol::build_terminal_colors(&terminal_id, colors, claim))
+        }
         UiCommand::SendTerminalInput { terminal_id, data } => {
             Some(build_terminal_input(&terminal_id, &data))
         }
@@ -2212,6 +2296,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::SetActiveWorkspace(_)
         | UiCommand::ObserveTerminal { .. }
         | UiCommand::CreateTerminal { .. }
+        | UiCommand::WatchTerminals(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
@@ -3817,6 +3902,11 @@ fn handle_inbound_session_value(
         }
         "diff.subscribe.response" => return diff_opened(payload, tx, ctx, requests),
         "list_terminals_response" | "terminals_changed" => {
+            if msg_type == "terminals_changed"
+                && let Err(end) = requests.watched(payload)
+            {
+                return end.map(|message| vec![message]);
+            }
             if let Some(terms) = payload
                 .get("terminals")
                 .and_then(readable::<TerminalInfo>)
@@ -4040,6 +4130,10 @@ fn handle_inbound_session_value(
                 });
             } else if let Some(request_id) = req_id.filter(|id| id.starts_with("arenaread-")) {
                 emit(tx, ctx, DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result: Err(reason) });
+            } else if let Some(watch) =
+                requests.terminals.take_if(|watch| Some(watch.request_id.as_str()) == req_id)
+            {
+                emit(tx, ctx, DaemonEvent::TerminalsRefused { cwd: watch.cwd, error: reason });
             } else if let Some((cwd, quick)) = req_id.and_then(|id| requests.terminal_create.remove(id)) {
                 emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, result: Err(reason) });
             } else if let Some((agent_id, _)) = req_id.and_then(|id| requests.detaches.remove(id)) {
@@ -4559,6 +4653,86 @@ mod tests {
         let (events, replies) = receive(&mut requests, &failure(&forgotten_id));
         assert!(events.is_empty() && replies.is_empty());
         assert!(requests.is_diff(Some(&reopened)));
+    }
+
+    /// Follows the terminals of `cwd` as `WatchTerminals` does, and returns the ID of the request.
+    fn watch_terminals(requests: &mut Requests, cwd: &str) -> (String, Option<String>) {
+        let end = requests.terminals.take().and_then(|old| old.release());
+        let request_id = next_req_id("terms");
+        requests.terminals = Some(TerminalsWatch {
+            request_id: request_id.clone(),
+            cwd: cwd.into(),
+            workspace: Some("w".into()),
+            answered: false,
+            subscription_id: None,
+        });
+        (request_id, end)
+    }
+
+    fn terminals_changed(cwd: &str, request: Option<&str>, id: Option<&str>) -> Value {
+        let mut payload = json!({ "cwd": cwd, "terminals": [{ "id": "t", "name": "zsh" }] });
+        if let Some(request) = request {
+            payload["requestId"] = json!(request);
+        }
+        if let Some(id) = id {
+            payload["subscriptionId"] = json!(id);
+        }
+        json!({ "type": "terminals_changed", "payload": payload })
+    }
+
+    #[test]
+    fn a_terminal_of_another_device_shows_up() {
+        let mut requests = Requests::default();
+        let (first, _) = watch_terminals(&mut requests, "/a");
+        let is_list = |events: &[DaemonEvent], folder: &str| {
+            matches!(events, [DaemonEvent::TerminalsListed { cwd: Some(cwd), terminals }]
+                if cwd == folder && terminals.len() == 1)
+        };
+        for message in [
+            terminals_changed("/a", Some(&first), Some("sub-a")),
+            terminals_changed("/a", None, Some("sub-a")),
+        ] {
+            let (events, replies) = receive(&mut requests, &message);
+            assert!(is_list(&events, "/a") && replies.is_empty());
+        }
+
+        // The next folder is chosen, and the one after it before the daemon answers.
+        let (second, end) = watch_terminals(&mut requests, "/b");
+        assert!(end.is_some_and(|end| end.contains("sub-a")));
+        let (third, end) = watch_terminals(&mut requests, "/a");
+        assert_eq!(end, None);
+        let (events, replies) = receive(&mut requests, &terminals_changed("/a", None, Some("sub-a")));
+        assert!(events.is_empty() && replies.is_empty());
+        let (events, replies) =
+            receive(&mut requests, &terminals_changed("/b", Some(&second), Some("sub-b")));
+        assert!(events.is_empty());
+        assert!(matches!(replies.as_slice(), [end] if end.contains("sub-b")));
+        let (events, _) = receive(&mut requests, &terminals_changed("/a", Some(&third), Some("sub-c")));
+        assert!(is_list(&events, "/a"));
+    }
+
+    #[test]
+    fn an_old_daemon_tells_about_terminals_without_a_subscription_id() {
+        let mut requests = Requests::default();
+        let (first, _) = watch_terminals(&mut requests, "/a");
+        for request in [Some(first.as_str()), None] {
+            let (events, replies) = receive(&mut requests, &terminals_changed("/a", request, None));
+            assert_eq!((events.len(), replies.len()), (1, 0));
+        }
+        let (_, end) = watch_terminals(&mut requests, "/b");
+        assert!(end.is_some_and(|end| end.contains("unsubscribe_terminals_request")));
+        let (events, _) = receive(&mut requests, &terminals_changed("/a", None, None));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_refused_list_of_terminals_says_why() {
+        let mut requests = Requests::default();
+        let (id, _) = watch_terminals(&mut requests, "/a");
+        let refused = json!({ "type": "rpc_error", "payload": { "requestId": id, "error": "old worker" } });
+        let (events, _) = receive(&mut requests, &refused);
+        assert!(matches!(events.as_slice(),
+            [DaemonEvent::TerminalsRefused { cwd, error }] if cwd == "/a" && error == "old worker"));
     }
 
     #[test]

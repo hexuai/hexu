@@ -5440,7 +5440,7 @@ impl TurbopaseoClientSession {
                         return;
                     }
                 }
-                "client_heartbeat" => {
+                "client_heartbeat" if msg.get("focusedTerminalId").is_none_or(Value::is_null) => {
                     let focused = msg.get("appVisible").and_then(Value::as_bool).unwrap_or(false);
                     let agent_id = msg.get("focusedAgentId").and_then(Value::as_str);
                     let active_at = msg.get("lastActivityAt").and_then(Value::as_str).unwrap_or("");

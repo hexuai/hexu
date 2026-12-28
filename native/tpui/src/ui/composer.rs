@@ -1116,7 +1116,8 @@ fn show_broadcast_picker(
                             ui.painter().rect_filled(r, CornerRadius::same(5), fill);
                         }
                         let rcy = r.center().y;
-                        let box_rect = Rect::from_center_size(Pos2::new(r.left() + 14.0, rcy), Vec2::splat(14.0));
+                        // The box and the name line up with the icons and labels of the rows above.
+                        let box_rect = Rect::from_center_size(Pos2::new(r.left() + 15.0, rcy), Vec2::splat(14.0));
                         if checked {
                             ui.painter().rect_filled(box_rect, CornerRadius::same(3), p.accent);
                             paint_icon(ui, Icon::Check, box_rect.center(), 10.0, p.accent_foreground);
@@ -1128,28 +1129,24 @@ fn show_broadcast_picker(
                                 StrokeKind::Inside,
                             );
                         }
-                        let mut tx = r.left() + 28.0;
+                        let tx = r.left() + 30.0;
+                        let mut right = r.right() - 8.0;
                         let status = entry.snapshot.agent_status();
                         if status != AgentStatus::Idle {
-                            paint_status_indicator(
-                                ui.painter(),
-                                Pos2::new(tx + 4.0, rcy),
-                                status,
-                                p,
-                                state.anim_time(),
-                            );
-                            tx += 14.0;
+                            let center = Pos2::new(right - 7.0, rcy);
+                            paint_status_indicator(ui.painter(), center, status, p, state.anim_time());
+                            right -= 22.0;
                         }
                         if let Some(group) = state.tab_groups.group_of(id) {
-                            ui.painter()
-                                .circle_filled(Pos2::new(tx + 3.0, rcy), 3.0, group.color.color(p.dark));
-                            tx += 10.0;
+                            let center = Pos2::new(right - 7.0, rcy);
+                            ui.painter().circle_filled(center, 3.0, group.color.color(p.dark));
+                            right -= 22.0;
                         }
                         paint_truncated_text(
                             ui.painter(),
                             tx,
                             rcy,
-                            r.right() - tx - 8.0,
+                            right - tx,
                             entry.snapshot.display_title(),
                             ui_font(Weight::Regular, 13.0),
                             p.foreground,

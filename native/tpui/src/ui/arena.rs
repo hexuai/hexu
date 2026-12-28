@@ -14,7 +14,7 @@ use crate::theme::{Palette, ui_font};
 use egui::{Align, Layout, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
 use fastframe_fonts::Weight;
 
-const RAIL_HEIGHT: f32 = 30.0;
+const RAIL_HEIGHT: f32 = super::workspace_tab::HEIGHT;
 
 pub fn rail_width(state: &AppState, available: f32) -> f32 {
     let pinned = state
@@ -55,6 +55,7 @@ pub fn show_rail(
     let entry = Tab {
         id: "workspace_arena_tab",
         title: "Agent arena",
+        tooltip: "Agent arena",
         icon: Icon::Swords,
         selected: state.active_view == ActiveView::Arena,
         loading: state

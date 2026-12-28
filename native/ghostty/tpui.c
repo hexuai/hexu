@@ -36,6 +36,22 @@ TpuiTerminal *tpui_vt_new(uint16_t cols, uint16_t rows) {
   return terminal;
 }
 
+static GhosttyColorRgb unpack(uint32_t color) {
+  return (GhosttyColorRgb){.r = color >> 16, .g = color >> 8, .b = color};
+}
+
+void tpui_vt_set_colors(TpuiTerminal *terminal, uint32_t foreground, uint32_t background,
+                        const uint32_t ansi[16]) {
+  const GhosttyColorRgb fg = unpack(foreground), bg = unpack(background);
+  ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);
+  ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg);
+  GhosttyColorRgb palette[256];
+  if (ghostty_terminal_get(terminal->terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT,
+                           palette) != GHOSTTY_SUCCESS) return;
+  for (size_t i = 0; i < 16; i++) palette[i] = unpack(ansi[i]);
+  ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette);
+}
+
 void tpui_vt_write(TpuiTerminal *terminal, const uint8_t *bytes, size_t len) {
   ghostty_terminal_vt_write(terminal->terminal, bytes, len);
 }
@@ -186,6 +202,49 @@ bool tpui_vt_paste(TpuiTerminal *terminal, const uint8_t *text, size_t length, G
   ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, NULL);
   ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_USERDATA, NULL);
   return result == GHOSTTY_SUCCESS && written && context.ok;
+}
+
+// Who takes the wheel and the buttons: 0 the shell's scrollback, 1 a full-screen program that
+// scrolls with arrow keys, 2 a program that tracks the mouse.
+uint8_t tpui_vt_pointer(TpuiTerminal *terminal) {
+  bool tracking = false;
+  ghostty_terminal_get(terminal->terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+  if (tracking) return 2;
+  GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+  ghostty_terminal_get(terminal->terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen);
+  return screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE ? 1 : 0;
+}
+
+size_t tpui_vt_mouse(TpuiTerminal *terminal, uint8_t action, uint8_t button, uint8_t mods,
+                     uint16_t x, uint16_t y, uint16_t cols, uint16_t rows, char *out, size_t cap) {
+  GhosttyMouseEvent event;
+  GhosttyMouseEncoder encoder;
+  if (ghostty_mouse_event_new(NULL, &event) != GHOSTTY_SUCCESS) return 0;
+  size_t length = 0;
+  if (ghostty_mouse_encoder_new(NULL, &encoder) == GHOSTTY_SUCCESS) {
+    // The caller counts in cells, so any cell size does.
+    GhosttyMouseEncoderSize size = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
+    size.cell_width = 8;
+    size.cell_height = 16;
+    size.screen_width = cols * size.cell_width;
+    size.screen_height = rows * size.cell_height;
+    const bool held = button != GHOSTTY_MOUSE_BUTTON_UNKNOWN && action != GHOSTTY_MOUSE_ACTION_RELEASE;
+    ghostty_mouse_encoder_setopt_from_terminal(encoder, terminal->terminal);
+    ghostty_mouse_encoder_setopt(encoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+    ghostty_mouse_encoder_setopt(encoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &held);
+    ghostty_mouse_event_set_action(event, action);
+    if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN) ghostty_mouse_event_clear_button(event);
+    else ghostty_mouse_event_set_button(event, button);
+    ghostty_mouse_event_set_mods(event, mods);
+    ghostty_mouse_event_set_position(event, (GhosttyMousePosition){
+      .x = x * size.cell_width + size.cell_width / 2.0f,
+      .y = y * size.cell_height + size.cell_height / 2.0f,
+    });
+    if (ghostty_mouse_encoder_encode(encoder, event, out, cap, &length) != GHOSTTY_SUCCESS) length = 0;
+    ghostty_mouse_encoder_free(encoder);
+  }
+  ghostty_mouse_event_free(event);
+  return length;
 }
 
 size_t tpui_vt_key(TpuiTerminal *terminal, uint8_t key, uint8_t mods, bool repeat, char *out, size_t cap) {

@@ -2081,7 +2081,17 @@ pub struct TerminalDock {
     pub size: Option<(u16, u16)>,
     pub anchor: Option<(u16, u16)>,
     pub wheel_remainder: f32,
+    /// The mouse button that a program in the terminal was told about.
+    pub mouse_button: Option<egui::PointerButton>,
+    pub mouse_cell: Option<(u16, u16)>,
     pub focus: Option<egui::Id>,
+    /// The next size and colours that go to the daemon take the terminal over.
+    pub claim: bool,
+    pub window_focused: bool,
+    /// When the last key went to the terminal, in seconds.
+    pub typed_at: f64,
+    /// The colours that the daemon has from this window.
+    pub colors: Option<crate::protocol::TerminalColors>,
     #[cfg(tpui_ghostty)]
     pub grid: Option<crate::terminal::Terminal>,
 }
@@ -4911,6 +4921,11 @@ impl AppState {
                         }) {
                             self.terminal_tabs.selected = self.terminal_tabs.entries.first().map(|t| t.id.clone());
                         }
+                    }
+                }
+                DaemonEvent::TerminalsRefused { cwd, error } => {
+                    if self.terminal_tabs.cwd.as_ref() == Some(&cwd) {
+                        self.terminal_tabs.error = Some(error);
                     }
                 }
                 DaemonEvent::TerminalCreated { cwd, quick, result } => {
@@ -8173,6 +8188,9 @@ impl AppState {
         if self.terminal_tabs.cwd != cwd || self.terminal_tabs.workspace != workspace {
             self.observe_terminal(None, 24, 80);
             self.quick_terminal.hide();
+            if cwd.is_none() && self.terminal_tabs.listed {
+                self.send_cmd(UiCommand::WatchTerminals(None));
+            }
             self.terminal_tabs = TerminalTabs {
                 workspace,
                 cwd: cwd.clone(),
@@ -8181,7 +8199,9 @@ impl AppState {
         }
         if !self.terminal_tabs.listed && let Some(cwd) = cwd {
             self.terminal_tabs.listed = true;
-            self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+            self.terminal_tabs.error = None;
+            let workspace = self.terminal_tabs.workspace.clone();
+            self.send_cmd(UiCommand::WatchTerminals(Some((cwd, workspace))));
         }
         if self.active_view != ActiveView::Terminal
             && self.quick_terminal.open_id().is_none()
@@ -8194,9 +8214,6 @@ impl AppState {
     pub fn open_terminal_tabs(&mut self) {
         self.active_view = ActiveView::Terminal;
         self.sync_terminal_tabs();
-        if let Some(cwd) = self.terminal_tabs.cwd.clone() {
-            self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
-        }
     }
 
     fn remove_terminal_tab(&mut self, id: &str) {
@@ -8223,7 +8240,10 @@ impl AppState {
             self.active_view = ActiveView::Terminal;
             self.terminal_tabs.creating = true;
             self.terminal_tabs.error = None;
-            self.send_cmd(UiCommand::CreateTerminal { cwd, rows: 24, cols: 80, quick: None });
+            // The daemon refuses a workspace that it does not know, and finds one by the folder.
+            let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
+            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None });
         }
     }
 

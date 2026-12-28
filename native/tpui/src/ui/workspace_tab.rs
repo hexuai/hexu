@@ -9,6 +9,15 @@ use std::time::Duration;
 
 pub const WIDTH: f32 = 140.0;
 pub const GAP: f32 = 4.0;
+pub const HEIGHT: f32 = 28.0;
+
+/// Narrowest tab: icon, a few letters and the close button.
+const NARROWEST: f32 = 84.0;
+
+/// Width of each of `tab_count` tabs in a strip. They get narrower before the strip scrolls.
+pub fn tab_width(tab_count: usize, strip: f32) -> f32 {
+    ((strip + GAP) / tab_count.max(1) as f32 - GAP).floor().clamp(NARROWEST, WIDTH)
+}
 
 pub fn rail_width(tab_count: usize, available: f32) -> f32 {
     let width = (tab_count as f32 * (WIDTH + GAP)).min(available * 0.5);
@@ -23,6 +32,7 @@ pub enum Action {
 pub struct Tab<'a> {
     pub id: &'a str,
     pub title: &'a str,
+    pub tooltip: &'a str,
     pub icon: Icon,
     pub selected: bool,
     pub loading: bool,
@@ -32,7 +42,7 @@ pub struct Tab<'a> {
 
 impl Tab<'_> {
     pub fn show(&self, ui: &mut Ui, palette: &Palette, width: f32) -> Option<Action> {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(26.0)), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
         let id = ui.scope_id().with(self.id);
         let close_rect = Rect::from_center_size(
             Pos2::new(rect.right() - 12.0, rect.center().y),
@@ -145,7 +155,7 @@ impl Tab<'_> {
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
-        let tab = tooltip(tab, palette, self.title, None);
+        let tab = tooltip(tab, palette, self.tooltip, None);
         let close = tooltip(close, palette, self.close_label, None);
         if close.clicked() {
             Some(Action::Close)
@@ -170,5 +180,18 @@ fn reveal_selection(ui: &Ui, id: Id, tab_id: &str, rect: Rect) {
     });
     if changed {
         ui.scroll_to_rect(rect, Some(Align::Center));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GAP, NARROWEST, WIDTH, tab_width};
+
+    #[test]
+    fn tabs_narrow_down_before_the_strip_scrolls() {
+        assert_eq!(tab_width(1, 400.0), WIDTH);
+        let width = tab_width(3, 400.0);
+        assert!(width < WIDTH && 3.0 * width + 2.0 * GAP <= 400.0);
+        assert_eq!(tab_width(9, 400.0), NARROWEST);
     }
 }

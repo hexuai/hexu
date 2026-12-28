@@ -1262,9 +1262,12 @@ fn draw_workspace_row(
         actions.hovered = Some(agent);
     }
     let starts_agent = state.starts_agent_in() == Some(workspace_id.as_str());
-    let shows_agent = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str())
-        && state.active_view == ActiveView::Conversation;
-    let is_active_ws = starts_agent || shows_agent;
+    let is_open = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str());
+    let shows_agent = is_open && state.active_view == ActiveView::Conversation;
+    // Terminals and browser tabs belong to the workspace, not to one of its agents.
+    let shows_tab =
+        is_open && matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
+    let is_active_ws = starts_agent || shows_agent || shows_tab;
     // With agents below, highlight the workspace only if no agent row is visible.
     let agents_listed = *expandable && !*collapsed;
     let agent_selected = agents_listed
@@ -1274,7 +1277,7 @@ fn draw_workspace_row(
         });
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
-    let selected = starts_agent || (shows_agent && !agent_selected);
+    let selected = starts_agent || shows_tab || (shows_agent && !agent_selected);
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, slot, selected, lit, compact);
     paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);

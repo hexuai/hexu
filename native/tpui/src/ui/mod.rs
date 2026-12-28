@@ -1023,6 +1023,7 @@ fn show_tab_rail(
         .gap(4.0)
         .show(|ui| {
             ui.set_width(192.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
             let agent = widgets::menu_row(
                 ui,
                 p,
