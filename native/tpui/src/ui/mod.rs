@@ -302,6 +302,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     // 5. Overlays: Command Center (Ctrl+K), Add Project, YOLO Warning, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
     stroll::show(&ctx, state);
+    explorer::show_diff_popup(&ctx, state);
     command_center::show_command_center(&ctx, state);
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
@@ -1114,6 +1115,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     if state.command_center.open
         || state.add_project.open
         || state.yolo_confirm_open
+        || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || stroll::is_open(ctx)
@@ -1300,6 +1302,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     // An open menu closes itself on Escape.
     let covered = state.add_project.open
         || state.yolo_confirm_open
+        || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
@@ -2108,6 +2111,72 @@ mod tests {
         run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
         assert!(!state.command_center.open, "the palette closes on a key it lists");
         assert_eq!(state.active_view, ActiveView::NewWorkspace);
+    }
+
+    #[test]
+    fn a_changed_file_opens_over_the_window_and_keeps_its_keys() {
+        use crate::diff_cache::with_explorer_state;
+        let (ctx, mut state) = state_with_tabs(2);
+        state.config.animate_interface = false;
+        state.show_right_explorer = true;
+        state.explorer.active_tab = crate::state::ExplorerTab::Changes;
+        state.explorer.diff_loaded = true;
+        let lines: Vec<_> = (0..200)
+            .map(|n| serde_json::json!({ "type": "add", "content": format!("line {n}") }))
+            .collect();
+        let file = serde_json::json!({
+            "path": "src/alpha.rs", "additions": 200, "deletions": 0,
+            "hunks": [{ "oldStart": 1, "newStart": 1, "header": "@@ -1,0 +1,200 @@", "lines": lines }]
+        });
+        state.explorer.diff_files = vec![serde_json::from_value(file).unwrap()];
+        state.explorer.rebuild_diff_index();
+        let open = |state: &mut AppState| {
+            with_explorer_state(explorer::view_id(), |view| view.selected_diff_file = Some("src/alpha.rs".into()));
+            assert!(explorer::is_diff_open(state));
+            for _ in 0..3 {
+                run_pass(&ctx, state, Vec::new());
+            }
+        };
+        let left_of = |state: &mut AppState, text: &str| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(ctx.text_edit_focused());
+
+        open(&mut state);
+        let panel = 1280.0 - state.right_explorer_width;
+        assert!(left_of(&mut state, "line 0").is_some_and(|x| x < panel), "the diff is wider than the panel");
+        assert!(left_of(&mut state, "alpha.rs").is_some(), "the tree stays");
+        let before = (state.selected_agent_id.clone(), state.composer_text.clone());
+        let mut typed = key_press(Key::V);
+        typed.push(egui::Event::Text("v".into()));
+        run_pass(&ctx, &mut state, typed);
+        run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
+        assert_eq!((state.selected_agent_id.clone(), state.composer_text.clone()), before);
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert!(with_explorer_state(explorer::view_id(), |view| view.reviewed_files.contains("src/alpha.rs")));
+
+        run_pass(&ctx, &mut state, key_press(Key::End));
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(left_of(&mut state, "line 199").is_some(), "End scrolls the diff");
+
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!explorer::is_diff_open(&state));
+
+        open(&mut state);
+        let outside = Pos2::new(4.0, 4.0);
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(outside)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let click = egui::Event::PointerButton { pos: outside, button, pressed, modifiers: Modifiers::NONE };
+            run_pass(&ctx, &mut state, vec![click]);
+        }
+        assert!(!explorer::is_diff_open(&state), "a click outside closes it");
     }
 
     #[test]

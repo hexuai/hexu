@@ -17,8 +17,8 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, cached_no_wrap_galley,
+    context_menu, copy_button, dialog_backdrop, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
     menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon,
     paint_meter, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     row_galley_top, scroll_with_key, search_field, segmented_control, show_with_end_fades, tooltip,
@@ -964,79 +964,6 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     with_explorer_state(view_id(), |view| {
         let files = &state.explorer.diff_files;
         if view.changes_layout == ChangesLayout::Tree {
-            if let Some(selected_path) = view.selected_diff_file.clone()
-                && let Some((file_idx, file)) = state
-                    .explorer
-                    .diff_index
-                    .get(&selected_path)
-                    .and_then(|&idx| files.get(idx).map(|f| (idx, f)))
-                    .or_else(|| files.iter().enumerate().find(|(_, f)| f.path == selected_path))
-            {
-                let mut back = false;
-                let mut open_file = false;
-                let mut navigate_idx: Option<usize> = None;
-                let status = FileStatusBadge::from_file(file);
-                if ui.memory(|m| m.focused().is_none()) {
-                    ui.input_mut(|i| {
-                        if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
-                            back = true;
-                        } else if i.consume_key(egui::Modifiers::NONE, Key::OpenBracket)
-                            || i.consume_key(egui::Modifiers::ALT, Key::ArrowUp)
-                        {
-                            navigate_idx = file_idx.checked_sub(1);
-                        } else if i.consume_key(egui::Modifiers::NONE, Key::CloseBracket)
-                            || i.consume_key(egui::Modifiers::ALT, Key::ArrowDown)
-                        {
-                            navigate_idx = (file_idx + 1 < files.len()).then_some(file_idx + 1);
-                        } else if i.consume_key(egui::Modifiers::NONE, Key::V) {
-                            view.toggle_reviewed(&selected_path);
-                        } else if i.consume_key(egui::Modifiers::NONE, Key::U) {
-                            view.diff_mode = DiffViewMode::Unified;
-                        } else if i.consume_key(egui::Modifiers::NONE, Key::S) {
-                            view.diff_mode = DiffViewMode::Split;
-                        } else if status != FileStatusBadge::Deleted
-                            && i.consume_key(egui::Modifiers::NONE, Key::O)
-                        {
-                            open_file = true;
-                        }
-                    });
-                }
-                if file.is_loading() {
-                    local_load = Some((file.path.clone(), file.old_path.clone(), file.is_new));
-                }
-                show_single_file_diff(
-                    ui,
-                    &p,
-                    files,
-                    file_idx,
-                    diff_version,
-                    view,
-                    code_font_size,
-                    &mut back,
-                    &mut open_file,
-                    &mut navigate_idx,
-                    &mut review,
-                );
-                if let Some(next_idx) = navigate_idx
-                    && let Some(target) = files.get(next_idx)
-                {
-                    view.selected_diff_file = Some(target.path.clone());
-                    view.pending_diff_scroll_y = None;
-                    if target.is_loading() {
-                        local_load =
-                            Some((target.path.clone(), target.old_path.clone(), target.is_new));
-                    }
-                    ui.ctx().request_repaint();
-                } else if back {
-                    view.selected_diff_file = None;
-                    view.pending_diff_scroll_y = None;
-                }
-                if open_file {
-                    tree_action = Some(ChangeTreeAction::OpenFile(selected_path));
-                }
-                return;
-            }
-            view.selected_diff_file = None;
             if ui.memory(|m| m.focused().is_none())
                 && ui.rect_contains_pointer(ui.max_rect())
                 && ui.input(|i| {
@@ -1201,17 +1128,6 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                     ChangeTreeAction::SelectFile(path) => {
                         view.selected_diff_file = Some(path.clone());
                         view.pending_diff_scroll_y = None;
-                        if let Some(file) = state
-                            .explorer
-                            .diff_index
-                            .get(path)
-                            .and_then(|&idx| files.get(idx))
-                            .or_else(|| files.iter().find(|f| &f.path == path))
-                            && file.is_loading()
-                        {
-                            local_load =
-                                Some((file.path.clone(), file.old_path.clone(), file.is_new));
-                        }
                         ui.ctx().request_repaint();
                     }
                     ChangeTreeAction::ToggleReviewed(path) => {
@@ -1326,33 +1242,13 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
     }
 
     if let Some(reference) = review.0 {
-        if state.selected_agent_id.is_some() && state.active_view == crate::state::ActiveView::Conversation
-            && state.viewing_provider_subagent.is_none() && !state.broadcast.active
-        {
-            if !state.composer_text.is_empty() {
-                state.composer_text.push_str("\n\n");
-            }
-            state.composer_text.push_str(&reference);
-            state.cursor_to_end = true;
-            state.focus_composer = true;
-            state.history_cursor = None;
-        } else {
-            state.show_toast("Open a single conversation to add review comments.");
-        }
+        add_to_draft(state, &reference);
     }
     if whitespace_toggled {
         toggle_whitespace(state);
     }
     match tree_action {
-        Some(ChangeTreeAction::OpenFile(path)) => {
-            state.explorer.active_tab = ExplorerTab::Files;
-            if is_raster_image_path(&path) {
-                state.explorer.preview_path = Some(path);
-                state.explorer.preview_content.clear();
-            } else {
-                state.send_cmd(UiCommand::ReadFile { cwd, path });
-            }
-        }
+        Some(ChangeTreeAction::OpenFile(path)) => open_changed_file(state, path),
         Some(ChangeTreeAction::CopyRelative(path)) => {
             write_clipboard_text(ui.ctx(), &path);
             state.show_toast("Copied relative path");
@@ -1363,6 +1259,179 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
             state.show_toast("Copied path");
         }
         _ => {}
+    }
+}
+
+/// Adds a diff line to the message draft. Returns whether there is a conversation to take it.
+fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
+    if state.selected_agent_id.is_none()
+        || state.active_view != crate::state::ActiveView::Conversation
+        || state.viewing_provider_subagent.is_some()
+        || state.broadcast.active
+    {
+        state.show_toast("Open a single conversation to add review comments.");
+        return false;
+    }
+    if !state.composer_text.is_empty() {
+        state.composer_text.push_str("\n\n");
+    }
+    state.composer_text.push_str(reference);
+    state.cursor_to_end = true;
+    state.focus_composer = true;
+    state.history_cursor = None;
+    true
+}
+
+/// Shows a changed file in the Files tab.
+fn open_changed_file(state: &mut AppState, path: String) {
+    state.explorer.active_tab = ExplorerTab::Files;
+    if is_raster_image_path(&path) {
+        state.explorer.preview_path = Some(path);
+        state.explorer.preview_content.clear();
+    } else {
+        let cwd = state.explorer.current_cwd.clone();
+        state.send_cmd(UiCommand::ReadFile { cwd, path });
+    }
+}
+
+/// The index of the changed file whose diff is open in the popup.
+fn open_diff(state: &AppState) -> Option<usize> {
+    let explorer = &state.explorer;
+    if !state.show_right_explorer || state.focus_mode || explorer.active_tab != ExplorerTab::Changes {
+        return None;
+    }
+    let files = &explorer.diff_files;
+    with_explorer_state(view_id(), |view| {
+        let path = view.selected_diff_file.as_ref()?;
+        let indexed = explorer.diff_index.get(path).copied();
+        indexed
+            .filter(|&idx| files.get(idx).is_some_and(|f| &f.path == path))
+            .or_else(|| files.iter().position(|f| &f.path == path))
+    })
+}
+
+pub fn is_diff_open(state: &AppState) -> bool {
+    open_diff(state).is_some()
+}
+
+/// Shows the diff of the file selected in the Changes tab over the whole window, since the panel is
+/// too narrow for code.
+pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
+    const MAX_WIDTH: f32 = 1400.0;
+    /// Keeps the last row clear of the rounded corners.
+    const BOTTOM: f32 = 12.0;
+    let Some(file_idx) = open_diff(state) else {
+        return;
+    };
+    // Keys would still go to a text field behind the popup.
+    if ctx.text_edit_focused() {
+        ctx.memory_mut(|m| m.stop_text_input());
+    }
+
+    let p = state.palette;
+    let screen = ctx.viewport_rect();
+    let panel = Id::unique("paseo_diff_popup");
+    let can_scroll_id = panel.with("can_scroll");
+    let mut close = dialog_backdrop(ctx, &p, panel);
+    let mut open_file = false;
+    let mut navigate_idx: Option<usize> = None;
+    let mut review = ReviewLine::default();
+    let diff_version = state.explorer.diff_version;
+    let code_font_size = state.config.code_font_size;
+    let files = &state.explorer.diff_files;
+    let file = &files[file_idx];
+    let path = file.path.clone();
+    let local_load = file.is_loading().then(|| (file.old_path.clone(), file.is_new));
+
+    with_explorer_state(view_id(), |view| {
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+                close = true;
+            } else if i.consume_key(egui::Modifiers::NONE, Key::OpenBracket)
+                || i.consume_key(egui::Modifiers::ALT, Key::ArrowUp)
+            {
+                navigate_idx = file_idx.checked_sub(1);
+            } else if i.consume_key(egui::Modifiers::NONE, Key::CloseBracket)
+                || i.consume_key(egui::Modifiers::ALT, Key::ArrowDown)
+            {
+                navigate_idx = (file_idx + 1 < files.len()).then_some(file_idx + 1);
+            } else if i.consume_key(egui::Modifiers::NONE, Key::V) {
+                view.toggle_reviewed(&path);
+            } else if i.consume_key(egui::Modifiers::NONE, Key::U) {
+                view.diff_mode = DiffViewMode::Unified;
+            } else if i.consume_key(egui::Modifiers::NONE, Key::S) {
+                view.diff_mode = DiffViewMode::Split;
+            } else if FileStatusBadge::from_file(file) != FileStatusBadge::Deleted
+                && i.consume_key(egui::Modifiers::NONE, Key::O)
+            {
+                open_file = true;
+            }
+        });
+        if let Some(key) = ScrollKey::take(ctx) {
+            key.set(ctx);
+        }
+
+        let margin = (screen.size().min_elem() * 0.05).clamp(12.0, 48.0);
+        let size = Vec2::new((screen.width() - 2.0 * margin).min(MAX_WIDTH), screen.height() - 2.0 * margin);
+        egui::Area::new(panel)
+            .order(egui::Order::Foreground)
+            .fixed_pos((screen.center() - size * 0.5).floor())
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.surface1)
+                    .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                    .corner_radius(CornerRadius::same(12))
+                    .shadow(ui.visuals().window_shadow)
+                    .inner_margin(egui::Margin { bottom: BOTTOM as i8, ..egui::Margin::ZERO })
+                    .show(ui, |ui| {
+                        // The frame adds its border of one point on each side.
+                        ui.set_width((size.x - 2.0).floor());
+                        ui.set_height((size.y - 2.0 - BOTTOM).floor());
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        let can_scroll = ui.data(|d| d.get_temp(can_scroll_id)).unwrap_or(true);
+                        scroll_with_key(ui, ui.available_height() - sub_bar_height(), can_scroll);
+                        show_single_file_diff(
+                            ui,
+                            &p,
+                            files,
+                            file_idx,
+                            diff_version,
+                            view,
+                            code_font_size,
+                            &mut close,
+                            &mut open_file,
+                            &mut navigate_idx,
+                            &mut review,
+                        );
+                        // The tree behind the popup writes the same value in each frame.
+                        ui.data_mut(|d| {
+                            let shown = d.get_temp::<bool>(Id::unique(CAN_SCROLL)).unwrap_or(true);
+                            d.insert_temp(can_scroll_id, shown);
+                        });
+                    });
+            });
+
+        if let Some(target) = navigate_idx.and_then(|idx| files.get(idx)) {
+            view.selected_diff_file = Some(target.path.clone());
+            view.pending_diff_scroll_y = None;
+            ctx.request_repaint();
+        }
+    });
+
+    if let Some((old_path, is_new)) = local_load {
+        state.request_local_file_diff(ctx, &path, old_path.as_deref(), is_new);
+    }
+    // The message box is behind the popup.
+    close |= review.0.is_some_and(|reference| add_to_draft(state, &reference));
+    if close || open_file {
+        with_explorer_state(view_id(), |view| {
+            view.selected_diff_file = None;
+            view.pending_diff_scroll_y = None;
+        });
+        ctx.request_repaint();
+    }
+    if open_file {
+        open_changed_file(state, path);
     }
 }
 
@@ -2029,7 +2098,7 @@ fn show_single_file_diff(
     diff_version: u64,
     view: &mut crate::diff_cache::ExplorerViewState,
     code_font_size: f32,
-    back: &mut bool,
+    close: &mut bool,
     open_file: &mut bool,
     navigate_idx: &mut Option<usize>,
     review: &mut ReviewLine,
@@ -2040,12 +2109,9 @@ fn show_single_file_diff(
     let prev_file = file_idx.checked_sub(1).and_then(|i| files.get(i));
     let next_file = files.get(file_idx + 1);
     sub_bar(ui, p, sub_bar_height(), |ui| {
-        *back |= IconButton::new(Icon::ArrowLeft, "Back to changes")
-            .shortcut("Esc")
-            .show(ui, p)
-            .clicked();
         let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            *close |= IconButton::new(Icon::X, "Close").shortcut("Esc").show(ui, p).clicked();
             let modes = [
                 (DiffViewMode::Unified, "Unified"),
                 (DiffViewMode::Split, "Split"),
@@ -3044,7 +3110,10 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+            let mut out = ctx.run_ui(input, |ui| {
+                show_right_explorer(ui, &mut state);
+                show_diff_popup(ui.ctx(), &mut state);
+            });
             out.textures_delta.clear();
             out.shapes
         };
@@ -3092,6 +3161,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }]);
         }
+        assert!(!is_diff_open(&state), "the popup makes way for the draft");
         assert_eq!(state.composer_text, "Existing draft\n\nReview .github/workflows/release.yml:2 (new)\n> on: push\n");
         assert!(state.focus_composer);
     }
@@ -3157,11 +3227,16 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+            let mut out = ctx.run_ui(input, |ui| {
+                show_right_explorer(ui, &mut state);
+                show_diff_popup(ui.ctx(), &mut state);
+            });
             out.textures_delta.clear();
             out.shapes
         };
 
+        // The first frame only measures the popup.
+        run(Vec::new());
         let shapes = run(Vec::new());
         assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("fn alpha()"))));
         assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2")));

@@ -118,7 +118,8 @@ excludes finished work. When only unread results remain, **Finished** shows thei
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.
 - Right-click an agent and choose **Open beside conversation** to compare two chats.
-- In **Changes**, click a workspace diff line to append its location and text to the draft.
+- In **Changes**, click a file to open its diff over the window. Esc or a click outside closes it.
+- Click a workspace diff line to append its location and text to the draft.
   Add feedback and repeat for other lines before sending. **Turn edits** shows patches
   recorded by tools for a single turn. The arrows switch turns.
 
