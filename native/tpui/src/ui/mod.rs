@@ -18,6 +18,7 @@ pub mod help;
 pub mod home;
 pub mod new_workspace;
 pub mod overview;
+mod plugin_settings;
 pub mod plugins;
 #[cfg(target_os = "ios")]
 mod phone;
@@ -709,6 +710,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             settings::PluginAction::OpenAotScreen(plugin_id, screen_id) => {
                 state.open_aot_screen(plugin_id, screen_id);
             }
+            settings::PluginAction::OpenPage(view) => state.open_view(view),
             settings::PluginAction::ApplyPluginTheme(theme) => {
                 state.set_plugin_theme(ui.ctx(), theme.id);
             }

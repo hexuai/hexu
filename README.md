@@ -159,9 +159,14 @@ other message box takes dictation too, with Ctrl+D or its microphone button. Wit
 YOLO UI selected, Vibe mode enables auto-approval on entry and turns it off on exit if Vibe mode
 turned it on.
 
-Open **YOLO mode** in the sidebar to control built-in auto-approval. In **Settings → Plugins**,
-choose **Built-in** for standalone use. To use an installed `paseo-yolo`, choose **Plugin**, enable
-**Run compiled plugins**, and compile the plugin if prompted.
+Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch in
+**Settings → Plugins** removes the built-in UI. To use the UI of an installed `paseo-yolo`, open its
+row there, choose **Plugin UI**, select **Turn on** to run compiled plugins, and compile the plugin
+if prompted.
+
+**Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
+drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
+choose which UI the app shows, open the plugin's page, read its log, or restart or remove it.
 
 Choose a sound in the top bar or press **S** to cycle through nine styles. They crossfade
 over two seconds. Vibe plays [recorded notes](native/tpui/assets/instruments) and synthesizes
