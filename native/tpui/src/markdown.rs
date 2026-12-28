@@ -17,25 +17,47 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Lays out `code` in the colours of its language.
-/// Callers should cache the job per block so steady-state frames do no work.
-fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let format = TextFormat {
-        font_id: FontId::new(font_size, FontFamily::Monospace),
-        color: p.foreground,
-        line_height: Some(line_height(font_size, 1.45)),
-        ..Default::default()
-    };
-    let mut highlighter = LineHighlighter::new(lang);
-    for (i, line) in code.split('\n').enumerate() {
-        if i > 0 {
-            job.append("\n", 0.0, format.clone());
-        }
-        let spans = highlighter.as_mut().map(|h| h.next_line(line));
-        append_line(&mut job, line, &spans.unwrap_or_default(), &format, p);
+/// The finished lines of a code block in the colours of its language. While the block is being
+/// written, only what was added since has to be highlighted.
+#[derive(Clone, Debug)]
+struct CodeLines {
+    key: LayoutCacheKey,
+    /// After the last of the lines.
+    highlighter: Option<LineHighlighter>,
+    /// Its text is the start of the code, up to and with a line break.
+    job: LayoutJob,
+}
+
+impl CodeLines {
+    fn new(lang: &str, key: LayoutCacheKey) -> Self {
+        Self { key, highlighter: LineHighlighter::new(lang), job: LayoutJob::default() }
     }
-    job
+
+    /// Lays out `code`, which starts with the lines so far. The last line can still go on, so it is
+    /// not kept.
+    fn job(&mut self, code: &str, p: &Palette, font_size: f32) -> LayoutJob {
+        let format = TextFormat {
+            font_id: FontId::new(font_size, FontFamily::Monospace),
+            color: p.foreground,
+            line_height: Some(line_height(font_size, 1.45)),
+            ..Default::default()
+        };
+        let mut rest = &code[self.job.text.len()..];
+        while let Some((line, after)) = rest.split_once('\n') {
+            let spans = self.highlighter.as_mut().map(|h| h.next_line(line));
+            append_line(&mut self.job, line, &spans.unwrap_or_default(), &format, p);
+            self.job.append("\n", 0.0, format.clone());
+            rest = after;
+        }
+        let mut job = self.job.clone();
+        let spans = self.highlighter.clone().map(|mut h| h.next_line(rest));
+        append_line(&mut job, rest, &spans.unwrap_or_default(), &format, p);
+        job
+    }
+}
+
+fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> LayoutJob {
+    CodeLines::new(lang, LayoutCacheKey::new(p, font_size)).job(code, p, font_size)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +100,9 @@ pub struct CachedJob {
     galley: Option<Arc<Galley>>,
     /// Holds code without colours, as its grammar was not ready.
     plain: bool,
+    /// Whether code is being added, so that its finished lines are worth keeping.
+    grows: bool,
+    lines: Option<Box<CodeLines>>,
 }
 
 impl CachedJob {
@@ -85,13 +110,26 @@ impl CachedJob {
         if self.job.is_none() || self.plain {
             let plain = !is_ready(lang, code, ui.ctx());
             if self.plain != plain {
-                *self = Self { plain, ..Self::default() };
+                *self = Self { plain, grows: self.grows, ..Self::default() };
             }
         }
         let lang = if self.plain { "" } else { lang };
-        self.get_or_build_galley(ui, p, size, f32::INFINITY, || {
-            highlight_code_job(code, lang, p, size)
-        })
+        let key = LayoutCacheKey::new(p, size);
+        let mut lines = self.lines.take();
+        let galley = self.get_or_build_galley(ui, p, size, f32::INFINITY, || {
+            let kept = lines.take().filter(|l| l.key == key && code.starts_with(&l.job.text));
+            let mut now = kept.unwrap_or_else(|| Box::new(CodeLines::new(lang, key)));
+            let job = now.job(code, p, size);
+            lines = Some(now);
+            job
+        });
+        self.lines = lines.filter(|_| self.grows);
+        galley
+    }
+
+    /// Takes over what still holds after code was added to the block that had the cache `old`.
+    fn grow_from(&mut self, old: Self) {
+        *self = Self { plain: old.plain, grows: true, lines: old.lines, ..Self::default() };
     }
 
     fn get_or_build_galley(
@@ -421,7 +459,8 @@ impl CachedMarkdown {
         if self.parsed_len != self.source.len() {
             let mut blocks = parse_markdown(&self.source);
             let old_blocks = std::mem::take(&mut self.blocks);
-            for (block, mut old) in blocks.iter_mut().zip(old_blocks) {
+            let last = blocks.len().saturating_sub(1);
+            for (i, (block, mut old)) in blocks.iter_mut().zip(old_blocks).enumerate() {
                 block.height = old.height;
                 if block.indent == old.indent
                     && block.quoted == old.quoted
@@ -440,6 +479,18 @@ impl CachedMarkdown {
                             }
                         }
                     }
+                    if i < last {
+                        block.cache.grows = false;
+                        block.cache.lines = None;
+                    }
+                } else if i == last
+                    && let (
+                        BlockKind::CodeBlock { lang: new_lang, .. },
+                        BlockKind::CodeBlock { lang: old_lang, .. },
+                    ) = (&block.kind, &old.kind)
+                    && new_lang == old_lang
+                {
+                    block.cache.grow_from(old.cache);
                 }
             }
             self.blocks = blocks;
@@ -1028,6 +1079,9 @@ pub fn line_height(font_size: f32, factor: f32) -> f32 {
 /// Moves the rows that start with inline code to the right, so that the fill and not the text in it
 /// starts where the other rows do.
 fn align_filled_rows(galley: &mut Arc<Galley>) {
+    if !galley.job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT) {
+        return;
+    }
     let mut chars = galley.job.text.char_indices();
     let mut moves = Vec::new();
     for (i, row) in galley.rows.iter().enumerate() {
@@ -1540,6 +1594,55 @@ fn push_styled_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_that_is_being_written_looks_like_code_shown_at_once() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let key = LayoutCacheKey::new(&p, 13.0);
+        let code = "/* a comment\n over lines */\n\nfn next(cart: &Cart) -> bool {\n    \"é\n  text\"\n}\n\n";
+        for lang in ["rust", "ts", "no such language"] {
+            let mut lines = CodeLines::new(lang, key);
+            for end in (1..=code.len()).filter(|&end| code.is_char_boundary(end)) {
+                let job = lines.job(&code[..end], &p, 13.0);
+                assert_eq!(job.text, code[..end]);
+                assert_eq!(job, highlight_code_job(&code[..end], lang, &p, 13.0), "{lang} {end}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_growing_code_block_keeps_only_lines_that_still_hold() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        while !is_ready("rust", "fn a() {}", &ctx) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let show = |md: &mut CachedMarkdown, size: f32| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                md.render(ui, &p, MdStyle { font_size: size, code_font_size: size, muted: false }, None);
+            });
+            output.textures_delta.clear();
+            let last = md.blocks.iter().rev().find(|b| matches!(b.kind, BlockKind::CodeBlock { .. }));
+            last.map(|b| (b.cache.lines.is_some(), b.cache.galley.as_ref().expect("laid out").job.clone()))
+        };
+        let mut md = CachedMarkdown::from_text(String::new());
+        let mut source = String::new();
+        for (delta, size, keeps) in [
+            ("```rust\nfn a() {\n", 13.0, false),
+            ("    let b = 1;\n", 13.0, true),
+            ("    let c = \"x\"", 13.0, true),
+            (";\n}\n``", 15.0, true),
+            ("`\n", 15.0, true),
+            ("\nText\n", 15.0, false),
+        ] {
+            source.push_str(delta);
+            md.append(delta);
+            let (kept, job) = show(&mut md, size).expect("a code block");
+            let (_, whole) = show(&mut CachedMarkdown::from_text(source.clone()), size).expect("a code block");
+            assert_eq!(job, whole, "{source:?}");
+            assert_eq!(kept, keeps, "{source:?}");
+        }
+    }
 
     #[test]
     fn code_that_goes_on_sideways_fades_out() {
