@@ -5,6 +5,8 @@ use crate::perf;
 use crate::places::{self, Places};
 use crate::state::AppState;
 use crossbeam_channel::Receiver;
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -237,11 +239,19 @@ fn read_sources(dirs: &[(PathBuf, bool)]) -> Sources {
                 }
                 continue;
             }
+            if !is_unit_name(name) {
+                continue;
+            }
             // A link to a unit of another name is an alias of it.
-            let real = path.canonicalize().ok();
-            let is_alias = real.is_some_and(|real| real.file_name() != Some(name.as_ref()));
-            if is_unit_name(name)
-                && !is_alias
+            let is_alias = entry
+                .file_type()
+                .ok()
+                .is_some_and(|ft| ft.is_symlink())
+                && path
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|real| real.file_name() != Some(name.as_ref()));
+            if !is_alias
                 && let Some(text) = read_text(&path)
             {
                 let source = sources.entry((*system, name.to_owned())).or_default();
@@ -277,6 +287,8 @@ struct Finder {
     worktrees: Option<PathBuf>,
     /// As written, with links followed, and the project.
     places: Vec<(PathBuf, PathBuf, String)>,
+    /// Per-scan cache of `Path::canonicalize` results to avoid repeated syscalls on shared prefixes.
+    canonical_cache: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
 struct Found {
@@ -294,12 +306,27 @@ impl Finder {
             home: home.to_string_lossy().into_owned(),
             worktrees,
             places: places.into_iter().map(resolved).collect(),
+            canonical_cache: RefCell::new(HashMap::new()),
         }
+    }
+
+    fn canonicalize_cached(&self, path: &Path) -> Option<PathBuf> {
+        if let Some(hit) = self.canonical_cache.borrow().get(path) {
+            return hit.clone();
+        }
+        let resolved = path.canonicalize().ok();
+        self.canonical_cache
+            .borrow_mut()
+            .insert(path.to_path_buf(), resolved.clone());
+        resolved
     }
 
     fn find_path(&self, path: &Path) -> Option<Found> {
         // Every folder on the way counts: the last part of `project/bin/python` can link away.
-        let real: Vec<PathBuf> = path.ancestors().filter_map(|p| p.canonicalize().ok()).collect();
+        let real: Vec<PathBuf> = path
+            .ancestors()
+            .filter_map(|p| self.canonicalize_cached(p))
+            .collect();
         let holds = |(written, resolved, _): &&(PathBuf, PathBuf, String)| {
             path.starts_with(written) || real.iter().any(|real| real.starts_with(resolved))
         };
@@ -317,8 +344,16 @@ impl Finder {
     }
 
     fn find(&self, text: &str) -> Option<Found> {
-        let text = text.replace("%h", &self.home).replace("${HOME}", &self.home);
-        let text = text.replace("$HOME", &self.home);
+        let mut text = Cow::Borrowed(text);
+        if text.contains("%h") {
+            text = Cow::Owned(text.replace("%h", &self.home));
+        }
+        if text.contains("${HOME}") {
+            text = Cow::Owned(text.replace("${HOME}", &self.home));
+        }
+        if text.contains("$HOME") {
+            text = Cow::Owned(text.replace("$HOME", &self.home));
+        }
         // Words end at spaces, so a folder that has some is looked for as a whole.
         let spaced = self.places.iter().find(|(folder, _, _)| {
             let folder = folder.to_string_lossy();

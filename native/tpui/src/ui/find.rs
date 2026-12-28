@@ -93,6 +93,41 @@ fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// The character positions at which `needle` starts in `text`, without overlaps.
+/// Avoids allocating a `Vec<char>` when `text` is ASCII.
+fn matches_str(text: &str, needle: &[char]) -> Vec<usize> {
+    if !text.is_ascii() {
+        return matches(text.chars(), needle);
+    }
+    let Some(first) = needle.first() else {
+        return Vec::new();
+    };
+    let is = |byte: &u8, c: &char| char::from(byte.to_ascii_lowercase()) == *c;
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut offset = 0;
+    while offset + needle.len() <= bytes.len() {
+        let Some(rel) = bytes[offset..].iter().position(|b| is(b, first)) else {
+            break;
+        };
+        offset += rel;
+        if offset + needle.len() > bytes.len() {
+            break;
+        }
+        if bytes[offset..offset + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(b, c)| is(b, c))
+        {
+            found.push(offset);
+            offset += needle.len();
+        } else {
+            offset += 1;
+        }
+    }
+    found
+}
+
 /// The characters at which `needle` starts, without overlaps.
 fn matches(text: impl Iterator<Item = char>, needle: &[char]) -> Vec<usize> {
     let text: Vec<char> = text.map(lower).collect();
@@ -139,19 +174,25 @@ impl Find {
             TimelineRowKind::Assistant { md, .. } => md.source.len(),
             _ => 0,
         });
-        let now = Searched {
-            agent_id: agent_id.to_owned(),
-            query: self.query.clone(),
-            rows: tl.rows.len(),
-            first: tl.rows.first().map(|row| row.id),
-            last,
-        };
+        let rows = tl.rows.len();
+        let first = tl.rows.first().map(|row| row.id);
         let known = self.searched.as_ref();
         if known.is_some_and(|(searched, at)| {
-            *searched == now || (searched.last != last && Searched { last, ..searched.clone() } == now && at.elapsed() < RESCAN)
+            searched.agent_id == agent_id
+                && searched.query == self.query
+                && searched.rows == rows
+                && searched.first == first
+                && (searched.last == last || at.elapsed() < RESCAN)
         }) {
             return;
         }
+        let now = Searched {
+            agent_id: agent_id.to_owned(),
+            query: self.query.clone(),
+            rows,
+            first,
+            last,
+        };
         let same = known.is_some_and(|(s, _)| s.agent_id == now.agent_id && s.query == now.query);
         let current = self.hits.get(self.at).copied().filter(|_| same);
         self.hits = hits_in(&mut tl.rows, &fold(&self.query));
@@ -294,7 +335,7 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
     with(|m| {
         let mut shapes = Vec::new();
         let mut covered = Vec::new();
-        for start in matches(galley.text().chars(), &m.needle) {
+        for start in matches_str(galley.text(), &m.needle) {
             let hit = m.row.map(|row| Hit { row, nth: m.seen });
             m.seen += 1;
             let is_current = hit.is_some() && hit == m.current;

@@ -353,18 +353,110 @@ fn normalize_line_ops(ops: &mut [LineOp]) {
     }
 }
 
+fn myers_count_rec(
+    a: &[u32],
+    b: &[u32],
+    vf: &mut Vec<isize>,
+    vb: &mut Vec<isize>,
+    added: &mut usize,
+    removed: &mut usize,
+) {
+    let mut prefix = 0;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < a.len() - prefix
+        && suffix < b.len() - prefix
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+
+    if a_mid.is_empty() {
+        *added += b_mid.len();
+    } else if b_mid.is_empty() {
+        *removed += a_mid.len();
+    } else if let Some(step) = find_middle_snake(a_mid, b_mid, vf, vb) {
+        match step {
+            MiddleStep::Forward {
+                prev_x,
+                prev_y,
+                x0,
+                x,
+                y,
+                ..
+            } => {
+                myers_count_rec(&a_mid[..prev_x], &b_mid[..prev_y], vf, vb, added, removed);
+                if x0 > prev_x {
+                    *removed += 1;
+                } else {
+                    *added += 1;
+                }
+                myers_count_rec(&a_mid[x..], &b_mid[y..], vf, vb, added, removed);
+            }
+            MiddleStep::Reverse {
+                x,
+                y,
+                x_end,
+                next_x,
+                next_y,
+                ..
+            } => {
+                myers_count_rec(&a_mid[..x], &b_mid[..y], vf, vb, added, removed);
+                if next_x > x_end {
+                    *removed += 1;
+                } else {
+                    *added += 1;
+                }
+                myers_count_rec(&a_mid[next_x..], &b_mid[next_y..], vf, vb, added, removed);
+            }
+        }
+    } else {
+        *removed += a_mid.len();
+        *added += b_mid.len();
+    }
+}
+
 /// Counts additions and deletions between two versions of a file.
 pub(crate) fn unified_diff_stats(old: &str, new: &str) -> (usize, usize) {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
-    let ops = diff_line_ops(&old_lines, &new_lines);
-    let (mut added, mut removed) = (0, 0);
-    for op in ops {
-        match op {
-            LineOp::Insert(_) => added += 1,
-            LineOp::Delete(_) => removed += 1,
-            LineOp::Equal(_, _) => {}
-        }
+    let mut prefix = 0;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
     }
+    let mut suffix = 0;
+    while suffix < old_lines.len() - prefix
+        && suffix < new_lines.len() - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+    if old_mid.is_empty() {
+        return (new_mid.len(), 0);
+    }
+    if new_mid.is_empty() {
+        return (0, old_mid.len());
+    }
+    let mut ids: HashMap<&str, u32> = HashMap::with_capacity(old_mid.len() + new_mid.len());
+    let mut intern = |line| -> u32 {
+        let next = ids.len() as u32;
+        *ids.entry(line).or_insert(next)
+    };
+    let a: Vec<u32> = old_mid.iter().map(|&l| intern(l)).collect();
+    let b: Vec<u32> = new_mid.iter().map(|&l| intern(l)).collect();
+    let mut vf = Vec::new();
+    let mut vb = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    myers_count_rec(&a, &b, &mut vf, &mut vb, &mut added, &mut removed);
     (added, removed)
 }

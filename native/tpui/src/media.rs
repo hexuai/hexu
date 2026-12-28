@@ -34,8 +34,91 @@ fn svg_has_text(bytes: &[u8]) -> bool {
         || find_ascii_case_insensitive(s, "<tspan").is_some()
 }
 
+const MAX_SVG_CACHE_ENTRIES: usize = 256;
+const MAX_SVG_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+type CachedSvgImage = Result<Arc<egui::ColorImage>, String>;
+
+fn svg_entry_bytes(entry: &CachedSvgImage) -> usize {
+    match entry {
+        Ok(img) => std::mem::size_of_val(img.pixels()),
+        Err(err) => err.len(),
+    }
+}
+
+#[derive(Default)]
+struct SvgImageCache {
+    entries: HashMap<String, Vec<(SizeHint, CachedSvgImage, u64)>>,
+    clock: u64,
+    bytes: usize,
+    count: usize,
+}
+
+impl SvgImageCache {
+    fn get(&mut self, uri: &str, size_hint: SizeHint) -> Option<CachedSvgImage> {
+        let variants = self.entries.get_mut(uri)?;
+        let (_, result, last_used) = variants.iter_mut().find(|(h, _, _)| *h == size_hint)?;
+        self.clock += 1;
+        *last_used = self.clock;
+        Some(result.clone())
+    }
+
+    fn insert(&mut self, uri: String, size_hint: SizeHint, result: CachedSvgImage) {
+        self.clock += 1;
+        let tick = self.clock;
+        let new_bytes = svg_entry_bytes(&result);
+        let variants = self.entries.entry(uri).or_default();
+        if let Some((_, existing, last_used)) = variants.iter_mut().find(|(h, _, _)| *h == size_hint)
+        {
+            self.bytes = self.bytes.saturating_sub(svg_entry_bytes(existing)) + new_bytes;
+            *existing = result;
+            *last_used = tick;
+        } else {
+            variants.push((size_hint, result, tick));
+            self.bytes += new_bytes;
+            self.count += 1;
+        }
+        while self.count > MAX_SVG_CACHE_ENTRIES || self.bytes > MAX_SVG_CACHE_BYTES {
+            let mut oldest: Option<(String, usize, u64)> = None;
+            for (k, list) in &self.entries {
+                for (idx, (_, _, used)) in list.iter().enumerate() {
+                    if oldest.as_ref().is_none_or(|(_, _, min_used)| *used < *min_used) {
+                        oldest = Some((k.clone(), idx, *used));
+                    }
+                }
+            }
+            let Some((evict_key, evict_idx, _)) = oldest else {
+                break;
+            };
+            if let Some(list) = self.entries.get_mut(&evict_key) {
+                let (_, removed, _) = list.swap_remove(evict_idx);
+                self.bytes = self.bytes.saturating_sub(svg_entry_bytes(&removed));
+                self.count = self.count.saturating_sub(1);
+                if list.is_empty() {
+                    self.entries.remove(&evict_key);
+                }
+            }
+        }
+    }
+
+    fn forget(&mut self, uri: &str) {
+        if let Some(list) = self.entries.remove(uri) {
+            for (_, entry, _) in list {
+                self.bytes = self.bytes.saturating_sub(svg_entry_bytes(&entry));
+                self.count = self.count.saturating_sub(1);
+            }
+        }
+    }
+
+    fn forget_all(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.count = 0;
+    }
+}
+
 struct LazySvgLoader {
-    cache: Mutex<HashMap<(String, SizeHint), Result<Arc<egui::ColorImage>, String>>>,
+    cache: Mutex<SvgImageCache>,
     plain_opts: resvg::usvg::Options<'static>,
 }
 
@@ -44,7 +127,7 @@ impl LazySvgLoader {
 
     fn new() -> Self {
         Self {
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(SvgImageCache::default()),
             plain_opts: resvg::usvg::Options::default(),
         }
     }
@@ -66,8 +149,7 @@ impl egui::load::ImageLoader for LazySvgLoader {
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&(uri.to_owned(), size_hint))
-            .cloned()
+            .get(uri, size_hint)
         {
             return match cached {
                 Ok(image) => Ok(ImagePoll::Ready { image }),
@@ -90,7 +172,7 @@ impl egui::load::ImageLoader for LazySvgLoader {
                 self.cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert((uri.to_owned(), size_hint), result.clone());
+                    .insert(uri.to_owned(), size_hint, result.clone());
                 match result {
                     Ok(image) => Ok(ImagePoll::Ready { image }),
                     Err(err) => Err(egui::load::LoadError::Loading(err)),
@@ -110,23 +192,18 @@ impl egui::load::ImageLoader for LazySvgLoader {
         self.cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(k, _), _| k != uri);
+            .forget(uri);
     }
 
     fn forget_all(&self) {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
-    fn byte_size(&self) -> usize {
         self.cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .map(|r| match r {
-                Ok(img) => std::mem::size_of_val(img.pixels()),
-                Err(e) => e.len(),
-            })
-            .sum()
+            .forget_all();
+    }
+
+    fn byte_size(&self) -> usize {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).bytes
     }
 }
 

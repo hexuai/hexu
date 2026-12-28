@@ -4,7 +4,9 @@ use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_n
 use crate::subagents::parent_id;
 use crate::theme::identity_color;
 use egui::Color32;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 
 const HOST_KEY_PREFIX: &str = "host:";
 pub const OWN_HOST_SCOPE: &str = "own-host";
@@ -191,20 +193,15 @@ impl SidebarTree {
                 self.push_workspace_rows(state, &ids, false, 0);
             }
             SidebarGrouping::ByStatus => {
-                let buckets = [
-                    ("Needs attention", 0u8),
-                    ("Running", 1u8),
-                    ("Idle", 2u8),
-                ];
-                let mut first_section = true;
-                for (label, bucket_id) in buckets {
-                    let mut bucket_ids: Vec<&String> = Vec::new();
-                    for id in &state.sorted_workspace_ids {
-                        if matches_ws(id) && status_bucket(state.workspace_status(id)) == bucket_id
-                        {
-                            bucket_ids.push(id);
-                        }
+                let labels = ["Needs attention", "Running", "Idle"];
+                let mut buckets: [Vec<&String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                for id in &state.sorted_workspace_ids {
+                    if matches_ws(id) {
+                        buckets[usize::from(status_bucket(state.workspace_status(id)))].push(id);
                     }
+                }
+                let mut first_section = true;
+                for (label, bucket_ids) in labels.into_iter().zip(buckets) {
                     if bucket_ids.is_empty() {
                         continue;
                     }
@@ -277,7 +274,7 @@ impl SidebarTree {
     ) where
         F: Fn(&str) -> bool,
     {
-        let mut group_map: HashMap<(String, String), usize> = HashMap::new();
+        let mut group_map: HashMap<String, usize> = HashMap::new();
         let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
         let mut unowned: Vec<&String> = Vec::new();
 
@@ -288,18 +285,33 @@ impl SidebarTree {
             let Some(ws) = state.workspaces.get(id) else {
                 continue;
             };
-            let has_project = ws.project_id.as_deref().is_some_and(|p| !p.is_empty())
-                || ws.project_root_path.as_deref().is_some_and(|p| !p.is_empty());
-            if !has_project {
+            let pid = ws.project_id.as_deref().filter(|p| !p.is_empty());
+            let root = ws.project_root_path.as_deref().filter(|p| !p.is_empty());
+            if pid.is_none() && root.is_none() {
                 unowned.push(id);
                 continue;
             }
-            let (key, label, norm_dir, collapse_key) = workspace_project_identity(state, ws);
-            if let Some(&idx) = group_map.get(&key) {
+            // Fast path: borrow the project key without allocating on HashMap hits.
+            if let Some(pid) = pid {
+                if let Some(&idx) = group_map.get(pid) {
+                    projects[idx].item_ids.push(id);
+                    continue;
+                }
+            } else if let Some(raw_root) = root {
+                let norm = normalize_folder_path_cow(raw_root);
+                if !norm.is_empty()
+                    && let Some(&idx) = group_map.get(norm.as_ref())
+                {
+                    projects[idx].item_ids.push(id);
+                    continue;
+                }
+            }
+            let (group_id, label, norm_dir, collapse_key) = workspace_project_identity(state, ws);
+            if let Some(&idx) = group_map.get(&group_id) {
                 projects[idx].item_ids.push(id);
             } else {
                 let idx = projects.len();
-                group_map.insert(key, idx);
+                group_map.insert(group_id, idx);
                 projects.push(ProjectGroup {
                     label,
                     main_dir: None,
@@ -315,16 +327,13 @@ impl SidebarTree {
         if !has_filter {
             for prj in &state.empty_projects {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
-                let key = (OWN_HOST_SCOPE.to_owned(), prj.project_id.clone());
-                let dir_key = (!norm_dir.is_empty())
-                    .then(|| (OWN_HOST_SCOPE.to_owned(), norm_dir.clone()));
-                if group_map.contains_key(&key)
-                    || dir_key.as_ref().is_some_and(|k| group_map.contains_key(k))
+                if group_map.contains_key(&prj.project_id)
+                    || (!norm_dir.is_empty() && group_map.contains_key(&norm_dir))
                 {
                     continue;
                 }
                 let idx = projects.len();
-                group_map.insert(key, idx);
+                group_map.insert(prj.project_id.clone(), idx);
                 let collapse_key = if !prj.project_id.is_empty() {
                     format!("prj:{}", prj.project_id)
                 } else if !norm_dir.is_empty() {
@@ -344,9 +353,7 @@ impl SidebarTree {
         }
 
         projects.sort_by(|a, b| {
-            a.label
-                .to_ascii_lowercase()
-                .cmp(&b.label.to_ascii_lowercase())
+            cmp_ascii_case_insensitive(&a.label, &b.label)
                 .then_with(|| a.norm_dir.cmp(&b.norm_dir))
                 .then_with(|| a.collapse_key.cmp(&b.collapse_key))
         });
@@ -453,25 +460,33 @@ impl SidebarTree {
     ) {
         let show_agents = state.config.sidebar_show_agents;
         let show_subagents = state.lists_subagents();
+        self.rows.reserve(ids.len());
         for &ws_id in ids {
             let Some(ws) = state.workspaces.get(ws_id) else {
                 continue;
             };
-            let agents = state.workspace_agents(ws_id);
+            let agents = state.agents_in(ws_id);
             let agent_count = agents.len();
-            let collapse_key = format!("ws:{ws_id}");
-            let below = state.agents_below(ws, &agents, show_subagents);
+            let below: &[String] = if show_agents {
+                state.agents_below(ws, agents, show_subagents)
+            } else {
+                &[]
+            };
             let expandable = show_agents && !below.is_empty();
-            let below_subagent = state.agent_in_row(ws, &agents).is_some();
+            let collapse_key = if expandable {
+                format!("ws:{ws_id}")
+            } else {
+                String::new()
+            };
             let collapsed = expandable && is_folded(state, &collapse_key);
 
             let project_name = ws.effective_project_name();
-            let meta = build_workspace_meta(state, ws, &agents, inside_project_group);
+            let meta = build_workspace_meta(state, ws, agents, inside_project_group);
             let name = ws.sidebar_name(state.config.workspace_names);
             let title = if inside_project_group || !is_main_name(name) {
                 name
             } else {
-                ws.effective_project_name()
+                project_name
             };
 
             self.rows.push(SidebarRow {
@@ -492,6 +507,7 @@ impl SidebarTree {
             });
 
             if expandable && !collapsed {
+                let below_subagent = state.agent_in_row(ws, agents).is_some();
                 let agent_depth = guide_depth.saturating_add(1);
                 for agent_id in below {
                     self.push_agent_with_subagents(
@@ -748,9 +764,7 @@ impl SidebarTree {
         }
 
         projects.sort_by(|a, b| {
-            a.label
-                .to_ascii_lowercase()
-                .cmp(&b.label.to_ascii_lowercase())
+            cmp_ascii_case_insensitive(&a.label, &b.label)
                 .then_with(|| a.norm_dir.cmp(&b.norm_dir))
                 .then_with(|| a.scope.cmp(&b.scope))
         });
@@ -854,10 +868,16 @@ impl SidebarTree {
     }
 }
 
+fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
 fn workspace_project_identity(
     state: &AppState,
     ws: &WorkspaceDescriptor,
-) -> ((String, String), String, String, String) {
+) -> (String, String, String, String) {
     let project_desc = ws
         .project_id
         .as_deref()
@@ -872,14 +892,22 @@ fn workspace_project_identity(
         .map(|p| p.effective_name().to_owned())
         .unwrap_or_else(|| ws.effective_project_name().to_owned());
 
-    let (group_id, collapse_key) = if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
-        (pid.to_owned(), format!("prj:{pid}"))
-    } else if !norm_dir.is_empty() {
-        (norm_dir.clone(), norm_dir.clone())
-    } else {
-        (format!("label:{label}"), label.clone())
-    };
-    ((OWN_HOST_SCOPE.to_owned(), group_id), label, norm_dir, collapse_key)
+    let (group_id, collapse_key) =
+        if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
+            (pid.to_owned(), format!("prj:{pid}"))
+        } else if !norm_dir.is_empty() {
+            (norm_dir.clone(), norm_dir.clone())
+        } else {
+            (format!("label:{label}"), label.clone())
+        };
+    (group_id, label, norm_dir, collapse_key)
+}
+
+fn push_meta_part(out: &mut String, part: &str) {
+    if !out.is_empty() {
+        out.push_str(" · ");
+    }
+    out.push_str(part);
 }
 
 fn build_workspace_meta(
@@ -888,16 +916,38 @@ fn build_workspace_meta(
     agents: &[String],
     inside_project_group: bool,
 ) -> String {
-    let mut parts: Vec<String> = Vec::new();
+    let mut out = String::new();
     if !inside_project_group {
         let name = ws.sidebar_name(state.config.workspace_names);
-        parts.push(if is_main_name(name) { name } else { ws.effective_project_name() }.to_owned());
+        push_meta_part(
+            &mut out,
+            if is_main_name(name) {
+                name
+            } else {
+                ws.effective_project_name()
+            },
+        );
     }
-    if state.config.workspace_names == WorkspaceNames::Title {
-        parts.extend(ws.telling_branch().map(ToOwned::to_owned));
+    if state.config.workspace_names == WorkspaceNames::Title
+        && let Some(branch) = ws.telling_branch()
+    {
+        push_meta_part(&mut out, branch);
     }
-    parts.extend(state.agents_summary(agents));
-    truncate_chars(&parts.join(" · "), MAX_META_CHARS)
+    match agents {
+        [] => {}
+        [id] => {
+            let summary = provider_name(&state.providers, &state.agents[id].snapshot.provider);
+            push_meta_part(&mut out, &summary);
+        }
+        _ => {
+            if !out.is_empty() {
+                out.push_str(" · ");
+            }
+            let _ = write!(&mut out, "{} agents", agents.len());
+        }
+    }
+    truncate_in_place(&mut out, MAX_META_CHARS);
+    out
 }
 
 /// Moves every subagent below the agent that started it and counts the levels between them. One
@@ -1021,9 +1071,7 @@ fn find_owning_parent(
     None
 }
 
-/// Normalizes directory paths for containment checks.
-/// Converts Windows backslashes to `/` (leaving POSIX backslashes intact) and strips trailing `/`.
-pub fn normalize_folder_path(path: &str) -> String {
+fn normalize_folder_path_cow(path: &str) -> Cow<'_, str> {
     let bytes = path.as_bytes();
     let is_windows = (bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -1031,12 +1079,20 @@ pub fn normalize_folder_path(path: &str) -> String {
         && (bytes[2] == b'/' || bytes[2] == b'\\'))
         || path.starts_with("\\\\");
 
-    let normalized = if is_windows {
-        path.replace('\\', "/")
+    if is_windows {
+        let mut s = path.replace('\\', "/");
+        let trimmed_len = s.trim_end_matches('/').len();
+        s.truncate(trimmed_len);
+        Cow::Owned(s)
     } else {
-        path.to_owned()
-    };
-    normalized.trim_end_matches('/').to_owned()
+        Cow::Borrowed(path.trim_end_matches('/'))
+    }
+}
+
+/// Normalizes directory paths for containment checks.
+/// Converts Windows backslashes to `/` (leaving POSIX backslashes intact) and strips trailing `/`.
+pub fn normalize_folder_path(path: &str) -> String {
+    normalize_folder_path_cow(path).into_owned()
 }
 
 /// Parses a Paseo host project key (`host:<serverId>:<absolute_directory>`).
@@ -1097,7 +1153,7 @@ fn build_agent_row(
         meta.push_str(" · ");
         meta.push_str(model_name(&state.providers, provider, model));
     }
-    let meta = truncate_chars(&meta, MAX_META_CHARS);
+    truncate_in_place(&mut meta, MAX_META_CHARS);
 
     SidebarRow {
         kind: SidebarRowKind::Agent {
@@ -1114,20 +1170,22 @@ fn build_agent_row(
     }
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let mut out = String::new();
-    for _ in 0..max_chars {
-        match chars.next() {
-            Some(c) => out.push(c),
-            None => return out,
-        }
+fn truncate_in_place(s: &mut String, max_chars: usize) {
+    if max_chars == 0 {
+        s.clear();
+        return;
     }
-    if chars.next().is_some() {
-        out.pop();
-        out.push('…');
+    if s.len() <= max_chars {
+        return;
     }
-    out
+    let mut indices = s.char_indices();
+    let Some((keep_end, _)) = indices.nth(max_chars - 1) else {
+        return;
+    };
+    if indices.next().is_some() {
+        s.truncate(keep_end);
+        s.push('…');
+    }
 }
 
 pub fn identity_initial(name: &str) -> char {
