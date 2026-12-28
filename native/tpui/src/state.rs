@@ -4097,36 +4097,40 @@ impl AppState {
         }
         let sort_mode = self.config.sidebar_sort;
         let names = self.config.workspace_names;
-        let mut ids: Vec<String> = self.workspaces.keys().cloned().collect();
-        ids.sort_by(|a, b| {
-            let wa = &self.workspaces[a];
-            let wb = &self.workspaces[b];
-            let pa = self.workspace_is_pinned(a);
-            let pb = self.workspace_is_pinned(b);
-            pb.cmp(&pa)
+        let mut keyed: Vec<_> = self
+            .workspaces
+            .iter()
+            .map(|(id, ws)| {
+                let status = match sort_mode {
+                    SidebarSort::StatusPriority => self.workspace_status(id),
+                    _ => AgentStatus::Idle,
+                };
+                let name = match sort_mode {
+                    SidebarSort::AlphabeticalAsc | SidebarSort::AlphabeticalDesc => {
+                        ws.sidebar_name(names).to_ascii_lowercase()
+                    }
+                    _ => String::new(),
+                };
+                (!self.workspace_is_pinned(id), status, self.workspace_updated_secs(id), name, ws, id)
+            })
+            .collect();
+        keyed.sort_unstable_by(|a, b| {
+            let (unpinned_a, status_a, updated_a, name_a, ws_a, id_a) = a;
+            let (unpinned_b, status_b, updated_b, name_b, ws_b, id_b) = b;
+            unpinned_a
+                .cmp(unpinned_b)
                 .then_with(|| match sort_mode {
-                    SidebarSort::StatusPriority => self
-                        .workspace_status(a)
-                        .cmp(&self.workspace_status(b))
-                        .then_with(|| {
-                            self.workspace_updated_secs(b)
-                                .cmp(&self.workspace_updated_secs(a))
-                        }),
-                    SidebarSort::UpdatedAt => self
-                        .workspace_updated_secs(b)
-                        .cmp(&self.workspace_updated_secs(a)),
-                    SidebarSort::CreatedAt => wb.created_at.cmp(&wa.created_at),
-                    SidebarSort::AlphabeticalAsc => wa
-                        .sidebar_name(names)
-                        .to_ascii_lowercase()
-                        .cmp(&wb.sidebar_name(names).to_ascii_lowercase()),
-                    SidebarSort::AlphabeticalDesc => wb
-                        .sidebar_name(names)
-                        .to_ascii_lowercase()
-                        .cmp(&wa.sidebar_name(names).to_ascii_lowercase()),
+                    SidebarSort::StatusPriority => {
+                        status_a.cmp(status_b).then_with(|| updated_b.cmp(updated_a))
+                    }
+                    SidebarSort::UpdatedAt => updated_b.cmp(updated_a),
+                    SidebarSort::CreatedAt => ws_b.created_at.cmp(&ws_a.created_at),
+                    SidebarSort::AlphabeticalAsc => name_a.cmp(name_b),
+                    SidebarSort::AlphabeticalDesc => name_b.cmp(name_a),
                 })
-                .then_with(|| a.cmp(b))
+                .then_with(|| id_a.cmp(id_b))
         });
+        let ids = keyed.into_iter().map(|(.., id)| id.clone()).collect();
         self.sorted_workspace_ids = ids;
         self.sidebar_tree.mark_dirty();
     }
@@ -4192,25 +4196,32 @@ impl AppState {
         self.workspace_index = ws_index;
 
         let sort_mode = self.config.sidebar_sort;
-        let mut ids: Vec<String> = self.agents.keys().cloned().collect();
-        ids.sort_by(|a, b| {
-            let ea = &self.agents[a];
-            let eb = &self.agents[b];
-            let pa = self.pinned_ids.contains(a);
-            let pb = self.pinned_ids.contains(b);
-            pb.cmp(&pa)
+        let mut keyed: Vec<_> = self
+            .agents
+            .iter()
+            .map(|(id, entry)| {
+                let status = match sort_mode {
+                    SidebarSort::StatusPriority => self.agent_status(id),
+                    _ => AgentStatus::Idle,
+                };
+                (!self.pinned_ids.contains(id), status, entry, id)
+            })
+            .collect();
+        keyed.sort_unstable_by(|(unpinned_a, status_a, a, id_a), (unpinned_b, status_b, b, id_b)| {
+            unpinned_a
+                .cmp(unpinned_b)
                 .then_with(|| match sort_mode {
-                    SidebarSort::StatusPriority => self
-                        .agent_status(a)
-                        .cmp(&self.agent_status(b))
-                        .then_with(|| eb.snapshot.updated_at.cmp(&ea.snapshot.updated_at)),
-                    SidebarSort::UpdatedAt => eb.snapshot.updated_at.cmp(&ea.snapshot.updated_at),
-                    SidebarSort::CreatedAt => eb.snapshot.created_at.cmp(&ea.snapshot.created_at),
-                    SidebarSort::AlphabeticalAsc => ea.title_lower.cmp(&eb.title_lower),
-                    SidebarSort::AlphabeticalDesc => eb.title_lower.cmp(&ea.title_lower),
+                    SidebarSort::StatusPriority => status_a
+                        .cmp(status_b)
+                        .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at)),
+                    SidebarSort::UpdatedAt => b.snapshot.updated_at.cmp(&a.snapshot.updated_at),
+                    SidebarSort::CreatedAt => b.snapshot.created_at.cmp(&a.snapshot.created_at),
+                    SidebarSort::AlphabeticalAsc => a.title_lower.cmp(&b.title_lower),
+                    SidebarSort::AlphabeticalDesc => b.title_lower.cmp(&a.title_lower),
                 })
-                .then_with(|| a.cmp(b))
+                .then_with(|| id_a.cmp(id_b))
         });
+        let ids: Vec<String> = keyed.into_iter().map(|(.., id)| id.clone()).collect();
         self.listed_agent_ids = ids
             .iter()
             .filter(|id| self.listed_agent(id) == id.as_str() && !self.is_left_out(id))
@@ -5789,6 +5800,85 @@ mod tests {
         state.rebuild_sorted_agents();
         state.select_workspace("ws".into());
         assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn lists_are_in_the_order_of_a_plain_comparison() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        // Few different values, so that most comparisons end at a later key.
+        let stamp = |n: usize| (n % 4 > 0).then(|| format!("2026-12-01T0{}:00:00Z", n % 4));
+        for i in 0..96_usize {
+            let mix = i * 37 % 101;
+            let name = ["beta", "Alpha", "alpha", "Gamma"][mix % 4];
+            let status = ["done", "failed", "running", "needs_input"][mix / 3 % 4];
+            let ws: WorkspaceDescriptor = serde_json::from_value(json!({
+                "id": format!("w{mix}"), "name": name, "status": status,
+                "createdAt": stamp(mix / 2), "updatedAt": stamp(mix / 5),
+                "pinnedAt": (mix % 7 == 0).then_some("2026-12-01T00:00:00Z"),
+            }))
+            .expect("a workspace");
+            state.workspaces.insert(ws.id.clone(), ws);
+            let snap = AgentSnapshot {
+                id: format!("a{mix}"),
+                workspace_id: Some(format!("w{}", mix / 2)),
+                title: Some(["same", "Same", "other"][mix % 3].into()),
+                status: ["idle", "running", "error"][mix / 3 % 3].into(),
+                created_at: stamp(mix / 2),
+                updated_at: stamp(mix / 5),
+                ..Default::default()
+            };
+            if mix % 9 == 0 {
+                state.pinned_ids.insert(snap.id.clone());
+            }
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        for mode in SidebarSort::ALL {
+            state.config.sidebar_sort = mode;
+            state.rebuild_sorted_agents();
+            state.rebuild_sorted_workspaces();
+            let names = state.config.workspace_names;
+
+            let mut agents: Vec<&String> = state.agents.keys().collect();
+            agents.sort_by(|a, b| {
+                let (x, y) = (&state.agents[*a], &state.agents[*b]);
+                let by_mode = match mode {
+                    SidebarSort::StatusPriority => (state.agent_status(a), &y.snapshot.updated_at)
+                        .cmp(&(state.agent_status(b), &x.snapshot.updated_at)),
+                    SidebarSort::UpdatedAt => y.snapshot.updated_at.cmp(&x.snapshot.updated_at),
+                    SidebarSort::CreatedAt => y.snapshot.created_at.cmp(&x.snapshot.created_at),
+                    SidebarSort::AlphabeticalAsc => x.title_lower.cmp(&y.title_lower),
+                    SidebarSort::AlphabeticalDesc => y.title_lower.cmp(&x.title_lower),
+                };
+                let pins = state.pinned_ids.contains(*b).cmp(&state.pinned_ids.contains(*a));
+                pins.then(by_mode).then_with(|| a.cmp(b))
+            });
+            assert!(agents.into_iter().eq(&state.sorted_agent_ids), "agents, {mode:?}");
+
+            let mut workspaces: Vec<&String> = state.workspaces.keys().collect();
+            workspaces.sort_by(|a, b| {
+                let (x, y) = (&state.workspaces[*a], &state.workspaces[*b]);
+                let name = |ws: &WorkspaceDescriptor| ws.sidebar_name(names).to_ascii_lowercase();
+                let updated = |id: &str| state.workspace_updated_secs(id);
+                let by_mode = match mode {
+                    SidebarSort::StatusPriority => (state.workspace_status(a), updated(b))
+                        .cmp(&(state.workspace_status(b), updated(a))),
+                    SidebarSort::UpdatedAt => updated(b).cmp(&updated(a)),
+                    SidebarSort::CreatedAt => y.created_at.cmp(&x.created_at),
+                    SidebarSort::AlphabeticalAsc => name(x).cmp(&name(y)),
+                    SidebarSort::AlphabeticalDesc => name(y).cmp(&name(x)),
+                };
+                let pins = state.workspace_is_pinned(b).cmp(&state.workspace_is_pinned(a));
+                pins.then(by_mode).then_with(|| a.cmp(b))
+            });
+            assert!(workspaces.into_iter().eq(&state.sorted_workspace_ids), "workspaces, {mode:?}");
+        }
     }
 
     #[test]
