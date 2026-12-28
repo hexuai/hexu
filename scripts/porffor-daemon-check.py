@@ -16,7 +16,7 @@ IS_WIN = sys.platform == "win32"
 
 
 def check(binary, terminal_restart, web_ui, builtins):
-    with tempfile.TemporaryDirectory(prefix="paseo-porffor-daemon-") as folder:
+    with tempfile.TemporaryDirectory(prefix="paseo-porffor-daemon-", ignore_cleanup_errors=True) as folder:
         home = Path(folder)
         keep = ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
         if IS_WIN:
