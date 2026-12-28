@@ -2142,18 +2142,22 @@ pub fn wrapped_galley(
 ) -> Arc<egui::Galley> {
     let painter = ui.painter();
     cached_galley(painter, 1, text, font_id, color, width, |fid| {
-        let mut job = egui::text::LayoutJob::single_section(
-            text.to_owned(),
-            egui::TextFormat {
-                line_height: Some(crate::markdown::line_height(fid.size, 1.4)),
-                font_id: fid,
-                color,
-                ..Default::default()
-            },
-        );
-        job.wrap.max_width = width;
-        painter.layout_job(job)
+        painter.layout_job(wrapped_job(text, fid, color, width))
     })
+}
+
+fn wrapped_job(text: &str, font_id: FontId, color: Color32, width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            line_height: Some(crate::markdown::line_height(font_id.size, 1.4)),
+            font_id,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = width;
+    job
 }
 
 /// Height of a line in a [`message_editor`], where rows are whole pixels tall.
@@ -2187,8 +2191,9 @@ pub fn message_editor(
     }
     let under_caret = ui.painter().add(egui::Shape::Noop);
     let color = p.foreground;
+    // egui keeps the layout while it is in use. The cache would keep one per keystroke.
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
-        wrapped_galley(ui, text.as_str(), font.clone(), color, width)
+        ui.painter().layout_job(wrapped_job(text.as_str(), font.clone(), color, width))
     };
     let resp = ui.add(
         egui::TextEdit::multiline(text)
