@@ -1,0 +1,518 @@
+//! The form for a question an agent asks, with its options and an answer in the user's own words.
+
+use crate::icons::Icon;
+use crate::markdown::{CachedMarkdown, MdStyle, first_text, line_height};
+use crate::protocol::{AgentPermissionRequest, PermissionAnswer, Question};
+use crate::state::tool_label;
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::widgets::{
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, hover_fill, paint_icon, row_galley_top,
+    selected_fill, text_field, wrapped_galley,
+};
+use egui::{
+    Color32, CornerRadius, FontId, Id, Key, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2,
+};
+use fastframe_fonts::Weight;
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Where the text of the question and of its options starts, past the icon, radio button or checkbox.
+const TEXT_X: f32 = 24.0;
+/// How far the fill of an option reaches past its content.
+const OPTION_PAD: Vec2 = Vec2::new(8.0, 7.0);
+/// Space between the edge of a preview and its text, as for the command of a permission request.
+const PREVIEW_PAD: Vec2 = Vec2::new(13.0, 9.0);
+
+/// The questions of a request and what is filled in so far.
+struct Form {
+    entries: Vec<Entry>,
+    active: usize,
+}
+
+struct Entry {
+    question: Question,
+    text: CachedMarkdown,
+    picked: BTreeSet<usize>,
+    other: String,
+}
+
+impl Entry {
+    fn new(question: Question) -> Self {
+        Self {
+            text: CachedMarkdown::from_text(question.question.clone()),
+            question,
+            picked: BTreeSet::new(),
+            other: String::new(),
+        }
+    }
+
+    const fn takes_text(&self) -> bool {
+        self.question.options.is_empty() || self.question.allow_other
+    }
+
+    /// Picks or unpicks an option. With a single choice it replaces a typed answer.
+    fn toggle(&mut self, option: usize) {
+        let was_picked = self.picked.remove(&option);
+        if !self.question.multi_select {
+            self.picked.clear();
+            self.other.clear();
+        }
+        if !was_picked {
+            self.picked.insert(option);
+        }
+    }
+
+    /// Called after the typed answer changed. With a single choice it replaces the picked option.
+    fn typed(&mut self) {
+        if !self.question.multi_select && !self.other.is_empty() {
+            self.picked.clear();
+        }
+    }
+
+    /// Whether the user picked or typed something. An optional question has an answer without it.
+    fn is_filled(&self) -> bool {
+        !self.picked.is_empty() || self.takes_text() && !self.other.trim().is_empty()
+    }
+
+    /// The answer, or `None` while there is none.
+    fn answer(&self) -> Option<String> {
+        let labels = self.picked.iter().map(|&i| self.question.options[i].label.as_str());
+        let other = Some(self.other.trim()).filter(|text| self.takes_text() && !text.is_empty());
+        let parts: Vec<&str> = labels.chain(other).collect();
+        if parts.is_empty() {
+            (self.takes_text() && self.question.allow_empty).then(String::new)
+        } else {
+            Some(parts.join(", "))
+        }
+    }
+}
+
+impl Form {
+    fn new(questions: Vec<Question>) -> Self {
+        Self { entries: questions.into_iter().map(Entry::new).collect(), active: 0 }
+    }
+
+    /// The answers by header and by question, as the daemon looks up either. `None` until every
+    /// question has one.
+    fn answers(&self) -> Option<Map<String, Value>> {
+        let mut answers = Map::new();
+        for entry in &self.entries {
+            let answer = entry.answer()?;
+            answers.insert(entry.question.header.clone(), answer.clone().into());
+            answers.insert(entry.question.question.clone(), answer.into());
+        }
+        Some(answers)
+    }
+
+    fn submit(&self, input: Option<&Value>) -> Option<PermissionAnswer> {
+        let mut input = input.cloned().unwrap_or_default();
+        input["answers"] = self.answers()?.into();
+        Some(PermissionAnswer::Allow { action_id: None, updated_input: Some(input) })
+    }
+
+    /// Dismissing a request that only has optional text answers it with nothing.
+    fn dismiss(&self, input: Option<&Value>) -> PermissionAnswer {
+        let optional = |entry: &Entry| entry.question.allow_empty && entry.question.options.is_empty();
+        if self.entries.iter().all(optional)
+            && let Some(answer) = self.submit(input)
+        {
+            return answer;
+        }
+        PermissionAnswer::Deny { action_id: None, message: Some("Dismissed by user".to_owned()) }
+    }
+}
+
+/// What `request` asks for in a line: its first question, the start of its plan, or its title.
+pub fn asked(request: &AgentPermissionRequest) -> String {
+    let question = request.questions().and_then(|questions| first_text(&questions[0].question));
+    let plan = || first_text(request.plan()?);
+    question.or_else(plan).unwrap_or_else(|| title(request))
+}
+
+/// The title of `request`. Without one of its own it is called like the tool call it is about.
+pub fn title(request: &AgentPermissionRequest) -> String {
+    let own = request.title.clone().filter(|title| !title.is_empty() && *title != request.name);
+    own.unwrap_or_else(|| tool_label(&request.name, request.detail.as_ref()))
+}
+
+/// Shows the form when `request` holds questions this version can read. The outer `None` means it
+/// does not; the inner one that there is no answer yet.
+pub fn show_question(
+    ui: &mut Ui,
+    p: &Palette,
+    request: &AgentPermissionRequest,
+    style: MdStyle,
+) -> Option<Option<PermissionAnswer>> {
+    let id = Id::unique(("question_form", &request.id));
+    let kept = ui.data(|data| data.get_temp::<Arc<Mutex<Form>>>(id));
+    let form = match kept {
+        Some(form) => form,
+        None => {
+            let form = Arc::new(Mutex::new(Form::new(request.questions()?)));
+            ui.data_mut(|data| data.insert_temp(id, form.clone()));
+            form
+        }
+    };
+    let mut form = form.lock().unwrap_or_else(PoisonError::into_inner);
+    let answer = egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border_accent))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.push_id(id, |ui| show_form(ui, p, &mut form, request.input.as_ref(), style)).inner
+        })
+        .inner;
+    if answer.is_some() {
+        ui.data_mut(|data| data.remove::<Arc<Mutex<Form>>>(id));
+    }
+    Some(answer)
+}
+
+fn show_form(
+    ui: &mut Ui,
+    p: &Palette,
+    form: &mut Form,
+    input: Option<&Value>,
+    style: MdStyle,
+) -> Option<PermissionAnswer> {
+    let count = form.entries.len();
+    if count > 1 {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+            for (i, entry) in form.entries.iter().enumerate() {
+                let header = Some(entry.question.header.as_str()).filter(|text| !text.is_empty());
+                let number = format!("Question {}", i + 1);
+                let label = header.unwrap_or(&number);
+                if show_tab(ui, p, label, entry.is_filled(), i == form.active).clicked() {
+                    form.active = i;
+                }
+            }
+        });
+        ui.add_space(10.0);
+    }
+
+    let active = form.active;
+    let entry = &mut form.entries[active];
+    let row = ui.available_rect_before_wrap();
+    let icon_at = row.min + Vec2::new(8.0, line_height(style.font_size, 1.4) * 0.5);
+    paint_icon(ui, Icon::MessageCircleQuestionMark, icon_at, 16.0, p.status_warning);
+    let text = UiBuilder::new().max_rect(row.with_min_x(row.left() + TEXT_X));
+    ui.scope_builder(text, |ui| entry.text.render(ui, p, style, None));
+    ui.add_space(8.0);
+    for i in 0..entry.question.options.len() {
+        if show_option(ui, p, entry, i, style) {
+            entry.toggle(i);
+        }
+        ui.add_space(2.0);
+    }
+    let mut entered = false;
+    if entry.takes_text() {
+        ui.add_space(4.0);
+        let hint = entry.question.placeholder.as_deref().unwrap_or(
+            if entry.question.options.is_empty() { "Type your answer" } else { "Other" },
+        );
+        let width = ui.available_width();
+        let salt = ("answer", active);
+        let field = text_field(ui, p, salt, &mut entry.other, hint, width, FieldStyle::default());
+        if field.changed() {
+            entry.typed();
+        }
+        entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+    }
+
+    ui.add_space(12.0);
+    let last = active + 1 == count;
+    let ready = if last { form.answers().is_some() } else { form.entries[active].answer().is_some() };
+    let mut answer = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+        let label = if last { "Submit" } else { "Next" };
+        let next = ui
+            .add_enabled_ui(ready, |ui| TextButton::new(ButtonKind::Primary, label).show(ui, p))
+            .inner;
+        if ready && (next.clicked() || entered) {
+            if last {
+                answer = form.submit(input);
+            } else {
+                form.active += 1;
+            }
+        }
+        let dismiss = form.entries.iter().find_map(|entry| entry.question.dismiss_label.as_deref());
+        let dismiss = TextButton::new(ButtonKind::Secondary, dismiss.unwrap_or("Dismiss"));
+        if dismiss.show(ui, p).clicked() {
+            answer = Some(form.dismiss(input));
+        }
+    });
+    answer
+}
+
+/// The tab of one of several questions. As wide with an answer as without, and active or not.
+fn show_tab(ui: &mut Ui, p: &Palette, label: &str, filled: bool, active: bool) -> Response {
+    let font = ui_font(Weight::Medium, 13.0);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let size = Vec2::new((galley.size().x + 38.0).ceil(), ui_row(CONTROL_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    let radius = CornerRadius::same(6);
+    if active || hot {
+        let fill = if active { selected_fill(p) } else { hover_fill(p) };
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
+    }
+    let cy = rect.center().y;
+    let (icon, tint) = if filled {
+        (Icon::CircleCheck, p.accent_bright)
+    } else {
+        (Icon::Circle, p.foreground_extra_muted)
+    };
+    paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, tint);
+    let at = Pos2::new(rect.left() + 28.0, row_galley_top(ui.painter(), cy, &galley));
+    let color = if active || hot { p.foreground } else { p.foreground_muted };
+    ui.painter().galley_with_override_text_color(at, galley, color);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, label));
+    resp
+}
+
+/// One option with its description and preview. Returns whether it was clicked.
+fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdStyle) -> bool {
+    let option = &entry.question.options[index];
+    let picked = entry.picked.contains(&index);
+    let multi = entry.question.multi_select;
+    let width = ui.available_width();
+    let text_w = width - TEXT_X;
+    let label = wrapped_galley(ui, &option.label, ui_font(Weight::Medium, 13.0), p.foreground, text_w);
+    let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+    let description = filled(&option.description).map(|text| {
+        wrapped_galley(ui, &text, ui_font(Weight::Regular, 13.0), p.foreground_muted, text_w)
+    });
+    let mono = FontId::monospace(style.code_font_size);
+    let preview = filled(&option.preview)
+        .map(|text| wrapped_galley(ui, &text, mono, p.foreground, text_w - 2.0 * PREVIEW_PAD.x));
+
+    let mut height = 2.0 * OPTION_PAD.y + label.size().y;
+    if let Some(text) = &description {
+        height += 2.0 + text.size().y;
+    }
+    if let Some(text) = &preview {
+        height += 6.0 + text.size().y + 2.0 * PREVIEW_PAD.y;
+    }
+    let (row, _) = ui.allocate_exact_size(Vec2::new(width, height.ceil()), Sense::hover());
+    let rect = row.expand2(Vec2::new(OPTION_PAD.x, 0.0));
+    let id = ui.scope_id().with((&entry.question.question, index));
+    let resp = ui.interact(rect, id, Sense::click());
+    let role = if multi { egui::Role::CheckBox } else { egui::Role::RadioButton };
+    resp.widget_info(|| egui::WidgetInfo::selected(role, true, picked, &option.label));
+    if !ui.is_rect_visible(rect) {
+        return resp.clicked();
+    }
+
+    let radius = CornerRadius::same(6);
+    if picked || resp.hovered() || resp.has_focus() {
+        let fill = if picked { selected_fill(p) } else { hover_fill(p) };
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
+    }
+    let row_h = label.rows.first().map_or(18.0, |row| row.size.y);
+    let mark = Pos2::new(row.left() + 8.0, rect.top() + OPTION_PAD.y + row_h * 0.5);
+    paint_mark(ui, p, mark, picked, multi);
+
+    let mut at = rect.min + OPTION_PAD + Vec2::new(TEXT_X, 0.0);
+    let label_h = label.size().y;
+    ui.painter().galley(at, label, p.foreground);
+    at.y += label_h;
+    if let Some(text) = description {
+        at.y += 2.0;
+        let text_h = text.size().y;
+        ui.painter().galley(at, text, p.foreground_muted);
+        at.y += text_h;
+    }
+    if let Some(text) = preview {
+        at.y += 6.0;
+        let size = Vec2::new(text_w, text.size().y + 2.0 * PREVIEW_PAD.y);
+        let area = Rect::from_min_size(at, size);
+        let stroke = Stroke::new(1.0, p.border);
+        ui.painter().rect(area, radius, p.surface0, stroke, StrokeKind::Inside);
+        ui.painter().galley(at + PREVIEW_PAD, text, p.foreground);
+    }
+    resp.clicked()
+}
+
+/// A radio button, or a checkbox when more than one option can be picked.
+fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, picked: bool, multi: bool) {
+    let on = if multi { p.accent } else { p.accent_bright };
+    let stroke = Stroke::new(1.5, if picked { on } else { p.foreground_extra_muted });
+    if multi {
+        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
+        let fill = if picked { on } else { Color32::TRANSPARENT };
+        ui.painter().rect(rect, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
+        if picked {
+            paint_icon(ui, Icon::Check, center, 11.0, p.accent_foreground);
+        }
+    } else {
+        ui.painter().circle_stroke(center, 6.25, stroke);
+        if picked {
+            ui.painter().circle_filled(center, 3.5, on);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(questions: Value) -> AgentPermissionRequest {
+        let input = json!({ "questions": questions, "source": "kept" });
+        serde_json::from_value(json!({ "id": "q", "kind": "question", "input": input })).unwrap()
+    }
+
+    fn form(request: &AgentPermissionRequest) -> Form {
+        Form::new(request.questions().unwrap())
+    }
+
+    fn sent(answer: PermissionAnswer) -> Value {
+        answer.to_json()
+    }
+
+    #[test]
+    fn submits_answers_by_header_and_question() {
+        let request = request(json!([
+            { "question": "Which one?", "header": "Pick", "options": [{ "label": "A" }, { "label": "B" }], "allowOther": true },
+            { "question": "Which ones?", "header": "Many", "multiSelect": true, "allowOther": true,
+              "options": [{ "label": "X" }, { "label": "Y" }, { "label": "Z" }] },
+        ]));
+        let mut form = form(&request);
+        form.entries[0].toggle(0);
+        form.entries[0].toggle(1);
+        assert!(form.submit(request.input.as_ref()).is_none(), "the second question is open");
+        form.entries[1].toggle(2);
+        form.entries[1].toggle(0);
+        form.entries[1].other = " mine ".to_owned();
+        form.entries[1].typed();
+        let response = sent(form.submit(request.input.as_ref()).unwrap());
+        assert_eq!(response["behavior"], "allow");
+        assert_eq!(response["updatedInput"]["source"], "kept");
+        assert_eq!(
+            response["updatedInput"]["answers"],
+            json!({ "Pick": "B", "Which one?": "B", "Many": "X, Z, mine", "Which ones?": "X, Z, mine" })
+        );
+    }
+
+    #[test]
+    fn a_single_choice_and_a_typed_answer_replace_each_other() {
+        let request = request(json!([
+            { "question": "Q", "header": "H", "options": [{ "label": "A" }], "allowOther": true },
+        ]));
+        let mut form = form(&request);
+        let entry = &mut form.entries[0];
+        entry.toggle(0);
+        entry.other = "mine".to_owned();
+        entry.typed();
+        assert_eq!(entry.answer().as_deref(), Some("mine"));
+        entry.toggle(0);
+        assert_eq!(entry.answer().as_deref(), Some("A"));
+        entry.toggle(0);
+        assert_eq!(entry.answer(), None);
+    }
+
+    #[test]
+    fn dismissing_denies_unless_the_answer_is_optional() {
+        let open = request(json!([{ "question": "Q", "header": "H", "options": [{ "label": "A" }] }]));
+        assert_eq!(
+            sent(form(&open).dismiss(open.input.as_ref())),
+            json!({ "behavior": "deny", "message": "Dismissed by user" })
+        );
+        let optional = request(json!([{ "question": "Q", "header": "H", "options": [], "allowEmpty": true }]));
+        let response = sent(form(&optional).dismiss(optional.input.as_ref()));
+        assert_eq!(response["behavior"], "allow");
+        assert_eq!(response["updatedInput"]["answers"], json!({ "H": "", "Q": "" }));
+    }
+
+    /// The left edges of the texts of `form`, by text. Icons have no image here and are left out.
+    fn lefts(form: &mut Form) -> Vec<(String, f32)> {
+        let mut texts = Vec::new();
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = MdStyle { font_size: 15.0, code_font_size: 12.0, muted: false };
+        let output = ctx.run_ui(Default::default(), |ui| {
+            show_form(ui, &p, form, None, style);
+        });
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && !text.galley.text().starts_with('⚠')
+            {
+                texts.push((text.galley.text().to_owned(), text.pos.x));
+            }
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn tabs_stay_in_place_when_answered_and_left() {
+        let request = request(json!([
+            { "question": "One?", "header": "First", "options": [{ "label": "A", "preview": "a" }] },
+            { "question": "Two?", "header": "Second", "options": [], "allowEmpty": true },
+            { "question": "Three?", "header": "Third", "options": [{ "label": "B" }] },
+        ]));
+        let mut form = form(&request);
+        let tabs = |form: &mut Form| lefts(form)[..3].to_vec();
+        let before = tabs(&mut form);
+        assert_eq!(before[2].0, "Third");
+        form.entries[0].toggle(0);
+        form.active = 1;
+        assert_eq!(tabs(&mut form), before);
+        assert!(form.entries[0].is_filled());
+        assert!(!form.entries[1].is_filled(), "an optional question nobody answered has no check");
+    }
+
+    #[test]
+    fn the_question_and_its_options_start_at_the_same_place() {
+        let request = request(json!([
+            { "question": "Which one?", "header": "H", "options": [{ "label": "A", "description": "About A" }] },
+        ]));
+        let texts = lefts(&mut form(&request));
+        let left = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).unwrap().1;
+        assert_eq!(left("Which one?"), left("A"));
+        assert_eq!(left("Which one?"), left("About A"));
+    }
+
+    #[test]
+    fn a_request_is_named_after_its_question_or_plan() {
+        let mut request = request(json!([
+            { "question": "Run on **staging** or `prod`?\n\nMore about it.", "header": "H", "options": [] },
+        ]));
+        request.name = "AskUserQuestion".to_owned();
+        assert_eq!(asked(&request), "Run on staging or prod?");
+        request.kind = "plan".to_owned();
+        request.input = Some(json!({ "plan": "## Move the `orders`\n\nIn batches." }));
+        assert_eq!(asked(&request), "Move the orders");
+        request.kind = "tool".to_owned();
+        request.name = "mcp__docs__find_page".to_owned();
+        assert_eq!(asked(&request), "docs.find_page");
+        request.title = Some(request.name.clone());
+        assert_eq!(asked(&request), "docs.find_page");
+        request.title = Some("Run a command".to_owned());
+        assert_eq!(asked(&request), "Run a command");
+    }
+
+    #[test]
+    fn requests_without_readable_questions_have_no_form() {
+        assert!(request(json!([])).questions().is_none());
+        assert!(request(json!([{ "header": "H", "options": [] }])).questions().is_none());
+        let mut tool = request(json!([{ "question": "Q", "header": "H", "options": [] }]));
+        assert!(tool.questions().is_some());
+        tool.kind = "tool".to_owned();
+        assert!(tool.questions().is_none());
+    }
+}

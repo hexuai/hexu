@@ -1,0 +1,3940 @@
+//! Experimental Porffor AOT plugin host: loads precompiled `.so` plugin bundles via `dlopen`
+//! (zero embedded JS engine) and renders their declarative UI trees natively in `egui`.
+
+#![allow(dead_code)]
+
+use crate::config::AppConfig;
+use crate::icons::Icon;
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::widgets::{
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
+    badge, cached_no_wrap_galley, growing_field, hairline, hover_fill, menu_row, paint_icon,
+    paint_truncated_text, put_line_edit, search_field, select, text_field, toggle_switch, tooltip,
+};
+use crossbeam_channel::{Receiver, Sender};
+use egui::{
+    Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Pos2, Rect, RichText, Role,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+};
+use fastframe_fonts::Weight;
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AotPluginOutput {
+    #[serde(default)]
+    pub screens: Vec<AotPluginScreen>,
+    #[serde(default)]
+    pub badges: Vec<AotPluginScreen>,
+    #[serde(default)]
+    pub chat_footers: Vec<AotPluginScreen>,
+    #[serde(default)]
+    pub sidebar_items: Vec<AotPluginScreen>,
+    #[serde(default)]
+    pub composer_items: Vec<AotPluginScreen>,
+    #[serde(default)]
+    pub themes: Vec<AotPluginTheme>,
+    #[serde(default)]
+    pub commands: Vec<AotPluginCommand>,
+    #[serde(default)]
+    pub attachment_sources: Vec<AotAttachmentSource>,
+    #[serde(default)]
+    pub subscriptions: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub effects: Vec<PluginEffect>,
+    /// Which run of the plugin this is. Its action IDs only mean something together with it.
+    #[serde(default, rename = "gen")]
+    pub run: u64,
+    /// How long until a timer of the plugin is due, or less than 0 without one.
+    #[serde(default = "no_timer")]
+    pub wake_ms: f64,
+}
+
+const fn no_timer() -> f64 {
+    -1.0
+}
+
+/// Side effect emitted by a plugin during interaction (`copyText`, `toast`, `settings.save`, `rpc`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginEffect {
+    Copy {
+        #[serde(default)]
+        text: String,
+    },
+    Toast {
+        #[serde(default)]
+        message: String,
+    },
+    Rpc {
+        #[serde(default)]
+        method: String,
+        #[serde(default)]
+        input: serde_json::Value,
+        /// The number that the plugin wants the answer under.
+        #[serde(default)]
+        call: Option<u64>,
+    },
+    OpenUrl {
+        #[serde(default)]
+        url: String,
+    },
+    OpenScreen {
+        #[serde(default, rename = "screenId")]
+        screen_id: String,
+    },
+    SetComposerText {
+        #[serde(default)]
+        text: String,
+    },
+    ArchiveAgent {
+        #[serde(default, rename = "agentId")]
+        agent_id: String,
+    },
+    ArchiveWorkspace {
+        #[serde(default, rename = "workspaceId")]
+        workspace_id: String,
+    },
+    Refresh,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AotAttachmentSource {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AotPluginTheme {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub appearance: String,
+    #[serde(default)]
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AotPluginCommand {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub context: String,
+    /// What a slash command takes after its name.
+    #[serde(default)]
+    pub hint: String,
+}
+
+impl AotPluginCommand {
+    /// Whether it is typed into the message box, and not picked from the palette.
+    pub fn is_slash(&self) -> bool {
+        self.id.starts_with('/')
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AotPluginScreen {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub is_settings: bool,
+    /// Whether the plugin left its content as it was, because the screen is not open.
+    #[serde(default)]
+    pub asleep: bool,
+    #[serde(default = "PluginUiNode::nothing")]
+    pub tree: PluginUiNode,
+}
+
+/// Flattened React Native style subset emitted by the Porffor TSX shim.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginStyle {
+    pub flex_direction: Option<String>,
+    pub flex: Option<f32>,
+    pub flex_grow: Option<f32>,
+    pub flex_shrink: Option<f32>,
+    pub flex_wrap: Option<String>,
+    pub align_items: Option<String>,
+    pub justify_content: Option<String>,
+    pub hidden: bool,
+    pub absolute: bool,
+    pub top: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: Option<f32>,
+    pub left_percent: Option<f32>,
+    pub right: Option<f32>,
+    pub overflow_hidden: bool,
+    pub gap: Option<f32>,
+    pub row_gap: Option<f32>,
+    pub column_gap: Option<f32>,
+    pub padding_top: Option<f32>,
+    pub padding_bottom: Option<f32>,
+    pub padding_left: Option<f32>,
+    pub padding_right: Option<f32>,
+    pub margin_top: Option<f32>,
+    pub margin_top_auto: bool,
+    pub margin_bottom: Option<f32>,
+    pub margin_left: Option<f32>,
+    pub margin_right: Option<f32>,
+    pub margin_left_auto: bool,
+    pub width: Option<f32>,
+    pub width_percent: Option<f32>,
+    pub height: Option<f32>,
+    pub min_height: Option<f32>,
+    pub max_width: Option<f32>,
+    pub background_color: Option<String>,
+    pub border_color: Option<String>,
+    pub border_top_color: Option<String>,
+    pub border_bottom_color: Option<String>,
+    pub border_width: Option<f32>,
+    pub border_top_width: Option<f32>,
+    pub border_bottom_width: Option<f32>,
+    pub border_radius: Option<f32>,
+    pub border_top_left_radius: Option<f32>,
+    pub border_top_right_radius: Option<f32>,
+    pub border_bottom_left_radius: Option<f32>,
+    pub border_bottom_right_radius: Option<f32>,
+    pub opacity: Option<f32>,
+    pub color: Option<String>,
+    pub font_size: Option<f32>,
+    pub font_weight: Option<String>,
+    pub text_align: Option<String>,
+    pub mono: bool,
+}
+
+impl PluginStyle {
+    fn has_box(&self) -> bool {
+        self.background_color
+            .as_deref()
+            .and_then(parse_css_color)
+            .is_some_and(|c| c.a() > 0)
+            || self.border_width.unwrap_or(0.0) > 0.0
+            || self.border_top_width.unwrap_or(0.0) > 0.0
+            || self.border_bottom_width.unwrap_or(0.0) > 0.0
+    }
+
+    fn has_padding(&self) -> bool {
+        self.padding_top.unwrap_or(0.0) > 0.0
+            || self.padding_bottom.unwrap_or(0.0) > 0.0
+            || self.padding_left.unwrap_or(0.0) > 0.0
+            || self.padding_right.unwrap_or(0.0) > 0.0
+    }
+
+    fn margin_box(&self) -> Margin {
+        Margin {
+            left: self.padding_left.unwrap_or(0.0).round() as i8,
+            right: self.padding_right.unwrap_or(0.0).round() as i8,
+            top: self.padding_top.unwrap_or(0.0).round() as i8,
+            bottom: self.padding_bottom.unwrap_or(0.0).round() as i8,
+        }
+    }
+
+    /// The rounding of the corners, each up to `most`.
+    fn corners(&self, most: f32) -> CornerRadius {
+        let corner = |own: Option<f32>| {
+            let asked = own.or(self.border_radius).unwrap_or(0.0);
+            asked.clamp(0.0, most.max(0.0)).round() as u8
+        };
+        CornerRadius {
+            nw: corner(self.border_top_left_radius),
+            ne: corner(self.border_top_right_radius),
+            sw: corner(self.border_bottom_left_radius),
+            se: corner(self.border_bottom_right_radius),
+        }
+    }
+
+    fn is_flex(&self) -> bool {
+        self.flex.is_some_and(|f| f > 0.0) || self.flex_grow.is_some_and(|f| f > 0.0)
+    }
+}
+
+fn find_icon_in_node(node: &PluginUiNode) -> Option<Icon> {
+    match node {
+        PluginUiNode::Icon { name, .. } => resolve_icon(name),
+        PluginUiNode::Button { label, .. } => resolve_icon(label),
+        PluginUiNode::Vstack { children, .. }
+        | PluginUiNode::Hstack { children, .. }
+        | PluginUiNode::Pressable { children, .. } => children.iter().find_map(find_icon_in_node),
+        _ => None,
+    }
+}
+
+fn find_trailing_count_in_node(node: &PluginUiNode) -> Option<usize> {
+    match node {
+        PluginUiNode::Badge { text, .. } => text.trim().parse::<usize>().ok(),
+        PluginUiNode::Vstack { children, .. }
+        | PluginUiNode::Hstack { children, .. }
+        | PluginUiNode::Pressable { children, .. } => {
+            children.iter().find_map(find_trailing_count_in_node)
+        }
+        _ => None,
+    }
+}
+
+impl AotPluginOutput {
+    /// The icon that the plugin gave its row in the navigation.
+    pub fn nav_icon(&self) -> Icon {
+        if let Some(icon) = self.sidebar_items.iter().find_map(|item| {
+            item.icon
+                .as_deref()
+                .and_then(resolve_icon)
+                .or_else(|| find_icon_in_node(&item.tree))
+        }) {
+            return icon;
+        }
+        if let Some(icon) = self
+            .screens
+            .iter()
+            .find_map(|s| s.icon.as_deref().and_then(resolve_icon))
+        {
+            return icon;
+        }
+        if self.screens.first().is_some_and(|s| s.id == "tasks") {
+            return Icon::SquareKanban;
+        }
+        Icon::Blocks
+    }
+
+    /// Trailing badge count reported by the plugin's sidebar item, if any.
+    pub fn nav_trailing_count(&self) -> usize {
+        self.sidebar_items
+            .first()
+            .and_then(|item| find_trailing_count_in_node(&item.tree))
+            .unwrap_or(0)
+    }
+}
+
+impl PluginUiNode {
+    fn nothing() -> Self {
+        Self::Vstack {
+            children: Vec::new(),
+            style: None,
+        }
+    }
+
+    /// Whether the node produces no visible content (e.g. an empty `vstack`/`hstack`).
+    pub fn is_effectively_empty(&self) -> bool {
+        if self.is_hidden() {
+            return true;
+        }
+        match self {
+            Self::Vstack { children, style } | Self::Hstack { children, style } => {
+                children.is_empty() && style.as_ref().is_none_or(|s| !s.has_box())
+            }
+            Self::Pill { icon, label, .. } => icon.is_none() && label.is_empty(),
+            Self::Select {
+                value,
+                display,
+                icon,
+                options,
+                ..
+            } => {
+                options.is_empty()
+                    && value.is_empty()
+                    && display.as_deref().is_none_or(str::is_empty)
+                    && icon.is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts `text` into the input `id`. Returns whether the tree has it.
+    fn type_into(&mut self, id: &str, text: &str) -> bool {
+        match self {
+            Self::Vstack { children, .. }
+            | Self::Hstack { children, .. }
+            | Self::Pressable { children, .. } => {
+                children.iter_mut().any(|child| child.type_into(id, text))
+            }
+            Self::Input { input_id, value, .. } if input_id == id => {
+                text.clone_into(value);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What went wrong, for a tree that stands in for one that the plugin failed to build.
+    pub fn render_error(&self) -> Option<&str> {
+        match self {
+            Self::Text { text, .. } => text.strip_prefix("Plugin render error: "),
+            _ => None,
+        }
+    }
+
+    /// Preferred max page width requested by the screen's top-level container, if any.
+    pub fn preferred_max_width(&self) -> Option<f32> {
+        if let Some(w) = self.style().and_then(|s| s.max_width)
+            && w > 0.0
+        {
+            return Some(w);
+        }
+        match self {
+            Self::Vstack { children, .. } | Self::Hstack { children, .. } => children
+                .iter()
+                .take(2)
+                .find_map(Self::preferred_max_width),
+            _ => None,
+        }
+    }
+
+    /// Whether the plugin renders its own large screen heading (>= 18px) near the top.
+    pub fn has_own_header(&self) -> bool {
+        fn check(node: &PluginUiNode, depth: usize) -> bool {
+            if depth > 5 || node.is_hidden() {
+                return false;
+            }
+            match node {
+                PluginUiNode::Text { style, .. } => {
+                    style.as_ref().and_then(|s| s.font_size).is_some_and(|sz| sz >= 18.0)
+                }
+                PluginUiNode::Vstack { children, .. } | PluginUiNode::Hstack { children, .. } => {
+                    children.iter().take(4).any(|c| check(c, depth + 1))
+                }
+                _ => false,
+            }
+        }
+        check(self, 0)
+    }
+}
+
+/// Interactive event produced by `render_plugin_ui_tree` for the next AOT evaluation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginUiEvent {
+    Press(String),
+    /// A command by its ID, with what the user typed after a slash command.
+    Command { id: String, args: String },
+    InputChanged { id: String, value: String },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum PluginUiNode {
+    Vstack {
+        #[serde(default)]
+        children: Vec<PluginUiNode>,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    Hstack {
+        #[serde(default)]
+        children: Vec<PluginUiNode>,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    Pressable {
+        #[serde(default)]
+        children: Vec<PluginUiNode>,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+        #[serde(default)]
+        tooltip: String,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default, rename = "actionId")]
+        action_id: String,
+    },
+    Text {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        muted: bool,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+        #[serde(default, rename = "numberOfLines")]
+        number_of_lines: Option<usize>,
+        #[serde(default)]
+        selectable: bool,
+    },
+    Icon {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    Input {
+        #[serde(default, rename = "inputId")]
+        input_id: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        placeholder: String,
+        #[serde(default)]
+        multiline: bool,
+        #[serde(default = "default_editable")]
+        editable: bool,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    Button {
+        #[serde(default)]
+        label: String,
+        #[serde(default, rename = "actionId")]
+        action_id: String,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    Badge {
+        #[serde(default)]
+        text: String,
+        #[serde(default, rename = "actionId")]
+        action_id: String,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    Switch {
+        #[serde(default)]
+        value: bool,
+        #[serde(default)]
+        label: String,
+        #[serde(default, rename = "actionId")]
+        action_id: String,
+        #[serde(default)]
+        disabled: bool,
+    },
+    Select {
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        display: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        options: Vec<PluginSelectOption>,
+        #[serde(default)]
+        disabled: bool,
+    },
+    Pill {
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        tooltip: String,
+        #[serde(default, rename = "actionId")]
+        action_id: String,
+        #[serde(default)]
+        disabled: bool,
+    },
+    Divider,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSelectOption {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub action_id: String,
+}
+
+/// Extracted `Select` / `Combobox` composer control for rendering in the message box toolbar.
+pub struct ComposerSelect<'a> {
+    pub label: &'a str,
+    pub value: &'a str,
+    pub shown: &'a str,
+    pub icon: Option<Icon>,
+    pub options: &'a [PluginSelectOption],
+    pub disabled: bool,
+}
+
+impl PluginUiNode {
+    /// Extracts a `Select` node from a composer item (unwrapping trivial single-child `View`s).
+    pub fn as_select(&self) -> Option<ComposerSelect<'_>> {
+        match self {
+            Self::Select {
+                label,
+                value,
+                display,
+                icon,
+                options,
+                disabled,
+            } => Some(ComposerSelect {
+                label: label.as_str(),
+                value: value.as_str(),
+                shown: select_display_text(value, display.as_deref(), options),
+                icon: icon.as_deref().and_then(resolve_icon),
+                options: options.as_slice(),
+                disabled: *disabled,
+            }),
+            Self::Vstack { children, .. } | Self::Hstack { children, .. }
+                if children.len() == 1 =>
+            {
+                children[0].as_select()
+            }
+            _ => None,
+        }
+    }
+}
+
+fn default_editable() -> bool {
+    true
+}
+
+impl PluginUiNode {
+    fn style(&self) -> Option<&PluginStyle> {
+        match self {
+            Self::Vstack { style, .. }
+            | Self::Hstack { style, .. }
+            | Self::Pressable { style, .. }
+            | Self::Text { style, .. }
+            | Self::Input { style, .. }
+            | Self::Button { style, .. }
+            | Self::Badge { style, .. } => style.as_ref(),
+            Self::Icon { .. }
+            | Self::Switch { .. }
+            | Self::Select { .. }
+            | Self::Pill { .. }
+            | Self::Divider => None,
+        }
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.style().is_some_and(|s| s.hidden)
+    }
+
+    fn is_absolute(&self) -> bool {
+        self.style().is_some_and(|s| s.absolute)
+    }
+
+    fn flex_weight(&self) -> f32 {
+        match self {
+            Self::Input { style, .. } => style
+                .as_ref()
+                .and_then(|s| s.flex.or(s.flex_grow))
+                .unwrap_or(1.0),
+            _ => self
+                .style()
+                .and_then(|s| s.flex.or(s.flex_grow))
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn margin_left_auto(&self) -> bool {
+        self.style().is_some_and(|s| s.margin_left_auto)
+    }
+
+    /// The left and right margin in whole points. A text draws its left margin itself.
+    fn side_margins(&self) -> (f32, f32) {
+        let Some(s) = self.style() else {
+            return (0.0, 0.0);
+        };
+        let left = match self {
+            Self::Text { .. } => 0.0,
+            _ => s.margin_left.unwrap_or(0.0).ceil(),
+        };
+        (left, s.margin_right.unwrap_or(0.0).ceil())
+    }
+
+    /// The share of the free height that the node takes in a stack.
+    fn growth(&self) -> f32 {
+        self.style()
+            .and_then(|s| s.flex.or(s.flex_grow))
+            .unwrap_or(0.0)
+    }
+
+    fn is_stack(&self) -> bool {
+        matches!(self, Self::Vstack { .. } | Self::Hstack { .. })
+    }
+
+    /// Whether the node is a card, or grows one in it, and so is as high as its line.
+    fn is_card(&self) -> bool {
+        match self {
+            Self::Vstack { children, style } | Self::Hstack { children, style } => {
+                style.as_ref().is_some_and(|s| s.height.is_none() && s.has_box())
+                    || children.iter().any(|c| c.growth() > 0.0 && c.is_card())
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the node holds nothing but boxes, such as a usage bar with its marker.
+    fn is_only_boxes(&self) -> bool {
+        match self {
+            Self::Vstack { children, .. } | Self::Hstack { children, .. } => {
+                children.iter().all(Self::is_only_boxes)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_spacer(&self) -> Option<(f32, f32)> {
+        match self {
+            Self::Vstack { children, style } | Self::Hstack { children, style }
+                if children.is_empty() =>
+            {
+                let s = style.as_ref()?;
+                if s.has_box() || s.absolute || s.hidden {
+                    return None;
+                }
+                Some((s.width.unwrap_or(0.0), s.height.unwrap_or(0.0)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, `rgba(...)`, or `"transparent"`.
+pub fn parse_css_color(raw: &str) -> Option<Color32> {
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("transparent") {
+        return Some(Color32::TRANSPARENT);
+    }
+    if let Some(hex) = s.strip_prefix('#') {
+        return match hex.len() {
+            3 => {
+                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                Some(Color32::from_rgb(r, g, b))
+            }
+            6 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                Some(Color32::from_rgb(r, g, b))
+            }
+            8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+                Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+            }
+            _ => None,
+        };
+    }
+    if let Some(inner) = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() >= 3 {
+            let r = parts[0].parse::<f32>().ok()?.clamp(0.0, 255.0) as u8;
+            let g = parts[1].parse::<f32>().ok()?.clamp(0.0, 255.0) as u8;
+            let b = parts[2].parse::<f32>().ok()?.clamp(0.0, 255.0) as u8;
+            let a = if parts.len() >= 4 {
+                (parts[3].parse::<f32>().ok()?.clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                255
+            };
+            return Some(Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+    }
+    None
+}
+
+/// Maps Lucide icon names used by Paseo plugins to `tpui`'s native SVG `Icon` enum.
+fn resolve_icon(name: &str) -> Option<Icon> {
+    if let Some(provider) = name.strip_prefix("provider:") {
+        return Some(Icon::for_provider(provider));
+    }
+    match name {
+        "Search" => Some(Icon::Search),
+        "Plus" => Some(Icon::Plus),
+        "Minus" => Some(Icon::Minus),
+        "X" => Some(Icon::X),
+        "Check" => Some(Icon::Check),
+        "ChevronRight" => Some(Icon::ChevronRight),
+        "ChevronDown" => Some(Icon::ChevronDown),
+        "ChevronLeft" => Some(Icon::ChevronLeft),
+        "ChevronUp" => Some(Icon::ChevronUp),
+        "Copy" => Some(Icon::Copy),
+        "Pencil" => Some(Icon::Pencil),
+        "Edit" | "Edit2" | "Edit3" | "SquarePen" => Some(Icon::SquarePen),
+        "Trash" | "Trash2" => Some(Icon::Trash),
+        "RefreshCw" => Some(Icon::RefreshCw),
+        "RotateCcw" => Some(Icon::RotateCcw),
+        "TimerReset" => Some(Icon::TimerReset),
+        "Undo2" => Some(Icon::Undo2),
+        "ArrowLeftRight" => Some(Icon::ArrowLeftRight),
+        "ArrowRightLeft" => Some(Icon::ArrowRightLeft),
+        "ArrowUpDown" | "ChevronsUpDown" | "ListChevronsUpDown" => Some(Icon::ListChevronsUpDown),
+        "ListCollapse" => Some(Icon::ListCollapse),
+        "ChevronsDownUp" | "ListChevronsDownUp" | "FoldHorizontal" => {
+            Some(Icon::ListChevronsDownUp)
+        }
+        "ArrowRight" => Some(Icon::ArrowRight),
+        "ArrowLeft" => Some(Icon::ArrowLeft),
+        "ArrowUp" => Some(Icon::ArrowUp),
+        "ArrowDown" => Some(Icon::ArrowDown),
+        "Eraser" | "BrushCleaning" => Some(Icon::BrushCleaning),
+        "Sunrise" => Some(Icon::Sunrise),
+        "Users" => Some(Icon::Users),
+        "User" | "CircleUserRound" => Some(Icon::CircleUserRound),
+        "Archive" => Some(Icon::Archive),
+        "ExternalLink" => Some(Icon::ExternalLink),
+        "CircleAlert" | "AlertCircle" => Some(Icon::CircleAlert),
+        "TriangleAlert" | "AlertTriangle" => Some(Icon::TriangleAlert),
+        "CircleCheck" | "CheckCircle" | "CheckCircle2" => Some(Icon::CircleCheck),
+        "CircleDot" => Some(Icon::CircleDot),
+        "CircleArrowUp" => Some(Icon::CircleArrowUp),
+        "CirclePlay" => Some(Icon::CirclePlay),
+        "Play" => Some(Icon::Play),
+        "CirclePause" => Some(Icon::CirclePause),
+        "Pause" => Some(Icon::Pause),
+        "CircleStop" | "StopCircle" => Some(Icon::CircleStop),
+        "CircleX" | "XCircle" => Some(Icon::CircleX),
+        "Circle" => Some(Icon::Circle),
+        "Info" => Some(Icon::Info),
+        "MessageCircleQuestion" | "MessageCircleQuestionMark" | "HelpCircle" => {
+            Some(Icon::MessageCircleQuestionMark)
+        }
+        "MessageSquare" => Some(Icon::MessageSquare),
+        "ShieldQuestion" | "ShieldQuestionMark" => Some(Icon::ShieldQuestionMark),
+        "Bot" => Some(Icon::Bot),
+        "Globe" => Some(Icon::Globe),
+        "Cloud" => Some(Icon::Cloud),
+        "FileText" => Some(Icon::FileText),
+        "File" | "FileCode" => Some(Icon::File),
+        "FileDiff" => Some(Icon::FileDiff),
+        "Folder" => Some(Icon::Folder),
+        "FolderGit2" => Some(Icon::FolderGit2),
+        "FolderPlus" => Some(Icon::FolderPlus),
+        "FolderOpen" => Some(Icon::FolderOpen),
+        "FolderPen" => Some(Icon::FolderPen),
+        "FolderOutput" => Some(Icon::FolderOutput),
+        "SquareTerminal" | "Terminal" => Some(Icon::SquareTerminal),
+        "SquareKanban" | "Kanban" | "FolderKanban" => Some(Icon::SquareKanban),
+        "SquarePlus" => Some(Icon::SquarePlus),
+        "SquareMinus" => Some(Icon::SquareMinus),
+        "SquareDot" => Some(Icon::SquareDot),
+        "SquareSlash" => Some(Icon::SquareSlash),
+        "Settings" => Some(Icon::Settings),
+        "SlidersHorizontal" => Some(Icon::SlidersHorizontal),
+        "Gauge" => Some(Icon::Gauge),
+        "Wallet" => Some(Icon::Wallet),
+        "GitBranch" => Some(Icon::GitBranch),
+        "GitFork" => Some(Icon::GitFork),
+        "Sparkles" => Some(Icon::Sparkles),
+        "Star" => Some(Icon::Star),
+        "Clock" => Some(Icon::Clock),
+        "CalendarDays" | "Calendar" => Some(Icon::CalendarDays),
+        "ListFilter" | "Filter" => Some(Icon::ListFilter),
+        "ListOrdered" => Some(Icon::ListOrdered),
+        "ListChecks" => Some(Icon::ListChecks),
+        "Ellipsis" | "MoreHorizontal" | "MoreVertical" => Some(Icon::Ellipsis),
+        "GripVertical" => Some(Icon::GripVertical),
+        "Hourglass" => Some(Icon::Hourglass),
+        "KeyRound" | "Key" => Some(Icon::KeyRound),
+        "Link" | "Link2" => Some(Icon::Link),
+        "Unlink" | "Link2Off" => Some(Icon::Unlink),
+        "LogIn" => Some(Icon::LogIn),
+        "LogOut" => Some(Icon::LogOut),
+        "Route" | "Network" => Some(Icon::Route),
+        "Server" => Some(Icon::Server),
+        "Monitor" => Some(Icon::Monitor),
+        "Smartphone" => Some(Icon::Smartphone),
+        "Bell" => Some(Icon::Bell),
+        "Pin" | "Tag" => Some(Icon::Pin),
+        "PinOff" => Some(Icon::PinOff),
+        "PanelLeft" => Some(Icon::PanelLeft),
+        "PanelRight" | "PictureInPicture2" => Some(Icon::PanelRight),
+        "Maximize2" => Some(Icon::Maximize2),
+        "Minimize2" => Some(Icon::Minimize2),
+        "WrapText" | "TextWrap" => Some(Icon::TextWrap),
+        "Scissors" => Some(Icon::Scissors),
+        "Quote" => Some(Icon::Quote),
+        "Type" => Some(Icon::Type),
+        "Image" => Some(Icon::Image),
+        "ImageOff" => Some(Icon::ImageOff),
+        "MicVocal" | "Mic" => Some(Icon::MicVocal),
+        "Wrench" => Some(Icon::Wrench),
+        "ShieldCheck" => Some(Icon::ShieldCheck),
+        "Brain" => Some(Icon::Brain),
+        "Cpu" => Some(Icon::Cpu),
+        "Plug" => Some(Icon::Plug),
+        "Palette" => Some(Icon::Palette),
+        "Eye" => Some(Icon::Eye),
+        "Lock" => Some(Icon::Lock),
+        "Blocks" => Some(Icon::Blocks),
+        "Zap" => Some(Icon::Zap),
+        _ => None,
+    }
+}
+
+/// `color` as it looks on the page, for plugins that only take opaque colours.
+pub fn opaque(p: &Palette, color: Color32) -> Color32 {
+    p.surface0.blend(color)
+}
+
+fn css(raw: Option<&str>) -> Option<Color32> {
+    raw.and_then(parse_css_color)
+}
+
+fn text_font(style: Option<&PluginStyle>, bold: bool) -> FontId {
+    // Plugins set their text for a phone, about a tenth larger than the app's.
+    let size = style
+        .and_then(|s| s.font_size)
+        .map_or(13.0, |size| (size * 0.92).round().clamp(11.0, 22.0));
+    if style.is_some_and(|s| s.mono) {
+        return ui_mono(size - 1.0);
+    }
+    let weight = match style.and_then(|s| s.font_weight.as_deref()) {
+        Some("700" | "bold") => Weight::Bold,
+        Some("600") => Weight::SemiBold,
+        Some("500") => Weight::Medium,
+        _ if bold => Weight::SemiBold,
+        _ => Weight::Regular,
+    };
+    ui_font(weight, size)
+}
+
+fn text_color(p: &Palette, style: Option<&PluginStyle>, muted: bool) -> Color32 {
+    css(style.and_then(|s| s.color.as_deref())).unwrap_or(if muted {
+        p.foreground_muted
+    } else {
+        p.foreground
+    })
+}
+
+/// Unwraps trivial styleless single-child `View` wrappers around an `Icon`.
+fn unwrap_icon(node: &PluginUiNode) -> Option<(&str, Option<&str>)> {
+    match node {
+        PluginUiNode::Icon { name, color, .. } => Some((name.as_str(), color.as_deref())),
+        PluginUiNode::Vstack { children, style } | PluginUiNode::Hstack { children, style }
+            if children.len() == 1
+                && style
+                    .as_ref()
+                    .is_none_or(|s| !s.has_box() && !s.has_padding()) =>
+        {
+            unwrap_icon(&children[0])
+        }
+        _ => None,
+    }
+}
+
+/// The icon and colour of a button that shows nothing else.
+fn lone_icon(children: &[PluginUiNode]) -> Option<(Icon, Option<Color32>)> {
+    match children {
+        [only] => {
+            let (name, color) = unwrap_icon(only)?;
+            Some((resolve_icon(name).unwrap_or(Icon::Blocks), css(color)))
+        }
+        _ => None,
+    }
+}
+
+fn plain_text_of(children: &[PluginUiNode]) -> String {
+    let mut out = String::new();
+    for c in children {
+        match c {
+            PluginUiNode::Text { text, .. } => {
+                if !out.is_empty() && !text.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(text);
+            }
+            PluginUiNode::Vstack { children, .. }
+            | PluginUiNode::Hstack { children, .. }
+            | PluginUiNode::Pressable { children, .. } => {
+                let sub = plain_text_of(children);
+                if !sub.is_empty() {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(&sub);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How the app would draw a button that a plugin made of an optional icon and a text.
+/// `None` when it has colours of its own.
+fn app_button<'a>(
+    p: &Palette,
+    children: &'a [PluginUiNode],
+    style: Option<&PluginStyle>,
+) -> Option<(ButtonKind, Option<Icon>, &'a str)> {
+    let (icon, text, ink) = match children {
+        [PluginUiNode::Text { text, style, .. }] => (None, text, style),
+        [first, PluginUiNode::Text { text, style, .. }] => {
+            let (name, _) = unwrap_icon(first)?;
+            (resolve_icon(name), text, style)
+        }
+        _ => return None,
+    };
+    let danger = css(ink.as_ref().and_then(|s| s.color.as_deref()))
+        .is_some_and(|c| c == opaque(p, p.status_danger));
+    let fill = css(style.and_then(|s| s.background_color.as_deref())).filter(|c| c.a() > 0);
+    let kind = match fill {
+        None if danger => ButtonKind::Danger,
+        None if style.and_then(|s| s.border_width).is_some_and(|w| w > 0.0) => {
+            ButtonKind::Secondary
+        }
+        None => ButtonKind::Ghost,
+        Some(c) if c == opaque(p, p.accent) => ButtonKind::Primary,
+        Some(c) if c == opaque(p, p.status_danger) => ButtonKind::Danger,
+        Some(c) if [p.surface0, p.surface1, p.surface2].contains(&c) => {
+            if danger {
+                ButtonKind::Danger
+            } else {
+                ButtonKind::Secondary
+            }
+        }
+        Some(_) => return None,
+    };
+    Some((kind, icon, text))
+}
+
+/// The input of a row that a plugin made to look like a search field. Its clear button is part of
+/// the app's field.
+fn search_input<'a>(
+    children: &'a [PluginUiNode],
+    style: Option<&PluginStyle>,
+) -> Option<&'a PluginUiNode> {
+    let (icon, input) = match children {
+        [icon, input] => (icon, input),
+        [icon, input, PluginUiNode::Pressable { children, .. }]
+            if lone_icon(children).is_some_and(|(icon, _)| icon == Icon::X) =>
+        {
+            (icon, input)
+        }
+        _ => return None,
+    };
+    let search = matches!(icon, PluginUiNode::Icon { name, .. } if name == "Search");
+    let line = matches!(input, PluginUiNode::Input { multiline: false, .. });
+    (search && line && style.is_some_and(PluginStyle::has_box)).then_some(input)
+}
+
+/// The input of a search field that has its icon laid over it.
+fn overlaid_search_input(children: &[PluginUiNode]) -> Option<&PluginUiNode> {
+    fn only_input(node: &PluginUiNode) -> Option<&PluginUiNode> {
+        match node {
+            PluginUiNode::Input { multiline: false, .. } => Some(node),
+            PluginUiNode::Vstack { children, .. } if children.len() == 1 => only_input(&children[0]),
+            _ => None,
+        }
+    }
+    let is_search = |node: &PluginUiNode| {
+        node.is_absolute()
+            && matches!(node, PluginUiNode::Vstack { children, .. }
+                if children.iter().any(|c| unwrap_icon(c).is_some_and(|(name, _)| name == "Search")))
+    };
+    let mut flow = children.iter().filter(|c| !c.is_hidden() && !c.is_absolute());
+    let input = flow.next().and_then(only_input)?;
+    (flow.next().is_none() && children.iter().any(is_search)).then_some(input)
+}
+
+/// The height a plugin asks for, with touch targets cut down to the app's controls.
+fn control_height(asked: f32) -> f32 {
+    if asked <= 48.0 {
+        ui_row(asked.min(CONTROL_HEIGHT))
+    } else {
+        asked
+    }
+}
+
+fn text_size(ui: &Ui, text: &str, font: FontId) -> Vec2 {
+    cached_no_wrap_galley(ui.painter(), text, font, Color32::PLACEHOLDER).size()
+}
+
+/// Padding and border of a box on both sides.
+fn box_edges(style: Option<&PluginStyle>) -> Vec2 {
+    style.map_or(Vec2::ZERO, |s| {
+        let margin = s.margin_box();
+        let border = 2.0 * box_stroke_width(s);
+        Vec2::new(
+            f32::from(margin.left + margin.right) + border,
+            f32::from(margin.top + margin.bottom) + border,
+        )
+    })
+}
+
+/// The least height that a stack asks for. A bar gets no room for a finger, which would set it as
+/// far from its own label as from the next one.
+fn asked_height(s: &PluginStyle, children: &[PluginUiNode]) -> f32 {
+    const BAR: f32 = 18.0;
+    let asked = s.min_height.map_or(0.0, control_height);
+    if !children.is_empty() && children.iter().all(PluginUiNode::is_only_boxes) {
+        asked.min(BAR)
+    } else {
+        asked
+    }
+}
+
+/// The least height inside the padding and border of a stack that is at least `least` high.
+fn box_inner_height(style: Option<&PluginStyle>, children: &[PluginUiNode], least: f32) -> f32 {
+    let own = style.map_or(0.0, |s| {
+        s.height.unwrap_or_else(|| asked_height(s, children))
+    });
+    (own.max(least) - box_edges(style).y).max(0.0)
+}
+
+fn box_stroke_width(s: &PluginStyle) -> f32 {
+    s.border_width.unwrap_or(0.0).clamp(0.0, 2.0)
+}
+
+/// A node by its address, the width it may take, and the gap of the stack around it.
+type SizeKey = (usize, u32, u32);
+
+thread_local! {
+    /// The sizes measured for the tree that is being shown. Each stack asks for those of all that
+    /// it holds, so without them a node would be measured once per level above it.
+    static SIZES: RefCell<Option<HashMap<SizeKey, Vec2>>> = const { RefCell::new(None) };
+}
+
+/// The size of a node that may be up to `avail` wide, with its margins.
+fn node_size(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_gap: f32) -> Vec2 {
+    if node.is_hidden() || node.is_absolute() {
+        return Vec2::ZERO;
+    }
+    if let Some((w, h)) = node.is_spacer() {
+        return Vec2::new(w, h);
+    }
+    let key = (std::ptr::from_ref(node).addr(), avail.to_bits(), fragment_gap.to_bits());
+    let known = SIZES.with_borrow(|sizes| sizes.as_ref().and_then(|s| s.get(&key).copied()));
+    if let Some(size) = known {
+        return size;
+    }
+    let size = measure_node(ui, p, node, avail, fragment_gap);
+    SIZES.with_borrow_mut(|sizes| {
+        if let Some(sizes) = sizes {
+            sizes.insert(key, size);
+        }
+    });
+    size
+}
+
+fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_gap: f32) -> Vec2 {
+    let style = node.style();
+    let margins = style.map_or(0.0, |s| {
+        s.margin_top.unwrap_or(0.0) + s.margin_bottom.unwrap_or(0.0)
+    });
+    let (left, right) = node.side_margins();
+    let avail = (avail - left - right).max(1.0);
+    let size = match node {
+        PluginUiNode::Vstack { children, style } => {
+            let style = style.as_ref();
+            if overlaid_search_input(children).is_some() {
+                Vec2::new(avail, ui_row(CONTROL_HEIGHT))
+            } else {
+                let gap = stack_gap(style, fragment_gap);
+                stack_size(ui, p, children, style, gap, false, avail)
+            }
+        }
+        PluginUiNode::Hstack { children, style } => {
+            let style = style.as_ref();
+            if search_input(children, style).is_some() {
+                Vec2::new(avail, ui_row(CONTROL_HEIGHT))
+            } else {
+                stack_size(ui, p, children, style, row_gap(style), true, avail)
+            }
+        }
+        PluginUiNode::Pressable {
+            children, style, ..
+        } => {
+            let style = style.as_ref();
+            if lone_icon(children).is_some() {
+                Vec2::splat(CONTROL_HEIGHT)
+            } else if is_row_button(p, children, style) {
+                stack_size(ui, p, children, style, row_gap(style), is_row(style), avail)
+            } else if let Some((kind, icon, label)) = app_button(p, children, style) {
+                let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
+                let pad = if kind == ButtonKind::Ghost { 16.0 } else { 24.0 };
+                let text = text_size(ui, label, ui_font(Weight::Medium, 13.0));
+                Vec2::new((text.x + icon_w + pad).ceil(), ui_row(CONTROL_HEIGHT))
+            } else {
+                let pad = style
+                    .and_then(|s| s.padding_left.or(s.padding_right))
+                    .map_or(12.0, |v| v.clamp(6.0, 16.0));
+                let height = style
+                    .and_then(|s| s.height.or(s.min_height))
+                    .map_or_else(|| ui_row(CONTROL_HEIGHT), |h| ui_row(h.clamp(24.0, CONTROL_HEIGHT)));
+                let content = row_content_width(ui, p, children, row_gap(style));
+                Vec2::new((content + 2.0 * pad).ceil(), height)
+            }
+        }
+        PluginUiNode::Text {
+            text,
+            bold,
+            style,
+            number_of_lines,
+            ..
+        } => {
+            let font = text_font(style.as_ref(), *bold);
+            let indent = style.as_ref().and_then(|s| s.margin_left).unwrap_or(0.0);
+            let lh = line_height(ui, &font);
+            if *number_of_lines == Some(1) {
+                let line = text.lines().next().unwrap_or_default();
+                let natural = text_size(ui, line, font).x.ceil() + indent;
+                Vec2::new(natural.min(avail), lh)
+            } else if !text.contains('\n') {
+                let single_w = text_size(ui, text, font.clone()).x.ceil() + indent;
+                if single_w <= avail {
+                    Vec2::new(single_w, lh)
+                } else {
+                    let galley = ui.painter().layout(
+                        text.clone(),
+                        font,
+                        Color32::PLACEHOLDER,
+                        (avail - indent).max(1.0),
+                    );
+                    Vec2::new(galley.size().x.ceil() + indent, galley.size().y.ceil())
+                }
+            } else {
+                let galley = ui.painter().layout(
+                    text.clone(),
+                    font,
+                    Color32::PLACEHOLDER,
+                    (avail - indent).max(1.0),
+                );
+                Vec2::new(galley.size().x.ceil() + indent, galley.size().y.ceil())
+            }
+        }
+        PluginUiNode::Icon { size, .. } => Vec2::splat(icon_size(*size)),
+        PluginUiNode::Input {
+            multiline, style, ..
+        } => {
+            let framed = *multiline || style.as_ref().is_some_and(PluginStyle::has_box);
+            let height = if framed {
+                ui_row(CONTROL_HEIGHT)
+            } else {
+                line_height(ui, &ui_font(Weight::Regular, 13.0))
+            };
+            Vec2::new(avail, height)
+        }
+        PluginUiNode::Button { label, .. } => {
+            let text = text_size(ui, label, ui_font(Weight::Medium, 13.0));
+            Vec2::new((text.x + 24.0).ceil(), ui_row(CONTROL_HEIGHT))
+        }
+        PluginUiNode::Badge { text, .. } => {
+            let text = text_size(ui, text, ui_font(Weight::Medium, 11.0));
+            Vec2::new((text.x + 12.0).ceil(), ui_row(18.0))
+        }
+        PluginUiNode::Switch { .. } => Vec2::new(34.0, ui_row(22.0)),
+        PluginUiNode::Select {
+            value,
+            display,
+            icon,
+            options,
+            ..
+        } => {
+            let shown = select_display_text(value, display.as_deref(), options);
+            let text = text_size(ui, shown, ui_font(Weight::Regular, 13.0));
+            let icon_w = if icon.as_deref().and_then(resolve_icon).is_some() {
+                20.0
+            } else {
+                0.0
+            };
+            let arrow_w = if options.is_empty() { 0.0 } else { 18.0 };
+            Vec2::new(
+                (text.x + icon_w + arrow_w + 20.0).min(avail).ceil(),
+                ui_row(CONTROL_HEIGHT),
+            )
+        }
+        PluginUiNode::Pill { icon, label, .. } => {
+            let text = text_size(ui, label, ui_font(Weight::Medium, 12.0));
+            let icon_w = if icon.as_deref().and_then(resolve_icon).is_some() {
+                if label.is_empty() { 14.0 } else { 20.0 }
+            } else {
+                0.0
+            };
+            Vec2::new(
+                (text.x + icon_w + 20.0).min(avail).ceil(),
+                ui_row(CONTROL_HEIGHT),
+            )
+        }
+        PluginUiNode::Divider => Vec2::new(avail, 1.0),
+    };
+    Vec2::new(size.x + left + right, (size.y + margins).ceil())
+}
+
+fn select_display_text<'a>(
+    value: &'a str,
+    display: Option<&'a str>,
+    options: &'a [PluginSelectOption],
+) -> &'a str {
+    if let Some(opt) = options.iter().find(|o| o.value == value)
+        && !opt.label.is_empty()
+    {
+        return opt.label.as_str();
+    }
+    if let Some(text) = display
+        && !text.is_empty()
+    {
+        return text;
+    }
+    if value.starts_with("[object ") {
+        ""
+    } else {
+        value
+    }
+}
+
+fn icon_size(asked: Option<f32>) -> f32 {
+    asked.unwrap_or(16.0).clamp(12.0, 22.0)
+}
+
+fn line_height(ui: &Ui, font: &FontId) -> f32 {
+    ui.fonts_mut(|f| f.row_height(font)).ceil()
+}
+
+fn is_row(style: Option<&PluginStyle>) -> bool {
+    style.and_then(|s| s.flex_direction.as_deref()) == Some("row")
+}
+
+/// Whether a pressable is a whole row of a list or card, and not a button in one.
+fn is_row_button(p: &Palette, children: &[PluginUiNode], style: Option<&PluginStyle>) -> bool {
+    let fill = css(style.and_then(|s| s.background_color.as_deref()));
+    let transparent_or_page = fill.is_none_or(|c| c.a() == 0 || c == p.surface0);
+    let grows = style.is_some_and(PluginStyle::is_flex)
+        || is_row(style) && children.iter().any(|c| c.flex_weight() > 0.0);
+    let flex_row = grows && transparent_or_page;
+    let bleed_nav_row = style.is_some_and(|s| {
+        s.margin_left.is_some_and(|m| m < 0.0) && s.margin_right.is_some_and(|m| m < 0.0)
+    }) && transparent_or_page;
+    flex_row || bleed_nav_row
+}
+
+/// A stack without a style is a fragment, whose children belong to the stack around it.
+fn stack_gap(style: Option<&PluginStyle>, fragment_gap: f32) -> f32 {
+    style.map_or(fragment_gap, |s| s.row_gap.or(s.gap).unwrap_or(0.0))
+}
+
+fn row_gap(style: Option<&PluginStyle>) -> f32 {
+    style
+        .and_then(|s| s.column_gap.or(s.gap))
+        .unwrap_or(0.0)
+}
+
+/// The size of a stack or row with its padding and border.
+fn stack_size(
+    ui: &Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+    gap: f32,
+    row: bool,
+    avail: f32,
+) -> Vec2 {
+    let edges = box_edges(style);
+    let width = style.and_then(|s| {
+        s.width
+            .or(s.width_percent.map(|pct| avail * pct.clamp(0.0, 100.0) / 100.0))
+    });
+    let inner = (width.unwrap_or(avail) - edges.x).max(1.0);
+    let flow: Vec<&PluginUiNode> = children
+        .iter()
+        .filter(|c| !c.is_hidden() && !c.is_absolute())
+        .collect();
+    let gaps = gap * flow.len().saturating_sub(1) as f32;
+    let mut content = Vec2::ZERO;
+    if row {
+        let widths = row_widths_slice(ui, p, &flow, gap, inner);
+        let vgap = style
+            .and_then(|s| s.row_gap.or(s.gap))
+            .unwrap_or(gap);
+        let mut line = Vec2::ZERO;
+        for (child, w) in flow.iter().zip(widths) {
+            let height = node_size(ui, p, child, w, 0.0).y;
+            if line.x > 0.0 && line.x + gap + w > inner + 0.5 {
+                content.y += line.y + vgap;
+                line = Vec2::ZERO;
+            }
+            line.x += if line.x > 0.0 { gap + w } else { w };
+            line.y = line.y.max(height);
+            content.x = content.x.max(line.x);
+        }
+        content.y += line.y;
+    } else {
+        content.y = gaps;
+        for child in &flow {
+            let size = node_size(ui, p, child, inner, gap);
+            content.x = content.x.max(size.x);
+            content.y += size.y;
+        }
+    }
+    let mut size = content + edges;
+    if let Some(width) = width {
+        size.x = width;
+    }
+    if let Some(s) = style {
+        if let Some(h) = s.height {
+            size.y = size.y.max(h);
+        }
+        size.y = size.y.max(asked_height(s, children));
+    }
+    size
+}
+
+/// The widths of the children of a row: their own, and for the flexible ones a share of the rest.
+fn row_widths(ui: &Ui, p: &Palette, children: &[PluginUiNode], gap: f32, avail: f32) -> Vec<f32> {
+    let refs: Vec<&PluginUiNode> = children.iter().collect();
+    row_widths_slice(ui, p, &refs, gap, avail)
+}
+
+fn row_widths_slice(
+    ui: &Ui,
+    p: &Palette,
+    children: &[&PluginUiNode],
+    gap: f32,
+    avail: f32,
+) -> Vec<f32> {
+    const SMALLEST: f32 = 60.0;
+    let flex: f32 = children.iter().map(|c| c.flex_weight()).sum();
+    let mut widths: Vec<f32> = children
+        .iter()
+        .map(|c| {
+            if c.flex_weight() > 0.0 {
+                0.0
+            } else {
+                let width = node_size(ui, p, c, avail, 0.0).x;
+                // Cards of a third of the page would not fit on their line if they were rounded.
+                if c.style().is_some_and(|s| s.width.is_some()) {
+                    width
+                } else {
+                    width.ceil()
+                }
+            }
+        })
+        .collect();
+    let gaps = gap * children.len().saturating_sub(1) as f32;
+    let rest = (avail - widths.iter().sum::<f32>() - gaps).max(0.0);
+    for (child, width) in children.iter().zip(&mut widths) {
+        let weight = child.flex_weight();
+        if weight > 0.0 {
+            let share = (rest * weight / flex).min(avail).floor();
+            *width = if rest >= SMALLEST {
+                share.max(SMALLEST.min(rest))
+            } else {
+                share
+            };
+        }
+    }
+    widths
+}
+
+fn row_content_width(ui: &Ui, p: &Palette, children: &[PluginUiNode], gap: f32) -> f32 {
+    children
+        .iter()
+        .map(|c| node_size(ui, p, c, f32::INFINITY, 0.0).x)
+        .sum::<f32>()
+        + gap * children.len().saturating_sub(1) as f32
+}
+
+/// Renders a declarative `PluginUiNode` tree with the app's own controls.
+pub fn render_plugin_ui_tree(
+    ui: &mut Ui,
+    p: &Palette,
+    node: &PluginUiNode,
+) -> Option<PluginUiEvent> {
+    let mut event = None;
+    SIZES.set(Some(HashMap::new()));
+    ui.scope(|ui| {
+        // The smallest height of an egui row, which would set small texts apart.
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        event = render_node(ui, p, node, 0.0, 0.0);
+    });
+    SIZES.set(None);
+    event
+}
+
+/// Shows a node. A stack is at least `least` high.
+fn render_node(
+    ui: &mut Ui,
+    p: &Palette,
+    node: &PluginUiNode,
+    fragment_gap: f32,
+    least: f32,
+) -> Option<PluginUiEvent> {
+    if node.is_hidden() || node.is_absolute() {
+        return None;
+    }
+    if let Some((w, h)) = node.is_spacer() {
+        ui.add_space(if ui.layout().is_horizontal() { w } else { h });
+        return None;
+    }
+
+    let style = node.style();
+    // The app fades what is disabled by itself.
+    let disabled = matches!(
+        node,
+        PluginUiNode::Pressable { disabled: true, .. }
+            | PluginUiNode::Input {
+                editable: false,
+                ..
+            }
+    );
+    if let Some(opacity) = style.and_then(|s| s.opacity)
+        && opacity < 1.0
+        && !disabled
+    {
+        let mut event = None;
+        ui.scope(|ui| {
+            ui.multiply_opacity(opacity.max(0.0));
+            event = render_opaque_node(ui, p, node, fragment_gap, least);
+        });
+        return event;
+    }
+    render_opaque_node(ui, p, node, fragment_gap, least)
+}
+
+fn render_opaque_node(
+    ui: &mut Ui,
+    p: &Palette,
+    node: &PluginUiNode,
+    fragment_gap: f32,
+    least: f32,
+) -> Option<PluginUiEvent> {
+    let style = node.style();
+    if let Some(space) = style.and_then(|s| s.margin_top)
+        && space != 0.0
+    {
+        ui.add_space(space);
+    }
+
+    let mut event = None;
+    match node {
+        PluginUiNode::Vstack { children, style } => {
+            let style = style.as_ref();
+            if children.is_empty() {
+                paint_bar(ui, style);
+            } else if let Some(input) = overlaid_search_input(children) {
+                event = show_search_input(ui, p, input);
+            } else {
+                let gap = stack_gap(style, fragment_gap);
+                let height = box_inner_height(style, children, least);
+                let rect = in_box(ui, p, style, height, |ui| {
+                    render_stack(ui, p, children, style, gap, height, &mut event);
+                });
+                show_absolute_children(ui, p, rect, children, &mut event);
+            }
+        }
+        PluginUiNode::Hstack { children, style } => {
+            let style = style.as_ref();
+            if let Some(input) = search_input(children, style) {
+                event = show_search_input(ui, p, input);
+            } else {
+                let height = box_inner_height(style, children, least);
+                let rect = in_box(ui, p, style, height, |ui| {
+                    render_row(ui, p, children, style, row_gap(style), height, &mut event);
+                });
+                show_absolute_children(ui, p, rect, children, &mut event);
+            }
+        }
+        PluginUiNode::Pressable {
+            children,
+            style,
+            tooltip,
+            disabled,
+            action_id,
+        } => {
+            ui.add_enabled_ui(!disabled, |ui| {
+                event = render_pressable(ui, p, children, style.as_ref(), tooltip, action_id);
+            });
+        }
+        PluginUiNode::Text {
+            text,
+            muted,
+            bold,
+            style,
+            number_of_lines,
+            selectable,
+        } => {
+            let font = text_font(style.as_ref(), *bold);
+            let color = text_color(p, style.as_ref(), *muted);
+            let indent = style.as_ref().and_then(|s| s.margin_left).unwrap_or(0.0);
+            let right_aligned =
+                style.as_ref().and_then(|s| s.text_align.as_deref()) == Some("right");
+            let avail = ui.available_width();
+            let lh = line_height(ui, &font);
+            if *number_of_lines == Some(1) || right_aligned {
+                let line = text.lines().next().unwrap_or_default();
+                let width = style.as_ref().and_then(|s| s.width).unwrap_or_else(|| {
+                    if right_aligned {
+                        avail
+                    } else {
+                        (text_size(ui, line, font.clone()).x.ceil() + indent + 1.0).min(avail)
+                    }
+                });
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(width.min(avail), lh), Sense::hover());
+                if right_aligned {
+                    let galley = cached_no_wrap_galley(ui.painter(), line, font, color);
+                    let pos = Pos2::new(rect.right(), rect.center().y);
+                    ui.painter().galley(
+                        Pos2::new(
+                            (pos.x - galley.size().x).round(),
+                            (pos.y - galley.size().y * 0.5).round(),
+                        ),
+                        galley,
+                        color,
+                    );
+                } else {
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + indent,
+                        rect.center().y,
+                        rect.width() - indent,
+                        line,
+                        font,
+                        color,
+                    );
+                }
+            } else if !text.contains('\n')
+                && !*selectable
+                && text_size(ui, text, font.clone()).x.ceil() + indent <= avail + 2.0
+            {
+                let single_w = text_size(ui, text, font.clone()).x.ceil();
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new((single_w + indent).min(avail.max(single_w)), lh),
+                    Sense::hover(),
+                );
+                let galley = cached_no_wrap_galley(ui.painter(), text, font, color);
+                ui.painter().galley(
+                    Pos2::new(
+                        (rect.left() + indent).round(),
+                        (rect.center().y - galley.size().y * 0.5).round(),
+                    ),
+                    galley,
+                    color,
+                );
+            } else {
+                let label = egui::Label::new(RichText::new(text).font(font).color(color))
+                    .wrap()
+                    .selectable(*selectable);
+                let resp = if indent > 0.0 {
+                    egui::Frame::new()
+                        .inner_margin(Margin {
+                            left: indent.min(120.0) as i8,
+                            ..Margin::ZERO
+                        })
+                        .show(ui, |ui| ui.add(label))
+                        .response
+                } else {
+                    ui.add(label)
+                };
+                let frac = resp.rect.height().ceil() - resp.rect.height();
+                if frac > 0.001 {
+                    ui.add_space(frac);
+                }
+            }
+        }
+        PluginUiNode::Icon { name, size, color } => {
+            let icon = resolve_icon(name).unwrap_or(Icon::Blocks);
+            let size = icon_size(*size);
+            let tint = css(color.as_deref()).unwrap_or(p.foreground_muted);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            paint_icon(ui, icon, rect.center(), size, tint);
+        }
+        PluginUiNode::Input {
+            input_id,
+            value,
+            placeholder,
+            multiline,
+            editable,
+            style,
+        } => {
+            let mut text = value.clone();
+            let width = ui.available_width();
+            let id = ("aot_input", input_id);
+            let resp = ui
+                .add_enabled_ui(*editable, |ui| {
+                    if *multiline {
+                        growing_field(ui, p, id, &mut text, placeholder, width)
+                    } else if style.as_ref().is_some_and(PluginStyle::has_box) {
+                        /// The padding of a field that keeps no room on its left.
+                        const PLAIN: f32 = 16.0;
+                        let pad = style.as_ref().and_then(|s| s.padding_left).unwrap_or(0.0);
+                        let style = FieldStyle {
+                            mono: style.as_ref().is_some_and(|s| s.mono),
+                            inset: if pad > PLAIN { pad - 9.0 } else { 0.0 },
+                            ..Default::default()
+                        };
+                        text_field(ui, p, id, &mut text, placeholder, width, style)
+                    } else {
+                        let font = ui_font(Weight::Regular, 13.0);
+                        let size = Vec2::new(width, line_height(ui, &font));
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        let id = ui.make_persistent_id(id);
+                        put_line_edit(ui, p, rect, id, &mut text, placeholder, font, false)
+                    }
+                })
+                .inner;
+            event = input_event(&resp, input_id, text);
+        }
+        PluginUiNode::Button {
+            label,
+            action_id,
+            disabled,
+            ..
+        } => {
+            ui.add_enabled_ui(!*disabled, |ui| {
+                if TextButton::new(ButtonKind::Secondary, label)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    event = press_event(action_id);
+                }
+            });
+        }
+        PluginUiNode::Badge {
+            text, action_id, ..
+        } => {
+            let resp = badge(ui, p, Tone::Info, text);
+            if !action_id.is_empty()
+                && resp
+                    .interact(Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+            {
+                event = press_event(action_id);
+            }
+        }
+        PluginUiNode::Switch {
+            value,
+            label,
+            action_id,
+            disabled,
+        } => {
+            ui.add_enabled_ui(!*disabled, |ui| {
+                let mut on = *value;
+                if toggle_switch(ui, p, &mut on, label) {
+                    event = press_event(action_id);
+                }
+            });
+        }
+        PluginUiNode::Select {
+            label,
+            value,
+            display,
+            icon,
+            options,
+            disabled,
+        } => {
+            let current_label = select_display_text(value, display.as_deref(), options);
+            let resolved_icon = icon.as_deref().and_then(resolve_icon);
+            if options.is_empty() {
+                if !current_label.is_empty() || resolved_icon.is_some() {
+                    paint_composer_pill(
+                        ui,
+                        p,
+                        resolved_icon,
+                        current_label,
+                        label,
+                        "",
+                        *disabled,
+                    );
+                }
+            } else {
+                let mut picked_action: Option<String> = None;
+                ui.add_enabled_ui(!*disabled, |ui| {
+                    let style = SelectStyle {
+                        icon: resolved_icon,
+                        tooltip: label,
+                        max_text_width: 180.0,
+                        menu_width: 220.0,
+                        ..Default::default()
+                    };
+                    let first_aid = options.first().map_or("", |o| o.action_id.as_str());
+                    select(
+                        ui,
+                        p,
+                        ("aot_select", label.as_str(), first_aid),
+                        current_label,
+                        style,
+                        |ui| {
+                            for opt in options {
+                                let row = MenuRow {
+                                    label: &opt.label,
+                                    detail: &opt.detail,
+                                    selected: opt.value == *value,
+                                    ..Default::default()
+                                };
+                                if menu_row(ui, p, row).clicked() && opt.value != *value {
+                                    picked_action = Some(opt.action_id.clone());
+                                }
+                            }
+                        },
+                    );
+                });
+                if let Some(aid) = picked_action {
+                    event = press_event(&aid);
+                }
+            }
+        }
+        PluginUiNode::Pill {
+            icon,
+            label,
+            tooltip: tip,
+            action_id,
+            disabled,
+        } => {
+            let resolved_icon = icon.as_deref().and_then(resolve_icon);
+            event = paint_composer_pill(ui, p, resolved_icon, label, tip, action_id, *disabled);
+        }
+        PluginUiNode::Divider => {
+            hairline(ui, p);
+        }
+    }
+
+    if let Some(space) = style.and_then(|s| s.margin_bottom)
+        && space != 0.0
+    {
+        ui.add_space(space);
+    }
+    event
+}
+
+fn press_event(action_id: &str) -> Option<PluginUiEvent> {
+    (!action_id.is_empty()).then(|| PluginUiEvent::Press(action_id.to_owned()))
+}
+
+/// Paints a 28 px pill matching `pill_frame` in the composer status row.
+fn paint_composer_pill(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: Option<Icon>,
+    label: &str,
+    tip: &str,
+    action_id: &str,
+    disabled: bool,
+) -> Option<PluginUiEvent> {
+    const PAD: f32 = 10.0;
+    const GAP: f32 = 6.0;
+    let font = ui_font(Weight::Medium, 12.0);
+    let galley = cached_no_wrap_galley(ui.painter(), label, font, p.foreground);
+    let icon_w = if icon.is_some() { 14.0 } else { 0.0 };
+    let gap = if icon.is_some() && !label.is_empty() { GAP } else { 0.0 };
+    let width = (2.0 * PAD + icon_w + gap + galley.size().x).ceil();
+    let height = ui_row(CONTROL_HEIGHT);
+    let sense = if action_id.is_empty() || disabled {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let hot = !disabled && !action_id.is_empty() && (resp.hovered() || resp.has_focus());
+    let fill = if hot {
+        p.surface1.blend(hover_fill(p))
+    } else {
+        p.surface1
+    };
+    let radius = CornerRadius::same((rect.height() * 0.5).round() as u8);
+    ui.painter().rect(
+        rect,
+        radius,
+        fill,
+        Stroke::new(1.0, p.border_accent),
+        StrokeKind::Inside,
+    );
+    let fg = if hot { p.foreground } else { p.foreground_muted };
+    let cy = rect.center().y;
+    let mut x = rect.left() + PAD;
+    if let Some(ic) = icon {
+        paint_icon(ui, ic, Pos2::new(x + 7.0, cy), 14.0, fg);
+        x += 14.0 + gap;
+    }
+    if !label.is_empty() {
+        let top = (cy - galley.size().y * 0.5).round();
+        ui.painter().galley(Pos2::new(x.round(), top), galley, fg);
+    }
+    let clicked = !disabled && resp.clicked();
+    if !tip.is_empty() && tip != label {
+        tooltip(resp, p, tip, None);
+    }
+    clicked.then(|| press_event(action_id)).flatten()
+}
+
+fn input_event(resp: &egui::Response, input_id: &str, value: String) -> Option<PluginUiEvent> {
+    resp.changed().then(|| PluginUiEvent::InputChanged {
+        id: input_id.to_owned(),
+        value,
+    })
+}
+
+fn show_search_input(ui: &mut Ui, p: &Palette, input: &PluginUiNode) -> Option<PluginUiEvent> {
+    let PluginUiNode::Input {
+        input_id,
+        value,
+        placeholder,
+        editable,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let mut text = value.clone();
+    let width = ui.available_width();
+    let resp = ui
+        .add_enabled_ui(*editable, |ui| {
+            let id = ("aot_input", input_id);
+            search_field(ui, p, id, &mut text, placeholder, width)
+        })
+        .inner;
+    input_event(&resp, input_id, text)
+}
+
+/// Paints a box without content, such as the fill of a usage bar.
+fn paint_bar(ui: &mut Ui, style: Option<&PluginStyle>) {
+    let Some(s) = style else {
+        return;
+    };
+    let avail = ui.available_width();
+    let width = match s.width_percent {
+        Some(pct) => (avail * pct.clamp(0.0, 100.0) / 100.0).round(),
+        None => s.width.unwrap_or(avail),
+    };
+    let height = s.height.unwrap_or(6.0).max(1.0);
+    let radius = s.border_radius.unwrap_or(0.0).clamp(0.0, height * 0.5).round() as u8;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(0.0), height), Sense::hover());
+    let fill = css(s.background_color.as_deref()).unwrap_or(Color32::TRANSPARENT);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), fill);
+}
+
+/// Shows `position: "absolute"` children over `container_rect`.
+fn show_absolute_children(
+    ui: &mut Ui,
+    p: &Palette,
+    container_rect: Rect,
+    children: &[PluginUiNode],
+    event: &mut Option<PluginUiEvent>,
+) {
+    for (index, child) in children.iter().enumerate() {
+        if child.is_hidden() || !child.is_absolute() {
+            continue;
+        }
+        if child.is_only_boxes() {
+            paint_absolute_box(ui, p, container_rect, child);
+        } else if let Some(rect) = absolute_rect(ui, p, container_rect, child) {
+            let area = UiBuilder::new()
+                .id_salt(("aot_over", index))
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Center));
+            let shown = render_opaque_node(&mut ui.new_child(area), p, child, 0.0, rect.height());
+            if shown.is_some() {
+                *event = shown;
+            }
+        }
+    }
+}
+
+/// Where a node with content stands over `parent`. Without a width of its own it is as wide as
+/// that content, or as the largest child asks to be.
+fn absolute_rect(ui: &Ui, p: &Palette, parent: Rect, node: &PluginUiNode) -> Option<Rect> {
+    let s = node.style()?;
+    let natural = match node {
+        PluginUiNode::Vstack { children, .. } | PluginUiNode::Hstack { children, .. } => {
+            let row = matches!(node, PluginUiNode::Hstack { .. });
+            let gap = if row { row_gap(Some(s)) } else { stack_gap(Some(s), 0.0) };
+            let mut size = stack_size(ui, p, children, Some(s), gap, row, parent.width());
+            if !row {
+                let asked = children.iter().filter_map(|c| c.style()?.width);
+                size.x = asked.fold(size.x, f32::max);
+            }
+            size
+        }
+        _ => measure_node(ui, p, node, parent.width(), 0.0),
+    };
+    let sides = |start: Option<f32>, end: Option<f32>| Some((start?, end?));
+    let (x, width) = match sides(s.left, s.right) {
+        Some((left, right)) => (parent.left() + left, parent.width() - left - right),
+        None => {
+            let width = s.width.unwrap_or(natural.x).min(parent.width());
+            let x = match (s.left, s.right) {
+                (None, Some(right)) => parent.right() - right - width,
+                (left, _) => parent.left() + left.unwrap_or(0.0),
+            };
+            (x, width)
+        }
+    };
+    let (y, height) = match sides(s.top, s.bottom) {
+        Some((top, bottom)) => (parent.top() + top, parent.height() - top - bottom),
+        None => {
+            let height = s.height.unwrap_or(natural.y);
+            let y = match (s.top, s.bottom) {
+                (None, Some(bottom)) => parent.bottom() - bottom - height,
+                (top, _) => parent.top() + top.unwrap_or(0.0),
+            };
+            (y, height)
+        }
+    };
+    let size = Vec2::new(width.max(0.0).ceil(), height.max(0.0).round());
+    Some(Rect::from_min_size(Pos2::new(x.round(), y.round()), size))
+}
+
+fn paint_absolute_box(ui: &mut Ui, p: &Palette, parent: Rect, node: &PluginUiNode) {
+    let Some(s) = node.style() else {
+        return;
+    };
+    let margin_left = s.margin_left.unwrap_or(0.0);
+    let margin_top = s.margin_top.unwrap_or(0.0);
+    let width = if let Some(w) = s.width {
+        w
+    } else if let Some(pct) = s.width_percent {
+        (parent.width() * pct.clamp(0.0, 100.0) / 100.0).round()
+    } else if s.left.is_some() && s.right.is_some() {
+        (parent.width() - s.left.unwrap_or(0.0) - s.right.unwrap_or(0.0)).max(0.0)
+    } else {
+        parent.width()
+    };
+    let height = if let Some(h) = s.height {
+        h
+    } else if s.top.is_some() && s.bottom.is_some() {
+        (parent.height() - s.top.unwrap_or(0.0) - s.bottom.unwrap_or(0.0)).max(0.0)
+    } else {
+        parent.height()
+    };
+    let x = if let Some(pct) = s.left_percent {
+        parent.left() + parent.width() * (pct.clamp(0.0, 100.0) / 100.0) + margin_left
+    } else if let Some(l) = s.left {
+        parent.left() + l + margin_left
+    } else if let Some(r) = s.right {
+        parent.right() - r - width + margin_left
+    } else {
+        parent.left() + margin_left
+    };
+    let y = if let Some(t) = s.top {
+        parent.top() + t + margin_top
+    } else if let Some(b) = s.bottom {
+        parent.bottom() - b - height + margin_top
+    } else {
+        parent.top() + margin_top
+    };
+    let rect = Rect::from_min_size(
+        Pos2::new(x.round(), y.round()),
+        Vec2::new(width.max(0.0).round(), height.max(0.0).round()),
+    );
+    let opacity = s.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+    let fill = css(s.background_color.as_deref())
+        .map(|c| c.gamma_multiply(opacity))
+        .unwrap_or(Color32::TRANSPARENT);
+    let border_w = box_stroke_width(s);
+    let stroke = if border_w > 0.0 {
+        let color = css(s.border_color.as_deref())
+            .unwrap_or(p.border)
+            .gamma_multiply(opacity);
+        Stroke::new(border_w, color)
+    } else {
+        Stroke::NONE
+    };
+    if fill.a() > 0 || border_w > 0.0 {
+        let radius = s.corners(rect.width().min(rect.height()) * 0.5);
+        ui.painter()
+            .rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    }
+    if let PluginUiNode::Vstack { children, .. } | PluginUiNode::Hstack { children, .. } = node {
+        for child in children.iter().filter(|c| !c.is_hidden() && c.is_absolute()) {
+            paint_absolute_box(ui, p, rect, child);
+        }
+    }
+}
+
+/// Shows the content of a stack in its background, border and padding, returning its outer rect.
+/// `height` is the least height of the content.
+fn in_box(
+    ui: &mut Ui,
+    p: &Palette,
+    style: Option<&PluginStyle>,
+    height: f32,
+    content: impl FnOnce(&mut Ui),
+) -> Rect {
+    let Some(s) = style else {
+        return ui.scope(content).response.rect;
+    };
+    let avail = ui.available_width();
+    let width = s
+        .width
+        .or(s.width_percent.map(|pct| avail * pct.clamp(0.0, 100.0) / 100.0));
+    if !s.has_box() && !s.has_padding() && width.is_none() && height == 0.0 {
+        return ui.scope(content).response.rect;
+    }
+    let border = box_stroke_width(s);
+    let stroke = if border > 0.0 {
+        Stroke::new(border, css(s.border_color.as_deref()).unwrap_or(p.border))
+    } else {
+        Stroke::NONE
+    };
+    let edges = box_edges(style);
+    let inner_max_w = (width.unwrap_or(avail).min(avail) - edges.x).max(1.0).floor();
+    let rect = egui::Frame::new()
+        .fill(css(s.background_color.as_deref()).unwrap_or(Color32::TRANSPARENT))
+        .stroke(stroke)
+        .corner_radius(s.corners(24.0))
+        .inner_margin(s.margin_box())
+        .show(ui, |ui| {
+            ui.set_max_width(inner_max_w);
+            if width.is_some() {
+                ui.set_width(inner_max_w);
+            }
+            ui.set_min_height(height.ceil());
+            content(ui);
+        })
+        .response
+        .rect;
+    if s.border_top_width.unwrap_or(0.0) > 0.0 {
+        let color = css(s.border_top_color.as_deref().or(s.border_color.as_deref()))
+            .unwrap_or(p.border);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.top() + 0.5,
+            Stroke::new(1.0, color),
+        );
+    }
+    if s.border_bottom_width.unwrap_or(0.0) > 0.0 {
+        let color = css(s
+            .border_bottom_color
+            .as_deref()
+            .or(s.border_color.as_deref()))
+            .unwrap_or(p.border);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, color),
+        );
+    }
+    rect
+}
+
+fn render_stack(
+    ui: &mut Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+    gap: f32,
+    min_h: f32,
+    event: &mut Option<PluginUiEvent>,
+) {
+    let flow: Vec<&PluginUiNode> = children
+        .iter()
+        .filter(|c| !c.is_hidden() && !c.is_absolute())
+        .collect();
+    let align = match style.and_then(|s| s.align_items.as_deref()) {
+        Some("center") => Align::Center,
+        Some("flex-end") => Align::Max,
+        _ => Align::Min,
+    };
+    let width = ui.available_width();
+    let content: f32 = flow
+        .iter()
+        .map(|c| node_size(ui, p, c, width, gap).y)
+        .sum::<f32>()
+        + gap * flow.len().saturating_sub(1) as f32;
+    if flow.is_empty() && min_h > 0.0 {
+        ui.allocate_exact_size(Vec2::new(width, min_h), Sense::hover());
+        return;
+    }
+    // A box taller than its content, such as an avatar with a letter or card with a pinned footer.
+    let slack = (min_h - content).max(0.0);
+    let growth: f32 = flow.iter().map(|c| c.growth()).sum();
+    let free = if growth > 0.0 { 0.0 } else { slack };
+    let push_bottom = flow
+        .iter()
+        .position(|c| c.style().is_some_and(|s| s.margin_top_auto))
+        .filter(|_| free > 0.0);
+    ui.with_layout(Layout::top_down(align), |ui| {
+        if push_bottom.is_none()
+            && style.and_then(|s| s.justify_content.as_deref()) == Some("center")
+        {
+            ui.add_space((free * 0.5).round());
+        }
+        for (index, child) in flow.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(gap.round());
+            }
+            if push_bottom == Some(index) {
+                ui.add_space(free.round());
+            }
+            let share = if slack > 0.0 && growth > 0.0 {
+                (slack * child.growth() / growth).floor()
+            } else {
+                0.0
+            };
+            let least = if share > 0.0 && child.is_stack() {
+                node_size(ui, p, child, width, gap).y + share
+            } else {
+                0.0
+            };
+            let shown = match child.side_margins() {
+                (0.0, 0.0) => render_node(ui, p, child, gap, least),
+                (left, right) => {
+                    let mut area = ui.available_rect_before_wrap();
+                    area.min.x += left;
+                    area.max.x -= right;
+                    let mut inner = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt(index)
+                            .max_rect(area)
+                            .layout(*ui.layout()),
+                    );
+                    let shown = render_node(&mut inner, p, child, gap, least);
+                    ui.allocate_space(Vec2::new(width, inner.min_rect().height()));
+                    shown
+                }
+            };
+            if shown.is_some() {
+                *event = shown;
+            }
+            if least == 0.0 && share > 0.0 {
+                ui.add_space(share);
+            }
+        }
+    });
+}
+
+/// Shows a child of a row between its margins. `size` is its size with them.
+fn render_row_item(
+    ui: &mut Ui,
+    p: &Palette,
+    child: &PluginUiNode,
+    size: Vec2,
+    least: f32,
+) -> Option<PluginUiEvent> {
+    let (left, right) = child.side_margins();
+    if left < 0.0 || right < 0.0 {
+        // What hangs over the edge must not widen the row.
+        let (_, area) = ui.allocate_space(size);
+        let width = size.x - left - right;
+        let area = Rect::from_min_size(area.min + Vec2::new(left, 0.0), Vec2::new(width, size.y));
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(area).layout(*ui.layout()));
+        return render_node(&mut inner, p, child, 0.0, least);
+    }
+    ui.add_space(left);
+    let bounded = child.flex_weight() > 0.0
+        || child.is_stack() && child.is_spacer().is_none()
+        || child
+            .style()
+            .is_some_and(|s| s.width.is_some() || s.width_percent.is_some());
+    let shown = if bounded {
+        let size = Vec2::new((size.x - left - right).max(1.0), size.y);
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.set_width(size.x);
+            render_node(ui, p, child, 0.0, least)
+        })
+        .inner
+    } else {
+        render_node(ui, p, child, 0.0, least)
+    };
+    ui.add_space(right);
+    shown
+}
+
+fn render_row(
+    ui: &mut Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+    gap: f32,
+    min_h: f32,
+    event: &mut Option<PluginUiEvent>,
+) {
+    let flow: Vec<&PluginUiNode> = children
+        .iter()
+        .filter(|c| !c.is_hidden() && !c.is_absolute())
+        .collect();
+    if flow.is_empty() {
+        if min_h > 0.0 {
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), min_h), Sense::hover());
+        }
+        return;
+    }
+    let avail = ui.available_width();
+    let widths = row_widths_slice(ui, p, &flow, gap, avail);
+    let sizes: Vec<Vec2> = flow
+        .iter()
+        .zip(&widths)
+        .map(|(c, w)| Vec2::new(*w, node_size(ui, p, c, *w, 0.0).y))
+        .collect();
+    let content = widths.iter().sum::<f32>() + gap * flow.len().saturating_sub(1) as f32;
+    let free = avail - content;
+    let explicit_wrap = style.and_then(|s| s.flex_wrap.as_deref()) == Some("wrap");
+    let has_flex = flow.iter().any(|c| c.flex_weight() > 0.0);
+    let wraps = free < -2.0 && (explicit_wrap || !has_flex);
+    let align = match style.and_then(|s| s.align_items.as_deref()) {
+        Some("flex-start") => Align::Min,
+        Some("flex-end") => Align::Max,
+        Some("center") => Align::Center,
+        _ if explicit_wrap => Align::Min,
+        _ => Align::Center,
+    };
+    let stretch = style
+        .and_then(|s| s.align_items.as_deref())
+        .is_none_or(|a| a == "stretch");
+    let least = |child: &PluginUiNode, line: f32| {
+        if stretch && child.is_card() { line } else { 0.0 }
+    };
+
+    if wraps {
+        let vgap = style.and_then(|s| s.row_gap.or(s.gap)).unwrap_or(gap);
+        let mut lines: Vec<Vec<usize>> = Vec::new();
+        let mut cur_line: Vec<usize> = Vec::new();
+        let mut cur_w = 0.0f32;
+        for (idx, w) in widths.iter().copied().enumerate() {
+            let needed = if cur_line.is_empty() { w } else { gap + w };
+            if !cur_line.is_empty() && cur_w + needed > avail + 0.5 {
+                lines.push(std::mem::take(&mut cur_line));
+                cur_w = 0.0;
+            }
+            cur_w += if cur_line.is_empty() { w } else { gap + w };
+            cur_line.push(idx);
+        }
+        if !cur_line.is_empty() {
+            lines.push(cur_line);
+        }
+        for (line_idx, line) in lines.iter().enumerate() {
+            if line_idx > 0 {
+                ui.add_space(vgap);
+            }
+            let line_h = line
+                .iter()
+                .map(|&i| sizes[i].y)
+                .fold(0.0f32, f32::max)
+                .ceil();
+            ui.allocate_ui_with_layout(
+                Vec2::new(avail, line_h),
+                Layout::left_to_right(align),
+                |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    for (pos, &i) in line.iter().enumerate() {
+                        if pos > 0 {
+                            ui.add_space(gap);
+                        }
+                        let size = Vec2::new(sizes[i].x, line_h);
+                        let least = least(flow[i], line_h);
+                        let shown = render_row_item(ui, p, flow[i], size, least);
+                        if shown.is_some() {
+                            *event = shown;
+                        }
+                    }
+                },
+            );
+        }
+        return;
+    }
+
+    let height = sizes
+        .iter()
+        .map(|size| size.y)
+        .fold(min_h, f32::max)
+        .ceil();
+    let push = flow
+        .iter()
+        .position(|c| c.margin_left_auto())
+        .filter(|_| free > 0.0);
+    let (lead, between) = match style.and_then(|s| s.justify_content.as_deref()) {
+        _ if free <= 0.0 || push.is_some() => (0.0, 0.0),
+        Some("center") => ((free * 0.5).round(), 0.0),
+        Some("flex-end") => (free.round(), 0.0),
+        Some("space-between") if flow.len() > 1 => {
+            (0.0, (free / (flow.len() - 1) as f32).floor())
+        }
+        _ => (0.0, 0.0),
+    };
+    let spread = push.is_some() || lead > 0.0 || between > 0.0;
+    let layout = Layout::left_to_right(align);
+    let width = if spread { avail } else { content.min(avail) };
+    ui.allocate_ui_with_layout(Vec2::new(width, height), layout, |ui| {
+        ui.add_space(lead);
+        for (index, (child, size)) in flow.iter().zip(&sizes).enumerate() {
+            if index > 0 {
+                ui.add_space(gap + between);
+            }
+            if push == Some(index) {
+                ui.add_space(free);
+            }
+            let shown = render_row_item(ui, p, child, *size, least(child, height));
+            if shown.is_some() {
+                *event = shown;
+            }
+        }
+    });
+}
+
+fn render_pressable(
+    ui: &mut Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+    tip: &str,
+    action_id: &str,
+) -> Option<PluginUiEvent> {
+    if let Some((icon, color)) = lone_icon(children) {
+        let button = IconButton::new(icon, tip);
+        let button = if color == Some(opaque(p, p.status_danger)) {
+            button.danger()
+        } else {
+            button
+        };
+        return button
+            .show(ui, p)
+            .clicked()
+            .then(|| press_event(action_id))
+            .flatten();
+    }
+    if is_row_button(p, children, style) {
+        return render_row_button(ui, p, children, style, tip, action_id);
+    }
+    let resp = if let Some((kind, icon, label)) = app_button(p, children, style) {
+        let button = TextButton::new(kind, label);
+        match icon {
+            Some(icon) => button.icon(icon),
+            None => button,
+        }
+        .show(ui, p)
+    } else {
+        paint_own_button(ui, p, children, style)
+    };
+    let clicked = resp.clicked();
+    if !tip.is_empty() && !tip.eq_ignore_ascii_case(plain_text_of(children).trim()) {
+        tooltip(resp, p, tip, None);
+    }
+    clicked.then(|| press_event(action_id)).flatten()
+}
+
+/// A row that is one big button, such as the head of a card that folds.
+fn render_row_button(
+    ui: &mut Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+    label: &str,
+    action_id: &str,
+) -> Option<PluginUiEvent> {
+    let mut inner = None;
+    let resp = ui
+        .scope_builder(
+            UiBuilder::new()
+                .id_salt(("aot_row", action_id))
+                .sense(Sense::click()),
+            |ui| {
+                let fill = ui.painter().add(egui::Shape::Noop);
+                let resp = ui.response();
+                let rect = egui::Frame::new()
+                    .inner_margin(style.map_or(Margin::ZERO, PluginStyle::margin_box))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let height = box_inner_height(style, children, 0.0);
+                        if is_row(style) {
+                            let gap = row_gap(style);
+                            render_row(ui, p, children, style, gap, height, &mut inner);
+                        } else {
+                            let gap = stack_gap(style, 0.0);
+                            render_stack(ui, p, children, style, gap, height, &mut inner);
+                        }
+                    })
+                    .response
+                    .rect;
+                if ui.is_enabled() && (resp.contains_pointer() || resp.has_focus()) {
+                    // Clear of the border and corners of the card around it.
+                    let rect = rect.shrink(4.0);
+                    ui.painter().set(
+                        fill,
+                        egui::Shape::rect_filled(rect, CornerRadius::same(6), hover_fill(p)),
+                    );
+                }
+            },
+        )
+        .response;
+    let label = if label.is_empty() {
+        plain_text_of(children)
+    } else {
+        label.to_owned()
+    };
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    if inner.is_some() {
+        return inner;
+    }
+    resp.clicked().then(|| press_event(action_id)).flatten()
+}
+
+/// A button in colours that the app has no button for.
+fn paint_own_button(
+    ui: &mut Ui,
+    p: &Palette,
+    children: &[PluginUiNode],
+    style: Option<&PluginStyle>,
+) -> egui::Response {
+    let pad = style
+        .and_then(|s| s.padding_left.or(s.padding_right))
+        .map_or(12.0, |v| v.clamp(6.0, 16.0));
+    let gap = row_gap(style);
+    let content = row_content_width(ui, p, children, gap);
+    let height = style
+        .and_then(|s| s.height.or(s.min_height))
+        .map_or_else(|| ui_row(CONTROL_HEIGHT), |h| ui_row(h.clamp(24.0, CONTROL_HEIGHT)));
+    let size = Vec2::new((content + 2.0 * pad).ceil(), height);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let radius = CornerRadius::same(
+        style
+            .and_then(|s| s.border_radius)
+            .map_or(6, |r| r.clamp(0.0, 12.0).round() as u8),
+    );
+    let base = css(style.and_then(|s| s.background_color.as_deref()))
+        .unwrap_or(Color32::TRANSPARENT);
+    let border = style
+        .filter(|s| box_stroke_width(s) > 0.0)
+        .map_or(Stroke::NONE, |s| {
+            Stroke::new(1.0, css(s.border_color.as_deref()).unwrap_or(p.border))
+        });
+    ui.painter()
+        .rect(rect, radius, base, border, StrokeKind::Inside);
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, radius, hover_fill(p));
+    }
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(pad, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    for (index, child) in children.iter().enumerate() {
+        if index > 0 {
+            row.add_space(gap);
+        }
+        render_node(&mut row, p, child, 0.0, 0.0);
+    }
+    resp.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, true, plain_text_of(children))
+    });
+    resp
+}
+
+/// The JSON with everything beyond ASCII escaped. A plugin reads the bytes of its input as Latin-1.
+#[cfg(target_os = "linux")]
+fn ascii_json(json: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+type EvalFn = unsafe extern "C" fn(*const c_char, *mut *mut c_char, *mut usize) -> c_int;
+#[cfg(target_os = "linux")]
+type FreeFn = unsafe extern "C" fn(*mut c_char);
+
+/// A Porffor-precompiled plugin shared library loaded into the process via `dlopen`.
+#[cfg(target_os = "linux")]
+pub struct AotPlugin {
+    handle: *mut c_void,
+    eval_fn: EvalFn,
+    free_fn: FreeFn,
+}
+
+// SAFETY: the library keeps its state in globals of its own, and only the plugin thread runs it.
+#[cfg(target_os = "linux")]
+unsafe impl Send for AotPlugin {}
+#[cfg(target_os = "linux")]
+unsafe impl Sync for AotPlugin {}
+
+#[cfg(target_os = "linux")]
+impl AotPlugin {
+    pub fn load(so_path: &Path) -> Result<Self, String> {
+        let c_path = CString::new(so_path.to_string_lossy().as_bytes())
+            .map_err(|_| "invalid library path".to_owned())?;
+        // RTLD_LOCAL keeps each plugin's symbols isolated from other loaded plugins.
+        let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            return Err(last_dlerror(so_path, "dlopen failed"));
+        }
+        let eval_sym = unsafe { libc::dlsym(handle, c"paseo_plugin_eval".as_ptr()) };
+        if eval_sym.is_null() {
+            let err = last_dlerror(so_path, "missing symbol paseo_plugin_eval");
+            unsafe { libc::dlclose(handle) };
+            return Err(err);
+        }
+        let free_sym = unsafe { libc::dlsym(handle, c"paseo_plugin_free".as_ptr()) };
+        if free_sym.is_null() {
+            let err = last_dlerror(so_path, "missing symbol paseo_plugin_free");
+            unsafe { libc::dlclose(handle) };
+            return Err(err);
+        }
+        let eval_fn: EvalFn = unsafe { std::mem::transmute(eval_sym) };
+        let free_fn: FreeFn = unsafe { std::mem::transmute(free_sym) };
+        Ok(Self {
+            handle,
+            eval_fn,
+            free_fn,
+        })
+    }
+
+    pub fn eval_raw(&self, input_json: &str) -> Result<String, String> {
+        let c_in = CString::new(ascii_json(input_json)).map_err(|_| "NUL byte in input JSON".to_owned())?;
+        let mut out_ptr: *mut c_char = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+        let rc = unsafe { (self.eval_fn)(c_in.as_ptr(), &mut out_ptr, &mut out_len) };
+        if rc != 0 {
+            if !out_ptr.is_null() {
+                unsafe { (self.free_fn)(out_ptr) };
+            }
+            return Err(format!("paseo_plugin_eval returned {rc}"));
+        }
+        if out_ptr.is_null() {
+            return Ok(String::new());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(out_ptr.cast::<u8>(), out_len) };
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        unsafe { (self.free_fn)(out_ptr) };
+        Ok(text)
+    }
+
+    pub fn eval(&self, input_json: &str) -> Result<AotPluginOutput, String> {
+        let raw = self.eval_raw(input_json)?;
+        let line = raw
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+            .unwrap_or(raw.trim());
+        serde_json::from_str(line).map_err(|e| format!("invalid plugin output JSON: {e}: {line}"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for AotPlugin {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { libc::dlclose(self.handle) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn last_dlerror(so_path: &Path, fallback: &str) -> String {
+    let ptr = unsafe { libc::dlerror() };
+    if ptr.is_null() {
+        return fallback.to_owned();
+    }
+    let message = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
+    // It starts with the path, which would take the room of the reason.
+    message
+        .strip_prefix(&*so_path.to_string_lossy())
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(&message)
+        .to_owned()
+}
+
+/// Lifecycle state of an AOT-compiled plugin inside [`AotPluginHost`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AotLoadStatus {
+    Idle,
+    Compiling,
+    Loaded,
+    Failed(String),
+}
+
+/// Read-only status snapshot for rendering plugin cards in Settings → Plugins.
+#[derive(Clone, Debug)]
+pub struct AotPluginStatusView {
+    pub plugin_id: String,
+    pub status: AotLoadStatus,
+    pub so_path: Option<PathBuf>,
+    pub screen_count: usize,
+    pub composer_count: usize,
+    pub command_count: usize,
+    pub theme_count: usize,
+    pub first_screen_id: Option<String>,
+    pub settings_screen_id: Option<String>,
+}
+
+struct AotPluginEntry {
+    #[cfg(target_os = "linux")]
+    plugin: Option<Arc<AotPlugin>>,
+    so_path: Option<PathBuf>,
+    status: AotLoadStatus,
+    output: Option<Arc<AotPluginOutput>>,
+    /// Counts the libraries, so that a late result of an earlier one is dropped.
+    epoch: u64,
+    /// The input that the plugin last ran with, or runs with now.
+    last_input_hash: u64,
+    /// Runs that the plugin thread still owes.
+    running: usize,
+    /// Whether the next run starts without a rest.
+    hurry: bool,
+    /// When a timer of the plugin is due.
+    wake: Option<Instant>,
+    last_run: Option<Instant>,
+    /// How long the last run took.
+    cost: Duration,
+    /// Typed texts that the output does not show yet.
+    typed: BTreeMap<String, String>,
+    cached_checked: bool,
+}
+
+impl Default for AotPluginEntry {
+    fn default() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            plugin: None,
+            so_path: None,
+            status: AotLoadStatus::Idle,
+            output: None,
+            epoch: 0,
+            last_input_hash: 0,
+            running: 0,
+            hurry: false,
+            wake: None,
+            last_run: None,
+            cost: Duration::ZERO,
+            typed: BTreeMap::new(),
+            cached_checked: false,
+        }
+    }
+}
+
+impl AotPluginEntry {
+    /// Forgets the library and what it still runs, but keeps the last output for its title.
+    fn drop_library(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.plugin = None;
+        }
+        self.epoch += 1;
+        self.last_input_hash = 0;
+        self.running = 0;
+        self.wake = None;
+        self.last_run = None;
+        self.typed.clear();
+    }
+
+    /// Shows what the user typed until the plugin has run with it.
+    fn show_typed(&mut self) {
+        let Some(output) = self.output.as_mut().map(Arc::make_mut) else {
+            return;
+        };
+        let shown = output.screens.iter_mut().chain(&mut output.composer_items);
+        for screen in shown {
+            for (id, text) in &self.typed {
+                screen.tree.type_into(id, text);
+            }
+        }
+    }
+
+    /// How long the plugin rests between runs, so that a slow one takes little of a core.
+    fn rest(&self) -> Duration {
+        (self.cost * 20).clamp(MIN_REST, MAX_REST)
+    }
+}
+
+const MIN_REST: Duration = Duration::from_millis(250);
+const MAX_REST: Duration = Duration::from_secs(3);
+/// The stack of the plugin thread. Porffor recurses deeply for large plugins.
+#[cfg(target_os = "linux")]
+const PLUGIN_STACK: usize = 64 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+struct RunJob {
+    plugin_id: String,
+    epoch: u64,
+    plugin: Arc<AotPlugin>,
+    input: Arc<str>,
+    ctx: egui::Context,
+}
+
+struct RunResult {
+    plugin_id: String,
+    epoch: u64,
+    cost: Duration,
+    output: Result<AotPluginOutput, String>,
+}
+
+struct CompileResult {
+    plugin_id: String,
+    result: Result<PathBuf, String>,
+}
+
+/// Manages background Porffor `.tsx` -> `.so` compilation and loaded `dlopen` plugin instances.
+pub struct AotPluginHost {
+    entries: BTreeMap<String, AotPluginEntry>,
+    compile_tx: Sender<CompileResult>,
+    compile_rx: Receiver<CompileResult>,
+    build_seq: u64,
+    /// To the plugin thread, which starts with the first run.
+    #[cfg(target_os = "linux")]
+    job_tx: Option<Sender<RunJob>>,
+    #[cfg(target_os = "linux")]
+    runner: Option<std::thread::JoinHandle<()>>,
+    done_tx: Sender<RunResult>,
+    done_rx: Receiver<RunResult>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for AotPluginHost {
+    /// Lets a run end, as the process must not unload a library in the middle of one.
+    fn drop(&mut self) {
+        self.job_tx = None;
+        let started = Instant::now();
+        while self.runner.as_ref().is_some_and(|thread| !thread.is_finished())
+            && started.elapsed() < Duration::from_secs(1)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Default for AotPluginHost {
+    fn default() -> Self {
+        let (compile_tx, compile_rx) = crossbeam_channel::unbounded();
+        let (done_tx, done_rx) = crossbeam_channel::unbounded();
+        Self {
+            entries: BTreeMap::new(),
+            compile_tx,
+            compile_rx,
+            build_seq: 0,
+            #[cfg(target_os = "linux")]
+            job_tx: None,
+            #[cfg(target_os = "linux")]
+            runner: None,
+            done_tx,
+            done_rx,
+        }
+    }
+}
+
+/// Locates a plugin's client entrypoint (`index.client.tsx`/`.ts`/`.jsx`/`.js`).
+pub fn find_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
+    for name in [
+        "index.client.tsx",
+        "index.client.ts",
+        "index.client.jsx",
+        "index.client.js",
+    ] {
+        let candidate = plugin_dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Locates `scripts/build-porffor-plugin-so.mjs`.
+pub fn find_compiler_script() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("TPUI_PLUGIN_COMPILER") {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let manifest_rel = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/build-porffor-plugin-so.mjs");
+    if manifest_rel.is_file() {
+        return Some(manifest_rel);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let rel = cwd.join("scripts/build-porffor-plugin-so.mjs");
+        if rel.is_file() {
+            return Some(rel);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
+            let rel = ancestor.join("scripts/build-porffor-plugin-so.mjs");
+            if rel.is_file() {
+                return Some(rel);
+            }
+        }
+    }
+    None
+}
+
+fn sanitize_id(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn newest_cached_so(cache_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
+    let safe = sanitize_id(plugin_id);
+    let prefix = format!("{safe}-");
+    let exact = format!("{safe}.so");
+    let entries = std::fs::read_dir(cache_dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".so") || !(name == exact || name.starts_with(&prefix)) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(best_t, _)| mtime > *best_t) {
+            best = Some((mtime, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn is_so_older_than_compiler(so_path: &Path) -> bool {
+    let Some(script) = find_compiler_script() else {
+        return false;
+    };
+    let Ok(so_t) = std::fs::metadata(so_path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let Ok(script_t) = std::fs::metadata(script).and_then(|m| m.modified()) else {
+        return false;
+    };
+    so_t < script_t
+}
+
+fn cleanup_old_so_files(cache_dir: &Path, plugin_id: &str, keep: &Path) {
+    let safe = sanitize_id(plugin_id);
+    let prefix = format!("{safe}-");
+    let exact = format!("{safe}.so");
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.ends_with(".so") && (name == exact || name.starts_with(&prefix)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl AotPluginHost {
+    pub fn status_views(&self) -> Vec<AotPluginStatusView> {
+        self.entries
+            .iter()
+            .map(|(plugin_id, entry)| {
+                let out = entry.output.as_deref();
+                AotPluginStatusView {
+                    plugin_id: plugin_id.clone(),
+                    status: entry.status.clone(),
+                    so_path: entry.so_path.clone(),
+                    screen_count: out.map_or(0, |o| o.screens.len()),
+                    composer_count: out.map_or(0, |o| o.composer_items.len()),
+                    command_count: out.map_or(0, |o| o.commands.len()),
+                    theme_count: out.map_or(0, |o| o.themes.len()),
+                    first_screen_id: out.and_then(|o| {
+                        o.screens
+                            .iter()
+                            .find(|s| !s.is_settings)
+                            .or_else(|| o.screens.first())
+                            .map(|s| s.id.clone())
+                    }),
+                    settings_screen_id: out.and_then(|o| {
+                        o.screens
+                            .iter()
+                            .find(|s| s.is_settings)
+                            .map(|s| s.id.clone())
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    pub fn loaded_outputs(&self) -> impl Iterator<Item = (&str, &AotPluginOutput)> {
+        self.entries.iter().filter_map(|(id, entry)| {
+            (entry.status == AotLoadStatus::Loaded)
+                .then(|| entry.output.as_deref().map(|o| (id.as_str(), o)))
+                .flatten()
+        })
+    }
+
+    pub fn any_loaded(&self) -> bool {
+        self.entries.values().any(|entry| entry.status == AotLoadStatus::Loaded)
+    }
+
+    pub fn output_for(&self, plugin_id: &str) -> Option<&Arc<AotPluginOutput>> {
+        self.entries
+            .get(plugin_id)
+            .and_then(|e| (e.status == AotLoadStatus::Loaded).then_some(e.output.as_ref()).flatten())
+    }
+
+    /// The title that a screen had when the plugin last ran, for while it compiles again.
+    pub fn last_title(&self, plugin_id: &str, screen_id: &str) -> Option<&str> {
+        let output = self.entries.get(plugin_id)?.output.as_ref()?;
+        let screen = output.screens.iter().find(|s| s.id == screen_id)?;
+        Some(screen.title.as_str()).filter(|title| !title.is_empty())
+    }
+
+    pub fn is_loaded(&self, plugin_id: &str) -> bool {
+        self.entries
+            .get(plugin_id)
+            .is_some_and(|e| e.status == AotLoadStatus::Loaded)
+    }
+
+    pub fn status(&self, plugin_id: &str) -> &AotLoadStatus {
+        self.entries
+            .get(plugin_id)
+            .map_or(&AotLoadStatus::Idle, |entry| &entry.status)
+    }
+
+    pub fn all_themes(&self) -> Vec<(String, AotPluginTheme)> {
+        self.loaded_outputs()
+            .flat_map(|(pid, out)| {
+                out.themes
+                    .iter()
+                    .cloned()
+                    .map(move |t| (pid.to_owned(), t))
+            })
+            .collect()
+    }
+
+    /// Attempts to load a previously compiled `.so` from the cache directory once per plugin.
+    /// Returns `true` if a stale `.so` (older than the compiler script) was found and needs recompile.
+    pub fn try_load_cached(&mut self, plugin_id: &str) -> bool {
+        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
+        if entry.cached_checked || entry.status == AotLoadStatus::Compiling || entry.status == AotLoadStatus::Loaded {
+            return false;
+        }
+        entry.cached_checked = true;
+        let cache_dir = AppConfig::aot_cache_dir();
+        let Some(so_path) = newest_cached_so(&cache_dir, plugin_id) else {
+            return false;
+        };
+        if is_so_older_than_compiler(&so_path) {
+            return true;
+        }
+        let _ = self.load_so(plugin_id, so_path);
+        false
+    }
+
+    fn load_so(&mut self, plugin_id: &str, so_path: PathBuf) -> Result<(), String> {
+        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
+        #[cfg(target_os = "linux")]
+        {
+            entry.drop_library();
+            match AotPlugin::load(&so_path) {
+                Ok(plugin) => {
+                    entry.plugin = Some(Arc::new(plugin));
+                    entry.so_path = Some(so_path);
+                    entry.status = AotLoadStatus::Loaded;
+                    entry.output = None;
+                    Ok(())
+                }
+                Err(err) => {
+                    entry.status = AotLoadStatus::Failed(err.clone());
+                    entry.output = None;
+                    Err(err)
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = so_path;
+            let err = "compiled plugins only load on Linux".to_owned();
+            entry.status = AotLoadStatus::Failed(err.clone());
+            Err(err)
+        }
+    }
+
+    /// Spawns a background compilation of a plugin's real client `.tsx`/`.ts` file via Porffor.
+    pub fn start_compile(
+        &mut self,
+        plugin_id: String,
+        plugin_dir: PathBuf,
+        ctx: egui::Context,
+    ) -> Result<(), String> {
+        let Some(entry_path) = find_client_entry(&plugin_dir) else {
+            let err = format!(
+                "{} has no index.client.tsx or index.client.ts",
+                plugin_dir.display()
+            );
+            let entry = self.entries.entry(plugin_id).or_default();
+            entry.status = AotLoadStatus::Failed(err.clone());
+            return Err(err);
+        };
+        let Some(script) = find_compiler_script() else {
+            let err = "scripts/build-porffor-plugin-so.mjs was not found".to_owned();
+            let entry = self.entries.entry(plugin_id).or_default();
+            entry.status = AotLoadStatus::Failed(err.clone());
+            return Err(err);
+        };
+        let cache_dir = AppConfig::aot_cache_dir();
+        if let Err(e) = std::fs::create_dir_all(&cache_dir) {
+            let err = format!("{} could not be created: {e}", cache_dir.display());
+            let entry = self.entries.entry(plugin_id).or_default();
+            entry.status = AotLoadStatus::Failed(err.clone());
+            return Err(err);
+        }
+
+        // Drop old handle before building so we never overwrite or reuse a stale dlopen mapping.
+        let entry = self.entries.entry(plugin_id.clone()).or_default();
+        entry.drop_library();
+        entry.status = AotLoadStatus::Compiling;
+        entry.cached_checked = true;
+
+        self.build_seq = self.build_seq.wrapping_add(1);
+        let stamp = jiff::Timestamp::now().as_millisecond();
+        let out_name = format!("{}-{}-{}.so", sanitize_id(&plugin_id), stamp, self.build_seq);
+        let out_path = cache_dir.join(out_name);
+        let tx = self.compile_tx.clone();
+        let id = plugin_id.clone();
+
+        std::thread::Builder::new()
+            .name(format!("aot-build-{plugin_id}"))
+            .spawn(move || {
+                crate::perf::lower_worker_thread_priority();
+                let output = Command::new("node")
+                    .arg(&script)
+                    .arg(&entry_path)
+                    .arg(&out_path)
+                    .output();
+                let result = match output {
+                    Ok(out) if out.status.success() && out_path.is_file() => Ok(out_path),
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let detail = stderr
+                            .lines()
+                            .chain(stdout.lines())
+                            .find(|l| !l.trim().is_empty() && !l.starts_with("(node:"))
+                            .unwrap_or("the compiler gave no reason")
+                            .trim()
+                            .to_owned();
+                        let _ = std::fs::remove_file(&out_path);
+                        Err(detail)
+                    }
+                    Err(e) => Err(format!("node did not start: {e}")),
+                };
+                let _ = tx.send(CompileResult {
+                    plugin_id: id,
+                    result,
+                });
+                ctx.request_repaint();
+            })
+            .map_err(|e| format!("the build thread did not start: {e}"))?;
+
+        Ok(())
+    }
+
+    /// Drains finished background compilations and `dlopen`s any newly built `.so`.
+    pub fn poll_compiles(&mut self) -> Vec<(String, Result<(), String>)> {
+        let mut results = Vec::new();
+        let cache_dir = AppConfig::aot_cache_dir();
+        while let Ok(done) = self.compile_rx.try_recv() {
+            match done.result {
+                Ok(so_path) => {
+                    cleanup_old_so_files(&cache_dir, &done.plugin_id, &so_path);
+                    let res = self.load_so(&done.plugin_id, so_path);
+                    results.push((done.plugin_id, res));
+                }
+                Err(err) => {
+                    let entry = self.entries.entry(done.plugin_id.clone()).or_default();
+                    entry.status = AotLoadStatus::Failed(err.clone());
+                    results.push((done.plugin_id, Err(err)));
+                }
+            }
+        }
+        results
+    }
+
+    /// Runs the loaded plugins that have not seen `input` yet or have a timer due, each once it has
+    /// rested, or at once when `urgent`. `open` is the plugin with a page on screen. Returns when to
+    /// call again.
+    pub fn run_due(
+        &mut self,
+        input: &Arc<str>,
+        urgent: bool,
+        open: Option<&str>,
+        ctx: &egui::Context,
+    ) -> Option<Duration> {
+        /// The rest before a timer that nobody waits for.
+        const HIDDEN_REST: Duration = Duration::from_secs(5);
+        let hash = hash_str(input);
+        let mut next: Option<Duration> = None;
+        let mut due = Vec::new();
+        for (plugin_id, entry) in &mut self.entries {
+            if entry.status != AotLoadStatus::Loaded {
+                continue;
+            }
+            let news = entry.last_input_hash != hash;
+            entry.hurry |= urgent && news;
+            // Its result wakes the window, which then asks again.
+            if entry.running > 0 {
+                continue;
+            }
+            let rested = entry.last_run.map_or(Duration::MAX, |at| at.elapsed());
+            let mut wait = if entry.hurry {
+                Duration::ZERO
+            } else {
+                entry.rest().saturating_sub(rested)
+            };
+            if !news {
+                let Some(wake) = entry.wake else {
+                    continue;
+                };
+                wait = wait.max(wake.saturating_duration_since(Instant::now()));
+                if open != Some(plugin_id.as_str()) {
+                    wait = wait.max(HIDDEN_REST.saturating_sub(rested));
+                }
+            }
+            if wait > Duration::ZERO {
+                next = Some(next.map_or(wait, |n| n.min(wait)));
+                continue;
+            }
+            entry.last_input_hash = hash;
+            entry.hurry = false;
+            due.push(plugin_id.clone());
+        }
+        for plugin_id in due {
+            self.start_run(&plugin_id, input.clone(), ctx);
+        }
+        next
+    }
+
+    /// Runs one loaded plugin with `input`, such as after a click or typed text.
+    pub fn run_now(
+        &mut self,
+        plugin_id: &str,
+        input: Arc<str>,
+        event: Option<&PluginUiEvent>,
+        ctx: &egui::Context,
+    ) {
+        if !self.is_loaded(plugin_id) {
+            return;
+        }
+        if let Some(PluginUiEvent::InputChanged { id, value }) = event
+            && let Some(entry) = self.entries.get_mut(plugin_id)
+        {
+            entry.typed.insert(id.clone(), value.clone());
+            entry.show_typed();
+        }
+        self.start_run(plugin_id, input, ctx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_run(&mut self, plugin_id: &str, input: Arc<str>, ctx: &egui::Context) {
+        let Some(entry) = self.entries.get_mut(plugin_id) else {
+            return;
+        };
+        let Some(plugin) = entry.plugin.clone() else {
+            return;
+        };
+        let job_tx = self.job_tx.get_or_insert_with(|| {
+            let (job_tx, jobs) = crossbeam_channel::unbounded::<RunJob>();
+            let done_tx = self.done_tx.clone();
+            self.runner = std::thread::Builder::new()
+                .name("plugins".into())
+                .stack_size(PLUGIN_STACK)
+                .spawn(move || {
+                    crate::perf::lower_worker_thread_priority();
+                    for job in jobs {
+                        let started = Instant::now();
+                        let output = job.plugin.eval(&job.input);
+                        let _ = done_tx.send(RunResult {
+                            plugin_id: job.plugin_id,
+                            epoch: job.epoch,
+                            cost: started.elapsed(),
+                            output,
+                        });
+                        job.ctx.request_repaint();
+                    }
+                })
+                .ok();
+            job_tx
+        });
+        let job = RunJob {
+            plugin_id: plugin_id.to_owned(),
+            epoch: entry.epoch,
+            plugin,
+            input,
+            ctx: ctx.clone(),
+        };
+        if job_tx.send(job).is_ok() {
+            entry.running += 1;
+            entry.last_run = Some(Instant::now());
+        } else {
+            entry.status = AotLoadStatus::Failed("the plugin thread stopped".into());
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn start_run(&mut self, _plugin_id: &str, _input: Arc<str>, _ctx: &egui::Context) {}
+
+    /// Takes in the runs that ended, and returns what the plugins want done.
+    pub fn poll_runs(&mut self) -> Vec<(String, PluginEffect)> {
+        let mut effects = Vec::new();
+        while let Ok(done) = self.done_rx.try_recv() {
+            let Some(entry) = self.entries.get_mut(&done.plugin_id) else {
+                continue;
+            };
+            if entry.epoch != done.epoch {
+                continue;
+            }
+            entry.running = entry.running.saturating_sub(1);
+            entry.cost = done.cost;
+            match done.output {
+                Ok(mut output) => {
+                    for effect in output.effects.drain(..) {
+                        effects.push((done.plugin_id.clone(), effect));
+                    }
+                    entry.wake = (output.wake_ms >= 0.0)
+                        .then(|| Instant::now() + Duration::from_secs_f64(output.wake_ms.min(3.6e6) / 1000.0));
+                    if output.screens.iter().any(|s| s.asleep)
+                        && let Some(last) = entry.output.take()
+                    {
+                        let mut last = Arc::unwrap_or_clone(last).screens;
+                        for screen in output.screens.iter_mut().filter(|s| s.asleep) {
+                            if let Some(at) = last.iter().position(|s| s.id == screen.id) {
+                                screen.tree = last.swap_remove(at).tree;
+                            }
+                        }
+                    }
+                    entry.output = Some(Arc::new(output));
+                    if entry.running == 0 {
+                        entry.typed.clear();
+                    } else {
+                        entry.show_typed();
+                    }
+                }
+                Err(err) => {
+                    entry.status = AotLoadStatus::Failed(err);
+                    entry.output = None;
+                }
+            }
+        }
+        effects
+    }
+
+    /// Loads the library of an unloaded plugin again at the next poll.
+    pub fn load_again(&mut self, plugin_id: &str) {
+        if let Some(entry) = self.entries.get_mut(plugin_id) {
+            entry.cached_checked = false;
+        }
+    }
+
+    pub fn unload(&mut self, plugin_id: &str) {
+        if let Some(entry) = self.entries.get_mut(plugin_id) {
+            entry.drop_library();
+            entry.output = None;
+            entry.status = AotLoadStatus::Idle;
+            entry.cached_checked = false;
+        }
+    }
+
+    pub fn unload_all(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.drop_library();
+            entry.output = None;
+            if entry.status == AotLoadStatus::Loaded {
+                entry.status = AotLoadStatus::Idle;
+            }
+            entry.cached_checked = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(value: serde_json::Value) -> PluginUiNode {
+        serde_json::from_value(value).expect("node")
+    }
+
+    fn measured(check: impl Fn(&mut Ui)) {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        ctx.run_ui(egui::RawInput::default(), |ui| check(ui))
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn colours_reach_a_plugin_as_they_look() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        assert!(p.border.a() < 255);
+        let border = opaque(&p, p.border);
+        assert_eq!(border.a(), 255);
+        assert!(crate::theme::contrast(border, p.surface0) < 1.5, "{border:?}");
+    }
+
+    #[test]
+    fn a_fragment_takes_the_gap_around_it() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let bar = serde_json::json!({
+            "kind": "vstack", "style": { "height": 10.0, "backgroundColor": "#000000" }
+        });
+        let fragment = serde_json::json!({ "kind": "vstack", "children": [bar, bar] });
+        let stack = node(serde_json::json!({
+            "kind": "vstack", "style": { "gap": 16.0 }, "children": [bar, fragment]
+        }));
+        measured(|ui| {
+            assert_eq!(node_size(ui, &p, &stack, 300.0, 0.0).y, 3.0 * 10.0 + 2.0 * 16.0);
+        });
+    }
+
+    #[test]
+    fn a_child_hanging_over_its_row_does_not_widen_it() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let card = |margin: f32| {
+            serde_json::json!({
+                "kind": "vstack",
+                "style": {
+                    "width": 100.0, "height": 20.0, "marginRight": margin, "backgroundColor": "#ff0000",
+                },
+            })
+        };
+        let row = |last: f32| {
+            node(serde_json::json!({
+                "kind": "hstack",
+                "style": { "gap": 10.0 },
+                "children": [card(0.0), card(last)],
+            }))
+        };
+        measured(|ui| {
+            let shown = |ui: &mut Ui, tree: &PluginUiNode| {
+                let area = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 100.0));
+                let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+                render_plugin_ui_tree(&mut ui, &p, tree);
+                ui.min_rect().width()
+            };
+            assert_eq!(shown(ui, &row(0.0)), 210.0);
+            assert_eq!(shown(ui, &row(-10.0)), 200.0);
+        });
+    }
+
+    #[test]
+    fn cards_side_by_side_are_equally_high() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let card = |lines: usize| {
+            serde_json::json!({
+                "kind": "vstack",
+                "style": { "width": 100.0, "backgroundColor": "#ff0000", "borderRadius": 8.0 },
+                "children": vec![serde_json::json!({ "kind": "text", "text": "line" }); lines],
+            })
+        };
+        let tree = node(serde_json::json!({
+            "kind": "hstack", "style": { "gap": 10.0 }, "children": [card(1), card(4)],
+        }));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_plugin_ui_tree(ui, &p, &tree);
+        });
+        let heights: Vec<f32> = std::mem::take(&mut output.shapes)
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == Color32::RED => Some(rect.rect.height()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        assert_eq!(heights.len(), 2);
+        assert_eq!(heights[0], heights[1]);
+    }
+
+    /// A host with one plugin that has `running` runs out, and how to end one of them.
+    fn host_with_runs(running: usize) -> (AotPluginHost, impl Fn(&AotPluginHost, u64, &str)) {
+        let mut host = AotPluginHost::default();
+        let entry = host.entries.entry("p".into()).or_default();
+        entry.status = AotLoadStatus::Loaded;
+        entry.running = running;
+        let end = |host: &AotPluginHost, epoch: u64, text: &str| {
+            let output = serde_json::json!({
+                "screens": [{ "id": "s", "title": "S", "tree": {
+                    "kind": "input", "inputId": "i_0", "value": text,
+                }}],
+                "effects": [{ "kind": "toast", "message": text }],
+            });
+            let _ = host.done_tx.send(RunResult {
+                plugin_id: "p".into(),
+                epoch,
+                cost: Duration::from_millis(50),
+                output: Ok(serde_json::from_value(output).expect("output")),
+            });
+        };
+        (host, end)
+    }
+
+    fn shown_text(host: &AotPluginHost) -> &str {
+        match &host.output_for("p").expect("output").screens[0].tree {
+            PluginUiNode::Input { value, .. } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_result_of_an_earlier_library_is_dropped() {
+        let (mut host, end) = host_with_runs(1);
+        host.entries.get_mut("p").expect("entry").drop_library();
+        end(&host, 0, "old");
+        assert!(host.poll_runs().is_empty());
+        assert!(host.output_for("p").is_none());
+        end(&host, 1, "new");
+        assert_eq!(host.poll_runs().len(), 1);
+        assert_eq!(shown_text(&host), "new");
+    }
+
+    #[test]
+    fn typed_text_stays_while_the_plugin_is_behind() {
+        let (mut host, end) = host_with_runs(1);
+        end(&host, 0, "");
+        host.poll_runs();
+        let ctx = egui::Context::default();
+        let typed = |text: &str| PluginUiEvent::InputChanged { id: "i_0".into(), value: text.into() };
+        host.run_now("p", "{}".into(), Some(&typed("ab")), &ctx);
+        assert_eq!(shown_text(&host), "ab");
+        // Two runs are out, and the first knows only the first letter.
+        host.entries.get_mut("p").expect("entry").running = 2;
+        end(&host, 0, "a");
+        host.poll_runs();
+        assert_eq!(shown_text(&host), "ab");
+        end(&host, 0, "AB");
+        host.poll_runs();
+        assert_eq!(shown_text(&host), "AB");
+    }
+
+    #[test]
+    fn a_slow_plugin_rests_unless_the_user_waits() {
+        let (mut host, end) = host_with_runs(1);
+        end(&host, 0, "");
+        host.poll_runs();
+        let ctx = egui::Context::default();
+        let entry = host.entries.get_mut("p").expect("entry");
+        entry.last_run = Some(Instant::now());
+        assert_eq!(entry.rest(), Duration::from_secs(1));
+        let input: Arc<str> = "{}".into();
+        let wait = host.run_due(&input, false, None, &ctx).expect("a rest");
+        assert!(wait > Duration::from_millis(500), "{wait:?}");
+        assert_eq!(host.run_due(&input, true, None, &ctx), None);
+        assert_eq!(host.entries["p"].last_input_hash, hash_str(&input));
+    }
+
+    #[test]
+    fn a_screen_that_is_not_open_keeps_its_last_content() {
+        let (mut host, end) = host_with_runs(1);
+        end(&host, 0, "content");
+        host.poll_runs();
+        let output = serde_json::json!({ "screens": [
+            { "id": "s", "title": "New title", "asleep": true },
+            { "id": "t", "title": "T", "asleep": true },
+        ] });
+        let _ = host.done_tx.send(RunResult {
+            plugin_id: "p".into(),
+            epoch: 0,
+            cost: Duration::ZERO,
+            output: Ok(serde_json::from_value(output).expect("output")),
+        });
+        host.poll_runs();
+        assert_eq!(shown_text(&host), "content");
+        let screens = &host.output_for("p").expect("output").screens;
+        assert_eq!(screens[0].title, "New title");
+        assert!(screens[1].tree.is_effectively_empty());
+    }
+
+    #[test]
+    fn a_timer_wakes_a_plugin_and_a_hidden_one_later() {
+        let (mut host, _) = host_with_runs(0);
+        let ctx = egui::Context::default();
+        let input: Arc<str> = "{}".into();
+        let entry = host.entries.get_mut("p").expect("entry");
+        entry.last_input_hash = hash_str(&input);
+        assert_eq!(host.run_due(&input, false, Some("p"), &ctx), None);
+        let entry = host.entries.get_mut("p").expect("entry");
+        entry.last_run = Some(Instant::now());
+        entry.wake = Some(Instant::now() + Duration::from_secs(1));
+        let open = host.run_due(&input, false, Some("p"), &ctx).expect("a wait");
+        let hidden = host.run_due(&input, false, None, &ctx).expect("a wait");
+        assert!(open <= Duration::from_secs(1), "{open:?}");
+        assert!(hidden > Duration::from_secs(4), "{hidden:?}");
+    }
+
+    #[test]
+    fn a_whole_row_and_what_lies_over_it_are_two_buttons() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let row = node(serde_json::json!({ "kind": "vstack", "style": {}, "children": [
+            { "kind": "pressable", "actionId": "row", "style": {
+                "flexDirection": "row", "paddingTop": 16.0, "paddingBottom": 16.0,
+            }, "children": [
+                { "kind": "vstack", "style": { "flex": 1.0, "gap": 4.0 }, "children": [
+                    { "kind": "text", "text": "Name", "numberOfLines": 1 },
+                    { "kind": "text", "text": "Text ".repeat(200), "numberOfLines": 1 },
+                ] },
+                { "kind": "vstack", "style": { "width": 32.0 } },
+                { "kind": "vstack", "style": {}, "children": [{ "kind": "icon", "name": "ChevronRight" }] },
+            ] },
+            { "kind": "vstack", "style": {
+                "absolute": true, "top": 0.0, "bottom": 0.0, "right": 20.0, "justifyContent": "center",
+            }, "children": [
+                { "kind": "pressable", "actionId": "copy", "style": { "width": 32.0, "height": 32.0 },
+                  "children": [{ "kind": "icon", "name": "Copy" }] },
+            ] },
+        ] }));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let area = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let mut height = 0.0;
+        let mut click = |at: Option<egui::Pos2>| {
+            let mut shown = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(area),
+                    ..Default::default()
+                };
+                if let Some(pos) = at {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }));
+                }
+                ctx.run_ui(input, |ui| {
+                    let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+                    shown = render_plugin_ui_tree(&mut ui, &p, &row).or(shown.take());
+                    assert_eq!(ui.min_rect().width(), 400.0);
+                    height = ui.min_rect().height();
+                    assert_eq!(height, node_size(&ui, &p, &row, 400.0, 0.0).y);
+                })
+                .drop_without_applying_deltas();
+            }
+            shown
+        };
+        click(None);
+        let pressed = |id: &str| Some(PluginUiEvent::Press(id.to_owned()));
+        assert_eq!(click(Some(egui::pos2(100.0, 20.0))), pressed("row"));
+        // 32 wide and 20 from the right, half way down.
+        assert_eq!(click(Some(egui::pos2(364.0, 34.0))), pressed("copy"));
+        assert!(height > 60.0, "{height}");
+    }
+
+    #[test]
+    fn a_search_icon_over_an_input_makes_a_search_field() {
+        let input = serde_json::json!({ "kind": "input", "inputId": "i_0", "style": { "paddingLeft": 34.0 } });
+        let icon = serde_json::json!({
+            "kind": "vstack", "style": { "absolute": true, "left": 13.0 },
+            "children": [{ "kind": "icon", "name": "Search" }],
+        });
+        let found = |children: serde_json::Value| {
+            let children: Vec<PluginUiNode> = serde_json::from_value(children).expect("children");
+            overlaid_search_input(&children).is_some()
+        };
+        let boxed = serde_json::json!({ "kind": "vstack", "children": [input] });
+        assert!(found(serde_json::json!([input, icon])));
+        assert!(found(serde_json::json!([boxed, icon])));
+        assert!(!found(serde_json::json!([input])));
+        assert!(!found(serde_json::json!([input, input, icon])));
+    }
+
+    #[test]
+    fn a_flexible_child_gets_the_rest_of_its_row() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let row = [
+            node(serde_json::json!({ "kind": "input", "inputId": "i", "style": { "flex": 1.0 } })),
+            node(serde_json::json!({
+                "kind": "pressable", "children": [{ "kind": "icon", "name": "Copy" }]
+            })),
+        ];
+        measured(|ui| {
+            let widths = row_widths(ui, &p, &row, 10.0, 300.0);
+            assert_eq!(widths, [300.0 - CONTROL_HEIGHT - 10.0, CONTROL_HEIGHT]);
+        });
+    }
+
+    #[test]
+    fn a_plugin_button_becomes_one_of_the_app() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let kind = |fill: Option<&str>, ink: &str| {
+            let children = [node(serde_json::json!({
+                "kind": "text", "text": "Go", "style": { "color": ink }
+            }))];
+            let style = PluginStyle {
+                background_color: fill.map(str::to_owned),
+                ..Default::default()
+            };
+            app_button(&p, &children, Some(&style)).map(|(kind, ..)| kind)
+        };
+        let hex = |c: Color32| {
+            let c = opaque(&p, c);
+            format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+        };
+        let danger = hex(p.status_danger);
+        assert!(kind(Some(&hex(p.accent)), "#ffffff") == Some(ButtonKind::Primary));
+        assert!(kind(Some(&hex(p.surface2)), "#000000") == Some(ButtonKind::Secondary));
+        assert!(kind(None, &danger) == Some(ButtonKind::Danger));
+        assert!(kind(None, "#000000") == Some(ButtonKind::Ghost));
+        assert!(kind(Some("#ff00ff"), "#000000").is_none());
+    }
+
+    #[test]
+    fn parses_declarative_plugin_ui_tree() {
+        let raw = r#"{"screens":[{"id":"demo","title":"Demo","tree":{"kind":"vstack","children":[{"kind":"text","text":"Hi","bold":true},{"kind":"badge","text":"AOT"},{"kind":"button","label":"Run","actionId":"run"}]}}]}"#;
+        let out: AotPluginOutput = serde_json::from_str(raw).expect("valid tree");
+        assert_eq!(out.screens.len(), 1);
+        assert_eq!(out.screens[0].id, "demo");
+    }
+
+    #[test]
+    fn nav_icon_finds_nested_sidebar_row_icon_and_trailing_count() {
+        let out: AotPluginOutput = serde_json::from_value(serde_json::json!({
+            "sidebarItems": [{
+                "id": "tasks",
+                "title": "Tasks",
+                "tree": {
+                    "kind": "vstack",
+                    "children": [{
+                        "kind": "hstack",
+                        "children": [
+                            { "kind": "icon", "name": "SquareKanban" },
+                            { "kind": "text", "text": "Tasks" },
+                            { "kind": "badge", "text": "4" }
+                        ]
+                    }]
+                }
+            }]
+        }))
+        .expect("valid output");
+        assert_eq!(out.nav_icon(), Icon::SquareKanban);
+        assert_eq!(out.nav_trailing_count(), 4);
+    }
+
+    #[test]
+    fn wrapped_icon_buttons_and_absolute_overlays_behave_like_react_native() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let wrapped_icon = [node(serde_json::json!({
+            "kind": "vstack",
+            "children": [{ "kind": "icon", "name": "ListFilter", "size": 15 }]
+        }))];
+        assert_eq!(lone_icon(&wrapped_icon), Some((Icon::ListFilter, None)));
+
+        let wrapped_btn = [
+            node(serde_json::json!({
+                "kind": "vstack",
+                "children": [{ "kind": "icon", "name": "CalendarDays", "size": 13 }]
+            })),
+            node(serde_json::json!({ "kind": "text", "text": "Plan" })),
+        ];
+        assert_eq!(
+            app_button(&p, &wrapped_btn, None),
+            Some((ButtonKind::Ghost, Some(Icon::CalendarDays), "Plan"))
+        );
+
+        let track = node(serde_json::json!({
+            "kind": "vstack",
+            "style": { "height": 6.0, "borderRadius": 3.0 },
+            "children": [
+                { "kind": "vstack", "children": [], "style": { "absolute": true, "widthPercent": 100.0, "height": 6.0, "backgroundColor": "#666666", "opacity": 0.18 } },
+                { "kind": "vstack", "children": [], "style": { "absolute": true, "widthPercent": 42.0, "height": 6.0, "backgroundColor": "#12659b" } }
+            ]
+        }));
+        let hidden = node(serde_json::json!({
+            "kind": "vstack",
+            "style": { "hidden": true },
+            "children": [{ "kind": "text", "text": "Should be hidden" }]
+        }));
+        measured(|ui| {
+            assert_eq!(node_size(ui, &p, &track, 300.0, 0.0).y, 6.0);
+            assert_eq!(node_size(ui, &p, &hidden, 300.0, 0.0), Vec2::ZERO);
+        });
+    }
+
+    #[test]
+    fn short_badges_pills_and_card_pitch_stay_on_whole_pixels() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let pill = node(serde_json::json!({
+            "kind": "pill",
+            "icon": "CircleUserRound",
+            "label": "work · 12%"
+        }));
+        let select_obj = node(serde_json::json!({
+            "kind": "select",
+            "label": "Antigravity account",
+            "value": "[object Object]",
+            "display": "work · 12%",
+            "icon": "CircleUserRound",
+            "options": []
+        }));
+        assert_eq!(
+            select_display_text("[object Object]", Some("work · 12%"), &[]),
+            "work · 12%"
+        );
+        assert_eq!(select_display_text("[object Object]", None, &[]), "");
+
+        let card = node(serde_json::json!({
+            "kind": "vstack",
+            "style": {
+                "paddingTop": 14.0,
+                "paddingBottom": 14.0,
+                "paddingLeft": 14.0,
+                "paddingRight": 14.0,
+                "borderWidth": 1.0,
+                "borderRadius": 10.0,
+                "gap": 4.0
+            },
+            "children": [
+                { "kind": "text", "text": "/fix", "bold": true, "numberOfLines": 1, "style": { "fontSize": 16.0 } },
+                { "kind": "text", "text": "Fix all warnings", "muted": true, "numberOfLines": 1 }
+            ]
+        }));
+        measured(|ui| {
+            assert_eq!(node_size(ui, &p, &pill, 300.0, 0.0).y, ui_row(CONTROL_HEIGHT));
+            assert_eq!(node_size(ui, &p, &select_obj, 300.0, 0.0).y, ui_row(CONTROL_HEIGHT));
+            let card_h = node_size(ui, &p, &card, 600.0, 0.0).y;
+            assert_eq!(card_h.fract(), 0.0, "card height must be whole pixels: {card_h}");
+            for short in ["Max", "Default", "60%", "12%"] {
+                let t = node(serde_json::json!({ "kind": "text", "text": short, "style": { "fontSize": 12.0 } }));
+                let sz = node_size(ui, &p, &t, 120.0, 0.0);
+                let lh = line_height(ui, &text_font(t.style(), false));
+                assert_eq!(sz.y, lh, "{short} wrapped unexpectedly");
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "experimental Porffor .so dlopen suite; build /tmp/paseo-aot-tests/*.so and run with --ignored --test-threads=1"]
+    fn dlopens_all_8_real_paseo_plugins_simultaneously() {
+        let dir = Path::new("/tmp/paseo-aot-tests");
+        let load = |name: &str| {
+            let p = dir.join(format!("{name}.so"));
+            AotPlugin::load(&p).unwrap_or_else(|e| panic!("dlopen {name}.so: {e}"))
+        };
+
+        // Keep all 8 .so libraries loaded simultaneously to verify RTLD_LOCAL + arena isolation.
+        let catppuccin = load("catppuccin");
+        let diff_watch = load("diff-watch");
+        let badges = load("workspace-row-badges");
+        let footers = load("chat-footer-items");
+        let sidebar = load("sidebar-footer-icons");
+        let settings = load("settings");
+        let buttons = load("buttons");
+        let linear = load("linear");
+
+        // 1. catppuccin
+        let cat = catppuccin.eval("{}").expect("catppuccin");
+        assert_eq!(cat.themes[0].name, "Catppuccin Mocha");
+        assert_eq!(cat.themes[0].colors.get("background").map(String::as_str), Some("#1e1e2e"));
+
+        // 2. diff-watch (Unicode ellipsis on call 1 + live diff subscription on call 2)
+        let dw1 = diff_watch
+            .eval(r#"{"workspaceId":"ws_1","workspaces":{"ws_1":{"id":"ws_1","directory":"/repo"}}}"#)
+            .expect("diff-watch call 1");
+        assert!(format!("{:?}", dw1.screens[0].tree).contains("Reading changes…"));
+        let dw2 = diff_watch
+            .eval(&serde_json::json!({
+                "workspaceId": "ws_1",
+                "workspaces": { "ws_1": { "id": "ws_1", "directory": "/repo" } },
+                "subscriptionEvents": {
+                    "diff.watch": [{
+                        "type": "changes",
+                        "files": [
+                            { "path": "src/main.rs", "status": "modified" },
+                            { "path": "src/plugin_aot.rs", "status": "added" }
+                        ]
+                    }]
+                }
+            }).to_string())
+            .expect("diff-watch call 2");
+        let dw2_tree = format!("{:?}", dw2.screens[0].tree);
+        assert!(dw2_tree.contains("Changes against HEAD"));
+        assert!(dw2_tree.contains("2 files changed"));
+        assert!(dw2_tree.contains("src/plugin_aot.rs"));
+        assert_eq!(dw2.commands[0].id, "open-changes");
+        assert!(!dw2.subscriptions.is_empty());
+
+        // 3. workspace-row-badges (3 sequential state transitions)
+        let b1 = badges.eval(r#"{"workspaceId":"ws_1","workspaces":{"ws_1":{"status":"needs_input"}}}"#).expect("badges 1");
+        assert_eq!(
+            b1.badges[0].tree,
+            PluginUiNode::Badge {
+                text: "Needs input".into(),
+                action_id: String::new(),
+                style: None,
+            }
+        );
+        let b2 = badges.eval(r#"{"workspaceId":"ws_1","workspaces":{"ws_1":{"status":"failed"}}}"#).expect("badges 2");
+        assert_eq!(
+            b2.badges[0].tree,
+            PluginUiNode::Badge {
+                text: "Failed".into(),
+                action_id: String::new(),
+                style: None,
+            }
+        );
+        let b3 = badges.eval(r#"{"workspaceId":"ws_1","workspaces":{"ws_1":{"status":"done"}}}"#).expect("badges 3");
+        assert!(b3.badges.is_empty());
+
+        // 4. chat-footer-items (running -> idle)
+        let f1 = footers.eval(r#"{"agentId":"ag_1","agents":{"ag_1":{"status":"running","title":"Fix bug"}}}"#).expect("footers 1");
+        assert!(format!("{:?}", f1.chat_footers[0].tree).contains("Fix bug is running"));
+        let f2 = footers.eval(r#"{"agentId":"ag_1","agents":{"ag_1":{"status":"idle","title":"Fix bug"}}}"#).expect("footers 2");
+        assert!(f2.chat_footers.is_empty());
+
+        // 5. sidebar-footer-icons
+        let s1 = sidebar.eval("{}").expect("sidebar-footer-icons");
+        assert!(format!("{:?}", s1.screens[0].tree).contains("3 reviews waiting"));
+        assert!(!s1.sidebar_items.is_empty());
+
+        // 6. settings
+        let st1 = settings
+            .eval(r#"{"settings":{"display":{"title":"My Monitor","grouping":"project","compact":true}}}"#)
+            .expect("settings");
+        assert_eq!(st1.screens[0].id, "display");
+        assert_eq!(st1.commands.len(), 1);
+
+        // 7. buttons
+        let bt1 = buttons.eval("{}").expect("buttons");
+        assert!(bt1.commands.len() >= 5);
+
+        // 8. linear
+        let ln1 = linear.eval("{}").expect("linear");
+        assert_eq!(ln1.attachment_sources.len(), 1);
+        assert_eq!(ln1.attachment_sources[0].id, "issues");
+        assert_eq!(ln1.attachment_sources[0].name, "Linear issue");
+    }
+}

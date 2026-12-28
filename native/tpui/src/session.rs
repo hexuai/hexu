@@ -1,0 +1,1080 @@
+//! The view as it was left, so that a restart comes back to it.
+//!
+//! [`Session`] is written to `$XDG_STATE_HOME/tpui/session.json` while the app runs. View
+//! state that belongs to one widget, such as a scroll position or an open card, goes through
+//! [`remember`] and [`recall`] instead of having a field here.
+
+use crate::clipboard::PastedImage;
+use crate::diff_cache::{ChangesLayout, DiffViewMode, FNV_OFFSET, fnv_bytes, with_explorer_state};
+use crate::state::{
+    ActiveView, AppState, ComposerDraft, ExplorerTab, NewWorkspaceDraft, OnAgents, SidebarGrouping,
+};
+use crate::ui::explorer::view_id as explorer_view_id;
+use crate::ui::processes::ProcessPage;
+use crate::ui::widgets::ScrollKey;
+use egui::scroll_area::ScrollAreaOutput;
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
+use egui::{ScrollArea, Ui, Vec2};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long a change of the view may stay unsaved.
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// Restarts after which a value that no widget asked for is dropped.
+const MAX_AGE: u8 = 50;
+/// How long a scroll area may take to grow back to the size it had.
+const SCROLL_PATIENCE: Duration = Duration::from_secs(5);
+
+// ---------------------------------------------------------------------------
+// Values that belong to a widget
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Kept {
+    value: serde_json::Value,
+    /// Restarts since a widget last used it.
+    #[serde(default)]
+    age: u8,
+}
+
+#[derive(Default)]
+struct Memory {
+    values: BTreeMap<String, Kept>,
+    /// Scroll areas that are not back where they were yet.
+    scrolls: HashMap<String, PendingScroll>,
+    /// Last saved scroll offset per key, avoiding per-frame `serde_json::to_value` + `BTreeMap` writes.
+    last_scroll: HashMap<u64, [f32; 2]>,
+    focus: Option<Focus>,
+}
+
+#[derive(Default)]
+struct PendingScroll {
+    since: Option<Instant>,
+    /// The content has its size, so the next pass can scroll.
+    ready: bool,
+}
+
+/// The text field that had the keyboard, and its selection.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Focus {
+    field: u64,
+    cursor: Option<(usize, usize)>,
+}
+
+thread_local! {
+    static MEMORY: RefCell<Memory> = RefCell::default();
+}
+
+fn with_memory<R>(f: impl FnOnce(&mut Memory) -> R) -> R {
+    MEMORY.with(|memory| f(&mut memory.borrow_mut()))
+}
+
+/// Keeps `value` under `key`, across restarts too.
+pub fn remember(key: &str, value: impl Serialize) {
+    let Ok(value) = serde_json::to_value(value) else {
+        return;
+    };
+    with_memory(|m| match m.values.get_mut(key) {
+        Some(kept) => *kept = Kept { value, age: 0 },
+        None => {
+            m.values.insert(key.to_owned(), Kept { value, age: 0 });
+        }
+    });
+}
+
+/// What [`remember`] was last given for `key`.
+pub fn recall<T: DeserializeOwned>(key: &str) -> Option<T> {
+    with_memory(|m| {
+        let kept = m.values.get_mut(key)?;
+        kept.age = 0;
+        T::deserialize(&kept.value).ok()
+    })
+}
+
+pub fn forget(key: &str) {
+    with_memory(|m| m.values.remove(key));
+}
+
+/// Keeps a flag that is off by default.
+pub fn remember_flag(key: &str, on: bool) {
+    if on {
+        remember(key, true);
+    } else {
+        forget(key);
+    }
+}
+
+/// Shows a scroll area that keeps its position across restarts. `key` is also its id salt.
+pub fn kept_scroll<R>(
+    ui: &mut Ui,
+    key: &str,
+    area: ScrollArea,
+    show: impl FnOnce(&mut Ui, ScrollArea) -> ScrollAreaOutput<R>,
+) -> ScrollAreaOutput<R> {
+    let has_pending = with_memory(|m| !m.scrolls.is_empty());
+    let mut area = area.id_salt(key).animated(!ScrollKey::jumps(ui.ctx()));
+    let (pending, wanted) = if has_pending {
+        let name = format!("scroll/{key}");
+        let p = with_memory(|m| m.scrolls.get(&name).map(|pending| pending.ready));
+        let w = p.and_then(|_| recall::<[f32; 2]>(&name)).map(Vec2::from);
+        (p, w)
+    } else {
+        (None, None)
+    };
+    if let (Some(true), Some(wanted)) = (pending, wanted) {
+        area = area.scroll_offset(wanted);
+    }
+    let wheel_before = pending.is_some() && ui.input(|i| i.smooth_scroll_delta != Vec2::ZERO);
+    let output = show(ui, area);
+
+    let offset = output.state.clamped_offset();
+    if let (Some(ready), Some(wanted)) = (pending, wanted) {
+        let name = format!("scroll/{key}");
+        let room = (output.content_size - output.inner_rect.size()).max(Vec2::ZERO);
+        let touched =
+            wheel_before || ui.input(|i| i.smooth_scroll_delta != Vec2::ZERO || i.pointer.any_down());
+        let arrived = (offset - wanted).abs().max_elem() < 1.0;
+        let expired = with_memory(|m| {
+            let pending = m.scrolls.entry(name.clone()).or_default();
+            pending.since.get_or_insert_with(Instant::now).elapsed() > SCROLL_PATIENCE
+        });
+        if !(arrived || ready || expired || touched && ui.rect_contains_pointer(output.inner_rect))
+        {
+            if room.x + 0.5 >= wanted.x && room.y + 0.5 >= wanted.y {
+                with_memory(|m| m.scrolls.entry(name).or_default().ready = true);
+                ui.ctx().request_discard("restoring a scroll position");
+                ui.ctx().request_repaint();
+            }
+            return output;
+        }
+        with_memory(|m| m.scrolls.remove(&name));
+    }
+    let hash = fnv_bytes(FNV_OFFSET, key.as_bytes());
+    let cur = if offset.max_elem() > 0.5 {
+        [offset.x, offset.y]
+    } else {
+        [0.0, 0.0]
+    };
+    let changed = with_memory(|m| match m.last_scroll.get(&hash) {
+        Some(&prev) if (prev[0] - cur[0]).abs() < 0.5 && (prev[1] - cur[1]).abs() < 0.5 => false,
+        _ => {
+            m.last_scroll.insert(hash, cur);
+            true
+        }
+    });
+    if changed {
+        let name = format!("scroll/{key}");
+        if offset.max_elem() > 0.5 {
+            remember(&name, cur);
+        } else {
+            forget(&name);
+        }
+    }
+    output
+}
+
+/// Gives a text field the keyboard and its cursor back when it had them before the restart. Call
+/// it before showing the field.
+pub fn restore_focus(ctx: &egui::Context, id: egui::Id) {
+    let Some(focus) = with_memory(|m| m.focus.take_if(|focus| focus.field == id.value())) else {
+        return;
+    };
+    ctx.memory_mut(|m| m.request_focus(id));
+    if let Some((primary, secondary)) = focus.cursor {
+        let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange {
+            primary: CCursor::new(primary),
+            secondary: CCursor::new(secondary),
+            h_pos: None,
+        }));
+        state.store(ctx, id);
+    }
+}
+
+fn current_focus(ctx: &egui::Context) -> Option<Focus> {
+    if let Some(waiting) = with_memory(|m| m.focus) {
+        return Some(waiting);
+    }
+    let id = ctx.memory(|m| m.focused())?;
+    let cursor = TextEditState::load(ctx, id)?.cursor.char_range();
+    Some(Focus {
+        field: id.value(),
+        cursor: cursor.map(|c| (c.primary.index.into(), c.secondary.index.into())),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The session
+// ---------------------------------------------------------------------------
+
+/// Reads a value that another build may have written differently.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).unwrap_or_default())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Session {
+    #[serde(deserialize_with = "lenient")]
+    pub window: WindowView,
+    /// The daemon that the tabs and drafts belong to.
+    pub daemon_url: String,
+    #[serde(deserialize_with = "lenient")]
+    view: ActiveView,
+    /// The plugin and screen that the view of a compiled plugin shows.
+    compiled_screen: Option<(String, String)>,
+    focus_mode: bool,
+    #[serde(deserialize_with = "lenient")]
+    focus: Option<Focus>,
+    #[serde(deserialize_with = "lenient")]
+    sidebar: SidebarView,
+    #[serde(deserialize_with = "lenient")]
+    explorer: ExplorerPanel,
+    tabs: Vec<String>,
+    closed_tabs: Vec<String>,
+    selected: Option<String>,
+    selected_workspace: Option<String>,
+    /// The main agent and the subagent of its provider that is shown in its place.
+    provider_subagent: Option<(String, String)>,
+    #[serde(deserialize_with = "lenient")]
+    composer: Draft,
+    #[serde(deserialize_with = "lenient")]
+    drafts: BTreeMap<String, Draft>,
+    #[serde(deserialize_with = "lenient")]
+    new_workspace: Option<NewWorkspaceDraft>,
+    /// The search of the open command palette and its selected row.
+    #[serde(deserialize_with = "lenient")]
+    palette: Option<(String, usize)>,
+    #[serde(deserialize_with = "lenient")]
+    alias: AliasDraft,
+    #[serde(deserialize_with = "lenient")]
+    processes: ProcessPage,
+    settings_url: String,
+    #[serde(deserialize_with = "lenient")]
+    kept: BTreeMap<String, Kept>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WindowView {
+    /// In logical pixels, when neither maximized nor full screen.
+    pub size: Option<[f32; 2]>,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub focused: bool,
+    zoom: f32,
+}
+
+impl Default for WindowView {
+    fn default() -> Self {
+        Self {
+            size: None,
+            maximized: false,
+            fullscreen: false,
+            focused: true,
+            zoom: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SidebarView {
+    shown: bool,
+    width: f32,
+    #[serde(deserialize_with = "lenient")]
+    grouping: SidebarGrouping,
+    collapsed: BTreeSet<String>,
+    pinned: BTreeSet<String>,
+    filter: String,
+}
+
+impl Default for SidebarView {
+    fn default() -> Self {
+        Self {
+            shown: true,
+            width: 280.0,
+            grouping: SidebarGrouping::default(),
+            collapsed: BTreeSet::new(),
+            pinned: BTreeSet::new(),
+            filter: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ExplorerPanel {
+    shown: bool,
+    width: f32,
+    #[serde(deserialize_with = "lenient")]
+    tab: ExplorerTab,
+    cwd: String,
+    path: String,
+    preview: Option<String>,
+    filter: String,
+    #[serde(deserialize_with = "lenient")]
+    changes_layout: ChangesLayout,
+    #[serde(deserialize_with = "lenient")]
+    diff_mode: DiffViewMode,
+    folded_files: BTreeSet<String>,
+    collapsed_folders: BTreeSet<String>,
+    terminal: Option<String>,
+    terminal_input: String,
+}
+
+impl Default for ExplorerPanel {
+    fn default() -> Self {
+        Self {
+            shown: false,
+            width: 340.0,
+            tab: ExplorerTab::default(),
+            cwd: String::new(),
+            path: String::new(),
+            preview: None,
+            filter: String::new(),
+            changes_layout: ChangesLayout::default(),
+            diff_mode: DiffViewMode::default(),
+            folded_files: BTreeSet::new(),
+            collapsed_folders: BTreeSet::new(),
+            terminal: None,
+            terminal_input: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Draft {
+    text: String,
+    /// File names below the image directory.
+    images: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AliasDraft {
+    name: String,
+    expansion: String,
+    filter: String,
+}
+
+impl Session {
+    /// The last session, or the default view when there is none that can be read.
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("session.json");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound {
+                    log::warn!("could not read {}: {err}", path.display());
+                }
+                return Self::default();
+            }
+        };
+        serde_json::from_str(&raw).unwrap_or_else(|err| {
+            log::warn!("ignoring {}: {err}", path.display());
+            Self::default()
+        })
+    }
+
+    fn capture(ctx: &egui::Context, state: &AppState, previous: WindowView) -> Self {
+        let zoom = ctx.zoom_factor();
+        let (maximized, fullscreen, focused) = ctx.input(|i| {
+            let view = i.viewport();
+            (
+                view.maximized.unwrap_or(false),
+                view.fullscreen.unwrap_or(false),
+                view.focused.unwrap_or(true),
+            )
+        });
+        let size = if maximized || fullscreen {
+            previous.size
+        } else {
+            let size = ctx.viewport_rect().size() * zoom;
+            Some([size.x.round(), size.y.round()])
+        };
+        let explorer = &state.explorer;
+        let (filter, changes_layout, diff_mode, folded_files, collapsed_folders) =
+            with_explorer_state(explorer_view_id(), |view| {
+                let folded = view.folded_paths(&explorer.diff_files);
+                (
+                    view.file_filter.clone(),
+                    view.changes_layout,
+                    view.diff_mode,
+                    folded,
+                    view.collapsed_folders.clone(),
+                )
+            });
+        Self {
+            window: WindowView {
+                size,
+                maximized,
+                fullscreen,
+                focused,
+                zoom,
+            },
+            daemon_url: state.daemon_url.clone(),
+            view: state.active_view,
+            compiled_screen: state.selected_aot_screen.clone(),
+            focus_mode: state.focus_mode,
+            focus: current_focus(ctx),
+            sidebar: SidebarView {
+                shown: state.show_left_sidebar,
+                width: state.left_sidebar_width,
+                grouping: state.sidebar_grouping,
+                collapsed: state.collapsed_groups.iter().cloned().collect(),
+                pinned: state.pinned_ids.iter().cloned().collect(),
+                filter: state.sidebar_filter.clone(),
+            },
+            explorer: ExplorerPanel {
+                shown: state.show_right_explorer,
+                width: state.right_explorer_width,
+                tab: explorer.active_tab,
+                cwd: explorer.current_cwd.clone(),
+                path: explorer.current_path.clone(),
+                preview: explorer.preview_path.clone(),
+                filter,
+                changes_layout,
+                diff_mode,
+                folded_files,
+                collapsed_folders,
+                terminal: explorer.selected_terminal_id.clone(),
+                terminal_input: explorer.terminal_input.clone(),
+            },
+            tabs: state.open_tabs.clone(),
+            closed_tabs: {
+                let mut closed: Vec<String> = state.closed_tabs.iter().cloned().collect();
+                // An unchanged session is not written again.
+                closed.sort_unstable();
+                closed
+            },
+            selected: state.selected_agent_id.clone(),
+            selected_workspace: state.selected_workspace_id.clone(),
+            provider_subagent: state.viewing_provider_subagent.clone(),
+            composer: Draft::default(),
+            drafts: BTreeMap::new(),
+            new_workspace: Some(state.new_workspace.clone()),
+            palette: state.command_center.open.then(|| {
+                let palette = &state.command_center;
+                (palette.query.clone(), palette.selected_index)
+            }),
+            alias: AliasDraft {
+                name: state.aliases.new_name.clone(),
+                expansion: state.aliases.new_expansion.clone(),
+                filter: state.aliases.filter.clone(),
+            },
+            processes: state.process_page.clone(),
+            settings_url: state.settings_url_draft.clone(),
+            kept: with_memory(|m| m.values.clone()),
+        }
+    }
+
+    /// Puts the view back. What needs the daemon's lists waits in `state` until they arrive.
+    pub fn restore(self, ctx: &egui::Context, state: &mut AppState, dir: &Path) {
+        let mut kept = self.kept;
+        kept.retain(|_, value| {
+            value.age = value.age.saturating_add(1);
+            value.age <= MAX_AGE
+        });
+        with_memory(|m| {
+            let scrolls = kept.keys().filter(|key| key.starts_with("scroll/"));
+            m.scrolls = scrolls
+                .map(|key| (key.clone(), PendingScroll::default()))
+                .collect();
+            m.values = kept;
+            m.focus = self.focus;
+        });
+        ctx.set_zoom_factor(self.window.zoom.clamp(0.2, 5.0));
+
+        state.active_view = self.view;
+        state.selected_aot_screen = self.compiled_screen;
+        state.focus_mode = self.focus_mode;
+        state.show_left_sidebar = self.sidebar.shown;
+        state.left_sidebar_width = self.sidebar.width;
+        state.sidebar_grouping = self.sidebar.grouping;
+        state.collapsed_groups = self.sidebar.collapsed.into_iter().collect();
+        state.pinned_ids = self.sidebar.pinned.into_iter().collect();
+        state.sidebar_filter = self.sidebar.filter;
+        state.show_right_explorer = self.explorer.shown;
+        state.right_explorer_width = self.explorer.width;
+        state.explorer.active_tab = self.explorer.tab;
+        with_explorer_state(explorer_view_id(), |view| {
+            view.diff_mode = self.explorer.diff_mode;
+        });
+        state.process_page = self.processes;
+        if let Some((query, selected)) = self.palette {
+            state.command_center.open = true;
+            state.command_center.query = query;
+            state.command_center.selected_index = selected;
+        }
+        if self.daemon_url != state.daemon_url {
+            return;
+        }
+
+        state.open_tabs = self.tabs;
+        state.closed_tabs = self.closed_tabs.into_iter().collect();
+        state.selected_agent_id = self.selected;
+        state.selected_workspace_id = self.selected_workspace;
+        state.viewing_provider_subagent = self.provider_subagent;
+        state.explorer.current_cwd = self.explorer.cwd;
+        state.explorer.current_path = self.explorer.path;
+        state.explorer.preview_path = self.explorer.preview;
+        state.explorer.selected_terminal_id = self.explorer.terminal;
+        state.explorer.terminal_input = self.explorer.terminal_input;
+        with_explorer_state(explorer_view_id(), |view| {
+            view.file_filter = self.explorer.filter;
+            view.changes_layout = self.explorer.changes_layout;
+            view.diff_mode = self.explorer.diff_mode;
+            view.folded_later = self.explorer.folded_files;
+            view.collapsed_folders = self.explorer.collapsed_folders;
+        });
+        if let Some(draft) = self.new_workspace {
+            state.new_workspace = draft;
+        }
+        state.aliases.new_name = self.alias.name;
+        state.aliases.new_expansion = self.alias.expansion;
+        state.aliases.filter = self.alias.filter;
+        if !self.settings_url.is_empty() {
+            state.settings_url_draft = self.settings_url;
+        }
+        for (id, draft) in self.drafts {
+            let draft = restored_draft(state, draft, dir);
+            state.drafts.insert(id, draft);
+        }
+        let composer = restored_draft(state, self.composer, dir);
+        state.composer_text = composer.text;
+        state.pasted_images = composer.images;
+        state.on_agents = OnAgents::RestoreView;
+    }
+}
+
+fn restored_draft(state: &mut AppState, draft: Draft, dir: &Path) -> ComposerDraft {
+    for name in &draft.images {
+        match std::fs::read(image_dir(dir).join(name)) {
+            Ok(png) => {
+                state.attach_image_bytes(png, true);
+            }
+            Err(err) => log::warn!("lost the pasted image {name}: {err}"),
+        }
+    }
+    ComposerDraft {
+        text: draft.text,
+        images: std::mem::take(&mut state.pasted_images),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Saving
+// ---------------------------------------------------------------------------
+
+/// `$XDG_STATE_HOME/tpui`, or its default below the home directory.
+pub fn state_dir() -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        let path = PathBuf::from(std::env::var_os(name)?);
+        path.is_absolute().then_some(path)
+    };
+    let base = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")));
+    Some(base?.join("tpui"))
+}
+
+fn image_dir(dir: &Path) -> PathBuf {
+    dir.join("images")
+}
+
+/// Minimum quiet time after typing/scrolling before periodic background session capture runs.
+const INPUT_QUIET: Duration = Duration::from_millis(500);
+/// Upper bound on how long continuous input may defer a periodic background session save.
+const MAX_DEFER: Duration = Duration::from_secs(10);
+
+struct AsyncSessionJob {
+    dir: PathBuf,
+    session: Session,
+    images: Vec<(u64, std::sync::Arc<[u8]>)>,
+    composer_text: String,
+    composer_image_ids: Vec<u64>,
+    drafts: Vec<(String, String, Vec<u64>)>,
+}
+
+struct AsyncSessionWriter {
+    slot: std::sync::Arc<(std::sync::Mutex<Option<AsyncSessionJob>>, std::sync::Condvar)>,
+}
+
+impl AsyncSessionWriter {
+    fn spawn() -> Self {
+        let slot = std::sync::Arc::new((
+            std::sync::Mutex::new(None::<AsyncSessionJob>),
+            std::sync::Condvar::new(),
+        ));
+        let worker_slot = std::sync::Arc::clone(&slot);
+        let _ = std::thread::Builder::new()
+            .name("paseo-session-save".into())
+            .spawn(move || {
+                crate::perf::make_thread_idle();
+                let mut written = String::new();
+                let mut known_images: BTreeMap<u64, String> = BTreeMap::new();
+                let mut failed = false;
+                let (lock, cvar) = &*worker_slot;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    while guard.is_none() {
+                        guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    let Some(mut job) = guard.take() else {
+                        continue;
+                    };
+                    drop(guard);
+                    match write_async_job(&mut job, &mut known_images, &mut written) {
+                        Ok(()) => failed = false,
+                        Err(err) if !failed => {
+                            failed = true;
+                            log::warn!(
+                                "could not save the session to {}: {err}",
+                                job.dir.display()
+                            );
+                        }
+                        Err(_) => {}
+                    }
+                    guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                }
+            });
+        Self { slot }
+    }
+
+    fn enqueue(&self, job: AsyncSessionJob) {
+        let (lock, cvar) = &*self.slot;
+        // Non-blocking try_lock: if the idle background thread is still finishing a previous
+        // write, simply skip this tick so the UI thread NEVER waits on a worker mutex.
+        if let Ok(mut guard) = lock.try_lock() {
+            *guard = Some(job);
+            cvar.notify_one();
+        }
+    }
+}
+
+fn write_async_job(
+    job: &mut AsyncSessionJob,
+    known_images: &mut BTreeMap<u64, String>,
+    written: &mut String,
+) -> io::Result<()> {
+    let images_changed = job.images.len() != known_images.len()
+        || job.images.iter().any(|(id, _)| !known_images.contains_key(id));
+    if images_changed {
+        let dir = image_dir(&job.dir);
+        let mut names = BTreeMap::new();
+        for (id, bytes) in &job.images {
+            let name = match known_images.get(id) {
+                Some(name) => name.clone(),
+                None => format!("{:016x}.png", fnv_bytes(FNV_OFFSET, bytes)),
+            };
+            if !dir.join(&name).exists() {
+                write_private(&dir, &name, bytes)?;
+            }
+            names.insert(*id, name);
+        }
+        *known_images = names;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !known_images.values().any(|used| name == used.as_str()) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    let resolve_ids = |ids: &[u64]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| known_images.get(id).cloned())
+            .collect()
+    };
+    job.session.composer = Draft {
+        text: std::mem::take(&mut job.composer_text),
+        images: resolve_ids(&job.composer_image_ids),
+    };
+    job.session.drafts = job
+        .drafts
+        .drain(..)
+        .map(|(id, text, img_ids)| {
+            (
+                id,
+                Draft {
+                    text,
+                    images: resolve_ids(&img_ids),
+                },
+            )
+        })
+        .collect();
+    let json = serde_json::to_string(&job.session)?;
+    if json != *written {
+        write_private(&job.dir, "session.json", json.as_bytes())?;
+        *written = json;
+    }
+    Ok(())
+}
+
+/// Writes the session when it changed.
+pub struct SessionKeeper {
+    dir: PathBuf,
+    checked: Instant,
+    last_input: Instant,
+    written: String,
+    window: WindowView,
+    /// The files of the pasted images, by image id.
+    images: BTreeMap<u64, String>,
+    failed: bool,
+    async_writer: Option<AsyncSessionWriter>,
+}
+
+impl SessionKeeper {
+    pub fn new(dir: PathBuf, window: WindowView) -> Self {
+        let now = Instant::now();
+        Self {
+            dir,
+            checked: now,
+            last_input: now,
+            written: String::new(),
+            window,
+            images: BTreeMap::new(),
+            failed: false,
+            async_writer: None,
+        }
+    }
+
+    /// Saves at most once per [`SAVE_INTERVAL`] on an idle-priority background thread, deferred
+    /// briefly while the user is actively typing, clicking, or scrolling so UI frames never stall.
+    pub fn tick(&mut self, ctx: &egui::Context, state: &AppState) {
+        let busy = state.scrolling.is_active()
+            || ctx.input(|i| !i.events.is_empty() || i.pointer.any_down());
+        if busy {
+            self.last_input = Instant::now();
+        }
+        let age = self.checked.elapsed();
+        let quiet = self.last_input.elapsed();
+        if age < SAVE_INTERVAL {
+            ctx.request_repaint_after(SAVE_INTERVAL - age);
+            return;
+        }
+        if quiet < INPUT_QUIET && age < MAX_DEFER {
+            ctx.request_repaint_after(INPUT_QUIET - quiet);
+            return;
+        }
+        self.checked = Instant::now();
+        let session = Session::capture(ctx, state, self.window);
+        self.window = session.window;
+        let mut images = Vec::new();
+        for img in state
+            .drafts
+            .values()
+            .flat_map(|d| &d.images)
+            .chain(&state.pasted_images)
+        {
+            images.push((img.id, std::sync::Arc::clone(&img.png_bytes)));
+        }
+        let composer_image_ids = state.pasted_images.iter().map(|i| i.id).collect();
+        let drafts = state
+            .drafts
+            .iter()
+            .map(|(id, d)| (id.clone(), d.text.clone(), d.images.iter().map(|i| i.id).collect()))
+            .collect();
+        let writer = self.async_writer.get_or_insert_with(AsyncSessionWriter::spawn);
+        writer.enqueue(AsyncSessionJob {
+            dir: self.dir.clone(),
+            session,
+            images,
+            composer_text: state.composer_text.clone(),
+            composer_image_ids,
+            drafts,
+        });
+    }
+
+    pub fn save(&mut self, ctx: &egui::Context, state: &AppState) {
+        self.checked = Instant::now();
+        let mut session = Session::capture(ctx, state, self.window);
+        self.window = session.window;
+        match self.write(&mut session, state) {
+            Ok(()) => self.failed = false,
+            Err(err) if !self.failed => {
+                self.failed = true;
+                log::warn!("could not save the session to {}: {err}", self.dir.display());
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn write(&mut self, session: &mut Session, state: &AppState) -> io::Result<()> {
+        let drafts = state.drafts.values().map(|draft| &draft.images);
+        let used: Vec<&PastedImage> = drafts.chain([&state.pasted_images]).flatten().collect();
+        let images_changed = used.len() != self.images.len()
+            || used.iter().any(|image| !self.images.contains_key(&image.id));
+        if images_changed {
+            self.write_images(&used)?;
+        }
+        let draft = |text: &str, images: &[PastedImage]| Draft {
+            text: text.to_owned(),
+            images: images
+                .iter()
+                .filter_map(|image| self.images.get(&image.id).cloned())
+                .collect(),
+        };
+        session.composer = draft(&state.composer_text, &state.pasted_images);
+        session.drafts = state
+            .drafts
+            .iter()
+            .map(|(id, kept)| (id.clone(), draft(&kept.text, &kept.images)))
+            .collect();
+
+        let json = serde_json::to_string(session)?;
+        if json != self.written {
+            write_private(&self.dir, "session.json", json.as_bytes())?;
+            self.written = json;
+        }
+        Ok(())
+    }
+
+    /// Stores the images of all drafts and removes the files of those that are gone.
+    fn write_images(&mut self, used: &[&PastedImage]) -> io::Result<()> {
+        let dir = image_dir(&self.dir);
+        let mut names = BTreeMap::new();
+        for image in used {
+            let name = match self.images.get(&image.id) {
+                Some(name) => name.clone(),
+                None => format!("{:016x}.png", fnv_bytes(FNV_OFFSET, &image.png_bytes)),
+            };
+            if !dir.join(&name).exists() {
+                write_private(&dir, &name, &image.png_bytes)?;
+            }
+            names.insert(image.id, name);
+        }
+        self.images = names;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !self.images.values().any(|used| name == used.as_str()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replaces `dir/name` in one step, readable by the user only.
+pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&temporary, dir.join(name)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::theme::ThemeKind;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let name = format!("tpui-{name}-{}", std::process::id());
+            Self(std::env::temp_dir().join(name))
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn state() -> AppState {
+        AppState::new(
+            "ws://127.0.0.1:1/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        )
+    }
+
+    fn png() -> Vec<u8> {
+        let mut png = io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        png.into_inner()
+    }
+
+    #[test]
+    fn a_view_comes_back() {
+        let dir = TempDir::new("round-trip");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        before.active_view = ActiveView::Aliases;
+        before.selected_aot_screen = Some(("paseo-alias".into(), "aliases".into()));
+        before.sidebar_grouping = SidebarGrouping::ByStatus;
+        before.sidebar_filter = "check".into();
+        before.pinned_ids.insert("b".into());
+        before.left_sidebar_width = 333.0;
+        before.open_tabs = vec!["a".into(), "b".into()];
+        before.closed_tabs.insert("c".into());
+        before.selected_agent_id = Some("b".into());
+        before.viewing_provider_subagent = Some(("b".into(), "s".into()));
+        before.composer_text = "half a thought".into();
+        before.attach_image_bytes(png(), true);
+        let draft = ComposerDraft {
+            text: "other".into(),
+            images: Vec::new(),
+        };
+        before.drafts.insert("a".into(), draft);
+        before.explorer.current_path = "src".into();
+        remember("open/1", true);
+        let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        keeper.save(&ctx, &before);
+        forget("open/1");
+
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.active_view, ActiveView::Aliases);
+        assert_eq!(after.selected_aot_screen, before.selected_aot_screen);
+        assert_eq!(after.sidebar_grouping, SidebarGrouping::ByStatus);
+        assert_eq!(after.sidebar_filter, "check");
+        assert_eq!(after.pinned_ids, before.pinned_ids);
+        assert_eq!(after.left_sidebar_width, 333.0);
+        assert_eq!(after.open_tabs, before.open_tabs);
+        assert_eq!(after.closed_tabs, before.closed_tabs);
+        assert_eq!(after.selected_agent_id, before.selected_agent_id);
+        assert_eq!(after.viewing_provider_subagent, before.viewing_provider_subagent);
+        assert_eq!(after.composer_text, "half a thought");
+        assert_eq!(after.pasted_images[0].png_bytes, before.pasted_images[0].png_bytes);
+        assert_eq!((after.pasted_images[0].width, after.pasted_images[0].height), (3, 2));
+        assert_eq!(after.drafts["a"].text, "other");
+        assert_eq!(after.explorer.current_path, "src");
+        assert_eq!(after.on_agents, OnAgents::RestoreView);
+        assert_eq!(recall("open/1"), Some(true));
+
+        // The file of a removed image goes with it.
+        after.pasted_images.clear();
+        SessionKeeper {
+            images: BTreeMap::from([(0, "old.png".into())]),
+            ..SessionKeeper::new(dir.0.clone(), WindowView::default())
+        }
+        .save(&ctx, &after);
+        assert_eq!(std::fs::read_dir(image_dir(&dir.0)).expect("images").count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_session() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TempDir::new("mode");
+        write_private(&dir.0, "session.json", b"{}").expect("write");
+        let meta = std::fs::metadata(dir.0.join("session.json")).expect("metadata");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn another_daemon_gets_the_layout_without_the_tabs() {
+        let dir = TempDir::new("other-daemon");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        before.show_left_sidebar = false;
+        before.open_tabs = vec!["a".into()];
+        SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
+        let mut after = state();
+        after.daemon_url = "ws://other/ws".into();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert!(!after.show_left_sidebar);
+        assert!(after.open_tabs.is_empty());
+        assert_eq!(after.on_agents, OnAgents::OpenFirst);
+    }
+
+    #[test]
+    fn what_cannot_be_read_falls_back_by_itself() {
+        let dir = TempDir::new("lenient");
+        let session = |json: &[u8]| {
+            write_private(&dir.0, "session.json", json).expect("write");
+            Session::load(&dir.0)
+        };
+        let partly = session(
+            br#"{"view": "Hologram", "tabs": ["a"], "sidebar": {"width": 300, "grouping": "ByMoon"}}"#,
+        );
+        assert_eq!(partly.view, ActiveView::Conversation);
+        assert_eq!(partly.tabs, ["a"]);
+        assert!(partly.sidebar.shown);
+        assert_eq!(partly.sidebar.width, 300.0);
+        assert_eq!(partly.sidebar.grouping, SidebarGrouping::ByProject);
+        assert!(session(b"{\"tabs\": [").tabs.is_empty());
+    }
+
+    #[test]
+    fn values_nobody_asks_for_are_dropped_in_the_end() {
+        let ctx = egui::Context::default();
+        let kept = |age| Kept {
+            value: true.into(),
+            age,
+        };
+        let session = Session {
+            kept: BTreeMap::from([("old".into(), kept(MAX_AGE)), ("new".into(), kept(0))]),
+            ..Session::default()
+        };
+        session.restore(&ctx, &mut state(), Path::new("/nonexistent"));
+        assert_eq!(recall::<bool>("old"), None);
+        assert_eq!(recall("new"), Some(true));
+    }
+
+    #[test]
+    fn a_scroll_area_waits_for_its_content() {
+        let ctx = egui::Context::default();
+        let session = Session {
+            kept: BTreeMap::from([(
+                "scroll/list".to_owned(),
+                Kept {
+                    value: serde_json::json!([0.0, 400.0]),
+                    age: 0,
+                },
+            )]),
+            ..Session::default()
+        };
+        session.restore(&ctx, &mut state(), Path::new("/nonexistent"));
+        let offset_with = |height: f32| {
+            let mut offset = 0.0;
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let area = ScrollArea::vertical().max_height(100.0);
+                    let output = kept_scroll(ui, "list", area, |ui, area| {
+                        area.show(ui, |ui| ui.allocate_space(Vec2::new(10.0, height)))
+                    });
+                    offset = output.state.clamped_offset().y;
+                });
+                output.textures_delta.clear();
+            }
+            offset
+        };
+        assert_eq!(offset_with(50.0), 0.0);
+        assert_eq!(recall("scroll/list"), Some([0.0, 400.0]));
+        assert_eq!(offset_with(2_000.0), 400.0);
+        // From here on the position is the user's.
+        assert_eq!(offset_with(300.0), 200.0);
+        assert_eq!(offset_with(2_000.0), 200.0);
+    }
+}

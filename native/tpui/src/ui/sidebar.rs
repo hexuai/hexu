@@ -1,0 +1,1490 @@
+use crate::config::{DensityPreset, SidebarSort, SidebarTrailing};
+use crate::icons::Icon;
+use crate::session::{kept_scroll, recall, remember};
+use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
+use crate::protocol::AgentStatus;
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
+use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
+use crate::ui::processes::paint_cpu_use;
+use crate::ui::settings;
+use crate::ui::widgets::{
+    ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, context_menu, hairline,
+    has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
+    theme_swatch,
+    paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
+    select,
+};
+use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, Sense, Stroke, Ui, Vec2};
+use fastframe_fonts::Weight;
+
+/// Height of the bar at the top of every panel, its bottom rule included.
+pub const BAR_HEIGHT: f32 = 40.0;
+const FOOTER_HEIGHT: f32 = 40.0;
+/// Rows are inset from the panel edge so their hover fill has a margin.
+const ROW_INSET_X: f32 = 8.0;
+/// Centre of the first icon column, shared by nav rows, projects and top-level workspaces.
+pub const ICON_COLUMN_X: f32 = 24.0;
+/// Left edge of the text beside that column.
+const TEXT_COLUMN_X: f32 = 40.0;
+const TRAILING_X: f32 = 16.0;
+const INDENT_STEP: f32 = 16.0;
+
+/// What a click in the workspace list asks for, applied after the list is drawn.
+#[derive(Default)]
+struct ListActions {
+    open_workspace: Option<String>,
+    open_agent: Option<String>,
+    close_tab: Option<String>,
+    new_agent_in_workspace: Option<String>,
+    new_workspace_in_dir: Option<String>,
+    archive_workspace: Option<String>,
+    archive_agent: Option<String>,
+    toggle_pin_workspace: Option<String>,
+    toggle_pin_agent: Option<String>,
+    toggle_group: Option<String>,
+    copy_dir: Option<String>,
+    hovered: Option<String>,
+}
+
+/// Renders the left sidebar from the caller's cached `tree`.
+pub fn show_left_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree) {
+    let p = state.palette;
+    egui::Panel::left("paseo_left_sidebar")
+        .resizable(true)
+        .default_size(state.left_sidebar_width)
+        .size_range(220.0..=600.0)
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::new()
+                .fill(p.surface_sidebar)
+                .inner_margin(egui::Margin {
+                    right: 1,
+                    ..egui::Margin::ZERO
+                }),
+        )
+        .show(ui, |ui| {
+            let rect = ui.max_rect();
+            state.left_sidebar_width = rect.width() + 1.0;
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+            let density = state.config.density;
+            let section_gap = density.sidebar_section_gap();
+            let compact = density == DensityPreset::Compact;
+            show_header(ui, state, &p);
+            ui.add_space(section_gap);
+            show_nav(ui, state, &p);
+            ui.add_space(section_gap);
+            hairline(ui, &p);
+            ui.add_space(section_gap);
+            inset(ui, |ui| {
+                let width = ui.available_width();
+                let hint = "Filter workspaces";
+                let filter = &mut state.sidebar_filter;
+                if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
+                    tree.mark_dirty();
+                }
+            });
+            ui.add_space(if compact { 2.0 } else { 6.0 });
+            // The header shows the match count, and can change the grouping.
+            tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
+            show_list_header(ui, state, tree, &p);
+            ui.add_space(if compact { 0.0 } else { 2.0 });
+
+            tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
+            let list = Rect::from_min_max(
+                ui.cursor().min,
+                Pos2::new(
+                    ui.max_rect().right(),
+                    ui.max_rect().bottom() - FOOTER_HEIGHT,
+                ),
+            );
+            let mut actions = ListActions::default();
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                ui.set_clip_rect(list.intersect(ui.clip_rect()));
+                if tree.rows().is_empty() {
+                    show_empty_list(ui, state, &p);
+                } else {
+                    show_list(ui, state, tree.rows(), &p, &mut actions);
+                }
+            });
+            state.load_hovered(ui.ctx(), actions.hovered.take());
+            apply_actions(ui.ctx(), state, tree, actions);
+
+            let footer = Rect::from_min_max(
+                Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - FOOTER_HEIGHT),
+                ui.max_rect().max,
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+                show_footer(ui, state, &p);
+            });
+        });
+}
+
+/// Lays `content` out with the sidebar's side margins.
+fn inset(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(ROW_INSET_X as i8, 0))
+        .show(ui, content);
+}
+
+fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let (bar, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), BAR_HEIGHT),
+        Sense::hover(),
+    );
+    let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
+    let id = ui.scope_id();
+    let toggle = IconButton::new(Icon::PanelLeft, "Hide sidebar").shortcut("Ctrl+B");
+    let toggle_x = bar.left() + ICON_COLUMN_X;
+    if toggle
+        .show_at(ui, p, Pos2::new(toggle_x, cy), id.with("hide"))
+        .clicked()
+    {
+        state.show_left_sidebar = false;
+    }
+    paint_cached_text(
+        ui.painter(),
+        Pos2::new(bar.left() + TEXT_COLUMN_X + 2.0, cy),
+        Align2::LEFT_CENTER,
+        "Paseo",
+        ui_font(Weight::SemiBold, 14.0),
+        p.foreground,
+    );
+    let right = bar.right() - ROW_INSET_X - 14.0;
+    let new = IconButton::new(Icon::SquarePen, "New workspace")
+        .shortcut("Ctrl+N")
+        .active(state.active_view == ActiveView::NewWorkspace && state.starts_agent_in().is_none());
+    if new
+        .show_at(ui, p, Pos2::new(right, cy), id.with("new"))
+        .clicked()
+    {
+        state.open_new_agent_in_workspace(None);
+    }
+    let search = IconButton::new(Icon::Search, "Command palette")
+        .shortcut("Ctrl+K")
+        .active(state.command_center.open);
+    if search
+        .show_at(ui, p, Pos2::new(right - 30.0, cy), id.with("search"))
+        .clicked()
+    {
+        state.command_center.open_with_scope(CommandScope::All);
+    }
+}
+
+fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let not_idle = if state.workspaces.is_empty() {
+        let ids = state.listed_agent_ids.iter();
+        ids.filter(|id| state.agent_status(id) != AgentStatus::Idle).count()
+    } else {
+        let ids = state.sorted_workspace_ids.iter();
+        ids.filter(|id| state.workspace_status(id) != AgentStatus::Idle).count()
+    };
+    let density = state.config.density;
+    let mut open = None;
+    let mut row = |ui: &mut Ui, icon: Icon, label: &str, figure: NavFigure, view: ActiveView| {
+        if nav_row(ui, p, density, icon, label, figure, state.active_view == view) {
+            open = Some(view);
+        }
+    };
+    let count = NavFigure::Count;
+    let mut open_aot: Option<(String, String)> = None;
+    let mut aot_row = |ui: &mut Ui, plugin_id: &str, icon: Icon, label: &str, figure: NavFigure| {
+        let Some(out) = state.aot_plugins.output_for(plugin_id) else {
+            return false;
+        };
+        let Some(screen) = out.screens.first() else {
+            return false;
+        };
+        let active = state.active_view == ActiveView::AotPlugin
+            && state
+                .selected_aot_screen
+                .as_ref()
+                .is_some_and(|(pid, _)| pid == plugin_id);
+        if nav_row(ui, p, density, icon, label, figure, active) {
+            open_aot = Some((plugin_id.to_owned(), screen.id.clone()));
+        }
+        true
+    };
+    if state.use_builtin_better_paseo() {
+        let tasks = ActiveView::BetterPaseoTasks;
+        row(ui, Icon::SquareKanban, "Tasks", count(not_idle), tasks);
+    } else if state.lists_compiled("better-paseo") {
+        aot_row(ui, "better-paseo", Icon::SquareKanban, "Tasks", count(not_idle));
+    }
+    let active_schedules = count(state.active_schedule_count());
+    row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
+    if state.sees_processes() {
+        let figure = NavFigure::Cpu {
+            cpu: state.busy_total,
+            cores: state.processes.snapshot.cores,
+        };
+        row(ui, Icon::Cpu, "Resources", figure, ActiveView::Processes);
+    }
+    // Plugins report after the connection opens. Until then every row stays, so none pops in.
+    let loading = state.plugins.is_empty();
+    if state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")) {
+        let accounts = count(state.subscriptions.accounts.len());
+        row(ui, Icon::Gauge, "Subscriptions", accounts, ActiveView::Subscriptions);
+    } else if state.lists_compiled("paseo-subscriptions") {
+        let accounts = count(state.subscriptions.accounts.len());
+        aot_row(ui, "paseo-subscriptions", Icon::Gauge, "Subscriptions", accounts);
+    }
+    if state.use_builtin_aliases() && (loading || state.has_plugin("paseo-alias")) {
+        let aliases = count(state.aliases.aliases.len());
+        row(ui, Icon::SquareSlash, "Aliases", aliases, ActiveView::Aliases);
+    } else if state.lists_compiled("paseo-alias") {
+        let aliases = count(state.aliases.aliases.len());
+        aot_row(ui, "paseo-alias", Icon::SquareSlash, "Aliases", aliases);
+    }
+    if state.use_builtin_cleanup() && (loading || state.has_plugin("paseo-cleanup")) {
+        let stuck = count(state.cleanup.total_stuck_count());
+        row(ui, Icon::BrushCleaning, "Cleanup", stuck, ActiveView::Cleanup);
+    } else if state.lists_compiled("paseo-cleanup") {
+        let trailing = state
+            .aot_plugins
+            .output_for("paseo-cleanup")
+            .map_or(0, |o| o.nav_trailing_count());
+        let stuck = count(trailing.max(state.cleanup.total_stuck_count()));
+        aot_row(ui, "paseo-cleanup", Icon::BrushCleaning, "Cleanup", stuck);
+    }
+    if state.config.experimental_aot_plugins {
+        let aot_rows: Vec<(String, String, String, Icon, usize)> = state
+            .aot_plugins
+            .loaded_outputs()
+            .filter(|(plugin_id, _)| {
+                state.lists_compiled(plugin_id)
+                    && !matches!(
+                        *plugin_id,
+                        "better-paseo" | "paseo-subscriptions" | "paseo-alias" | "paseo-cleanup"
+                    )
+            })
+            .filter_map(|(plugin_id, out)| {
+                let screen = out.screens.first()?;
+                let label = if screen.title.is_empty() {
+                    state.plugin_name(plugin_id).to_owned()
+                } else {
+                    screen.title.clone()
+                };
+                Some((
+                    plugin_id.to_owned(),
+                    screen.id.clone(),
+                    label,
+                    out.nav_icon(),
+                    out.nav_trailing_count(),
+                ))
+            })
+            .collect();
+        for (plugin_id, screen_id, label, icon, trailing) in aot_rows {
+            let active = state.active_view == ActiveView::AotPlugin
+                && state
+                    .selected_aot_screen
+                    .as_ref()
+                    .is_some_and(|(pid, _)| pid == &plugin_id);
+            if nav_row(ui, p, density, icon, &label, count(trailing), active) {
+                open_aot = Some((plugin_id, screen_id));
+            }
+        }
+    }
+    if let Some((plugin_id, screen_id)) = open_aot {
+        state.open_aot_screen(plugin_id, screen_id);
+    } else if let Some(view) = open {
+        state.open_view(view);
+    }
+}
+
+/// What a nav row shows at its right edge. Zero shows nothing.
+#[derive(Clone, Copy)]
+enum NavFigure {
+    Count(usize),
+    Cpu { cpu: f32, cores: usize },
+}
+
+fn nav_row(
+    ui: &mut Ui,
+    p: &Palette,
+    density: DensityPreset,
+    icon: Icon,
+    label: &str,
+    figure: NavFigure,
+    active: bool,
+) -> bool {
+    let compact = density == DensityPreset::Compact;
+    let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
+    let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    let spacing = density.sidebar_row_spacing();
+    if spacing > 0.0 {
+        ui.add_space(spacing);
+    }
+    let hot = resp.hovered() || resp.has_focus();
+    paint_row_fill(ui, p, slot, active, hot, compact);
+    let tint = if active || hot {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    let cy = slot.center().y;
+    let icon_size = if compact { 14.0 } else { 16.0 };
+    paint_icon(ui, icon, Pos2::new(slot.left() + ICON_COLUMN_X, cy), icon_size, tint);
+    let mut right = slot.right() - TRAILING_X;
+    match figure {
+        NavFigure::Count(count) if count > 0 => {
+            right -= paint_trailing_text(ui, p, slot, cy, &count.to_string()) + 8.0;
+        }
+        NavFigure::Cpu { cpu, cores } if cpu > 0.0 => {
+            right -= paint_cpu_use(ui, p, right, cy, cpu, cores) + 8.0;
+        }
+        _ => {}
+    }
+    let left = slot.left() + TEXT_COLUMN_X;
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        right - left,
+        label,
+        ui_font(Weight::Regular, 13.0),
+        tint,
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
+    resp.clicked()
+}
+
+fn paint_row_fill(ui: &Ui, p: &Palette, slot: Rect, selected: bool, hovered: bool, compact: bool) {
+    if !selected && !hovered {
+        return;
+    }
+    let fill = if selected {
+        p.surface_sidebar_selected
+    } else {
+        hover_fill(p)
+    };
+    let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+    let radius = if compact { 5 } else { 6 };
+    ui.painter().rect_filled(rect, CornerRadius::same(radius), fill);
+}
+
+fn row_action_button<'a>(icon: Icon, tooltip: &'a str, compact: bool) -> IconButton<'a> {
+    let button = IconButton::new(icon, tooltip);
+    if compact { button.tiny() } else { button.small() }
+}
+
+/// Paints a small figure at the right edge of a row. Returns its width.
+fn paint_trailing_text(ui: &Ui, p: &Palette, slot: Rect, cy: f32, text: &str) -> f32 {
+    paint_cached_text(
+        ui.painter(),
+        Pos2::new(slot.right() - TRAILING_X, cy),
+        Align2::RIGHT_CENTER,
+        text,
+        ui_font(Weight::Regular, 11.0),
+        p.foreground_extra_muted,
+    )
+    .width()
+}
+
+fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p: &Palette) {
+    let density = state.config.density;
+    let compact = density == DensityPreset::Compact;
+    let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let cy = rect.center().y;
+    let left = rect.left() + 16.0;
+    let label_w = paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        rect.width() * 0.6,
+        "Workspaces",
+        ui_font(Weight::Medium, 12.0),
+        p.foreground_muted,
+    );
+    let total = if !state.workspaces.is_empty() {
+        state.sorted_workspace_ids.len()
+    } else {
+        state.listed_agent_ids.len()
+    };
+    let count = if state.sidebar_filter.trim().is_empty() {
+        total.to_string()
+    } else {
+        // Filtering opens every group, so the rows hold all matches.
+        format!("{} of {total}", tree.workspace_count())
+    };
+    paint_cached_text(
+        ui.painter(),
+        Pos2::new(left + label_w + 6.0, cy),
+        Align2::LEFT_CENTER,
+        count,
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_extra_muted,
+    );
+
+    let filter_x = rect.right() - ROW_INSET_X - if compact { 10.0 } else { 12.0 };
+    let add_proj_center = Pos2::new(filter_x - if compact { 20.0 } else { 26.0 }, cy);
+    if row_action_button(Icon::Plus, "Add project", compact)
+        .show_at(ui, p, add_proj_center, ui.scope_id().with("add_project"))
+        .clicked()
+    {
+        state.open_add_project();
+    }
+
+    let center = Pos2::new(filter_x, cy);
+    let button = row_action_button(Icon::ListFilter, "Group and sort", compact)
+        .show_at(ui, p, center, ui.scope_id().with("list_options"));
+    egui::Popup::menu(&button)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(4.0)
+        .show(|ui| {
+            ui.set_width(180.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            menu_caption(ui, p, "Group by");
+            for grouping in [
+                SidebarGrouping::ByProject,
+                SidebarGrouping::ByStatus,
+                SidebarGrouping::Flat,
+            ] {
+                let row = MenuRow {
+                    label: grouping.label(),
+                    selected: state.sidebar_grouping == grouping,
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    state.sidebar_grouping = grouping;
+                    tree.mark_dirty();
+                }
+            }
+            menu_separator(ui, p);
+            menu_caption(ui, p, "Sort by");
+            for sort in SidebarSort::ALL {
+                let row = MenuRow {
+                    label: sort.label(),
+                    selected: state.config.sidebar_sort == sort,
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    state.config.sidebar_sort = sort;
+                    state.config.save();
+                    state.rebuild_sorted_agents();
+                    state.rebuild_sorted_workspaces();
+                    tree.mark_dirty();
+                }
+            }
+            menu_separator(ui, p);
+            let nested_row = MenuRow {
+                label: "Nest projects",
+                selected: state.use_builtin_nested_workspaces(),
+                ..Default::default()
+            };
+            let nested_usable = state.config.builtin_plugin_uis.use_nested_workspaces()
+                && state.sidebar_grouping == SidebarGrouping::ByProject;
+            if ui
+                .add_enabled_ui(nested_usable, |ui| menu_row(ui, p, nested_row))
+                .inner
+                .clicked()
+            {
+                state.config.nested_workspaces ^= true;
+                state.config.save();
+                tree.mark_dirty();
+            }
+            let show_agents_row = MenuRow {
+                label: "Show agents",
+                selected: state.config.sidebar_show_agents,
+                ..Default::default()
+            };
+            if menu_row(ui, p, show_agents_row).clicked() {
+                state.config.sidebar_show_agents ^= true;
+                state.config.save();
+                tree.mark_dirty();
+            }
+            let row = MenuRow {
+                label: "Show subagents",
+                selected: state.lists_subagents(),
+                ..Default::default()
+            };
+            let usable = state.config.sidebar_show_agents || state.workspaces.is_empty();
+            let shown = ui.add_enabled_ui(usable, |ui| menu_row(ui, p, row));
+            if shown.inner.clicked() {
+                state.config.list_subagents ^= true;
+                state.config.save();
+                state.rebuild_sorted_agents();
+                tree.mark_dirty();
+            }
+        });
+}
+
+/// A small heading above the rows of a menu.
+pub fn menu_caption(ui: &mut Ui, p: &Palette, text: &str) {
+    let size = Vec2::new(ui.available_width(), ui_row(24.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        ui_font(Weight::Medium, 11.0),
+        p.foreground_extra_muted,
+    );
+}
+
+fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    ui.add_space(28.0);
+    let has_rows = !state.workspaces.is_empty() || !state.listed_agent_ids.is_empty();
+    let filtered = has_rows && !state.sidebar_filter.trim().is_empty();
+    ui.vertical_centered(|ui| {
+        if filtered {
+            ui.label(muted(p, "No matching workspaces"));
+            return;
+        }
+        match &state.connection {
+            ConnectionState::Connecting(_) => {
+                ui.label(muted(p, "Connecting"));
+            }
+            ConnectionState::Disconnected(_) => {
+                ui.label(muted(p, "Not connected"));
+            }
+            ConnectionState::Connected(_) => {
+                ui.label(muted(p, "No workspaces yet"));
+                ui.add_space(12.0);
+                let new = TextButton::new(ButtonKind::Secondary, "New workspace").icon(Icon::Plus);
+                if new.show(ui, p).clicked() {
+                    state.open_new_agent_in_workspace(None);
+                }
+                ui.add_space(6.0);
+                let add_p = TextButton::new(ButtonKind::Secondary, "Add project").icon(Icon::FolderPlus);
+                if add_p.show(ui, p).clicked() {
+                    state.open_add_project();
+                }
+            }
+        }
+    });
+}
+
+/// Whether a row stands for the open conversation or its workspace.
+fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
+    match &row.kind {
+        SidebarRowKind::GroupHeader { .. } => false,
+        SidebarRowKind::Workspace { workspace_id, .. } => {
+            state.selected_workspace_id.as_deref() == Some(workspace_id)
+        }
+        SidebarRowKind::Agent { agent_id, .. } => {
+            state.selected_agent_id.as_deref() == Some(agent_id)
+        }
+    }
+}
+
+/// Draws the rows in view. Rows differ in height because groups are set apart by a gap.
+fn show_list(
+    ui: &mut Ui,
+    state: &AppState,
+    rows: &[SidebarRow],
+    p: &Palette,
+    actions: &mut ListActions,
+) {
+    let density = state.config.density;
+    let row_h = ui_row(density.sidebar_row_height());
+    let header_h = ui_row(density.sidebar_row_height().min(32.0));
+    let row_spacing = density.sidebar_row_spacing();
+    let group_gap = density.sidebar_group_gap();
+    let gap = |row: &SidebarRow| match &row.kind {
+        SidebarRowKind::GroupHeader { has_top_gap, .. } if *has_top_gap => group_gap,
+        _ => 0.0,
+    };
+    let height = |row: &SidebarRow| match &row.kind {
+        SidebarRowKind::GroupHeader { .. } => header_h,
+        SidebarRowKind::Workspace { .. } | SidebarRowKind::Agent { .. } => row_h,
+    };
+    let tail_pad = if density == DensityPreset::Compact { 4.0 } else { 8.0 };
+    let total: f32 = rows
+        .iter()
+        .map(|r| gap(r) + height(r) + row_spacing)
+        .sum::<f32>()
+        + tail_pad;
+    // A conversation opened elsewhere brings its row into view.
+    let shown = (state.active_view == ActiveView::Conversation)
+        .then(|| rows.iter().rposition(|row| is_shown(state, row)))
+        .flatten();
+    let current = (&state.selected_workspace_id, &state.selected_agent_id);
+    let reveal_id = egui::Id::unique("sidebar_revealed_mem");
+    let reveal = shown.filter(|_| {
+        let last = ui
+            .data(|d| d.get_temp::<(Option<String>, Option<String>)>(reveal_id))
+            .or_else(|| recall::<(Option<String>, Option<String>)>("sidebar/revealed"));
+        let changed = last
+            .as_ref()
+            .is_none_or(|(workspace, agent)| (workspace, agent) != current);
+        if !changed && ui.data(|d| d.get_temp::<(Option<String>, Option<String>)>(reveal_id).is_none()) {
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    reveal_id,
+                    (state.selected_workspace_id.clone(), state.selected_agent_id.clone()),
+                );
+            });
+        }
+        changed
+    });
+    if reveal.is_some() {
+        ui.data_mut(|d| {
+            d.insert_temp(
+                reveal_id,
+                (state.selected_workspace_id.clone(), state.selected_agent_id.clone()),
+            );
+        });
+        remember("sidebar/revealed", current);
+    }
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    kept_scroll(ui, "sidebar", area, |ui, area| {
+        area.show_viewport(ui, |ui, viewport| {
+            let width = ui.available_width();
+            let origin = ui.max_rect().min;
+            ui.set_height(total);
+            let mut y = 0.0;
+            for (i, row) in rows.iter().enumerate() {
+                y += gap(row);
+                let h = height(row);
+                if reveal == Some(i) {
+                    let top = Pos2::new(origin.x, origin.y + y);
+                    ui.scroll_to_rect(Rect::from_min_size(top, Vec2::new(1.0, h)), None);
+                }
+                if y + h >= viewport.top() && y <= viewport.bottom() {
+                    let slot = Rect::from_min_size(
+                        Pos2::new(origin.x, origin.y + y),
+                        Vec2::new(width, h),
+                    );
+                    draw_row(ui, state, row, slot, p, actions);
+                }
+                y += h + row_spacing;
+            }
+        })
+    });
+}
+
+fn apply_actions(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    tree: &mut SidebarTree,
+    actions: ListActions,
+) {
+    if let Some(id) = actions.open_workspace {
+        state.select_workspace(id);
+    }
+    if let Some(id) = actions.open_agent {
+        state.select_agent(id);
+    }
+    if let Some(id) = actions.close_tab {
+        state.close_tab(&id);
+    }
+    if let Some(ws_id) = actions.new_agent_in_workspace {
+        state.open_new_agent_in_workspace(Some(ws_id));
+    }
+    if let Some(dir) = actions.new_workspace_in_dir {
+        state.open_new_workspace_in_dir(dir);
+    }
+    if let Some(id) = actions.archive_workspace {
+        state.archive_workspace(id);
+        tree.mark_dirty();
+    }
+    if let Some(id) = actions.archive_agent {
+        state.archive_agent(id);
+        tree.mark_dirty();
+    }
+    if let Some(id) = actions.toggle_pin_workspace {
+        state.toggle_workspace_pin(id);
+        tree.mark_dirty();
+    }
+    if let Some(id) = actions.toggle_pin_agent {
+        if !state.pinned_ids.remove(&id) {
+            state.pinned_ids.insert(id);
+        }
+        state.rebuild_sorted_agents();
+        tree.mark_dirty();
+    }
+    if let Some(group) = actions.toggle_group {
+        if !state.collapsed_groups.remove(&group) {
+            state.collapsed_groups.insert(group);
+        }
+        tree.mark_dirty();
+    }
+    if let Some(dir) = actions.copy_dir {
+        crate::clipboard::write_clipboard_text(ctx, &dir);
+        state.show_toast("Copied directory");
+    }
+}
+
+fn draw_row(
+    ui: &Ui,
+    state: &AppState,
+    row: &SidebarRow,
+    slot: Rect,
+    p: &Palette,
+    actions: &mut ListActions,
+) {
+    match &row.kind {
+        SidebarRowKind::GroupHeader {
+            collapse_key,
+            label,
+            count_label,
+            workspace_ids,
+            agent_ids,
+            collapsed,
+            identity,
+            project_root,
+            depth,
+            ..
+        } => {
+            let density = state.config.density;
+            let compact = density == DensityPreset::Compact;
+            let row_spacing = density.sidebar_row_spacing();
+            let id = ui.scope_id().with(("group", collapse_key));
+            let resp = ui.interact(slot, id, Sense::click());
+            crate::render_cache::record_widget(&resp);
+            let hot = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
+            paint_row_fill(ui, p, slot, false, hot, compact);
+            paint_tree_guides(ui, slot, *depth, row_spacing, p);
+
+            let cy = slot.center().y;
+            let indent = f32::from(*depth) * INDENT_STEP;
+            let mut left = slot.left() + 16.0;
+            if let Some(identity) = identity {
+                let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
+                let image = state.project_icon_for_collapse_key(collapse_key);
+                let icon_size = if compact { 14.0 } else { 16.0 };
+                paint_project_icon(ui, center, icon_size, image, *identity);
+                left = slot.left() + TEXT_COLUMN_X + indent;
+            }
+            let mut right = slot.right() - TRAILING_X - 8.0;
+            if hot && let Some(dir) = project_root {
+                let plus_at = Pos2::new(
+                    slot.right() - ROW_INSET_X - if compact { 11.0 } else { 14.0 },
+                    cy,
+                );
+                let plus = row_action_button(Icon::Plus, "New workspace", compact);
+                if plus.show_at(ui, p, plus_at, id.with("new_ws")).clicked() {
+                    actions.new_workspace_in_dir = Some(dir.clone());
+                }
+                right = slot.right() - ROW_INSET_X - if compact { 22.0 } else { 28.0 };
+            } else {
+                right -= paint_trailing_text(ui, p, slot, cy, count_label);
+                let busy_sum: f32 = if !workspace_ids.is_empty() {
+                    workspace_ids
+                        .iter()
+                        .filter_map(|id| state.busy_workspaces.get(id).copied())
+                        .sum()
+                } else {
+                    agent_ids
+                        .iter()
+                        .filter_map(|id| state.busy_agents.get(id).copied())
+                        .sum()
+                };
+                if busy_sum > 0.0 {
+                    let cores = state.processes.snapshot.cores;
+                    right -= paint_cpu_use(ui, p, right, cy, busy_sum, cores) + 6.0;
+                }
+            }
+            let tint = if hot { p.foreground } else { p.foreground_muted };
+            let label_w = paint_truncated_text(
+                ui.painter(),
+                left,
+                cy,
+                right - 20.0 - left,
+                label,
+                ui_font(Weight::Medium, 13.0),
+                tint,
+            );
+            if *collapsed || hot {
+                let chevron = if *collapsed {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                };
+                let center = Pos2::new(left + label_w + 10.0, cy);
+                paint_icon(ui, chevron, center, 12.0, p.foreground_extra_muted);
+            }
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::DisclosureTriangle,
+                    ui.is_enabled(),
+                    label,
+                )
+            });
+            if resp.clicked() && actions.new_workspace_in_dir.is_none() {
+                actions.toggle_group = Some(collapse_key.clone());
+            }
+        }
+        SidebarRowKind::Workspace { .. } => draw_workspace_row(ui, state, row, slot, p, actions),
+        SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, slot, p, actions),
+    }
+}
+
+/// Paints one vertical guide per ancestor, under the centre of that ancestor's icon.
+fn paint_tree_guides(ui: &Ui, slot: Rect, levels: u8, row_spacing: f32, p: &Palette) {
+    for level in 0..levels {
+        let x = slot.left() + ICON_COLUMN_X + f32::from(level) * INDENT_STEP;
+        let y = Rangef::new(slot.top(), slot.bottom() + row_spacing);
+        paint_vertical_rule(ui, x.floor(), y, p.tree_guide);
+    }
+}
+
+fn draw_workspace_row(
+    ui: &Ui,
+    state: &AppState,
+    row: &SidebarRow,
+    slot: Rect,
+    p: &Palette,
+    actions: &mut ListActions,
+) {
+    let SidebarRowKind::Workspace {
+        workspace_id,
+        title,
+        meta,
+        identity_color,
+        identity_initial,
+        pinned,
+        inside_project_group,
+        guide_depth,
+        expandable,
+        collapse_key,
+        collapsed,
+        agent_count,
+    } = &row.kind
+    else {
+        return;
+    };
+    let Some(ws) = state.workspaces.get(workspace_id) else {
+        return;
+    };
+    let id = ui.scope_id().with(("ws", workspace_id));
+    let resp = ui.interact(slot, id, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
+    if resp.hovered()
+        && let Some(agent) = state
+            .active_agent_by_workspace
+            .get(workspace_id)
+            .filter(|id| state.agents.contains_key(*id))
+            .cloned()
+            .or_else(|| state.latest_agent_in(workspace_id))
+    {
+        actions.hovered = Some(agent);
+    }
+    let starts_agent = state.starts_agent_in() == Some(workspace_id.as_str());
+    let shows_agent = state.selected_workspace_id.as_deref() == Some(workspace_id.as_str())
+        && state.active_view == ActiveView::Conversation;
+    let is_active_ws = starts_agent || shows_agent;
+    // When agents are listed underneath, highlight the workspace only if no agent row is shown.
+    let agents_listed = *expandable && !*collapsed;
+    let agent_selected = agents_listed
+        && state.selected_agent_id.as_deref().is_some_and(|id| {
+            let agents = state.workspace_agents(workspace_id);
+            state.agent_in_row(ws, &agents) != Some(id)
+        });
+    let density = state.config.density;
+    let compact = density == DensityPreset::Compact;
+    let selected = starts_agent || (shows_agent && !agent_selected);
+    paint_row_fill(ui, p, slot, selected, hovered || has_open_menu(ui, &resp), compact);
+    paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
+
+    let two_line = density.is_two_line_sidebar();
+    let title_y = if two_line {
+        slot.center().y - ui_row(8.0)
+    } else {
+        slot.center().y
+    };
+    let indent = f32::from(*guide_depth) * INDENT_STEP;
+    let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
+    let anim_time = state.anim_time();
+    let status = state.workspace_status(workspace_id);
+
+    let mut toggled_expand = false;
+    if *expandable && (*collapsed || hovered) {
+        let chevron = if *collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
+        let chev_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
+        let chev_resp = ui.interact(chev_rect, id.with("expand"), Sense::click());
+        paint_icon(
+            ui,
+            chevron,
+            icon_center,
+            12.0,
+            if chev_resp.hovered() {
+                p.foreground
+            } else {
+                p.foreground_muted
+            },
+        );
+        if chev_resp.clicked() {
+            actions.toggle_group = Some(collapse_key.clone());
+            toggled_expand = true;
+        }
+    } else if *inside_project_group {
+        paint_status_indicator(ui.painter(), icon_center, status, p, anim_time);
+    } else {
+        let image = ws
+            .project_id
+            .as_deref()
+            .and_then(|pid| state.project_icon_for_project_id(pid))
+            .or_else(|| state.project_icon_for_cwd(ws.directory()));
+        let fallback = (*identity_color, *identity_initial);
+        let icon_size = if compact { 14.0 } else { 16.0 };
+        paint_project_icon(ui, icon_center, icon_size, image, fallback);
+        let dot = icon_center + Vec2::splat(if compact { 5.0 } else { 7.0 });
+        let behind = if selected {
+            p.surface_sidebar_selected
+        } else if hovered {
+            p.surface_sidebar.blend(hover_fill(p))
+        } else {
+            p.surface_sidebar
+        };
+        paint_status_badge(ui.painter(), dot, status, p, behind, anim_time);
+    }
+
+    let mut right = slot.right() - TRAILING_X;
+    if hovered {
+        let step = if compact { 20.0 } else { 24.0 };
+        let edge = if compact { 11.0 } else { 14.0 };
+        right = slot.right() - ROW_INSET_X - if compact { 4.0 } else { 6.0 } - 3.0 * step;
+        let archive = row_action_button(Icon::Archive, "Archive workspace", compact).danger();
+        let archive_at = Pos2::new(slot.right() - ROW_INSET_X - edge, title_y);
+        let pin = if *pinned {
+            row_action_button(Icon::PinOff, "Unpin", compact)
+        } else {
+            row_action_button(Icon::Pin, "Pin", compact)
+        };
+        let pin_at = archive_at - Vec2::new(step, 0.0);
+        let new_agent = row_action_button(Icon::Plus, "New agent in workspace", compact);
+        let new_at = pin_at - Vec2::new(step, 0.0);
+        if new_agent.show_at(ui, p, new_at, id.with("new_agent")).clicked() {
+            actions.new_agent_in_workspace = Some(workspace_id.clone());
+        } else if pin.show_at(ui, p, pin_at, id.with("pin")).clicked() {
+            actions.toggle_pin_workspace = Some(workspace_id.clone());
+        } else if archive
+            .show_at(ui, p, archive_at, id.with("archive"))
+            .clicked()
+        {
+            actions.archive_workspace = Some(workspace_id.clone());
+        }
+    } else if let Some(cpu) = state.busy_workspaces.get(workspace_id) {
+        let cores = state.processes.snapshot.cores;
+        right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
+    } else {
+        match state.config.sidebar_trailing {
+            SidebarTrailing::Timestamp => {
+                if let Some(secs) = state.workspace_updated_secs(workspace_id) {
+                    let text = relative_time(secs, state.frame_now_secs);
+                    paint_trailing_text(ui, p, slot, title_y, &text);
+                    right -= ui_row(22.0);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(30));
+                }
+            }
+            SidebarTrailing::Provider => {
+                if let Some(first_agent) = state.workspace_agents(workspace_id).first()
+                    && let Some(entry) = state.agents.get(first_agent)
+                {
+                    let icon = Icon::for_provider(&entry.snapshot.provider);
+                    let center = Pos2::new(right - 7.0, title_y);
+                    paint_icon(ui, icon, center, 14.0, p.foreground_extra_muted);
+                    right -= 14.0;
+                }
+            }
+            _ => {}
+        }
+        right -= 8.0;
+        if *agent_count > 1 && !agents_listed && !two_line {
+            let count = paint_cached_text(
+                ui.painter(),
+                Pos2::new(right, title_y),
+                Align2::RIGHT_CENTER,
+                &agent_count.to_string(),
+                ui_font(Weight::Regular, 11.0),
+                p.foreground_extra_muted,
+            );
+            let icon_at = Pos2::new(count.left() - 9.0, title_y);
+            paint_icon(ui, Icon::Bot, icon_at, 12.0, p.foreground_extra_muted);
+            right = icon_at.x - 14.0;
+        }
+        if *pinned && state.sidebar_grouping != SidebarGrouping::ByProject {
+            let center = Pos2::new(right - 6.0, title_y);
+            paint_icon(ui, Icon::Pin, center, 12.0, p.foreground_extra_muted);
+            right -= 18.0;
+        }
+    }
+
+    let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    let unread = matches!(status, AgentStatus::NeedsInput | AgentStatus::Unread);
+    let weight = if unread || is_active_ws {
+        Weight::Medium
+    } else {
+        Weight::Regular
+    };
+    let title_color = if selected || is_active_ws || hovered || unread {
+        p.foreground
+    } else {
+        p.foreground.lerp_to_gamma(p.foreground_muted, 0.4)
+    };
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        title_y,
+        right - left,
+        title,
+        ui_font(weight, 13.0),
+        title_color,
+    );
+    if two_line && !meta.is_empty() {
+        paint_truncated_text(
+            ui.painter(),
+            left,
+            slot.center().y + ui_row(9.0),
+            slot.right() - TRAILING_X - left,
+            meta,
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, title)
+    });
+    let ws_dir = ws.directory();
+    context_menu(&resp, |ui| {
+        let new_row = MenuRow {
+            icon: Some(Icon::Plus),
+            label: "New agent in workspace",
+            ..Default::default()
+        };
+        if menu_row(ui, p, new_row).clicked() {
+            actions.new_agent_in_workspace = Some(workspace_id.clone());
+        }
+        let pin_row = MenuRow {
+            icon: Some(if *pinned { Icon::PinOff } else { Icon::Pin }),
+            label: if *pinned { "Unpin workspace" } else { "Pin workspace" },
+            ..Default::default()
+        };
+        if menu_row(ui, p, pin_row).clicked() {
+            actions.toggle_pin_workspace = Some(workspace_id.clone());
+        }
+        if !ws_dir.is_empty() {
+            let copy_row = MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy directory",
+                ..Default::default()
+            };
+            if menu_row(ui, p, copy_row).clicked() {
+                actions.copy_dir = Some(ws_dir.to_owned());
+            }
+        }
+        menu_separator(ui, p);
+        let archive_row = MenuRow {
+            icon: Some(Icon::Archive),
+            label: "Archive workspace",
+            danger: true,
+            ..Default::default()
+        };
+        if menu_row(ui, p, archive_row).clicked() {
+            actions.archive_workspace = Some(workspace_id.clone());
+        }
+    });
+    if resp.clicked()
+        && !toggled_expand
+        && actions.toggle_pin_workspace.is_none()
+        && actions.archive_workspace.is_none()
+        && actions.new_agent_in_workspace.is_none()
+    {
+        actions.open_workspace = Some(workspace_id.clone());
+    }
+}
+
+fn draw_agent_row(
+    ui: &Ui,
+    state: &AppState,
+    row: &SidebarRow,
+    slot: Rect,
+    p: &Palette,
+    actions: &mut ListActions,
+) {
+    let SidebarRowKind::Agent {
+        agent_id,
+        title,
+        meta,
+        identity_color,
+        identity_initial,
+        pinned,
+        inside_project_group,
+        guide_depth,
+        is_subagent,
+    } = &row.kind
+    else {
+        return;
+    };
+    let Some(entry) = state.agents.get(agent_id) else {
+        return;
+    };
+    let id = ui.scope_id().with(("agent", agent_id));
+    let resp = ui.interact(slot, id, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    // The row's own buttons cover it while hovered, so test the pointer as well.
+    let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
+    if resp.hovered() {
+        actions.hovered = Some(agent_id.clone());
+    }
+    let current = state.selected_agent_id.as_deref();
+    let selected = current.is_some_and(|id| {
+        if state.config.sidebar_show_agents {
+            id == agent_id
+        } else {
+            state.listed_agent(id) == agent_id
+        }
+    }) && state.active_view == ActiveView::Conversation;
+    let density = state.config.density;
+    let compact = density == DensityPreset::Compact;
+    paint_row_fill(ui, p, slot, selected, hovered || has_open_menu(ui, &resp), compact);
+    paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
+
+    let two_line = density.is_two_line_sidebar();
+    let title_y = if two_line {
+        slot.center().y - ui_row(8.0)
+    } else {
+        slot.center().y
+    };
+    let indent = f32::from(*guide_depth) * INDENT_STEP;
+    let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
+    let anim_time = state.anim_time();
+    let status = state.agent_status(agent_id);
+    if *inside_project_group {
+        paint_status_indicator(ui.painter(), icon_center, status, p, anim_time);
+    } else {
+        let image = state.project_icon_for_cwd(&entry.snapshot.cwd);
+        let fallback = (*identity_color, *identity_initial);
+        let icon_size = if compact { 14.0 } else { 16.0 };
+        paint_project_icon(ui, icon_center, icon_size, image, fallback);
+        let dot = icon_center + Vec2::splat(if compact { 5.0 } else { 7.0 });
+        let behind = if selected {
+            p.surface_sidebar_selected
+        } else if hovered {
+            p.surface_sidebar.blend(hover_fill(p))
+        } else {
+            p.surface_sidebar
+        };
+        paint_status_badge(ui.painter(), dot, status, p, behind, anim_time);
+    }
+
+    let fallback_mode = state.workspaces.is_empty();
+    let mut right = slot.right() - TRAILING_X;
+    if hovered {
+        let btn_count = if fallback_mode { 2.0 } else { 1.0 };
+        let step = if compact { 20.0 } else { 24.0 };
+        let edge = if compact { 11.0 } else { 14.0 };
+        right = slot.right() - ROW_INSET_X - if compact { 4.0 } else { 6.0 } - btn_count * step;
+        let archive = row_action_button(Icon::Archive, "Archive", compact).danger();
+        let archive_at = Pos2::new(slot.right() - ROW_INSET_X - edge, title_y);
+        if fallback_mode {
+            let pin = if *pinned {
+                row_action_button(Icon::PinOff, "Unpin", compact)
+            } else {
+                row_action_button(Icon::Pin, "Pin", compact)
+            };
+            let pin_at = archive_at - Vec2::new(step, 0.0);
+            if pin.show_at(ui, p, pin_at, id.with("pin")).clicked() {
+                actions.toggle_pin_agent = Some(agent_id.clone());
+            } else if archive
+                .show_at(ui, p, archive_at, id.with("archive"))
+                .clicked()
+            {
+                actions.archive_agent = Some(agent_id.clone());
+            }
+        } else if archive
+            .show_at(ui, p, archive_at, id.with("archive"))
+            .clicked()
+        {
+            actions.archive_agent = Some(agent_id.clone());
+        }
+    } else if let Some(cpu) = state.busy_agents.get(agent_id) {
+        let cores = state.processes.snapshot.cores;
+        right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
+    } else {
+        match state.config.sidebar_trailing {
+            SidebarTrailing::Timestamp => {
+                if let Some(secs) = entry.updated_secs {
+                    let text = relative_time(secs, state.frame_now_secs);
+                    paint_trailing_text(ui, p, slot, title_y, &text);
+                    right -= ui_row(22.0);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(30));
+                }
+            }
+            SidebarTrailing::Provider => {
+                let icon = Icon::for_provider(&entry.snapshot.provider);
+                let center = Pos2::new(right - 7.0, title_y);
+                paint_icon(ui, icon, center, 14.0, p.foreground_extra_muted);
+                right -= 14.0;
+            }
+            _ => {}
+        }
+        right -= 8.0;
+        if *pinned && state.sidebar_grouping != SidebarGrouping::ByProject {
+            let center = Pos2::new(right - 6.0, title_y);
+            paint_icon(ui, Icon::Pin, center, 12.0, p.foreground_extra_muted);
+            right -= 18.0;
+        }
+    }
+
+    let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    let unread =
+        entry.snapshot.requires_attention.unwrap_or(false) || status == AgentStatus::NeedsInput;
+    let weight = if unread {
+        Weight::Medium
+    } else {
+        Weight::Regular
+    };
+    let title_color = if selected || hovered || unread {
+        p.foreground
+    } else if *is_subagent {
+        p.foreground_muted
+    } else {
+        p.foreground.lerp_to_gamma(p.foreground_muted, 0.4)
+    };
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        title_y,
+        right - left,
+        title,
+        ui_font(weight, if *is_subagent { 12.0 } else { 13.0 }),
+        title_color,
+    );
+    if two_line && !meta.is_empty() {
+        paint_truncated_text(
+            ui.painter(),
+            left,
+            slot.center().y + ui_row(9.0),
+            slot.right() - TRAILING_X - left,
+            meta,
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, title)
+    });
+    let cwd = entry.snapshot.cwd.as_str();
+    context_menu(&resp, |ui| {
+        let open_row = MenuRow {
+            icon: Some(Icon::MessageSquare),
+            label: "Open in tab",
+            ..Default::default()
+        };
+        if !selected && menu_row(ui, p, open_row).clicked() {
+            actions.open_agent = Some(agent_id.clone());
+        }
+        if state.workspace_tabs().contains(agent_id) {
+            let close_row = MenuRow {
+                icon: Some(Icon::X),
+                label: "Close tab",
+                ..Default::default()
+            };
+            if menu_row(ui, p, close_row).clicked() {
+                actions.close_tab = Some(agent_id.clone());
+            }
+        }
+        if fallback_mode {
+            let pin_row = MenuRow {
+                icon: Some(if *pinned { Icon::PinOff } else { Icon::Pin }),
+                label: if *pinned { "Unpin" } else { "Pin" },
+                ..Default::default()
+            };
+            if menu_row(ui, p, pin_row).clicked() {
+                actions.toggle_pin_agent = Some(agent_id.clone());
+            }
+        }
+        if !cwd.is_empty() {
+            let copy_row = MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy directory",
+                ..Default::default()
+            };
+            if menu_row(ui, p, copy_row).clicked() {
+                actions.copy_dir = Some(cwd.to_owned());
+            }
+        }
+        menu_separator(ui, p);
+        let archive_row = MenuRow {
+            icon: Some(Icon::Archive),
+            label: if *is_subagent {
+                "Archive subagent"
+            } else {
+                "Archive agent"
+            },
+            danger: true,
+            ..Default::default()
+        };
+        if menu_row(ui, p, archive_row).clicked() {
+            actions.archive_agent = Some(agent_id.clone());
+        }
+    });
+    if resp.clicked() && actions.toggle_pin_agent.is_none() && actions.archive_agent.is_none() {
+        actions.open_agent = Some(agent_id.clone());
+    }
+}
+
+fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let bar = ui.max_rect();
+    ui.painter()
+        .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
+    let cy = bar.top() + 1.0 + (FOOTER_HEIGHT - 1.0) * 0.5;
+    let id = ui.scope_id();
+    let mut x = bar.right() - ROW_INSET_X - 14.0;
+
+    let gear = IconButton::new(Icon::Settings, "Settings")
+        .active(state.active_view == ActiveView::Settings);
+    if gear
+        .show_at(ui, p, Pos2::new(x, cy), id.with("settings"))
+        .clicked()
+    {
+        state.active_view = if state.active_view == ActiveView::Settings {
+            ActiveView::Conversation
+        } else {
+            ActiveView::Settings
+        };
+    }
+    x -= 30.0;
+    let palette = IconButton::new(Icon::Palette, "Theme")
+        .shortcut("Ctrl+Alt+T")
+        .show_at(ui, p, Pos2::new(x, cy), id.with("theme"));
+    show_theme_menu(&palette, state, p);
+    x -= 30.0;
+    if IconButton::new(Icon::RefreshCw, "Refresh")
+        .show_at(ui, p, Pos2::new(x, cy), id.with("refresh"))
+        .clicked()
+    {
+        state.refresh();
+    }
+    x -= 30.0;
+    let tip = if state.update_ready {
+        "A new build is installed. Restart into it."
+    } else {
+        "Restart. No newer build is installed."
+    };
+    state.restart_requested |= IconButton::new(Icon::CircleArrowUp, tip)
+        .accent(state.update_ready)
+        .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
+        .clicked();
+
+    let host = Rect::from_min_max(
+        Pos2::new(bar.left() + ROW_INSET_X, cy - ui_row(28.0) * 0.5),
+        Pos2::new(x - 18.0, cy + ui_row(28.0) * 0.5),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(host), |ui| {
+        show_host_select(ui, state, p, host.width());
+    });
+}
+
+fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f32) {
+    let (dot, label, tip) = match &state.connection {
+        ConnectionState::Connected(info) => {
+            let host = if info.hostname.is_empty() {
+                "local"
+            } else {
+                info.hostname.as_str()
+            };
+            let mut tip = format!("Connected to {host}");
+            if let Some(rtt) = state.rtt_ms {
+                tip.push_str(&format!(", {rtt} ms"));
+            }
+            (p.dot_success, host.to_owned(), tip)
+        }
+        ConnectionState::Connecting(url) => (
+            p.dot_warning,
+            "Connecting".to_owned(),
+            format!("Connecting to {url}"),
+        ),
+        ConnectionState::Disconnected(reason) => {
+            (p.dot_danger, "Offline".to_owned(), reason.clone())
+        }
+    };
+    let mut switch_to = None;
+    let mut open_settings = false;
+    let style = SelectStyle {
+        dot: Some(dot),
+        tooltip: &tip,
+        max_text_width: max_width - 52.0,
+        menu_width: 220.0,
+        ..Default::default()
+    };
+    select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
+        for host in &state.config.hosts {
+            let current = host.ws_url == state.daemon_url;
+            let row = MenuRow {
+                icon: Some(Icon::Server),
+                label: &host.label,
+                detail: if host.is_relay { "relay" } else { "" },
+                selected: current,
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() && !current {
+                switch_to = Some(host.clone());
+            }
+        }
+        menu_separator(ui, p);
+        let row = MenuRow {
+            icon: Some(Icon::Plug),
+            label: "Connection settings",
+            ..Default::default()
+        };
+        open_settings = menu_row(ui, p, row).clicked();
+    });
+    if open_settings {
+        settings::open_connection_section();
+        state.active_view = ActiveView::Settings;
+    }
+    if let Some(host) = switch_to {
+        state.connect_to(host.ws_url, host.password);
+        state.show_toast(format!("Switching to {}", host.label));
+    }
+}
+
+fn show_theme_menu(button: &egui::Response, state: &mut AppState, p: &Palette) {
+    let mut picked = None;
+    let mut picked_plugin = None;
+    egui::Popup::menu(button)
+        .align(egui::RectAlign::TOP_END)
+        .gap(4.0)
+        .show(|ui| {
+            ui.set_width(180.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for kind in ThemeKind::ALL {
+                let row = MenuRow {
+                    swatch: Some(theme_swatch(kind)),
+                    label: kind.name(),
+                    selected: state.shows_theme(kind),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    picked = Some(kind);
+                }
+            }
+            for (_, theme) in state
+                .aot_plugins
+                .all_themes()
+                .into_iter()
+                .filter(|(pid, _)| state.lists_compiled(pid))
+            {
+                let row = MenuRow {
+                    swatch: Some([Palette::from_plugin_theme(&theme).swatch; 2]),
+                    label: &theme.name,
+                    selected: state.config.active_plugin_theme.as_ref() == Some(&theme.id),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    picked_plugin = Some(theme.id);
+                }
+            }
+        });
+    if let Some(id) = picked_plugin {
+        state.set_plugin_theme(&button.ctx, id);
+    }
+    if let Some(kind) = picked {
+        state.set_theme(&button.ctx, kind);
+    }
+}

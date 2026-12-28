@@ -1,0 +1,6012 @@
+use crate::client::{DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
+use crate::clipboard::PastedImage;
+use crate::config::{AppConfig, SidebarSort, WorkspaceIsolation};
+use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
+use crate::folder_sizes::FolderSizes;
+use crate::frame_stats::FrameStats;
+use crate::icons::Icon;
+use crate::markdown::{CachedMarkdown, first_text};
+use crate::plugins::{
+    AliasesState, CleanupState, PluginCatalogEntry, PluginListItem, PluginLogEntry, ScanAgent,
+    StuckAgent, SubscriptionsStateView, expand_draft_alias,
+};
+use crate::processes::{Owner, ProcessMonitor};
+use crate::protocol::{
+    AgentPermissionRequest, AgentSnapshot, AgentStatus, BranchItem, CreateAgentParams,
+    CreateWorkspaceParams, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry,
+    ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ScheduleTarget, ServerInfo,
+    SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineItem, TodoItem, ToolCallDetail,
+    WorkspaceDescriptor, WorkspaceSource, WorktreeAction,
+};
+use crate::scratch::Scratch;
+use crate::search::DaemonSearch;
+use crate::session::{forget, recall};
+use crate::sidebar_tree::SidebarTree;
+use crate::subagents::Subagents;
+use crate::theme::{Palette, ThemeKind};
+use crate::ui::explorer;
+use crate::ui::processes::{ProcessPage, ProcessView};
+use crate::ui::widgets::{SUMMARY_LENGTH, single_line_summary};
+use crate::units::Units;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// What happens when the daemon has listed its agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnAgents {
+    OpenFirst,
+    /// Loads what the restored view shows.
+    RestoreView,
+    Nothing,
+}
+
+#[derive(Clone, Debug)]
+pub enum ConnectionState {
+    Connecting(String),
+    Connected(ServerInfo),
+    Disconnected(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarGrouping {
+    #[default]
+    ByProject,
+    ByStatus,
+    Flat,
+}
+
+impl SidebarGrouping {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ByProject => "Project",
+            Self::ByStatus => "Status",
+            Self::Flat => "Flat",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::ByProject => Self::ByStatus,
+            Self::ByStatus => Self::Flat,
+            Self::Flat => Self::ByProject,
+        }
+    }
+}
+
+/// Percent of one core from which an agent counts as busy.
+const BUSY_CPU: f32 = 20.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActiveView {
+    #[default]
+    Conversation,
+    NewWorkspace,
+    BetterPaseoTasks,
+    Schedules,
+    Processes,
+    Subscriptions,
+    Aliases,
+    Cleanup,
+    AotPlugin,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleDerivedState {
+    Active,
+    Paused,
+    Expired,
+    Finished,
+    TargetGone,
+}
+
+impl ScheduleDerivedState {
+    pub const fn is_runnable(self) -> bool {
+        matches!(self, Self::Active | Self::Paused)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Active",
+            Self::Paused => "Paused",
+            Self::Expired => "Expired",
+            Self::Finished => "Finished",
+            Self::TargetGone => "Agent gone",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScheduleLogsState {
+    pub runs: Vec<ScheduleRun>,
+    pub loaded: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SchedulesState {
+    pub items: Vec<ScheduleSummary>,
+    pub loaded: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub last_fetched: Option<Instant>,
+    pub logs: HashMap<String, ScheduleLogsState>,
+    pub pending_actions: HashSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExplorerTab {
+    #[default]
+    Files,
+    Changes,
+    Terminals,
+}
+
+#[derive(Clone, Debug)]
+pub struct AgentEntry {
+    pub snapshot: AgentSnapshot,
+    pub project: Option<ProjectPlacement>,
+    pub title_lower: String,
+    pub project_label: String,
+    /// Last activity in Unix seconds.
+    pub updated_secs: Option<i64>,
+}
+
+impl AgentEntry {
+    /// The project's identity colour and initial, used where it has no image.
+    pub fn identity(&self) -> (egui::Color32, char) {
+        (
+            crate::theme::identity_color(&self.project_label),
+            crate::sidebar_tree::identity_initial(&self.project_label),
+        )
+    }
+
+    pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
+        let project_label = project
+            .as_ref()
+            .and_then(|p| p.effective_name().map(ToOwned::to_owned))
+            .unwrap_or_else(|| snapshot.project_name().to_owned());
+        let title_lower = format!(
+            "{} {} {}",
+            snapshot.display_title().to_ascii_lowercase(),
+            project_label.to_ascii_lowercase(),
+            snapshot.provider.to_ascii_lowercase()
+        );
+        let updated_secs = snapshot
+            .updated_at
+            .as_deref()
+            .or(snapshot.created_at.as_deref())
+            .and_then(|iso| iso.parse::<jiff::Timestamp>().ok())
+            .map(jiff::Timestamp::as_second);
+        Self {
+            snapshot,
+            project,
+            title_lower,
+            project_label,
+            updated_secs,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TimelineRowKind {
+    User {
+        text: String,
+        image_count: usize,
+        /// The id it was sent from here with, until the daemon has it in the history.
+        sent: Option<String>,
+    },
+    Assistant {
+        md: CachedMarkdown,
+        /// Text with another id is another message.
+        message_id: Option<String>,
+    },
+    Reasoning {
+        md: CachedMarkdown,
+        expanded: bool,
+    },
+    ToolCall {
+        call_id: String,
+        name: String,
+        status: String,
+        summary: String,
+        detail: Option<ToolCallDetail>,
+        error: Option<String>,
+        /// Lines added and removed, for edits.
+        diff_stats: (usize, usize),
+        expanded: bool,
+    },
+    Todo {
+        items: Vec<TodoItem>,
+    },
+    Error {
+        message: String,
+    },
+    Notification {
+        level: String,
+        message: String,
+    },
+    /// A note between two rules, such as a compaction or an account switch.
+    Marker {
+        icon: Icon,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TimelineRow {
+    pub id: u64,
+    /// Local wall-clock time, with the date when it is not today.
+    pub time: String,
+    /// Unix timestamp in seconds, for turn duration and live working timers.
+    pub ts_secs: Option<i64>,
+    pub last_height: f32,
+    pub kind: TimelineRowKind,
+}
+
+/// Whether text of message `next` goes on with that of `shown`. Not all providers tell the id.
+fn continues(shown: Option<&str>, next: Option<&str>) -> bool {
+    next.is_none() || next == shown
+}
+
+impl TimelineRow {
+    /// Whether it was sent from here and the daemon has not put it in the history.
+    const fn is_sent(&self) -> bool {
+        matches!(self.kind, TimelineRowKind::User { sent: Some(_), .. })
+    }
+
+    /// Whether `item` is this message, sent from here. Older daemons do not tell its id.
+    fn is_confirmed_by(&self, item: &TimelineItem) -> bool {
+        let (
+            TimelineRowKind::User { text, sent: Some(id), .. },
+            TimelineItem::UserMessage { text: theirs, message_id, client_message_id, .. },
+        ) = (&self.kind, item)
+        else {
+            return false;
+        };
+        match client_message_id {
+            Some(theirs) => theirs == id,
+            None => message_id.as_ref() == Some(id) || theirs == text,
+        }
+    }
+}
+
+/// How many entries of a history are loaded at once.
+const TIMELINE_PAGE: u32 = 100;
+
+/// Where someone stopped reading a conversation.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Reading {
+    pub row: u64,
+    /// How far below the top of the view the row began.
+    pub top: f32,
+    /// How many rows were loaded.
+    pub rows: usize,
+}
+
+/// The key that [`crate::session`] keeps an agent's [`Reading`] under.
+pub fn reading_key(agent_id: &str) -> String {
+    format!("reading/{agent_id}")
+}
+
+/// The key that [`crate::session`] keeps an open row under.
+pub fn open_key(row_id: u64) -> String {
+    format!("open/{row_id:016x}")
+}
+
+/// A scroll back to a [`Reading`] that has not settled.
+#[derive(Clone, Debug)]
+pub struct Restoring {
+    pub reading: Reading,
+    since: Option<Instant>,
+    /// Where the next pass scrolls to.
+    pub offset: Option<f32>,
+    moved: bool,
+}
+
+#[cfg(test)]
+impl Restoring {
+    pub const fn for_test(reading: Reading) -> Self {
+        Self {
+            reading,
+            since: None,
+            offset: None,
+            moved: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AgentTimeline {
+    pub rows: Vec<TimelineRow>,
+    pub loaded: bool,
+    /// Why the history could not be loaded.
+    pub error: Option<String>,
+    /// Whether the view is at the end and stays there when rows are added. It does not move there
+    /// by this alone, see [`Self::go_to_end`].
+    pub stick_to_bottom: bool,
+    /// Set until the view has moved to the end.
+    pub to_end: bool,
+    pub restoring: Option<Restoring>,
+    seed: u64,
+    /// Whether the daemon has sent every change since the history was loaded.
+    current: bool,
+    fetching: bool,
+    /// What arrived while the history was on its way, which it may not have.
+    meanwhile: Vec<LiveItem>,
+    /// The newest entry shown.
+    end: Option<TimelineCursor>,
+    /// The oldest entry shown, if there are older ones.
+    older: Option<TimelineCursor>,
+    fetching_older: bool,
+}
+
+impl AgentTimeline {
+    pub fn new(agent_id: &str) -> Self {
+        Self {
+            rows: Vec::new(),
+            loaded: false,
+            error: None,
+            stick_to_bottom: true,
+            to_end: false,
+            restoring: None,
+            seed: fnv_bytes(FNV_OFFSET, agent_id.as_bytes()),
+            current: false,
+            fetching: false,
+            meanwhile: Vec::new(),
+            end: None,
+            older: None,
+            fetching_older: false,
+        }
+    }
+
+    /// Forgets what was asked for on a connection that is gone.
+    fn disconnected(&mut self) {
+        self.current = false;
+        self.fetching = false;
+        self.fetching_older = false;
+        self.meanwhile.clear();
+    }
+
+    fn failed(&mut self, reason: String) {
+        // A page above the rows can be asked for again by scrolling there.
+        if !std::mem::take(&mut self.fetching_older) {
+            self.fetching = false;
+            self.meanwhile.clear();
+            self.error = Some(reason);
+        }
+    }
+
+    /// Whether the page above the rows is on its way.
+    pub const fn is_fetching_older(&self) -> bool {
+        self.fetching_older
+    }
+
+    /// Replaces the rows with `page`, or puts it above them. Rows that stay keep what was worked
+    /// out for them.
+    fn load(&mut self, agent_id: &str, page: TimelinePage) {
+        if page.is_older && !std::mem::take(&mut self.fetching_older) {
+            return; // The rows it belongs above are gone.
+        }
+        let mut old = std::mem::take(&mut self.rows);
+        // What was sent since the page was asked for is not in it.
+        let sent = if page.is_older {
+            Vec::new()
+        } else {
+            let is_missing =
+                |row: &mut TimelineRow| row.is_sent() && !page.entries.iter().any(|e| row.is_confirmed_by(&e.item));
+            old.extract_if(.., is_missing).collect()
+        };
+        for entry in page.entries {
+            self.push_item(entry.item, &entry.timestamp, Some(entry.seq_start));
+        }
+        self.rows.extend(sent);
+        self.older = page.start.filter(|_| page.has_older);
+        if page.is_older {
+            self.rows.extend(old);
+            if !self.stick_to_bottom {
+                self.restore_view(agent_id);
+            }
+            return;
+        }
+        let mut old: HashMap<_, _> = old.into_iter().map(|row| (row.id, row)).collect();
+        for row in &mut self.rows {
+            let Some(before) = old.remove(&row.id) else {
+                continue;
+            };
+            row.last_height = before.last_height;
+            if let TimelineRowKind::Assistant { md, .. } = &row.kind
+                && matches!(&before.kind, TimelineRowKind::Assistant { md: old, .. } if old.source == md.source)
+            {
+                row.kind = before.kind;
+            }
+        }
+        self.end = page.end;
+        self.loaded = true;
+        self.error = None;
+        self.fetching = false;
+        self.fetching_older = false;
+        for live in std::mem::take(&mut self.meanwhile) {
+            self.push_live(live);
+        }
+        self.restore_view(agent_id);
+    }
+
+    /// Adds an entry the agent just wrote, unless it is shown already.
+    fn push_live(&mut self, live: LiveItem) {
+        if self.fetching {
+            self.meanwhile.push(live.clone());
+        }
+        if !self.loaded {
+            return;
+        }
+        let seq = live.at.as_ref().map(|at| at.seq);
+        if let Some(at) = live.at {
+            if self.end.as_ref().is_some_and(|end| end.epoch == at.epoch && at.seq <= end.seq) {
+                return;
+            }
+            self.end = Some(at);
+        }
+        self.push_item(live.item, &live.timestamp, seq);
+    }
+
+    /// Marks a message sent from here as part of the history. The agent may have gone on before it
+    /// got the message, which then belongs below that. Returns whether there was one.
+    fn confirm(&mut self, item: &TimelineItem) -> bool {
+        let Some(at) = self.rows.iter().position(|row| row.is_confirmed_by(item)) else {
+            return false;
+        };
+        let mut row = self.rows.remove(at);
+        if let TimelineRowKind::User { sent, .. } = &mut row.kind {
+            *sent = None;
+        }
+        // The message had cut a text in two.
+        if at > 0
+            && let Some([before, after]) = self.rows.get_mut(at - 1..=at)
+        {
+            let joined = match (&mut before.kind, &after.kind) {
+                (
+                    TimelineRowKind::Assistant { md, message_id },
+                    TimelineRowKind::Assistant { md: rest, message_id: next },
+                ) if continues(message_id.as_deref(), next.as_deref()) => {
+                    md.append(&rest.source);
+                    true
+                }
+                (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: rest, .. }) => {
+                    md.append(&rest.source);
+                    true
+                }
+                _ => false,
+            };
+            if joined {
+                before.ts_secs = after.ts_secs;
+                before.time = std::mem::take(&mut after.time);
+                self.rows.remove(at);
+            }
+        }
+        self.rows.push(row);
+        true
+    }
+
+    /// An id that is the same each time the history loads, so that what is kept for a row still
+    /// finds it. A tool call has an id of its own, and other rows have the number of their first
+    /// entry. A message the daemon has not numbered yet is told apart by the row before.
+    fn row_id(&self, kind: &TimelineRowKind, seq: Option<u64>) -> u64 {
+        let previous = self.rows.last().map_or(self.seed, |row| row.id);
+        let (from, tag, text) = match kind {
+            TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
+                (self.seed, "call", call_id.as_str())
+            }
+            _ if let Some(seq) = seq => {
+                return fnv_bytes(self.seed ^ FNV_OFFSET, &seq.to_le_bytes());
+            }
+            TimelineRowKind::ToolCall { name, .. } => (previous, "tool", name.as_str()),
+            TimelineRowKind::User { text, .. } => (previous, "user", text.as_str()),
+            TimelineRowKind::Assistant { .. } => (previous, "assistant", ""),
+            TimelineRowKind::Reasoning { .. } => (previous, "reasoning", ""),
+            TimelineRowKind::Todo { .. } => (previous, "todo", ""),
+            TimelineRowKind::Error { message } => (previous, "error", message.as_str()),
+            TimelineRowKind::Notification { message, .. } => (previous, "note", message.as_str()),
+            TimelineRowKind::Marker { .. } => (previous, "marker", ""),
+        };
+        let hash = fnv_bytes(from ^ FNV_OFFSET, tag.as_bytes());
+        fnv_bytes(hash, text.as_bytes())
+    }
+
+    /// Moves the view to the end, from wherever it is.
+    pub fn go_to_end(&mut self) {
+        self.restoring = None;
+        self.stick_to_bottom = true;
+        self.to_end = true;
+    }
+
+    /// Puts the view back to where it was kept, or at the end.
+    fn restore_view(&mut self, agent_id: &str) {
+        self.restoring = recall(&reading_key(agent_id)).map(|reading| Restoring {
+            reading,
+            since: None,
+            offset: None,
+            moved: false,
+        });
+        self.stick_to_bottom = self.restoring.is_none();
+    }
+
+    /// Scrolls until the kept row is where it was, then follows it for a moment while images above
+    /// it load. `top` is where that row is now, `offset` the scroll position, `end` the largest
+    /// one, and `wheeled` whether a wheel scroll landed in the view this frame (checked before the
+    /// scroll area consumes `smooth_scroll_delta`). Returns whether the view is still being restored.
+    pub fn restore_reading(
+        &mut self,
+        ui: &egui::Ui,
+        top: Option<f32>,
+        offset: f32,
+        end: f32,
+        wheeled: bool,
+    ) -> bool {
+        const FOLLOW: Duration = Duration::from_millis(1500);
+        let Some(restoring) = &mut self.restoring else {
+            return false;
+        };
+        // Someone who scrolls while rows are added above still has to stay where they are.
+        let touched = restoring.moved
+            && (wheeled
+                || ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down()));
+        let since = *restoring.since.get_or_insert_with(Instant::now);
+        if touched || since.elapsed() > FOLLOW {
+            self.restoring = None;
+            return false;
+        }
+        let Some(top) = top else {
+            // The row is gone from the history.
+            self.go_to_end();
+            ui.ctx().request_discard("scrolling to the end");
+            return true;
+        };
+        let target = (offset + top - restoring.reading.top).clamp(0.0, end.max(0.0));
+        restoring.moved = true;
+        if (target - offset).abs() > 0.5 {
+            restoring.offset = Some(target);
+            ui.ctx().request_discard("restoring the reading position");
+        }
+        ui.ctx().request_repaint();
+        true
+    }
+
+    fn push_row(&mut self, timestamp: &str, mut kind: TimelineRowKind, seq: Option<u64>) {
+        let id = self.row_id(&kind, seq);
+        if let TimelineRowKind::ToolCall { expanded, .. }
+        | TimelineRowKind::Reasoning { expanded, .. } = &mut kind
+        {
+            *expanded = recall(&open_key(id)).unwrap_or(false);
+        }
+        self.rows.push(TimelineRow {
+            id,
+            time: clock_time(timestamp),
+            ts_secs: timestamp
+                .parse::<jiff::Timestamp>()
+                .ok()
+                .map(jiff::Timestamp::as_second),
+            last_height: 0.0,
+            kind,
+        });
+    }
+
+    pub fn push_item(&mut self, item: TimelineItem, timestamp: &str, seq: Option<u64>) {
+        // The daemon echoes the message the composer already added.
+        if self.confirm(&item) {
+            return;
+        }
+        let kind = match item {
+            TimelineItem::UserMessage { text, images, .. } => {
+                if let Some(last) = self.rows.last()
+                    && let TimelineRowKind::User { text: prev, .. } = &last.kind
+                    && prev == &text
+                {
+                    return;
+                }
+                TimelineRowKind::User {
+                    text,
+                    image_count: images.len(),
+                    sent: None,
+                }
+            }
+            TimelineItem::AssistantMessage { text, message_id } => {
+                if let Some(last) = self.rows.last_mut()
+                    && let TimelineRowKind::Assistant { md, message_id: shown } = &mut last.kind
+                    && continues(shown.as_deref(), message_id.as_deref())
+                {
+                    md.append(&text);
+                    if let Ok(ts) = timestamp.parse::<jiff::Timestamp>() {
+                        last.ts_secs = Some(ts.as_second());
+                        last.time = clock_time(timestamp);
+                    }
+                    return;
+                }
+                TimelineRowKind::Assistant {
+                    md: CachedMarkdown::from_text(text),
+                    message_id,
+                }
+            }
+            TimelineItem::Reasoning { text } => {
+                if let Some(last) = self.rows.last_mut()
+                    && let TimelineRowKind::Reasoning { md, .. } = &mut last.kind
+                {
+                    md.append(&text);
+                    return;
+                }
+                TimelineRowKind::Reasoning {
+                    md: CachedMarkdown::from_text(text),
+                    expanded: false,
+                }
+            }
+            TimelineItem::ToolCall {
+                call_id,
+                name,
+                mcp,
+                status,
+                error,
+                detail,
+                metadata,
+            } => {
+                let name = mcp.map_or(name, |m| format!("{}.{}", m.server, m.tool));
+                let plan = detail.as_ref().and_then(ToolCallDetail::plan).map(first_text);
+                let label = if plan.is_some() {
+                    plan_label(&status, metadata.as_ref()).to_owned()
+                } else {
+                    tool_label(&name, detail.as_ref())
+                };
+                let summary = match &plan {
+                    Some(plan) => plan.as_deref(),
+                    None => detail.as_ref().and_then(ToolCallDetail::primary_summary),
+                };
+                let summary = summary.map(|s| single_line_summary(s, SUMMARY_LENGTH)).unwrap_or_default();
+                let error = error.as_ref().map(tool_error_text);
+                let diff_stats = detail.as_ref().map(ToolCallDetail::diff_stats);
+                if !call_id.is_empty()
+                    && let Some(TimelineRowKind::ToolCall {
+                        name: shown,
+                        status: st,
+                        summary: sum,
+                        detail: det,
+                        error: err,
+                        diff_stats: stats,
+                        ..
+                    }) = self.rows.iter_mut().rev().map(|r| &mut r.kind).find(|kind| {
+                        matches!(kind, TimelineRowKind::ToolCall { call_id: cid, .. } if cid == &call_id)
+                    })
+                {
+                    *st = status;
+                    if plan.is_some() {
+                        *shown = label;
+                    }
+                    if !summary.is_empty() {
+                        *sum = summary;
+                    }
+                    if let Some(new_stats) = diff_stats {
+                        *stats = new_stats;
+                        *det = detail;
+                    }
+                    if error.is_some() {
+                        *err = error;
+                    }
+                    return;
+                }
+                TimelineRowKind::ToolCall {
+                    call_id,
+                    name: label,
+                    status,
+                    summary,
+                    detail,
+                    error,
+                    diff_stats: diff_stats.unwrap_or_default(),
+                    expanded: false,
+                }
+            }
+            TimelineItem::Todo { items } => {
+                // Each update carries the whole list, so an uninterrupted run keeps one card.
+                if let Some(last) = self.rows.last_mut()
+                    && let TimelineRowKind::Todo { items: shown } = &mut last.kind
+                {
+                    *shown = items;
+                    return;
+                }
+                TimelineRowKind::Todo { items }
+            }
+            TimelineItem::Error { message } => TimelineRowKind::Error { message },
+            TimelineItem::Notification { level, message } => {
+                TimelineRowKind::Notification { level, message }
+            }
+            TimelineItem::Compaction { status } => {
+                let text = if status == "loading" {
+                    "Compacting context"
+                } else {
+                    "Context compacted"
+                };
+                if let Some(last) = self.rows.last_mut()
+                    && let TimelineRowKind::Marker {
+                        icon: Icon::Scissors,
+                        text: shown,
+                    } = &mut last.kind
+                {
+                    text.clone_into(shown);
+                    return;
+                }
+                TimelineRowKind::Marker {
+                    icon: Icon::Scissors,
+                    text: text.to_owned(),
+                }
+            }
+            TimelineItem::ProviderSwitch {
+                from_provider,
+                to_provider,
+            } => TimelineRowKind::Marker {
+                icon: Icon::ArrowRightLeft,
+                text: format!(
+                    "Switched from {} to {}",
+                    provider_label(&from_provider),
+                    provider_label(&to_provider)
+                ),
+            },
+            TimelineItem::Plugin {
+                plugin_id,
+                kind,
+                data,
+                ..
+            } => plugin_marker(&plugin_id, &kind, &data),
+            TimelineItem::Other => return,
+        };
+        self.push_row(timestamp, kind, seq);
+    }
+}
+
+fn plugin_marker(plugin_id: &str, kind: &str, data: &serde_json::Value) -> TimelineRowKind {
+    let field = |name: &str| {
+        data.get(name)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    if plugin_id == "paseo-subscriptions"
+        && let Some(to) = field("to")
+    {
+        let from = field("from");
+        let reason = field("reason").unwrap_or_default();
+        let mut text = match (field("outcome").unwrap_or("switched"), from) {
+            _ if reason == "exhausted" => "Every account is at its limit".to_owned(),
+            ("reset", _) => format!("Used a banked reset on {}", from.unwrap_or(to)),
+            ("stayed", _) => format!("Stayed on account {}", from.unwrap_or(to)),
+            ("continued", _) => format!("Continued in a new agent on account {to}"),
+            ("pending", Some(from)) => format!("Switching account from {from} to {to}"),
+            ("pending", None) => format!("Switching account to {to}"),
+            (_, Some(from)) => format!("Switched account from {from} to {to}"),
+            (_, None) => format!("Switched account to {to}"),
+        };
+        let cause = match reason {
+            "limit" => "usage limit reached",
+            "near_limit" => "close to the usage limit",
+            "signed_out" => "signed out",
+            "disabled" => "account disabled",
+            "removed" => "account removed",
+            "enabled" => "account enabled again",
+            "default" => "default account changed",
+            "room" => "subscription has room again",
+            "pacing" => "ahead of its usage pace",
+            _ => "",
+        };
+        if !cause.is_empty() {
+            text.push_str(", ");
+            text.push_str(cause);
+        }
+        return TimelineRowKind::Marker {
+            icon: Icon::ArrowRightLeft,
+            text,
+        };
+    }
+    TimelineRowKind::Marker {
+        icon: Icon::Plug,
+        text: format!("{plugin_id}: {kind}"),
+    }
+}
+
+/// What a plan is called in the timeline, by what became of it.
+fn plan_label(status: &str, metadata: Option<&serde_json::Value>) -> &'static str {
+    match metadata.and_then(|metadata| metadata.get("approved")?.as_bool()) {
+        _ if status == "canceled" => "Canceled plan",
+        Some(true) => "Approved plan",
+        Some(false) => "Rejected plan",
+        None => "Plan",
+    }
+}
+
+/// What a tool call is called in the timeline: its action where the daemon knows it, otherwise the
+/// tool's own name in words.
+pub fn tool_label(name: &str, detail: Option<&ToolCallDetail>) -> String {
+    let known = match detail.map(|d| d.kind.as_str()) {
+        Some("shell") => "Shell",
+        Some("read") => "Read",
+        Some("edit") => "Edit",
+        Some("write") => "Write",
+        Some("search") => "Search",
+        Some("fetch") => "Fetch",
+        Some("worktree_setup") => "Worktree setup",
+        Some("sub_agent") => detail
+            .and_then(|d| d.sub_agent_type.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Task"),
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_owned();
+    }
+    let name = name.trim();
+    let name = match mcp_tool(name) {
+        Some(("paseo", tool)) => match tool {
+            "get_agent_status" => return "Check agent".to_owned(),
+            "get_agent_activity" => return "Read agent activity".to_owned(),
+            "send_agent_prompt" => return "Send message".to_owned(),
+            "subscribe_agent" => return "Subscribe to agent".to_owned(),
+            "unsubscribe_agent" => return "Unsubscribe from agent".to_owned(),
+            _ => tool,
+        },
+        Some((server, tool)) => return format!("{}.{tool}", server_label(server)),
+        None => name,
+    };
+    if name.contains("__") || name.contains([':', '.', '/']) {
+        return name.to_owned();
+    }
+    let spaced = split_camel_case(name);
+    let words: Vec<_> = spaced
+        .split(['_', '-', ' '])
+        .filter(|word| !word.is_empty())
+        .collect();
+    capitalize(&words.join(" "))
+}
+
+/// `name` with a space before each capital that starts a new word, as in "Tool search".
+fn split_camel_case(name: &str) -> String {
+    let mut words = String::with_capacity(name.len() + 4);
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        let starts_word = c.is_uppercase() && words.ends_with(char::is_lowercase);
+        if starts_word {
+            words.push(' ');
+        }
+        if starts_word && chars.peek().is_some_and(|next| next.is_lowercase()) {
+            words.extend(c.to_lowercase());
+        } else {
+            words.push(c);
+        }
+    }
+    words
+}
+
+/// The server and the tool in an MCP tool's name.
+fn mcp_tool(name: &str) -> Option<(&str, &str)> {
+    match name.strip_prefix("mcp__") {
+        Some(rest) => rest.split_once("__"),
+        None => name.split_once('.'),
+    }
+}
+
+/// An MCP server's name without the prefix that marks a plugin's own server, which names both the
+/// plugin and the server.
+fn server_label(server: &str) -> &str {
+    let Some(name) = server.strip_prefix("plugin_") else {
+        return server;
+    };
+    match name.split_at_checked(name.len() / 2) {
+        Some((plugin, own)) if own.strip_prefix('_') == Some(plugin) => plugin,
+        _ => name,
+    }
+}
+
+/// The readable part of a tool call's error, which providers send as text or as an object.
+fn tool_error_text(error: &serde_json::Value) -> String {
+    if let serde_json::Value::String(text) = error {
+        return text.clone();
+    }
+    let text = ["content", "message", "error", "output"]
+        .into_iter()
+        .filter_map(|key| error.get(key)?.as_str())
+        .find(|text| !text.trim().is_empty());
+    let code = error.get("exit_code").or_else(|| error.get("exitCode"));
+    match (text, code.and_then(serde_json::Value::as_i64)) {
+        (Some(text), _) => text.to_owned(),
+        (None, Some(code)) => format!("Exit code {code}"),
+        (None, None) => format!("{error:#}"),
+    }
+}
+
+pub fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// A provider's display name, for text written before the daemon's provider list is known.
+pub fn provider_label(id: &str) -> String {
+    match id {
+        "opencode" => "OpenCode".to_owned(),
+        "copilot" => "GitHub Copilot".to_owned(),
+        _ => capitalize(id),
+    }
+}
+
+/// A count with its noun, such as "1 file" or "2 files".
+pub fn plural(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// What an error says, without the code that the system's own ones end in.
+pub fn error_text(error: &impl std::fmt::Display) -> String {
+    let mut text = error.to_string();
+    if let Some(at) = text.rfind(" (os error ") {
+        text.truncate(at);
+    }
+    text
+}
+
+/// Shortens a path under `$HOME` to `~/…`.
+pub fn home_relative(path: &std::path::Path) -> String {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        if rest.as_os_str().is_empty() {
+            return "~".to_owned();
+        }
+        return format!("~/{}", rest.display());
+    }
+    path.display().to_string()
+}
+
+/// The name the daemon reports for a provider, or one derived from its id.
+pub fn provider_name(providers: &[ProviderSnapshotEntry], id: &str) -> String {
+    providers
+        .iter()
+        .find(|e| e.provider == id)
+        .and_then(|e| e.label.clone())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| provider_label(id))
+}
+
+/// The name of a model in its provider's list, or the last part of its id.
+pub fn model_name<'a>(
+    providers: &'a [ProviderSnapshotEntry],
+    provider: &str,
+    id: &'a str,
+) -> &'a str {
+    providers
+        .iter()
+        .find(|e| e.provider == provider)
+        .and_then(|e| e.models.as_ref()?.iter().find(|m| m.id == id))
+        .map(|m| m.label.as_str())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id))
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ComposerDraft {
+    pub text: String,
+    pub images: Vec<PastedImage>,
+}
+
+/// Target provider settings staged to apply when the next message is sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedProviderSwitch {
+    pub provider: String,
+    pub model: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+}
+
+struct UnansweredEntry {
+    agent_id: String,
+    draft: ComposerDraft,
+    provider_switch: Option<StagedProviderSwitch>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspacePlacement {
+    #[default]
+    Project,
+    NoProject,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewWorkspaceDraft {
+    pub provider: String,
+    pub cwd: String,
+    pub project_id: Option<String>,
+    pub placement: WorkspacePlacement,
+    pub worktree_action: WorktreeAction,
+    /// The branch a new worktree starts from or checks out.
+    pub ref_name: Option<String>,
+    pub branch_name: String,
+    pub title: String,
+    /// When set, creates a new agent inside this existing workspace.
+    pub workspace_id: Option<String>,
+    pub model: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+    pub subscription_account_id: Option<String>,
+    pub prompt: String,
+    #[serde(skip)]
+    pub branches: DaemonSearch<BranchItem>,
+    /// The folder `branches` belongs to.
+    #[serde(skip)]
+    pub branches_cwd: String,
+}
+
+impl NewWorkspaceDraft {
+    fn set_project(&mut self, project_id: Option<String>, root: String) {
+        self.placement = WorkspacePlacement::Project;
+        if self.project_id != project_id || self.cwd != root {
+            self.ref_name = None;
+            self.branch_name.clear();
+        }
+        self.project_id = project_id;
+        self.cwd = root;
+    }
+
+    /// Clears what only the workspace or agent that was just made is about.
+    fn sent(&mut self) {
+        self.prompt.clear();
+        self.title.clear();
+        self.branch_name.clear();
+        self.ref_name = None;
+        self.worktree_action = WorktreeAction::default();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddProjectTab {
+    #[default]
+    Existing,
+    Clone,
+    NewFolder,
+}
+
+/// The Add project dialog.
+#[derive(Clone, Debug, Default)]
+pub struct AddProjectState {
+    pub open: bool,
+    /// Puts the cursor in the first field of the tab.
+    pub focus: bool,
+    pub tab: AddProjectTab,
+    pub folders: DaemonSearch<String>,
+    pub repos: DaemonSearch<GithubRepoItem>,
+    /// The row that was picked in the list of the tab.
+    pub picked: Option<usize>,
+    pub name: String,
+    /// The folder a new or cloned project goes into.
+    pub location: String,
+    /// What the daemon is doing.
+    pub busy: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ExplorerState {
+    pub active_tab: ExplorerTab,
+    pub current_cwd: String,
+    pub current_path: String,
+    pub files: Vec<FileEntry>,
+    pub file_error: Option<String>,
+    pub preview_path: Option<String>,
+    pub preview_content: String,
+    pub diff_files: Vec<ParsedDiffFile>,
+    pub diff_error: Option<String>,
+    pub terminals: Vec<TerminalInfo>,
+    pub selected_terminal_id: Option<String>,
+    pub terminal_lines: Vec<String>,
+    pub terminal_input: String,
+}
+
+impl ExplorerState {
+    /// Whether an answer about `cwd` belongs here. One for the workspace shown before may come late.
+    fn takes_answer_for(&self, cwd: &str) -> bool {
+        self.current_cwd.is_empty() || self.current_cwd == cwd
+    }
+}
+
+/// Category scope filter for the Ctrl+K command palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommandScope {
+    #[default]
+    All,
+    Workspaces,
+    Commands,
+    Files,
+    Themes,
+}
+
+impl CommandScope {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Workspaces,
+        Self::Commands,
+        Self::Files,
+        Self::Themes,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Workspaces => "Workspaces",
+            Self::Commands => "Commands",
+            Self::Files => "Files",
+            Self::Themes => "Themes",
+        }
+    }
+
+    pub const fn prefix(self) -> Option<char> {
+        match self {
+            Self::All => None,
+            Self::Workspaces => Some('@'),
+            Self::Commands => Some('>'),
+            Self::Files => Some('/'),
+            Self::Themes => Some('#'),
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Workspaces,
+            Self::Workspaces => Self::Commands,
+            Self::Commands => Self::Files,
+            Self::Files => Self::Themes,
+            Self::Themes => Self::All,
+        }
+    }
+
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Themes,
+            Self::Workspaces => Self::All,
+            Self::Commands => Self::Workspaces,
+            Self::Files => Self::Commands,
+            Self::Themes => Self::Files,
+        }
+    }
+}
+
+/// Uncommitted theme previewed in the command palette without altering `AppConfig`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewTheme {
+    Builtin(ThemeKind),
+    Plugin(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CommandCenterState {
+    pub open: bool,
+    /// Whether the selected command waits to be chosen again.
+    pub confirming: bool,
+    pub query: String,
+    pub selected_index: usize,
+    pub just_opened: bool,
+    pub scope: CommandScope,
+    /// Most-recently-run palette item keys (front = newest).
+    pub recent: Vec<String>,
+    /// Theme currently previewed while the palette is open (never persisted).
+    pub preview_theme: Option<PreviewTheme>,
+}
+
+impl CommandCenterState {
+    pub fn open_with_scope(&mut self, scope: CommandScope) {
+        self.open = true;
+        self.just_opened = true;
+        self.confirming = false;
+        self.query.clear();
+        self.selected_index = 0;
+        self.scope = scope;
+    }
+
+    pub fn record_recent(&mut self, key: String) {
+        self.recent.retain(|existing| existing != &key);
+        self.recent.insert(0, key);
+        self.recent.truncate(5);
+    }
+}
+
+/// Pre-computed per-workspace agent index rebuilt once in `rebuild_sorted_agents`,
+/// reducing `workspace_agents`, `workspace_status`, and `workspace_updated_secs` from O(A)
+/// scans (and O(W·A) rebuilds) to O(1) lookups.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceIndex {
+    pub top_level_agents: Vec<String>,
+    pub best_agent_status: Option<AgentStatus>,
+    pub latest_agent_updated_secs: Option<i64>,
+}
+
+/// What the compiled plugins last got to see of the app.
+struct AotFeed {
+    input: Arc<str>,
+    built: Option<Instant>,
+    /// A hash of what the user looks at.
+    place: u64,
+    minute: i64,
+    composer_text: String,
+    /// Whether the app changed since.
+    stale: bool,
+    /// Whether a plugin's own request was answered since.
+    answered: bool,
+}
+
+impl Default for AotFeed {
+    fn default() -> Self {
+        Self {
+            input: Arc::from(""),
+            built: None,
+            place: 0,
+            minute: 0,
+            composer_text: String::new(),
+            stale: true,
+            answered: false,
+        }
+    }
+}
+
+pub struct AppState {
+    pub client: Option<DaemonClientHandle>,
+    pub daemon_url: String,
+    pub daemon_password: Option<String>,
+    pub connection: ConnectionState,
+    /// Last hostname reported by the active daemon URL, kept across transient reconnects
+    /// so the sidebar layout does not jump when the connection flickers.
+    last_connected_hostname: Option<String>,
+    pub rtt_ms: Option<u32>,
+    pub daemon_status: Option<DaemonStatus>,
+    /// Whether the daemon runs ugit in place of git, `None` if it cannot or has not answered.
+    pub daemon_use_ugit: Option<bool>,
+
+    pub theme: ThemeKind,
+    pub palette: Palette,
+    pub config: AppConfig,
+    pub sidebar_tree: SidebarTree,
+    pub text_rendering: fastframe_text::TextRendering,
+    pub scrolling: crate::smooth_scroll::SmoothScrolling,
+    pub start_instant: Instant,
+
+    pub providers: Vec<ProviderSnapshotEntry>,
+    pub projects: HashMap<String, ProjectDescriptor>,
+    pub project_by_root: HashMap<String, String>,
+    pub project_icons: HashMap<String, (String, Arc<[u8]>)>,
+    pub workspaces: HashMap<String, WorkspaceDescriptor>,
+    /// Pre-parsed Unix seconds for each workspace's own timestamp (rebuilt in `rebuild_sorted_workspaces`).
+    workspace_own_updated_secs: HashMap<String, i64>,
+    /// O(1) per-workspace agent index (rebuilt in `rebuild_sorted_agents`).
+    workspace_index: HashMap<String, WorkspaceIndex>,
+    pub empty_projects: Vec<ProjectDescriptor>,
+    /// Every workspace, in the order of the sidebar.
+    pub sorted_workspace_ids: Vec<String>,
+    pub selected_workspace_id: Option<String>,
+    /// Last active agent tab per workspace.
+    pub active_agent_by_workspace: HashMap<String, String>,
+    pub agents: HashMap<String, AgentEntry>,
+    /// Every agent, in the order of the sidebar.
+    pub sorted_agent_ids: Vec<String>,
+    /// The agents that lists show: all of them, or without the subagents.
+    pub listed_agent_ids: Vec<String>,
+    pub subagents: Subagents,
+    pub provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>>,
+    pub provider_subagent_timelines: HashMap<(String, String), AgentTimeline>,
+    provider_subagent_listed: HashSet<String>,
+    pub viewing_provider_subagent: Option<(String, String)>,
+    pub pinned_ids: HashSet<String>,
+    pub sidebar_grouping: SidebarGrouping,
+    pub collapsed_groups: HashSet<String>,
+    pub sidebar_filter: String,
+
+    pub timelines: HashMap<String, AgentTimeline>,
+    /// Agents whose history is loaded before anyone opens it.
+    timelines_to_load: VecDeque<String>,
+    /// The agent under the pointer in the sidebar, and since when.
+    hovered_agent: Option<(String, Instant)>,
+    pub selected_agent_id: Option<String>,
+    pub open_tabs: Vec<String>,
+    /// Agent tabs explicitly closed by the user; cleared when the agent is re-selected.
+    pub closed_tabs: HashSet<String>,
+    pub active_view: ActiveView,
+
+    pub composer_text: String,
+    pub pasted_images: Vec<PastedImage>,
+    pub drafts: HashMap<String, ComposerDraft>,
+    /// Per-agent messages sent during this session, for Up/Down history recall.
+    pub sent_history: HashMap<String, Vec<String>>,
+    /// Index into the current agent's input history while navigating with Up/Down.
+    pub history_cursor: Option<usize>,
+    /// Draft saved when the user starts navigating Up through history.
+    pub history_saved_draft: String,
+    pub next_pasted_image_id: u64,
+    pub focus_composer: bool,
+    /// The message box shown next puts its cursor behind the text code added to it.
+    pub cursor_to_end: bool,
+    pub new_workspace: NewWorkspaceDraft,
+
+    pub show_left_sidebar: bool,
+    pub left_sidebar_width: f32,
+    pub show_right_explorer: bool,
+    pub right_explorer_width: f32,
+    pub focus_mode: bool,
+
+    pub explorer: ExplorerState,
+    pub command_center: CommandCenterState,
+    pub add_project: AddProjectState,
+    /// The daemon is making what the New workspace page asked for.
+    pub creating: bool,
+    pub settings_url_draft: String,
+    pub settings_password_draft: String,
+
+    pub toast: Option<(String, Instant)>,
+    pub frame_stats: FrameStats,
+    pub render_cache: crate::render_cache::RetainedFrameCache,
+    /// Cached wall-clock Unix seconds for the current frame.
+    pub frame_now_secs: i64,
+    pub client_msg_seq: u64,
+    /// The agent and draft of each message the daemon has not answered, by message ID.
+    unanswered: HashMap<String, UnansweredEntry>,
+    /// Per-agent provider switches staged in the composer until the next send.
+    pub staged_switches: HashMap<String, StagedProviderSwitch>,
+
+    // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
+    pub plugins: Vec<PluginListItem>,
+    pub plugin_catalog: Vec<PluginCatalogEntry>,
+    pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
+    pub subscriptions: SubscriptionsStateView,
+    pub aliases: AliasesState,
+    pub cleanup: CleanupState,
+    cleanup_initial_scanned: bool,
+    pub schedules: SchedulesState,
+    pub aot_plugins: crate::plugin_aot::AotPluginHost,
+    pub selected_aot_screen: Option<(String, String)>,
+    /// Last measured content width of the AOT plugin page, rounded to 16px steps.
+    pub aot_viewport_width: f32,
+    aot_feed: AotFeed,
+    /// The plugin by the number of a request that the daemon has not answered.
+    aot_calls: BTreeMap<u64, String>,
+    /// Answers for the next run of each plugin.
+    aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
+    /// The plugin theme, the theme and the system appearance that the colours were made from.
+    applied_theme: Option<(Option<String>, ThemeKind, bool)>,
+    /// Raw daemon plugin RPC responses cached by method name for AOT plugins.
+    pub plugin_rpc_cache: BTreeMap<String, serde_json::Value>,
+    /// Raw daemon plugin settings cached by settings ID -> `(revision, values)` for AOT plugins.
+    pub plugin_settings_cache: BTreeMap<String, (String, serde_json::Value)>,
+    /// Open Block Details side panel target (Better Paseo).
+    pub block_details: Option<crate::ui::better_paseo::BlockDetailsTarget>,
+
+    pub processes: ProcessMonitor,
+    pub folder_sizes: FolderSizes,
+    pub units: Units,
+    pub scratch: Scratch,
+    pub process_page: ProcessPage,
+    /// CPU use, in percent of one core, of the agents that keep the processor busy.
+    pub busy_agents: HashMap<String, f32>,
+    /// CPU use, in percent of one core, rolled up per workspace.
+    pub busy_workspaces: HashMap<String, f32>,
+    /// CPU use, in percent of one core, of everything on the Resources page. Zero when it is low.
+    pub busy_total: f32,
+
+    pub on_agents: OnAgents,
+    /// An update that a restart puts to use.
+    pub update_ready: bool,
+    pub restart_requested: bool,
+    /// When this build was made.
+    pub build_time: Option<String>,
+
+    // Native Wayland drag-and-drop bridge
+    pub wayland_dnd_rx: Option<crossbeam_channel::Receiver<crate::wayland_dnd::WaylandDndEvent>>,
+    pub wayland_dnd_hovering: bool,
+}
+
+impl AppState {
+    pub fn new(
+        daemon_url: String,
+        daemon_password: Option<String>,
+        theme: ThemeKind,
+        text_rendering: fastframe_text::TextRendering,
+        client: Option<DaemonClientHandle>,
+        mut config: AppConfig,
+    ) -> Self {
+        config.theme = theme;
+        config.daemon_url = daemon_url.clone();
+        let show_hud = config.show_fps_hud;
+        // Started in a project, the app offers it. A desktop entry starts it in the home folder.
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
+        let started_in = std::env::current_dir().ok().filter(is_project);
+        let default_cwd = started_in.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
+        Self {
+            client,
+            settings_url_draft: daemon_url.clone(),
+            settings_password_draft: daemon_password.clone().unwrap_or_default(),
+            connection: ConnectionState::Connecting(daemon_url.clone()),
+            last_connected_hostname: None,
+            daemon_url,
+            daemon_password,
+            rtt_ms: None,
+            daemon_status: None,
+            daemon_use_ugit: None,
+            theme,
+            palette: Palette::for_theme(theme),
+            config,
+            sidebar_tree: SidebarTree::default(),
+            text_rendering,
+            scrolling: crate::smooth_scroll::SmoothScrolling::default(),
+            start_instant: Instant::now(),
+            providers: Vec::new(),
+            projects: HashMap::new(),
+            project_by_root: HashMap::new(),
+            project_icons: HashMap::new(),
+            workspaces: HashMap::new(),
+            workspace_own_updated_secs: HashMap::new(),
+            workspace_index: HashMap::new(),
+            empty_projects: Vec::new(),
+            sorted_workspace_ids: Vec::new(),
+            selected_workspace_id: None,
+            active_agent_by_workspace: HashMap::new(),
+            agents: HashMap::new(),
+            sorted_agent_ids: Vec::new(),
+            listed_agent_ids: Vec::new(),
+            subagents: Subagents::default(),
+            provider_subagents: HashMap::new(),
+            provider_subagent_timelines: HashMap::new(),
+            provider_subagent_listed: HashSet::new(),
+            viewing_provider_subagent: None,
+            pinned_ids: HashSet::new(),
+            sidebar_grouping: SidebarGrouping::ByProject,
+            collapsed_groups: HashSet::new(),
+            sidebar_filter: String::new(),
+            timelines: HashMap::new(),
+            timelines_to_load: VecDeque::new(),
+            hovered_agent: None,
+            selected_agent_id: None,
+            open_tabs: Vec::new(),
+            closed_tabs: HashSet::new(),
+            active_view: ActiveView::Conversation,
+            composer_text: String::new(),
+            pasted_images: Vec::new(),
+            drafts: HashMap::new(),
+            sent_history: HashMap::new(),
+            history_cursor: None,
+            history_saved_draft: String::new(),
+            next_pasted_image_id: 1,
+            focus_composer: false,
+            cursor_to_end: false,
+            new_workspace: NewWorkspaceDraft {
+                provider: "claude".into(),
+                cwd: default_cwd,
+                ..NewWorkspaceDraft::default()
+            },
+            show_left_sidebar: true,
+            left_sidebar_width: 280.0,
+            show_right_explorer: false,
+            right_explorer_width: 340.0,
+            focus_mode: false,
+            explorer: ExplorerState::default(),
+            command_center: CommandCenterState::default(),
+            add_project: AddProjectState::default(),
+            creating: false,
+            toast: None,
+            frame_stats: FrameStats::new(show_hud),
+            render_cache: crate::render_cache::RetainedFrameCache::default(),
+            frame_now_secs: jiff::Timestamp::now().as_second(),
+            // The daemon remembers message IDs and refuses a used one, so they must not start over
+            // with the app.
+            client_msg_seq: jiff::Timestamp::now().as_microsecond().unsigned_abs(),
+            unanswered: HashMap::new(),
+            staged_switches: HashMap::new(),
+            plugins: Vec::new(),
+            plugin_catalog: Vec::new(),
+            plugin_logs: HashMap::new(),
+            subscriptions: SubscriptionsStateView::default(),
+            aliases: AliasesState::default(),
+            cleanup: CleanupState::default(),
+            cleanup_initial_scanned: false,
+            schedules: SchedulesState::default(),
+            aot_plugins: crate::plugin_aot::AotPluginHost::default(),
+            selected_aot_screen: None,
+            aot_viewport_width: 1000.0,
+            aot_feed: AotFeed::default(),
+            aot_calls: BTreeMap::new(),
+            aot_answers: BTreeMap::new(),
+            applied_theme: None,
+            plugin_rpc_cache: BTreeMap::new(),
+            plugin_settings_cache: BTreeMap::new(),
+            block_details: None,
+            processes: ProcessMonitor::default(),
+            folder_sizes: FolderSizes::default(),
+            units: Units::default(),
+            scratch: Scratch::default(),
+            process_page: ProcessPage::default(),
+            busy_agents: HashMap::new(),
+            busy_workspaces: HashMap::new(),
+            busy_total: 0.0,
+            on_agents: OnAgents::OpenFirst,
+            update_ready: false,
+            restart_requested: false,
+            build_time: None,
+            wayland_dnd_rx: None,
+            wayland_dnd_hovering: false,
+        }
+    }
+
+    pub fn has_plugin(&self, id: &str) -> bool {
+        self.plugins
+            .iter()
+            .any(|p| p.id == id && p.enabled && p.status == "running")
+    }
+
+    pub const fn use_builtin_subscriptions(&self) -> bool {
+        self.config.builtin_plugin_uis.use_subscriptions()
+    }
+
+    pub const fn use_builtin_aliases(&self) -> bool {
+        self.config.builtin_plugin_uis.use_aliases()
+    }
+
+    pub const fn use_builtin_cleanup(&self) -> bool {
+        self.config.builtin_plugin_uis.use_cleanup()
+    }
+
+    pub const fn use_builtin_better_paseo(&self) -> bool {
+        self.config.builtin_plugin_uis.use_better_paseo()
+    }
+
+    pub const fn use_builtin_daybreak(&self) -> bool {
+        self.config.builtin_plugin_uis.use_daybreak()
+    }
+
+    pub fn use_builtin_nested_workspaces(&self) -> bool {
+        self.config.effective_nested_workspaces()
+            || (self.lists_compiled("nested-workspaces")
+                && self.aot_plugins.is_loaded("nested-workspaces"))
+    }
+
+    /// Leaves any built-in plugin view that is currently disabled.
+    pub fn enforce_active_view_enabled(&mut self) {
+        let disabled = match self.active_view {
+            ActiveView::Subscriptions => !self.use_builtin_subscriptions(),
+            ActiveView::Aliases => !self.use_builtin_aliases(),
+            ActiveView::Cleanup => !self.use_builtin_cleanup(),
+            ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
+            // A page stays while its plugin compiles or waits for the daemon's list.
+            ActiveView::AotPlugin => {
+                !self.config.experimental_aot_plugins
+                    || self.selected_aot_screen.as_ref().is_none_or(|(id, _)| {
+                        self.config.disabled_plugin_uis.contains(id)
+                            || (!self.plugins.is_empty()
+                                && self.aot_plugins.status(id)
+                                    == &crate::plugin_aot::AotLoadStatus::Idle)
+                    })
+            }
+            _ => false,
+        };
+        if disabled {
+            self.active_view = ActiveView::Conversation;
+        }
+        if !self.config.use_better_paseo_block_details() {
+            self.block_details = None;
+        }
+    }
+
+    /// The name of a plugin, or its ID until the daemon has listed it.
+    pub fn plugin_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.id == id)
+            .and_then(|plugin| plugin.name.as_deref())
+            .unwrap_or(id)
+    }
+
+    /// What a plugin says it does, as a sentence under the title of its page.
+    pub fn plugin_description(&self, id: &str) -> String {
+        let own = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == id)
+            .and_then(|plugin| plugin.description.as_deref())
+            .and_then(|text| text.lines().next())
+            .map_or("", |line| line.trim().trim_end_matches('.'));
+        if own.is_empty() {
+            return format!("From the plugin {}.", self.plugin_name(id));
+        }
+        format!("{own}.")
+    }
+
+    /// Whether the compiled UI of `plugin_id` is enabled (compiled plugins on, not disabled for
+    /// this plugin, and not superseded by an active built-in UI).
+    pub fn lists_compiled(&self, plugin_id: &str) -> bool {
+        self.config.uses_compiled_plugin_ui(plugin_id)
+    }
+
+    /// Unloads any loaded compiled plugin whose UI is disabled or superseded by a built-in UI.
+    pub fn sync_compiled_plugin_uis(&mut self) {
+        let to_unload: Vec<String> = self
+            .aot_plugins
+            .status_views()
+            .into_iter()
+            .filter(|sv| {
+                sv.status == crate::plugin_aot::AotLoadStatus::Loaded
+                    && !self.lists_compiled(&sv.plugin_id)
+            })
+            .map(|sv| sv.plugin_id)
+            .collect();
+        for id in to_unload {
+            self.aot_plugins.unload(&id);
+        }
+    }
+
+    pub fn open_aot_screen(&mut self, plugin_id: String, screen_id: String) {
+        self.selected_aot_screen = Some((plugin_id, screen_id));
+        self.active_view = ActiveView::AotPlugin;
+    }
+
+    pub fn compile_aot_plugin(&mut self, plugin_id: &str, ctx: &egui::Context) {
+        let Some(plugin) = self.plugins.iter().find(|p| p.id == plugin_id) else {
+            self.show_toast(format!("Plugin {plugin_id} not found"));
+            return;
+        };
+        let path = std::path::PathBuf::from(&plugin.path);
+        match self
+            .aot_plugins
+            .start_compile(plugin_id.to_owned(), path, ctx.clone())
+        {
+            Ok(()) => self.show_toast(format!("Compiling {}", self.plugin_name(plugin_id))),
+            Err(err) => self.show_compile_error(plugin_id, &err),
+        }
+    }
+
+    fn show_compile_error(&mut self, plugin_id: &str, err: &str) {
+        let name = self.plugin_name(plugin_id);
+        let reason = crate::ui::widgets::single_line_summary(err, 120);
+        self.show_toast(format!("{name} failed: {reason}"));
+    }
+
+    pub fn compile_all_aot_plugins(&mut self, ctx: &egui::Context) {
+        let targets: Vec<(String, std::path::PathBuf)> = self
+            .plugins
+            .iter()
+            .filter(|p| p.enabled && !p.path.is_empty())
+            .filter_map(|p| {
+                let dir = std::path::PathBuf::from(&p.path);
+                crate::plugin_aot::find_client_entry(&dir).map(|_| (p.id.clone(), dir))
+            })
+            .collect();
+        if targets.is_empty() {
+            self.show_toast("No enabled plugin has client code");
+            return;
+        }
+        let count = targets.len();
+        for (id, dir) in targets {
+            let _ = self.aot_plugins.start_compile(id, dir, ctx.clone());
+        }
+        self.show_toast(format!("Compiling {}", plural(count, "plugin")));
+    }
+
+    /// Serializes live app state (including active theme palette and optional UI event) for Porffor AOT plugins.
+    /// The event comes with the run of the plugin that it was made in.
+    pub fn build_aot_input_json(
+        &self,
+        event: Option<(u64, &crate::plugin_aot::PluginUiEvent)>,
+        answers: &[serde_json::Value],
+    ) -> String {
+        let p = &self.palette;
+        let hex = |c: egui::Color32| {
+            let c = crate::plugin_aot::opaque(p, c);
+            format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+        };
+        let mut workspaces_map = serde_json::Map::new();
+        for (id, ws) in &self.workspaces {
+            let status = match self.workspace_status(id) {
+                AgentStatus::NeedsInput => "needs_input",
+                AgentStatus::Failed => "failed",
+                AgentStatus::Running => "running",
+                AgentStatus::Unread => "unread",
+                AgentStatus::Idle => "idle",
+            };
+            workspaces_map.insert(
+                id.clone(),
+                json!({
+                    "id": ws.id,
+                    "name": ws.name,
+                    "directory": ws.directory(),
+                    "status": status,
+                }),
+            );
+        }
+        let mut agents_map = serde_json::Map::new();
+        for (id, entry) in &self.agents {
+            let snap = &entry.snapshot;
+            agents_map.insert(
+                id.clone(),
+                json!({
+                    "id": snap.id,
+                    "title": snap.title,
+                    "status": snap.status,
+                    "provider": snap.provider,
+                    "model": snap.model,
+                    "cwd": snap.cwd,
+                    "workspaceId": snap.workspace_id,
+                    "metadata": snap.metadata,
+                }),
+            );
+        }
+        let stuck_agents: Vec<serde_json::Value> = self
+            .cleanup
+            .stuck_agents
+            .iter()
+            .map(|a| {
+                json!({
+                    "agentId": a.agent_id,
+                    "sessionId": a.session_id,
+                    "title": a.title,
+                    "cwd": a.cwd,
+                    "running": a.running,
+                    "subagents": a.subagents.iter().map(|s| json!({
+                        "taskId": s.task_id,
+                        "title": s.title,
+                        "description": s.description,
+                        "idleMs": s.idle_ms,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let mut settings_map = serde_json::Map::new();
+        let mut revisions_map = serde_json::Map::new();
+        for (sid, (rev, vals)) in &self.plugin_settings_cache {
+            settings_map.insert(sid.clone(), vals.clone());
+            revisions_map.insert(sid.clone(), json!(rev));
+        }
+        settings_map
+            .entry("aliases".to_owned())
+            .or_insert_with(|| json!({ "aliases": self.aliases.aliases }));
+        revisions_map
+            .entry("aliases".to_owned())
+            .or_insert_with(|| json!(self.aliases.revision));
+        let projects_list: Vec<serde_json::Value> = self
+            .projects
+            .values()
+            .map(|prj| {
+                json!({
+                    "projectId": prj.project_id,
+                    "projectKey": prj.project_id,
+                    "projectRootPath": prj.project_root_path,
+                    "displayName": prj.effective_name(),
+                })
+            })
+            .collect();
+        let now_secs = self.frame_now_secs;
+        let stale_cutoff = now_secs - 7 * 86_400;
+        let stale_agents: Vec<serde_json::Value> = self
+            .agents
+            .values()
+            .filter(|e| {
+                !e.snapshot.is_running()
+                    && e.updated_secs.is_some_and(|t| t > 0 && t < stale_cutoff)
+            })
+            .map(|e| {
+                let name = e.snapshot.display_title();
+                json!({
+                    "id": e.snapshot.id,
+                    "label": name,
+                    "title": name,
+                    "detail": e.snapshot.cwd,
+                    "reason": "inactive 7+ days",
+                })
+            })
+            .collect();
+        let stale_workspaces: Vec<serde_json::Value> = self
+            .workspaces
+            .values()
+            .filter(|ws| {
+                self.workspace_updated_secs(&ws.id)
+                    .is_some_and(|t| t > 0 && t < stale_cutoff)
+            })
+            .map(|ws| {
+                json!({
+                    "id": ws.id,
+                    "label": ws.name,
+                    "title": ws.name,
+                    "detail": ws.directory(),
+                    "reason": "inactive 7+ days",
+                })
+            })
+            .collect();
+        let stale_projects: Vec<serde_json::Value> = self
+            .empty_projects
+            .iter()
+            .map(|prj| {
+                let raw = prj.effective_name().trim();
+                let name = if !raw.is_empty() {
+                    raw
+                } else {
+                    std::path::Path::new(&prj.project_root_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&prj.project_root_path)
+                };
+                json!({
+                    "id": prj.project_id,
+                    "label": name,
+                    "title": name,
+                    "detail": prj.project_root_path,
+                    "reason": "no workspaces",
+                })
+            })
+            .collect();
+        let hosts_list: Vec<serde_json::Value> = self
+            .config
+            .hosts
+            .iter()
+            .map(|h| {
+                let status = if h.ws_url == self.daemon_url {
+                    match self.connection {
+                        ConnectionState::Connected(_) => "online",
+                        ConnectionState::Connecting(_) => "connecting",
+                        ConnectionState::Disconnected(_) => "offline",
+                    }
+                } else if h.status.is_empty() {
+                    "saved"
+                } else {
+                    h.status.as_str()
+                };
+                json!({
+                    "serverId": h.id,
+                    "id": h.id,
+                    "label": h.label,
+                    "status": status,
+                })
+            })
+            .collect();
+        let viewport_w = self.aot_viewport_width.max(320.0);
+        let mut root = json!({
+            "workspaceId": self.selected_workspace_id,
+            "agentId": self.selected_agent_id,
+            "composerText": self.composer_text,
+            // Runs the plugins again for texts such as "2m ago".
+            "minute": now_secs / 60,
+            "layout": {
+                "width": viewport_w,
+                "compact": viewport_w < 620.0,
+            },
+            "hosts": hosts_list,
+            "theme": {
+                "colors": {
+                    "surface0": hex(p.surface0),
+                    "surface1": hex(p.surface1),
+                    "surface2": hex(p.surface2),
+                    "border": hex(p.border),
+                    "foreground": hex(p.foreground),
+                    "foregroundMuted": hex(p.foreground_muted),
+                    "foregroundExtraMuted": hex(p.foreground_extra_muted),
+                    "accent": hex(p.accent),
+                    "accentForeground": hex(p.accent_foreground),
+                    "statusSuccess": hex(p.status_success),
+                    "statusWarning": hex(p.status_warning),
+                    "statusDanger": hex(p.status_danger),
+                },
+            },
+            "workspaces": workspaces_map,
+            "agents": agents_map,
+            "projects": projects_list,
+            "settings": settings_map,
+            "settingsRevisions": revisions_map,
+            "openScreen": self.open_aot_screen_id().map(|(_, screen_id)| screen_id),
+            "answers": answers,
+            "queries": {
+                "stuck-subagents": {
+                    "agents": stuck_agents,
+                    "unresolved": self.cleanup.unresolved,
+                },
+                "stale-items": {
+                    "agents": stale_agents,
+                    "workspaces": stale_workspaces,
+                    "keptWorkspaces": [],
+                    "projects": stale_projects,
+                },
+            },
+        });
+        if let Some(ev) = event
+            && let Some(obj) = root.as_object_mut()
+        {
+            let (run, ev) = ev;
+            let ev_json = match ev {
+                crate::plugin_aot::PluginUiEvent::Press(id) => {
+                    json!({ "kind": "press", "id": id, "gen": run })
+                }
+                crate::plugin_aot::PluginUiEvent::InputChanged { id, value } => {
+                    json!({ "kind": "input", "id": id, "value": value, "gen": run })
+                }
+                crate::plugin_aot::PluginUiEvent::Command { id, args } => {
+                    json!({ "kind": "command", "id": id, "value": args, "gen": run })
+                }
+            };
+            obj.insert("event".into(), ev_json);
+        }
+        root.to_string()
+    }
+
+    /// Dispatches an interactive UI event into a loaded AOT plugin and executes returned host effects.
+    pub fn dispatch_aot_event(
+        &mut self,
+        plugin_id: &str,
+        event: &crate::plugin_aot::PluginUiEvent,
+        ctx: &egui::Context,
+    ) {
+        let run = self.aot_plugins.output_for(plugin_id).map_or(0, |out| out.run);
+        let input = self.build_aot_input_json(Some((run, event)), &[]);
+        self.aot_plugins.run_now(plugin_id, input.into(), Some(event), ctx);
+    }
+
+    /// Sends a compiled plugin's request, or refuses it when no daemon can answer.
+    fn call_for_plugin(&mut self, plugin_id: &str, method: String, input: serde_json::Value, call: u64) {
+        if matches!(self.connection, ConnectionState::Connected(_)) {
+            self.aot_calls.insert(call, plugin_id.to_owned());
+            self.send_cmd(UiCommand::PluginCall {
+                plugin_id: plugin_id.to_owned(),
+                method,
+                input,
+                call,
+            });
+        } else {
+            self.answer_plugin(plugin_id.to_owned(), call, Err("Paseo is not connected".to_owned()));
+        }
+    }
+
+    /// Keeps the answer for the plugin's next run.
+    fn answer_plugin(&mut self, plugin_id: String, call: u64, output: Result<serde_json::Value, String>) {
+        let answer = match output {
+            Ok(output) => json!({ "call": call, "output": output }),
+            Err(error) => json!({ "call": call, "error": error }),
+        };
+        self.aot_answers.entry(plugin_id).or_default().push(answer);
+    }
+
+    fn apply_aot_effects(
+        &mut self,
+        plugin_id: &str,
+        effects: Vec<crate::plugin_aot::PluginEffect>,
+        ctx: &egui::Context,
+    ) {
+        for effect in effects {
+            match effect {
+                crate::plugin_aot::PluginEffect::Copy { text } => {
+                    crate::clipboard::write_clipboard_text(ctx, &text);
+                }
+                crate::plugin_aot::PluginEffect::Toast { message } => {
+                    self.show_toast(message);
+                }
+                crate::plugin_aot::PluginEffect::Rpc {
+                    method,
+                    input,
+                    call: Some(call),
+                } => self.call_for_plugin(plugin_id, method, input, call),
+                crate::plugin_aot::PluginEffect::Rpc { method, input, .. } => {
+                    self.send_cmd(UiCommand::PluginRpc {
+                        plugin_id: plugin_id.to_owned(),
+                        method,
+                        input,
+                    });
+                }
+                crate::plugin_aot::PluginEffect::OpenUrl { url } => {
+                    if !url.is_empty() {
+                        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                    }
+                }
+                crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
+                    self.open_aot_screen(plugin_id.to_owned(), screen_id);
+                }
+                crate::plugin_aot::PluginEffect::SetComposerText { text } => {
+                    self.composer_text = text;
+                    self.focus_composer = true;
+                    self.cursor_to_end = true;
+                }
+                crate::plugin_aot::PluginEffect::ArchiveAgent { agent_id } => {
+                    self.archive_agent(agent_id);
+                }
+                crate::plugin_aot::PluginEffect::ArchiveWorkspace { workspace_id } => {
+                    self.archive_workspace(workspace_id);
+                }
+                crate::plugin_aot::PluginEffect::Refresh => {
+                    if plugin_id == "paseo-cleanup" {
+                        self.trigger_cleanup_scan();
+                    } else if plugin_id == "paseo-alias" {
+                        self.send_cmd(UiCommand::PluginRpc {
+                            plugin_id: "paseo-alias".into(),
+                            method: "settings.aliases.read".into(),
+                            input: json!({}),
+                        });
+                    } else if plugin_id == "paseo-subscriptions" {
+                        self.send_cmd(UiCommand::PluginRpc {
+                            plugin_id: "paseo-subscriptions".into(),
+                            method: "subscriptions.state".into(),
+                            input: json!({ "refreshUsage": true }),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Polls finished Porffor builds, loads cached `.so` plugins, and refreshes outputs when state changes.
+    /// Loads, compiles and runs the compiled plugins. `had_events` says that the daemon sent
+    /// something since the last frame.
+    pub fn poll_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
+        if !self.config.experimental_aot_plugins {
+            self.aot_plugins.unload_all();
+            return;
+        }
+        for (plugin_id, res) in self.aot_plugins.poll_compiles() {
+            match res {
+                Ok(()) => {
+                    if !self.lists_compiled(&plugin_id) {
+                        self.aot_plugins.unload(&plugin_id);
+                    }
+                    self.show_toast(format!("Compiled {}", self.plugin_name(&plugin_id)));
+                }
+                Err(err) => self.show_compile_error(&plugin_id, &err),
+            }
+        }
+        self.sync_compiled_plugin_uis();
+        let enabled: Vec<(String, std::path::PathBuf)> = self
+            .plugins
+            .iter()
+            .filter(|p| p.enabled && !p.path.is_empty() && self.lists_compiled(&p.id))
+            .map(|p| (p.id.clone(), std::path::PathBuf::from(&p.path)))
+            .collect();
+        for (id, dir) in enabled {
+            if self.aot_plugins.try_load_cached(&id) {
+                // Recompile stale .so compiled by an older shim automatically.
+                let _ = self.aot_plugins.start_compile(id, dir, ctx.clone());
+            }
+        }
+        for (pid, effect) in self.aot_plugins.poll_runs() {
+            self.apply_aot_effects(&pid, vec![effect], ctx);
+        }
+        if self.aot_plugins.any_loaded() {
+            self.feed_aot_plugins(ctx, had_events);
+        }
+    }
+
+    /// The plugin and screen of the compiled page on screen. The task board is the app's own.
+    fn open_aot_screen_id(&self) -> Option<(&str, &str)> {
+        let (plugin_id, screen_id) = self.selected_aot_screen.as_ref()?;
+        if self.active_view != ActiveView::AotPlugin || plugin_id == "better-paseo" && screen_id == "tasks" {
+            return None;
+        }
+        let screens = self.aot_plugins.output_for(plugin_id).map_or(&[][..], |out| &out.screens);
+        let known = screens.iter().any(|s| s.id == *screen_id);
+        let shown = screens.first().filter(|_| !known).map_or(screen_id, |first| &first.id);
+        Some((plugin_id, shown))
+    }
+
+    /// Runs the compiled plugins once the app has changed.
+    fn feed_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
+        /// The least time between two looks at the state of the app, which take a few milliseconds.
+        const LEAST_WAIT: Duration = Duration::from_millis(250);
+        // What the user just changed shows at once, and all else soon.
+        let place = {
+            let mut hasher = std::hash::DefaultHasher::new();
+            self.selected_workspace_id.hash(&mut hasher);
+            self.selected_agent_id.hash(&mut hasher);
+            self.aot_viewport_width.to_bits().hash(&mut hasher);
+            self.palette.surface0.hash(&mut hasher);
+            self.palette.accent.hash(&mut hasher);
+            self.open_aot_screen_id().hash(&mut hasher);
+            hasher.finish()
+        };
+        let feed = &mut self.aot_feed;
+        let urgent = feed.place != place || feed.answered;
+        feed.stale |= had_events
+            || urgent
+            || feed.minute != self.frame_now_secs / 60
+            || feed.composer_text != self.composer_text;
+        let waited = feed.built.map_or(Duration::MAX, |at| at.elapsed());
+        if feed.stale && (urgent || waited >= LEAST_WAIT) {
+            let input = self.build_aot_input_json(None, &[]);
+            self.aot_feed = AotFeed {
+                input: input.into(),
+                built: Some(Instant::now()),
+                place,
+                minute: self.frame_now_secs / 60,
+                composer_text: self.composer_text.clone(),
+                stale: false,
+                answered: false,
+            };
+        } else if feed.stale {
+            ctx.request_repaint_after(LEAST_WAIT - waited);
+        }
+        for (plugin_id, answers) in std::mem::take(&mut self.aot_answers) {
+            let input = self.build_aot_input_json(None, &answers);
+            self.aot_plugins.run_now(&plugin_id, input.into(), None, ctx);
+        }
+        let open = self.open_aot_screen_id().map(|(plugin_id, _)| plugin_id.to_owned());
+        let input = &self.aot_feed.input;
+        if let Some(wait) = self.aot_plugins.run_due(input, urgent, open.as_deref(), ctx) {
+            ctx.request_repaint_after(wait);
+        }
+        if self.active_view == ActiveView::AotPlugin {
+            ctx.request_repaint_after(Duration::from_secs(60 - self.frame_now_secs.rem_euclid(60) as u64));
+        }
+    }
+
+    /// Returns the cached `(uri, bytes)` real project icon for `cwd` (longest-prefix match on project root).
+    pub fn project_icon_for_cwd(&self, cwd: &str) -> Option<&(String, Arc<[u8]>)> {
+        let norm = cwd.trim_end_matches('/');
+        if let Some(pid) = self.project_by_root.get(norm)
+            && let Some(icon) = self.project_icons.get(pid)
+        {
+            return Some(icon);
+        }
+        // Longest prefix match (covers worktrees & subdirectories inside a project)
+        let mut best_len = 0usize;
+        let mut best_pid: Option<&str> = None;
+        for (root, pid) in &self.project_by_root {
+            if !self.project_icons.contains_key(pid) {
+                continue;
+            }
+            if norm.len() > root.len()
+                && norm.starts_with(root.as_str())
+                && norm.as_bytes().get(root.len()) == Some(&b'/')
+                && root.len() > best_len
+            {
+                best_len = root.len();
+                best_pid = Some(pid.as_str());
+            }
+        }
+        best_pid.and_then(|pid| self.project_icons.get(pid))
+    }
+
+    pub fn project_icon_for_project_id(&self, project_id: &str) -> Option<&(String, Arc<[u8]>)> {
+        self.project_icons.get(project_id)
+    }
+
+    /// Extracts the directory path from a sidebar `collapse_key` (`prj:<id>` or `host:<id>:<path>`)
+    /// and finds its icon.
+    pub fn project_icon_for_collapse_key(&self, key: &str) -> Option<&(String, Arc<[u8]>)> {
+        if let Some(pid) = key.strip_prefix("prj:")
+            && let Some(icon) = self.project_icons.get(pid)
+        {
+            return Some(icon);
+        }
+        if let Some(icon) = self.project_icons.get(key) {
+            return Some(icon);
+        }
+        let dir = key
+            .strip_prefix("host:")
+            .and_then(|rest| rest.split_once(':'))
+            .map(|(_, path)| path)
+            .unwrap_or(key);
+        self.project_icon_for_cwd(dir)
+    }
+
+    /// Attaches raw image bytes (PNG/JPEG/WebP/GIF) as a composer thumbnail chip.
+    pub fn attach_image_bytes(&mut self, raw: Vec<u8>, is_png: bool) -> bool {
+        use base64::Engine as _;
+        let (w, h, png_vec) = if is_png {
+            let dims = image::load_from_memory(&raw)
+                .map(|im| (im.width(), im.height()))
+                .unwrap_or((0, 0));
+            (dims.0, dims.1, raw)
+        } else if let Ok(dyn_im) = image::load_from_memory(&raw) {
+            let mut buf = Vec::new();
+            if dyn_im
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .is_ok()
+            {
+                (dyn_im.width(), dyn_im.height(), buf)
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        };
+        let id = self.next_pasted_image_id;
+        self.next_pasted_image_id += 1;
+        let base64_png = base64::engine::general_purpose::STANDARD.encode(&png_vec);
+        let uri = format!("bytes://paseo-dropped-img-{id}.png");
+        self.pasted_images.push(PastedImage {
+            id,
+            width: w,
+            height: h,
+            png_bytes: Arc::from(png_vec),
+            base64_png,
+            uri,
+        });
+        true
+    }
+
+    /// Handles dropped files (images -> thumbnail chips; other files -> `@path`).
+    pub fn handle_dropped_paths(&mut self, paths: &[std::path::PathBuf]) {
+        let mut attached_imgs = 0usize;
+        let mut attached_paths = 0usize;
+
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif");
+            if is_img
+                && let Ok(raw) = std::fs::read(path)
+                && self.attach_image_bytes(raw, ext == "png")
+            {
+                attached_imgs += 1;
+                continue;
+            }
+            let s = path.to_string_lossy();
+            if !s.is_empty() {
+                if !self.composer_text.is_empty() && !self.composer_text.ends_with(' ') {
+                    self.composer_text.push(' ');
+                }
+                self.composer_text.push('@');
+                self.composer_text.push_str(&s);
+                self.composer_text.push(' ');
+                attached_paths += 1;
+            }
+        }
+
+        if attached_imgs > 0 || attached_paths > 0 {
+            self.active_view = ActiveView::Conversation;
+            self.focus_composer = true;
+            self.cursor_to_end |= attached_paths > 0;
+            let images = plural(attached_imgs, "image");
+            let files = plural(attached_paths, "file");
+            self.show_toast(match (attached_imgs, attached_paths) {
+                (_, 0) => format!("Attached {images}"),
+                (0, _) => format!("Attached {files}"),
+                _ => format!("Attached {images} and {files}"),
+            });
+        }
+    }
+
+    /// Drains native Wayland drag-and-drop events (zero cost when idle).
+    pub fn drain_wayland_dnd_events(&mut self) {
+        let events: Vec<_> = match &self.wayland_dnd_rx {
+            Some(rx) => std::iter::from_fn(|| rx.try_recv().ok()).collect(),
+            None => return,
+        };
+        for ev in events {
+            match ev {
+                crate::wayland_dnd::WaylandDndEvent::Hovering(h) => {
+                    self.wayland_dnd_hovering = h;
+                }
+                crate::wayland_dnd::WaylandDndEvent::DroppedPaths(paths) => {
+                    self.wayland_dnd_hovering = false;
+                    self.handle_dropped_paths(&paths);
+                }
+                crate::wayland_dnd::WaylandDndEvent::DroppedImage { bytes, mime } => {
+                    self.wayland_dnd_hovering = false;
+                    if self.attach_image_bytes(bytes, mime == "image/png") {
+                        self.active_view = ActiveView::Conversation;
+                        self.focus_composer = true;
+                        self.show_toast("Attached 1 image");
+                    }
+                }
+                crate::wayland_dnd::WaylandDndEvent::DroppedText(text) => {
+                    self.wayland_dnd_hovering = false;
+                    if !self.composer_text.is_empty() && !self.composer_text.ends_with(' ') {
+                        self.composer_text.push(' ');
+                    }
+                    self.composer_text.push_str(text.trim());
+                    self.active_view = ActiveView::Conversation;
+                    self.focus_composer = true;
+                    self.cursor_to_end = true;
+                    self.show_toast("Inserted dropped text");
+                }
+            }
+        }
+    }
+
+    pub fn save_aliases_to_daemon(&self) {
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-alias".into(),
+            method: "settings.aliases.write".into(),
+            input: json!({
+                "revision": self.aliases.revision,
+                "values": { "aliases": self.aliases.aliases }
+            }),
+        });
+    }
+
+    pub fn trigger_cleanup_scan(&mut self) {
+        let scan_agents: Vec<ScanAgent> = self
+            .agents
+            .values()
+            .filter_map(|e| {
+                let session_id = e
+                    .snapshot
+                    .persistence
+                    .as_ref()
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned)?;
+                Some(ScanAgent {
+                    agent_id: e.snapshot.id.clone(),
+                    session_id,
+                    title: e.snapshot.title.clone(),
+                    cwd: Some(e.snapshot.cwd.clone()),
+                    running: e.snapshot.is_running(),
+                })
+            })
+            .collect();
+        self.cleanup.scanning = true;
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-cleanup".into(),
+            method: "stuck.list".into(),
+            input: json!({ "agents": scan_agents }),
+        });
+    }
+
+    pub fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
+        self.command_center.preview_theme = None;
+        self.theme = kind;
+        self.config.theme = kind;
+        self.config.active_plugin_theme = None;
+        self.config.save();
+        self.sync_theme(ctx);
+    }
+
+    /// Applies `kind` visually without touching `self.theme` or `self.config`.
+    pub fn preview_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
+        let next = Some(PreviewTheme::Builtin(kind));
+        if self.command_center.preview_theme != next {
+            self.command_center.preview_theme = next;
+            self.sync_theme(ctx);
+        }
+    }
+
+    /// Applies a plugin theme visually without touching `self.theme` or `self.config`.
+    pub fn preview_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
+        let next = Some(PreviewTheme::Plugin(id));
+        if self.command_center.preview_theme != next {
+            self.command_center.preview_theme = next;
+            self.sync_theme(ctx);
+        }
+    }
+
+    /// Restores the saved theme after a command-palette live preview.
+    pub fn restore_theme_preview(&mut self, ctx: &egui::Context) {
+        if self.command_center.preview_theme.take().is_some() {
+            self.sync_theme(ctx);
+        }
+    }
+
+    /// Closes the command palette, reverts any live theme preview, and returns focus to the composer.
+    pub fn close_command_center(&mut self, ctx: &egui::Context) {
+        self.command_center.open = false;
+        self.command_center.confirming = false;
+        self.restore_theme_preview(ctx);
+        self.focus_composer = true;
+    }
+
+    /// Whether the app shows the built-in theme `kind`, and not one of a plugin.
+    pub fn shows_theme(&self, kind: ThemeKind) -> bool {
+        self.config.active_plugin_theme.is_none() && self.theme == kind
+    }
+
+    /// Whether the app's saved theme is the plugin theme `id`.
+    pub fn shows_plugin_theme(&self, id: &str) -> bool {
+        self.config.active_plugin_theme.as_deref() == Some(id)
+    }
+
+    /// Keeps the colours in step with the picked theme, the system appearance and the loaded
+    /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded.
+    pub fn sync_theme(&mut self, ctx: &egui::Context) {
+        let effective_theme = match &self.command_center.preview_theme {
+            Some(PreviewTheme::Builtin(kind)) => *kind,
+            _ => self.theme,
+        };
+        let plugin_id = match &self.command_center.preview_theme {
+            Some(PreviewTheme::Builtin(_)) => None,
+            Some(PreviewTheme::Plugin(id)) => Some(id.as_str()),
+            None => self.config.active_plugin_theme.as_deref(),
+        };
+        let plugin_theme = plugin_id.and_then(|id| {
+            self.aot_plugins
+                .loaded_outputs()
+                .filter(|(pid, _)| self.lists_compiled(pid))
+                .flat_map(|(_, output)| &output.themes)
+                .find(|theme| theme.id == id)
+        });
+        let system_dark = ctx.system_theme() != Some(egui::Theme::Light);
+        let source = (plugin_theme.map(|theme| theme.id.clone()), effective_theme, system_dark);
+        if self.applied_theme.as_ref() == Some(&source) {
+            return;
+        }
+        let (name, palette) = match plugin_theme {
+            Some(theme) => (theme.name.as_str(), Palette::from_plugin_theme(theme)),
+            None => (
+                effective_theme.name(),
+                Palette::for_theme_resolved(effective_theme, system_dark),
+            ),
+        };
+        crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
+        self.palette = palette;
+        self.applied_theme = Some(source);
+    }
+
+    pub fn set_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
+        self.command_center.preview_theme = None;
+        self.config.active_plugin_theme = Some(id);
+        self.config.save();
+        self.sync_theme(ctx);
+    }
+
+    pub fn send_cmd(&self, cmd: UiCommand) {
+        if let Some(ref c) = self.client {
+            c.send(cmd);
+        }
+    }
+
+    /// Asks the daemon for everything again, or tries to reach it when it is not connected.
+    pub fn refresh(&mut self) {
+        if matches!(self.connection, ConnectionState::Connected(_)) {
+            self.send_cmd(UiCommand::RefreshAll);
+            self.show_toast("Refreshing");
+        } else {
+            let (url, password) = (self.daemon_url.clone(), self.daemon_password.clone());
+            self.connection = ConnectionState::Connecting(url.clone());
+            self.send_cmd(UiCommand::Reconnect { url, password });
+        }
+    }
+
+    /// Drops what the current daemon reported, remembers `url` and connects to it.
+    pub fn connect_to(&mut self, url: String, password: Option<String>) {
+        self.clear_host_state();
+        self.daemon_url.clone_from(&url);
+        self.daemon_password.clone_from(&password);
+        self.settings_url_draft.clone_from(&url);
+        self.config.daemon_url.clone_from(&url);
+        self.config.save();
+        self.connection = ConnectionState::Connecting(url.clone());
+        self.send_cmd(UiCommand::Reconnect { url, password });
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    /// Global synchronized animation clock in seconds (used by Paseo StatusRing & LabelShimmer).
+    pub fn anim_time(&self) -> f64 {
+        self.start_instant.elapsed().as_secs_f64()
+    }
+
+    /// Shows a screen and asks for the data it needs.
+    pub fn open_view(&mut self, view: ActiveView) {
+        self.active_view = view;
+        self.enforce_active_view_enabled();
+        let (plugin_id, method, input) = match self.active_view {
+            ActiveView::Schedules => return self.refresh_schedules(),
+            ActiveView::Subscriptions => (
+                "paseo-subscriptions",
+                "subscriptions.state",
+                serde_json::json!({ "refreshUsage": false }),
+            ),
+            ActiveView::Aliases => (
+                "paseo-alias",
+                "settings.aliases.read",
+                serde_json::json!({}),
+            ),
+            ActiveView::Cleanup => return self.trigger_cleanup_scan(),
+            _ => return,
+        };
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: plugin_id.into(),
+            method: method.into(),
+            input,
+        });
+    }
+
+    pub fn refresh_schedules(&mut self) {
+        self.schedules.loading = true;
+        // Counts from here, so that one that fails is not asked for again at once.
+        self.schedules.last_fetched = Some(Instant::now());
+        self.send_cmd(UiCommand::ListSchedules);
+    }
+
+    pub fn fetch_schedule_logs(&mut self, schedule_id: String) {
+        let entry = self.schedules.logs.entry(schedule_id.clone()).or_default();
+        entry.loading = true;
+        entry.error = None;
+        self.send_cmd(UiCommand::FetchScheduleLogs { schedule_id });
+    }
+
+    pub fn pause_schedule(&mut self, schedule_id: String) {
+        self.schedules.pending_actions.insert(schedule_id.clone());
+        self.send_cmd(UiCommand::PauseSchedule { schedule_id });
+    }
+
+    pub fn resume_schedule(&mut self, schedule_id: String) {
+        self.schedules.pending_actions.insert(schedule_id.clone());
+        self.send_cmd(UiCommand::ResumeSchedule { schedule_id });
+    }
+
+    pub fn run_schedule_once(&mut self, schedule_id: String) {
+        self.schedules.pending_actions.insert(schedule_id.clone());
+        self.send_cmd(UiCommand::RunScheduleOnce { schedule_id });
+    }
+
+    pub fn delete_schedule(&mut self, schedule_id: String) {
+        self.schedules.pending_actions.insert(schedule_id.clone());
+        self.send_cmd(UiCommand::DeleteSchedule { schedule_id });
+    }
+
+    /// Derives the displayed state of a schedule, matching Paseo's own precedence:
+    /// expiry and missing agent target take precedence over stored status.
+    pub fn schedule_derived_state(&self, schedule: &ScheduleSummary) -> ScheduleDerivedState {
+        if let Some(expires_at) = schedule.expires_at.as_deref()
+            && let Ok(ts) = expires_at.parse::<jiff::Timestamp>()
+            && ts.as_second() <= self.frame_now_secs
+        {
+            return ScheduleDerivedState::Expired;
+        }
+        if let ScheduleTarget::Agent { agent_id } = &schedule.target
+            && self.on_agents == OnAgents::Nothing
+            && !self.agents.contains_key(agent_id)
+        {
+            return ScheduleDerivedState::TargetGone;
+        }
+        match schedule.status.as_str() {
+            "completed" => ScheduleDerivedState::Finished,
+            "paused" => ScheduleDerivedState::Paused,
+            _ => ScheduleDerivedState::Active,
+        }
+    }
+
+    /// Schedules and heartbeats that have not ended.
+    pub fn active_schedule_count(&self) -> usize {
+        self.schedules
+            .items
+            .iter()
+            .filter(|s| self.schedule_derived_state(s).is_runnable())
+            .count()
+    }
+
+    /// Whether the connected daemon starts its processes where this app can read them.
+    pub fn sees_processes(&self) -> bool {
+        let host = match &self.connection {
+            ConnectionState::Connected(info) => Some(info.hostname.as_str()),
+            _ => self.last_connected_hostname.as_deref(),
+        };
+        host.is_some_and(|h| self.processes.runs_here(h))
+    }
+
+    /// The listed agent that a process is shown under. Terminals and scripts belong to a workspace,
+    /// and go to its first agent.
+    pub fn agent_of(&self, owner: &Owner) -> Option<&str> {
+        let id = match owner {
+            Owner::Agent { id, .. } => self.agents.get_key_value(id).map(|(id, _)| id),
+            Owner::Terminal { workspace } | Owner::Script { workspace, .. } => {
+                let workspace = workspace.as_ref()?;
+                self.listed_agent_ids.iter().find(|id| {
+                    self.agents
+                        .get(*id)
+                        .is_some_and(|a| a.snapshot.workspace_id.as_ref() == Some(workspace))
+                })
+            }
+            Owner::Paseo => None,
+        };
+        id.map(String::as_str)
+    }
+
+    /// Runs the process sampler while something shows its figures, and takes its latest sample.
+    pub fn poll_processes(&mut self, ctx: &egui::Context) -> bool {
+        let shown = self.active_view == ActiveView::Processes || self.config.show_cpu_use;
+        let active = shown && self.sees_processes();
+        self.processes.set_active(active, ctx);
+        let view = (active && self.active_view == ActiveView::Processes)
+            .then(|| self.process_page.view());
+        if view.is_some() {
+            self.folder_sizes.update(&self.agents, ctx);
+        } else {
+            self.folder_sizes.stop();
+        }
+        // Both look through the folders of the workspaces, which have to be known by then.
+        let view = view.filter(|_| self.on_agents == OnAgents::Nothing);
+        if matches!(view, Some(ProcessView::Units | ProcessView::Suggestions)) {
+            let mut units = std::mem::take(&mut self.units);
+            units.update(self, ctx);
+            self.units = units;
+        }
+        // Its first look reads the whole history, so it does not wait for the tab.
+        if self.on_agents == OnAgents::Nothing && self.sees_processes() {
+            let mut scratch = std::mem::take(&mut self.scratch);
+            scratch.update(
+                self,
+                ctx,
+                matches!(view, Some(ProcessView::Scratch | ProcessView::Suggestions)),
+            );
+            self.scratch = scratch;
+        } else {
+            self.scratch.stop();
+        }
+        if self.processes.poll() {
+            self.refresh_busy_agents();
+            true
+        } else if !active || !self.config.show_cpu_use {
+            // The total is at least that of the busiest agent or workspace.
+            let had = self.busy_total > 0.0;
+            self.busy_agents.clear();
+            self.busy_workspaces.clear();
+            self.busy_total = 0.0;
+            had
+        } else {
+            false
+        }
+    }
+
+    fn refresh_busy_agents(&mut self) {
+        let mut use_by_agent: HashMap<String, f32> = HashMap::new();
+        let mut use_by_ws: HashMap<String, f32> = HashMap::new();
+        let mut total = 0.0;
+        if self.config.show_cpu_use {
+            for process in self.processes.snapshot.processes.iter().filter(|p| p.cpu > 0.0) {
+                total += process.cpu;
+                if let Some(id) = self.agent_of(&process.owner) {
+                    let id = self.listed_agent(id);
+                    *use_by_agent.entry(id.to_owned()).or_default() += process.cpu;
+                }
+                let ws_id = match &process.owner {
+                    Owner::Agent { id, .. } => self
+                        .agents
+                        .get(id)
+                        .and_then(|a| a.snapshot.workspace_id.as_deref()),
+                    Owner::Terminal { workspace } | Owner::Script { workspace, .. } => {
+                        workspace.as_deref()
+                    }
+                    Owner::Paseo => None,
+                };
+                if let Some(ws_id) = ws_id {
+                    *use_by_ws.entry(ws_id.to_owned()).or_default() += process.cpu;
+                }
+            }
+        }
+        // The lower bound for one that is marked already keeps the mark from flickering.
+        let busy = |cpu: f32, marked: bool| cpu >= if marked { BUSY_CPU * 0.5 } else { BUSY_CPU };
+        use_by_agent.retain(|id, cpu| busy(*cpu, self.busy_agents.contains_key(id)));
+        use_by_ws.retain(|id, cpu| busy(*cpu, self.busy_workspaces.contains_key(id)));
+        self.busy_agents = use_by_agent;
+        self.busy_workspaces = use_by_ws;
+        self.busy_total = if busy(total, self.busy_total > 0.0) { total } else { 0.0 };
+    }
+
+    pub fn has_any_running_agent(&self) -> bool {
+        self.agents.values().any(|a| a.snapshot.is_running())
+    }
+
+    /// Time-budgeted event draining so bursts of streaming tokens never delay typing, clicks,
+    /// or scrolling even under extreme system load.
+    pub fn drain_daemon_events(&mut self, ctx: &egui::Context) -> bool {
+        self.drain_daemon_events_budgeted(ctx, Duration::from_micros(1500), 64)
+    }
+
+    /// Processes queued daemon events up to `max_budget` or `max_events`, checking elapsed time
+    /// after each processed event so heavy streaming updates yield immediately to user input.
+    pub fn drain_daemon_events_budgeted(
+        &mut self,
+        ctx: &egui::Context,
+        max_budget: Duration,
+        max_events: usize,
+    ) -> bool {
+        let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
+            return false;
+        };
+        let Ok(first) = rx.try_recv() else {
+            return false;
+        };
+        let budget_start = Instant::now();
+        let (mut agents_dirty, mut workspaces_dirty, mut listed, mut warm) =
+            (false, false, false, false);
+        let mut processed = 0usize;
+        let mut next = Some(first);
+        while let Some(ev) = next.take() {
+            processed += 1;
+            match ev {
+                DaemonEvent::Connecting { url } => {
+                    // A retry keeps the reason of the last failure on screen.
+                    if !matches!(self.connection, ConnectionState::Disconnected(_)) {
+                        self.connection = ConnectionState::Connecting(url);
+                    }
+                }
+                DaemonEvent::Connected(info) => {
+                    self.last_connected_hostname = Some(info.hostname.clone());
+                    self.connection = ConnectionState::Connected(info);
+                    self.add_project.folders.reconnected();
+                    self.add_project.repos.reconnected();
+                    self.new_workspace.branches.reconnected();
+                    // Nothing says what the open conversations missed.
+                    for tl in self.timelines.values_mut() {
+                        tl.disconnected();
+                    }
+                    for tl in self.provider_subagent_timelines.values_mut() {
+                        tl.disconnected();
+                    }
+                    self.provider_subagent_listed.clear();
+                    self.subscribe_timelines();
+                    if let Some(id) = self.selected_agent_id.clone() {
+                        self.fetch_timeline(&id);
+                        self.ensure_provider_subagents_listed(&id);
+                    }
+                    if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
+                        self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
+                    }
+                }
+                DaemonEvent::Disconnected { reason } => {
+                    self.connection = ConnectionState::Disconnected(reason);
+                    // The answer to these is lost.
+                    if std::mem::take(&mut self.creating) {
+                        self.show_toast("The connection dropped before the daemon answered");
+                    }
+                    if self.add_project.busy.take().is_some() {
+                        let error = "The connection dropped before the daemon answered";
+                        self.add_project.error = Some(error.to_owned());
+                    }
+                    for (call, plugin_id) in std::mem::take(&mut self.aot_calls) {
+                        let error = "The connection dropped before the daemon answered";
+                        self.answer_plugin(plugin_id, call, Err(error.to_owned()));
+                    }
+                }
+                DaemonEvent::PluginCallAnswered {
+                    plugin_id,
+                    method,
+                    call,
+                    output,
+                } => {
+                    if self.aot_calls.remove(&call).is_some() {
+                        if let Ok(output) = &output {
+                            self.handle_plugin_rpc_response(&plugin_id, &method, output.clone());
+                        }
+                        self.answer_plugin(plugin_id, call, output);
+                    }
+                }
+                DaemonEvent::RttMs(ms) => {
+                    self.rtt_ms = Some(ms);
+                    // The plugin announces no account changes, so ask at each ping.
+                    self.refresh_subscriptions();
+                }
+                DaemonEvent::DaemonStatus(st) => {
+                    self.daemon_status = Some(st);
+                }
+                DaemonEvent::DaemonUseUgitLoaded(use_ugit) => {
+                    self.daemon_use_ugit = use_ugit;
+                }
+                DaemonEvent::ProvidersSnapshot(list) => {
+                    if let Some(first_enabled) = list
+                        .iter()
+                        .find(|p| p.enabled.unwrap_or(true) && p.error.is_none())
+                        && !list.iter().any(|p| p.provider == self.new_workspace.provider)
+                    {
+                        self.new_workspace.provider = first_enabled.provider.clone();
+                    }
+                    self.providers = list;
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::WorkspacesSnapshot {
+                    workspaces,
+                    empty_projects,
+                } => {
+                    self.workspaces.clear();
+                    for ws in workspaces {
+                        if ws.archiving_at.is_some() {
+                            continue;
+                        }
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    self.empty_projects = empty_projects;
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::WorkspaceUpsert(ws) => {
+                    if ws.archiving_at.is_some() {
+                        self.workspaces.remove(&ws.id);
+                    } else {
+                        if let Some(ref pid) = ws.project_id {
+                            self.empty_projects.retain(|p| &p.project_id != pid);
+                        }
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::WorkspaceRemove {
+                    id,
+                    empty_project,
+                    removed_project_id,
+                } => {
+                    self.workspaces.remove(&id);
+                    self.active_agent_by_workspace.remove(&id);
+                    if let Some(prj) = empty_project {
+                        self.empty_projects.retain(|p| p.project_id != prj.project_id);
+                        self.empty_projects.push(prj);
+                    }
+                    if let Some(pid) = removed_project_id {
+                        self.empty_projects.retain(|p| p.project_id != pid);
+                        self.projects.remove(&pid);
+                    }
+                    if self.selected_workspace_id.as_deref() == Some(id.as_str()) {
+                        self.selected_workspace_id = None;
+                    }
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::AgentsSnapshot(list) => {
+                    self.agents.clear();
+                    for (snap, proj) in list {
+                        if snap.archived_at.is_some() {
+                            continue;
+                        }
+                        let mut entry = AgentEntry::from_snapshot(snap, proj);
+                        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
+                            entry.project_label = custom.to_owned();
+                        }
+                        self.agents.insert(entry.snapshot.id.clone(), entry);
+                    }
+                    (agents_dirty, listed) = (true, true);
+                    warm = true;
+                }
+                DaemonEvent::AgentUpsert(snap, proj) => {
+                    if snap.archived_at.is_some() {
+                        self.agents.remove(&snap.id);
+                        self.staged_switches.remove(&snap.id);
+                    } else {
+                        if self
+                            .staged_switches
+                            .get(&snap.id)
+                            .is_some_and(|sw| sw.provider == snap.provider)
+                        {
+                            self.staged_switches.remove(&snap.id);
+                        }
+                        let existing_proj =
+                            proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                        let mut entry = AgentEntry::from_snapshot(snap, existing_proj);
+                        if let Some(custom) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
+                            entry.project_label = custom.to_owned();
+                        }
+                        self.agents.insert(entry.snapshot.id.clone(), entry);
+                    }
+                    agents_dirty = true;
+                }
+                DaemonEvent::AgentRemove(id) => {
+                    self.agents.remove(&id);
+                    self.staged_switches.remove(&id);
+                    self.close_tab(&id);
+                    self.timelines.remove(&id);
+                    agents_dirty = true;
+                }
+                DaemonEvent::AgentCreated(snap) => {
+                    let id = snap.id.clone();
+                    self.agents
+                        .insert(id.clone(), AgentEntry::from_snapshot(snap, None));
+                    agents_dirty = true;
+                    self.new_workspace.sent();
+                    if self.finish_creating() {
+                        self.select_agent(id);
+                    }
+                }
+                DaemonEvent::WorkspaceCreated { workspace, agent, error } => {
+                    let ws_id = workspace.id.clone();
+                    self.workspaces.insert(ws_id.clone(), workspace);
+                    self.rebuild_sorted_workspaces();
+                    self.sidebar_tree.mark_dirty();
+                    let on_page = self.finish_creating();
+                    if let (Some(error), None) = (&error, &agent) {
+                        // The page keeps the message and goes on with an agent in the workspace.
+                        self.show_toast(format!("The workspace is there without an agent: {error}"));
+                        if on_page {
+                            self.open_new_agent_in_workspace(Some(ws_id));
+                        }
+                        continue;
+                    }
+                    let prompt = self.new_workspace.prompt.clone();
+                    self.new_workspace.sent();
+                    let agent_id = agent.map(|snap| {
+                        let id = snap.id.clone();
+                        if let Some(error) = &error {
+                            self.show_toast(format!("The message was not sent: {error}"));
+                            self.drafts.entry(id.clone()).or_default().text = prompt;
+                        }
+                        self.agents.insert(id.clone(), AgentEntry::from_snapshot(snap, None));
+                        self.active_agent_by_workspace.insert(ws_id.clone(), id.clone());
+                        agents_dirty = true;
+                        id
+                    });
+                    if on_page {
+                        self.select_workspace(ws_id);
+                        if let Some(id) = agent_id {
+                            self.select_agent(id);
+                        }
+                    }
+                }
+                DaemonEvent::CreateFailed(error) => {
+                    self.finish_creating();
+                    self.show_toast(format!("Could not start: {error}"));
+                }
+                DaemonEvent::ProjectAdded(project) => self.project_added(project),
+                DaemonEvent::ProjectAddFailed(error) => {
+                    self.add_project.busy = None;
+                    if !self.add_project.open {
+                        self.show_toast(format!("Project not added: {error}"));
+                    }
+                    self.add_project.error = Some(error);
+                    self.add_project.focus = true;
+                }
+                DaemonEvent::GithubReposLoaded { query, found } => {
+                    if self.add_project.repos.answer(&query, found) {
+                        self.add_project.picked = None;
+                    }
+                }
+                DaemonEvent::DirectorySuggestionsLoaded { query, found } => {
+                    if self.add_project.folders.answer(&query, found) {
+                        self.add_project.picked = None;
+                    }
+                }
+                DaemonEvent::BranchSuggestionsLoaded { cwd, query, found } => {
+                    if self.new_workspace.branches_cwd == cwd {
+                        self.new_workspace.branches.answer(&query, found);
+                    }
+                }
+                DaemonEvent::TimelineLoaded { agent_id, page } => {
+                    let is_open = self.open_tabs.contains(&agent_id);
+                    if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        tl.load(&agent_id, page);
+                        tl.current = is_open;
+                    }
+                    self.load_next_timeline();
+                }
+                DaemonEvent::TimelineFailed { agent_id, reason } => {
+                    if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        tl.failed(reason);
+                    }
+                    self.load_next_timeline();
+                }
+                DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if plugin_id == "paseo-subscriptions")
+                    {
+                        self.refresh_subscriptions();
+                    }
+                    if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        tl.push_live(live);
+                    }
+                }
+                DaemonEvent::TimelineReplacement { agent_id } => {
+                    self.fetch_timeline(&agent_id);
+                }
+                DaemonEvent::ProviderSubagentsListed {
+                    parent_agent_id,
+                    subagents,
+                } => {
+                    let mut active: Vec<_> =
+                        subagents.into_iter().filter(|s| !s.is_archived()).collect();
+                    active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+                    self.provider_subagents.insert(parent_agent_id, active);
+                }
+                DaemonEvent::ProviderSubagentUpsert(desc) => {
+                    let parent_id = desc.parent_agent_id.clone();
+                    let list = self.provider_subagents.entry(parent_id).or_default();
+                    if desc.is_archived() {
+                        list.retain(|s| s.id != desc.id);
+                    } else if let Some(existing) = list.iter_mut().find(|s| s.id == desc.id) {
+                        *existing = desc;
+                    } else {
+                        list.push(desc);
+                        list.sort_by(|a, b| {
+                            a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                }
+                DaemonEvent::ProviderSubagentRemove {
+                    parent_agent_id,
+                    subagent_id,
+                } => {
+                    if let Some(list) = self.provider_subagents.get_mut(&parent_agent_id) {
+                        list.retain(|s| s.id != subagent_id);
+                    }
+                    self.provider_subagent_timelines
+                        .remove(&(parent_agent_id.clone(), subagent_id.clone()));
+                    if self.viewing_provider_subagent.as_ref()
+                        == Some(&(parent_agent_id, subagent_id))
+                    {
+                        self.viewing_provider_subagent = None;
+                    }
+                }
+                DaemonEvent::ProviderSubagentTimelineLoaded {
+                    parent_agent_id,
+                    subagent_id,
+                    page,
+                } => {
+                    let key = (parent_agent_id, subagent_id);
+                    let tl_id = format!("{}:{}", key.0, key.1);
+                    if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
+                        tl.load(&tl_id, page);
+                        tl.current = true;
+                    }
+                }
+                DaemonEvent::ProviderSubagentTimelineFailed {
+                    parent_agent_id,
+                    subagent_id,
+                    reason,
+                } => {
+                    let key = (parent_agent_id, subagent_id);
+                    if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
+                        tl.failed(reason);
+                    }
+                }
+                DaemonEvent::ProviderSubagentTimelineItem {
+                    parent_agent_id,
+                    subagent_id,
+                    live,
+                } => {
+                    let key = (parent_agent_id, subagent_id);
+                    if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
+                        tl.push_live(live);
+                    }
+                }
+                DaemonEvent::PermissionRequested { agent_id, request } => {
+                    if let Some(entry) = self.agents.get_mut(&agent_id) {
+                        let perms = entry
+                            .snapshot
+                            .pending_permissions
+                            .get_or_insert_with(Vec::new);
+                        if !perms.iter().any(|p| p.id == request.id) {
+                            perms.push(request);
+                        }
+                    }
+                }
+                DaemonEvent::PermissionResolved {
+                    agent_id,
+                    request_id,
+                } => {
+                    if let Some(entry) = self.agents.get_mut(&agent_id)
+                        && let Some(perms) = &mut entry.snapshot.pending_permissions
+                    {
+                        perms.retain(|p| p.id != request_id);
+                    }
+                }
+                DaemonEvent::FileListLoaded {
+                    cwd,
+                    path,
+                    entries,
+                    error,
+                } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.current_cwd = cwd;
+                    self.explorer.current_path = path;
+                    self.explorer.files = entries;
+                    self.explorer.file_error = error;
+                }
+                DaemonEvent::FileContentLoaded {
+                    cwd,
+                    path,
+                    content,
+                    error,
+                } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.preview_path = Some(path);
+                    self.explorer.preview_content = if let Some(err) = error {
+                        format!("Error: {err}")
+                    } else {
+                        content
+                    };
+                }
+                DaemonEvent::DiffLoaded {
+                    cwd, files, error, ..
+                } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.current_cwd = cwd;
+                    with_explorer_state(explorer::view_id(), |view| {
+                        view.replace_files(&self.explorer.diff_files, &files);
+                    });
+                    self.explorer.diff_files = files;
+                    self.explorer.diff_error = error;
+                }
+                DaemonEvent::TerminalsListed { terminals } => {
+                    self.explorer.terminals = terminals;
+                    let listed = |id: &String| self.explorer.terminals.iter().any(|t| &t.id == id);
+                    let first = self.explorer.terminals.first().map(|t| t.id.clone());
+                    let selected = self.explorer.selected_terminal_id.take().filter(listed).or(first);
+                    self.explorer.selected_terminal_id.clone_from(&selected);
+                    if let Some(terminal_id) = selected {
+                        self.send_cmd(UiCommand::CaptureTerminal { terminal_id });
+                    }
+                }
+                DaemonEvent::TerminalCaptured { terminal_id, lines } => {
+                    if self.explorer.selected_terminal_id.as_deref() == Some(&terminal_id) {
+                        self.explorer.terminal_lines = lines;
+                    }
+                }
+                DaemonEvent::PluginsListed(list) => {
+                    self.plugins = list;
+                }
+                DaemonEvent::PluginCatalogLoaded(list) => {
+                    self.plugin_catalog = list;
+                }
+                DaemonEvent::PluginLogsLoaded { plugin_id, entries } => {
+                    self.plugin_logs.insert(plugin_id, entries);
+                }
+                DaemonEvent::ProjectsListed(list) => {
+                    self.projects.clear();
+                    self.project_by_root.clear();
+                    for prj in list {
+                        let root = prj.project_root_path.trim_end_matches('/').to_owned();
+                        if !root.is_empty() {
+                            self.project_by_root.insert(root, prj.project_id.clone());
+                        }
+                        self.projects.insert(prj.project_id.clone(), prj);
+                    }
+                    // Apply custom project names to already-loaded agents!
+                    for entry in self.agents.values_mut() {
+                        let cwd = entry.snapshot.cwd.trim_end_matches('/');
+                        if let Some(pid) = self.project_by_root.get(cwd)
+                            && let Some(prj) = self.projects.get(pid)
+                        {
+                            entry.project_label = prj.effective_name().to_owned();
+                        }
+                    }
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectIconLoaded {
+                    project_id,
+                    mime_type,
+                    bytes,
+                } => {
+                    let ext = if mime_type.contains("svg") {
+                        "svg"
+                    } else if mime_type.contains("jpeg") || mime_type.contains("jpg") {
+                        "jpg"
+                    } else if mime_type.contains("webp") {
+                        "webp"
+                    } else {
+                        "png"
+                    };
+                    let uri = format!("bytes://paseo-prj-icon-{project_id}.{ext}");
+                    self.project_icons.insert(project_id, (uri, bytes));
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::PluginRpcResponse {
+                    plugin_id,
+                    method,
+                    output,
+                } => {
+                    self.handle_plugin_rpc_response(&plugin_id, &method, output);
+                }
+                DaemonEvent::PluginSettingsChanged {
+                    plugin_id,
+                    settings_id,
+                } => {
+                    if plugin_id == "paseo-alias" && settings_id == "aliases" {
+                        self.send_cmd(UiCommand::PluginRpc {
+                            plugin_id: "paseo-alias".into(),
+                            method: "settings.aliases.read".into(),
+                            input: json!({}),
+                        });
+                    }
+                }
+                DaemonEvent::PluginNotification { title, body, .. } => {
+                    self.show_toast(format!("{title}: {body}"));
+                }
+                DaemonEvent::SchedulesListed(list) => {
+                    self.schedules.items = list;
+                    self.schedules.loaded = true;
+                    self.schedules.loading = false;
+                    self.schedules.error = None;
+                }
+                DaemonEvent::SchedulesFailed(err) => {
+                    self.schedules.loading = false;
+                    self.schedules.error = Some(err);
+                }
+                DaemonEvent::ScheduleUpdated { schedule, runs } => {
+                    let id = schedule.id.clone();
+                    self.schedules.pending_actions.remove(&id);
+                    if let Some(existing) = self.schedules.items.iter_mut().find(|s| s.id == id) {
+                        *existing = schedule;
+                    } else {
+                        self.schedules.items.push(schedule);
+                    }
+                    if let Some(runs) = runs {
+                        let entry = self.schedules.logs.entry(id).or_default();
+                        entry.runs = runs;
+                        entry.loaded = true;
+                        entry.loading = false;
+                        entry.error = None;
+                    }
+                    self.schedules.loaded = true;
+                    self.schedules.error = None;
+                }
+                DaemonEvent::ScheduleDeleted(id) => {
+                    self.schedules.pending_actions.remove(&id);
+                    self.schedules.items.retain(|s| s.id != id);
+                    self.schedules.logs.remove(&id);
+                    self.show_toast("Schedule deleted");
+                }
+                DaemonEvent::ScheduleLogsLoaded { schedule_id, runs } => {
+                    let entry = self.schedules.logs.entry(schedule_id).or_default();
+                    entry.runs = runs;
+                    entry.loaded = true;
+                    entry.loading = false;
+                    entry.error = None;
+                }
+                DaemonEvent::ScheduleLogsFailed {
+                    schedule_id,
+                    reason,
+                } => {
+                    let entry = self.schedules.logs.entry(schedule_id).or_default();
+                    entry.loading = false;
+                    entry.error = Some(reason);
+                }
+                DaemonEvent::ScheduleActionFailed {
+                    schedule_id,
+                    reason,
+                } => {
+                    self.schedules.pending_actions.remove(&schedule_id);
+                    self.show_toast(reason);
+                }
+                DaemonEvent::ErrorBanner(err) => {
+                    self.show_toast(err);
+                }
+                DaemonEvent::MessageAnswered { client_message_id, error } => {
+                    let sent = self.unanswered.remove(&client_message_id);
+                    if let (Some(entry), Some(error)) = (sent, error) {
+                        self.take_back(&client_message_id, &entry.agent_id, entry.draft);
+                        self.show_toast(format!("Message not sent: {error}"));
+                    }
+                }
+                DaemonEvent::ProviderSwitchAnswered {
+                    client_message_id,
+                    queued,
+                    committed,
+                    error,
+                } => {
+                    let sent = self.unanswered.remove(&client_message_id);
+                    if let Some(entry) = sent {
+                        if let Some(error) = error {
+                            self.take_back(&client_message_id, &entry.agent_id, entry.draft);
+                            if !committed
+                                && let Some(sw) = entry.provider_switch
+                            {
+                                self.staged_switches.entry(entry.agent_id).or_insert(sw);
+                            }
+                            self.show_toast(format!("Switch failed: {error}"));
+                        } else if queued {
+                            self.show_toast("Switching after current turn");
+                        }
+                    }
+                }
+            }
+            if processed >= max_events || budget_start.elapsed() >= max_budget {
+                if !rx.is_empty() {
+                    ctx.request_repaint();
+                }
+                break;
+            }
+            next = rx.try_recv().ok();
+        }
+
+        if agents_dirty {
+            self.rebuild_sorted_agents();
+            workspaces_dirty = true;
+            if self.use_builtin_cleanup()
+                && !self.cleanup_initial_scanned
+                && !self.agents.is_empty()
+            {
+                self.cleanup_initial_scanned = true;
+                self.trigger_cleanup_scan();
+            }
+        }
+        if workspaces_dirty {
+            self.rebuild_sorted_workspaces();
+            // Sync selected_workspace_id from selected_agent_id if needed.
+            if self.selected_workspace_id.is_none()
+                && let Some(ref aid) = self.selected_agent_id
+                && let Some(ws_id) = self
+                    .agents
+                    .get(aid)
+                    .and_then(|a| a.snapshot.workspace_id.clone())
+            {
+                self.selected_workspace_id = Some(ws_id);
+            }
+        }
+        if listed {
+            match std::mem::replace(&mut self.on_agents, OnAgents::Nothing) {
+                OnAgents::OpenFirst => {
+                    if self.selected_agent_id.is_none()
+                        && self.active_view == ActiveView::Conversation
+                    {
+                        if let Some(first_ws) = self.sorted_workspace_ids.first().cloned() {
+                            self.select_workspace(first_ws);
+                        } else if let Some(first_id) = self.listed_agent_ids.first().cloned() {
+                            self.select_agent(first_id);
+                        }
+                    }
+                }
+                OnAgents::RestoreView => self.load_restored_view(),
+                OnAgents::Nothing => {}
+            }
+        }
+        if warm {
+            self.queue_timelines();
+        }
+        true
+    }
+
+    /// Asks for what the restored view shows, now that the agents are known.
+    fn load_restored_view(&mut self) {
+        let view = self.active_view;
+        for id in self.open_tabs.clone() {
+            if !self.agents.contains_key(&id) {
+                self.close_tab(&id);
+            }
+        }
+        self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        if self.show_right_explorer {
+            self.refresh_explorer_for_selected();
+        }
+        self.open_view(view);
+    }
+
+    fn refresh_subscriptions(&mut self) {
+        if self.use_builtin_subscriptions() && self.has_plugin("paseo-subscriptions") {
+            self.send_cmd(UiCommand::PluginRpc {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                input: json!({ "refreshUsage": false }),
+            });
+        }
+    }
+
+    fn handle_plugin_rpc_response(
+        &mut self,
+        plugin_id: &str,
+        method: &str,
+        output: serde_json::Value,
+    ) {
+        self.aot_feed.answered = true;
+        self.plugin_rpc_cache
+            .insert(method.to_owned(), output.clone());
+        if let Some(rest) = method.strip_prefix("settings.")
+            && let Some(sid) = rest
+                .strip_suffix(".read")
+                .or_else(|| rest.strip_suffix(".write"))
+            && let Some(values) = output.get("values").cloned()
+        {
+            let rev = output
+                .get("revision")
+                .and_then(|v| v.as_str())
+                .unwrap_or("1")
+                .to_owned();
+            self.plugin_settings_cache
+                .insert(sid.to_owned(), (rev, values));
+        }
+        match (plugin_id, method) {
+            ("paseo-subscriptions", "subscriptions.state") => {
+                if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
+                    self.subscriptions = view;
+                }
+            }
+            ("paseo-subscriptions", _) => {
+                // After any mutation RPC, refresh subscriptions state so UI stays exact.
+                self.send_cmd(UiCommand::PluginRpc {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: "subscriptions.state".into(),
+                    input: json!({ "refreshUsage": false }),
+                });
+            }
+            ("paseo-alias", "settings.aliases.read") | ("paseo-alias", "settings.aliases.write") => {
+                if let Some(rev) = output.get("revision").and_then(|v| v.as_str()) {
+                    self.aliases.revision = rev.to_owned();
+                }
+                if let Some(map_val) = output
+                    .get("values")
+                    .and_then(|v| v.get("aliases"))
+                    .cloned()
+                    && let Ok(map) = serde_json::from_value::<BTreeMap<String, String>>(map_val)
+                {
+                    self.aliases.aliases = map;
+                }
+            }
+            ("paseo-cleanup", "stuck.list") => {
+                self.cleanup.scanning = false;
+                if let Some(arr) = output.get("agents").cloned()
+                    && let Ok(agents) = serde_json::from_value::<Vec<StuckAgent>>(arr)
+                {
+                    self.cleanup.stuck_agents = agents;
+                }
+                self.cleanup.unresolved = output
+                    .get("unresolved")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+            }
+            ("paseo-cleanup", "stuck.purge") => {
+                let count = output
+                    .get("purged")
+                    .and_then(|v| v.as_array())
+                    .map_or(0, Vec::len);
+                self.cleanup.last_message = Some(match count {
+                    1 => "Ended 1 subagent.".to_owned(),
+                    count => format!("Ended {count} subagents."),
+                });
+            }
+            ("paseo-daybreak", "daybreak.toggle") => {
+                self.show_toast("Daybreak updated");
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether lists show subagents on their own. Below a workspace that takes its agents as well.
+    pub fn lists_subagents(&self) -> bool {
+        self.config.list_subagents
+            && (self.config.sidebar_show_agents || self.workspaces.is_empty())
+    }
+
+    /// The status of an agent, with that of the subagents it stands for in the lists.
+    pub fn agent_status(&self, id: &str) -> AgentStatus {
+        let own = self
+            .agents
+            .get(id)
+            .map_or(AgentStatus::Idle, |a| a.snapshot.agent_status());
+        if self.lists_subagents() {
+            own
+        } else {
+            self.subagents.status(id, own)
+        }
+    }
+
+    /// The agent under which lists show `id`: itself, or the one it is a subagent of.
+    pub fn listed_agent<'a>(&'a self, id: &'a str) -> &'a str {
+        if self.lists_subagents() || self.pinned_ids.contains(id) {
+            return id;
+        }
+        self.subagents.owner(id).unwrap_or(id)
+    }
+
+    /// Whether the lists leave out a subagent that no agent stands for. A search finds it, and a
+    /// question it asks brings it back.
+    fn is_left_out(&self, id: &str) -> bool {
+        self.subagents.is_orphan(id)
+            && !self.lists_subagents()
+            && !self.pinned_ids.contains(id)
+            && self.agent_status(id) != AgentStatus::NeedsInput
+    }
+
+    pub fn stop_agent(&mut self, agent_id: String) {
+        self.send_cmd(UiCommand::CancelAgent { agent_id });
+        self.show_toast("Stopping the agent");
+    }
+
+    /// Archives an agent. The daemon does the same to its subagents in that workspace, and the ones
+    /// in other workspaces stand on their own from then on.
+    pub fn archive_agent(&mut self, agent_id: String) {
+        let is_subagent = self.subagents.owner(&agent_id).is_some();
+        let parent_for_redirect = self
+            .agents
+            .get(&agent_id)
+            .and_then(|a| crate::subagents::parent_id(&a.snapshot))
+            .map(ToOwned::to_owned);
+        let ws_for_redirect = self
+            .agents
+            .get(&agent_id)
+            .and_then(|a| a.snapshot.workspace_id.clone());
+        let mut gone = vec![agent_id.clone()];
+        while let Some(id) = gone.pop() {
+            let workspace = |id: &String| self.agents.get(id)?.snapshot.workspace_id.as_deref();
+            let goes_too = |child: &&String| {
+                let (own, its) = (workspace(&id), workspace(child));
+                self.subagents.owner(child).is_some() && (own.is_none() || its.is_none() || own == its)
+            };
+            gone.extend(self.subagents.of(&id).iter().filter(goes_too).cloned());
+            self.agents.remove(&id);
+            self.close_tab(&id);
+        }
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        if self.selected_agent_id.is_none() {
+            if let Some(parent) = parent_for_redirect.filter(|p| self.agents.contains_key(p)) {
+                self.select_agent(parent);
+            } else if let Some(ws_id) = ws_for_redirect
+                && let Some(next) = self.workspace_agents(&ws_id).into_iter().next()
+            {
+                self.select_agent(next);
+            }
+        }
+        self.send_cmd(UiCommand::ArchiveAgent { agent_id });
+        self.show_toast(if is_subagent {
+            "Subagent archived"
+        } else {
+            "Agent archived"
+        });
+    }
+
+    /// Top-level (non-subagent) agents belonging to `workspace_id`, oldest first. O(1) indexed lookup.
+    pub fn workspace_agents(&self, workspace_id: &str) -> Vec<String> {
+        self.workspace_index
+            .get(workspace_id)
+            .map(|idx| idx.top_level_agents.clone())
+            .unwrap_or_default()
+    }
+
+    /// The agent of a workspace that did something last.
+    pub fn latest_agent_in(&self, workspace_id: &str) -> Option<String> {
+        let latest = |id: &String| self.agents.get(id).and_then(|agent| agent.updated_secs);
+        // The first of several is the last one in reverse, which `max_by_key` returns.
+        self.workspace_agents(workspace_id).into_iter().rev().max_by_key(latest)
+    }
+
+    /// The agents of a workspace whose title contains `query`, which is in lower case.
+    pub fn workspace_agents_matching(&self, workspace_id: &str, query: &str) -> Vec<String> {
+        let mut ids = self.workspace_agents(workspace_id);
+        ids.retain(|id| self.agents[id].title_lower.contains(query));
+        ids
+    }
+
+    /// The only agent of `ws` when it has the same title, so that one row tells about both.
+    pub fn agent_in_row<'a>(&self, ws: &WorkspaceDescriptor, agents: &'a [String]) -> Option<&'a str> {
+        let [id] = agents else {
+            return None;
+        };
+        (self.agents[id].snapshot.display_title() == ws.display_name()).then_some(id)
+    }
+
+    /// What lists show below the row of `ws`: its agents, or the subagents of the one in the row.
+    pub fn agents_below<'a>(
+        &'a self,
+        ws: &WorkspaceDescriptor,
+        agents: &'a [String],
+        with_subagents: bool,
+    ) -> &'a [String] {
+        match self.agent_in_row(ws, agents) {
+            Some(id) if with_subagents => self.subagents.of(id),
+            Some(_) => &[],
+            None => agents,
+        }
+    }
+
+    /// Who works in a workspace: the provider of its only agent, or how many agents there are.
+    pub fn agents_summary(&self, agents: &[String]) -> Option<String> {
+        match agents {
+            [] => None,
+            [id] => Some(provider_name(&self.providers, &self.agents[id].snapshot.provider)),
+            _ => Some(plural(agents.len(), "agent")),
+        }
+    }
+
+    /// Agents shown in the top tab bar for the active workspace (plus the active subagent if open).
+    pub fn workspace_tabs(&self) -> Vec<String> {
+        if let Some(ws_id) = self.selected_workspace_id.as_deref() {
+            let mut tabs: Vec<String> = self
+                .workspace_agents(ws_id)
+                .into_iter()
+                .filter(|id| !self.closed_tabs.contains(id))
+                .collect();
+            if let Some(sel) = self.selected_agent_id.as_ref()
+                && self.agents.contains_key(sel)
+                && !self.closed_tabs.contains(sel)
+                && !tabs.contains(sel)
+            {
+                tabs.push(sel.clone());
+            }
+            return tabs;
+        }
+        self.open_tabs
+            .iter()
+            .filter(|id| !self.closed_tabs.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// Most urgent status across a workspace and all of its agents. O(1) indexed lookup.
+    pub fn workspace_status(&self, workspace_id: &str) -> AgentStatus {
+        let ws_status = self
+            .workspaces
+            .get(workspace_id)
+            .map_or(AgentStatus::Idle, WorkspaceDescriptor::workspace_status);
+        match self
+            .workspace_index
+            .get(workspace_id)
+            .and_then(|idx| idx.best_agent_status)
+        {
+            Some(agent_status) => ws_status.min(agent_status),
+            None => ws_status,
+        }
+    }
+
+    /// Most recent activity timestamp (Unix seconds) across a workspace and its agents. O(1) indexed lookup.
+    pub fn workspace_updated_secs(&self, workspace_id: &str) -> Option<i64> {
+        let ws_secs = self.workspace_own_updated_secs.get(workspace_id).copied();
+        let agent_secs = self
+            .workspace_index
+            .get(workspace_id)
+            .and_then(|idx| idx.latest_agent_updated_secs);
+        match (ws_secs, agent_secs) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub fn workspace_is_pinned(&self, workspace_id: &str) -> bool {
+        self.pinned_ids.contains(workspace_id)
+            || self
+                .workspaces
+                .get(workspace_id)
+                .is_some_and(WorkspaceDescriptor::is_pinned)
+    }
+
+    /// Selects a workspace and opens its active (or first) agent in the center view.
+    pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
+        self.active_agent_by_workspace
+            .get(workspace_id)
+            .filter(|id| self.agents.contains_key(*id))
+            .cloned()
+            .or_else(|| self.latest_agent_in(workspace_id))
+            .or_else(|| {
+                self.agents
+                    .iter()
+                    .find(|(_, a)| a.snapshot.workspace_id.as_deref() == Some(workspace_id))
+                    .map(|(id, _)| id.clone())
+            })
+    }
+
+    pub fn select_workspace(&mut self, workspace_id: String) {
+        self.selected_workspace_id = Some(workspace_id.clone());
+        self.active_view = ActiveView::Conversation;
+        let target = self.agent_for_workspace(&workspace_id);
+        if let Some(agent_id) = target {
+            self.select_agent(agent_id);
+        } else {
+            let prev = self.selected_agent_id.clone();
+            self.swap_draft(prev.as_deref(), None);
+            self.selected_agent_id = None;
+            self.history_cursor = None;
+            if self.show_right_explorer {
+                self.refresh_explorer_for_selected();
+            }
+        }
+    }
+
+    pub fn toggle_workspace_pin(&mut self, workspace_id: String) {
+        let now_pinned = !self.workspace_is_pinned(&workspace_id);
+        if now_pinned {
+            self.pinned_ids.insert(workspace_id.clone());
+        } else {
+            self.pinned_ids.remove(&workspace_id);
+        }
+        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
+            ws.pinned_at = now_pinned.then(|| jiff::Timestamp::now().to_string());
+        }
+        self.send_cmd(UiCommand::SetWorkspacePin {
+            workspace_id,
+            pinned: now_pinned,
+        });
+        self.rebuild_sorted_workspaces();
+    }
+
+    pub fn archive_workspace(&mut self, workspace_id: String) {
+        self.workspaces.remove(&workspace_id);
+        self.pinned_ids.remove(&workspace_id);
+        self.active_agent_by_workspace.remove(&workspace_id);
+        let removed_agents: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.snapshot.workspace_id.as_deref() == Some(&workspace_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for aid in removed_agents {
+            self.agents.remove(&aid);
+            self.close_tab(&aid);
+        }
+        if self.selected_workspace_id.as_deref() == Some(&workspace_id) {
+            self.selected_workspace_id = None;
+            self.selected_agent_id = None;
+        }
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        if self.selected_workspace_id.is_none()
+            && let Some(next_ws) = self.sorted_workspace_ids.first().cloned()
+        {
+            self.select_workspace(next_ws);
+        }
+        self.send_cmd(UiCommand::ArchiveWorkspace { workspace_id });
+        self.show_toast("Workspace archived");
+    }
+
+    /// Opens the page for a new agent in a workspace, or for a new workspace.
+    pub fn open_new_agent_in_workspace(&mut self, workspace_id: Option<String>) {
+        if let Some(id) = &workspace_id {
+            if self.workspaces.contains_key(id) && self.selected_workspace_id.as_ref() != Some(id) {
+                self.select_workspace(id.clone());
+            }
+        } else if self.new_workspace.prompt.is_empty() {
+            self.use_project_in_view();
+        }
+        self.new_workspace.workspace_id = workspace_id;
+        self.active_view = ActiveView::NewWorkspace;
+    }
+
+    /// Sets the New workspace page to the project of the workspace in view.
+    fn use_project_in_view(&mut self) {
+        let workspace = self.selected_workspace_id.as_ref().and_then(|id| self.workspaces.get(id));
+        if let Some(workspace) = workspace
+            && let Some(root) = workspace.project_root_path.clone().filter(|root| !root.is_empty())
+        {
+            let project_id = workspace.project_id.clone();
+            self.new_workspace.set_project(project_id, root);
+        }
+    }
+
+    /// The workspace the New agent page is open for.
+    pub fn starts_agent_in(&self) -> Option<&str> {
+        (self.active_view == ActiveView::NewWorkspace)
+            .then_some(self.new_workspace.workspace_id.as_deref())
+            .flatten()
+    }
+
+    /// Opens the Add project dialog. One that waits for the daemon is shown as it was left.
+    pub fn open_add_project(&mut self) {
+        if self.add_project.busy.is_none() {
+            self.add_project = AddProjectState {
+                focus: true,
+                location: self.new_project_location(),
+                ..Default::default()
+            };
+        }
+        self.add_project.open = true;
+    }
+
+    /// The folder used last, or else the one that holds the first project.
+    fn new_project_location(&self) -> String {
+        let remembered = self.config.project_location.trim();
+        if !remembered.is_empty() {
+            return remembered.to_owned();
+        }
+        let roots = self.projects.values().map(|project| &project.project_root_path);
+        let parent = roots.min().and_then(|root| std::path::Path::new(root).parent());
+        parent.map_or_else(|| "~".to_owned(), home_relative)
+    }
+
+    /// Sends what adds a project. `busy` says what the daemon is doing meanwhile.
+    pub fn submit_project(&mut self, busy: String, command: UiCommand) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.add_project.error = Some("Not connected to the daemon".to_owned());
+            return;
+        }
+        self.add_project.error = None;
+        self.add_project.busy = Some(busy);
+        self.send_cmd(command);
+    }
+
+    /// Goes on to a workspace in the project, unless the dialog was closed meanwhile.
+    fn project_added(&mut self, project: ProjectDescriptor) {
+        let id = project.project_id.clone();
+        let root = project.project_root_path.trim_end_matches('/').to_owned();
+        self.add_project.busy = None;
+        if self.add_project.tab != AddProjectTab::Existing {
+            self.config.project_location = self.add_project.location.trim().to_owned();
+            self.config.save();
+        }
+        if std::mem::take(&mut self.add_project.open) {
+            self.new_workspace.workspace_id = None;
+            self.new_workspace.set_project(Some(id.clone()), root.clone());
+            self.active_view = ActiveView::NewWorkspace;
+            self.focus_composer = true;
+        } else {
+            self.show_toast(format!("Added {}", project.effective_name()));
+        }
+        let of_project = |ws: &WorkspaceDescriptor| ws.project_id.as_deref() == Some(id.as_str());
+        if !self.workspaces.values().any(of_project) {
+            self.empty_projects.retain(|other| other.project_id != id);
+            self.empty_projects.push(project.clone());
+        }
+        self.project_by_root.insert(root, id.clone());
+        self.projects.insert(id, project);
+        self.sidebar_tree.mark_dirty();
+    }
+
+    /// Opens the New workspace page for a project.
+    pub fn open_new_workspace_for_project(&mut self, project_id: Option<String>, dir: String) {
+        let project_id =
+            project_id.or_else(|| self.project_by_root.get(dir.trim_end_matches('/')).cloned());
+        self.new_workspace.workspace_id = None;
+        self.new_workspace.set_project(project_id, dir);
+        self.active_view = ActiveView::NewWorkspace;
+    }
+
+    /// The project the New workspace page is set to.
+    pub fn new_workspace_project(&self) -> Option<&ProjectDescriptor> {
+        let draft = &self.new_workspace;
+        if draft.placement == WorkspacePlacement::NoProject {
+            return None;
+        }
+        let root = draft.cwd.trim().trim_end_matches('/');
+        let id = draft.project_id.as_ref().or_else(|| self.project_by_root.get(root))?;
+        let empty = || self.empty_projects.iter().find(|project| &project.project_id == id);
+        self.projects.get(id).or_else(empty)
+    }
+
+    /// Whether the New workspace page makes a git worktree.
+    pub fn makes_worktree(&self) -> bool {
+        self.new_workspace.workspace_id.is_none()
+            && self.new_workspace.placement == WorkspacePlacement::Project
+            && self.config.new_workspace_isolation == WorkspaceIsolation::NewWorktree
+            && self.new_workspace_project().is_none_or(ProjectDescriptor::is_git)
+    }
+
+    /// The folder of the new agent. Empty for a workspace without a project.
+    fn new_agent_folder(&self) -> &str {
+        let draft = &self.new_workspace;
+        match draft.workspace_id.as_ref() {
+            Some(id) => self.workspaces.get(id).map_or("", |ws| ws.directory()),
+            None if draft.placement == WorkspacePlacement::NoProject => "",
+            None => draft.cwd.trim(),
+        }
+    }
+
+    /// Why the New workspace page cannot start yet.
+    pub fn new_workspace_lacks(&self) -> Option<&'static str> {
+        let draft = &self.new_workspace;
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            Some("Not connected to the daemon")
+        } else if self.new_agent_folder().is_empty()
+            && (draft.workspace_id.is_some() || draft.placement == WorkspacePlacement::Project)
+        {
+            Some("Choose a project first")
+        } else if self.makes_worktree()
+            && draft.worktree_action == WorktreeAction::Checkout
+            && draft.ref_name.is_none()
+        {
+            Some("Choose the branch to check out first")
+        } else {
+            None
+        }
+    }
+
+    /// Notes the daemon's answer. Returns whether the New workspace page is still in view. The
+    /// message box, which was disabled meanwhile, gets the cursor back then.
+    fn finish_creating(&mut self) -> bool {
+        self.creating = false;
+        let on_page = self.active_view == ActiveView::NewWorkspace;
+        self.focus_composer |= on_page && !self.add_project.open;
+        on_page
+    }
+
+    /// Opens the New Workspace view pre-filled with a project's root directory.
+    pub fn open_new_workspace_in_dir(&mut self, dir: String) {
+        self.open_new_workspace_for_project(None, dir);
+    }
+
+    pub fn rebuild_sorted_workspaces(&mut self) {
+        self.workspace_own_updated_secs.clear();
+        self.workspace_own_updated_secs
+            .reserve(self.workspaces.len());
+        for (id, ws) in &self.workspaces {
+            if let Some(secs) = ws
+                .activity_at
+                .as_deref()
+                .or(ws.updated_at.as_deref())
+                .or(ws.created_at.as_deref())
+                .and_then(|iso| iso.parse::<jiff::Timestamp>().ok())
+                .map(jiff::Timestamp::as_second)
+            {
+                self.workspace_own_updated_secs.insert(id.clone(), secs);
+            }
+        }
+        let sort_mode = self.config.sidebar_sort;
+        let mut ids: Vec<String> = self.workspaces.keys().cloned().collect();
+        ids.sort_by(|a, b| {
+            let wa = &self.workspaces[a];
+            let wb = &self.workspaces[b];
+            let pa = self.workspace_is_pinned(a);
+            let pb = self.workspace_is_pinned(b);
+            pb.cmp(&pa)
+                .then_with(|| match sort_mode {
+                    SidebarSort::StatusPriority => self
+                        .workspace_status(a)
+                        .cmp(&self.workspace_status(b))
+                        .then_with(|| {
+                            self.workspace_updated_secs(b)
+                                .cmp(&self.workspace_updated_secs(a))
+                        }),
+                    SidebarSort::UpdatedAt => self
+                        .workspace_updated_secs(b)
+                        .cmp(&self.workspace_updated_secs(a)),
+                    SidebarSort::CreatedAt => wb.created_at.cmp(&wa.created_at),
+                    SidebarSort::AlphabeticalAsc => wa
+                        .display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&wb.display_name().to_ascii_lowercase()),
+                    SidebarSort::AlphabeticalDesc => wb
+                        .display_name()
+                        .to_ascii_lowercase()
+                        .cmp(&wa.display_name().to_ascii_lowercase()),
+                })
+                .then_with(|| a.cmp(b))
+        });
+        self.sorted_workspace_ids = ids;
+        self.sidebar_tree.mark_dirty();
+    }
+
+    /// Ordered user message history (oldest to newest) for Up/Down composer recall.
+    pub fn composer_history_for(&self, agent_id: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(tl) = self.timelines.get(agent_id) {
+            for row in &tl.rows {
+                if let TimelineRowKind::User { text, .. } = &row.kind {
+                    let t = text.trim();
+                    if !t.is_empty() && out.last().map(String::as_str) != Some(t) {
+                        out.push(text.clone());
+                    }
+                }
+            }
+        }
+        if let Some(sent) = self.sent_history.get(agent_id) {
+            for text in sent {
+                let t = text.trim();
+                if !t.is_empty() && out.last().map(String::as_str) != Some(t) {
+                    out.push(text.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn rebuild_sorted_agents(&mut self) {
+        self.subagents = Subagents::new(&self.agents);
+        // Rebuild O(1) per-workspace agent index in a single O(A) pass.
+        let mut ws_index: HashMap<String, WorkspaceIndex> =
+            HashMap::with_capacity(self.workspaces.len().max(16));
+        for (id, entry) in &self.agents {
+            let Some(ws_id) = entry.snapshot.workspace_id.as_deref() else {
+                continue;
+            };
+            let status = self.agent_status(id);
+            let slot = ws_index.entry(ws_id.to_owned()).or_default();
+            slot.best_agent_status = Some(match slot.best_agent_status {
+                Some(prev) => prev.min(status),
+                None => status,
+            });
+            if let Some(secs) = entry.updated_secs {
+                slot.latest_agent_updated_secs = Some(match slot.latest_agent_updated_secs {
+                    Some(prev) => prev.max(secs),
+                    None => secs,
+                });
+            }
+            if self.subagents.owner(id).is_none() && !self.subagents.is_orphan(id) {
+                slot.top_level_agents.push(id.clone());
+            }
+        }
+        for slot in ws_index.values_mut() {
+            if slot.top_level_agents.len() > 1 {
+                slot.top_level_agents.sort_by(|a, b| {
+                    let ca = self.agents[a].snapshot.created_at.as_deref();
+                    let cb = self.agents[b].snapshot.created_at.as_deref();
+                    ca.cmp(&cb).then_with(|| a.cmp(b))
+                });
+            }
+        }
+        self.workspace_index = ws_index;
+
+        let sort_mode = self.config.sidebar_sort;
+        let mut ids: Vec<String> = self.agents.keys().cloned().collect();
+        ids.sort_by(|a, b| {
+            let ea = &self.agents[a];
+            let eb = &self.agents[b];
+            let pa = self.pinned_ids.contains(a);
+            let pb = self.pinned_ids.contains(b);
+            pb.cmp(&pa)
+                .then_with(|| match sort_mode {
+                    SidebarSort::StatusPriority => self
+                        .agent_status(a)
+                        .cmp(&self.agent_status(b))
+                        .then_with(|| eb.snapshot.updated_at.cmp(&ea.snapshot.updated_at)),
+                    SidebarSort::UpdatedAt => eb.snapshot.updated_at.cmp(&ea.snapshot.updated_at),
+                    SidebarSort::CreatedAt => eb.snapshot.created_at.cmp(&ea.snapshot.created_at),
+                    SidebarSort::AlphabeticalAsc => ea.title_lower.cmp(&eb.title_lower),
+                    SidebarSort::AlphabeticalDesc => eb.title_lower.cmp(&ea.title_lower),
+                })
+                .then_with(|| a.cmp(b))
+        });
+        self.listed_agent_ids = ids
+            .iter()
+            .filter(|id| self.listed_agent(id) == id.as_str() && !self.is_left_out(id))
+            .cloned()
+            .collect();
+        self.sorted_agent_ids = ids;
+        self.sidebar_tree.mark_dirty();
+    }
+
+    pub fn custom_project_name_for_cwd(&self, cwd: &str) -> Option<&str> {
+        let norm = cwd.trim_end_matches('/');
+        self.project_by_root
+            .get(norm)
+            .and_then(|pid| self.projects.get(pid))
+            .map(ProjectDescriptor::effective_name)
+    }
+
+    pub fn clear_host_state(&mut self) {
+        self.workspaces.clear();
+        self.empty_projects.clear();
+        self.add_project = AddProjectState::default();
+        self.creating = false;
+        self.new_workspace.workspace_id = None;
+        self.new_workspace.set_project(None, String::new());
+        self.sorted_workspace_ids.clear();
+        self.selected_workspace_id = None;
+        self.active_agent_by_workspace.clear();
+        self.busy_workspaces.clear();
+        self.agents.clear();
+        self.sorted_agent_ids.clear();
+        self.listed_agent_ids.clear();
+        self.subagents = Subagents::default();
+        self.open_tabs.clear();
+        self.closed_tabs.clear();
+        self.last_connected_hostname = None;
+        self.selected_agent_id = None;
+        self.sent_history.clear();
+        self.history_cursor = None;
+        self.history_saved_draft.clear();
+        self.timelines.clear();
+        self.timelines_to_load.clear();
+        self.hovered_agent = None;
+        self.projects.clear();
+        self.project_by_root.clear();
+        self.project_icons.clear();
+        self.plugins.clear();
+        self.plugin_catalog.clear();
+        self.plugin_logs.clear();
+        self.daemon_use_ugit = None;
+        self.staged_switches.clear();
+        self.subscriptions = SubscriptionsStateView::default();
+        self.aliases = AliasesState::default();
+        self.cleanup = CleanupState::default();
+        self.cleanup_initial_scanned = false;
+        self.schedules = SchedulesState::default();
+        self.on_agents = OnAgents::OpenFirst;
+        self.explorer = ExplorerState {
+            active_tab: self.explorer.active_tab,
+            ..ExplorerState::default()
+        };
+        self.sidebar_tree.mark_dirty();
+    }
+
+    /// Saves the current composer draft under `prev_id` and restores the draft for `next_id`.
+    fn swap_draft(&mut self, prev_id: Option<&str>, next_id: Option<&str>) {
+        if prev_id == next_id {
+            return;
+        }
+        if let Some(pid) = prev_id {
+            if self.composer_text.is_empty() && self.pasted_images.is_empty() {
+                self.drafts.remove(pid);
+            } else {
+                self.drafts.insert(
+                    pid.to_owned(),
+                    ComposerDraft {
+                        text: std::mem::take(&mut self.composer_text),
+                        images: std::mem::take(&mut self.pasted_images),
+                    },
+                );
+            }
+        }
+        if let Some(nid) = next_id
+            && let Some(draft) = self.drafts.remove(nid)
+        {
+            self.composer_text = draft.text;
+            self.pasted_images = draft.images;
+        }
+    }
+
+    /// Puts a refused message back before what has been typed since.
+    fn take_back(&mut self, client_message_id: &str, agent_id: &str, mut draft: ComposerDraft) {
+        let selected = self.selected_agent_id.as_deref() == Some(agent_id);
+        let (text, images) = if selected {
+            (&mut self.composer_text, &mut self.pasted_images)
+        } else {
+            let kept = self.drafts.entry(agent_id.to_owned()).or_default();
+            (&mut kept.text, &mut kept.images)
+        };
+        if !draft.text.is_empty() && !text.is_empty() {
+            draft.text.push_str("\n\n");
+        }
+        text.insert_str(0, &draft.text);
+        images.splice(0..0, draft.images);
+        if let Some(tl) = self.timelines.get_mut(agent_id) {
+            tl.rows.retain(|row| {
+                !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
+            });
+        }
+        // The daemon may have kept the message, and the agent still shows as running.
+        self.fetch_timeline(agent_id);
+        self.send_cmd(UiCommand::RefreshAll);
+    }
+
+    /// Closes a tab and selects its neighbour cleanly, fetching/subscribing it.
+    pub fn close_tab(&mut self, id: &str) {
+        let visible_before = self.workspace_tabs();
+        let vis_pos = visible_before.iter().position(|t| t == id);
+        let parent_for_redirect = self
+            .agents
+            .get(id)
+            .and_then(|a| crate::subagents::parent_id(&a.snapshot))
+            .map(ToOwned::to_owned)
+            .filter(|p| p != id && self.agents.contains_key(p) && !self.closed_tabs.contains(p));
+        self.drop_tab(id);
+        if self.selected_agent_id.as_deref() == Some(id) {
+            let remaining: Vec<String> = visible_before
+                .into_iter()
+                .filter(|t| t != id && self.agents.contains_key(t))
+                .collect();
+            let next = parent_for_redirect.or_else(|| {
+                vis_pos.and_then(|idx| {
+                    remaining
+                        .get(idx)
+                        .or_else(|| idx.checked_sub(1).and_then(|i| remaining.get(i)))
+                        .cloned()
+                })
+            });
+            if let Some(next_id) = next {
+                self.select_agent(next_id);
+            } else {
+                self.swap_draft(Some(id), None);
+                self.selected_agent_id = None;
+                if let Some(ws_id) = self.selected_workspace_id.as_deref() {
+                    self.active_agent_by_workspace.remove(ws_id);
+                }
+            }
+        }
+        self.subscribe_timelines();
+    }
+
+    /// Takes a tab out of the strip. Its draft stays, as the sidebar can open it again.
+    fn drop_tab(&mut self, id: &str) {
+        self.closed_tabs.insert(id.to_owned());
+        self.open_tabs.retain(|t| t != id);
+        forget(&reading_key(id));
+        if let Some(tl) = self.timelines.get_mut(id) {
+            tl.current = false;
+        }
+    }
+
+    /// Brings back the closed tabs of a workspace.
+    pub fn reopen_tabs(&mut self, workspace_id: String) {
+        for id in self.workspace_agents(&workspace_id) {
+            self.closed_tabs.remove(&id);
+        }
+        self.select_workspace(workspace_id);
+    }
+
+    /// Closes every visible tab in the current strip except `keep_id`.
+    pub fn close_other_tabs(&mut self, keep_id: &str) {
+        let to_close: Vec<String> = self
+            .workspace_tabs()
+            .into_iter()
+            .filter(|id| id != keep_id)
+            .collect();
+        for id in to_close {
+            self.drop_tab(&id);
+        }
+        if self.agents.contains_key(keep_id) {
+            self.select_agent(keep_id.to_owned());
+        }
+        self.subscribe_timelines();
+    }
+
+    /// Closes every visible tab to the right of `anchor_id`.
+    pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
+        let tabs = self.workspace_tabs();
+        let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
+            return;
+        };
+        let to_close = &tabs[pos + 1..];
+        if to_close.is_empty() {
+            return;
+        }
+        let closing_selected = self
+            .selected_agent_id
+            .as_deref()
+            .is_some_and(|sel| to_close.iter().any(|id| id == sel));
+        for id in to_close {
+            self.drop_tab(id);
+        }
+        if closing_selected && self.agents.contains_key(anchor_id) {
+            self.select_agent(anchor_id.to_owned());
+        }
+        self.subscribe_timelines();
+    }
+
+    /// Has the daemon send what changes in every open tab, so that none falls behind.
+    fn subscribe_timelines(&self) {
+        self.send_cmd(UiCommand::SubscribeTimelines {
+            agent_ids: self.open_tabs.clone(),
+        });
+    }
+
+    /// Loads the end of the history, as far back as the user was reading.
+    pub fn fetch_timeline(&mut self, agent_id: &str) {
+        let tl = self
+            .timelines
+            .entry(agent_id.to_owned())
+            .or_insert_with(|| AgentTimeline::new(agent_id));
+        tl.fetching = true;
+        tl.error = None;
+        let read = recall::<Reading>(&reading_key(agent_id)).map_or(0, |r| r.rows);
+        self.send_cmd(UiCommand::FetchTimeline {
+            agent_id: agent_id.to_owned(),
+            before: None,
+            limit: TIMELINE_PAGE.saturating_add(u32::try_from(read).unwrap_or(u32::MAX)),
+        });
+    }
+
+    /// Loads the page above the rows, if there is one.
+    pub fn fetch_older(&mut self, agent_id: &str) {
+        if let Some(tl) = self.timelines.get_mut(agent_id)
+            && !tl.fetching
+            && !tl.fetching_older
+            && let Some(before) = tl.older.clone()
+        {
+            tl.fetching_older = true;
+            self.send_cmd(UiCommand::FetchTimeline {
+                agent_id: agent_id.to_owned(),
+                before: Some(before),
+                limit: TIMELINE_PAGE,
+            });
+        }
+    }
+
+    /// Lines up the conversations someone is likely to open next: the open tabs, then those that
+    /// wait for an answer, run, or finished last.
+    fn queue_timelines(&mut self) {
+        const AHEAD: usize = 12;
+        let mut next: Vec<_> = self
+            .listed_agent_ids
+            .iter()
+            .filter(|id| !self.open_tabs.contains(id))
+            .filter_map(|id| self.agents.get(id))
+            .map(|a| (a.snapshot.agent_status(), std::cmp::Reverse(a.updated_secs), &a.snapshot.id))
+            .collect();
+        next.sort();
+        let next = next.into_iter().take(AHEAD).map(|(.., id)| id);
+        self.timelines_to_load = self.open_tabs.iter().chain(next).cloned().collect();
+        self.load_next_timeline();
+    }
+
+    /// Loads one queued conversation at a time, so that one that is opened meanwhile does not wait.
+    fn load_next_timeline(&mut self) {
+        if self.timelines.values().any(|tl| tl.fetching) {
+            return;
+        }
+        while let Some(id) = self.timelines_to_load.pop_front() {
+            let is_open = self.open_tabs.contains(&id);
+            let is_ready = |tl: &AgentTimeline| tl.loaded && (tl.current || !is_open);
+            if self.agents.contains_key(&id) && !self.timelines.get(&id).is_some_and(is_ready) {
+                self.fetch_timeline(&id);
+                return;
+            }
+        }
+    }
+
+    /// Loads the conversation the pointer rests on, which is often opened next.
+    pub fn load_hovered(&mut self, ctx: &egui::Context, hovered: Option<String>) {
+        const REST: Duration = Duration::from_millis(40);
+        let Some(id) = hovered else {
+            self.hovered_agent = None;
+            return;
+        };
+        match &self.hovered_agent {
+            Some((shown, since)) if *shown == id => {
+                let rested = since.elapsed();
+                if rested < REST {
+                    ctx.request_repaint_after(REST - rested);
+                } else if !self.timelines.get(&id).is_some_and(|tl| tl.loaded || tl.fetching) {
+                    self.fetch_timeline(&id);
+                }
+            }
+            _ => {
+                self.hovered_agent = Some((id, Instant::now()));
+                ctx.request_repaint_after(REST);
+            }
+        }
+    }
+
+    pub fn provider_subagents_of(&self, parent_agent_id: &str) -> &[ProviderSubagentDescriptor] {
+        self.provider_subagents
+            .get(parent_agent_id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn ensure_provider_subagents_listed(&mut self, parent_agent_id: &str) {
+        if self.provider_subagent_listed.insert(parent_agent_id.to_owned()) {
+            self.send_cmd(UiCommand::ListProviderSubagents {
+                parent_agent_id: parent_agent_id.to_owned(),
+            });
+        }
+    }
+
+    pub fn fetch_provider_subagent_timeline(&mut self, parent_agent_id: &str, subagent_id: &str) {
+        let key = (parent_agent_id.to_owned(), subagent_id.to_owned());
+        let tl_id = format!("{}:{}", key.0, key.1);
+        let tl = self
+            .provider_subagent_timelines
+            .entry(key)
+            .or_insert_with(|| AgentTimeline::new(&tl_id));
+        tl.fetching = true;
+        tl.error = None;
+        self.send_cmd(UiCommand::FetchProviderSubagentTimeline {
+            parent_agent_id: parent_agent_id.to_owned(),
+            subagent_id: subagent_id.to_owned(),
+            limit: 100,
+        });
+    }
+
+    pub fn open_provider_subagent(&mut self, parent_agent_id: String, subagent_id: String) {
+        self.active_view = ActiveView::Conversation;
+        self.viewing_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
+        let key = (parent_agent_id.clone(), subagent_id.clone());
+        let needs_fetch = !self
+            .provider_subagent_timelines
+            .get(&key)
+            .is_some_and(|tl| tl.fetching || (tl.loaded && tl.current));
+        if needs_fetch {
+            self.fetch_provider_subagent_timeline(&parent_agent_id, &subagent_id);
+        }
+    }
+
+    pub fn close_provider_subagent(&mut self) {
+        self.viewing_provider_subagent = None;
+    }
+
+    pub fn archive_provider_subagent(&mut self, parent_agent_id: String, subagent_id: String) {
+        if let Some(list) = self.provider_subagents.get_mut(&parent_agent_id) {
+            list.retain(|s| s.id != subagent_id);
+        }
+        self.provider_subagent_timelines
+            .remove(&(parent_agent_id.clone(), subagent_id.clone()));
+        if self.viewing_provider_subagent.as_ref()
+            == Some(&(parent_agent_id.clone(), subagent_id.clone()))
+        {
+            self.viewing_provider_subagent = None;
+        }
+        self.send_cmd(UiCommand::ArchiveProviderSubagent {
+            parent_agent_id,
+            subagent_id,
+        });
+    }
+
+    /// Instant optimistic agent selection (zero-lag click-to-pixel) with per-agent draft isolation.
+    pub fn select_agent(&mut self, agent_id: String) {
+        self.closed_tabs.remove(&agent_id);
+        let prev = self.selected_agent_id.clone();
+        self.swap_draft(prev.as_deref(), Some(&agent_id));
+        self.history_cursor = None;
+        self.history_saved_draft.clear();
+        self.active_view = ActiveView::Conversation;
+        self.viewing_provider_subagent = None;
+        self.selected_agent_id = Some(agent_id.clone());
+        self.ensure_provider_subagents_listed(&agent_id);
+        if let Some(ws_id) = self
+            .agents
+            .get(&agent_id)
+            .and_then(|a| a.snapshot.workspace_id.clone())
+        {
+            self.selected_workspace_id = Some(ws_id.clone());
+            self.active_agent_by_workspace
+                .insert(ws_id, agent_id.clone());
+        }
+        if !self.open_tabs.contains(&agent_id) {
+            self.open_tabs.push(agent_id.clone());
+            // Before the history is asked for, so that nothing falls between the two.
+            self.subscribe_timelines();
+        }
+        // Rows from an earlier visit are shown until the history arrives.
+        if !self
+            .timelines
+            .get(&agent_id)
+            .is_some_and(|tl| tl.fetching || (tl.loaded && tl.current))
+        {
+            self.fetch_timeline(&agent_id);
+        }
+        // Clear attention flag on the daemon when viewing the agent
+        if let Some(entry) = self.agents.get_mut(&agent_id)
+            && entry.snapshot.requires_attention.unwrap_or(false)
+        {
+            entry.snapshot.requires_attention = Some(false);
+            self.send_cmd(UiCommand::ClearAttention {
+                agent_id: agent_id.clone(),
+            });
+        }
+        if self.show_right_explorer {
+            self.refresh_explorer_for_selected();
+        }
+    }
+
+    /// The directory of the selected workspace, or of the selected agent when it has none.
+    pub fn selected_directory(&self) -> Option<&str> {
+        self.selected_workspace_id
+            .as_ref()
+            .and_then(|ws_id| self.workspaces.get(ws_id))
+            .map(|ws| ws.directory())
+            .filter(|dir| !dir.is_empty())
+            .or_else(|| {
+                self.selected_agent_id
+                    .as_ref()
+                    .and_then(|id| self.agents.get(id))
+                    .map(|a| a.snapshot.cwd.as_str())
+            })
+    }
+
+    pub fn refresh_explorer_for_selected(&mut self) {
+        let Some(cwd) = self.selected_directory().map(ToOwned::to_owned) else {
+            return;
+        };
+        if self.explorer.current_cwd != cwd {
+            self.explorer = ExplorerState {
+                active_tab: self.explorer.active_tab,
+                current_cwd: cwd.clone(),
+                ..ExplorerState::default()
+            };
+        }
+        match self.explorer.active_tab {
+            ExplorerTab::Files => {
+                let path = Some(self.explorer.current_path.clone()).filter(|p| !p.is_empty());
+                if let Some(path) = self.explorer.preview_path.clone()
+                    && !explorer::is_raster_image_path(&path)
+                {
+                    let cwd = cwd.clone();
+                    self.send_cmd(UiCommand::ReadFile { cwd, path });
+                }
+                self.send_cmd(UiCommand::ListFiles { cwd, path });
+            }
+            ExplorerTab::Changes => {
+                self.send_cmd(UiCommand::FetchDiff { cwd });
+            }
+            ExplorerTab::Terminals => {
+                self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+            }
+        }
+    }
+
+    /// Sends `prompt` to `agent_id`, opening that conversation while preserving any unsent draft.
+    pub fn send_prompt_to_agent(&mut self, agent_id: String, prompt: String) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Not connected. Connect to a daemon to send a prompt.");
+            return;
+        }
+        let trimmed = prompt.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.select_agent(agent_id);
+        let saved_text = std::mem::replace(&mut self.composer_text, trimmed);
+        let saved_images = std::mem::take(&mut self.pasted_images);
+        self.send_composer_message();
+        self.composer_text = saved_text;
+        self.pasted_images = saved_images;
+        self.show_toast("Prompt sent");
+    }
+
+    /// Optimistically appends the user's message on the exact same frame as pressing Enter.
+    /// Automatically expands `paseo-alias` slash commands (and handles `/alias add|remove|list`).
+    pub fn send_composer_message(&mut self) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Not connected. Your message is kept as a draft.");
+            return;
+        }
+        let mut text = self.composer_text.trim().to_owned();
+        let has_images = !self.pasted_images.is_empty();
+        if text.is_empty() && !has_images {
+            return;
+        }
+
+        // Handle `/bp-timeline [1|2|3]` (Better Paseo agent steps level)
+        if self.use_builtin_better_paseo()
+            && (text == "/bp-timeline" || text.starts_with("/bp-timeline "))
+        {
+            let arg = text.strip_prefix("/bp-timeline").unwrap_or("").trim();
+            let next = match arg {
+                "" => self.config.better_paseo.agent_steps.next(),
+                "1" | "simple" => crate::config::AgentStepsLevel::Simple,
+                "2" | "standard" => crate::config::AgentStepsLevel::Standard,
+                "3" | "detailed" => crate::config::AgentStepsLevel::Detailed,
+                _ => {
+                    self.show_toast("Use /bp-timeline [1|2|3]");
+                    return;
+                }
+            };
+            self.config.better_paseo.enabled = true;
+            self.config.better_paseo.agent_steps = next;
+            self.config.save();
+            self.composer_text.clear();
+            self.show_toast(format!("Agent steps: {}", next.label()));
+            return;
+        }
+
+        // Handle `/daybreak [on|off]` for Codex chats with `paseo-daybreak`
+        if self.use_builtin_daybreak()
+            && (text == "/daybreak" || text.starts_with("/daybreak "))
+            && self.has_plugin("paseo-daybreak")
+            && let Some(agent_id) = self.selected_agent_id.clone()
+        {
+            let is_codex = self
+                .agents
+                .get(&agent_id)
+                .is_some_and(|a| a.snapshot.provider == "codex");
+            if !is_codex {
+                self.show_toast("Daybreak requires Codex.");
+                return;
+            }
+            let arg = text
+                .strip_prefix("/daybreak")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let current = self
+                .agents
+                .get(&agent_id)
+                .map(|a| crate::plugins::daybreak_state(&a.snapshot.metadata).enabled)
+                .unwrap_or(true);
+            let value = match arg.as_str() {
+                "" => !current,
+                "on" => true,
+                "off" => false,
+                _ => {
+                    self.show_toast("Use /daybreak on or /daybreak off.");
+                    return;
+                }
+            };
+            self.composer_text.clear();
+            self.send_cmd(UiCommand::PluginRpc {
+                plugin_id: "paseo-daybreak".into(),
+                method: "daybreak.toggle".into(),
+                input: json!({ "agentId": agent_id, "value": value }),
+            });
+            self.show_toast(if value {
+                "Turning Daybreak on"
+            } else {
+                "Turning Daybreak off"
+            });
+            return;
+        }
+
+        // Expand `paseo-alias` slash command if present!
+        if self.use_builtin_aliases()
+            && !text.is_empty()
+            && let Some(expanded) = expand_draft_alias(&self.aliases.aliases, &text)
+        {
+            match expanded {
+                Ok(resolved) => text = resolved,
+                Err(err) => {
+                    self.show_toast(err);
+                    return;
+                }
+            }
+        }
+
+        let Some(agent_id) = self.selected_agent_id.clone() else {
+            return;
+        };
+        if !self.composer_text.trim().is_empty() {
+            let raw = self.composer_text.trim().to_owned();
+            let hist = self.sent_history.entry(agent_id.clone()).or_default();
+            if hist.last().map(String::as_str) != Some(raw.as_str()) {
+                hist.push(raw);
+            }
+        }
+        let draft = ComposerDraft {
+            text: std::mem::take(&mut self.composer_text),
+            images: self.pasted_images.clone(),
+        };
+        self.history_cursor = None;
+        self.history_saved_draft.clear();
+        let images: Vec<(String, String)> = self
+            .pasted_images
+            .drain(..)
+            .map(|im| (im.base64_png, "image/png".to_owned()))
+            .collect();
+        let client_message_id = format!("ui-msg-{}", self.client_msg_seq);
+        self.client_msg_seq += 1;
+        let staged_switch = self.staged_switches.remove(&agent_id).filter(|sw| {
+            self.agents
+                .get(&agent_id)
+                .is_some_and(|a| a.snapshot.provider != sw.provider)
+        });
+        let is_running = self
+            .agents
+            .get(&agent_id)
+            .is_some_and(|a| a.snapshot.is_running());
+        let queue_switch = staged_switch.is_some() && is_running && self.supports_agent_message_queue();
+
+        self.unanswered.insert(
+            client_message_id.clone(),
+            UnansweredEntry {
+                agent_id: agent_id.clone(),
+                draft,
+                provider_switch: staged_switch.clone(),
+            },
+        );
+
+        let tl = self
+            .timelines
+            .entry(agent_id.clone())
+            .or_insert_with(|| AgentTimeline::new(&agent_id));
+        tl.push_row(
+            &jiff::Timestamp::now().to_string(),
+            TimelineRowKind::User {
+                text: text.clone(),
+                image_count: images.len(),
+                sent: Some(client_message_id.clone()),
+            },
+            None,
+        );
+        tl.go_to_end();
+        // It is in the conversation of the main agent.
+        self.viewing_provider_subagent = None;
+
+        if !queue_switch
+            && let Some(entry) = self.agents.get_mut(&agent_id)
+        {
+            entry.snapshot.status = "running".into();
+        }
+
+        if let Some(sw) = staged_switch {
+            self.send_cmd(UiCommand::SwitchProvider(SwitchProviderParams {
+                agent_id,
+                provider: sw.provider,
+                model: sw.model,
+                mode_id: sw.mode_id,
+                thinking_option_id: sw.thinking_option_id,
+                text,
+                client_message_id,
+                images,
+                queue_if_running: queue_switch,
+            }));
+        } else {
+            let active_turn_behavior = match self.config.send_behavior {
+                crate::config::SendBehavior::Steer => "steer",
+                crate::config::SendBehavior::Queue => "queue",
+                crate::config::SendBehavior::Interrupt => "interrupt",
+            }
+            .to_owned();
+
+            self.send_cmd(UiCommand::SendMessage {
+                agent_id,
+                text,
+                client_message_id,
+                active_turn_behavior,
+                images,
+            });
+        }
+    }
+
+    pub fn supports_provider_switching(&self) -> bool {
+        matches!(&self.connection, ConnectionState::Connected(info) if info.features.provider_switching)
+    }
+
+    pub fn supports_agent_message_queue(&self) -> bool {
+        matches!(&self.connection, ConnectionState::Connected(info) if info.features.agent_message_queue)
+    }
+
+    pub fn stage_provider_switch(&mut self, agent_id: &str, provider: String) {
+        let same_provider = self
+            .agents
+            .get(agent_id)
+            .is_some_and(|a| a.snapshot.provider == provider);
+        if same_provider {
+            self.staged_switches.remove(agent_id);
+            return;
+        }
+        let mode_id = self
+            .providers
+            .iter()
+            .find(|e| e.provider == provider)
+            .and_then(|e| e.default_mode_id.clone());
+        self.staged_switches.insert(
+            agent_id.to_owned(),
+            StagedProviderSwitch {
+                provider,
+                model: None,
+                mode_id,
+                thinking_option_id: None,
+            },
+        );
+    }
+
+    pub fn clear_staged_provider_switch(&mut self, agent_id: &str) {
+        self.staged_switches.remove(agent_id);
+    }
+
+    /// Sends the New workspace page. It keeps its text until the daemon has made the agent.
+    pub fn create_new_agent(&mut self) {
+        if self.creating {
+            return;
+        }
+        if let Some(lack) = self.new_workspace_lacks() {
+            self.show_toast(lack);
+            return;
+        }
+        let cwd = self.new_agent_folder().to_owned();
+        let mut prompt = self.new_workspace.prompt.trim().to_owned();
+        if self.use_builtin_aliases() {
+            match expand_draft_alias(&self.aliases.aliases, &prompt) {
+                Some(Ok(expanded)) => prompt = expanded,
+                Some(Err(error)) => return self.show_toast(error),
+                None => {}
+            }
+        }
+        let subscription_account_id = self.new_workspace.subscription_account_id.clone().filter(|id| {
+            self.use_builtin_subscriptions()
+                && self
+                    .subscriptions
+                    .providers
+                    .get(&self.new_workspace.provider)
+                    .is_some_and(|family| {
+                        self.subscriptions
+                            .accounts
+                            .iter()
+                            .any(|a| a.id == *id && a.family == *family && !a.disabled)
+                    })
+        });
+        let params = CreateAgentParams {
+            provider: self.new_workspace.provider.clone(),
+            cwd: cwd.clone(),
+            workspace_id: self.new_workspace.workspace_id.clone(),
+            model: self.new_workspace.model.clone(),
+            mode_id: self.new_workspace.mode_id.clone(),
+            thinking_option_id: self.new_workspace.thinking_option_id.clone(),
+            subscription_account_id,
+            initial_prompt: Some(prompt).filter(|prompt| !prompt.is_empty()),
+        };
+
+        self.creating = true;
+        if params.workspace_id.is_some() {
+            self.send_cmd(UiCommand::CreateAgent(params));
+            return;
+        }
+        let draft = &self.new_workspace;
+        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let project_id = self.new_workspace_project().map(|project| project.project_id.clone());
+        let source = if draft.placement == WorkspacePlacement::NoProject {
+            WorkspaceSource::ManagedDirectory
+        } else if self.makes_worktree() {
+            WorkspaceSource::Worktree {
+                cwd,
+                project_id,
+                action: draft.worktree_action,
+                ref_name: draft.ref_name.clone(),
+                branch_name: filled(&draft.branch_name),
+            }
+        } else {
+            WorkspaceSource::Directory { path: cwd, project_id }
+        };
+        let title = filled(&draft.title);
+        let agent = Some(params);
+        self.send_cmd(UiCommand::CreateWorkspace(CreateWorkspaceParams { source, title, agent }));
+    }
+
+    pub fn respond_permission(
+        &mut self,
+        agent_id: &str,
+        request_id: &str,
+        answer: PermissionAnswer,
+    ) {
+        // Optimistically dismiss permission card on the exact click frame.
+        if let Some(entry) = self.agents.get_mut(agent_id)
+            && let Some(perms) = &mut entry.snapshot.pending_permissions
+        {
+            perms.retain(|p| p.id != request_id);
+        }
+        self.send_cmd(UiCommand::RespondPermission {
+            agent_id: agent_id.to_owned(),
+            request_id: request_id.to_owned(),
+            answer,
+        });
+    }
+
+    pub fn pending_permissions_for_selected(&self) -> &[AgentPermissionRequest] {
+        self.selected_agent_id
+            .as_ref()
+            .and_then(|id| self.agents.get(id))
+            .and_then(|a| a.snapshot.pending_permissions.as_deref())
+            .unwrap_or(&[])
+    }
+}
+
+/// Formats a duration in seconds compactly, e.g. "42s", "1m 24s", "1h 5m".
+pub fn format_duration_secs(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{m}m")
+        } else {
+            format!("{m}m {s}s")
+        }
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    }
+}
+
+/// Formats a line count compactly, e.g. "107", "1.2k", "45.4k".
+pub fn format_compact_count(n: usize) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}m", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// How long before `now` something happened, such as "5m" or "3d".
+pub fn relative_time(secs: i64, now: i64) -> String {
+    let elapsed = now.saturating_sub(secs);
+    match elapsed {
+        ..60 => "now".to_owned(),
+        60..3600 => format!("{}m", elapsed / 60),
+        3600..86_400 => format!("{}h", elapsed / 3600),
+        _ => format!("{}d", elapsed / 86_400),
+    }
+}
+
+/// The local time of an ISO timestamp, such as "14:32", or "Dec 24, 14:32" on another day.
+pub fn clock_time(iso: &str) -> String {
+    let Ok(timestamp) = iso.parse::<jiff::Timestamp>() else {
+        return String::new();
+    };
+    let zone = jiff::tz::TimeZone::system();
+    let at = timestamp.to_zoned_datetime(zone.clone());
+    let today = jiff::Timestamp::now().to_zoned_datetime(zone).date();
+    let format = if at.date() == today {
+        "%H:%M"
+    } else {
+        "%b %-d, %H:%M"
+    };
+    at.strftime(format).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(value: serde_json::Value) -> TimelineItem {
+        serde_json::from_value(value).expect("timeline item")
+    }
+
+    #[test]
+    fn the_plugins_see_the_app_again_only_after_a_change() {
+        let config = AppConfig {
+            experimental_aot_plugins: true,
+            ..AppConfig::default()
+        };
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            config,
+        );
+        let ctx = egui::Context::default();
+        state.feed_aot_plugins(&ctx, false);
+        let first = state.aot_feed.input.clone();
+        let quarter = state.aot_feed.built.and_then(|at| at.checked_sub(Duration::from_secs(1)));
+        state.aot_feed.built = quarter;
+        state.feed_aot_plugins(&ctx, false);
+        assert!(Arc::ptr_eq(&first, &state.aot_feed.input));
+        state.feed_aot_plugins(&ctx, true);
+        assert!(!Arc::ptr_eq(&first, &state.aot_feed.input));
+        // A second event shortly after waits, and the choice of an agent does not.
+        let second = state.aot_feed.input.clone();
+        state.feed_aot_plugins(&ctx, true);
+        assert!(Arc::ptr_eq(&second, &state.aot_feed.input));
+        state.selected_agent_id = Some("a".into());
+        state.feed_aot_plugins(&ctx, false);
+        assert!(!Arc::ptr_eq(&second, &state.aot_feed.input));
+    }
+
+    #[test]
+    fn a_request_of_a_plugin_is_always_answered() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let ask = |state: &mut AppState, call: u64| {
+            let effect = crate::plugin_aot::PluginEffect::Rpc {
+                method: "x.get".into(),
+                input: json!({}),
+                call: Some(call),
+            };
+            state.apply_aot_effects("p", vec![effect], &ctx);
+        };
+        let answers = |state: &mut AppState| std::mem::take(&mut state.aot_answers).remove("p");
+        // Without a daemon at once.
+        ask(&mut state, 1);
+        assert!(sent.try_recv().is_err());
+        assert_eq!(answers(&mut state), Some(vec![json!({ "call": 1, "error": "Paseo is not connected" })]));
+        let info = serde_json::from_value(json!({ "status": "server_info", "serverId": "s", "hostname": "h" }));
+        state.connection = ConnectionState::Connected(info.expect("info"));
+        ask(&mut state, 2);
+        ask(&mut state, 3);
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginCall { call: 2, .. })));
+        assert_eq!(answers(&mut state), None);
+        let answered = |call: u64, output: Result<serde_json::Value, String>| DaemonEvent::PluginCallAnswered {
+            plugin_id: "p".into(),
+            method: "x.get".into(),
+            call,
+            output,
+        };
+        events.send(answered(2, Ok(json!({ "n": 1 })))).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(answers(&mut state), Some(vec![json!({ "call": 2, "output": { "n": 1 } })]));
+        // What is out when the connection drops fails.
+        events.send(DaemonEvent::Disconnected { reason: "gone".into() }).unwrap();
+        events.send(answered(3, Ok(json!(null)))).unwrap();
+        state.drain_daemon_events(&ctx);
+        let failed = answers(&mut state).expect("an answer");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["call"], 3);
+        assert!(failed[0]["error"].is_string());
+    }
+
+    #[test]
+    fn a_plugin_describes_itself_in_one_sentence() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.plugins = serde_json::from_value(json!([
+            { "id": "a", "name": "Alpha", "description": "Does it. " },
+            { "id": "b", "name": "Beta" },
+        ]))
+        .expect("plugins");
+        assert_eq!(state.plugin_description("a"), "Does it.");
+        assert_eq!(state.plugin_description("b"), "From the plugin Beta.");
+    }
+
+    #[test]
+    fn a_compiled_page_waits_for_the_daemon_and_leaves_without_its_plugin() {
+        let config = AppConfig {
+            experimental_aot_plugins: true,
+            ..AppConfig::default()
+        };
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            config,
+        );
+        state.open_aot_screen("paseo-alias".into(), "aliases".into());
+        state.enforce_active_view_enabled();
+        assert_eq!(state.active_view, ActiveView::AotPlugin);
+
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: "paseo-alias".into(),
+            ..Default::default()
+        });
+        state.enforce_active_view_enabled();
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn a_compiled_plugin_is_listed_once_its_built_in_screen_is_off() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig {
+                experimental_aot_plugins: true,
+                ..AppConfig::default()
+            },
+        );
+        assert!(!state.lists_compiled("paseo-alias"));
+        assert!(state.lists_compiled("something-else"));
+        state.config.builtin_plugin_uis.aliases = false;
+        assert!(state.lists_compiled("paseo-alias"));
+        state.config.experimental_aot_plugins = false;
+        assert!(!state.lists_compiled("paseo-alias"));
+    }
+
+    #[test]
+    fn disabling_plugin_ui_components_uses_builtin_when_available_and_keeps_daemon_plugin() {
+        use crate::config::PluginUiMode;
+
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig {
+                experimental_aot_plugins: true,
+                ..AppConfig::default()
+            },
+        );
+
+        // Built-in UIs default on and suppress compiled UI components for all 6 built-in plugins.
+        for id in [
+            "paseo-subscriptions",
+            "paseo-alias",
+            "paseo-cleanup",
+            "better-paseo",
+            "paseo-daybreak",
+            "nested-workspaces",
+        ] {
+            assert_eq!(state.config.plugin_ui_mode(id), PluginUiMode::BuiltIn);
+            assert!(!state.lists_compiled(id), "{id} should use built-in UI");
+        }
+
+        // Switching a built-in-capable plugin to Plugin UI enables compiled UI and disables built-in.
+        state.config.set_plugin_ui_mode("paseo-daybreak", PluginUiMode::Plugin);
+        assert_eq!(state.config.plugin_ui_mode("paseo-daybreak"), PluginUiMode::Plugin);
+        assert!(!state.use_builtin_daybreak());
+        assert!(state.lists_compiled("paseo-daybreak"));
+
+        // Disabling plugin UI falls back to built-in when available.
+        state.config.disable_plugin_ui_use_builtin("paseo-daybreak");
+        assert_eq!(state.config.plugin_ui_mode("paseo-daybreak"), PluginUiMode::BuiltIn);
+        assert!(state.use_builtin_daybreak());
+        assert!(!state.lists_compiled("paseo-daybreak"));
+
+        // Setting a built-in-capable plugin to Off disables both built-in and compiled UI.
+        state.config.set_plugin_ui_mode("paseo-alias", PluginUiMode::Off);
+        assert_eq!(state.config.plugin_ui_mode("paseo-alias"), PluginUiMode::Off);
+        assert!(!state.use_builtin_aliases());
+        assert!(!state.lists_compiled("paseo-alias"));
+
+        // Third-party plugin without a built-in UI: disabling UI suppresses compiled UI only.
+        assert!(state.lists_compiled("windows-2000-theme"));
+        state.open_aot_screen("windows-2000-theme".into(), "settings".into());
+        state.config.disable_plugin_ui_use_builtin("windows-2000-theme");
+        assert_eq!(state.config.plugin_ui_mode("windows-2000-theme"), PluginUiMode::Off);
+        assert!(!state.lists_compiled("windows-2000-theme"));
+        state.enforce_active_view_enabled();
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        // Persists cleanly through config JSON round-trip.
+        let json = serde_json::to_string(&state.config).expect("serialize config");
+        let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
+        assert!(parsed.disabled_plugin_uis.contains("windows-2000-theme"));
+        assert!(parsed.disabled_plugin_uis.contains("paseo-alias"));
+        assert!(!parsed.disabled_plugin_uis.contains("paseo-daybreak"));
+    }
+
+    #[test]
+    fn a_plugin_theme_gives_way_while_its_plugin_is_not_loaded() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.config.active_plugin_theme = Some("windows-2000".into());
+        state.sync_theme(&ctx);
+        assert!(!state.palette.dark);
+        assert!(!state.shows_theme(ThemeKind::Light));
+    }
+
+    #[test]
+    fn account_switch_rows_name_the_accounts_and_the_cause() {
+        let text = |data| match plugin_marker("paseo-subscriptions", "zerosub-switch", &data) {
+            TimelineRowKind::Marker { text, .. } => text,
+            _ => panic!("not a marker"),
+        };
+        for (data, expected) in [
+            (
+                json!({ "from": "work", "to": "home", "reason": "limit", "outcome": "switched" }),
+                "Switched account from work to home, usage limit reached",
+            ),
+            (json!({ "from": null, "to": "home", "reason": "manual" }), "Switched account to home"),
+            (
+                json!({ "from": "work", "to": "home", "reason": "manual", "outcome": "pending" }),
+                "Switching account from work to home",
+            ),
+            (
+                json!({ "from": "work", "to": "work", "reason": "exhausted", "outcome": "stayed" }),
+                "Every account is at its limit",
+            ),
+        ] {
+            assert_eq!(text(data), expected);
+        }
+    }
+
+    #[test]
+    fn account_changes_made_by_the_plugin_are_fetched() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let mut requests = |state: &mut AppState, event| {
+            while sent.try_recv().is_ok() {}
+            events.send(event).unwrap();
+            state.drain_daemon_events(&ctx);
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .filter(|cmd| matches!(cmd, UiCommand::PluginRpc { method, .. } if method == "subscriptions.state"))
+                .count()
+        };
+        let switched = || DaemonEvent::TimelineStreamItem {
+            agent_id: "a".into(),
+            live: LiveItem {
+                item: item(json!({ "type": "plugin", "pluginId": "paseo-subscriptions", "kind": "zerosub-switch" })),
+                timestamp: String::new(),
+                at: None,
+            },
+        };
+        assert_eq!(requests(&mut state, DaemonEvent::RttMs(1)), 0, "the plugin is not running");
+        state.plugins = vec![
+            serde_json::from_value(json!({ "id": "paseo-subscriptions", "enabled": true, "status": "running" }))
+                .expect("plugin"),
+        ];
+        assert_eq!(requests(&mut state, DaemonEvent::RttMs(1)), 1);
+        assert_eq!(requests(&mut state, switched()), 1);
+    }
+
+    #[test]
+    fn home_relative_shortens_only_paths_under_home() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let inside = std::path::Path::new(&home).join(".config/tpui/config.json");
+        assert_eq!(home_relative(&inside), "~/.config/tpui/config.json");
+        assert_eq!(home_relative(std::path::Path::new(&home)), "~");
+        assert_eq!(
+            home_relative(std::path::Path::new("/etc/paseo.json")),
+            "/etc/paseo.json"
+        );
+    }
+
+    #[test]
+    fn tool_errors_read_as_text() {
+        let text = |error: serde_json::Value| tool_error_text(&error);
+        assert_eq!(text(serde_json::json!("Denied")), "Denied");
+        assert_eq!(text(serde_json::json!({"content": "Denied"})), "Denied");
+        assert_eq!(text(serde_json::json!({"exit_code": 1, "output": "2 failed"})), "2 failed");
+        assert_eq!(text(serde_json::json!({"exit_code": -1, "output": ""})), "Exit code -1");
+        assert_eq!(text(serde_json::json!({"code": 7})), "{\n  \"code\": 7\n}");
+    }
+
+    #[test]
+    fn the_busy_total_counts_agents_that_no_list_shows() {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        for (cpu, total) in [(19.0, 0.0), (97.0, 97.0), (12.0, 12.0), (9.0, 0.0)] {
+            state.processes.snapshot.processes = vec![crate::processes::ProcessInfo {
+                pid: 10,
+                parent: 1,
+                started: 1,
+                name: "vite".into(),
+                args: String::new(),
+                owner: Owner::Agent { id: "archived".into(), cwd: None },
+                cpu,
+                memory: 0,
+                disk: Default::default(),
+            }];
+            state.refresh_busy_agents();
+            assert!(state.busy_agents.is_empty() && state.busy_workspaces.is_empty());
+            assert_eq!(state.busy_total, total);
+        }
+    }
+
+    #[test]
+    fn a_workspace_opens_the_agent_that_did_something_last() {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        for (id, hour) in [("a", 9), ("b", 11), ("c", 10)] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                workspace_id: Some("ws".into()),
+                updated_at: Some(format!("2026-12-01T{hour:02}:00:00Z")),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.select_workspace("ws".into());
+        assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn error_texts_leave_out_the_system_code() {
+        let refused = std::io::Error::from_raw_os_error(1);
+        assert!(refused.to_string().contains("os error"));
+        assert_eq!(error_text(&refused), "Operation not permitted");
+        assert_eq!(error_text(&"it already ended"), "it already ended");
+    }
+
+    fn timeline(items: &[serde_json::Value]) -> AgentTimeline {
+        let mut tl = AgentTimeline::new("agent");
+        for value in items {
+            tl.push_item(item(value.clone()), "2026-12-01T10:00:00Z", None);
+        }
+        tl
+    }
+
+    #[test]
+    fn relative_time_picks_the_largest_unit() {
+        for (elapsed, expected) in [
+            (-5, "now"),
+            (59, "now"),
+            (60, "1m"),
+            (3_599, "59m"),
+            (3_600, "1h"),
+            (86_400, "1d"),
+        ] {
+            assert_eq!(relative_time(1_000, 1_000 + elapsed), expected);
+        }
+        assert_eq!(format_duration_secs(42), "42s");
+        assert_eq!(format_duration_secs(84), "1m 24s");
+        assert_eq!(format_duration_secs(120), "2m");
+        assert_eq!(format_duration_secs(3_660), "1h 1m");
+        assert_eq!(format_compact_count(107), "107");
+        assert_eq!(format_compact_count(45_400), "45.4k");
+    }
+
+    #[test]
+    fn a_plan_is_named_after_its_heading_and_what_became_of_it() {
+        let mut timeline = AgentTimeline::new("agent");
+        let mut push = |status: &str, metadata: serde_json::Value| {
+            let item = json!({
+                "type": "tool_call", "callId": "p", "name": "ExitPlanMode", "status": status,
+                "detail": { "type": "plan", "text": "# Move the `orders`\n\nIn batches." }, "metadata": metadata,
+            });
+            timeline.push_item(serde_json::from_value(item).unwrap(), "", None);
+            let [TimelineRow { kind: TimelineRowKind::ToolCall { name, summary, .. }, .. }] = &timeline.rows[..] else {
+                panic!("one row for one call");
+            };
+            (name.clone(), summary.clone())
+        };
+        let named = |name: &str| (name.to_owned(), "Move the orders".to_owned());
+        assert_eq!(push("running", json!({})), named("Plan"));
+        assert_eq!(push("completed", json!({ "approved": false })), named("Rejected plan"));
+        assert_eq!(push("completed", json!({ "approved": true })), named("Approved plan"));
+        assert_eq!(push("canceled", json!(null)), named("Canceled plan"));
+    }
+
+    #[test]
+    fn tool_labels_name_the_action() {
+        let detail = |kind: &str| ToolCallDetail {
+            kind: kind.to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(tool_label("Bash", Some(&detail("shell"))), "Shell");
+        assert_eq!(tool_label("Task", Some(&detail("sub_agent"))), "Task");
+        assert_eq!(tool_label("list_open_files", None), "List open files");
+        assert_eq!(tool_label("ToolSearch", None), "Tool search");
+        assert_eq!(tool_label("ExitPlanMode", None), "Exit plan mode");
+        assert_eq!(tool_label("ReadPDF", None), "Read PDF");
+        assert_eq!(tool_label("mcp__paseo__list_agents", None), "List agents");
+        assert_eq!(tool_label("paseo.get_agent_status", None), "Check agent");
+        assert_eq!(tool_label("mcp__plugin_docs_docs__find", None), "docs.find");
+        assert_eq!(tool_label("mcp__plugin_a_docs__find", None), "a_docs.find");
+        assert_eq!(tool_label("mail.inbox.read", None), "mail.inbox.read");
+        assert_eq!(tool_label("", None), "");
+    }
+
+    #[test]
+    fn a_tool_call_update_changes_its_row() {
+        let tl = timeline(&[
+            json!({"type": "tool_call", "callId": "c", "name": "Edit", "status": "running"}),
+            json!({"type": "tool_call", "callId": "c", "name": "Edit", "status": "completed",
+                "detail": {"type": "edit", "filePath": "a.rs", "unifiedDiff": "--- a\n+++ b\n@@ -1 +1,2 @@\n-x\n+y\n+z"}}),
+        ]);
+        let [TimelineRow { kind, .. }] = tl.rows.as_slice() else {
+            panic!("expected one row");
+        };
+        assert!(matches!(
+            kind,
+            TimelineRowKind::ToolCall { status, summary, diff_stats: (2, 1), .. }
+                if status == "completed" && summary == "a.rs"
+        ));
+    }
+
+    #[test]
+    fn rows_get_the_same_ids_when_the_history_loads_again() {
+        let history = [
+            json!({"type": "user_message", "text": "go on"}),
+            json!({"type": "assistant_message", "text": "ok"}),
+            json!({"type": "user_message", "text": "go on"}),
+            json!({"type": "reasoning", "text": "hm"}),
+            json!({"type": "tool_call", "callId": "c", "name": "Bash", "status": "completed"}),
+            json!({"type": "assistant_message", "text": "done"}),
+        ];
+        let ids = |items| {
+            let tl = timeline(items);
+            tl.rows.iter().map(|row| row.id).collect::<Vec<_>>()
+        };
+        let all = ids(&history);
+        assert_eq!(all, ids(&history));
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), history.len());
+        // A shorter history agrees from the first tool call on.
+        assert_eq!(ids(&history[3..])[1..], all[4..]);
+    }
+
+    #[test]
+    fn an_open_tool_call_is_open_after_a_reload() {
+        let call = [json!({"type": "tool_call", "callId": "c", "name": "Bash", "status": "completed"})];
+        let is_open = |tl: &AgentTimeline| {
+            matches!(tl.rows[0].kind, TimelineRowKind::ToolCall { expanded, .. } if expanded)
+        };
+        let tl = timeline(&call);
+        assert!(!is_open(&tl));
+        crate::session::remember_flag(&open_key(tl.rows[0].id), true);
+        assert!(is_open(&timeline(&call)));
+    }
+
+    fn said(seq: u64, text: &str) -> LiveItem {
+        LiveItem {
+            item: item(json!({"type": "assistant_message", "text": text})),
+            timestamp: String::new(),
+            at: Some(at(seq)),
+        }
+    }
+
+    fn at(seq: u64) -> TimelineCursor {
+        TimelineCursor { epoch: "e".into(), seq }
+    }
+
+    /// Entries numbered from `first`, each a message with its number.
+    fn page(first: u64, last: u64, is_older: bool) -> TimelinePage {
+        let entry = |seq: u64| {
+            json!({"seqStart": seq, "seqEnd": seq,
+                "item": {"type": "user_message", "text": seq.to_string()}})
+        };
+        let entries = (first..=last).map(entry).collect();
+        TimelinePage {
+            entries: serde_json::from_value(serde_json::Value::Array(entries)).expect("entries"),
+            is_older,
+            start: Some(at(first)),
+            end: Some(at(last)),
+            has_older: first > 1,
+        }
+    }
+
+    fn texts(tl: &AgentTimeline) -> Vec<String> {
+        let text = |row: &TimelineRow| match &row.kind {
+            TimelineRowKind::User { text, .. } => text.clone(),
+            TimelineRowKind::Assistant { md, .. } => md.source.clone(),
+            other => format!("{other:?}"),
+        };
+        tl.rows.iter().map(text).collect()
+    }
+
+    /// The conversations asked for since the last call, and the tabs last subscribed to.
+    fn requests(sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>) -> (Vec<String>, Option<Vec<String>>) {
+        let (mut fetched, mut subscribed) = (Vec::new(), None);
+        while let Ok(command) = sent.try_recv() {
+            match command {
+                UiCommand::FetchTimeline { agent_id, .. } => fetched.push(agent_id),
+                UiCommand::SubscribeTimelines { agent_ids } => subscribed = Some(agent_ids),
+                _ => {}
+            }
+        }
+        (fetched, subscribed)
+    }
+
+    #[test]
+    fn likely_conversations_load_ahead_one_at_a_time() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.on_agents = OnAgents::Nothing;
+        let agent = |id: &str, status: &str, updated: &str| {
+            let snapshot = AgentSnapshot {
+                id: id.into(),
+                status: status.into(),
+                updated_at: Some(updated.into()),
+                ..Default::default()
+            };
+            (snapshot, None)
+        };
+        let agents = vec![
+            agent("old", "idle", "2026-12-01T10:00:00Z"),
+            agent("new", "idle", "2026-12-02T10:00:00Z"),
+            agent("busy", "running", "2026-11-01T10:00:00Z"),
+        ];
+        events.send(DaemonEvent::AgentsSnapshot(agents)).unwrap();
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            state.drain_daemon_events(&ctx);
+            let (fetched, _) = requests(&mut sent);
+            assert!(fetched.len() <= 1);
+            for agent_id in fetched {
+                order.push(agent_id.clone());
+                events.send(DaemonEvent::TimelineLoaded { agent_id, page: page(1, 2, false) }).unwrap();
+            }
+        }
+        assert_eq!(order, ["busy", "new", "old"]);
+
+        // Opening one shows what is there and asks for what it missed. Returning to it does neither.
+        state.select_agent("old".into());
+        assert_eq!(texts(&state.timelines["old"]), ["1", "2"]);
+        assert_eq!(requests(&mut sent), (vec!["old".into()], Some(vec!["old".into()])));
+        events.send(DaemonEvent::TimelineLoaded { agent_id: "old".into(), page: page(1, 3, false) }).unwrap();
+        state.drain_daemon_events(&ctx);
+        state.select_agent("new".into());
+        requests(&mut sent);
+        state.select_agent("old".into());
+        assert_eq!(requests(&mut sent), (vec![], None));
+    }
+
+    #[test]
+    fn a_sent_message_is_shown_once_and_where_the_agent_got_it() {
+        let live = |item: serde_json::Value, seq: u64| LiveItem {
+            item: serde_json::from_value(item).expect("item"),
+            timestamp: "2026-12-01T10:00:00Z".into(),
+            at: Some(at(seq)),
+        };
+        let says = |text: &str, seq| live(json!({"type": "assistant_message", "text": text}), seq);
+        let echo = |text: &str, id: &str, seq| {
+            live(json!({"type": "user_message", "text": text, "clientMessageId": id}), seq)
+        };
+        let send = |tl: &mut AgentTimeline, text: &str, id: &str| {
+            let kind = TimelineRowKind::User { text: text.into(), image_count: 0, sent: Some(id.into()) };
+            tl.push_row("2026-12-01T10:00:00Z", kind, None);
+        };
+
+        // Sent while the history was on its way, which does not have it.
+        let mut tl = AgentTimeline::new("agent");
+        tl.fetching = true;
+        send(&mut tl, "2", "m1");
+        tl.load("agent", page(3, 4, false));
+        assert_eq!(texts(&tl), ["3", "4", "2"]);
+        tl.push_live(echo("2", "m1", 5));
+        assert_eq!(texts(&tl), ["3", "4", "2"]);
+
+        // Sent while the agent wrote, which had more to say before it got the message.
+        tl.push_live(says("Look", 6));
+        send(&mut tl, "stop", "m2");
+        tl.push_live(says("ing", 7));
+        assert_eq!(texts(&tl), ["3", "4", "2", "Look", "stop", "ing"]);
+        tl.push_live(echo("stop", "m2", 8));
+        tl.push_live(says("Stopped.", 9));
+        assert_eq!(texts(&tl), ["3", "4", "2", "Looking", "stop", "Stopped."]);
+
+        // Another message starts on its own, wherever the one from here ends up.
+        let part = |text: &str, id: &str, seq| {
+            live(json!({"type": "assistant_message", "text": text, "messageId": id}), seq)
+        };
+        let mut two = AgentTimeline::new("agent");
+        two.loaded = true;
+        two.push_live(part("Do", "a1", 1));
+        two.push_live(part("ne.", "a1", 2));
+        send(&mut two, "next", "m4");
+        two.push_live(part("Wait.", "a2", 3));
+        two.push_live(echo("next", "m4", 4));
+        two.push_live(part("Now.", "a3", 5));
+        two.push_live(part("Really.", "a4", 6));
+        assert_eq!(texts(&two), ["Done.", "Wait.", "next", "Now.", "Really."]);
+
+        // One from another app is not taken for the one from here.
+        send(&mut tl, "go on", "m3");
+        tl.push_live(says("Hm.", 10));
+        tl.push_live(echo("go on", "other", 11));
+        assert_eq!(texts(&tl)[6..], ["go on", "Hm.", "go on"]);
+    }
+
+    #[test]
+    fn a_late_answer_for_another_workspace_leaves_the_explorer_alone() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.explorer.current_cwd = "/w/new".into();
+        let diff = |cwd: &str, files: usize| DaemonEvent::DiffLoaded {
+            cwd: cwd.into(),
+            files: vec![ParsedDiffFile::default(); files],
+            error: None,
+        };
+        events.send(diff("/w/new", 2)).unwrap();
+        events.send(diff("/w/old", 5)).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert_eq!(state.explorer.current_cwd, "/w/new");
+        assert_eq!(state.explorer.diff_files.len(), 2);
+    }
+
+    #[test]
+    fn what_the_agent_writes_is_shown_once() {
+        let mut tl = AgentTimeline::new("agent");
+        tl.fetching = true;
+        // Both arrive before the history, which has only the first of them.
+        tl.push_live(said(3, "a"));
+        tl.push_live(said(4, "b"));
+        assert!(tl.rows.is_empty());
+        tl.load("agent", page(1, 3, false));
+        tl.push_live(said(4, "b"));
+        tl.push_live(said(5, "c"));
+        tl.push_live(said(5, "c"));
+        assert_eq!(texts(&tl), ["1", "2", "3", "bc"]);
+    }
+
+    #[test]
+    fn older_entries_go_above_and_keep_the_ids_below() {
+        let mut tl = AgentTimeline::new("agent");
+        tl.load("agent", page(5, 6, false));
+        let ids: Vec<_> = tl.rows.iter().map(|row| row.id).collect();
+        tl.rows[0].last_height = 40.0;
+        // A page nobody waits for belongs to rows that are gone.
+        tl.load("agent", page(3, 4, true));
+        assert_eq!(texts(&tl), ["5", "6"]);
+        tl.fetching_older = true;
+        tl.load("agent", page(3, 4, true));
+        assert_eq!(texts(&tl), ["3", "4", "5", "6"]);
+        assert_eq!(tl.older, Some(at(3)));
+        assert_eq!(tl.rows[2..].iter().map(|row| row.id).collect::<Vec<_>>(), ids);
+        // Loading it all again changes neither ids nor heights.
+        tl.load("agent", page(1, 7, false));
+        assert_eq!((tl.rows[4].id, tl.rows[4].last_height), (ids[0], 40.0));
+        assert_eq!(tl.older, None);
+    }
+
+    #[test]
+    fn repeated_todo_and_compaction_updates_share_a_row() {
+        let tl = timeline(&[
+            json!({"type": "todo", "items": [{"text": "a"}]}),
+            json!({"type": "todo", "items": [{"text": "a", "completed": true}, {"text": "b"}]}),
+            json!({"type": "compaction", "status": "loading"}),
+            json!({"type": "compaction", "status": "completed"}),
+        ]);
+        assert!(matches!(
+            tl.rows.iter().map(|r| &r.kind).collect::<Vec<_>>().as_slice(),
+            [
+                TimelineRowKind::Todo { items },
+                TimelineRowKind::Marker { text, .. },
+            ] if items.len() == 2 && text == "Context compacted"
+        ));
+    }
+
+    #[test]
+    fn closing_workspace_tabs_updates_strip_and_selects_neighbour() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.workspaces.insert(
+            "ws1".into(),
+            WorkspaceDescriptor {
+                id: "ws1".into(),
+                name: "App".into(),
+                ..Default::default()
+            },
+        );
+        for (i, id) in ["a1", "a2", "a3"].into_iter().enumerate() {
+            state.agents.insert(
+                id.into(),
+                AgentEntry::from_snapshot(
+                    AgentSnapshot {
+                        id: id.into(),
+                        workspace_id: Some("ws1".into()),
+                        created_at: Some(format!("2026-01-01T00:00:0{i}Z")),
+                        ..Default::default()
+                    },
+                    None,
+                ),
+            );
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.select_agent("a2".into());
+        assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+
+        state.close_tab("a2");
+        assert_eq!(state.workspace_tabs(), ["a1", "a3"]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a3"));
+
+        // Re-selecting from sidebar re-opens the closed tab.
+        state.select_agent("a2".into());
+        assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+
+        state.close_tabs_to_right("a1");
+        assert_eq!(state.workspace_tabs(), ["a1"]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a1"));
+
+        state.select_agent("a2".into());
+        state.select_agent("a3".into());
+        state.close_other_tabs("a2");
+        assert_eq!(state.workspace_tabs(), ["a2"]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a2"));
+
+        state.composer_text = "half a thought".into();
+        state.close_tab("a2");
+        assert!(state.workspace_tabs().is_empty() && state.selected_agent_id.is_none());
+        assert_eq!(state.composer_text, "");
+        state.reopen_tabs("ws1".into());
+        assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+        state.select_agent("a2".into());
+        assert_eq!(state.composer_text, "half a thought");
+    }
+
+    #[test]
+    fn a_refused_message_returns_to_the_composer() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+        let first_id = state.client_msg_seq;
+        assert!(first_id > 1_700_000_000_000_000, "IDs must not start over with the app");
+        for id in ["a1", "a2"] {
+            let snap = crate::protocol::AgentSnapshot { id: id.into(), ..Default::default() };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        let mut answer = |state: &mut AppState, error: Option<&str>| {
+            let id = std::iter::from_fn(|| sent.try_recv().ok())
+                .find_map(|cmd| match cmd {
+                    UiCommand::SendMessage { client_message_id, .. } => Some(client_message_id),
+                    _ => None,
+                })
+                .expect("a message was sent");
+            let error = error.map(ToOwned::to_owned);
+            events.send(DaemonEvent::MessageAnswered { client_message_id: id, error }).unwrap();
+            state.drain_daemon_events(&egui::Context::default());
+        };
+
+        state.select_agent("a1".into());
+        state.open_provider_subagent("a1".into(), "s1".into());
+        state.composer_text = "one".into();
+        state.send_composer_message();
+        assert_eq!(state.viewing_provider_subagent, None, "the message is in view");
+        state.composer_text = "two".into();
+        answer(&mut state, Some("busy"));
+        assert_eq!(state.composer_text, "one\n\ntwo");
+        assert_eq!(texts(&state.timelines["a1"]), [""; 0], "a refused message is not in the conversation");
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Message not sent: busy"));
+
+        state.send_composer_message();
+        answer(&mut state, None);
+        assert_eq!(state.composer_text, "");
+
+        state.composer_text = "three".into();
+        state.send_composer_message();
+        state.select_agent("a2".into());
+        answer(&mut state, Some("busy"));
+        assert_eq!(state.composer_text, "");
+        state.select_agent("a1".into());
+        assert_eq!(state.composer_text, "three");
+        assert!(state.unanswered.is_empty());
+    }
+
+    #[test]
+    fn transient_disconnect_keeps_sees_processes_stable() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let local_host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let ctx = egui::Context::default();
+        events
+            .send(DaemonEvent::Connected(ServerInfo {
+                hostname: local_host,
+                ..Default::default()
+            }))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        let connected = state.sees_processes();
+        events
+            .send(DaemonEvent::Disconnected {
+                reason: "transient".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.sees_processes(), connected);
+        events
+            .send(DaemonEvent::Connecting {
+                url: "ws://127.0.0.1:6767/ws".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.sees_processes(), connected);
+        state.clear_host_state();
+        assert!(!state.sees_processes());
+    }
+
+    #[test]
+    fn staged_provider_switch_dispatches_and_recovers_pre_and_post_commit() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(ServerInfo {
+            features: crate::protocol::ServerFeatures {
+                provider_switching: true,
+                agent_message_queue: true,
+            },
+            ..Default::default()
+        });
+        state.providers.push(ProviderSnapshotEntry {
+            provider: "codex".into(),
+            default_mode_id: Some("auto".into()),
+            ..Default::default()
+        });
+        let snap = crate::protocol::AgentSnapshot {
+            id: "a1".into(),
+            provider: "claude".into(),
+            status: "idle".into(),
+            ..Default::default()
+        };
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+        state.select_agent("a1".into());
+        let ctx = egui::Context::default();
+
+        // Staging current provider is a no-op; staging a different one saves target defaults.
+        state.stage_provider_switch("a1", "claude".into());
+        assert!(!state.staged_switches.contains_key("a1"));
+        state.stage_provider_switch("a1", "codex".into());
+        assert_eq!(state.staged_switches["a1"].mode_id.as_deref(), Some("auto"));
+
+        // Sending emits SwitchProvider and clears the staged draft until answered.
+        let next_switch = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>| {
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .find_map(|cmd| match cmd {
+                    UiCommand::SwitchProvider(p) => Some(p),
+                    _ => None,
+                })
+                .expect("expected SwitchProvider")
+        };
+        state.composer_text = "continue".into();
+        state.send_composer_message();
+        assert!(!state.staged_switches.contains_key("a1"));
+        let p1 = next_switch(&mut sent);
+        assert_eq!(p1.provider, "codex");
+        assert_eq!(p1.mode_id.as_deref(), Some("auto"));
+        assert!(!p1.queue_if_running);
+        let msg_id = p1.client_message_id;
+
+        // Pre-commit rejection restores both draft text and staged switch.
+        events
+            .send(DaemonEvent::ProviderSwitchAnswered {
+                client_message_id: msg_id,
+                queued: false,
+                committed: false,
+                error: Some("offline".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.composer_text, "continue");
+        assert_eq!(state.staged_switches["a1"].provider, "codex");
+
+        // Post-commit rejection while running queues, updates agent, and does not re-stage.
+        state.agents.get_mut("a1").unwrap().snapshot.status = "running".into();
+        state.send_composer_message();
+        let p2 = next_switch(&mut sent);
+        assert!(p2.queue_if_running);
+        let msg_id2 = p2.client_message_id;
+        events
+            .send(DaemonEvent::AgentUpsert(
+                crate::protocol::AgentSnapshot {
+                    id: "a1".into(),
+                    provider: "codex".into(),
+                    status: "error".into(),
+                    ..Default::default()
+                },
+                None,
+            ))
+            .unwrap();
+        events
+            .send(DaemonEvent::ProviderSwitchAnswered {
+                client_message_id: msg_id2,
+                queued: false,
+                committed: true,
+                error: Some("rate limit".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.agents["a1"].snapshot.provider, "codex");
+        assert!(!state.staged_switches.contains_key("a1"));
+        assert_eq!(state.composer_text, "continue");
+        assert!(state.unanswered.is_empty());
+    }
+
+    #[test]
+    fn create_new_agent_forwards_thinking_and_valid_subscription_account() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.subscriptions.providers.insert("claude".into(), "claude".into());
+        state.subscriptions.accounts.push(crate::plugins::SubscriptionAccount {
+            id: "work".into(),
+            family: "claude".into(),
+            label: "Work".into(),
+            ..Default::default()
+        });
+        state.subscriptions.accounts.push(crate::plugins::SubscriptionAccount {
+            id: "off".into(),
+            family: "claude".into(),
+            label: "Disabled".into(),
+            disabled: true,
+            ..Default::default()
+        });
+        state.new_workspace = NewWorkspaceDraft {
+            provider: "claude".into(),
+            cwd: "/repo".into(),
+            thinking_option_id: Some("high".into()),
+            subscription_account_id: Some("work".into()),
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        state.create_new_agent();
+        let first = match sent.try_recv().unwrap() {
+            UiCommand::CreateWorkspace(ws) => ws.agent.expect("initial agent"),
+            other => panic!("expected CreateWorkspace, got {other:?}"),
+        };
+        assert_eq!(first.thinking_option_id.as_deref(), Some("high"));
+        assert_eq!(first.subscription_account_id.as_deref(), Some("work"));
+
+        // Disabled account is filtered out, and existing workspace_id emits CreateAgent.
+        let workspace = json!({ "id": "wks_existing", "name": "Old", "workspaceDirectory": "/repo" });
+        let workspace = serde_json::from_value(workspace).expect("workspace");
+        state.workspaces.insert("wks_existing".into(), workspace);
+        state.creating = false;
+        state.new_workspace.workspace_id = Some("wks_existing".into());
+        state.new_workspace.subscription_account_id = Some("off".into());
+        state.create_new_agent();
+        let second = match sent.try_recv().unwrap() {
+            UiCommand::CreateAgent(p) => p,
+            other => panic!("expected CreateAgent, got {other:?}"),
+        };
+        assert_eq!(second.subscription_account_id, None);
+        assert_eq!(second.workspace_id.as_deref(), Some("wks_existing"));
+    }
+
+    #[test]
+    fn a_workspace_keeps_its_message_until_the_agent_has_it() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.active_view = ActiveView::NewWorkspace;
+        state.new_workspace = NewWorkspaceDraft {
+            provider: "claude".into(),
+            cwd: "/repo".into(),
+            placement: WorkspacePlacement::NoProject,
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let mut answer = |state: &mut AppState, event| {
+            state.create_new_agent();
+            assert!(state.creating);
+            state.create_new_agent();
+            let asked = sent.try_recv().expect("a request");
+            assert!(sent.try_recv().is_err(), "a second Enter asks once");
+            events.send(event).unwrap();
+            state.focus_composer = false;
+            state.drain_daemon_events(&ctx);
+            assert!(!state.creating);
+            asked
+        };
+
+        let asked = answer(&mut state, DaemonEvent::CreateFailed("no space".into()));
+        let UiCommand::CreateWorkspace(params) = asked else {
+            panic!("expected CreateWorkspace, got {asked:?}");
+        };
+        // The old folder of a draft must not tie a workspace without a project to it.
+        assert!(matches!(params.source, WorkspaceSource::ManagedDirectory));
+        assert_eq!(params.agent.expect("an agent").cwd, "");
+        assert_eq!(state.new_workspace.prompt, "hello");
+        assert!(state.focus_composer);
+
+        let workspace = json!({ "id": "w", "name": "New", "workspaceDirectory": "/work/w" });
+        let workspace = serde_json::from_value(workspace).expect("workspace");
+        let error = Some("not signed in".into());
+        answer(&mut state, DaemonEvent::WorkspaceCreated { workspace, agent: None, error });
+        assert_eq!(state.starts_agent_in(), Some("w"));
+        assert_eq!(state.new_workspace.prompt, "hello");
+
+        let snap = crate::protocol::AgentSnapshot { id: "a".into(), ..Default::default() };
+        let asked = answer(&mut state, DaemonEvent::AgentCreated(snap));
+        assert!(matches!(asked, UiCommand::CreateAgent(params) if params.cwd == "/work/w"));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+        assert_eq!(state.new_workspace.prompt, "");
+    }
+}

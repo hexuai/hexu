@@ -1,0 +1,399 @@
+use crate::theme::contrast;
+use egui::Color32;
+
+/// The least contrast with white of a file icon's colours on a light surface.
+const LIGHT_CONTRAST: f32 = 2.4;
+
+fastframe_icons::icons! {
+    /// Lucide interface icons and provider marks, drawn in white and tinted at paint time.
+    pub enum Icon {
+        prefix: "paseo-icon-",
+        directory: "../assets/icons/",
+        Archive => "lucide/archive",
+        ArrowDown => "lucide/arrow-down",
+        ArrowLeft => "lucide/arrow-left",
+        ArrowLeftRight => "lucide/arrow-left-right",
+        ArrowRight => "lucide/arrow-right",
+        ArrowRightLeft => "lucide/arrow-right-left",
+        ArrowUp => "lucide/arrow-up",
+        Bell => "lucide/bell",
+        Blocks => "lucide/blocks",
+        Bot => "lucide/bot",
+        Brain => "lucide/brain",
+        BrushCleaning => "lucide/brush-cleaning",
+        CalendarDays => "lucide/calendar-days",
+        Check => "lucide/check",
+        ChevronDown => "lucide/chevron-down",
+        ChevronLeft => "lucide/chevron-left",
+        ChevronRight => "lucide/chevron-right",
+        ChevronUp => "lucide/chevron-up",
+        Circle => "lucide/circle",
+        CircleAlert => "lucide/circle-alert",
+        CircleArrowUp => "lucide/circle-arrow-up",
+        CircleCheck => "lucide/circle-check",
+        CircleDot => "lucide/circle-dot",
+        CirclePause => "lucide/circle-pause",
+        CirclePlay => "lucide/circle-play",
+        CircleStop => "lucide/circle-stop",
+        CircleUserRound => "lucide/circle-user-round",
+        CircleX => "lucide/circle-x",
+        Clock => "lucide/clock",
+        Cloud => "lucide/cloud",
+        Copy => "lucide/copy",
+        Cpu => "lucide/cpu",
+        Ellipsis => "lucide/ellipsis",
+        ExternalLink => "lucide/external-link",
+        Eye => "lucide/eye",
+        File => "lucide/file",
+        FileDiff => "lucide/file-diff",
+        FileText => "lucide/file-text",
+        Folder => "lucide/folder",
+        FolderGit2 => "lucide/folder-git-2",
+        FolderOpen => "lucide/folder-open",
+        FolderOutput => "lucide/folder-output",
+        FolderPen => "lucide/folder-pen",
+        FolderPlus => "lucide/folder-plus",
+        Gauge => "lucide/gauge",
+        GitBranch => "lucide/git-branch",
+        GitFork => "lucide/git-fork",
+        Globe => "lucide/globe",
+        GripVertical => "lucide/grip-vertical",
+        Hourglass => "lucide/hourglass",
+        Image => "lucide/image",
+        ImageOff => "lucide/image-off",
+        Info => "lucide/info",
+        KeyRound => "lucide/key-round",
+        Link => "lucide/link",
+        ListChecks => "lucide/list-checks",
+        ListChevronsDownUp => "lucide/list-chevrons-down-up",
+        ListChevronsUpDown => "lucide/list-chevrons-up-down",
+        ListCollapse => "lucide/list-collapse",
+        ListFilter => "lucide/list-filter",
+        ListOrdered => "lucide/list-ordered",
+        Lock => "lucide/lock",
+        LogIn => "lucide/log-in",
+        LogOut => "lucide/log-out",
+        Maximize2 => "lucide/maximize-2",
+        MessageCircleQuestionMark => "lucide/message-circle-question-mark",
+        MessageSquare => "lucide/message-square",
+        MicVocal => "lucide/mic-vocal",
+        Minimize2 => "lucide/minimize-2",
+        Minus => "lucide/minus",
+        Monitor => "lucide/monitor",
+        Palette => "lucide/palette",
+        PanelLeft => "lucide/panel-left",
+        PanelRight => "lucide/panel-right",
+        Pause => "lucide/pause",
+        Pencil => "lucide/pencil",
+        Pin => "lucide/pin",
+        PinOff => "lucide/pin-off",
+        Play => "lucide/play",
+        Plug => "lucide/plug",
+        Plus => "lucide/plus",
+        Quote => "lucide/quote",
+        RefreshCw => "lucide/refresh-cw",
+        RotateCcw => "lucide/rotate-ccw",
+        Route => "lucide/route",
+        Scissors => "lucide/scissors",
+        Search => "lucide/search",
+        Server => "lucide/server",
+        Settings => "lucide/settings",
+        ShieldCheck => "lucide/shield-check",
+        ShieldQuestionMark => "lucide/shield-question-mark",
+        SlidersHorizontal => "lucide/sliders-horizontal",
+        Smartphone => "lucide/smartphone",
+        Sparkles => "lucide/sparkles",
+        Star => "lucide/star",
+        SquareDot => "lucide/square-dot",
+        SquareKanban => "lucide/square-kanban",
+        SquareMinus => "lucide/square-minus",
+        SquarePen => "lucide/square-pen",
+        SquarePlus => "lucide/square-plus",
+        SquareSlash => "lucide/square-slash",
+        SquareTerminal => "lucide/square-terminal",
+        Summary => "lucide/summary",
+        Sunrise => "lucide/sunrise",
+        TextWrap => "lucide/text-wrap",
+        TimerReset => "lucide/timer-reset",
+        Trash => "lucide/trash",
+        TriangleAlert => "lucide/triangle-alert",
+        Type => "lucide/type",
+        Undo2 => "lucide/undo-2",
+        Unlink => "lucide/unlink",
+        Users => "lucide/users",
+        Wallet => "lucide/wallet",
+        Wrench => "lucide/wrench",
+        X => "lucide/x",
+        Zap => "lucide/zap",
+        BrandAntigravity => "brands/antigravity",
+        BrandClaude => "brands/claude",
+        BrandCursor => "brands/cursor",
+        BrandCopilot => "brands/githubcopilot",
+        BrandGemini => "brands/googlegemini",
+        BrandGrok => "brands/grok",
+        BrandMistral => "brands/mistralai",
+        BrandOpenAi => "brands/openai",
+        BrandOpenCode => "brands/opencode",
+        BrandPi => "brands/pi",
+        BrandQwen => "brands/qwen",
+    }
+}
+
+fastframe_icons::icons! {
+    /// Material file-type icons, painted in their own colours.
+    pub enum FileIcon {
+        prefix: "paseo-file-icon-",
+        directory: "../assets/icons/files/",
+        Astro => "astro",
+        C => "c",
+        Clojure => "clojure",
+        Console => "console",
+        Cpp => "cpp",
+        Csharp => "csharp",
+        Css => "css",
+        Dart => "dart",
+        Database => "database",
+        Docker => "docker",
+        Document => "document",
+        Elixir => "elixir",
+        Erlang => "erlang",
+        File => "file",
+        Git => "git",
+        Go => "go",
+        Gradle => "gradle",
+        Graphql => "graphql",
+        Groovy => "groovy",
+        H => "h",
+        Haskell => "haskell",
+        Hcl => "hcl",
+        Hpp => "hpp",
+        Html => "html",
+        Image => "image",
+        Java => "java",
+        Javascript => "javascript",
+        Json => "json",
+        Kotlin => "kotlin",
+        Less => "less",
+        Lock => "lock",
+        Log => "log",
+        Lua => "lua",
+        Makefile => "makefile",
+        Markdown => "markdown",
+        Nix => "nix",
+        Ocaml => "ocaml",
+        Php => "php",
+        Python => "python",
+        R => "r",
+        React => "react",
+        ReactTs => "react_ts",
+        Ruby => "ruby",
+        Rust => "rust",
+        Sass => "sass",
+        Scala => "scala",
+        Settings => "settings",
+        Svelte => "svelte",
+        Svg => "svg",
+        Swift => "swift",
+        Terraform => "terraform",
+        Toml => "toml",
+        Typescript => "typescript",
+        Vue => "vue",
+        Webassembly => "webassembly",
+        Xml => "xml",
+        Yaml => "yaml",
+        Zig => "zig",
+    }
+}
+
+impl Icon {
+    /// The mark of an agent provider, or a generic agent glyph when it has none.
+    pub fn for_provider(provider: &str) -> Self {
+        let p = provider.to_ascii_lowercase();
+        let has = |needle: &str| p.contains(needle);
+        if has("claude") || has("anthropic") {
+            Self::BrandClaude
+        } else if has("opencode") {
+            Self::BrandOpenCode
+        } else if has("copilot") {
+            Self::BrandCopilot
+        } else if has("gemini") {
+            Self::BrandGemini
+        } else if has("cursor") {
+            Self::BrandCursor
+        } else if has("qwen") {
+            Self::BrandQwen
+        } else if has("mistral") {
+            Self::BrandMistral
+        } else if p == "pi" {
+            Self::BrandPi
+        } else if has("codex") || has("openai") {
+            Self::BrandOpenAi
+        } else if has("antigravity") {
+            Self::BrandAntigravity
+        } else if has("grok") {
+            Self::BrandGrok
+        } else {
+            Self::Bot
+        }
+    }
+}
+
+impl FileIcon {
+    /// The icon for a file name, matched on well-known names first and then on the extension.
+    pub fn for_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        match lower.as_str() {
+            "dockerfile" | "containerfile" | ".dockerignore" => return Self::Docker,
+            "makefile" | "justfile" => return Self::Makefile,
+            ".gitignore" | ".gitattributes" | ".gitmodules" => return Self::Git,
+            ".editorconfig" | ".env" => return Self::Settings,
+            "license" | "licence" | "notice" | "copying" => return Self::Document,
+            _ => {}
+        }
+        let Some((_, ext)) = lower.rsplit_once('.') else {
+            return Self::File;
+        };
+        match ext {
+            "astro" => Self::Astro,
+            "bash" | "fish" | "sh" | "zsh" => Self::Console,
+            "c" => Self::C,
+            "cfg" | "conf" | "ini" | "properties" => Self::Settings,
+            "clj" => Self::Clojure,
+            "cc" | "cpp" | "cxx" => Self::Cpp,
+            "cs" => Self::Csharp,
+            "css" => Self::Css,
+            "dart" => Self::Dart,
+            "db" | "sql" | "sqlite" => Self::Database,
+            "erl" => Self::Erlang,
+            "ex" | "exs" => Self::Elixir,
+            "avif" | "bmp" | "gif" | "ico" | "jpeg" | "jpg" | "png" | "webp" => Self::Image,
+            "go" => Self::Go,
+            "gql" | "graphql" => Self::Graphql,
+            "gradle" => Self::Gradle,
+            "groovy" => Self::Groovy,
+            "h" => Self::H,
+            "hcl" => Self::Hcl,
+            "hpp" => Self::Hpp,
+            "hs" => Self::Haskell,
+            "htm" | "html" => Self::Html,
+            "java" => Self::Java,
+            "cjs" | "js" | "mjs" => Self::Javascript,
+            "json" | "json5" | "jsonc" | "jsonl" => Self::Json,
+            "jsx" => Self::React,
+            "kt" | "kts" => Self::Kotlin,
+            "less" => Self::Less,
+            "lock" => Self::Lock,
+            "log" => Self::Log,
+            "lua" => Self::Lua,
+            "markdown" | "md" | "mdx" => Self::Markdown,
+            "ml" | "mli" => Self::Ocaml,
+            "mk" => Self::Makefile,
+            "nix" => Self::Nix,
+            "php" => Self::Php,
+            "py" | "pyi" => Self::Python,
+            "r" => Self::R,
+            "rb" => Self::Ruby,
+            "rs" => Self::Rust,
+            "sass" | "scss" => Self::Sass,
+            "scala" => Self::Scala,
+            "svelte" => Self::Svelte,
+            "svg" => Self::Svg,
+            "swift" => Self::Swift,
+            "tf" => Self::Terraform,
+            "toml" => Self::Toml,
+            "cts" | "mts" | "ts" => Self::Typescript,
+            "tsx" => Self::ReactTs,
+            "txt" => Self::Document,
+            "vue" => Self::Vue,
+            "wasm" => Self::Webassembly,
+            "xml" => Self::Xml,
+            "yaml" | "yml" => Self::Yaml,
+            "zig" => Self::Zig,
+            _ => Self::File,
+        }
+    }
+
+    /// The icon in the colours that show on a dark or a light surface.
+    pub fn image_on(self, dark: bool, size: f32) -> egui::Image<'static> {
+        if dark {
+            return self.image(Color32::WHITE, size);
+        }
+        let svg = std::str::from_utf8(self.bytes()).unwrap_or_default();
+        egui::Image::from_bytes(format!("{}-light.svg", self.uri()), darken_pale(svg).into_bytes())
+            .fit_to_exact_size(egui::Vec2::splat(size))
+    }
+}
+
+/// Darkens the colours of an SVG that are too pale for a light surface, and keeps their hue.
+pub(crate) fn darken_pale(svg: &str) -> String {
+    let mut parts = svg.split('#');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let rgb = part.get(..6).and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        let Some(rgb) = rgb else {
+            out.push('#');
+            out.push_str(part);
+            continue;
+        };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        let mut color = Color32::from_rgb(r, g, b);
+        let mut less = 0;
+        while contrast(color, Color32::WHITE) < LIGHT_CONTRAST {
+            less += 1;
+            let [r, g, b] = [r, g, b].map(|channel: u8| channel.saturating_sub(less));
+            color = Color32::from_rgb(r, g, b);
+        }
+        let [r, g, b, _] = color.to_array();
+        out.push_str(&format!("#{r:02x}{g:02x}{b:02x}{}", &part[6..]));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_extras::image::load_svg_bytes;
+
+    #[test]
+    fn every_icon_parses_and_paints_something() {
+        let options = Default::default();
+        for (uri, bytes) in Icon::ALL
+            .iter()
+            .map(|i| (i.uri(), i.bytes()))
+            .chain(FileIcon::ALL.iter().map(|i| (i.uri(), i.bytes())))
+        {
+            let img = load_svg_bytes(bytes, &options).unwrap_or_else(|e| panic!("{uri}: {e}"));
+            assert!(img.pixels().iter().any(|px| px.a() > 0), "{uri} is blank");
+        }
+    }
+
+    #[test]
+    fn file_icons_show_on_a_light_surface() {
+        for icon in FileIcon::ALL {
+            let svg = darken_pale(std::str::from_utf8(icon.bytes()).unwrap());
+            let img = load_svg_bytes(svg.as_bytes(), &Default::default()).unwrap();
+            let solid = img.pixels().iter().filter(|px| px.a() == 255);
+            let palest = solid.map(|px| contrast(*px, Color32::WHITE)).fold(f32::MAX, f32::min);
+            assert!(palest > LIGHT_CONTRAST - 0.1, "{icon:?}: {palest}");
+        }
+        let strong = r##"<path fill="#4a87b6"/>"##;
+        assert_eq!(darken_pale(strong), strong);
+        assert_eq!(darken_pale(r##"<path fill="#f2d88b"/>"##), r##"<path fill="#bfa558"/>"##);
+    }
+
+    #[test]
+    fn file_icons_match_names_then_extensions() {
+        assert_eq!(FileIcon::for_name("Dockerfile"), FileIcon::Docker);
+        assert_eq!(FileIcon::for_name("main.RS"), FileIcon::Rust);
+        assert_eq!(FileIcon::for_name("archive.tar.zst"), FileIcon::File);
+        assert_eq!(FileIcon::for_name("README"), FileIcon::File);
+    }
+
+    #[test]
+    fn providers_fall_back_to_the_generic_agent() {
+        assert_eq!(Icon::for_provider("claude-work"), Icon::BrandClaude);
+        assert_eq!(Icon::for_provider("codex"), Icon::BrandOpenAi);
+        assert_eq!(Icon::for_provider("pi"), Icon::BrandPi);
+        assert_eq!(Icon::for_provider("pipeline"), Icon::Bot);
+    }
+}

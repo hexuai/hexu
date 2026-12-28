@@ -1,0 +1,1054 @@
+//! The frame counter in the bottom right corner, and the popup it shows on hover.
+
+use crate::diff_cache::format_file_size;
+use crate::frame_stats::{FRAMES, Frame, FrameStats, SECONDS, percentiles};
+use crate::perf;
+use crate::state::{AppState, ConnectionState};
+use crate::theme::{Palette, ui_font, ui_mono, ui_px};
+use crate::ui::widgets::{
+    hairline, paint_cached_text, row_galley_top, truncated_galley,
+};
+use egui::emath::GuiRounding as _;
+use egui::{Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use fastframe_fonts::Weight;
+use std::time::Duration;
+
+/// How often the open popup is drawn again while nothing else happens.
+const REFRESH: Duration = Duration::from_millis(500);
+/// A frame that takes longer misses a refresh of a 60 Hz display.
+const SLOW_US: f32 = 1e6 / 60.0;
+/// Width of half the popup.
+const COLUMN: f32 = 172.0;
+const GAP: f32 = 16.0;
+const ROW: f32 = 16.0;
+/// Height of a window that has room for the whole popup above the counter.
+const FULL_HEIGHT: f32 = 484.0;
+/// Distance from the window's right and bottom edges, which leaves the counter 6 px inside
+/// the corner of the card.
+const INSET: f32 = super::CARD_MARGIN + 6.0;
+
+/// Height that pages leave free for the counter at the bottom of the card.
+pub const STRIP: f32 = 28.0;
+
+#[inline]
+pub(crate) fn hud_display_key(ema_us: f32, fps: f64) -> u64 {
+    let time_part = if ema_us < 999.5 {
+        (ema_us.round().max(0.0) as u64) << 1
+    } else {
+        (((ema_us / 10.0).round().max(0.0) as u64) << 1) | 1
+    };
+    let fps_part = if fps >= 1_000.0 {
+        (((fps / 100.0).round().max(0.0) as u64) << 1) | 1
+    } else {
+        (fps.round().max(0.0) as u64) << 1
+    };
+    (time_part << 32) | (fps_part & 0xFFFF_FFFF)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HudBankKey {
+    ppp_bits: u32,
+    atlas_bits: u32,
+    font_size_bits: u32,
+    screen_bits: [u32; 4],
+    fill: Color32,
+    border: Color32,
+    fg: Color32,
+}
+
+struct HudGlyphQuad {
+    ch: char,
+    advance: f32,
+    mesh: Mesh,
+}
+
+struct HudBank {
+    key: HudBankKey,
+    row_h: f32,
+    /// How far the middle of a digit is below the top of its line.
+    digit_mid: f32,
+    glyphs: Vec<HudGlyphQuad>,
+    ascii_map: [u8; 128],
+    mu_idx: u8,
+    pills: Vec<(u32, Rect, Mesh)>, // keyed by width_q = (text_w * 4.0).round() as u32
+    last_patch: HudPatchState,
+    last_mesh: Option<std::sync::Arc<Mesh>>,
+}
+
+impl HudBank {
+    #[inline]
+    fn glyph_for(&self, ch: char) -> Option<&HudGlyphQuad> {
+        let idx = if (ch as u32) < 128 {
+            self.ascii_map[ch as usize]
+        } else if ch == 'µ' {
+            self.mu_idx
+        } else {
+            u8::MAX
+        };
+        self.glyphs.get(idx as usize)
+    }
+}
+
+/// Cached per-slot layout metadata enabling bit-exact in-place digit patching when HUD numbers
+/// change without altering pill width or character count.
+#[derive(Clone)]
+pub struct HudPatchState {
+    pub display_key: u64,
+    pub pill_rect: Rect,
+    text_y0: f32,
+    label_len: u8,
+    label_bytes: [u8; 48],
+    char_v_off: [u16; 48],
+    char_dx: [f32; 48],
+    char_adv: [f32; 48],
+}
+
+impl Default for HudPatchState {
+    fn default() -> Self {
+        Self {
+            display_key: u64::MAX,
+            pill_rect: Rect::NOTHING,
+            text_y0: 0.0,
+            label_len: 0,
+            label_bytes: [0; 48],
+            char_v_off: [u16::MAX; 48],
+            char_dx: [0.0; 48],
+            char_adv: [0.0; 48],
+        }
+    }
+}
+
+thread_local! {
+    static HUD_BANK: std::cell::RefCell<Option<HudBank>> = const { std::cell::RefCell::new(None) };
+}
+
+fn ensure_hud_bank<'a>(
+    guard: &'a mut Option<HudBank>,
+    ctx: &egui::Context,
+    p: Palette,
+    screen: Rect,
+    ppp_bits: u32,
+    atlas_bits: u32,
+) -> &'a mut HudBank {
+    let font = ui_mono(10.0);
+    let bank_key = HudBankKey {
+        ppp_bits,
+        atlas_bits,
+        font_size_bits: font.size.to_bits(),
+        screen_bits: [
+            screen.min.x.to_bits(),
+            screen.min.y.to_bits(),
+            screen.max.x.to_bits(),
+            screen.max.y.to_bits(),
+        ],
+        fill: p.surface1,
+        border: p.border,
+        fg: p.foreground_extra_muted,
+    };
+    let ppp = f32::from_bits(ppp_bits);
+    let needs_rebuild = guard.as_ref().is_none_or(|b| b.key != bank_key);
+    if needs_rebuild {
+        const ALPHABET: &str = "0123456789., µskmupfot";
+        let mut row_h = 12.0f32;
+        let galleys: Vec<(char, std::sync::Arc<egui::Galley>)> = ctx.fonts_mut(|f| {
+            let mut char_buf = [0u8; 4];
+            ALPHABET
+                .chars()
+                .map(|ch| {
+                    let s = ch.encode_utf8(&mut char_buf);
+                    let galley = f.layout_no_wrap(
+                        s.to_owned(),
+                        font.clone(),
+                        p.foreground_extra_muted,
+                    );
+                    (ch, galley)
+                })
+                .collect()
+        });
+        let mut glyphs: Vec<HudGlyphQuad> = Vec::with_capacity(galleys.len());
+        let mut shapes: Vec<egui::epaint::ClippedShape> = Vec::with_capacity(galleys.len());
+        for (idx, (ch, galley)) in galleys.into_iter().enumerate() {
+            let advance = galley.size().x;
+            row_h = galley.size().y;
+            glyphs.push(HudGlyphQuad {
+                ch,
+                advance,
+                mesh: Mesh::default(),
+            });
+            // Distinct non-clipping clip_rect per glyph keeps each glyph in its own mesh while
+            // running a single batched `ctx.tessellate` call.
+            let tag_rect = Rect::from_min_max(
+                Pos2::new(-100.0 - idx as f32, -100.0),
+                screen.max,
+            );
+            shapes.push(egui::epaint::ClippedShape::new(
+                tag_rect,
+                Shape::Text(egui::epaint::TextShape::new(
+                    Pos2::ZERO,
+                    galley,
+                    p.foreground_extra_muted,
+                )),
+            ));
+        }
+        for prim in ctx.tessellate(shapes, ppp) {
+            if let egui::epaint::Primitive::Mesh(pm) = prim.primitive {
+                let idx = (-100.0 - prim.clip_rect.min.x).round() as isize;
+                if let Some(slot) = usize::try_from(idx).ok().and_then(|i| glyphs.get_mut(i)) {
+                    slot.mesh.append(pm);
+                }
+            }
+        }
+        let mut ascii_map = [u8::MAX; 128];
+        let mut mu_idx = u8::MAX;
+        for (idx, g) in glyphs.iter().enumerate() {
+            if (g.ch as u32) < 128 {
+                ascii_map[g.ch as usize] = idx as u8;
+            } else if g.ch == 'µ' {
+                mu_idx = idx as u8;
+            }
+        }
+        *guard = Some(HudBank {
+            key: bank_key,
+            row_h,
+            digit_mid: glyphs[0].mesh.calc_bounds().center().y,
+            glyphs,
+            ascii_map,
+            mu_idx,
+            pills: Vec::with_capacity(8),
+            last_patch: HudPatchState::default(),
+            last_mesh: None,
+        });
+    }
+    guard.as_mut().unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_hud_mesh_into(
+    bank: &mut HudBank,
+    ctx: &egui::Context,
+    p: Palette,
+    screen: Rect,
+    ppp: f32,
+    label: &str,
+    display_key: u64,
+    patch: &mut HudPatchState,
+    dst: &mut Mesh,
+) -> Rect {
+    let bytes = label.as_bytes();
+    // Ultra-fast bit-exact in-place digit patch when label length matches and every changed
+    // byte is a same-advance 4-vertex ASCII glyph (e.g. "812.3k" -> "812.4k").
+    if bytes.len() == patch.label_len as usize
+        && bytes.len() <= 48
+        && !dst.vertices.is_empty()
+        && patch.pill_rect.is_positive()
+    {
+        let mut can_patch = true;
+        let mut char_i = 0usize;
+        let mut bi = 0usize;
+        while bi < bytes.len() {
+            let b = bytes[bi];
+            let ob = patch.label_bytes[bi];
+            if b < 128 && ob < 128 {
+                if b != ob {
+                    let g_idx = bank.ascii_map[b as usize];
+                    let Some(g) = bank.glyphs.get(g_idx as usize) else {
+                        can_patch = false;
+                        break;
+                    };
+                    let v_off = patch.char_v_off[char_i];
+                    if v_off == u16::MAX
+                        || g.mesh.vertices.len() != 4
+                        || g.advance.to_bits() != patch.char_adv[char_i].to_bits()
+                        || (v_off as usize) + 4 > dst.vertices.len()
+                    {
+                        can_patch = false;
+                        break;
+                    }
+                }
+                bi += 1;
+                char_i += 1;
+            } else if b == ob {
+                let step = if b >= 0xF0 {
+                    4
+                } else if b >= 0xE0 {
+                    3
+                } else {
+                    2
+                };
+                if bi + step > bytes.len() || bytes[bi..bi + step] != patch.label_bytes[bi..bi + step] {
+                    can_patch = false;
+                    break;
+                }
+                bi += step;
+                char_i += 1;
+            } else {
+                can_patch = false;
+                break;
+            }
+        }
+        if can_patch {
+            let text_y0 = patch.text_y0;
+            let mut char_i = 0usize;
+            let mut bi = 0usize;
+            while bi < bytes.len() {
+                let b = bytes[bi];
+                if b < 128 {
+                    if b != patch.label_bytes[bi] {
+                        let g = &bank.glyphs[bank.ascii_map[b as usize] as usize];
+                        let v_off = patch.char_v_off[char_i] as usize;
+                        let dx = patch.char_dx[char_i];
+                        let target = &mut dst.vertices[v_off..v_off + 4];
+                        for (dst_v, src_v) in target.iter_mut().zip(&g.mesh.vertices) {
+                            let mut nv = *src_v;
+                            nv.pos.x += dx;
+                            nv.pos.y += text_y0;
+                            *dst_v = nv;
+                        }
+                        patch.label_bytes[bi] = b;
+                    }
+                    bi += 1;
+                    char_i += 1;
+                } else {
+                    let step = if b >= 0xF0 {
+                        4
+                    } else if b >= 0xE0 {
+                        3
+                    } else {
+                        2
+                    };
+                    bi += step;
+                    char_i += 1;
+                }
+            }
+            patch.display_key = display_key;
+            return patch.pill_rect;
+        }
+    }
+
+    let text_w: f32 = label
+        .chars()
+        .filter_map(|ch| bank.glyph_for(ch))
+        .map(|g| g.advance)
+        .sum();
+
+    let width_q = (text_w * 4.0).round() as u32;
+    let pill_idx = if let Some(idx) = bank.pills.iter().position(|(wq, _, _)| *wq == width_q) {
+        idx
+    } else {
+        let size = Vec2::new(text_w + 14.0, bank.row_h + 4.0);
+        let max = screen.max - Vec2::splat(INSET);
+        let pill_rect = Rect::from_min_max(max - size, max).round_to_pixels(ppp);
+        let prims = ctx.tessellate(
+            vec![egui::epaint::ClippedShape::new(
+                screen,
+                Shape::Rect(egui::epaint::RectShape::new(
+                    pill_rect,
+                    CornerRadius::same(5),
+                    p.surface1,
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                )),
+            )],
+            ppp,
+        );
+        let mut pill_mesh = Mesh::default();
+        for prim in prims {
+            if let egui::epaint::Primitive::Mesh(pm) = prim.primitive {
+                pill_mesh.append(pm);
+            }
+        }
+        if bank.pills.len() >= 16 {
+            bank.pills.clear();
+        }
+        bank.pills.push((width_q, pill_rect, pill_mesh));
+        bank.pills.len() - 1
+    };
+
+    let (_, pill_rect, ref pill_mesh) = bank.pills[pill_idx];
+    let text_x0 = (pill_rect.left() + 7.0).round_to_pixels(ppp);
+    let text_y0 = (pill_rect.center().y - bank.digit_mid).round_to_pixels(ppp);
+
+    dst.texture_id = pill_mesh.texture_id;
+    dst.vertices.clear();
+    dst.indices.clear();
+    dst.vertices.extend_from_slice(&pill_mesh.vertices);
+    dst.indices.extend_from_slice(&pill_mesh.indices);
+    dst.reserve_vertices(label.len() * 4);
+    dst.reserve_triangles(label.len() * 2);
+    let mut cursor_x = text_x0;
+    let mut char_i = 0usize;
+    for ch in label.chars() {
+        if let Some(g) = bank.glyph_for(ch) {
+            let dx = (cursor_x * ppp).round() / ppp;
+            if char_i < 48 {
+                patch.char_dx[char_i] = dx;
+                patch.char_adv[char_i] = g.advance;
+            }
+            if !g.mesh.is_empty() {
+                let base = dst.vertices.len() as u32;
+                if char_i < 48 {
+                    patch.char_v_off[char_i] = base.min(u16::MAX as u32) as u16;
+                }
+                for &idx in &g.mesh.indices {
+                    dst.indices.push(idx + base);
+                }
+                for v in &g.mesh.vertices {
+                    let mut nv = *v;
+                    nv.pos.x += dx;
+                    nv.pos.y += text_y0;
+                    dst.vertices.push(nv);
+                }
+            } else if char_i < 48 {
+                patch.char_v_off[char_i] = u16::MAX;
+            }
+            cursor_x += g.advance;
+            char_i += 1;
+        }
+    }
+    patch.display_key = display_key;
+    patch.pill_rect = pill_rect;
+    patch.text_y0 = text_y0;
+    let copy_len = bytes.len().min(48);
+    patch.label_len = copy_len as u8;
+    patch.label_bytes[..copy_len].copy_from_slice(&bytes[..copy_len]);
+    pill_rect
+}
+
+/// Where the counter stands, and its pre-tessellated `Shape::Mesh`. Pre-baked monospace glyph quads
+/// let even frame-by-frame changes skip HarfBuzz shaping and `ctx.tessellate`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_fast_hud_shape(
+    ctx: &egui::Context,
+    p: Palette,
+    ema_us: f32,
+    fps: f64,
+    screen: Rect,
+    ppp_bits: u32,
+    atlas_bits: u32,
+) -> (Rect, Shape) {
+    let display_key = hud_display_key(ema_us, fps);
+    let ppp = f32::from_bits(ppp_bits);
+
+    HUD_BANK.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let bank = ensure_hud_bank(&mut guard, ctx, p, screen, ppp_bits, atlas_bits);
+
+        // Ultra-fast path: identical formatted digits as previous frame (~10 ns, zero formatting).
+        if bank.last_patch.display_key == display_key
+            && let Some(mesh) = &bank.last_mesh
+        {
+            return (bank.last_patch.pill_rect, Shape::Mesh(std::sync::Arc::clone(mesh)));
+        }
+
+        let mut buf = [0u8; 48];
+        let label = format_hud_label(&mut buf, ema_us, fps);
+        let mut patch = bank.last_patch.clone();
+        let mut arc = bank
+            .last_mesh
+            .take()
+            .unwrap_or_else(|| std::sync::Arc::new(Mesh::default()));
+        let mesh_mut = std::sync::Arc::make_mut(&mut arc);
+        let pill_rect = fill_hud_mesh_into(
+            bank,
+            ctx,
+            p,
+            screen,
+            ppp,
+            label,
+            display_key,
+            &mut patch,
+            mesh_mut,
+        );
+        bank.last_patch = patch;
+        bank.last_mesh = Some(std::sync::Arc::clone(&arc));
+        (pill_rect, Shape::Mesh(arc))
+    })
+}
+
+/// Updates `dst_mesh` in-place when the displayed HUD digits change (zero allocations once warmed).
+#[allow(clippy::too_many_arguments)]
+pub fn update_hud_mesh_in_place(
+    ctx: &egui::Context,
+    p: Palette,
+    ema_us: f32,
+    fps: f64,
+    screen: Rect,
+    ppp_bits: u32,
+    atlas_bits: u32,
+    patch: &mut HudPatchState,
+    dst_mesh: &mut Mesh,
+) -> Rect {
+    let display_key = hud_display_key(ema_us, fps);
+    if patch.display_key == display_key && !dst_mesh.is_empty() && patch.pill_rect.is_positive() {
+        return patch.pill_rect;
+    }
+    let ppp = f32::from_bits(ppp_bits);
+
+    HUD_BANK.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let bank = ensure_hud_bank(&mut guard, ctx, p, screen, ppp_bits, atlas_bits);
+        let mut buf = [0u8; 48];
+        let label = format_hud_label(&mut buf, ema_us, fps);
+        fill_hud_mesh_into(
+            bank,
+            ctx,
+            p,
+            screen,
+            ppp,
+            label,
+            display_key,
+            patch,
+            dst_mesh,
+        )
+    })
+}
+
+pub fn show_frame_counter(ctx: &egui::Context, state: &AppState) {
+    if !state.frame_stats.show_hud {
+        return;
+    }
+    let p = state.palette;
+    let ema_us = state.frame_stats.ema_cpu_us as f32;
+    let fps = state.frame_stats.theoretical_fps();
+
+    let screen = ctx.viewport_rect();
+    let (ppp_bits, atlas_bits) = crate::ui::widgets::frame_render_metrics(ctx);
+    let (rect, shape) = build_fast_hud_shape(ctx, p, ema_us, fps, screen, ppp_bits, atlas_bits);
+    let layer = crate::render_cache::hud_layer_id();
+    ctx.graphics_mut(|g| {
+        g.entry(layer).add(screen, shape);
+    });
+    if ctx.pointer_hover_pos().is_none_or(|pos| !rect.contains(pos)) {
+        return;
+    }
+
+    let counter = egui::Area::new(layer.id)
+        .order(layer.order)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| ui.allocate_exact_size(rect.size(), Sense::hover()))
+        .response;
+    // An overlay opened from the keyboard can cover the counter the pointer still rests on.
+    if counter.contains_pointer() {
+        let mut details = egui::Tooltip::for_enabled(&counter);
+        details.popup = details.popup.align(egui::RectAlign::TOP_END);
+        details.show(|ui| show_details(ui, state));
+    }
+}
+
+#[inline]
+fn push_bytes(buf: &mut [u8; 48], len: &mut usize, src: &[u8]) {
+    let n = src.len().min(buf.len() - *len);
+    buf[*len..*len + n].copy_from_slice(&src[..n]);
+    *len += n;
+}
+
+#[inline]
+fn push_u64(buf: &mut [u8; 48], len: &mut usize, mut n: u64) {
+    let mut tmp = [0u8; 20];
+    let mut i = tmp.len();
+    loop {
+        i -= 1;
+        tmp[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    push_bytes(buf, len, &tmp[i..]);
+}
+
+fn format_hud_label(buf: &mut [u8; 48], ema_us: f32, fps: f64) -> &str {
+    let mut len = 0usize;
+    if ema_us < 999.5 {
+        let us = ema_us.round().max(0.0) as u64;
+        push_u64(buf, &mut len, us);
+        push_bytes(buf, &mut len, " µs, up to ".as_bytes());
+    } else {
+        let centi_ms = (ema_us / 10.0).round().max(0.0) as u64;
+        push_u64(buf, &mut len, centi_ms / 100);
+        let frac = centi_ms % 100;
+        push_bytes(
+            buf,
+            &mut len,
+            &[b'.', b'0' + (frac / 10) as u8, b'0' + (frac % 10) as u8],
+        );
+        push_bytes(buf, &mut len, b" ms, up to ");
+    }
+    if fps >= 1_000.0 {
+        let tenths_k = (fps / 100.0).round().max(0.0) as u64;
+        push_u64(buf, &mut len, tenths_k / 10);
+        push_bytes(buf, &mut len, &[b'.', b'0' + (tenths_k % 10) as u8]);
+        push_bytes(buf, &mut len, b"k fps");
+    } else {
+        push_u64(buf, &mut len, fps.round().max(0.0) as u64);
+        push_bytes(buf, &mut len, b" fps");
+    }
+    std::str::from_utf8(&buf[..len]).unwrap_or("")
+}
+
+fn show_details(ui: &mut Ui, state: &AppState) {
+    ui.ctx().request_repaint_after(REFRESH);
+    let (p, stats) = (&state.palette, &state.frame_stats);
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            let column = ui_px(COLUMN);
+            let width = column * 2.0 + GAP;
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::new(GAP, 8.0);
+
+            let frames = format!("last {FRAMES} frames");
+            for (title, time) in [
+                ("Layout", (|f| f.layout_us) as fn(&Frame) -> f32),
+                ("Render", Frame::render_us),
+            ] {
+                Graph {
+                    title,
+                    span: &frames,
+                    slots: FRAMES,
+                    values: stats.frames.iter().map(time).collect(),
+                    cut_spikes: true,
+                    format: time_text,
+                }
+                .show(ui, p, width);
+            }
+            let seconds = format!("last {SECONDS} s");
+            ui.horizontal(|ui| {
+                Graph {
+                    title: "Frames per second",
+                    span: &seconds,
+                    slots: SECONDS,
+                    values: stats.seconds.iter().map(|s| s.frames as f32).collect(),
+                    cut_spikes: false,
+                    format: |n| format!("{n:.0}"),
+                }
+                .show(ui, p, column);
+                Graph {
+                    title: "CPU, of one core",
+                    span: &seconds,
+                    slots: SECONDS,
+                    values: stats.seconds.iter().filter_map(|s| s.cpu).collect(),
+                    cut_spikes: false,
+                    format: |n| format!("{n:.1}%"),
+                }
+                .show(ui, p, column);
+            });
+
+            hairline(ui, p);
+            show_percentiles(ui, p, stats, width);
+            if ui.ctx().viewport_rect().height() >= ui_px(FULL_HEIGHT) {
+                hairline(ui, p);
+                show_facts(ui, state, column);
+            }
+        });
+}
+
+/// A line of one measure over time, the newest value on the right.
+struct Graph<'a> {
+    title: &'a str,
+    /// What a full graph covers.
+    span: &'a str,
+    /// How many values fill the width.
+    slots: usize,
+    values: Vec<f32>,
+    /// Whether rare large values may leave the plot, so that the others keep their detail.
+    cut_spikes: bool,
+    format: fn(f32) -> String,
+}
+
+impl Graph<'_> {
+    fn show(self, ui: &mut Ui, p: &Palette, width: f32) {
+        let (head, foot, plot) = (ui_px(ROW), ui_px(13.0), 34.0);
+        let size = Vec2::new(width, head + plot + foot);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let [_, usual, _, largest] = percentiles(self.values.iter().copied());
+        let top = if self.cut_spikes {
+            largest.min(usual * 3.0)
+        } else {
+            largest
+        };
+        let latest = self.values.last().map(|v| (self.format)(*v));
+
+        let y = rect.top() + head * 0.5 - 1.0;
+        let title = ui_font(Weight::Medium, 11.0);
+        text(
+            ui,
+            rect.left(),
+            y,
+            Align2::LEFT_CENTER,
+            self.title,
+            title,
+            p.foreground,
+        );
+        let latest = latest.as_deref().unwrap_or("No data");
+        text(
+            ui,
+            rect.right(),
+            y,
+            Align2::RIGHT_CENTER,
+            latest,
+            ui_mono(11.0),
+            p.foreground,
+        );
+
+        let plot = Rect::from_x_y_ranges(rect.x_range(), rect.top() + head..=rect.bottom() - foot);
+        let border = Stroke::new(1.0, p.border);
+        ui.painter().hline(plot.x_range(), plot.top(), border);
+        ui.painter().hline(plot.x_range(), plot.bottom(), border);
+        let points = graph_points(plot, self.slots, &self.values, top);
+        ui.painter().add(area_under(
+            &points,
+            plot.bottom(),
+            p.accent_bright.gamma_multiply(0.14),
+        ));
+        ui.painter()
+            .add(Shape::line(points, Stroke::new(1.25, p.accent_bright)));
+
+        let y = rect.bottom() - foot * 0.5 - 1.0;
+        let small = ui_font(Weight::Regular, 10.0);
+        let quiet = p.foreground_extra_muted;
+        text(
+            ui,
+            rect.left(),
+            y,
+            Align2::LEFT_CENTER,
+            self.span,
+            small.clone(),
+            quiet,
+        );
+        let mut scale = format!("max {}", (self.format)(largest));
+        if top < largest {
+            scale = format!("top {}, {scale}", (self.format)(top));
+        }
+        text(
+            ui,
+            rect.right(),
+            y,
+            Align2::RIGHT_CENTER,
+            &scale,
+            small,
+            quiet,
+        );
+    }
+}
+
+/// Where `values` go in `plot`, which has room for `slots` of them and ends at the value `top`.
+fn graph_points(plot: Rect, slots: usize, values: &[f32], top: f32) -> Vec<Pos2> {
+    let step = plot.width() / (slots.max(2) - 1) as f32;
+    let share = |v: f32| if top > 0.0 { (v / top).min(1.0) } else { 0.0 };
+    let newest_first = values.iter().rev().take(slots).enumerate();
+    newest_first
+        .map(|(age, v)| {
+            let x = plot.right() - age as f32 * step;
+            Pos2::new(x, plot.bottom() - share(*v) * plot.height())
+        })
+        .collect()
+}
+
+fn area_under(points: &[Pos2], bottom: f32, color: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    for (i, point) in (0u32..).zip(points) {
+        mesh.colored_vertex(*point, color);
+        mesh.colored_vertex(Pos2::new(point.x, bottom), color);
+        if i > 0 {
+            let at = i * 2;
+            mesh.add_triangle(at - 2, at - 1, at);
+            mesh.add_triangle(at - 1, at, at + 1);
+        }
+    }
+    mesh
+}
+
+fn show_percentiles(ui: &mut Ui, p: &Palette, stats: &FrameStats, width: f32) {
+    let row = ui_px(ROW);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row * 4.0), Sense::hover());
+    let cell = width / 5.0;
+    let right = |column: usize| rect.left() + cell * (column + 2) as f32;
+    let small = ui_font(Weight::Regular, 11.0);
+
+    let y = rect.top() + row * 0.5;
+    let quiet = p.foreground_extra_muted;
+    text(
+        ui,
+        rect.left(),
+        y,
+        Align2::LEFT_CENTER,
+        "CPU time",
+        small.clone(),
+        quiet,
+    );
+    for (i, name) in ["Median", "95%", "99%", "Max"].into_iter().enumerate() {
+        text(
+            ui,
+            right(i),
+            y,
+            Align2::RIGHT_CENTER,
+            name,
+            small.clone(),
+            quiet,
+        );
+    }
+    type Time = fn(&Frame) -> f32;
+    let rows: [(&str, Time); 3] = [
+        ("Layout", |f| f.layout_us),
+        ("Render", Frame::render_us),
+        ("Whole frame", |f| f.total_us),
+    ];
+    for (i, (name, time)) in rows.into_iter().enumerate() {
+        let y = y + row * (i + 1) as f32;
+        text(
+            ui,
+            rect.left(),
+            y,
+            Align2::LEFT_CENTER,
+            name,
+            small.clone(),
+            p.foreground_muted,
+        );
+        let values = percentiles(stats.frames.iter().map(time));
+        for (i, value) in values.into_iter().enumerate() {
+            let value = time_text(value);
+            text(
+                ui,
+                right(i),
+                y,
+                Align2::RIGHT_CENTER,
+                &value,
+                ui_mono(11.0),
+                p.foreground,
+            );
+        }
+    }
+}
+
+fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
+    let (p, stats, ctx) = (&state.palette, &state.frame_stats, ui.ctx().clone());
+    let slow = stats.frames.iter().filter(|f| f.total_us > SLOW_US).count();
+    let layers: Vec<_> = ctx.memory(|m| m.layer_ids().collect());
+    let shapes: usize = ctx.graphics(|g| {
+        let lists = layers.iter().filter_map(|layer| g.get(*layer));
+        lists.map(|list| list.all_entries().len()).sum()
+    });
+    let texts = ctx.fonts(|f| f.num_galleys_in_cache());
+    let scale = ctx.pixels_per_point();
+    let window = ctx.viewport_rect().size() * scale;
+    let (textures, texture_bytes) = {
+        let manager = ctx.tex_manager();
+        let manager = manager.read();
+        let bytes: usize = manager.allocated().map(|(_, meta)| meta.bytes_used()).sum();
+        (manager.num_allocated(), bytes as u64)
+    };
+    let usage = perf::process_usage();
+    let known = |value: Option<String>| value.unwrap_or_else(|| "Unknown".into());
+    let ping = match (&state.connection, state.rtt_ms) {
+        (ConnectionState::Connected(_), Some(ms)) => format!("{ms} ms"),
+        (ConnectionState::Connected(_), None) => "Unknown".into(),
+        _ => "Offline".into(),
+    };
+    let running = state.start_instant.elapsed().as_secs();
+    let facts = [
+        ("Frames drawn", stats.frames_drawn.to_string()),
+        ("Memory", known(usage.map(|u| format_file_size(u.memory)))),
+        ("Extra passes", stats.extra_passes.to_string()),
+        ("Threads", known(usage.map(|u| u.threads.to_string()))),
+        ("Over 16.7 ms", format!("{slow} of {}", stats.frames.len())),
+        (
+            "CPU time",
+            known(perf::cpu_time().map(|s| format!("{s:.1} s"))),
+        ),
+        ("Shapes", shapes.to_string()),
+        ("Running for", duration_text(running)),
+        ("Cached texts", texts.to_string()),
+        (
+            "Textures",
+            format!("{textures}, {}", format_file_size(texture_bytes)),
+        ),
+        (
+            "Pixels",
+            format!("{:.0}×{:.0} at {scale}x", window.x, window.y),
+        ),
+        ("Daemon ping", ping),
+    ];
+
+    let row = ui_px(ROW);
+    let width = column * 2.0 + GAP;
+    let rows = facts.len().div_ceil(2) + usize::from(stats.gpu.is_some());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row * rows as f32), Sense::hover());
+    let label = |x: f32, y: f32, name: &str| {
+        let font = ui_font(Weight::Regular, 11.0);
+        text(
+            ui,
+            x,
+            y,
+            Align2::LEFT_CENTER,
+            name,
+            font,
+            p.foreground_muted,
+        );
+    };
+    for (i, (name, value)) in facts.iter().enumerate() {
+        let x = rect.left() + (column + GAP) * (i % 2) as f32;
+        let y = rect.top() + row * ((i / 2) as f32 + 0.5);
+        label(x, y, name);
+        text(
+            ui,
+            x + column,
+            y,
+            Align2::RIGHT_CENTER,
+            value,
+            ui_mono(11.0),
+            p.foreground,
+        );
+    }
+    if let Some(gpu) = &stats.gpu {
+        let y = rect.bottom() - row * 0.5;
+        label(rect.left(), y, "Graphics");
+        let room = width - ui_px(72.0);
+        let galley = truncated_galley(ui.painter(), gpu, ui_mono(11.0), p.foreground, room);
+        let at = Pos2::new(rect.right() - galley.size().x, row_galley_top(ui.painter(), y, &galley));
+        ui.painter().galley(at, galley, p.foreground);
+    }
+}
+
+fn text(ui: &Ui, x: f32, y: f32, align: Align2, text: &str, font: egui::FontId, color: Color32) {
+    paint_cached_text(ui.painter(), Pos2::new(x, y), align, text, font, color);
+}
+
+/// `820 µs` or `3.14 ms`.
+fn time_text(us: f32) -> String {
+    if us < 999.5 {
+        format!("{us:.0} µs")
+    } else {
+        format!("{:.2} ms", us / 1000.0)
+    }
+}
+
+/// `42 s`, `5 min 3 s` or `2 h 14 min`.
+fn duration_text(seconds: u64) -> String {
+    let (minutes, hours) = (seconds / 60, seconds / 3600);
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds} s"),
+        (0, _) => format!("{minutes} min {} s", seconds % 60),
+        _ => format!("{hours} h {} min", minutes % 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeKind, contrast};
+
+    #[test]
+    fn a_graph_ends_with_the_newest_value_and_fits_its_plot() {
+        let plot = Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(110.0, 60.0));
+        let points = graph_points(plot, 5, &[4.0, 0.0, 2.0], 4.0);
+        assert_eq!(
+            points,
+            [
+                Pos2::new(110.0, 40.0),
+                Pos2::new(85.0, 60.0),
+                Pos2::new(60.0, 20.0)
+            ]
+        );
+        // A spike stops at the top.
+        assert_eq!(graph_points(plot, 5, &[9.0], 4.0), [Pos2::new(110.0, 20.0)]);
+        // An idle app has nothing to scale by.
+        assert_eq!(graph_points(plot, 5, &[0.0], 0.0), [Pos2::new(110.0, 60.0)]);
+        assert!(graph_points(plot, 5, &[], 0.0).is_empty());
+    }
+
+    #[test]
+    fn times_and_durations_read_short() {
+        assert_eq!(time_text(181.6), "182 µs");
+        assert_eq!(time_text(999.7), "1.00 ms");
+        assert_eq!(duration_text(42), "42 s");
+        assert_eq!(duration_text(303), "5 min 3 s");
+        assert_eq!(duration_text(8070), "2 h 14 min");
+    }
+
+    #[test]
+    fn digits_stand_in_the_middle_of_the_counter_at_every_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+            ctx.set_pixels_per_point(scale);
+            for _ in 0..2 {
+                ctx.run_ui(Default::default(), |_| {}).drop_without_applying_deltas();
+            }
+            let p = Palette::for_theme(ThemeKind::Light);
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+            let (rect, shape) =
+                build_fast_hud_shape(&ctx, p, 6110.0, 164.0, screen, scale.to_bits(), 0);
+            let Shape::Mesh(mesh) = shape else { panic!("{shape:?}") };
+            let mut text = mesh.vertices.iter().filter(|v| v.uv != egui::epaint::WHITE_UV);
+            let mut digit = Rect::NOTHING;
+            text.by_ref().take(4).for_each(|v| digit.extend_with(v.pos));
+            let off = (digit.center().y - rect.center().y).abs() * scale;
+            assert!(off <= 0.51, "{off} pixels at {scale}: {digit:?} in {rect:?}");
+            assert!(text.all(|v| rect.contains(v.pos)), "{scale}: text leaves {rect:?}");
+        }
+    }
+
+    #[test]
+    fn in_place_hud_digit_patch_is_bit_exact() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        for scale in [1.0f32, 1.5] {
+            ctx.set_pixels_per_point(scale);
+            for _ in 0..2 {
+                ctx.run_ui(Default::default(), |_| {}).drop_without_applying_deltas();
+            }
+            let p = Palette::for_theme(ThemeKind::PaseoDark);
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+            let mut patch = HudPatchState::default();
+            let mut patched_mesh = Mesh::default();
+            let pairs = [
+                (1.0f32, 812_300.0f64),
+                (1.0, 812_400.0),
+                (0.4, 2_000_000.0),
+                (182.0, 5_494.5),
+                (6110.0, 163.7),
+                (6120.0, 163.4),
+            ];
+            for (ema_us, fps) in pairs {
+                let r_patched = update_hud_mesh_in_place(
+                    &ctx,
+                    p,
+                    ema_us,
+                    fps,
+                    screen,
+                    scale.to_bits(),
+                    0,
+                    &mut patch,
+                    &mut patched_mesh,
+                );
+                let mut fresh_patch = HudPatchState::default();
+                let mut fresh_mesh = Mesh::default();
+                let r_fresh = update_hud_mesh_in_place(
+                    &ctx,
+                    p,
+                    ema_us,
+                    fps,
+                    screen,
+                    scale.to_bits(),
+                    0,
+                    &mut fresh_patch,
+                    &mut fresh_mesh,
+                );
+                assert_eq!(r_patched, r_fresh);
+                assert_eq!(patched_mesh.texture_id, fresh_mesh.texture_id);
+                assert_eq!(patched_mesh.indices, fresh_mesh.indices);
+                assert_eq!(patched_mesh.vertices, fresh_mesh.vertices);
+            }
+        }
+    }
+
+    #[test]
+    fn graph_lines_show_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let ratio = contrast(p.accent_bright, p.surface1);
+            assert!(ratio >= 3.0, "{kind:?}: {ratio}");
+        }
+    }
+}

@@ -1,0 +1,1063 @@
+//! What to clean up, from processes, disk space, systemd units and scratch files. An agent can be
+//! asked to do it with a prepared prompt, which is shown before it is sent.
+
+use crate::clipboard::write_clipboard_text;
+use crate::config::SendBehavior;
+use crate::folder_sizes::{FolderSize, workspace_folders};
+use crate::icons::Icon;
+use crate::processes::{Owner, ProcessInfo};
+use crate::scratch::{self, Listing};
+use crate::state::{AgentEntry, AppState, home_relative, plural};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::plugins::list_card;
+use crate::ui::processes::{
+    Action, ProcessView, end_button, format_cpu, format_memory, paint_name,
+};
+use crate::ui::units::project_label;
+use crate::ui::widgets::{
+    ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, empty_state, growing_field, hairline,
+    hover_fill, mark_copied, muted, notice, paint_cached_text, paint_icon, text_tooltip,
+};
+use crate::units::{Unit, UnitState};
+use egui::{Align2, CornerRadius, Key, Pos2, RichText, Sense, Stroke, Ui, Vec2};
+use fastframe_fonts::Weight;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+const ROW_H: f32 = 36.0;
+const ACTION_W: f32 = 36.0;
+/// Space for two buttons, or for the question that replaces them.
+const BUTTONS_W: f32 = 76.0;
+const MAX_PROMPT_PATHS: usize = 15;
+
+const MIB: u64 = 1_048_576;
+const GIB: u64 = 1024 * MIB;
+
+/// Thresholds chosen to surface real waste without nagging on normal activity.
+const IDLE_AGENT_CPU: f32 = 50.0;
+const IDLE_AGENT_MEM: u64 = 512 * MIB;
+const RUNAWAY_MEM_MIN: u64 = 4 * GIB;
+const ARCHIVED_SCRATCH_MIN: u64 = MIB;
+const UNLINKED_SCRATCH_MIN: u64 = 50 * MIB;
+const ACTIVE_SCRATCH_MIN: u64 = 500 * MIB;
+const LARGE_FOLDER_MIN: u64 = 10 * GIB;
+const MAX_LARGE_FOLDERS: usize = 5;
+
+/// A prepared prompt that waits to be sent to an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingCleanupPrompt {
+    pub agent_id: String,
+    pub agent_title: String,
+    pub project_label: String,
+    pub agent_running: bool,
+    pub warning: String,
+    pub prompt: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Severity {
+    High,
+    Medium,
+    Low,
+}
+
+impl Severity {
+    fn tone(self) -> Option<Tone> {
+        match self {
+            Self::High => Some(Tone::Danger),
+            Self::Medium => Some(Tone::Warning),
+            Self::Low => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ClickAction {
+    OpenAgent(String),
+    SwitchTab { view: ProcessView, filter: String },
+}
+
+#[derive(Clone, Debug)]
+enum TrailingAction {
+    EndProcess {
+        pid: u32,
+        started: u64,
+        name: String,
+        has_children: bool,
+    },
+    CopyPath {
+        path: String,
+        tip: &'static str,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Suggestion {
+    key: String,
+    severity: Severity,
+    /// Higher impact sorts earlier within the same severity.
+    impact: u64,
+    icon: Icon,
+    title: String,
+    detail: String,
+    figure: String,
+    tooltip: String,
+    click: ClickAction,
+    trailing: Option<TrailingAction>,
+    cleanup: Option<PendingCleanupPrompt>,
+}
+
+/// Computes root-level process trees (total CPU, memory, and descendant count) for every root PID
+/// in `processes`.
+struct RootTree<'a> {
+    root: &'a ProcessInfo,
+    cpu: f32,
+    memory: u64,
+    children: usize,
+}
+
+fn process_root_trees<'a>(processes: &'a [ProcessInfo]) -> Vec<RootTree<'a>> {
+    let pids: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+    let mut by_parent: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
+    let mut roots: Vec<&ProcessInfo> = Vec::new();
+
+    for p in processes {
+        if pids.contains(&p.parent) && p.parent != p.pid {
+            by_parent.entry(p.parent).or_default().push(p);
+        } else {
+            roots.push(p);
+        }
+    }
+
+    fn sum_tree(
+        proc: &ProcessInfo,
+        by_parent: &HashMap<u32, Vec<&ProcessInfo>>,
+        depth: usize,
+    ) -> (f32, u64, usize) {
+        let mut cpu = proc.cpu;
+        let mut memory = proc.memory;
+        let mut descendants = 0usize;
+        if depth < 64
+            && let Some(kids) = by_parent.get(&proc.pid)
+        {
+            for &kid in kids {
+                let (c, m, d) = sum_tree(kid, by_parent, depth + 1);
+                cpu += c;
+                memory += m;
+                descendants += 1 + d;
+            }
+        }
+        (cpu, memory, descendants)
+    }
+
+    roots
+        .into_iter()
+        .map(|root| {
+            let (cpu, memory, children) = sum_tree(root, &by_parent, 0);
+            RootTree { root, cpu, memory, children }
+        })
+        .collect()
+}
+
+fn format_cpu_mem(cpu: f32, memory: u64) -> String {
+    let mut parts = Vec::with_capacity(2);
+    if cpu >= 1.0 {
+        parts.push(format_cpu(cpu));
+    }
+    if memory >= MIB {
+        parts.push(format_memory(memory));
+    }
+    if parts.is_empty() {
+        format_memory(memory)
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// The most recently active agent working under `folder`, if any.
+fn latest_agent_for_folder<'a>(state: &'a AppState, folder: &str) -> Option<&'a AgentEntry> {
+    let folder = folder.trim_end_matches('/');
+    if folder.is_empty() {
+        return None;
+    }
+    state
+        .agents
+        .values()
+        .filter(|a| Path::new(&a.snapshot.cwd).starts_with(folder))
+        .max_by_key(|a| (a.updated_secs, &a.snapshot.id))
+}
+
+fn make_prompt_offer(
+    entry: &AgentEntry,
+    warning: String,
+    prompt: String,
+) -> PendingCleanupPrompt {
+    PendingCleanupPrompt {
+        agent_id: entry.snapshot.id.clone(),
+        agent_title: entry.snapshot.display_title().to_owned(),
+        project_label: entry.project_label.clone(),
+        agent_running: entry.snapshot.is_running(),
+        warning,
+        prompt,
+    }
+}
+
+fn scratch_cleanup_prompt(listing: &Listing, group: &scratch::Group, label: &str) -> String {
+    let total = format_memory(group.bytes);
+    let count = group.entries.len();
+    let mut lines = vec![format!(
+        "Please review and clean up old or unneeded scratch files for {label} ({}, {total} total).",
+        plural(count, "item")
+    )];
+    lines.push("Largest items found:".into());
+    for &idx in group.entries.iter().take(MAX_PROMPT_PATHS) {
+        let e = &listing.entries[idx];
+        let size = e.bytes.map_or_else(|| "unknown size".into(), format_memory);
+        lines.push(format!("- {} ({size})", e.path));
+    }
+    if count > MAX_PROMPT_PATHS {
+        lines.push(format!(
+            "- …and {} more",
+            plural(count - MAX_PROMPT_PATHS, "item")
+        ));
+    }
+    lines.push(
+        "Remove only files or directories that are no longer needed, and leave anything currently in use intact. Report what you removed and how much space was freed."
+            .into(),
+    );
+    lines.join("\n")
+}
+
+fn folder_cleanup_prompt(folder: &str, bytes: u64) -> String {
+    format!(
+        "This workspace folder ({folder}) is currently using {} on disk (including any linked git worktrees).\n\
+Please inspect large build artifacts, caches, old `.scratch` files, and stale linked git worktrees here, and safely clean up anything that is no longer needed without deleting uncommitted source changes. Report what was removed and how much disk space was reclaimed.",
+        format_memory(bytes)
+    )
+}
+
+fn unit_cleanup_prompt(unit: &Unit) -> String {
+    let Unit { name, folder, .. } = unit;
+    let (file, state) = (unit.file.display(), unit.state.label().to_lowercase());
+    if unit.gone {
+        format!(
+            "The systemd unit `{name}` ({state}) refers to `{folder}`, which no longer exists. Its file is `{file}`.\n\
+Check whether it is an obsolete leftover. If so, stop, disable and remove it."
+        )
+    } else if unit.state == UnitState::Missing {
+        format!(
+            "The systemd unit `{name}` has no unit file. Only `{file}` is left of it.\n\
+Check whether it is still needed. If so, restore the unit file, otherwise remove what is left."
+        )
+    } else {
+        format!(
+            "The state of the systemd unit `{name}` is \"{state}\". Its file is `{file}`.\n\
+Read its status and logs, then fix it, or stop, disable and remove it if it is no longer needed."
+        )
+    }
+}
+
+fn idle_process_cleanup_prompt(name: &str, pid: u32, figure: &str) -> String {
+    format!(
+        "A process started in this session (`{name}`, PID {pid}) is still running and using {figure} while this agent is idle.\n\
+Please check whether this process is still needed, and cleanly stop it if it is a leftover."
+    )
+}
+
+fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
+    let mut out = Vec::new();
+    let snapshot = &state.processes.snapshot;
+    let cores = snapshot.cores.max(1);
+    let runaway_cpu = (cores as f32 * 50.0).max(200.0);
+    let runaway_mem = (snapshot.total_memory / 4).max(RUNAWAY_MEM_MIN);
+
+    // 1. Process-based suggestions (leftover archived agents, idle agents still busy, runaways)
+    for tree in process_root_trees(&snapshot.processes) {
+        let p = tree.root;
+        if matches!(p.owner, Owner::Paseo) {
+            continue;
+        }
+        let agent_id = state.agent_of(&p.owner);
+        let figure = format_cpu_mem(tree.cpu, tree.memory);
+        let trailing = Some(TrailingAction::EndProcess {
+            pid: p.pid,
+            started: p.started,
+            name: p.name.clone(),
+            has_children: tree.children > 0,
+        });
+
+        if agent_id.is_none() {
+            let source = match &p.owner {
+                Owner::Agent { cwd: Some(cwd), .. } => {
+                    format!("an archived agent in {}", home_relative(Path::new(cwd)))
+                }
+                Owner::Agent { .. } => "an archived agent".to_owned(),
+                Owner::Terminal { .. } => "a closed terminal".to_owned(),
+                Owner::Script { name, .. } => format!("the script {name}"),
+                Owner::Paseo => continue,
+            };
+            let severity = if tree.cpu >= 100.0 || tree.memory >= GIB {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
+            let title = format!("Leftover process: {}", p.name);
+            let detail = format!("Started by {source}");
+            let tip = format!("{title}\n{detail}\nPID {}\nClick to show it in Running", p.pid);
+            out.push(Suggestion {
+                key: format!("leftover:{}:{}", p.pid, p.started),
+                severity,
+                impact: (tree.cpu.round() as u64) * 100 * MIB + tree.memory,
+                icon: Icon::Cpu,
+                title,
+                detail,
+                figure,
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Running,
+                    filter: p.pid.to_string(),
+                },
+                trailing,
+                cleanup: None,
+            });
+            continue;
+        }
+
+        let Some(aid) = agent_id else {
+            continue;
+        };
+        let Some(entry) = state.agents.get(aid) else {
+            continue;
+        };
+        let agent_title = entry.snapshot.display_title().to_owned();
+
+        if !entry.snapshot.is_running()
+            && (tree.cpu >= IDLE_AGENT_CPU || tree.memory >= IDLE_AGENT_MEM)
+        {
+            let severity = if tree.cpu >= runaway_cpu || tree.memory >= runaway_mem {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
+            let title = format!("Process of an idle agent: {}", p.name);
+            let detail = format!("Started by {agent_title}");
+            let tip = format!("{title}\n{detail}\nPID {}\nClick to open the agent", p.pid);
+            let cleanup = Some(make_prompt_offer(
+                entry,
+                "The agent may end this process.".into(),
+                idle_process_cleanup_prompt(&p.name, p.pid, &figure),
+            ));
+            out.push(Suggestion {
+                key: format!("idle:{}:{}:{}", aid, p.pid, p.started),
+                severity,
+                impact: (tree.cpu.round() as u64) * 100 * MIB + tree.memory,
+                icon: Icon::Cpu,
+                title,
+                detail,
+                figure,
+                tooltip: tip,
+                click: ClickAction::OpenAgent(aid.to_owned()),
+                trailing,
+                cleanup,
+            });
+        } else if tree.cpu >= runaway_cpu || tree.memory >= runaway_mem {
+            let title = format!("High resource use: {}", p.name);
+            let detail = format!("Started by {agent_title}");
+            let tip = format!("{title}\n{detail}\nPID {}\nClick to open the agent", p.pid);
+            out.push(Suggestion {
+                key: format!("runaway:{}:{}", p.pid, p.started),
+                severity: Severity::High,
+                impact: (tree.cpu.round() as u64) * 100 * MIB + tree.memory,
+                icon: Icon::TriangleAlert,
+                title,
+                detail,
+                figure,
+                tooltip: tip,
+                click: ClickAction::OpenAgent(aid.to_owned()),
+                trailing,
+                cleanup: None,
+            });
+        }
+    }
+
+    // 2. Systemd unit suggestions (failed, restarting, broken, missing, or pointing at gone folder)
+    if let Some(units) = state.units.list() {
+        for unit in units {
+            let broken_state = matches!(
+                unit.state,
+                UnitState::Failed | UnitState::Restarting | UnitState::Broken | UnitState::Missing
+            );
+            if !unit.gone && !broken_state {
+                continue;
+            }
+            let severity = match unit.state {
+                UnitState::Failed | UnitState::Restarting => Severity::High,
+                _ => Severity::Medium,
+            };
+            let label = project_label(state, &unit.project);
+            let folder_rel = home_relative(Path::new(&unit.folder));
+            let (title, detail) = if unit.gone {
+                (
+                    format!("Orphaned unit: {}", unit.name),
+                    format!("{folder_rel} no longer exists"),
+                )
+            } else {
+                let mut detail = label;
+                if !unit.description.is_empty() {
+                    detail = format!("{detail} · {}", unit.description);
+                }
+                (format!("Systemd unit: {}", unit.name), detail)
+            };
+            let mut figure = unit.state.label().to_owned();
+            if let Some(mem) = unit.memory.filter(|&m| m >= MIB) {
+                figure = format!("{figure} · {}", format_memory(mem));
+            }
+            let file_str = unit.file.to_string_lossy().into_owned();
+            let file = home_relative(&unit.file);
+            let tip = format!("{title}\n{detail}\n{file}\nClick to show it in Systemd units");
+            let target_agent = latest_agent_for_folder(state, &unit.folder)
+                .or_else(|| latest_agent_for_folder(state, &unit.project));
+            let cleanup = target_agent.map(|entry| {
+                make_prompt_offer(
+                    entry,
+                    "The agent may stop, disable or remove this unit.".into(),
+                    unit_cleanup_prompt(unit),
+                )
+            });
+            out.push(Suggestion {
+                key: format!("unit:{}:{}", unit.system, unit.name),
+                severity,
+                impact: unit
+                    .memory
+                    .unwrap_or(0)
+                    .saturating_add(if unit.gone { 10 * MIB } else { 0 }),
+                icon: if unit.gone {
+                    Icon::TriangleAlert
+                } else {
+                    Icon::Settings
+                },
+                title,
+                detail,
+                figure,
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Units,
+                    filter: unit.name.clone(),
+                },
+                trailing: Some(TrailingAction::CopyPath {
+                    path: file_str,
+                    tip: "Copy the path of the unit file",
+                }),
+                cleanup,
+            });
+        }
+    }
+
+    // 3. Scratch file suggestions (archived workspaces, large unlinked, large active scratch)
+    if let Some(listing) = state.scratch.listing() {
+        collect_scratch_suggestions(state, listing, &mut out);
+    }
+
+    // 4. Disk space pressure + largest workspace folders
+    if let Some(space) = snapshot.space
+        && space.total > 0
+    {
+        let used = space.total.saturating_sub(space.free);
+        let pct = (used as f64 / space.total as f64) * 100.0;
+        if pct >= 85.0 {
+            let severity = if pct >= 95.0 {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
+            let title = format!("Disk is {:.0}% full", pct);
+            let detail = format!("{} in total", format_memory(space.total));
+            let tip = format!("{title}\n{detail}\nClick to show the folders in Disk space");
+            out.push(Suggestion {
+                key: "disk-pressure".into(),
+                severity,
+                impact: used,
+                icon: Icon::TriangleAlert,
+                title,
+                detail,
+                figure: format!("{} free", format_memory(space.free)),
+                tooltip: tip,
+                click: ClickAction::SwitchTab {
+                    view: ProcessView::Folders,
+                    filter: String::new(),
+                },
+                trailing: None,
+                cleanup: None,
+            });
+        }
+    }
+
+    let mut large_folders: Vec<(u64, &AgentEntry, String)> = workspace_folders(&state.agents)
+        .into_iter()
+        .filter_map(|(folder, agents)| {
+            let FolderSize::Known(bytes) = state.folder_sizes.get(&folder) else {
+                return None;
+            };
+            if bytes < LARGE_FOLDER_MIN {
+                return None;
+            }
+            let agent = agents
+                .into_iter()
+                .max_by_key(|a| (a.updated_secs, &a.snapshot.id))?;
+            Some((bytes, agent, folder))
+        })
+        .collect();
+    large_folders.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.project_label.cmp(&b.1.project_label))
+    });
+    for (bytes, agent, folder) in large_folders.into_iter().take(MAX_LARGE_FOLDERS) {
+        let label = agent.project_label.clone();
+        let rel = home_relative(Path::new(&folder));
+        let title = format!("Large workspace: {label}");
+        let detail = rel.clone();
+        let figure = format_memory(bytes);
+        let tip = format!("{title}\n{rel}, with its git worktrees\nClick to show it in Disk space");
+        let cleanup = Some(make_prompt_offer(
+            agent,
+            "The agent may delete build output, caches, scratch files and old worktrees.".into(),
+            folder_cleanup_prompt(&folder, bytes),
+        ));
+        out.push(Suggestion {
+            key: format!("folder:{folder}"),
+            severity: Severity::Low,
+            impact: bytes,
+            icon: Icon::Folder,
+            title,
+            detail,
+            figure,
+            tooltip: tip,
+            click: ClickAction::SwitchTab {
+                view: ProcessView::Folders,
+                filter: label,
+            },
+            trailing: Some(TrailingAction::CopyPath {
+                path: folder,
+                tip: "Copy folder path",
+            }),
+            cleanup,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| b.impact.cmp(&a.impact))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    out
+}
+
+fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Vec<Suggestion>) {
+    let scratch_warning = "The agent may delete these files from /tmp and .scratch.";
+
+    for group in &listing.groups {
+        let count = group.entries.len();
+        if count == 0 {
+            continue;
+        }
+        match &group.owner {
+            scratch::Owner::Workspace(id) => {
+                let archived = !state.workspaces.contains_key(id)
+                    && listing.workspaces.get(id).is_some_and(|w| w.archived);
+                let title_name = state
+                    .workspaces
+                    .get(id)
+                    .map(|w| w.title_across_projects().to_owned())
+                    .or_else(|| listing.workspaces.get(id).map(|w| w.title.clone()))
+                    .unwrap_or_else(|| id.clone());
+                let target_agent = state
+                    .agent_for_workspace(id)
+                    .and_then(|aid| state.agents.get(&aid))
+                    .or_else(|| {
+                        listing
+                            .workspaces
+                            .get(id)
+                            .and_then(|w| latest_agent_for_folder(state, &w.cwd))
+                    });
+
+                if archived && group.bytes >= ARCHIVED_SCRATCH_MIN {
+                    let title = format!("Leftover scratch files: {title_name}");
+                    let detail = format!("{} of an archived workspace", plural(count, "item"));
+                    let figure = format_memory(group.bytes);
+                    let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
+                    let cleanup = target_agent.map(|entry| {
+                        make_prompt_offer(
+                            entry,
+                            scratch_warning.into(),
+                            scratch_cleanup_prompt(listing, group, &title_name),
+                        )
+                    });
+                    out.push(Suggestion {
+                        key: format!("scratch-archived:{id}"),
+                        severity: if group.bytes >= 100 * MIB {
+                            Severity::Medium
+                        } else {
+                            Severity::Low
+                        },
+                        impact: group.bytes,
+                        icon: Icon::Folder,
+                        title,
+                        detail,
+                        figure,
+                        tooltip: tip,
+                        click: ClickAction::SwitchTab {
+                            view: ProcessView::Scratch,
+                            filter: title_name,
+                        },
+                        trailing: None,
+                        cleanup,
+                    });
+                } else if !archived && group.bytes >= ACTIVE_SCRATCH_MIN {
+                    let title = format!("Large scratch files: {title_name}");
+                    let detail = format!("{} in /tmp and .scratch", plural(count, "item"));
+                    let figure = format_memory(group.bytes);
+                    let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
+                    let cleanup = target_agent.map(|entry| {
+                        make_prompt_offer(
+                            entry,
+                            scratch_warning.into(),
+                            scratch_cleanup_prompt(listing, group, &title_name),
+                        )
+                    });
+                    out.push(Suggestion {
+                        key: format!("scratch-large:{id}"),
+                        severity: Severity::Low,
+                        impact: group.bytes,
+                        icon: Icon::Folder,
+                        title,
+                        detail,
+                        figure,
+                        tooltip: tip,
+                        click: ClickAction::SwitchTab {
+                            view: ProcessView::Scratch,
+                            filter: title_name,
+                        },
+                        trailing: None,
+                        cleanup,
+                    });
+                }
+            }
+            scratch::Owner::Folder(folder) if group.bytes >= ACTIVE_SCRATCH_MIN => {
+                let label = project_label(state, folder);
+                let title = format!("Large scratch files: {label}");
+                let detail = format!(
+                    "{} in {}",
+                    plural(count, "item"),
+                    home_relative(Path::new(folder))
+                );
+                let figure = format_memory(group.bytes);
+                let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
+                let cleanup = latest_agent_for_folder(state, folder).map(|entry| {
+                    make_prompt_offer(
+                        entry,
+                        scratch_warning.into(),
+                        scratch_cleanup_prompt(listing, group, &label),
+                    )
+                });
+                out.push(Suggestion {
+                    key: format!("scratch-folder:{folder}"),
+                    severity: Severity::Low,
+                    impact: group.bytes,
+                    icon: Icon::Folder,
+                    title,
+                    detail,
+                    figure,
+                    tooltip: tip,
+                    click: ClickAction::SwitchTab {
+                        view: ProcessView::Scratch,
+                        filter: label,
+                    },
+                    trailing: None,
+                    cleanup,
+                });
+            }
+            scratch::Owner::Unknown if group.bytes >= UNLINKED_SCRATCH_MIN => {
+                let title = "Unlinked scratch files".to_owned();
+                let detail = format!("{} in /tmp", plural(count, "item"));
+                let figure = format_memory(group.bytes);
+                let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
+                out.push(Suggestion {
+                    key: "scratch-unlinked".into(),
+                    severity: Severity::Medium,
+                    impact: group.bytes,
+                    icon: Icon::Folder,
+                    title,
+                    detail,
+                    figure,
+                    tooltip: tip,
+                    click: ClickAction::SwitchTab {
+                        view: ProcessView::Scratch,
+                        filter: "Not linked".to_owned(),
+                    },
+                    trailing: None,
+                    cleanup: None,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `looking` says that some of it is still being read. `order` keeps the keys of the rows as they
+/// were last shown.
+pub fn show_suggestions(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    filter: &str,
+    looking: bool,
+    confirming: &mut Option<(u32, u64)>,
+    order: &mut Vec<String>,
+) -> Option<Action> {
+    let query = filter.trim().to_lowercase();
+    let mut suggestions = collect_suggestions(state);
+    suggestions.retain(|s| {
+        let mut texts = [&s.title, &s.detail, &s.figure].into_iter();
+        texts.any(|text| text.to_lowercase().contains(&query))
+    });
+
+    if suggestions.is_empty() {
+        *confirming = None;
+        let (title, detail) = if !query.is_empty() {
+            ("No matching suggestions", "Try a project, a process or a unit.")
+        } else if looking {
+            ("Nothing found yet", "Still looking through folders and files.")
+        } else {
+            (
+                "Nothing to clean up",
+                "Leftover processes, broken units, a full disk and large scratch files show up here.",
+            )
+        };
+        empty_state(ui, p, Icon::CircleCheck, title, detail, None);
+        return None;
+    }
+
+    // The figures change all the time, which must not move the rows under the pointer.
+    if ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+        suggestions.sort_by_key(|s| order.iter().position(|key| *key == s.key).unwrap_or(usize::MAX));
+    }
+    *order = suggestions.iter().map(|s| s.key.clone()).collect();
+
+    let mut action = None;
+    let mut still_asking = false;
+    list_card(ui, p, |ui| {
+        let end = suggestions.len() - 1;
+        for (i, item) in suggestions.iter().enumerate() {
+            if i > 0 {
+                hairline(ui, p);
+            }
+            let corners = (if i == 0 { 7 } else { 0 }, if i == end { 7 } else { 0 });
+            let asked = matches!(
+                item.trailing,
+                Some(TrailingAction::EndProcess { pid, started, .. }) if *confirming == Some((pid, started))
+            );
+            still_asking |= asked;
+            action = show_suggestion(ui, p, item, corners, asked).or(action.take());
+        }
+    });
+    if !still_asking {
+        *confirming = None;
+    }
+    action
+}
+
+/// `asked` says that the button to end the process waits for its second click.
+fn show_suggestion(
+    ui: &mut Ui,
+    p: &Palette,
+    item: &Suggestion,
+    (top, bottom): (u8, u8),
+    asked: bool,
+) -> Option<Action> {
+    let size = Vec2::new(ui.available_width(), ui_row(ROW_H));
+    let (rect, slot) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+    let id = slot.id.with(&item.key);
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.has_focus() || ui.rect_contains_pointer(rect);
+    if hovered {
+        let radius = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
+        ui.painter().rect_filled(rect, radius, hover_fill(p));
+    }
+    let mut action = resp.clicked().then(|| match &item.click {
+        ClickAction::OpenAgent(agent_id) => Action::Open(agent_id.clone()),
+        ClickAction::SwitchTab { view, filter } => Action::SwitchView(*view, filter.clone()),
+    });
+
+    let cy = rect.center().y;
+    let tint = item.severity.tone().map_or(p.foreground_muted, |tone| tone.color(p));
+    paint_icon(ui, item.icon, Pos2::new(rect.left() + 24.0, cy), 16.0, tint);
+
+    match &item.trailing {
+        Some(TrailingAction::EndProcess { pid, started, name, has_children }) if hovered || asked => {
+            if end_button(ui, p, rect, asked, *has_children, id.with("end")) {
+                action = Some(if asked {
+                    Action::End(*pid, name.clone())
+                } else {
+                    Action::Confirm(*pid, *started)
+                });
+            }
+        }
+        Some(TrailingAction::CopyPath { path, tip }) if hovered => {
+            let center = Pos2::new(rect.right() - ACTION_W * 0.5, cy);
+            let copy = copy_icon(ui, id, tip).small();
+            if copy.show_at(ui, p, center, id.with("copy")).clicked() {
+                write_clipboard_text(ui.ctx(), path);
+                mark_copied(ui, id);
+            }
+        }
+        _ => {}
+    }
+    if let Some(offer) = item.cleanup.as_ref().filter(|_| !asked) {
+        let center = Pos2::new(rect.right() - ACTION_W * 1.5, cy);
+        let tip = format!("Ask {} to clean up", offer.agent_title);
+        let button = IconButton::new(Icon::BrushCleaning, &tip).small();
+        if button.show_at(ui, p, center, id.with("cleanup")).clicked() {
+            action = Some(Action::AskCleanup(offer.clone()));
+        }
+    }
+
+    let at = Pos2::new(rect.right() - BUTTONS_W, cy);
+    let font = ui_font(Weight::Regular, 12.0);
+    // In a narrow window the name needs the room more.
+    let figure = if rect.width() >= ui_row(280.0) { &item.figure } else { "" };
+    let figure = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, figure, font.clone(), tint);
+    let names = (item.title.as_str(), item.detail.as_str());
+    paint_name(ui, p, rect.left() + 40.0, cy, figure.left() - 16.0, names, Weight::Medium);
+
+    resp.widget_info(|| {
+        let label = format!("{}, {}", item.title, item.figure);
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    text_tooltip(resp, p, &item.tooltip, font);
+    action
+}
+
+/// Shows the prompt before it is sent. `behavior` says what sending does to a running turn.
+pub fn show_cleanup_confirm_modal(
+    ctx: &egui::Context,
+    p: &Palette,
+    behavior: SendBehavior,
+    pending: &mut Option<PendingCleanupPrompt>,
+) -> Option<Action> {
+    const WIDTH: f32 = 560.0;
+    const PAD: f32 = 20.0;
+    let offer = pending.as_mut()?;
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        *pending = None;
+        return None;
+    }
+
+    let screen = ctx.viewport_rect();
+    let panel = egui::Id::unique("paseo_cleanup_confirm_panel");
+    let (mut close, mut send) = (dialog_backdrop(ctx, p, panel), false);
+
+    let width = (screen.width() - 32.0).min(WIDTH).floor();
+    egui::Area::new(panel)
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(egui::Margin::same(PAD as i8))
+                .show(ui, |ui| {
+                    let width = width - 2.0 * PAD;
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let title = RichText::new("Ask an agent to clean up?")
+                        .font(ui_font(Weight::SemiBold, 15.0))
+                        .color(p.foreground);
+                    ui.label(title);
+                    let to = format!("To {} in {}", offer.agent_title, offer.project_label);
+                    ui.add(egui::Label::new(muted(p, to)).truncate());
+                    ui.add_space(10.0);
+                    let mut warning = offer.warning.clone();
+                    if offer.agent_running {
+                        let effect = match behavior {
+                            SendBehavior::Steer => "joins its running turn",
+                            SendBehavior::Queue => "waits for its turn to finish",
+                            SendBehavior::Interrupt => "cancels its running turn",
+                        };
+                        warning = format!("{warning}\nIt is working now, and the prompt {effect}.");
+                    }
+                    notice(ui, p, Icon::TriangleAlert, Tone::Warning, &warning);
+                    ui.add_space(8.0);
+                    growing_field(ui, p, "cleanup_prompt", &mut offer.prompt, "Prompt", width);
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let filled = !offer.prompt.trim().is_empty();
+                        let button = TextButton::new(ButtonKind::Primary, "Send prompt");
+                        send = ui.add_enabled_ui(filled, |ui| button.show(ui, p).clicked()).inner;
+                        close |= TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
+                    });
+                });
+        });
+
+    if send {
+        let offer = pending.take()?;
+        return Some(Action::SendPrompt { agent_id: offer.agent_id, prompt: offer.prompt });
+    }
+    if close {
+        *pending = None;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::processes::{DiskSpace, DiskUse};
+    use crate::protocol::AgentSnapshot;
+    use crate::state::AgentEntry;
+    use crate::theme::ThemeKind;
+    use crate::units::unit;
+
+    fn test_state() -> AppState {
+        let text = fastframe_text::detect();
+        AppState::new(
+            "ws://127.0.0.1:1/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            text,
+            None,
+            AppConfig::default(),
+        )
+    }
+
+    fn proc_info(pid: u32, owner: Owner, cpu: f32, memory: u64) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            parent: 1,
+            started: 100,
+            name: format!("worker-{pid}"),
+            args: format!("worker-{pid} --run"),
+            owner,
+            cpu,
+            memory,
+            disk: DiskUse::default(),
+        }
+    }
+
+    #[test]
+    fn surfaces_leftover_and_idle_agent_processes_and_skips_normal_active_ones() {
+        let mut state = test_state();
+        state.processes.snapshot.cores = 8;
+        state.processes.snapshot.total_memory = 32 * GIB;
+
+        let idle_snap = AgentSnapshot {
+            id: "a-idle".into(),
+            cwd: "/w/app".into(),
+            status: "idle".into(),
+            title: Some("Idle agent".into()),
+            ..Default::default()
+        };
+        let active_snap = AgentSnapshot {
+            id: "a-run".into(),
+            cwd: "/w/app".into(),
+            status: "running".into(),
+            title: Some("Active agent".into()),
+            ..Default::default()
+        };
+        state
+            .agents
+            .insert("a-idle".into(), AgentEntry::from_snapshot(idle_snap, None));
+        state
+            .agents
+            .insert("a-run".into(), AgentEntry::from_snapshot(active_snap, None));
+
+        state.processes.snapshot.processes = vec![
+            proc_info(
+                10,
+                Owner::Agent {
+                    id: "archived".into(),
+                    cwd: Some("/w/old".into()),
+                },
+                120.0,
+                200 * MIB,
+            ),
+            proc_info(
+                11,
+                Owner::Agent {
+                    id: "a-idle".into(),
+                    cwd: Some("/w/app".into()),
+                },
+                80.0,
+                700 * MIB,
+            ),
+            proc_info(
+                12,
+                Owner::Agent {
+                    id: "a-run".into(),
+                    cwd: Some("/w/app".into()),
+                },
+                80.0,
+                300 * MIB,
+            ),
+        ];
+
+        let items = collect_suggestions(&state);
+        let keys: Vec<&str> = items.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, vec!["leftover:10:100", "idle:a-idle:11:100"]);
+        assert_eq!(items[0].severity, Severity::High);
+        assert_eq!(items[1].severity, Severity::Medium);
+        let offer = items[1].cleanup.as_ref().expect("idle process offers prompt");
+        assert_eq!(offer.agent_id, "a-idle");
+        assert!(offer.prompt.contains("PID 11"));
+    }
+
+    #[test]
+    fn surfaces_disk_pressure_large_folders_broken_units_and_cleanup_prompts() {
+        let mut state = test_state();
+        state.processes.snapshot.cores = 8;
+        state.processes.snapshot.space = Some(DiskSpace {
+            total: 100 * GIB,
+            free: 4 * GIB,
+        });
+
+        let snap = AgentSnapshot {
+            id: "a1".into(),
+            cwd: "/w/huge".into(),
+            status: "idle".into(),
+            title: Some("Huge repo".into()),
+            ..Default::default()
+        };
+        state
+            .agents
+            .insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+        state.folder_sizes.set(&[("/w/huge", 25 * GIB)]);
+        state.units.set(vec![
+            unit("ok.service", "/w/huge", UnitState::Running),
+            unit("bad.service", "/w/huge", UnitState::Failed),
+        ]);
+
+        let items = collect_suggestions(&state);
+        assert!(items.iter().any(|s| s.key == "disk-pressure" && s.severity == Severity::High));
+        let bad_unit = items
+            .iter()
+            .find(|s| s.key == "unit:false:bad.service" && s.severity == Severity::High)
+            .expect("broken unit suggested");
+        assert!(bad_unit.cleanup.as_ref().is_some_and(|c| c.prompt.contains("bad.service")));
+        assert!(!items.iter().any(|s| s.key.contains("ok.service")));
+
+        let folder_item = items
+            .iter()
+            .find(|s| s.key == "folder:/w/huge" && s.severity == Severity::Low)
+            .expect("large folder suggested");
+        let offer = folder_item.cleanup.as_ref().expect("large folder offers cleanup prompt");
+        assert_eq!(offer.agent_id, "a1");
+        assert!(offer.prompt.contains("/w/huge"));
+    }
+}

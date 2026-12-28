@@ -1,0 +1,202 @@
+//! How long frames take, kept for the frame counter and its popup.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// How many frames are kept.
+pub const FRAMES: usize = 240;
+/// How many seconds are kept.
+pub const SECONDS: usize = 60;
+
+/// CPU time of a frame that was drawn, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// Running the interface code, in every pass.
+    pub layout_us: f32,
+    /// All of the frame except the wait for the display.
+    pub total_us: f32,
+}
+
+impl Frame {
+    /// Input, tessellation and drawing.
+    pub fn render_us(&self) -> f32 {
+        (self.total_us - self.layout_us).max(0.0)
+    }
+}
+
+/// One second of the clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Second {
+    pub frames: u32,
+    /// CPU use of the whole process, in percent of one core.
+    pub cpu: Option<f32>,
+}
+
+/// The second in progress.
+#[derive(Clone, Copy, Debug)]
+struct Current {
+    started: f64,
+    cpu_time: Option<f64>,
+    frames: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct FrameStats {
+    pub show_hud: bool,
+    /// Moving average of the time a pass of the interface code takes.
+    pub ema_cpu_us: f64,
+    pub frames_drawn: u64,
+    /// Passes that ran again because the first one was discarded.
+    pub extra_passes: u64,
+    /// The graphics card and the interface to it, when known.
+    pub gpu: Option<String>,
+    /// Oldest first, like `seconds`.
+    pub frames: VecDeque<Frame>,
+    pub seconds: VecDeque<Second>,
+    /// Layout time so far of the frame in progress.
+    layout_us: f64,
+    current: Option<Current>,
+}
+
+impl FrameStats {
+    pub fn new(show_hud: bool) -> Self {
+        Self {
+            show_hud,
+            ema_cpu_us: 0.0,
+            frames_drawn: 0,
+            extra_passes: 0,
+            gpu: None,
+            frames: VecDeque::with_capacity(FRAMES),
+            seconds: VecDeque::with_capacity(SECONDS),
+            layout_us: 0.0,
+            current: None,
+        }
+    }
+
+    /// Starts a frame at `now` seconds. `cpu_time` is what the process has used so far, and
+    /// `previous` the seconds that all of the frame before took.
+    pub fn begin_frame(&mut self, now: f64, cpu_time: Option<f64>, previous: Option<f32>) {
+        if let Some(total) = previous {
+            let frame = Frame {
+                layout_us: self.layout_us as f32,
+                total_us: total * 1e6,
+            };
+            push_capped(&mut self.frames, frame, FRAMES);
+        }
+        self.layout_us = 0.0;
+        self.frames_drawn += 1;
+
+        let started = Current {
+            started: now,
+            cpu_time,
+            frames: 1,
+        };
+        let Some(current) = &mut self.current else {
+            self.current = Some(started);
+            return;
+        };
+        let passed = now.floor() - current.started.floor();
+        if passed < 1.0 {
+            current.frames += 1;
+            return;
+        }
+        // Nothing is drawn while the app sleeps, so one frame can end many seconds. They share the
+        // CPU time that was used since.
+        let cpu = cpu_time
+            .zip(current.cpu_time)
+            .map(|(now_used, used)| ((now_used - used) / (now - current.started) * 100.0) as f32);
+        let mut frames = current.frames;
+        for _ in 0..(passed as usize).min(SECONDS) {
+            push_capped(&mut self.seconds, Second { frames, cpu }, SECONDS);
+            frames = 0;
+        }
+        self.current = Some(started);
+    }
+
+    /// Adds a pass of the interface code to the frame in progress.
+    pub fn record_pass(&mut self, elapsed: Duration, first: bool) {
+        let us = elapsed.as_secs_f64() * 1e6;
+        self.layout_us += us;
+        self.extra_passes += u64::from(!first);
+        self.ema_cpu_us = if self.ema_cpu_us == 0.0 {
+            us
+        } else {
+            self.ema_cpu_us * 0.92 + us * 0.08
+        };
+    }
+
+    /// The frame rate if nothing but the interface code took time.
+    pub fn theoretical_fps(&self) -> f64 {
+        1_000_000.0 / self.ema_cpu_us.max(0.5)
+    }
+}
+
+fn push_capped<T>(items: &mut VecDeque<T>, item: T, cap: usize) {
+    if items.len() >= cap {
+        items.pop_front();
+    }
+    items.push_back(item);
+}
+
+/// The values that half, 95 % and 99 % of `values` do not exceed, and the largest.
+pub fn percentiles(values: impl Iterator<Item = f32>) -> [f32; 4] {
+    let mut sorted: Vec<f32> = values.collect();
+    sorted.sort_by(f32::total_cmp);
+    [50, 95, 99, 100].map(|percent| {
+        let rank = (sorted.len() * percent).div_ceil(100);
+        sorted.get(rank.saturating_sub(1)).copied().unwrap_or(0.0)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_kept_once_its_full_time_is_known() {
+        let mut stats = FrameStats::new(true);
+        stats.begin_frame(0.0, None, None);
+        stats.record_pass(Duration::from_micros(100), true);
+        stats.record_pass(Duration::from_micros(50), false);
+        assert!(stats.frames.is_empty());
+
+        stats.begin_frame(0.1, None, Some(0.0004));
+        assert_eq!(stats.extra_passes, 1);
+        assert_eq!(stats.frames.len(), 1);
+        assert!((stats.frames[0].layout_us - 150.0).abs() < 0.01);
+        assert!((stats.frames[0].render_us() - 250.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn seconds_asleep_count_no_frames_and_share_the_cpu_time() {
+        let mut stats = FrameStats::new(true);
+        stats.begin_frame(10.0, Some(1.0), None);
+        stats.begin_frame(10.5, Some(1.1), None);
+        stats.begin_frame(14.0, Some(1.4), None);
+        let frames: Vec<_> = stats.seconds.iter().map(|s| s.frames).collect();
+        assert_eq!(frames, [2, 0, 0, 0]);
+        for second in &stats.seconds {
+            assert!((second.cpu.unwrap() - 10.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn only_the_latest_frames_and_seconds_are_kept() {
+        let mut stats = FrameStats::new(true);
+        for i in 0..FRAMES + 10 {
+            stats.begin_frame(0.0, None, Some(i as f32));
+        }
+        stats.begin_frame(1e9, None, None);
+        assert_eq!(stats.frames.len(), FRAMES);
+        assert_eq!(stats.frames[0].total_us, 10.0 * 1e6);
+        assert_eq!(stats.seconds.len(), SECONDS);
+    }
+
+    #[test]
+    fn percentiles_are_values_that_occurred() {
+        let values = (1..=200).rev().map(|n| n as f32);
+        assert_eq!(percentiles(values), [100.0, 190.0, 198.0, 200.0]);
+        assert_eq!(percentiles([7.0].into_iter()), [7.0; 4]);
+        assert_eq!(percentiles(std::iter::empty()), [0.0; 4]);
+    }
+}

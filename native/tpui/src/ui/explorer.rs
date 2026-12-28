@@ -1,0 +1,1804 @@
+use crate::client::UiCommand;
+use crate::clipboard::write_clipboard_text;
+use crate::diff_cache::{
+    ChangesLayout, DiffLineKind, DiffTreeRow, DiffViewMode, FileStatusBadge, FlatDiffRow,
+    PreviewLine, SplitCell, WordHighlight, format_diff_count, format_file_size, language_of,
+    with_explorer_state,
+};
+use crate::highlight::{append_line, is_ready};
+use crate::icons::{FileIcon, Icon};
+use crate::markdown::line_height;
+use crate::session::kept_scroll;
+use crate::state::{AppState, ExplorerTab, home_relative};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::{CARD_MARGIN, frame_stats};
+use crate::ui::widgets::{
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, TextButton, cached_no_wrap_galley,
+    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill,
+    label_at, menu_row, menu_separator, neutral_fill, paint_cached_text, paint_file_icon,
+    paint_icon, paint_text_fades, paint_truncated_text, paint_vertical_rule, row_galley_top,
+    scroll_with_key, search_field, segmented_control, show_with_end_fades, text_field, tooltip,
+};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Galley, Id, Key, Layout, Painter, Pos2,
+    Rangef, Rect, Response, Sense, Stroke, TextFormat, Ui, UiBuilder, Vec2, text::LayoutJob,
+};
+use fastframe_fonts::Weight;
+use std::sync::Arc;
+use std::time::Duration;
+
+const MARGIN: f32 = 8.0;
+const FILE_ROW_HEIGHT: f32 = 28.0;
+const DIFF_HEADER_HEIGHT: f32 = 32.0;
+const CAN_SCROLL: &str = "explorer can scroll";
+/// Time per frame for colouring a file preview that has just opened.
+const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(4);
+
+/// Where [`with_explorer_state`] keeps the view state of the explorer.
+pub fn view_id() -> Id {
+    Id::unique("paseo_right_explorer_view")
+}
+
+/// The resizable dock with the selected workspace's files, changes and terminals.
+pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    egui::Panel::right("paseo_right_explorer")
+        .resizable(true)
+        .show_separator_line(false)
+        .default_size(state.right_explorer_width)
+        .size_range(280.0..=920.0)
+        .frame(
+            egui::Frame::new()
+                .fill(p.surface_sidebar)
+                .inner_margin(egui::Margin {
+                    left: 1,
+                    bottom: if state.frame_stats.show_hud {
+                        (frame_stats::STRIP + CARD_MARGIN) as i8
+                    } else {
+                        0
+                    },
+                    ..egui::Margin::ZERO
+                }),
+        )
+        .show(ui, |ui| {
+            let rect = ui.max_rect();
+            state.right_explorer_width = rect.width() + 1.0;
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if show_tabs(ui, state, &p) {
+                state.refresh_explorer_for_selected();
+            }
+            let typing = ui.memory(|m| m.focused().is_some());
+            if !typing && ui.rect_contains_pointer(rect) {
+                let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
+                scroll_with_key(ui, ui.available_height(), can_scroll);
+            }
+            match state.explorer.active_tab {
+                ExplorerTab::Files => show_files_tab(ui, state),
+                ExplorerTab::Changes => show_changes_tab(ui, state),
+                ExplorerTab::Terminals => show_terminals_tab(ui, state),
+            }
+        });
+}
+
+/// Shows the main scroll area of a tab, and keeps whether it can scroll for the keys of the next
+/// frame.
+fn tab_scroll<R>(
+    ui: &mut Ui,
+    key: &str,
+    area: egui::ScrollArea,
+    show: impl FnOnce(&mut Ui, egui::ScrollArea) -> egui::scroll_area::ScrollAreaOutput<R>,
+) {
+    let output = kept_scroll(ui, key, area, show);
+    let can_scroll = output.content_size.y > output.inner_rect.height();
+    ui.data_mut(|d| d.insert_temp(Id::unique(CAN_SCROLL), can_scroll));
+}
+
+/// Draws the tab bar. Returns whether the current tab needs loading.
+fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
+    let mut reload = false;
+    // The rule continues the top edge of the page beside it.
+    sub_bar(ui, p, BAR_HEIGHT, |ui| {
+        let changes = state.explorer.diff_files.len();
+        for (tab, label, count) in [
+            (ExplorerTab::Files, "Files", 0),
+            (ExplorerTab::Changes, "Changes", changes),
+            (ExplorerTab::Terminals, "Terminals", 0),
+        ] {
+            let active = state.explorer.active_tab == tab;
+            if tab_button(ui, p, label, count, active).clicked() && !active {
+                state.explorer.active_tab = tab;
+                reload = true;
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            reload |= IconButton::new(Icon::RefreshCw, "Refresh")
+                .show(ui, p)
+                .clicked();
+        });
+    });
+    reload
+}
+
+/// Height of the bar under the tabs, its rule excluded.
+fn sub_bar_height() -> f32 {
+    ui_row(CONTROL_HEIGHT) + 12.0
+}
+
+/// A toolbar with a rule under it.
+fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnce(&mut Ui)) {
+    let control_h = ui_row(CONTROL_HEIGHT);
+    let size = Vec2::new(ui.available_width(), height);
+    let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
+    // Exactly as tall as the controls, which is what a scroll area inside takes as its height.
+    let row = Vec2::new(bar.width() - 2.0 * MARGIN, control_h);
+    // Rounds down the page, which lines the tabs up with the main tab bar.
+    let top = (bar.center().y - control_h * 0.5).round();
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(Pos2::new(bar.left() + MARGIN, top), row))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 4.0;
+    content(&mut child);
+    hairline(ui, p);
+}
+
+fn tab_button(ui: &mut Ui, p: &Palette, label: &str, count: usize, active: bool) -> Response {
+    let font = ui_font(Weight::Medium, 13.0);
+    let label_galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let count_galley = (count > 0).then(|| {
+        ui.painter().layout_no_wrap(
+            count.to_string(),
+            ui_font(Weight::Regular, 12.0),
+            p.foreground_extra_muted,
+        )
+    });
+    let label_w = label_galley.size().x;
+    let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + 6.0);
+    let size = Vec2::new((label_w + count_w + 20.0).ceil(), CONTROL_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered() || resp.has_focus();
+    if active || hovered {
+        let fill = if active {
+            p.surface_sidebar_selected
+        } else {
+            hover_fill(p)
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    }
+    let color = if active || hovered {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    let cy = rect.center().y;
+    let left = rect.left() + 10.0;
+    let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &label_galley));
+    ui.painter()
+        .galley_with_override_text_color(at, label_galley, color);
+    if let Some(galley) = count_galley {
+        let at = Pos2::new(left + label_w + 6.0, row_galley_top(ui.painter(), cy, &galley));
+        ui.painter().galley(at, galley, p.foreground_extra_muted);
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, label)
+    });
+    resp
+}
+
+fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
+    empty_state(ui, p, Icon::CircleAlert, "Could not load", message, None);
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+/// A click in the file list.
+enum FileAction {
+    OpenDirectory(Option<String>),
+    Preview(String),
+}
+
+fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
+    if state.explorer.preview_path.is_some() {
+        show_file_preview(ui, state);
+        return;
+    }
+    let p = state.palette;
+    if state.selected_workspace_id.is_none() && state.selected_agent_id.is_none() {
+        let hint = "Open a workspace to browse its files.";
+        empty_state(ui, &p, Icon::Folder, "No workspace open", hint, None);
+        return;
+    }
+    let mut action = None;
+    with_explorer_state(view_id(), |view| {
+        sub_bar(ui, &p, sub_bar_height(), |ui| {
+            let width = ui.available_width();
+            let filter = &mut view.file_filter;
+            search_field(ui, &p, "file_filter", filter, "Filter files", width);
+        });
+        if !state.explorer.current_path.is_empty() {
+            action = show_breadcrumbs(ui, state, &p);
+        }
+        if let Some(error) = &state.explorer.file_error {
+            show_error(ui, &p, error);
+            return;
+        }
+        view.file_filter_cache.ensure_fresh(
+            &state.explorer.current_cwd,
+            &state.explorer.current_path,
+            &state.explorer.files,
+            &view.file_filter,
+        );
+        let indices = view.file_filter_cache.indices();
+        if indices.is_empty() {
+            let (icon, title) = if state.explorer.files.is_empty() {
+                (Icon::Folder, "This folder is empty")
+            } else {
+                (Icon::Search, "No matching files")
+            };
+            empty_state(ui, &p, icon, title, "", None);
+            return;
+        }
+        ui.add_space(4.0);
+        let key = format!("files/{}", state.explorer.current_path);
+        let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        tab_scroll(ui, &key, area, |ui, area| {
+            area.show_rows(ui, ui_row(FILE_ROW_HEIGHT), indices.len(), |ui, range| {
+                for &index in &indices[range] {
+                    let entry = &state.explorer.files[index];
+                    if file_row(ui, &p, entry).clicked() {
+                        action = Some(if entry.kind == "directory" {
+                            FileAction::OpenDirectory(Some(entry.path.clone()))
+                        } else {
+                            FileAction::Preview(entry.path.clone())
+                        });
+                    }
+                }
+            })
+        });
+    });
+
+    let cwd = state.explorer.current_cwd.clone();
+    match action {
+        Some(FileAction::OpenDirectory(path)) => {
+            with_explorer_state(view_id(), |view| view.file_filter.clear());
+            state.send_cmd(UiCommand::ListFiles { cwd, path });
+        }
+        Some(FileAction::Preview(path)) if is_raster_image_path(&path) => {
+            state.explorer.preview_path = Some(path);
+            state.explorer.preview_content.clear();
+        }
+        Some(FileAction::Preview(path)) => state.send_cmd(UiCommand::ReadFile { cwd, path }),
+        None => {}
+    }
+}
+
+fn show_breadcrumbs(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<FileAction> {
+    let root = state
+        .explorer
+        .current_cwd
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or("/");
+    let path = state.explorer.current_path.trim_matches('/');
+    let mut crumbs = vec![(root, None)];
+    let ends = path.match_indices('/').map(|(at, _)| at);
+    // The daemon calls the workspace's own folder ".".
+    let whole = (path != ".").then_some(path.len());
+    for end in ends.chain(whole) {
+        let name = path[..end].rsplit('/').next().unwrap_or_default();
+        crumbs.push((name, Some(path[..end].to_owned())));
+    }
+    let mut action = None;
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 8,
+            bottom: 2,
+        })
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let last = crumbs.len() - 1;
+                for (i, (name, target)) in crumbs.into_iter().enumerate() {
+                    if i > 0 {
+                        let (slot, _) =
+                            ui.allocate_exact_size(Vec2::new(14.0, 20.0), Sense::hover());
+                        let tint = p.foreground_extra_muted;
+                        paint_icon(ui, Icon::ChevronRight, slot.center(), 12.0, tint);
+                    }
+                    if crumb(ui, p, name, i == last).clicked() {
+                        action = Some(FileAction::OpenDirectory(target));
+                    }
+                }
+            });
+        });
+    action
+}
+
+fn crumb(ui: &mut Ui, p: &Palette, name: &str, current: bool) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        name.to_owned(),
+        ui_font(Weight::Regular, 12.0),
+        Color32::PLACEHOLDER,
+    );
+    let size = Vec2::new(galley.size().x + 8.0, ui_row(20.0));
+    let sense = if current {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let hovered = !current && (resp.hovered() || resp.has_focus());
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), hover_fill(p));
+    }
+    let color = if current || hovered {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    let at = rect.center() - galley.size() * 0.5;
+    ui.painter()
+        .galley_with_override_text_color(at, galley, color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !current, name));
+    resp
+}
+
+fn file_row(ui: &mut Ui, p: &Palette, entry: &crate::protocol::FileEntry) -> Response {
+    let is_dir = entry.kind == "directory";
+    let size = Vec2::new(ui.available_width(), ui_row(FILE_ROW_HEIGHT));
+    let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &entry.name));
+    let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
+    if resp.hovered() || resp.has_focus() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), hover_fill(p));
+    }
+    let cy = rect.center().y;
+    let icon_at = Pos2::new(rect.left() + 16.0, cy);
+    if is_dir {
+        let icon = if resp.hovered() {
+            Icon::FolderOpen
+        } else {
+            Icon::Folder
+        };
+        paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
+    } else {
+        paint_file_icon(ui, FileIcon::for_name(&entry.name), icon_at, 16.0);
+    }
+    let mut right = rect.right() - 8.0;
+    if let Some(bytes) = entry.size.filter(|_| !is_dir) {
+        let at = Pos2::new(right, cy);
+        let font = ui_font(Weight::Regular, 12.0);
+        let text = format_file_size(bytes);
+        right -= paint_cached_text(
+            ui.painter(),
+            at,
+            Align2::RIGHT_CENTER,
+            text,
+            font,
+            p.foreground_extra_muted,
+        )
+            .width()
+            + 12.0;
+    }
+    let left = rect.left() + 32.0;
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        cy,
+        right - left,
+        &entry.name,
+        ui_font(Weight::Regular, 13.0),
+        p.foreground,
+    );
+    resp
+}
+
+fn has_extension(path: &str, extensions: &[&str]) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+pub fn is_raster_image_path(path: &str) -> bool {
+    has_extension(path, &["png", "jpg", "jpeg", "webp", "gif"])
+}
+
+fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let Some(path) = state.explorer.preview_path.clone() else {
+        return;
+    };
+    let content = &state.explorer.preview_content;
+    let is_image = is_raster_image_path(&path);
+    let mut back = false;
+    sub_bar(ui, &p, sub_bar_height(), |ui| {
+        back = IconButton::new(Icon::ArrowLeft, "Back to files")
+            .show(ui, &p)
+            .clicked();
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !is_image {
+                copy_button(ui, &p, "Copy file", content);
+                ui.add_space(4.0);
+            }
+            let rect = ui.available_rect_before_wrap();
+            let cy = rect.center().y;
+            let icon_at = Pos2::new(rect.left() + 12.0, cy);
+            paint_file_icon(ui, FileIcon::for_name(name), icon_at, 16.0);
+            let left = rect.left() + 28.0;
+            let font = ui_font(Weight::Medium, 13.0);
+            let width = rect.right() - left;
+            let name_w =
+                paint_truncated_text(ui.painter(), left, cy, width, name, font, p.foreground);
+            paint_truncated_text(
+                ui.painter(),
+                left + name_w + 8.0,
+                cy,
+                width - name_w - 8.0,
+                dir,
+                ui_font(Weight::Regular, 12.0),
+                p.foreground_extra_muted,
+            );
+        });
+    });
+
+    let code_size = state.config.code_font_size;
+    let cwd = state.explorer.current_cwd.as_str();
+    if is_image {
+        media_scroll(ui, &path, |ui, width| {
+            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width);
+        });
+    } else if has_extension(&path, &["svg"]) {
+        media_scroll(ui, &path, |ui, _| {
+            crate::media::show_inline_svg(ui, ("explorer_svg", &path), content, &p, code_size);
+        });
+    } else if has_extension(&path, &["mmd", "mermaid"]) {
+        let file_name = path.rsplit('/').next().unwrap_or(&path);
+        media_scroll(ui, &path, |ui, _| {
+            crate::mermaid::show_mermaid_viewer(
+                ui,
+                ("explorer_mermaid", &path),
+                content,
+                Some(file_name),
+                &p,
+                code_size,
+            );
+        });
+    } else if has_extension(&path, &["html", "htm"]) {
+        let full_path = std::path::Path::new(cwd).join(&path);
+        let full_path = full_path.to_string_lossy();
+        media_scroll(ui, &path, |ui, _| {
+            crate::media::show_html_viewer(
+                ui,
+                ("explorer_html", &path),
+                content,
+                Some(&full_path),
+                &p,
+                code_size,
+            );
+        });
+    } else {
+        show_source(ui, &p, view_id(), &path, content, code_size);
+    }
+    if back {
+        state.explorer.preview_path = None;
+    }
+}
+
+/// A text file with line numbers and highlighting, which `id` keeps between frames.
+pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, font_size: f32) {
+    with_explorer_state(id, |view| {
+        let cache = &mut view.preview_cache;
+        cache.ensure_fresh(path, content);
+        if cache.needs_colours()
+            && is_ready(language_of(path), content, ui.ctx())
+            && cache.highlight_more(HIGHLIGHT_BUDGET)
+        {
+            ui.ctx().request_repaint();
+        }
+        show_code(ui, p, path, font_size, cache.lines(), cache.max_columns());
+    });
+}
+
+fn media_scroll(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui, f32)) {
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    tab_scroll(ui, &format!("preview/{path}"), area, |ui, area| {
+        area.show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    let width = ui.available_width();
+                    content(ui, width);
+                });
+        })
+    });
+}
+
+/// Sizes shared by the code, diff and terminal rows.
+struct CodeMetrics {
+    font: FontId,
+    row_height: f32,
+    column_width: f32,
+}
+
+impl CodeMetrics {
+    fn new(ui: &Ui, font_size: f32, spacing: f32) -> Self {
+        let font = FontId::monospace(font_size);
+        let column_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        Self {
+            row_height: line_height(font_size, spacing),
+            font,
+            column_width,
+        }
+    }
+
+    /// Width of a column of line numbers that go up to `last`.
+    fn gutter(&self, last: usize) -> f32 {
+        let digits = last.max(1).ilog10() + 1;
+        (digits.max(2) as f32 * self.column_width + 20.0).ceil()
+    }
+
+    fn paint_number(&self, painter: &Painter, right: f32, cy: f32, number: usize, p: &Palette) {
+        painter.text(
+            Pos2::new(right - 8.0, cy),
+            Align2::RIGHT_CENTER,
+            number,
+            self.font.clone(),
+            p.foreground_extra_muted,
+        );
+    }
+}
+
+/// Line-numbered source. The numbers stay in place while long lines scroll sideways.
+fn show_code(
+    ui: &mut Ui,
+    p: &Palette,
+    path: &str,
+    font_size: f32,
+    lines: &[PreviewLine],
+    max_columns: usize,
+) {
+    let metrics = CodeMetrics::new(ui, font_size, 1.5);
+    let gutter = metrics.gutter(lines.len());
+    ui.add_space(4.0);
+    let view = ui.available_rect_before_wrap();
+    let code_w = gutter + max_columns as f32 * metrics.column_width + 16.0;
+    let width = view.width().max(code_w.ceil());
+    let area = egui::ScrollArea::both().auto_shrink([false, false]);
+    tab_scroll(ui, &format!("preview/{path}"), area, |ui, area| {
+        show_with_end_fades(ui, area, |ui, viewport| {
+            ui.set_min_size(Vec2::new(width, lines.len() as f32 * metrics.row_height));
+            let origin = ui.max_rect().min;
+            let first = (viewport.top() / metrics.row_height) as usize;
+            for (index, line) in lines.iter().enumerate().skip(first) {
+                let top = index as f32 * metrics.row_height;
+                if top > viewport.bottom() {
+                    break;
+                }
+                let top = origin.y + top;
+                let row = Rect::from_x_y_ranges(view.x_range(), top..=top + metrics.row_height);
+                let number_right = view.left() + gutter - 4.0;
+                metrics.paint_number(ui.painter(), number_right, row.center().y, index + 1, p);
+                let galley = preview_galley(ui, line, &metrics.font, p);
+                let rect = row.with_min_x(view.left() + gutter);
+                let scroll_x = view.left() - origin.x;
+                paint_code(ui, rect, scroll_x, galley, p.foreground, Color32::TRANSPARENT);
+            }
+        })
+    });
+}
+
+/// Paints the part of a line of code in `rect`, which has `fill`, scrolled by `scroll_x`.
+fn paint_code(ui: &Ui, rect: Rect, scroll_x: f32, galley: Arc<Galley>, color: Color32, fill: Color32) {
+    let size = galley.size();
+    let at = Pos2::new(rect.left() - scroll_x, rect.center().y - size.y * 0.5);
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley(at, galley, color);
+    paint_text_fades(ui, rect, Rangef::new(at.x, at.x + size.x), fill);
+}
+
+fn preview_galley(ui: &Ui, line: &PreviewLine, font: &FontId, p: &Palette) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let format = TextFormat {
+        font_id: font.clone(),
+        ..Default::default()
+    };
+    append_line(&mut job, &line.text, &line.spans, &format, p);
+    ui.painter().layout_job(job)
+}
+
+// ---------------------------------------------------------------------------
+// Changes
+// ---------------------------------------------------------------------------
+
+const TREE_LEFT_PAD: f32 = 12.0;
+const TREE_INDENT_STEP: f32 = 16.0;
+const TREE_ICON_SLOT: f32 = 16.0;
+const TREE_ICON_GAP: f32 = 8.0;
+
+enum ChangeTreeAction {
+    ToggleFolder(String),
+    CollapseSubtree(String),
+    SelectFile(String),
+    OpenFile(String),
+    CopyRelative(String),
+    CopyFull(String),
+}
+
+fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    if let Some(error) = &state.explorer.diff_error {
+        show_error(ui, &p, error);
+        return;
+    }
+    if state.explorer.diff_files.is_empty() {
+        let hint = "Edits to tracked files show up here.";
+        empty_state(ui, &p, Icon::FileDiff, "No changes", hint, None);
+        return;
+    }
+
+    let branch = state
+        .selected_workspace_id
+        .as_deref()
+        .and_then(|id| state.workspaces.get(id))
+        .and_then(|ws| ws.branch.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let cwd = state.explorer.current_cwd.clone();
+    let code_font_size = state.config.code_font_size;
+    let mut tree_action: Option<ChangeTreeAction> = None;
+
+    with_explorer_state(view_id(), |view| {
+        let files = &state.explorer.diff_files;
+        if view.changes_layout == ChangesLayout::Tree {
+            if let Some(selected_path) = view.selected_diff_file.clone()
+                && let Some(file) = files.iter().find(|f| f.path == selected_path)
+            {
+                let mut back = ui.memory(|m| m.focused().is_none())
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+                let mut open_file = false;
+                show_single_file_diff(
+                    ui,
+                    &p,
+                    file,
+                    view,
+                    code_font_size,
+                    &mut back,
+                    &mut open_file,
+                );
+                if back {
+                    view.selected_diff_file = None;
+                }
+                if open_file {
+                    tree_action = Some(ChangeTreeAction::OpenFile(selected_path));
+                }
+                return;
+            }
+            view.selected_diff_file = None;
+            view.tree_cache.ensure_fresh(files, &view.collapsed_folders);
+            let added = view.tree_cache.total_additions();
+            let removed = view.tree_cache.total_deletions();
+            let has_folders = !view.tree_cache.folder_paths().is_empty();
+            let all_folders_folded = view.tree_cache.all_folders_collapsed(&view.collapsed_folders);
+
+            sub_bar(ui, &p, sub_bar_height(), |ui| {
+                if let Some(ref b) = branch {
+                    paint_branch_pill(ui, &p, b, files.len(), added, removed);
+                } else {
+                    paint_diff_summary_labels(ui, &p, files.len(), added, removed);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if has_folders {
+                        let (icon, label) = if all_folders_folded {
+                            (Icon::ListChevronsUpDown, "Expand all folders")
+                        } else {
+                            (Icon::ListChevronsDownUp, "Collapse all folders")
+                        };
+                        if IconButton::new(icon, label).show(ui, &p).clicked() {
+                            if all_folders_folded {
+                                view.collapsed_folders.clear();
+                            } else {
+                                view.collapsed_folders
+                                    .extend(view.tree_cache.folder_paths().iter().cloned());
+                            }
+                        }
+                    }
+                    let layouts = [
+                        (ChangesLayout::Tree, "Tree"),
+                        (ChangesLayout::Diff, "Diff"),
+                    ];
+                    if let Some(layout) = segmented_control(ui, &p, &layouts, view.changes_layout) {
+                        view.changes_layout = layout;
+                    }
+                    if branch.is_some() && ui.available_width() >= 90.0 {
+                        ui.add_space(4.0);
+                        paint_compact_stat_pair(ui, &p, added, removed);
+                    }
+                });
+            });
+
+            view.tree_cache.ensure_fresh(files, &view.collapsed_folders);
+            tree_action = show_changes_tree_rows(ui, &p, view.tree_cache.rows());
+            if let Some(action) = &tree_action {
+                match action {
+                    ChangeTreeAction::ToggleFolder(dir) => {
+                        if !view.collapsed_folders.remove(dir) {
+                            view.collapsed_folders.insert(dir.clone());
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    ChangeTreeAction::CollapseSubtree(dir) => {
+                        let to_collapse: Vec<String> = view
+                            .tree_cache
+                            .subtree_folders(dir)
+                            .map(ToOwned::to_owned)
+                            .collect();
+                        view.collapsed_folders.extend(to_collapse);
+                        ui.ctx().request_repaint();
+                    }
+                    ChangeTreeAction::SelectFile(path) => {
+                        view.selected_diff_file = Some(path.clone());
+                        ui.ctx().request_repaint();
+                    }
+                    ChangeTreeAction::OpenFile(_)
+                    | ChangeTreeAction::CopyRelative(_)
+                    | ChangeTreeAction::CopyFull(_) => {}
+                }
+            }
+            return;
+        }
+
+        view.diff_cache
+            .ensure_fresh(files, view.diff_mode, &view.collapsed);
+        let added = view.diff_cache.total_additions();
+        let removed = view.diff_cache.total_deletions();
+        sub_bar(ui, &p, sub_bar_height(), |ui| {
+            paint_diff_summary_labels(ui, &p, files.len(), added, removed);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let all_folded = view.collapsed.all_collapsed(files.len());
+                let (icon, label) = if all_folded {
+                    (Icon::ListChevronsUpDown, "Expand all files")
+                } else {
+                    (Icon::ListChevronsDownUp, "Collapse all files")
+                };
+                if IconButton::new(icon, label).show(ui, &p).clicked() {
+                    if all_folded {
+                        view.collapsed.expand_all();
+                    } else {
+                        view.collapsed.collapse_all(files.len());
+                    }
+                }
+                let modes = [
+                    (DiffViewMode::Unified, "Unified"),
+                    (DiffViewMode::Split, "Split"),
+                ];
+                if let Some(mode) = segmented_control(ui, &p, &modes, view.diff_mode) {
+                    view.diff_mode = mode;
+                }
+                let layouts = [
+                    (ChangesLayout::Tree, "Tree"),
+                    (ChangesLayout::Diff, "Diff"),
+                ];
+                if let Some(layout) = segmented_control(ui, &p, &layouts, view.changes_layout) {
+                    view.changes_layout = layout;
+                }
+            });
+        });
+        view.diff_cache
+            .ensure_fresh(files, view.diff_mode, &view.collapsed);
+        let folded = show_diff_rows(
+            ui,
+            &p,
+            &view.diff_cache,
+            view.diff_mode,
+            code_font_size,
+            match view.diff_mode {
+                DiffViewMode::Unified => "changes/unified",
+                DiffViewMode::Split => "changes/split",
+            },
+        );
+        if let Some(file) = folded {
+            view.collapsed.toggle(file);
+            ui.ctx().request_repaint();
+        }
+    });
+
+    match tree_action {
+        Some(ChangeTreeAction::OpenFile(path)) => {
+            state.explorer.active_tab = ExplorerTab::Files;
+            if is_raster_image_path(&path) {
+                state.explorer.preview_path = Some(path);
+                state.explorer.preview_content.clear();
+            } else {
+                state.send_cmd(UiCommand::ReadFile { cwd, path });
+            }
+        }
+        Some(ChangeTreeAction::CopyRelative(path)) => {
+            write_clipboard_text(ui.ctx(), &path);
+            state.show_toast("Copied relative path");
+        }
+        Some(ChangeTreeAction::CopyFull(path)) => {
+            let full = std::path::Path::new(&cwd).join(&path);
+            write_clipboard_text(ui.ctx(), &full.to_string_lossy());
+            state.show_toast("Copied path");
+        }
+        _ => {}
+    }
+}
+
+fn paint_branch_pill(
+    ui: &mut Ui,
+    p: &Palette,
+    branch: &str,
+    file_count: usize,
+    added: u32,
+    removed: u32,
+) {
+    let font = ui_font(Weight::Medium, 12.0);
+    let max_text = (ui.available_width() - 150.0).clamp(48.0, 180.0);
+    let galley = crate::ui::widgets::truncated_galley(
+        ui.painter(),
+        branch,
+        font,
+        p.foreground,
+        max_text,
+    );
+    let size = Vec2::new((galley.size().x + 30.0).ceil(), ui_row(24.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(6), neutral_fill(p));
+    let cy = rect.center().y;
+    paint_icon(
+        ui,
+        Icon::GitBranch,
+        Pos2::new(rect.left() + 12.0, cy),
+        12.0,
+        p.foreground_muted,
+    );
+    let text_pos = Pos2::new(rect.left() + 22.0, row_galley_top(ui.painter(), cy, &galley));
+    ui.painter().galley(text_pos, galley, p.foreground);
+    let noun = if file_count == 1 { "file" } else { "files" };
+    let tip = format!(
+        "Branch {branch} · {file_count} {noun} · +{} -{}",
+        format_diff_count(added),
+        format_diff_count(removed)
+    );
+    tooltip(resp, p, &tip, None);
+}
+
+fn paint_diff_summary_labels(
+    ui: &mut Ui,
+    p: &Palette,
+    file_count: usize,
+    added: u32,
+    removed: u32,
+) {
+    let noun = if file_count == 1 { "file" } else { "files" };
+    let label = |ui: &mut Ui, text: &str, size: f32, color: Color32| {
+        let font = ui_font(Weight::Medium, size);
+        let galley = cached_no_wrap_galley(ui.painter(), text, font, color);
+        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        let top = row_galley_top(ui.painter(), ui.max_rect().center().y, &galley);
+        label_at(ui, Pos2::new(rect.left(), top), galley);
+    };
+    ui.add_space(4.0);
+    label(ui, &format!("{file_count} {noun}"), 13.0, p.foreground);
+    ui.add_space(4.0);
+    for (text, count, color) in [
+        (format!("+{}", format_diff_count(added)), added, p.diff_add_text),
+        (format!("-{}", format_diff_count(removed)), removed, p.diff_del_text),
+    ] {
+        if count > 0 {
+            label(ui, &text, 12.0, color);
+        }
+    }
+}
+
+fn paint_compact_stat_pair(ui: &mut Ui, p: &Palette, added: u32, removed: u32) {
+    // Caller is in right-to-left layout, so paint deletions first then additions.
+    let font = ui_font(Weight::Medium, 11.5);
+    for (text, color) in [
+        (format!("-{}", format_diff_count(removed)), p.diff_del_text),
+        (format!("+{}", format_diff_count(added)), p.diff_add_text),
+    ] {
+        let galley = cached_no_wrap_galley(ui.painter(), &text, font.clone(), color);
+        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        let top = row_galley_top(ui.painter(), ui.max_rect().center().y, &galley);
+        label_at(ui, Pos2::new(rect.left(), top), galley);
+    }
+}
+
+fn show_changes_tree_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    rows: &[DiffTreeRow],
+) -> Option<ChangeTreeAction> {
+    let mut action = None;
+    let row_h = ui_row(FILE_ROW_HEIGHT);
+    ui.add_space(2.0);
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    tab_scroll(ui, "changes/tree", area, |ui, area| {
+        area.show_rows(ui, row_h, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                if let Some(picked) = show_diff_tree_row(ui, p, row, row_h) {
+                    action = Some(picked);
+                }
+            }
+        })
+    });
+    action
+}
+
+fn show_diff_tree_row(
+    ui: &mut Ui,
+    p: &Palette,
+    row: &DiffTreeRow,
+    row_h: f32,
+) -> Option<ChangeTreeAction> {
+    let size = Vec2::new(ui.available_width(), row_h);
+    let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut action = None;
+
+    match row {
+        DiffTreeRow::Folder {
+            dir_path,
+            display_name,
+            depth,
+            additions,
+            deletions,
+            collapsed,
+        } => {
+            let id = ui.scope_id().with(("diff_tree_dir", dir_path));
+            let resp = ui.interact(slot, id, Sense::click());
+            let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
+            if hot {
+                ui.painter()
+                    .rect_filled(slot, CornerRadius::ZERO, hover_fill(p));
+            }
+            paint_tree_indent_guides(ui, slot, *depth, p);
+
+            let cy = slot.center().y;
+            let icon_center = Pos2::new(
+                slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5,
+                cy,
+            );
+            let chevron = if *collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            paint_icon(ui, chevron, icon_center, 14.0, p.foreground_extra_muted);
+
+            let right = paint_trailing_diff_stats(ui.painter(), p, slot.right() - 10.0, cy, *additions, *deletions);
+            let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
+            let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
+            paint_truncated_text(
+                ui.painter(),
+                left,
+                cy,
+                (right - left).max(0.0),
+                display_name,
+                ui_font(Weight::Regular, 13.0),
+                name_color,
+            );
+
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::DisclosureTriangle,
+                    ui.is_enabled(),
+                    display_name,
+                )
+            });
+            context_menu(&resp, |ui| {
+                let toggle = MenuRow {
+                    icon: Some(if *collapsed { Icon::ChevronDown } else { Icon::ChevronRight }),
+                    label: if *collapsed { "Expand folder" } else { "Collapse folder" },
+                    ..Default::default()
+                };
+                if menu_row(ui, p, toggle).clicked() {
+                    action = Some(ChangeTreeAction::ToggleFolder(dir_path.clone()));
+                }
+                if !*collapsed {
+                    let sub = MenuRow {
+                        icon: Some(Icon::ListChevronsDownUp),
+                        label: "Collapse subtree",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, sub).clicked() {
+                        action = Some(ChangeTreeAction::CollapseSubtree(dir_path.clone()));
+                    }
+                }
+                menu_separator(ui, p);
+                let copy = MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy relative path",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, copy).clicked() {
+                    action = Some(ChangeTreeAction::CopyRelative(dir_path.clone()));
+                }
+            });
+            if resp.clicked() {
+                action = Some(ChangeTreeAction::ToggleFolder(dir_path.clone()));
+            }
+        }
+        DiffTreeRow::File {
+            path,
+            name,
+            status,
+            additions,
+            deletions,
+            depth,
+            ..
+        } => {
+            let id = ui.scope_id().with(("diff_tree_file", path));
+            let resp = ui.interact(slot, id, Sense::click());
+            let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
+            if hot {
+                ui.painter()
+                    .rect_filled(slot, CornerRadius::ZERO, hover_fill(p));
+            }
+            paint_tree_indent_guides(ui, slot, *depth, p);
+
+            let cy = slot.center().y;
+            let icon_center = Pos2::new(
+                slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5,
+                cy,
+            );
+            paint_file_icon(ui, FileIcon::for_name(name), icon_center, 16.0);
+
+            let badge_center = Pos2::new(slot.right() - 10.0 - 7.0, cy);
+            paint_change_status_icon(ui, *status, badge_center, p);
+            let stats_right = badge_center.x - 13.0;
+            let right = paint_trailing_diff_stats(
+                ui.painter(),
+                p,
+                stats_right,
+                cy,
+                *additions,
+                *deletions,
+            );
+            let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
+            let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
+            paint_truncated_text(
+                ui.painter(),
+                left,
+                cy,
+                (right - left).max(0.0),
+                name,
+                ui_font(Weight::Regular, 13.0),
+                name_color,
+            );
+
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+            context_menu(&resp, |ui| {
+                let diff = MenuRow {
+                    icon: Some(Icon::FileDiff),
+                    label: "View diff",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, diff).clicked() {
+                    action = Some(ChangeTreeAction::SelectFile(path.clone()));
+                }
+                if *status != FileStatusBadge::Deleted {
+                    let open = MenuRow {
+                        icon: Some(Icon::Eye),
+                        label: "Open file",
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, open).clicked() {
+                        action = Some(ChangeTreeAction::OpenFile(path.clone()));
+                    }
+                }
+                menu_separator(ui, p);
+                let copy_rel = MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy relative path",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, copy_rel).clicked() {
+                    action = Some(ChangeTreeAction::CopyRelative(path.clone()));
+                }
+                let copy_full = MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy full path",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, copy_full).clicked() {
+                    action = Some(ChangeTreeAction::CopyFull(path.clone()));
+                }
+            });
+            if resp.clicked() {
+                action = Some(ChangeTreeAction::SelectFile(path.clone()));
+            }
+            if !has_open_menu(ui, &resp) {
+                tooltip(resp, p, path, None);
+            }
+        }
+    }
+
+    action
+}
+
+fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, p: &Palette) {
+    for level in 0..depth {
+        let x = (slot.left() + TREE_LEFT_PAD + f32::from(level) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5)
+            .floor();
+        paint_vertical_rule(ui, x, slot.y_range(), p.tree_guide);
+    }
+}
+
+/// Paints right-aligned `+add -del` stats and returns the left x-edge (with trailing gap) for the name.
+fn paint_trailing_diff_stats(
+    painter: &Painter,
+    p: &Palette,
+    mut right: f32,
+    cy: f32,
+    additions: u32,
+    deletions: u32,
+) -> f32 {
+    let font = ui_font(Weight::Regular, 11.5);
+    let del = format!("-{}", format_diff_count(deletions));
+    let del_w = paint_cached_text(
+        painter,
+        Pos2::new(right, cy),
+        Align2::RIGHT_CENTER,
+        del,
+        font.clone(),
+        p.diff_del_text,
+    )
+    .width();
+    right -= del_w + 5.0;
+    let add = format!("+{}", format_diff_count(additions));
+    let add_w = paint_cached_text(
+        painter,
+        Pos2::new(right, cy),
+        Align2::RIGHT_CENTER,
+        add,
+        font,
+        p.diff_add_text,
+    )
+    .width();
+    right - add_w - 10.0
+}
+
+fn paint_change_status_icon(ui: &Ui, status: FileStatusBadge, center: Pos2, p: &Palette) {
+    let (icon, color) = match status {
+        FileStatusBadge::Added | FileStatusBadge::Untracked => (Icon::SquarePlus, p.diff_add_text),
+        FileStatusBadge::Deleted => (Icon::SquareMinus, p.diff_del_text),
+        FileStatusBadge::Modified => (Icon::SquareDot, p.status_warning),
+        FileStatusBadge::Renamed => (Icon::SquareDot, p.status_merged),
+    };
+    paint_icon(ui, icon, center, 14.0, color);
+}
+
+fn show_single_file_diff(
+    ui: &mut Ui,
+    p: &Palette,
+    file: &crate::protocol::ParsedDiffFile,
+    view: &mut crate::diff_cache::ExplorerViewState,
+    code_font_size: f32,
+    back: &mut bool,
+    open_file: &mut bool,
+) {
+    let status = FileStatusBadge::from_file(file);
+    sub_bar(ui, p, sub_bar_height(), |ui| {
+        *back |= IconButton::new(Icon::ArrowLeft, "Back to changes")
+            .show(ui, p)
+            .clicked();
+        let (dir, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let modes = [
+                (DiffViewMode::Unified, "Unified"),
+                (DiffViewMode::Split, "Split"),
+            ];
+            if let Some(mode) = segmented_control(ui, p, &modes, view.diff_mode) {
+                view.diff_mode = mode;
+            }
+            let rect = ui.available_rect_before_wrap();
+            let cy = rect.center().y;
+            let icon_at = Pos2::new(rect.left() + 12.0, cy);
+            paint_file_icon(ui, FileIcon::for_name(name), icon_at, 16.0);
+            let left = rect.left() + 28.0;
+            let width = (rect.right() - left - 4.0).max(0.0);
+            let name_w = paint_truncated_text(
+                ui.painter(),
+                left,
+                cy,
+                width,
+                name,
+                ui_font(Weight::Medium, 13.0),
+                p.foreground,
+            );
+            if !dir.is_empty() && width > name_w + 16.0 {
+                paint_truncated_text(
+                    ui.painter(),
+                    left + name_w + 6.0,
+                    cy,
+                    width - name_w - 6.0,
+                    dir,
+                    ui_font(Weight::Regular, 12.0),
+                    p.foreground_extra_muted,
+                );
+            }
+        });
+    });
+
+    let hidden = match file.status.as_deref() {
+        Some("binary") => Some("Binary file"),
+        _ if file.is_binary => Some("Binary file"),
+        Some("too_large") => Some("Diff too large to display"),
+        _ => None,
+    };
+    if let Some(reason) = hidden {
+        let action = (status != FileStatusBadge::Deleted)
+            .then(|| TextButton::new(ButtonKind::Secondary, "Open file").icon(Icon::Eye));
+        if empty_state(ui, p, Icon::FileDiff, reason, &file.path, action) {
+            *open_file = true;
+        }
+        return;
+    }
+
+    view.single_diff_cache.ensure_fresh_single(file, view.diff_mode);
+    if view.single_diff_cache.rows().is_empty() {
+        let action = (status != FileStatusBadge::Deleted)
+            .then(|| TextButton::new(ButtonKind::Secondary, "Open file").icon(Icon::Eye));
+        if empty_state(
+            ui,
+            p,
+            Icon::FileDiff,
+            "No line changes",
+            &file.path,
+            action,
+        ) {
+            *open_file = true;
+        }
+        return;
+    }
+
+    let key = format!("changes/file/{}", file.path);
+    let _ = show_diff_rows(
+        ui,
+        p,
+        &view.single_diff_cache,
+        view.diff_mode,
+        code_font_size,
+        &key,
+    );
+}
+
+/// Where diff lines put their columns.
+struct DiffLayout<'a> {
+    p: &'a Palette,
+    metrics: CodeMetrics,
+    gutter: f32,
+    scroll_x: f32,
+}
+
+/// Draws the visible rows and returns the file whose header was clicked.
+fn show_diff_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    cache: &crate::diff_cache::DiffCache,
+    mode: DiffViewMode,
+    font_size: f32,
+    scroll_key: &str,
+) -> Option<usize> {
+    let metrics = CodeMetrics::new(ui, font_size, 1.7);
+    let line_h = metrics.row_height;
+    let header_h = ui_row(DIFF_HEADER_HEIGHT);
+    let view = ui.available_rect_before_wrap();
+    let rows = cache.rows();
+    let gutter = metrics.gutter(cache.max_line_number());
+    let needed = cache.max_columns() as f32 * metrics.column_width + 12.0;
+    let visible = match mode {
+        DiffViewMode::Unified => view.width() - 2.0 * gutter - diff_sign_width(font_size),
+        DiffViewMode::Split => view.width() * 0.5 - gutter - diff_sign_width(font_size),
+    };
+    let width = view.width() + (needed - visible).max(0.0).ceil();
+    let mut toggled = None;
+    let area = egui::ScrollArea::both().auto_shrink([false, false]);
+    tab_scroll(ui, scroll_key, area, |ui, area| {
+        show_with_end_fades(ui, area, |ui, viewport| {
+            let origin = ui.max_rect().min;
+            ui.set_min_size(Vec2::new(width, cache.row_top(rows.len(), line_h, header_h)));
+            let layout = DiffLayout {
+                p,
+                metrics,
+                gutter,
+                scroll_x: view.left() - origin.x,
+            };
+            let top_of = |i: usize| cache.row_top(i, line_h, header_h);
+            let mut first = (viewport.top() / header_h) as usize;
+            while first < rows.len() && top_of(first + 1) <= viewport.top() {
+                first += 1;
+            }
+            for (index, row) in rows.iter().enumerate().skip(first) {
+                let top = top_of(index);
+                if top > viewport.bottom() {
+                    break;
+                }
+                let bottom = top_of(index + 1);
+                let rect = Rect::from_x_y_ranges(view.x_range(), origin.y + top..=origin.y + bottom);
+                match row {
+                    FlatDiffRow::FileHeader {
+                        file_idx,
+                        hidden,
+                        ..
+                    } => {
+                        let id = ui.scope_id().with(("diff_file", file_idx));
+                        let sense = if hidden.is_some() {
+                            Sense::empty()
+                        } else {
+                            Sense::click()
+                        };
+                        let resp = ui.interact(rect, id, sense);
+                        paint_diff_file_header(ui, p, rect, row, &resp, index > 0);
+                        if resp.clicked() {
+                            toggled = Some(*file_idx);
+                        }
+                    }
+                    FlatDiffRow::HunkHeader { header } => {
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::ZERO, neutral_fill(p));
+                        paint_truncated_text(
+                            ui.painter(),
+                            rect.left() + 12.0,
+                            rect.center().y,
+                            rect.width() - 24.0,
+                            header,
+                            layout.metrics.font.clone(),
+                            p.foreground_extra_muted,
+                        );
+                    }
+                    FlatDiffRow::UnifiedLine {
+                        kind,
+                        old_line,
+                        new_line,
+                        content,
+                        highlight,
+                    } => layout.paint_line(
+                        ui,
+                        rect,
+                        *kind,
+                        &[*old_line, *new_line],
+                        content,
+                        *highlight,
+                    ),
+                    FlatDiffRow::SplitLine { left, right } => {
+                        let middle = rect.center().x.floor();
+                        layout.paint_cell(ui, rect.with_max_x(middle), left.as_ref());
+                        layout.paint_cell(ui, rect.with_min_x(middle + 1.0), right.as_ref());
+                        paint_vertical_rule(ui, middle, rect.y_range(), p.border);
+                    }
+                }
+            }
+        })
+    });
+    toggled
+}
+
+fn paint_diff_file_header(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    row: &FlatDiffRow,
+    resp: &Response,
+    ruled: bool,
+) {
+    let FlatDiffRow::FileHeader {
+        path,
+        status,
+        additions,
+        deletions,
+        collapsed,
+        hidden,
+        ..
+    } = row
+    else {
+        return;
+    };
+    let painter = ui.painter();
+    if resp.hovered() || resp.has_focus() {
+        painter.rect_filled(rect, CornerRadius::ZERO, hover_fill(p));
+    }
+    if ruled {
+        let y = rect.top() + 0.5;
+        painter.hline(rect.x_range(), y, Stroke::new(1.0, p.border));
+    }
+    let cy = rect.center().y;
+    let chevron = if *collapsed {
+        Icon::ChevronRight
+    } else {
+        Icon::ChevronDown
+    };
+    if hidden.is_none() {
+        let at = Pos2::new(rect.left() + 18.0, cy);
+        paint_icon(ui, chevron, at, 14.0, p.foreground_muted);
+    }
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let at = Pos2::new(rect.left() + 38.0, cy);
+    paint_file_icon(ui, FileIcon::for_name(name), at, 16.0);
+
+    let badge_center = Pos2::new(rect.right() - 12.0 - 7.0, cy);
+    paint_change_status_icon(ui, *status, badge_center, p);
+    let mut right = badge_center.x - 13.0;
+    let small = ui_font(Weight::Regular, 11.5);
+    if let Some(reason) = hidden {
+        let at = Pos2::new(right, cy);
+        right -= paint_cached_text(
+            painter,
+            at,
+            Align2::RIGHT_CENTER,
+            (*reason).to_owned(),
+            small.clone(),
+            p.foreground_extra_muted,
+        )
+        .width()
+            + 8.0;
+    }
+    right = paint_trailing_diff_stats(painter, p, right, cy, *additions, *deletions);
+
+    let left = rect.left() + 52.0;
+    let width = (right - left).max(0.0);
+    let font = ui_font(Weight::Medium, 13.0);
+    let name_w = paint_truncated_text(painter, left, cy, width, name, font, p.foreground);
+    paint_truncated_text(
+        painter,
+        left + name_w + 8.0,
+        cy,
+        (width - name_w - 8.0).max(0.0),
+        dir,
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_extra_muted,
+    );
+}
+
+impl DiffLayout<'_> {
+    fn paint_cell(&self, ui: &Ui, rect: Rect, cell: Option<&SplitCell>) {
+        match cell {
+            Some(cell) => self.paint_line(
+                ui,
+                rect,
+                cell.kind,
+                &[cell.line_num],
+                &cell.content,
+                cell.highlight,
+            ),
+            None => {
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::ZERO,
+                    self.p.foreground.gamma_multiply(0.025),
+                );
+            }
+        }
+    }
+
+    fn paint_line(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        kind: DiffLineKind,
+        numbers: &[Option<u32>],
+        content: &str,
+        highlight: Option<WordHighlight>,
+    ) {
+        let p = self.p;
+        let painter = ui.painter();
+        let (fill, accent, sign) = match kind {
+            DiffLineKind::Add => (p.diff_add_bg, p.diff_add_text, "+"),
+            DiffLineKind::Remove => (p.diff_del_bg, p.diff_del_text, "−"),
+            DiffLineKind::Context => (Color32::TRANSPARENT, p.foreground_muted, ""),
+        };
+        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+        let cy = rect.center().y;
+        let mut x = rect.left();
+        for number in numbers {
+            x += self.gutter;
+            if let Some(number) = number {
+                self.metrics
+                    .paint_number(painter, x, cy, *number as usize, p);
+            }
+        }
+        let font = self.metrics.font.clone();
+        let sign_width = diff_sign_width(font.size);
+        let sign_at = Pos2::new(x + sign_width * 0.375, cy);
+        painter.text(sign_at, Align2::CENTER_CENTER, sign, font, accent);
+        x += sign_width;
+
+        let text_color = if kind == DiffLineKind::Context {
+            p.foreground_muted
+        } else {
+            p.foreground
+        };
+        let galley = self.code_galley(ui, content, text_color, accent, highlight);
+        paint_code(ui, rect.with_min_x(x), self.scroll_x, galley, text_color, fill);
+    }
+
+    /// Lays out a line with its changed part marked.
+    fn code_galley(
+        &self,
+        ui: &Ui,
+        content: &str,
+        color: Color32,
+        accent: Color32,
+        highlight: Option<WordHighlight>,
+    ) -> Arc<Galley> {
+        let plain = TextFormat {
+            font_id: self.metrics.font.clone(),
+            color,
+            ..Default::default()
+        };
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let parts = highlight.filter(|h| h.start < h.end).and_then(|h| {
+            Some((
+                content.get(..h.start)?,
+                content.get(h.start..h.end)?,
+                content.get(h.end..)?,
+            ))
+        });
+        if let Some((before, changed, after)) = parts {
+            let marked = TextFormat {
+                background: accent.gamma_multiply(if self.p.dark { 0.28 } else { 0.22 }),
+                background_corner_radius: CornerRadius::same(3),
+                ..plain.clone()
+            };
+            job.append(before, 0.0, plain.clone());
+            job.append(changed, 0.0, marked);
+            job.append(after, 0.0, plain);
+        } else {
+            job.append(content, 0.0, plain);
+        }
+        ui.painter().layout_job(job)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Terminals
+// ---------------------------------------------------------------------------
+
+fn show_terminals_tab(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    if state.explorer.terminals.is_empty() {
+        let hint = "Terminals opened in this workspace show up here.";
+        empty_state(ui, &p, Icon::SquareTerminal, "No terminals", hint, None);
+        return;
+    }
+    let mut picked = None;
+    sub_bar(ui, &p, sub_bar_height(), |ui| {
+        let area = egui::ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        kept_scroll(ui, "terminals", area, |ui, area| {
+            area.show(ui, |ui| {
+                for terminal in &state.explorer.terminals {
+                    let id = terminal.id.as_str();
+                    let active = state.explorer.selected_terminal_id.as_deref() == Some(id);
+                    let label = terminal
+                        .title
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&terminal.name);
+                    let resp = tab_button(ui, &p, label, 0, active);
+                    if tooltip(resp, &p, &home_relative(terminal.cwd.as_ref()), None).clicked() {
+                        picked = Some(terminal.id.clone());
+                    }
+                }
+            })
+        });
+    });
+    if let Some(terminal_id) = picked {
+        state.explorer.selected_terminal_id = Some(terminal_id.clone());
+        state.send_cmd(UiCommand::CaptureTerminal { terminal_id });
+    }
+
+    let metrics = CodeMetrics::new(ui, state.config.code_font_size, 1.35);
+    let input_h = ui_row(CONTROL_HEIGHT) + 2.0 * MARGIN + 1.0;
+    let area = ui.available_rect_before_wrap();
+    let output = area
+        .with_max_y((area.bottom() - input_h).max(area.top()))
+        .with_min_y(area.top() + 8.0);
+    ui.scope_builder(UiBuilder::new().max_rect(output), |ui| {
+        let lines = &state.explorer.terminal_lines;
+        ui.set_min_size(output.size());
+        let id = state.explorer.selected_terminal_id.as_deref();
+        let key = format!("terminal/{}", id.unwrap_or_default());
+        let area = egui::ScrollArea::both()
+            .stick_to_bottom(true)
+            .auto_shrink([false, false]);
+        tab_scroll(ui, &key, area, |ui, area| {
+            area.show_rows(ui, metrics.row_height, lines.len(), |ui, range| {
+                for line in &lines[range] {
+                    let galley = ui.painter().layout_no_wrap(
+                        line.clone(),
+                        metrics.font.clone(),
+                        p.foreground,
+                    );
+                    let size = Vec2::new(galley.size().x + 24.0, metrics.row_height);
+                    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let at = Pos2::new(row.left() + 12.0, row.center().y - galley.size().y * 0.5);
+                    ui.painter().galley(at, galley, p.foreground);
+                }
+            })
+        });
+    });
+
+    let Some(terminal_id) = state.explorer.selected_terminal_id.clone() else {
+        return;
+    };
+    hairline(ui, &p);
+    let row = Rect::from_min_size(
+        ui.cursor().min + Vec2::splat(MARGIN),
+        Vec2::new(area.width() - 2.0 * MARGIN, ui_row(CONTROL_HEIGHT)),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(row)
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = MARGIN;
+            let run = TextButton::new(ButtonKind::Secondary, "Run").show(ui, &p);
+            let style = FieldStyle {
+                mono: true,
+                ..Default::default()
+            };
+            let width = ui.available_width();
+            let input = &mut state.explorer.terminal_input;
+            let field = text_field(ui, &p, "terminal_input", input, "Run a command", width, style);
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (entered || run.clicked()) && !input.is_empty() {
+                let mut data = std::mem::take(input);
+                data.push('\n');
+                field.request_focus();
+                state.send_cmd(UiCommand::SendTerminalInput {
+                    terminal_id: terminal_id.clone(),
+                    data,
+                });
+                state.send_cmd(UiCommand::CaptureTerminal { terminal_id });
+            }
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_fades_where_it_is_cut_and_the_gutter_does_not() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let sides = |scroll: f32| {
+            let mut found = Vec::new();
+            for _ in 0..8 {
+                let events = vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(-scroll, 0.0),
+                        source: egui::MouseWheelSource::Wheel,
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let long = "x".repeat(200);
+                    show_source(ui, &p, Id::unique("source"), "a.txt", &format!("{long}\nshort"), 12.0);
+                });
+                output.textures_delta.clear();
+                found = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            found
+        };
+        let unmoved = sides(0.0);
+        assert_eq!(unmoved.len(), 1, "{unmoved:?}");
+        assert_eq!(unmoved[0].right(), screen.right());
+        let moved = sides(20.0);
+        let first_row = moved.iter().filter(|fade| fade.top() < 10.0).count();
+        assert_eq!(first_row, 2, "{moved:?}");
+        assert!(moved.iter().all(|fade| fade.left() >= 30.0), "{moved:?}");
+    }
+
+    #[test]
+    fn changes_tree_renders_compressed_folders_and_opens_file_diff_on_click() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_files = vec![
+            serde_json::from_value(serde_json::json!({
+                "path": ".github/workflows/release.yml",
+                "additions": 141,
+                "deletions": 26,
+                "hunks": [{
+                    "oldStart": 1,
+                    "newStart": 1,
+                    "header": "@@ -1,1 +1,2 @@",
+                    "lines": [
+                        { "type": "context", "content": "name: release" },
+                        { "type": "add", "content": "on: push" }
+                    ]
+                }]
+            }))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "path": "native/tpui/src/main.rs",
+                "additions": 67320,
+                "deletions": 16,
+                "isNew": true,
+                "hunks": []
+            }))
+            .unwrap(),
+        ];
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 480.0));
+        let mut run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let _ = run(Vec::new());
+        let shapes = run(Vec::new());
+        let text_pos = |needle: &str| {
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => Some(t.pos),
+                _ => None,
+            })
+        };
+        assert!(text_pos(".github/workflows").is_some(), "should show compressed folder");
+        assert!(text_pos("+67.3k").is_some(), "should format large counts with k suffix");
+        let file_pos = text_pos("release.yml").expect("should show file basename");
+
+        let click = |pressed| {
+            vec![egui::Event::PointerButton {
+                pos: file_pos + Vec2::new(10.0, 6.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let _ = run(click(true));
+        let _ = run(click(false));
+        let shapes = run(Vec::new());
+        assert!(
+            shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(t) => t.galley.text().contains("on: push"),
+                _ => false,
+            }),
+            "clicking a file row in the Changes tree should open its diff"
+        );
+    }
+}

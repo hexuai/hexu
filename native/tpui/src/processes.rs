@@ -1,0 +1,904 @@
+//! CPU, memory and disk use of the processes that agents, terminals and scripts start, read from `/proc`.
+//!
+//! The daemon puts the ids of the agent, workspace, terminal or script in the environment of what
+//! it starts, and children inherit them. A process therefore keeps its owner after its parent
+//! exits.
+
+use crossbeam_channel::{Receiver, Sender};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+const INTERVAL: Duration = Duration::from_secs(2);
+/// CPU use needs two samples. The second one follows the first after this long.
+const WARM_UP: Duration = Duration::from_millis(500);
+const MAX_ARGS_CHARS: usize = 400;
+/// Command lines of the daemon's own processes hold one of these.
+const DAEMON_MARKS: [&str; 5] = [
+    "daemon run",
+    "supervisor-entrypoint",
+    "daemon-worker",
+    "plugin-process",
+    "terminal-worker",
+];
+
+/// What a process was started for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Agent {
+        id: String,
+        cwd: Option<String>,
+    },
+    Terminal {
+        workspace: Option<String>,
+    },
+    Script {
+        workspace: Option<String>,
+        name: String,
+    },
+    /// The daemon, its plugins and this window.
+    Paseo,
+}
+
+/// Bytes that went from and to disks. Data served from memory is not part of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiskUse {
+    pub read: u64,
+    pub written: u64,
+}
+
+impl DiskUse {
+    pub const fn total(self) -> u64 {
+        self.read + self.written
+    }
+
+    const fn saturating_sub(self, other: Self) -> Self {
+        Self {
+            read: self.read.saturating_sub(other.read),
+            written: self.written.saturating_sub(other.written),
+        }
+    }
+
+    fn per_second(self, seconds: f64) -> Self {
+        Self {
+            read: (self.read as f64 / seconds) as u64,
+            written: (self.written as f64 / seconds) as u64,
+        }
+    }
+}
+
+impl std::ops::Add for DiskUse {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            read: self.read + other.read,
+            written: self.written + other.written,
+        }
+    }
+}
+
+impl std::iter::Sum for DiskUse {
+    fn sum<I: Iterator<Item = Self>>(uses: I) -> Self {
+        uses.fold(Self::default(), std::ops::Add::add)
+    }
+}
+
+/// Size of a file system in bytes, and what is left of it for this user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total: u64,
+    pub free: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub parent: u32,
+    /// Clock ticks from boot to its start. Tells a reused pid apart.
+    pub started: u64,
+    pub name: String,
+    pub args: String,
+    pub owner: Owner,
+    /// Percent of one core, including children that ended since the previous sample.
+    pub cpu: f32,
+    pub memory: u64,
+    /// Bytes per second, counted like `cpu`.
+    pub disk: DiskUse,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcessSnapshot {
+    pub processes: Vec<ProcessInfo>,
+    pub cores: usize,
+    /// Installed memory in bytes.
+    pub total_memory: u64,
+    /// The file system of the home directory.
+    pub space: Option<DiskSpace>,
+}
+
+impl ProcessSnapshot {
+    /// `pid` and everything it started, parents first.
+    fn tree(&self, pid: u32) -> Vec<&ProcessInfo> {
+        let mut found: Vec<&ProcessInfo> =
+            self.processes.iter().filter(|p| p.pid == pid).collect();
+        let mut next = 0;
+        while next < found.len() {
+            let parent = found[next].pid;
+            let children = self.processes.iter().filter(|p| p.parent == parent);
+            let new: Vec<_> = children
+                .filter(|c| found.iter().all(|f| f.pid != c.pid))
+                .collect();
+            found.extend(new);
+            next += 1;
+        }
+        found
+    }
+}
+
+/// Ids found in a process's environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Ids {
+    agent: Option<String>,
+    agent_cwd: Option<String>,
+    workspace: Option<String>,
+    terminal: Option<String>,
+    script: Option<String>,
+}
+
+impl Ids {
+    fn parse(environ: &[u8]) -> Self {
+        let mut ids = Self::default();
+        for entry in environ.split(|b| *b == 0) {
+            let Some(at) = entry.iter().position(|b| *b == b'=') else {
+                continue;
+            };
+            let slot = match &entry[..at] {
+                b"PASEO_AGENT_ID" => &mut ids.agent,
+                b"PASEO_AGENT_CWD" => &mut ids.agent_cwd,
+                b"PASEO_WORKSPACE_ID" => &mut ids.workspace,
+                b"PASEO_TERMINAL_ID" => &mut ids.terminal,
+                b"PASEO_SCRIPTNAME" => &mut ids.script,
+                _ => continue,
+            };
+            let value = String::from_utf8_lossy(&entry[at + 1..]);
+            *slot = (!value.is_empty()).then(|| value.into_owned());
+        }
+        ids
+    }
+
+    /// The owner named by the ids that differ from `parent`. An id the parent also has may be left
+    /// over from the shell that started the daemon.
+    fn owner(&self, parent: &Self) -> Option<Owner> {
+        let workspace = self.workspace.clone();
+        if let Some(id) = self.agent.clone().filter(|_| self.agent != parent.agent) {
+            let cwd = self.agent_cwd.clone();
+            Some(Owner::Agent { id, cwd })
+        } else if self.terminal.is_some() && self.terminal != parent.terminal {
+            Some(Owner::Terminal { workspace })
+        } else if let Some(name) = self.script.clone().filter(|_| self.script != parent.script) {
+            Some(Owner::Script { workspace, name })
+        } else {
+            None
+        }
+    }
+}
+
+/// The fields of `/proc/<pid>/stat` in use. Times are in clock ticks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Stat {
+    comm: String,
+    parent: u32,
+    own_time: u64,
+    /// Time of children that ended and were waited for.
+    ended_children_time: u64,
+    started: u64,
+    resident_pages: u64,
+}
+
+fn parse_stat(text: &str) -> Option<Stat> {
+    // The name is in parentheses and may hold spaces and parentheses itself.
+    let (open, close) = (text.find('(')?, text.rfind(')')?);
+    let fields: Vec<&str> = text.get(close + 1..)?.split_ascii_whitespace().collect();
+    let number = |i: usize| fields.get(i)?.parse::<u64>().ok();
+    Some(Stat {
+        comm: text.get(open + 1..close)?.to_owned(),
+        parent: u32::try_from(number(1)?).ok()?,
+        own_time: number(11)? + number(12)?,
+        ended_children_time: number(13)? + number(14)?,
+        started: number(19)?,
+        resident_pages: number(21)?,
+    })
+}
+
+/// Reads `/proc/<pid>/io`, whose counters include children that ended and were waited for.
+fn parse_io(text: &str) -> Option<DiskUse> {
+    let field = |name: &str| {
+        let value = text.lines().find_map(|line| line.strip_prefix(name))?;
+        value.trim().parse().ok()
+    };
+    Some(DiskUse {
+        read: field("read_bytes:")?,
+        written: field("write_bytes:")?,
+    })
+}
+
+/// A command's program name and arguments, without control characters.
+fn parse_command(cmdline: &[u8], comm: &str) -> (String, String) {
+    let clean = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(MAX_ARGS_CHARS)
+            .collect()
+    };
+    let text = String::from_utf8_lossy(cmdline);
+    let text = text.trim_end_matches('\0');
+    let (program, args) = text.split_once('\0').unwrap_or((text, ""));
+    // A process that renames itself leaves one string with spaces.
+    if program.is_empty() || (args.is_empty() && program.contains(' ')) {
+        return (clean(comm), clean(program));
+    }
+    let name = program.rsplit('/').next().unwrap_or(program);
+    (clean(name.trim_start_matches('-')), clean(args))
+}
+
+#[derive(Clone, Debug)]
+struct Known {
+    stat: Stat,
+    ids: Ids,
+    name: String,
+    args: String,
+    /// Since its start. `None` for a process without an owner, or that cannot be read.
+    disk: Option<DiskUse>,
+}
+
+impl Known {
+    fn is_daemon(&self) -> bool {
+        (self.name.contains("paseo") || self.args.contains("paseo"))
+            && DAEMON_MARKS.iter().any(|mark| self.args.contains(mark))
+    }
+
+    fn total_time(&self) -> u64 {
+        self.stat.own_time + self.stat.ended_children_time
+    }
+}
+
+/// Keeps the previous readings, which CPU use is measured against.
+struct Sampler {
+    root: PathBuf,
+    ticks_per_second: f64,
+    page_size: u64,
+    cores: usize,
+    total_memory: u64,
+    home: Option<PathBuf>,
+    known: HashMap<u32, Known>,
+    sampled_at: Option<Instant>,
+}
+
+impl Sampler {
+    fn new(root: PathBuf) -> Self {
+        let total_memory = std::fs::read_to_string(root.join("meminfo"))
+            .ok()
+            .and_then(|text| {
+                let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+                line.trim().trim_end_matches("kB").trim().parse::<u64>().ok()
+            })
+            .map_or(0, |kib| kib * 1024);
+        let (ticks_per_second, page_size) = system_units();
+        Self {
+            root,
+            ticks_per_second,
+            page_size,
+            cores: std::thread::available_parallelism().map_or(1, usize::from),
+            total_memory,
+            home: std::env::home_dir(),
+            known: HashMap::new(),
+            sampled_at: None,
+        }
+    }
+
+    /// Reads every process. The first call reports no CPU use.
+    fn sample(&mut self) -> ProcessSnapshot {
+        let mut current = HashMap::new();
+        let entries = std::fs::read_dir(&self.root).into_iter().flatten().flatten();
+        for entry in entries {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            if let Some(known) = self.read(pid) {
+                current.insert(pid, known);
+            }
+        }
+        let owners = find_owners(&current);
+        for (pid, known) in &mut current {
+            if owners[pid].is_some() {
+                let io = std::fs::read_to_string(self.root.join(pid.to_string()).join("io"));
+                known.disk = io.ok().and_then(|text| parse_io(&text));
+            }
+        }
+        let now = Instant::now();
+        let elapsed = self.sampled_at.map(|at| now - at);
+        self.sampled_at = Some(now);
+        self.advance(current, &owners, elapsed)
+    }
+
+    /// Whether the previous readings are recent enough to measure against.
+    fn is_warm(&self) -> bool {
+        self.sampled_at.is_some_and(|at| at.elapsed() < INTERVAL * 2)
+    }
+
+    fn read(&self, pid: u32) -> Option<Known> {
+        let dir = self.root.join(pid.to_string());
+        let stat = std::fs::read(dir.join("stat")).ok()?;
+        let stat = parse_stat(&String::from_utf8_lossy(&stat))?;
+        // The name changes when a process replaces its program, and the rest changes with it.
+        if let Some(known) = self
+            .known
+            .get(&pid)
+            .filter(|k| k.stat.started == stat.started && k.stat.comm == stat.comm)
+        {
+            return Some(Known {
+                stat,
+                disk: None,
+                ..known.clone()
+            });
+        }
+        let environ = std::fs::read(dir.join("environ")).unwrap_or_default();
+        let cmdline = std::fs::read(dir.join("cmdline")).unwrap_or_default();
+        let (name, args) = parse_command(&cmdline, &stat.comm);
+        Some(Known {
+            stat,
+            ids: Ids::parse(&environ),
+            name,
+            args,
+            disk: None,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        current: HashMap<u32, Known>,
+        owners: &HashMap<u32, Option<Owner>>,
+        elapsed: Option<Duration>,
+    ) -> ProcessSnapshot {
+        let previous = std::mem::replace(&mut self.known, current);
+        let ended = |pid: u32| {
+            let old = previous.get(&pid)?;
+            let new = self.known.get(&pid);
+            new.is_none_or(|new| new.stat.started != old.stat.started)
+                .then_some(old)
+        };
+        // What ended processes had used by the previous sample was reported then. Their counters
+        // moved up to the closest process that still runs.
+        let mut ended_children: HashMap<u32, (u64, DiskUse)> = HashMap::new();
+        for old in previous.keys().filter_map(|&pid| ended(pid)) {
+            let mut heir = old.stat.parent;
+            // A sample is not atomic, so bound the walk.
+            for _ in 0..64 {
+                let Some(parent) = ended(heir) else { break };
+                heir = parent.stat.parent;
+            }
+            let (time, disk) = ended_children.entry(heir).or_default();
+            *time += old.total_time();
+            *disk = *disk + old.disk.unwrap_or_default();
+        }
+        let mut processes: Vec<ProcessInfo> = self
+            .known
+            .iter()
+            .filter_map(|(pid, now)| {
+                let owner = owners.get(pid)?.clone()?;
+                let old = previous
+                    .get(pid)
+                    .filter(|old| old.stat.started == now.stat.started);
+                let (reported_time, reported_disk) =
+                    ended_children.get(pid).copied().unwrap_or_default();
+                // One that started after the previous sample has only new time and bytes.
+                let used = old.map_or_else(
+                    || now.total_time(),
+                    |old| {
+                        let own = now.stat.own_time.saturating_sub(old.stat.own_time);
+                        let children = now
+                            .stat
+                            .ended_children_time
+                            .saturating_sub(old.stat.ended_children_time);
+                        own + children.saturating_sub(reported_time)
+                    },
+                );
+                let moved = match (now.disk, old.map(|old| old.disk)) {
+                    (Some(now), None) => now,
+                    (Some(now), Some(Some(old))) => {
+                        now.saturating_sub(old).saturating_sub(reported_disk)
+                    }
+                    _ => DiskUse::default(),
+                };
+                let seconds = elapsed.map(|elapsed| elapsed.as_secs_f64().max(0.001));
+                let cpu = seconds.map_or(0.0, |seconds| {
+                    100.0 * used as f64 / self.ticks_per_second / seconds
+                });
+                Some(ProcessInfo {
+                    pid: *pid,
+                    parent: now.stat.parent,
+                    started: now.stat.started,
+                    name: now.name.clone(),
+                    args: now.args.clone(),
+                    owner,
+                    cpu: (cpu * 10.0).round() as f32 / 10.0,
+                    memory: now.stat.resident_pages * self.page_size,
+                    disk: seconds.map_or_else(DiskUse::default, |s| moved.per_second(s)),
+                })
+            })
+            .collect();
+        processes.sort_by_key(|p| p.pid);
+        ProcessSnapshot {
+            processes,
+            cores: self.cores,
+            total_memory: self.total_memory,
+            space: self.home.as_deref().and_then(disk_space),
+        }
+    }
+}
+
+/// Reads the file system that holds `path`.
+fn disk_space(path: &Path) -> Option<DiskSpace> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // Coarse, so that writes alone do not make a new snapshot differ from the last one.
+        const STEP: u64 = 100 << 20;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `path` ends in a NUL byte, and `stat` is only read once it was filled in.
+        let stat = unsafe {
+            if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+                return None;
+            }
+            stat.assume_init()
+        };
+        let free = stat.f_bavail.saturating_mul(stat.f_frsize);
+        Some(DiskSpace {
+            total: stat.f_blocks.saturating_mul(stat.f_frsize),
+            free: free / STEP * STEP,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Clock ticks per second and the memory page size.
+fn system_units() -> (f64, u64) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: `sysconf` only reads its argument.
+    let (ticks, page) = unsafe {
+        (
+            libc::sysconf(libc::_SC_CLK_TCK),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (ticks, page) = (100, 4096);
+    (ticks.max(1) as f64, u64::try_from(page).unwrap_or(4096))
+}
+
+/// The owner of every process: named by its own ids, or else its parent's.
+fn find_owners(known: &HashMap<u32, Known>) -> HashMap<u32, Option<Owner>> {
+    let own_pid = std::process::id();
+    let mut owners: HashMap<u32, Option<Owner>> = HashMap::with_capacity(known.len());
+    let mut chain = Vec::new();
+    for &pid in known.keys() {
+        // Walk up to a process whose owner is known, then settle the chain from there down.
+        let mut at = pid;
+        while !owners.contains_key(&at) && !chain.contains(&at) && known.contains_key(&at) {
+            chain.push(at);
+            at = known[&at].stat.parent;
+        }
+        while let Some(pid) = chain.pop() {
+            let process = &known[&pid];
+            let parent = known.get(&process.stat.parent);
+            let none = Ids::default();
+            let owner = if process.is_daemon() || pid == own_pid {
+                Some(Owner::Paseo)
+            } else {
+                process
+                    .ids
+                    .owner(parent.map_or(&none, |parent| &parent.ids))
+                    .or_else(|| owners.get(&process.stat.parent).cloned().flatten())
+                    .or_else(|| process.ids.owner(&none))
+            };
+            owners.insert(pid, owner);
+        }
+    }
+    owners
+}
+
+#[derive(Default)]
+struct Signal {
+    active: Mutex<bool>,
+    changed: Condvar,
+}
+
+/// Samples processes on a thread of its own while something shows them.
+pub struct ProcessMonitor {
+    pub snapshot: ProcessSnapshot,
+    /// Counts changes to `snapshot`.
+    pub revision: u64,
+    signal: Arc<Signal>,
+    samples: Option<Receiver<ProcessSnapshot>>,
+    active: bool,
+    hostname: String,
+}
+
+impl Default for ProcessMonitor {
+    fn default() -> Self {
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        Self {
+            snapshot: ProcessSnapshot::default(),
+            revision: 0,
+            signal: Arc::default(),
+            samples: None,
+            active: false,
+            hostname: hostname.trim().to_owned(),
+        }
+    }
+}
+
+impl ProcessMonitor {
+    /// Whether the daemon on `hostname` starts its processes on this computer.
+    pub fn runs_here(&self, hostname: &str) -> bool {
+        let short = |name: &str| name.split('.').next().unwrap_or("").to_ascii_lowercase();
+        !self.hostname.is_empty() && short(&self.hostname) == short(hostname)
+    }
+
+    /// Starts or pauses sampling.
+    pub fn set_active(&mut self, active: bool, ctx: &egui::Context) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        *self
+            .signal
+            .active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = active;
+        self.signal.changed.notify_one();
+        if active && self.samples.is_none() {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let (signal, ctx) = (Arc::clone(&self.signal), ctx.clone());
+            let spawned = std::thread::Builder::new()
+                .name("paseo-processes".into())
+                .spawn(move || run_sampler(&signal, &tx, &ctx));
+            match spawned {
+                Ok(_) => self.samples = Some(rx),
+                Err(error) => log::warn!("cannot start the process sampler: {error}"),
+            }
+        }
+        if !active {
+            self.snapshot = ProcessSnapshot::default();
+            self.revision += 1;
+        }
+    }
+
+    /// Returns whether a new background process sample is queued.
+    #[inline]
+    pub fn has_pending(&self) -> bool {
+        self.samples.as_ref().is_some_and(|rx| !rx.is_empty())
+    }
+
+    /// Takes the latest sample. Returns whether there was a new one.
+    pub fn poll(&mut self) -> bool {
+        let Some(latest) = self.samples.as_ref().and_then(|rx| rx.try_iter().last()) else {
+            return false;
+        };
+        if !self.active {
+            return false;
+        }
+        self.snapshot = latest;
+        self.revision += 1;
+        true
+    }
+
+    /// Asks a process and everything it started to end, and drops them from the snapshot. One that
+    /// does not end is back in the next sample.
+    pub fn end_tree(&mut self, pid: u32) -> io::Result<()> {
+        let targets: Vec<(u32, u64)> = self
+            .snapshot
+            .tree(pid)
+            .into_iter()
+            .filter(|p| p.pid != std::process::id())
+            .map(|p| (p.pid, p.started))
+            .collect();
+        for &(target, started) in &targets {
+            match terminate(target, started) {
+                Err(error) if target == pid => return Err(error),
+                _ => {}
+            }
+        }
+        let ended: HashSet<u32> = targets.into_iter().map(|(pid, _)| pid).collect();
+        self.snapshot.processes.retain(|p| !ended.contains(&p.pid));
+        self.revision += 1;
+        Ok(())
+    }
+}
+
+/// Sends SIGTERM to `pid` if it is still the process that started at `started`.
+fn terminate(pid: u32, started: u64) -> io::Result<()> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
+    let same = parse_stat(&String::from_utf8_lossy(&stat)).is_some_and(|s| s.started == started);
+    if !same {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "it already ended"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
+        // SAFETY: `kill` takes no pointers.
+        if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::Context) {
+    crate::perf::lower_worker_thread_priority();
+    let mut sampler = Sampler::new(PathBuf::from("/proc"));
+    let mut sent = ProcessSnapshot::default();
+    loop {
+        let active = signal.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let paused = !*active;
+        drop(
+            signal
+                .changed
+                .wait_while(active, |active| !*active)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if paused {
+            // The window dropped its copy when it paused, so send the next sample even if equal.
+            sent = ProcessSnapshot::default();
+        }
+        let warm = sampler.is_warm();
+        let snapshot = sampler.sample();
+        if warm && snapshot != sent {
+            if samples.send(snapshot.clone()).is_err() {
+                return;
+            }
+            sent = snapshot;
+            ctx.request_repaint();
+        }
+        let active = signal.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let pause = if warm { INTERVAL } else { WARM_UP };
+        drop(
+            signal
+                .changed
+                .wait_timeout_while(active, pause, |active| *active)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn process(parent: u32, own: u64, ended_children: u64, env: &str, command: &str) -> Known {
+        let (name, args) = parse_command(command.replace(' ', "\0").as_bytes(), "comm");
+        Known {
+            stat: Stat {
+                comm: "comm".into(),
+                parent,
+                own_time: own,
+                ended_children_time: ended_children,
+                started: 7,
+                resident_pages: 1,
+            },
+            ids: Ids::parse(env.replace(' ', "\0").as_bytes()),
+            name,
+            args,
+            disk: None,
+        }
+    }
+
+    fn agent(id: &str) -> Option<Owner> {
+        Some(Owner::Agent {
+            id: id.into(),
+            cwd: None,
+        })
+    }
+
+    #[test]
+    fn stat_fields_survive_an_odd_name() {
+        let line = "42 (a) b (c) S 7 42 42 0 -1 4194304 1 2 3 4 100 20 30 4 20 0 9 0 5555 1000 250 18446744073709551615";
+        let stat = parse_stat(line).expect("parses");
+        assert_eq!(stat.comm, "a) b (c");
+        assert_eq!(stat.parent, 7);
+        assert_eq!((stat.own_time, stat.ended_children_time), (120, 34));
+        assert_eq!((stat.started, stat.resident_pages), (5555, 250));
+        assert_eq!(parse_stat("42 (cut) S 7"), None);
+    }
+
+    #[test]
+    fn commands_split_into_name_and_arguments() {
+        let split = |bytes: &[u8]| parse_command(bytes, "comm");
+        assert_eq!(split(b"/usr/bin/bun\0run\0a\x1bb\0"), ("bun".into(), "run a b".into()));
+        assert_eq!(split(b"-zsh\0"), ("zsh".into(), String::new()));
+        assert_eq!(split(b"nginx: worker"), ("comm".into(), "nginx: worker".into()));
+        assert_eq!(split(b""), ("comm".into(), String::new()));
+    }
+
+    #[test]
+    fn children_belong_to_the_agent_that_started_them() {
+        let known = HashMap::from([
+            (1, process(0, 0, 0, "", "init")),
+            (10, process(1, 0, 0, "", "paseo-bun daemon run")),
+            (20, process(10, 0, 0, "PASEO_AGENT_ID=a", "claude")),
+            (21, process(20, 0, 0, "PASEO_AGENT_ID=a", "zsh")),
+            // Its environment was cleared, or cannot be read.
+            (22, process(21, 0, 0, "", "cargo")),
+            // Its parent ended.
+            (30, process(1, 0, 0, "PASEO_AGENT_ID=b", "vite")),
+            (40, process(1, 0, 0, "", "firefox")),
+        ]);
+        let owners = find_owners(&known);
+        assert_eq!(owners[&10], Some(Owner::Paseo));
+        assert_eq!(owners[&20], agent("a"));
+        assert_eq!(owners[&22], agent("a"));
+        assert_eq!(owners[&30], agent("b"));
+        assert_eq!(owners[&40], None);
+    }
+
+    #[test]
+    fn ids_inherited_from_the_daemon_do_not_name_an_owner() {
+        let stale = "PASEO_AGENT_ID=old";
+        let known = HashMap::from([
+            (10, process(1, 0, 0, stale, "paseo-bun daemon run")),
+            (11, process(10, 0, 0, stale, "language-server")),
+            (
+                12,
+                process(
+                    10,
+                    0,
+                    0,
+                    "PASEO_AGENT_ID=old PASEO_TERMINAL_ID=t PASEO_WORKSPACE_ID=w",
+                    "zsh",
+                ),
+            ),
+            (13, process(10, 0, 0, "PASEO_AGENT_ID=new", "claude")),
+        ]);
+        let owners = find_owners(&known);
+        assert_eq!(owners[&11], Some(Owner::Paseo));
+        assert_eq!(
+            owners[&12],
+            Some(Owner::Terminal {
+                workspace: Some("w".into())
+            })
+        );
+        assert_eq!(owners[&13], agent("new"));
+    }
+
+    #[test]
+    fn cpu_counts_short_lived_children_once() {
+        let mut sampler = Sampler::new(PathBuf::from("/nonexistent"));
+        sampler.ticks_per_second = 100.0;
+        let env = "PASEO_AGENT_ID=a";
+        let first = HashMap::from([
+            (20, process(1, 100, 0, env, "cargo")),
+            (21, process(20, 60, 0, env, "rustc")),
+        ]);
+        advance(&mut sampler, first, None);
+        // 21 ran for 40 more ticks and ended. Another child came and went in between with 100.
+        let second = HashMap::from([(20, process(1, 110, 200, env, "cargo"))]);
+        let snapshot = advance(&mut sampler, second, Some(1));
+        assert_eq!(snapshot.processes.len(), 1);
+        assert_eq!(snapshot.processes[0].cpu, 150.0);
+    }
+
+    #[test]
+    fn a_chain_that_ends_at_once_is_not_counted_again() {
+        let mut sampler = Sampler::new(PathBuf::from("/nonexistent"));
+        sampler.ticks_per_second = 100.0;
+        let env = "PASEO_AGENT_ID=a";
+        let first = HashMap::from([
+            (20, process(1, 0, 0, env, "claude")),
+            (21, process(20, 10, 0, env, "cargo")),
+            (22, process(21, 900, 0, env, "rustc")),
+        ]);
+        advance(&mut sampler, first, None);
+        let second = HashMap::from([(20, process(1, 0, 930, env, "claude"))]);
+        let snapshot = advance(&mut sampler, second, Some(1));
+        assert_eq!(snapshot.processes[0].cpu, 20.0);
+    }
+
+    fn advance(
+        sampler: &mut Sampler,
+        current: HashMap<u32, Known>,
+        seconds: Option<u64>,
+    ) -> ProcessSnapshot {
+        let owners = find_owners(&current);
+        sampler.advance(current, &owners, seconds.map(Duration::from_secs))
+    }
+
+    #[test]
+    fn disk_use_counts_ended_children_once() {
+        let mut sampler = Sampler::new(PathBuf::from("/nonexistent"));
+        let with_disk = |parent, read, written| Known {
+            disk: Some(DiskUse { read, written }),
+            ..process(parent, 0, 0, "PASEO_AGENT_ID=a", "cargo")
+        };
+        let first = HashMap::from([(20, with_disk(1, 100, 0)), (21, with_disk(20, 0, 600))]);
+        let snapshot = advance(&mut sampler, first, None);
+        assert!(snapshot.processes.iter().all(|p| p.disk == DiskUse::default()));
+        // 21 wrote 400 more bytes and ended, which moved all of its 1000 to its parent. 22 is new.
+        let second = HashMap::from([(20, with_disk(1, 300, 1000)), (22, with_disk(20, 0, 50))]);
+        let snapshot = advance(&mut sampler, second, Some(2));
+        let disk: Vec<_> = snapshot.processes.iter().map(|p| p.disk).collect();
+        let expected = [(100, 200), (0, 25)].map(|(read, written)| DiskUse { read, written });
+        assert_eq!(disk, expected);
+        // A process that becomes readable late has no rate yet.
+        let unread = HashMap::from([(20, process(1, 0, 0, "PASEO_AGENT_ID=a", "cargo"))]);
+        advance(&mut sampler, unread, Some(1));
+        let third = HashMap::from([(20, with_disk(1, 300, 9000))]);
+        let snapshot = advance(&mut sampler, third, Some(1));
+        assert_eq!(snapshot.processes[0].disk, DiskUse::default());
+    }
+
+    #[test]
+    fn disk_counters_leave_out_cached_reads_and_cancelled_writes() {
+        let io = "rchar: 9\nwchar: 8\nsyscr: 7\nsyscw: 6\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 1\n";
+        let expected = DiskUse {
+            read: 4096,
+            written: 8192,
+        };
+        assert_eq!(parse_io(io), Some(expected));
+        assert_eq!(parse_io(""), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_file_system_of_a_path_has_a_size() {
+        let space = disk_space(Path::new("/")).expect("the root is mounted");
+        assert!(space.total > 0 && space.free <= space.total);
+        assert_eq!(disk_space(Path::new("/nonexistent/path")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_process_is_found_and_ended() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PASEO_AGENT_ID", "test-agent")
+            .spawn()
+            .expect("sleep starts");
+        let mut monitor = ProcessMonitor::default();
+        // The child is a copy of this test until it has become `sleep`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let found = loop {
+            monitor.snapshot = Sampler::new(PathBuf::from("/proc")).sample();
+            let found = monitor
+                .snapshot
+                .processes
+                .iter()
+                .find(|p| p.pid == child.id() && p.name == "sleep")
+                .cloned();
+            if found.is_some() || Instant::now() > deadline {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let result = monitor.end_tree(child.id());
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().expect("the child ends");
+        let found = found.expect("the sampler sees the child");
+        assert_eq!(Some(found.owner), agent("test-agent"));
+        assert_eq!(found.args, "30");
+        result.expect("the child can be ended");
+        assert!(!status.success());
+        assert!(monitor.snapshot.processes.iter().all(|p| p.pid != found.pid));
+    }
+}

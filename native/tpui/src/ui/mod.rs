@@ -1,0 +1,2093 @@
+pub mod add_project;
+pub mod alias_list;
+pub mod better_paseo;
+pub mod command_center;
+pub mod composer;
+pub mod explorer;
+pub mod frame_stats;
+pub mod home;
+pub mod new_workspace;
+pub mod overview;
+pub mod paseo_mark;
+pub mod plugins;
+pub mod processes;
+pub mod question;
+pub mod schedules;
+pub mod scratch;
+pub mod settings;
+pub mod sidebar;
+pub mod stroll;
+pub mod subagents;
+pub mod suggestions;
+pub mod tabs;
+pub mod timeline;
+pub mod units;
+pub mod widgets;
+
+use crate::client::UiCommand;
+use crate::icons::Icon;
+use crate::media;
+use crate::mermaid;
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
+use crate::theme::{self, Palette, ui_font, ui_px};
+use crate::ui::settings::ConnectionTone;
+use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X};
+use crate::ui::timeline::TimelineOpts;
+use crate::ui::widgets::{
+    ButtonKind, IconButton, ScrollKey, TextButton, paint_icon, tooltip,
+};
+use egui::{
+    Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
+use fastframe_fonts::Weight;
+use std::time::{Duration, Instant};
+
+/// Space between the content card and the window's edge.
+const CARD_MARGIN: f32 = 8.0;
+const CARD_RADIUS: f32 = 12.0;
+
+/// Counts a press and release as a click however long they are apart. With egui's limit of 0.8 s, a
+/// slow frame between the two loses the click.
+pub fn accept_slow_clicks(ctx: &egui::Context) {
+    ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+}
+
+pub fn render_app(ui: &mut Ui, state: &mut AppState) {
+    let frame_start = Instant::now();
+    let ctx = ui.ctx().clone();
+    theme::set_ui_font_size(state.config.ui_font_size);
+
+    // 1. Read input snapshot in one lock and apply smooth scroll physics on init, active motion, or wheel input.
+    let input_snap = crate::render_cache::snapshot_input(&ctx);
+    if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
+        state.scrolling.apply(&ctx);
+    }
+    state.frame_now_secs = jiff::Timestamp::now().as_second();
+
+    // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
+    let mut had_events = if input_snap.has_user_input {
+        state.drain_daemon_events_budgeted(&ctx, Duration::from_micros(250), 4)
+    } else {
+        state.drain_daemon_events(&ctx)
+    };
+    let pending_procs = state.processes.has_pending();
+
+    // 2b. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
+    if !pending_procs
+        && !state.config.experimental_aot_plugins
+        && state.theme != theme::ThemeKind::Auto
+        && let Some(has_any_running) =
+            crate::render_cache::try_replay(ui, state, input_snap, had_events)
+    {
+        state.frame_stats.record_pass(frame_start.elapsed(), true);
+        if has_any_running {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        return;
+    }
+
+    // Defer background process/plugin polling on frames with fresh typing/wheel/click input
+    // so keystrokes, navigation, and scrolling render immediately without background contention.
+    let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
+    if state.active_view == ActiveView::Processes
+        || (!defer_bg && state.config.show_cpu_use && ctx.cumulative_pass_nr() > 0)
+    {
+        had_events |= state.poll_processes(&ctx);
+    }
+    if state.config.experimental_aot_plugins
+        && (!defer_bg || state.active_view == ActiveView::AotPlugin)
+    {
+        state.poll_aot_plugins(&ctx, had_events);
+    }
+    if !defer_bg && state.theme == theme::ThemeKind::Auto {
+        state.sync_theme(&ctx);
+    }
+
+    let _frame_guard = widgets::begin_frame_guard(&ctx);
+    let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
+    let ctx_uid = widgets::frame_ctx_uid();
+    let eligible = crate::render_cache::check_cache_eligibility(&ctx, state, input_snap, had_events);
+    let frame_key = crate::render_cache::compute_frame_key(
+        ctx_uid,
+        input_snap.screen_rect,
+        ppp_bits,
+        atlas_bits,
+        state,
+    );
+
+    crate::render_cache::prepare_full_frame(&ctx, state, input_snap);
+    if eligible && crate::render_cache::should_record_next(state, frame_key) {
+        crate::render_cache::begin_recording();
+    }
+
+    // 3. Clipboard shortcuts (image + text paste) and global keyboard shortcuts
+    handle_clipboard_events(&ctx, state);
+    handle_shortcuts(&ctx, state);
+
+    let shown = (state.active_view, state.selected_agent_id.clone());
+
+    // 4. 3-region horizontal shell: Left Sidebar | Center Workspace | Right Explorer
+    let trace_frame0 = crate::startup_perf::is_enabled() && ctx.cumulative_pass_nr() == 0;
+    if trace_frame0 {
+        crate::startup_perf::mark("ui_before_sidebar");
+    }
+    if state.show_left_sidebar && !state.focus_mode {
+        let mut tree = std::mem::take(&mut state.sidebar_tree);
+        sidebar::show_left_sidebar(ui, state, &mut tree);
+        state.sidebar_tree = tree;
+    }
+    if trace_frame0 {
+        crate::startup_perf::mark("ui_after_sidebar");
+    }
+    if state.show_right_explorer && !state.focus_mode {
+        explorer::show_right_explorer(ui, state);
+    }
+
+    let p = state.palette;
+    let center = egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(p.surface_sidebar))
+        .show(ui, |ui| {
+            let spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            show_tab_rail(ui, state, &p);
+            ui.spacing_mut().item_spacing = spacing;
+            if trace_frame0 {
+                crate::startup_perf::mark("ui_after_tab_rail");
+            }
+            let mut card = ui.available_rect_before_wrap();
+            card.max -= Vec2::splat(CARD_MARGIN);
+            if !state.show_left_sidebar || state.focus_mode {
+                card.min.x += CARD_MARGIN;
+            }
+            ui.painter().rect_filled(card, CARD_RADIUS, p.surface0);
+            let mut page = card;
+            // The message boxes leave room for the frame counter themselves.
+            let has_message_box =
+                matches!(state.active_view, ActiveView::Conversation | ActiveView::NewWorkspace);
+            if state.frame_stats.show_hud && !has_message_box {
+                page.max.y -= frame_stats::STRIP;
+            }
+            let mut content = ui.new_child(
+                egui::UiBuilder::new().max_rect(page).ui_stack_info(widgets::painted_fill(p.surface0)),
+            );
+            // The border is see-through, so what scrolls stays inside it.
+            content.set_clip_rect(page.intersect(card.shrink(1.0)).intersect(ui.clip_rect()));
+            let toast_anchor = show_active_view(&mut content, state, &p, card);
+            if trace_frame0 {
+                crate::startup_perf::mark("ui_after_active_view");
+            }
+            paint_card_edge(ui, card, p.surface_sidebar, p.border);
+            toast_anchor
+        });
+    let toast_anchor = center.inner;
+
+    // 5. Overlays: Command Center (Ctrl+K), Add Project, Image/Mermaid Lightbox, Drag-and-Drop Zone, Toast, Bottom-Right FPS HUD
+    stroll::show(&ctx, state);
+    command_center::show_command_center(&ctx, state);
+    add_project::show_add_project(&ctx, state);
+    media::show_lightbox_if_open(&ctx, &p);
+    mermaid::show_fullscreen_if_open(&ctx, &p);
+    handle_file_drag_drop(&ctx, state);
+    if let Some(notice) = media::take_notice(&ctx) {
+        state.show_toast(notice);
+    }
+    let toast_anchor = if media::is_lightbox_open(&ctx) || mermaid::is_fullscreen_open(&ctx) {
+        ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0)
+    } else {
+        toast_anchor
+    };
+    show_toast(&ctx, state, toast_anchor);
+
+    // A click that changed the view came after parts of this frame were drawn for the old one.
+    if shown != (state.active_view, state.selected_agent_id.clone()) {
+        ctx.request_discard("the view changed");
+    }
+
+    crate::render_cache::finish_full_frame(
+        &ctx,
+        state,
+        frame_key,
+        ctx_uid,
+        input_snap.screen_rect,
+        f32::from_bits(ppp_bits),
+        atlas_bits,
+        input_snap.pointer_pos,
+        eligible,
+    );
+    frame_stats::show_frame_counter(&ctx, state);
+
+    // 6. Record CPU frame time (VSync caps presentation to desktop refresh rate)
+    let first_pass = ctx.current_pass_index() == 0;
+    state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
+
+    // ZERO WASTED CPU: sleep completely when idle; throttle spinner cadence to 60Hz when running.
+    if state.has_any_running_agent() {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+}
+
+/// Rounds the corners of what was drawn in `card` by covering them with `outside`, and outlines it.
+fn paint_card_edge(ui: &Ui, card: Rect, outside: Color32, border: Color32) {
+    type Key = ([u32; 4], Color32);
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(Key, std::sync::Arc<egui::Mesh>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let key: Key = (
+        [
+            card.min.x.to_bits(),
+            card.min.y.to_bits(),
+            card.max.x.to_bits(),
+            card.max.y.to_bits(),
+        ],
+        outside,
+    );
+    let mesh = CACHE.with(|c| {
+        let mut guard = c.borrow_mut();
+        if let Some((k, m)) = guard.as_ref()
+            && *k == key
+        {
+            return std::sync::Arc::clone(m);
+        }
+        const STEPS: u32 = 8;
+        let mut mesh = egui::Mesh::default();
+        for (i, corner) in [card.right_bottom(), card.left_bottom(), card.left_top(), card.right_top()]
+            .into_iter()
+            .enumerate()
+        {
+            let center = corner
+                + Vec2::new(
+                    (card.center().x - corner.x).signum(),
+                    (card.center().y - corner.y).signum(),
+                ) * CARD_RADIUS;
+            let first = mesh.vertices.len() as u32;
+            mesh.colored_vertex(corner, outside);
+            for step in 0..=STEPS {
+                let quarter = i as f32 + step as f32 / STEPS as f32;
+                let on_arc = Vec2::angled(quarter * std::f32::consts::FRAC_PI_2) * CARD_RADIUS;
+                mesh.colored_vertex(center + on_arc, outside);
+            }
+            for step in 1..=STEPS {
+                mesh.add_triangle(first, first + step, first + step + 1);
+            }
+        }
+        let arc = std::sync::Arc::new(mesh);
+        *guard = Some((key, std::sync::Arc::clone(&arc)));
+        arc
+    });
+    ui.painter().add(egui::Shape::Mesh(mesh));
+    let stroke = Stroke::new(1.0, border);
+    ui.painter().rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+}
+
+/// Draws the current view into `bounds` and returns where a toast sits: the middle of the content,
+/// above the composer when there is one.
+fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
+    let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
+    state.enforce_active_view_enabled();
+    match state.active_view {
+        ActiveView::NewWorkspace => {
+            toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
+        }
+        ActiveView::BetterPaseoTasks => {
+            if state.config.use_better_paseo_kanban() {
+                better_paseo::show_kanban_tasks_board(ui, state);
+            } else {
+                plugins::show_better_paseo_tasks_board(ui, state);
+            }
+        }
+        ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
+        ActiveView::Processes => processes::show_processes_screen(ui, state),
+        ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
+        ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
+        ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
+        ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
+        ActiveView::Settings => show_settings(ui, state, p),
+        ActiveView::Conversation => {
+            better_paseo::show_block_details_panel(ui, state);
+            let composer = egui::Panel::bottom("paseo_composer_panel")
+                .frame(egui::Frame::new().fill(p.surface0))
+                .show_separator_line(false)
+                .show(ui, |ui| composer::show_composer(ui, state));
+            let rect = composer.response.rect;
+            // The panel was laid out with the height it had before.
+            let id = egui::Id::unique("composer_height");
+            let height = rect.height();
+            if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
+                ui.ctx().request_discard("the composer changed its height");
+            }
+            toast_anchor.y = rect.top() - 12.0;
+
+            let bp_builtin = state.use_builtin_better_paseo();
+            let bp = &state.config.better_paseo;
+            let opts = TimelineOpts {
+                content_width: state
+                    .config
+                    .content_width
+                    .max_width_px()
+                    .unwrap_or(10_000.0),
+                content_font_size: state.config.content_font_size,
+                code_font_size: state.config.code_font_size,
+                auto_expand_reasoning: state.config.auto_expand_reasoning,
+                display: state.config.chat_display,
+                message_gap: state.config.density.message_gap(),
+                tool_gap: state.config.density.tool_gap(),
+                agent_steps: bp_builtin.then(|| bp.use_agent_steps()).flatten(),
+                tool_icons: bp_builtin && bp.use_tool_icons(),
+                open_failed_calls: bp_builtin && bp.use_open_failed(),
+                block_details_panel: bp_builtin && bp.use_block_details(),
+                rich_turn_footer: bp_builtin && bp.use_rich_footer(),
+                quote_actions: bp_builtin && bp.use_quote_actions(),
+            };
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(p.surface0))
+                .show(ui, |ui| {
+                    let view = ui.max_rect();
+                    let overview = overview::is_shown(state, view.width());
+                    timeline::show_timeline(ui, state, opts);
+                    if overview {
+                        overview::show_overview(ui, state, view);
+                    }
+                });
+        }
+    }
+    toast_anchor
+}
+
+fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let (tone, status) = match &state.connection {
+        ConnectionState::Connected(info) => (
+            ConnectionTone::Connected,
+            format!("{}, version {}", info.hostname, info.version),
+        ),
+        ConnectionState::Connecting(url) => (ConnectionTone::Connecting, url.clone()),
+        ConnectionState::Disconnected(reason) => (ConnectionTone::Offline, reason.clone()),
+    };
+    let aot_statuses = state.aot_plugins.status_views();
+    let aot_themes: Vec<_> = state
+        .aot_plugins
+        .all_themes()
+        .into_iter()
+        .filter(|(pid, _)| state.lists_compiled(pid))
+        .collect();
+    let action = settings::show_settings_screen(
+        ui,
+        &mut state.config,
+        p,
+        (tone, &status),
+        &mut state.settings_url_draft,
+        &mut state.settings_password_draft,
+        (state.update_ready, state.build_time.as_deref()),
+        state.daemon_use_ugit,
+        settings::PluginsView {
+            plugins: &state.plugins,
+            catalog: &state.plugin_catalog,
+            logs: &state.plugin_logs,
+            aot_statuses: &aot_statuses,
+            aot_themes: &aot_themes,
+        },
+    );
+    state.restart_requested |= action.restart;
+    if let Some(use_ugit) = action.set_daemon_use_ugit {
+        state.daemon_use_ugit = Some(use_ugit);
+        state.send_cmd(UiCommand::SetDaemonUseUgit { use_ugit });
+    }
+    if let Some(pa) = action.plugin_action {
+        match pa {
+            settings::PluginAction::RefreshList => state.send_cmd(UiCommand::PluginList),
+            settings::PluginAction::SetEnabled(plugin_id, enabled) => {
+                if enabled {
+                    state.send_cmd(UiCommand::PluginEnable { plugin_id });
+                } else {
+                    state.send_cmd(UiCommand::PluginDisable { plugin_id });
+                }
+            }
+            settings::PluginAction::Reload(plugin_id) => {
+                state.send_cmd(UiCommand::PluginReload { plugin_id });
+            }
+            settings::PluginAction::Remove(plugin_id) => {
+                state.send_cmd(UiCommand::PluginRemove { plugin_id });
+            }
+            settings::PluginAction::FetchLogs(plugin_id) => {
+                state.send_cmd(UiCommand::PluginLogsGet { plugin_id });
+            }
+            settings::PluginAction::FetchCatalog => state.send_cmd(UiCommand::PluginCatalogGet),
+            settings::PluginAction::CompileAot(plugin_id) => {
+                let ctx = ui.ctx().clone();
+                state.compile_aot_plugin(&plugin_id, &ctx);
+            }
+            settings::PluginAction::CompileAllAot => {
+                let ctx = ui.ctx().clone();
+                state.compile_all_aot_plugins(&ctx);
+            }
+            settings::PluginAction::LoadAot(plugin_id) => {
+                state
+                    .config
+                    .set_plugin_ui_mode(&plugin_id, crate::config::PluginUiMode::Plugin);
+                state.config.save();
+                state.aot_plugins.load_again(&plugin_id);
+                state.enforce_active_view_enabled();
+                state.sync_theme(ui.ctx());
+            }
+            settings::PluginAction::UnloadAot(plugin_id) => {
+                state.config.disable_plugin_ui_use_builtin(&plugin_id);
+                state.config.save();
+                state.aot_plugins.unload(&plugin_id);
+                state.enforce_active_view_enabled();
+                state.sync_theme(ui.ctx());
+            }
+            settings::PluginAction::OpenAotScreen(plugin_id, screen_id) => {
+                state.open_aot_screen(plugin_id, screen_id);
+            }
+            settings::PluginAction::ApplyPluginTheme(theme) => {
+                state.set_plugin_theme(ui.ctx(), theme.id);
+            }
+        }
+    }
+    if let Some(kind) = action.theme_changed {
+        state.set_theme(ui.ctx(), kind);
+    }
+    if let Some(theme) = action.plugin_theme_changed {
+        state.set_plugin_theme(ui.ctx(), theme.id);
+    }
+    if action.config_changed {
+        state.sync_compiled_plugin_uis();
+        state.enforce_active_view_enabled();
+        state.sync_theme(ui.ctx());
+        state.frame_stats.show_hud = state.config.show_fps_hud;
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.sidebar_tree.mark_dirty();
+        state.config.save();
+    }
+    if let Some((url, password)) = action.reconnect {
+        state.connect_to(url, password);
+        state.show_toast("Reconnecting");
+    }
+}
+
+/// Paints a fade over `rect`, from `left` to `right`.
+fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+fn show_tab_rail(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
+    let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
+    let cy = bar.top() + (BAR_HEIGHT - 1.0) * 0.5;
+    let id = ui.scope_id();
+    let mut left = bar.left() + 8.0;
+    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode;
+    if sidebar_hidden {
+        let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut("Ctrl+B");
+        let center = Pos2::new(bar.left() + ICON_COLUMN_X, cy);
+        if show
+            .show_at(ui, p, center, id.with("show_sidebar"))
+            .clicked()
+        {
+            state.focus_mode = false;
+            state.show_left_sidebar = true;
+        }
+        left += 36.0;
+    }
+
+    let mut right = bar.right() - 8.0 - 14.0;
+    let explorer_open = state.show_right_explorer && !state.focus_mode;
+    let explorer_tip = if explorer_open {
+        "Hide explorer"
+    } else {
+        "Show explorer"
+    };
+    let explorer = IconButton::new(Icon::PanelRight, explorer_tip)
+        .shortcut("Ctrl+E")
+        .active(explorer_open);
+    if explorer
+        .show_at(ui, p, Pos2::new(right, cy), id.with("explorer"))
+        .clicked()
+    {
+        state.focus_mode = false;
+        state.show_right_explorer = !explorer_open;
+        if state.show_right_explorer {
+            state.refresh_explorer_for_selected();
+        }
+    }
+    right -= 30.0;
+    let focus = if state.focus_mode {
+        IconButton::new(Icon::Minimize2, "Leave focus mode").active(true)
+    } else {
+        IconButton::new(Icon::Maximize2, "Focus mode")
+    };
+    if focus
+        .shortcut("Ctrl+Shift+F")
+        .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
+        .clicked()
+    {
+        state.focus_mode = !state.focus_mode;
+    }
+    if sidebar_hidden {
+        right -= 30.0;
+        let palette_btn = IconButton::new(Icon::Search, "Command palette")
+            .shortcut("Ctrl+K")
+            .active(state.command_center.open);
+        if palette_btn
+            .show_at(ui, p, Pos2::new(right, cy), id.with("palette"))
+            .clicked()
+        {
+            state.command_center.open_with_scope(CommandScope::All);
+        }
+    }
+
+    let in_conversation =
+        state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
+    if in_conversation && state.block_details.is_none() && overview::fits(state, bar.width() - CARD_MARGIN) {
+        right -= 30.0;
+        let shown = state.config.show_overview;
+        let tip = if shown { "Hide overview" } else { "Show overview" };
+        let button = IconButton::new(Icon::Summary, tip).active(shown);
+        if button.show_at(ui, p, Pos2::new(right, cy), id.with("overview")).clicked() {
+            state.config.show_overview = !shown;
+            state.config.save();
+        }
+    }
+
+    right -= 14.0 + 8.0;
+    // The sidebar has a button for it too.
+    if state.update_ready && sidebar_hidden {
+        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
+        let button = TextButton::new(ButtonKind::Primary, "Restart to update");
+        let resp = button.icon(Icon::CircleArrowUp).show(&mut child, p);
+        right -= resp.rect.width() + 8.0;
+        let tip = "A new build is installed. You come back to this view.";
+        state.restart_requested |= tooltip(resp, p, tip, None).clicked();
+    }
+
+    // The new-tab button follows the last tab and stays put once the tabs overflow.
+    let tabs_right = tabs::show_tabs(ui, state, p, left..=right - 32.0, cy);
+    let (new_tip, new_shortcut) = if state.selected_workspace_id.is_some() {
+        ("New agent in workspace", "Ctrl+T")
+    } else {
+        ("New workspace", "Ctrl+N")
+    };
+    let new = IconButton::new(Icon::Plus, new_tip)
+        .shortcut(new_shortcut)
+        .active(state.starts_agent_in().is_some());
+    let new_x = if tabs_right > left {
+        tabs_right + 4.0 + 14.0
+    } else {
+        left + 14.0
+    };
+    if new
+        .show_at(ui, p, Pos2::new(new_x, cy), id.with("new"))
+        .clicked()
+    {
+        let ws = state.selected_workspace_id.clone();
+        state.open_new_agent_in_workspace(ws);
+    }
+}
+
+fn is_cut_command(modifiers: Modifiers, key: Key) -> bool {
+    key == Key::Cut
+        || (modifiers.command_only() && key == Key::X)
+        || (cfg!(target_os = "windows") && modifiers.shift && key == Key::Delete)
+}
+
+fn is_copy_command(modifiers: Modifiers, key: Key) -> bool {
+    key == Key::Copy
+        || (modifiers.command_only() && key == Key::C)
+        || (cfg!(target_os = "windows") && modifiers.ctrl && key == Key::Insert)
+}
+
+fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
+    key == Key::Paste
+        || (modifiers.command_only() && key == Key::V)
+        || (cfg!(target_os = "windows") && modifiers.shift && key == Key::Insert)
+}
+
+fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
+    if state.active_view != ActiveView::Conversation || state.selected_agent_id.is_none() {
+        return false;
+    }
+    if state.command_center.open
+        || state.add_project.open
+        || media::is_lightbox_open(ctx)
+        || mermaid::is_fullscreen_open(ctx)
+        || stroll::is_open(ctx)
+        || egui::Popup::is_any_open(ctx)
+    {
+        return false;
+    }
+    let focused = ctx.memory(|m| m.focused());
+    let other_text_focused = focused.is_some()
+        && focused != Some(composer::composer_id())
+        && ctx.egui_wants_keyboard_input();
+    !other_text_focused
+}
+
+/// Translates clipboard shortcuts (Cut/Copy/Paste) and `Event::PasteImage` before widgets run.
+///
+/// Running with `eframe::NativeOptions::clipboard_shortcuts = false` lets us handle Ctrl+V/Cmd+V
+/// directly so images copied from browsers (`image/png` + `text/html`), Spectacle (`image/png` +
+/// `text/uri-list`), non-PNG formats, and copied image files attach to chat instead of being
+/// swallowed or pasted as HTML/URIs.
+fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
+    handle_clipboard_events_with(
+        ctx,
+        state,
+        crate::clipboard::read_clipboard_for_chat,
+        crate::clipboard::read_clipboard_text,
+    );
+}
+
+fn handle_clipboard_events_with(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    mut read_chat: impl FnMut(u64) -> Option<crate::clipboard::ClipboardPaste>,
+    mut read_text: impl FnMut() -> Option<String>,
+) {
+    let has_relevant = ctx.input(|i| {
+        i.events.iter().any(|ev| match ev {
+            egui::Event::PasteImage(_) => true,
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                is_cut_command(*modifiers, *key)
+                    || is_copy_command(*modifiers, *key)
+                    || is_paste_command(*modifiers, *key)
+            }
+            _ => false,
+        })
+    });
+    if !has_relevant {
+        return;
+    }
+
+    let chat_image_target = can_paste_image_to_chat(ctx, state);
+    let mut paste_count = 0usize;
+    let mut pasted_color_images = Vec::new();
+
+    ctx.input_mut(|i| {
+        let old = std::mem::take(&mut i.events);
+        i.events.reserve(old.len());
+        for ev in old {
+            match ev {
+                egui::Event::PasteImage(img) if chat_image_target => {
+                    pasted_color_images.push(img);
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if is_cut_command(modifiers, key) => {
+                    i.events.push(egui::Event::Cut);
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if is_copy_command(modifiers, key) => {
+                    i.events.push(egui::Event::Copy);
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if is_paste_command(modifiers, key) => {
+                    paste_count += 1;
+                }
+                other => i.events.push(other),
+            }
+        }
+    });
+
+    for color_img in pasted_color_images {
+        let next_id = state.next_pasted_image_id;
+        if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
+            state.next_pasted_image_id += 1;
+            state.pasted_images.push(img);
+            state.focus_composer = true;
+        }
+    }
+
+    let mut pasted_texts = Vec::new();
+    for _ in 0..paste_count {
+        if chat_image_target {
+            match read_chat(state.next_pasted_image_id) {
+                Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
+                    state.next_pasted_image_id += imgs.len() as u64;
+                    state.pasted_images.extend(imgs);
+                    state.focus_composer = true;
+                }
+                Some(crate::clipboard::ClipboardPaste::Text(text)) if !text.is_empty() => {
+                    pasted_texts.push(text);
+                }
+                _ => {}
+            }
+        } else if let Some(text) = read_text()
+            && !text.is_empty()
+        {
+            pasted_texts.push(text);
+        }
+    }
+
+    if !pasted_texts.is_empty() {
+        ctx.input_mut(|i| {
+            for text in pasted_texts {
+                i.events.push(egui::Event::Paste(text));
+            }
+        });
+    }
+}
+
+fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
+    let has_shortcut_or_nav_key = ctx.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    pressed: true,
+                    modifiers,
+                    key,
+                    ..
+                } if modifiers.ctrl
+                    || modifiers.command
+                    || modifiers.alt
+                    || matches!(
+                        key,
+                        Key::Escape
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::Home
+                            | Key::End
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                    )
+            )
+        })
+    });
+    if !has_shortcut_or_nav_key {
+        ScrollKey::clear(ctx);
+        return;
+    }
+    let mut cycle_theme = false;
+    let mut stroll = false;
+    let mut palette_toggle: Option<CommandScope> = None;
+    let mut close_palette = false;
+    // An open menu closes itself on Escape.
+    let covered = state.add_project.open
+        || media::is_lightbox_open(ctx)
+        || mermaid::is_fullscreen_open(ctx)
+        || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
+    let on_stroll = stroll::is_open(ctx);
+    let overlay_open = covered
+        || on_stroll
+        || alias_list::is_open(ctx)
+        || egui::Popup::is_any_open(ctx);
+    let on_board = state.active_view == ActiveView::BetterPaseoTasks
+        && state.config.use_better_paseo_kanban();
+
+    ctx.input_mut(|i| {
+        // Match most-specific modifier combos FIRST (Ctrl+Alt+T before Ctrl+T; Ctrl+Shift+Tab before Ctrl+Tab)
+        if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::T) {
+            cycle_theme = true;
+        }
+        // The rest acts on what the dialog or the picture covers.
+        if covered {
+            return;
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
+            palette_toggle = Some(CommandScope::Commands);
+        } else if i.consume_key(Modifiers::COMMAND, Key::K) {
+            palette_toggle = Some(CommandScope::All);
+        }
+        if on_stroll {
+            return;
+        }
+        let events = i.events.len();
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P) {
+            stroll = true;
+        } else if i.consume_key(Modifiers::COMMAND, Key::P) {
+            palette_toggle = Some(CommandScope::Files);
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
+            state.focus_mode = !state.focus_mode;
+        }
+        if state.config.use_better_paseo_kanban()
+            && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)
+        {
+            if state.active_view == ActiveView::BetterPaseoTasks {
+                state.active_view = ActiveView::Conversation;
+            } else {
+                state.open_view(ActiveView::BetterPaseoTasks);
+            }
+        }
+        // The first of each pair has more modifiers, so it goes first.
+        if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+            || i.consume_key(Modifiers::CTRL, Key::PageUp)
+        {
+            tabs::step_tab(state, -1);
+        }
+        if i.consume_key(Modifiers::CTRL, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageDown)
+        {
+            tabs::step_tab(state, 1);
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::N) {
+            state.open_new_agent_in_workspace(None);
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::T) {
+            let ws = state.selected_workspace_id.clone();
+            state.open_new_agent_in_workspace(ws);
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::W)
+            && let Some(cur) = state.selected_agent_id.clone()
+        {
+            state.close_tab(&cur);
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::B) {
+            state.focus_mode = false;
+            state.show_left_sidebar = !state.show_left_sidebar;
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::E) {
+            state.focus_mode = false;
+            state.show_right_explorer = !state.show_right_explorer;
+            if state.show_right_explorer {
+                state.refresh_explorer_for_selected();
+            }
+        }
+        if i.consume_key(Modifiers::COMMAND, Key::L) {
+            state.focus_composer = true;
+        }
+        // Escape: topmost overlay first; ONLY cancel running agent in Conversation with nothing open
+        if !state.command_center.open
+            && !overlay_open
+            && i.consume_key(Modifiers::NONE, Key::Escape)
+        {
+            if state.block_details.is_some() {
+                state.block_details = None;
+            } else if !state.sidebar_filter.is_empty() {
+                state.sidebar_filter.clear();
+                state.sidebar_tree.mark_dirty();
+            } else if on_board && better_paseo::deselect_task() {
+                // Only the details closed.
+            } else if state.active_view != ActiveView::Conversation {
+                state.active_view = ActiveView::Conversation;
+            } else if let Some(id) = state.selected_agent_id.clone()
+                && state.agents.get(&id).is_some_and(|a| a.snapshot.is_running())
+            {
+                state.stop_agent(id);
+            }
+        }
+        // Ctrl+1..9 opens a workspace, Alt+1..9 a tab
+        let num_keys = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (idx, key) in num_keys.into_iter().enumerate() {
+            if i.consume_key(Modifiers::ALT, key) {
+                tabs::jump_to_tab(state, idx + 1);
+            }
+            if i.consume_key(Modifiers::COMMAND, key) {
+                if let Some(ws_id) = state.sorted_workspace_ids.get(idx).cloned() {
+                    state.select_workspace(ws_id);
+                } else if let Some(id) = state.listed_agent_ids.get(idx).cloned() {
+                    state.select_agent(id);
+                }
+            }
+        }
+        // The palette lists these keys, so they do what its rows do.
+        if i.events.len() < events && palette_toggle.is_none() {
+            close_palette = true;
+        }
+    });
+
+    if let Some(scope) = palette_toggle {
+        if state.command_center.open && state.command_center.scope == scope {
+            state.close_command_center(ctx);
+        } else {
+            state.restore_theme_preview(ctx);
+            state.command_center.open_with_scope(scope);
+        }
+    } else if close_palette {
+        state.close_command_center(ctx);
+    }
+
+    // A key that nothing on screen could use must not scroll what comes next.
+    ScrollKey::clear(ctx);
+    if !state.command_center.open
+        && !overlay_open
+        // The board moves its selection with the same keys.
+        && !on_board
+        && let Some(key) = ScrollKey::take(ctx)
+    {
+        key.set(ctx);
+    }
+
+    if stroll {
+        stroll::open(ctx);
+    }
+    if cycle_theme {
+        let next = state.theme.next();
+        state.set_theme(ctx, next);
+    }
+}
+
+fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
+    state.drain_wayland_dnd_events();
+    let hovering = state.wayland_dnd_hovering || ctx.input(|i| !i.raw.hovered_files.is_empty());
+    if hovering {
+        let p = state.palette;
+        let screen = ctx.viewport_rect();
+        egui::Area::new(egui::Id::unique("paseo_drop_overlay"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(screen.min)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, 0.0, Color32::from_black_alpha(140));
+                let center = screen.center().round();
+                let rect = Rect::from_center_size(center, Vec2::new(340.0, 132.0));
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(12),
+                    p.surface1,
+                    Stroke::new(1.0, p.border_accent),
+                    StrokeKind::Inside,
+                );
+                let icon_at = Pos2::new(center.x, rect.top() + 40.0);
+                paint_icon(ui, Icon::Image, icon_at, 24.0, p.accent_bright);
+                ui.painter().text(
+                    Pos2::new(center.x, rect.top() + 76.0),
+                    Align2::CENTER_CENTER,
+                    "Drop to attach",
+                    ui_font(Weight::Medium, 14.0),
+                    p.foreground,
+                );
+                ui.painter().text(
+                    Pos2::new(center.x, rect.top() + 98.0),
+                    Align2::CENTER_CENTER,
+                    "Images and files go to the message box",
+                    ui_font(Weight::Regular, 12.0),
+                    p.foreground_muted,
+                );
+            });
+    }
+
+    let dropped: Vec<_> = ctx.input(|i| {
+        let files = i.raw.dropped_files.iter();
+        files.map(|f| f.path().to_owned()).collect()
+    });
+    state.handle_dropped_paths(&dropped);
+}
+
+/// Shows the latest toast above `anchor`, fading in and out.
+fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
+    const LIFETIME: Duration = Duration::from_secs(4);
+    const FADE: f32 = 0.15;
+    let Some((ref message, created)) = state.toast else {
+        return;
+    };
+    let age = created.elapsed();
+    if age >= LIFETIME {
+        state.toast = None;
+        return;
+    }
+    let remaining = (LIFETIME - age).as_secs_f32();
+    let opacity = (age.as_secs_f32() / FADE).min(remaining / FADE).min(1.0);
+    if opacity < 1.0 {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(Duration::from_secs_f32(remaining - FADE));
+    }
+    let p = state.palette;
+    egui::Area::new(egui::Id::unique("paseo_toast"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(anchor)
+        .show(ctx, |ui| {
+            ui.set_opacity(opacity);
+            egui::Frame::new()
+                .fill(p.surface2)
+                .stroke(Stroke::new(1.0, p.surface2.blend(p.border_accent)))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(ui.visuals().popup_shadow)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_max_width(420.0);
+                    let text = RichText::new(message).size(ui_px(13.0)).color(p.foreground);
+                    ui.add(egui::Label::new(text).selectable(true));
+                });
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::protocol::{AgentSnapshot, TimelineItem};
+    use crate::state::{AgentEntry, AgentTimeline};
+    use crate::theme::ThemeKind;
+
+    pub fn test_ctx_and_state() -> (egui::Context, AppState) {
+        let ctx = egui::Context::default();
+        accept_slow_clicks(&ctx);
+        let tr = fastframe_text::detect();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            tr,
+            None,
+            AppConfig::default(),
+        );
+        let snap = AgentSnapshot {
+            id: "agent-0".into(),
+            provider: "claude".into(),
+            cwd: "/tmp/repo".into(),
+            status: "running".into(),
+            title: Some("Running task".into()),
+            ..Default::default()
+        };
+        state
+            .agents
+            .insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        state.rebuild_sorted_agents();
+        state.select_agent("agent-0".into());
+        (ctx, state)
+    }
+
+    fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn run_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
+        let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, state));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn composer_keeps_focus_across_idle_passes_while_agent_runs() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        let focused = ctx.memory(|m| m.focused());
+        assert!(focused.is_some(), "composer should gain focus");
+
+        // Three idle passes with no input events while an agent is running.
+        for _ in 0..3 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            focused,
+            "composer must retain focus across idle passes"
+        );
+    }
+
+    fn key_press(key: Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn escape_on_the_board_closes_the_details_first() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::BetterPaseoTasks;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn a_click_that_opens_the_new_agent_page_leaves_the_focus_in_its_message() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let button = |pressed| {
+            vec![egui::Event::PointerButton {
+                pos: Pos2::new(700.0, 300.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]
+        };
+        run_pass(&ctx, &mut state, button(true));
+        state.active_view = ActiveView::NewWorkspace;
+        run_pass(&ctx, &mut state, button(false));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("Fix it".into())]);
+        assert_eq!(state.new_workspace.prompt, "Fix it");
+    }
+
+    #[test]
+    fn the_keys_pick_an_alias_from_the_list() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for name in ["fix", "fmt", "ship"] {
+            state.aliases.aliases.insert(name.into(), "Do it".into());
+        }
+        state.active_view = ActiveView::NewWorkspace;
+        state.focus_composer = true;
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("/f".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("it".into())]);
+        assert_eq!(state.new_workspace.prompt, "/fmt it");
+        assert_eq!(state.active_view, ActiveView::NewWorkspace);
+    }
+
+    fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+    }
+
+    #[test]
+    fn a_dialog_keeps_the_keys_of_the_window_behind_it() {
+        let (ctx, mut state) = state_with_tabs(3);
+        let before = state.selected_agent_id.clone();
+        state.open_add_project();
+        run_pass(&ctx, &mut state, press_with(Key::Num2, Modifiers::COMMAND));
+        assert_eq!(state.add_project.tab, crate::state::AddProjectTab::Clone);
+        run_pass(&ctx, &mut state, press_with(Key::Num2, Modifiers::ALT));
+        run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
+        assert_eq!((&state.selected_agent_id, state.active_view), (&before, ActiveView::Conversation));
+        state.add_project.open = false;
+
+        state.command_center.open = true;
+        run_pass(&ctx, &mut state, press_with(Key::N, Modifiers::COMMAND));
+        assert!(!state.command_center.open, "the palette closes on a key it lists");
+        assert_eq!(state.active_view, ActiveView::NewWorkspace);
+    }
+
+    #[test]
+    fn a_palette_closed_by_a_click_opens_above_its_backdrop() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let beside = Pos2::new(40.0, 500.0);
+        state.command_center.open = true;
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(beside)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let modifiers = Modifiers::NONE;
+            let click = egui::Event::PointerButton { pos: beside, button, pressed, modifiers };
+            run_pass(&ctx, &mut state, vec![click]);
+        }
+        assert!(!state.command_center.open);
+        run_pass(&ctx, &mut state, Vec::new());
+        state.command_center.open = true;
+        for _ in 0..3 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let panel = egui::Id::unique("paseo_cmd_panel");
+        let at = ctx.memory(|m| m.area_rect(panel)).expect("the palette").center();
+        let top = ctx.memory(|m| m.layer_id_at(at));
+        assert_eq!(top, Some(egui::LayerId::new(egui::Order::Foreground, panel)));
+    }
+
+    #[test]
+    fn archiving_from_the_palette_takes_a_second_enter() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.command_center.open = true;
+        state.command_center.query = "archive current agent".into();
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert!(state.command_center.open && state.command_center.confirming);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert!(!state.command_center.open);
+    }
+
+    #[test]
+    fn palette_live_previews_theme_and_reverts_on_escape() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let original = state.theme;
+        let original_surface = state.palette.surface0;
+        let midnight_surface = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Midnight).surface0;
+        state.command_center.open_with_scope(CommandScope::Themes);
+        state.command_center.query = "Midnight".into();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.palette.surface0, midnight_surface);
+        assert_eq!(state.theme, original, "preview must not alter saved theme");
+        assert_eq!(state.config.theme, original, "preview must not alter config");
+        assert!(state.shows_theme(original));
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!state.command_center.open);
+        assert_eq!(state.palette.surface0, original_surface);
+        assert_eq!(state.theme, original);
+        assert!(state.focus_composer, "closing returns focus to the message box");
+    }
+
+    #[test]
+    fn palette_fits_a_300px_window() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.command_center.open_with_scope(CommandScope::All);
+        let short = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 300.0))),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(short.clone(), |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+        }
+        let panel = egui::Id::unique("paseo_cmd_panel");
+        let rect = ctx.memory(|m| m.area_rect(panel)).expect("the palette");
+        assert!(rect.top() >= 0.0 && rect.bottom() <= 300.0, "palette rect {rect:?} overflows 300px");
+    }
+
+    #[test]
+    fn palette_scope_shortcuts_open_directly_to_commands_and_files() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, press_with(Key::K, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.scope, CommandScope::Commands);
+        run_pass(&ctx, &mut state, press_with(Key::P, Modifiers::COMMAND));
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.scope, CommandScope::Files);
+        run_pass(&ctx, &mut state, press_with(Key::P, Modifiers::COMMAND));
+        assert!(!state.command_center.open);
+    }
+
+    #[test]
+    fn typing_after_a_starter_goes_on_behind_its_text() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::NewWorkspace;
+        state.focus_composer = true;
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+        out.textures_delta.clear();
+        let starter = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Review my changes" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        let pos = starter.expect("the page offers starters");
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos), click]);
+        }
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, vec![egui::Event::Text(" Thanks".into())]);
+        let prompt = &state.new_workspace.prompt;
+        assert!(prompt.starts_with("Review my") && prompt.ends_with(" Thanks"), "{prompt}");
+    }
+
+    #[test]
+    fn typing_after_a_quote_goes_on_behind_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.focus_composer = true;
+        for _ in 0..3 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        better_paseo::insert_quote_into_composer(&mut state, "One line");
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("Why?".into())]);
+        assert_eq!(state.composer_text, "> One line\n\nWhy?");
+    }
+
+    fn state_with_tabs(count: usize) -> (egui::Context, AppState) {
+        let (ctx, mut state) = test_ctx_and_state();
+        for i in 0..count {
+            let snap = AgentSnapshot {
+                id: format!("tab-{i}"),
+                provider: "claude".into(),
+                title: Some(format!("A tab with a long title, number {i}")),
+                ..Default::default()
+            };
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        for i in 0..count {
+            state.select_agent(format!("tab-{i}"));
+        }
+        let first = state.workspace_tabs()[0].clone();
+        state.select_agent(first);
+        for _ in 0..30 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        (ctx, state)
+    }
+
+    #[test]
+    fn opening_the_only_tab_paints_no_fade_over_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for _ in 0..12 {
+            state.render_cache.invalidate();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+            let is_fade = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => {
+                    mesh.calc_bounds().bottom() < BAR_HEIGHT
+                        && mesh.vertices.iter().any(|v| v.color != mesh.vertices[0].color)
+                }
+                _ => false,
+            };
+            assert_eq!(out.shapes.iter().filter(is_fade).count(), 0);
+        }
+    }
+
+    /// The shapes of a frame, and the outline of the page among them.
+    fn shapes_and_page(state: &mut AppState, ctx: &egui::Context) -> (Vec<egui::epaint::ClippedShape>, Rect) {
+        state.render_cache.invalidate();
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+        out.textures_delta.clear();
+        let page = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius == CARD_RADIUS.into() && r.rect.top() == BAR_HEIGHT => {
+                Some(r.rect)
+            }
+            _ => None,
+        });
+        (out.shapes, page.expect("the page has an outline"))
+    }
+
+    #[test]
+    fn what_scrolls_on_a_page_stays_inside_its_border() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::Settings;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, page) = shapes_and_page(&mut state, &ctx);
+        let mut count = 0;
+        for shape in &shapes {
+            if matches!(shape.shape, egui::Shape::Text(_)) && page.contains_rect(shape.clip_rect) {
+                count += 1;
+                assert!(page.shrink(1.0).contains_rect(shape.clip_rect), "{:?} in {page:?}", shape.clip_rect);
+            }
+        }
+        assert!(count > 5, "{count}");
+    }
+
+    #[test]
+    fn the_rule_under_the_side_tabs_continues_the_edge_of_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.show_right_explorer = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, page) = shapes_and_page(&mut state, &ctx);
+        let rule = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.height() == 1.0 && r.rect.left() >= page.right() => Some(r.rect),
+            _ => None,
+        });
+        assert_eq!(rule.map(|r| r.top()), Some(page.top()));
+    }
+
+    #[test]
+    fn the_empty_states_of_all_pages_are_at_the_same_height() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        state.rebuild_sorted_agents();
+        let pages = [
+            (ActiveView::BetterPaseoTasks, "No tasks yet"),
+            (ActiveView::Subscriptions, "No accounts"),
+            (ActiveView::Cleanup, "Nothing to clean up"),
+        ];
+        let tops = pages.map(|(view, title)| {
+            state.active_view = view;
+            run_pass(&ctx, &mut state, Vec::new());
+            let (shapes, _) = shapes_and_page(&mut state, &ctx);
+            let top = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == title => Some(text.pos.y),
+                _ => None,
+            });
+            top.unwrap_or_else(|| panic!("{title}"))
+        });
+        assert_eq!(tops, [tops[0]; 3]);
+    }
+
+    #[test]
+    fn the_button_and_a_sent_message_lead_to_the_end_of_the_conversation() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state.timelines.entry("agent-0".into()).or_insert_with(|| AgentTimeline::new("agent-0"));
+        for i in 0..60 {
+            let text = format!("Message {i}");
+            let item = TimelineItem::UserMessage { text, message_id: None, client_message_id: None, images: Vec::new() };
+            tl.push_item(item, "2026-12-27T10:00:00Z", Some(i));
+        }
+        let shows = |state: &mut AppState, message: &str| {
+            for _ in 0..20 {
+                run_pass(&ctx, state, Vec::new());
+            }
+            let (shapes, page) = shapes_and_page(state, &ctx);
+            shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text.galley.text() == message && page.contains(text.pos),
+                _ => false,
+            })
+        };
+        assert!(shows(&mut state, "Message 59"));
+
+        let to_start = |state: &mut AppState| {
+            run_pass(&ctx, state, key_press(Key::Home));
+            assert!(shows(state, "Message 0"), "Home leads to the start");
+        };
+        to_start(&mut state);
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let button = shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Circle(circle) if circle.radius == 15.5 => Some(circle.center),
+            _ => None,
+        });
+        let pos = button.expect("a button leads to the end");
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let click = egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            run_pass(&ctx, &mut state, vec![click]);
+        }
+        assert!(shows(&mut state, "Message 59"), "the button leads to the end");
+
+        to_start(&mut state);
+        state.composer_text = "One more".into();
+        state.send_composer_message();
+        assert!(shows(&mut state, "One more"), "a message that was sent is in view");
+    }
+
+    #[test]
+    fn a_wheel_over_the_tabs_scrolls_them() {
+        let (ctx, mut state) = state_with_tabs(20);
+        let offset = || crate::session::recall::<[f32; 2]>("scroll/tabs").map_or(0.0, |at| at[0]);
+        assert_eq!(offset(), 0.0);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -2.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        };
+        let over = egui::Event::PointerMoved(Pos2::new(600.0, 20.0));
+        run_pass(&ctx, &mut state, vec![over]);
+        run_pass(&ctx, &mut state, vec![wheel]);
+        for _ in 0..30 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert!(offset() > 50.0, "{}", offset());
+    }
+
+    #[test]
+    fn keys_step_through_the_tabs_and_jump_to_one() {
+        let (ctx, mut state) = state_with_tabs(4);
+        let tabs = state.workspace_tabs();
+        let mut press = |key, modifiers| {
+            let key = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            run_pass(&ctx, &mut state, vec![key]);
+            state.selected_agent_id.clone().unwrap()
+        };
+        assert_eq!(press(Key::PageDown, Modifiers::CTRL), tabs[1]);
+        assert_eq!(press(Key::PageUp, Modifiers::CTRL), tabs[0]);
+        assert_eq!(press(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT), tabs[tabs.len() - 1]);
+        assert_eq!(press(Key::Tab, Modifiers::CTRL), tabs[0]);
+        assert_eq!(press(Key::Num3, Modifiers::ALT), tabs[2]);
+        assert_eq!(press(Key::Num9, Modifiers::ALT), tabs[tabs.len() - 1]);
+    }
+
+    #[test]
+    fn a_click_on_an_agent_out_for_a_stroll_opens_it() {
+        let (ctx, mut state) = state_with_tabs(3);
+        stroll::open(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(stroll::is_open(&ctx));
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!stroll::is_open(&ctx));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        stroll::open(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        state.command_center.open = true;
+        state.command_center.just_opened = true;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(!stroll::is_open(&ctx));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("paseo".into())]);
+        assert_eq!(state.command_center.query, "paseo");
+        state.command_center.open = false;
+
+        stroll::open(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        let before = state.selected_agent_id.clone();
+        let seats = ["tab-0", "tab-1", "tab-2"].map(|id| stroll::where_is(&ctx, id).unwrap());
+        for (seat, id) in seats.into_iter().zip(["tab-0", "tab-1", "tab-2"]) {
+            if before.as_deref() == Some(id) {
+                continue;
+            }
+            let pos = seat - Vec2::new(0.0, 24.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+            run_pass(&ctx, &mut state, vec![button(true)]);
+            run_pass(&ctx, &mut state, vec![button(false)]);
+            assert_eq!(state.selected_agent_id.as_deref(), Some(id));
+            assert!(!stroll::is_open(&ctx));
+            break;
+        }
+    }
+
+    #[test]
+    fn click_without_prior_move_lands_after_idle_passes() {
+        let (ctx, mut state) = test_ctx_and_state();
+        // Run several idle passes while an agent is running.
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        // Press and release directly on the sidebar "Tasks" nav row (no PointerMoved first).
+        let tasks_pos = Pos2::new(80.0, 62.0);
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: tasks_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: tasks_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            state.active_view,
+            ActiveView::BetterPaseoTasks,
+            "click without prior move must land after idle passes"
+        );
+    }
+
+    #[test]
+    fn a_slow_frame_between_press_and_release_keeps_the_click() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+        for (time, pressed) in [(1.0, true), (4.0, false)] {
+            let mut input = raw_input(vec![egui::Event::PointerButton {
+                pos: Pos2::new(80.0, 62.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+            input.time = Some(time);
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+        }
+        assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    }
+
+    #[test]
+    fn disabling_builtin_plugin_uis_leaves_disabled_views_and_blocks_alias_completion() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for name in ["fix", "fmt"] {
+            state.aliases.aliases.insert(name.into(), "Do it".into());
+        }
+
+        // Disabling individual built-in plugin UIs exits those views immediately.
+        state.active_view = ActiveView::Subscriptions;
+        state.config.builtin_plugin_uis.subscriptions = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        state.active_view = ActiveView::Cleanup;
+        state.config.builtin_plugin_uis.cleanup = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        state.active_view = ActiveView::BetterPaseoTasks;
+        state.config.builtin_plugin_uis.better_paseo = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        // Disabling built-in Aliases leaves the Aliases view and disables slash autocomplete.
+        state.active_view = ActiveView::Aliases;
+        state.config.builtin_plugin_uis.aliases = false;
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+
+        state.active_view = ActiveView::NewWorkspace;
+        state.new_workspace.cwd.clear();
+        state.focus_composer = true;
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("/f".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.new_workspace.prompt, "/f");
+    }
+
+    #[test]
+    fn builtin_plugin_uis_master_switch_gates_all_plugins() {
+        let mut cfg = crate::config::BuiltinPluginUisConfig::default();
+        assert!(cfg.use_subscriptions());
+        assert!(cfg.use_aliases());
+        assert!(cfg.use_cleanup());
+        assert!(cfg.use_better_paseo());
+        assert!(cfg.use_daybreak());
+        assert!(cfg.use_nested_workspaces());
+
+        cfg.enabled = false;
+        assert!(!cfg.use_subscriptions());
+        assert!(!cfg.use_aliases());
+        assert!(!cfg.use_cleanup());
+        assert!(!cfg.use_better_paseo());
+        assert!(!cfg.use_daybreak());
+        assert!(!cfg.use_nested_workspaces());
+    }
+
+    #[test]
+    fn sidebar_schedules_entrance_opens_standing_schedules_view() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.schedules.loaded = true;
+        state.schedules.items = vec![
+            crate::protocol::ScheduleSummary {
+                id: "sched-1".into(),
+                name: Some("Watch CI".into()),
+                prompt: "Check the PR status".into(),
+                cadence: crate::protocol::ScheduleCadence::Every { every_ms: 300_000 },
+                target: crate::protocol::ScheduleTarget::Agent {
+                    agent_id: "agent-0".into(),
+                },
+                status: "active".into(),
+                created_at: "2026-12-28T00:00:00Z".into(),
+                updated_at: "2026-12-28T00:00:00Z".into(),
+                next_run_at: Some("2026-12-28T10:05:00Z".into()),
+                last_run_at: None,
+                paused_at: None,
+                expires_at: None,
+                max_runs: None,
+            },
+            crate::protocol::ScheduleSummary {
+                id: "sched-2".into(),
+                name: Some("Daily review".into()),
+                prompt: "Summarize open issues".into(),
+                cadence: crate::protocol::ScheduleCadence::Cron {
+                    expression: "0 9 * * 1-5".into(),
+                    timezone: Some("UTC".into()),
+                },
+                target: crate::protocol::ScheduleTarget::NewAgent {
+                    config: crate::protocol::ScheduleNewAgentConfig {
+                        provider: "claude".into(),
+                        cwd: "/tmp/repo".into(),
+                        ..Default::default()
+                    },
+                },
+                status: "paused".into(),
+                created_at: "2026-12-27T00:00:00Z".into(),
+                updated_at: "2026-12-28T00:00:00Z".into(),
+                next_run_at: None,
+                last_run_at: Some("2026-12-27T09:00:00Z".into()),
+                paused_at: Some("2026-12-28T00:00:00Z".into()),
+                expires_at: None,
+                max_runs: None,
+            },
+        ];
+
+        run_pass(&ctx, &mut state, Vec::new());
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let schedules_pos = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Schedules" => {
+                    Some(text.pos + Vec2::new(20.0, 6.0))
+                }
+                _ => None,
+            })
+            .expect("left sidebar should show a Schedules entrance");
+
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: schedules_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: schedules_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.active_view, ActiveView::Schedules);
+
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let texts: Vec<&str> = shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| *t == "Watch CI"), "should render heartbeat title");
+        assert!(texts.iter().any(|t| *t == "Daily review"), "should render schedule title");
+    }
+
+    #[test]
+    fn ctrl_v_and_paste_image_attach_to_chat_and_focus_composer() {
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(state.pasted_images.is_empty());
+
+        // 1. Event::PasteImage attaches even when the composer is not focused and focuses it.
+        let color_img = std::sync::Arc::new(egui::ColorImage::new(
+            [2, 2],
+            vec![egui::Color32::from_rgb(10, 20, 30); 4],
+        ));
+        run_pass(&ctx, &mut state, vec![egui::Event::PasteImage(color_img)]);
+        assert_eq!(state.pasted_images.len(), 1);
+        assert_eq!((state.pasted_images[0].width, state.pasted_images[0].height), (2, 2));
+        assert!(ctx.memory(|m| m.has_focus(composer::composer_id())));
+
+        // 2. Ctrl+V key press attaches clipboard image via handle_clipboard_events_with.
+        let ctrl_v = egui::Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            events: vec![ctrl_v],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            handle_clipboard_events_with(
+                ui.ctx(),
+                &mut state,
+                |id| {
+                    let img = egui::ColorImage::new([3, 2], vec![egui::Color32::RED; 6]);
+                    let pasted = crate::clipboard::pasted_image_from_color_image(id, &img)?;
+                    Some(crate::clipboard::ClipboardPaste::Images(vec![pasted]))
+                },
+                || None,
+            );
+            // Event::Key(V) was consumed and did not leak into events.
+            assert!(ui.input(|i| i.events.is_empty()));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.pasted_images.len(), 2);
+        assert_eq!((state.pasted_images[1].width, state.pasted_images[1].height), (3, 2));
+
+        // 3. When Command Center is open, Ctrl+V routes to text paste rather than chat image attach.
+        state.command_center.open = true;
+        let ctrl_v = egui::Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            events: vec![ctrl_v],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            handle_clipboard_events_with(
+                ui.ctx(),
+                &mut state,
+                |_| panic!("should not call chat image reader while command center is open"),
+                || Some("query".to_owned()),
+            );
+            assert!(ui.input(|i| {
+                i.events
+                    .iter()
+                    .any(|ev| matches!(ev, egui::Event::Paste(s) if s == "query"))
+            }));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.pasted_images.len(), 2);
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_x_translate_to_copy_and_cut_events() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            events: vec![
+                egui::Event::Key {
+                    key: Key::C,
+                    physical_key: Some(Key::C),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+                egui::Event::Key {
+                    key: Key::X,
+                    physical_key: Some(Key::X),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            handle_clipboard_events_with(ui.ctx(), &mut state, |_| None, || None);
+            ui.input(|i| {
+                assert!(matches!(
+                    i.events.as_slice(),
+                    [egui::Event::Copy, egui::Event::Cut]
+                ));
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn compact_sidebar_density_tightens_nav_rows_and_project_gaps() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let snap2 = AgentSnapshot {
+            id: "agent-1".into(),
+            provider: "claude".into(),
+            cwd: "/tmp/other".into(),
+            status: "idle".into(),
+            title: Some("Other task".into()),
+            ..Default::default()
+        };
+        state
+            .agents
+            .insert(snap2.id.clone(), AgentEntry::from_snapshot(snap2, None));
+        state.rebuild_sorted_agents();
+        state.sidebar_tree.mark_dirty();
+
+        let text_y = |shapes: &[egui::epaint::ClippedShape], label: &str| -> f32 {
+            shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("sidebar text `{label}` not found"))
+        };
+
+        state.config.density = crate::config::DensityPreset::Compact;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (compact_shapes, _) = shapes_and_page(&mut state, &ctx);
+        let compact_nav_pitch = text_y(&compact_shapes, "Schedules") - text_y(&compact_shapes, "Tasks");
+        let compact_list_top = text_y(&compact_shapes, "Workspaces");
+        let compact_row_pitch = text_y(&compact_shapes, "Running task") - text_y(&compact_shapes, "repo");
+        let compact_group_step = text_y(&compact_shapes, "repo") - text_y(&compact_shapes, "Other task");
+
+        state.config.density = crate::config::DensityPreset::Default;
+        run_pass(&ctx, &mut state, Vec::new());
+        let (default_shapes, _) = shapes_and_page(&mut state, &ctx);
+        let default_nav_pitch = text_y(&default_shapes, "Schedules") - text_y(&default_shapes, "Tasks");
+        let default_list_top = text_y(&default_shapes, "Workspaces");
+        let default_row_pitch = text_y(&default_shapes, "Running task") - text_y(&default_shapes, "repo");
+        let default_group_step = text_y(&default_shapes, "repo") - text_y(&default_shapes, "Other task");
+
+        assert!(
+            compact_nav_pitch < default_nav_pitch,
+            "compact nav pitch {compact_nav_pitch} should be smaller than default {default_nav_pitch}"
+        );
+        assert!(
+            compact_list_top < default_list_top,
+            "compact workspace list top {compact_list_top} should sit higher than default {default_list_top}"
+        );
+        assert!(
+            compact_row_pitch < default_row_pitch,
+            "compact row pitch {compact_row_pitch} should be smaller than default {default_row_pitch}"
+        );
+        assert!(
+            compact_group_step < default_group_step,
+            "compact group step {compact_group_step} should be smaller than default {default_group_step}"
+        );
+        assert!((compact_nav_pitch - 22.0).abs() <= 1.0, "compact_nav_pitch={compact_nav_pitch}");
+        assert!((compact_row_pitch - 22.0).abs() <= 1.0, "compact_row_pitch={compact_row_pitch}");
+        assert!((compact_group_step - 24.0).abs() <= 1.0, "compact_group_step={compact_group_step}");
+    }
+
+    #[test]
+    fn wheel_over_conversation_scrolls_up_and_down_including_during_restore_and_start_phase() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state
+            .timelines
+            .entry("agent-0".into())
+            .or_insert_with(|| AgentTimeline::new("agent-0"));
+        tl.loaded = true;
+        for i in 0..60 {
+            tl.push_item(
+                TimelineItem::UserMessage {
+                    text: format!("Message {i}"),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2026-12-27T10:00:00Z",
+                Some(i),
+            );
+        }
+        let target_row_id = tl.rows[30].id;
+        for _ in 0..10 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+
+        let text_y = |state: &mut AppState, label: &str| -> Option<f32> {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                _ => None,
+            })
+        };
+
+        let over_conv = Pos2::new(700.0, 300.0);
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(over_conv)]);
+
+        // 1. Very first wheel notch uses platform WHEEL_STEP (120pt on Linux), not egui's 40pt default.
+        let y0 = text_y(&mut state, "Message 55").expect("Message 55 visible near middle");
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 1.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let y1 = text_y(&mut state, "Message 55").expect("Message 55 still laid out");
+        assert!(
+            (y1 - y0 - fastframe_scroll::WHEEL_STEP).abs() < 2.0,
+            "first wheel notch moved {} instead of {}",
+            y1 - y0,
+            fastframe_scroll::WHEEL_STEP
+        );
+
+        // 2. TouchPhase::Start carrying a non-zero Point delta (Wayland) scrolls up and down.
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 100.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Start,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let y2 = text_y(&mut state, "Message 55").expect("Message 55 laid out after Start up");
+        assert!(y2 > y1 + 50.0, "TouchPhase::Start up should scroll: y1={y1} y2={y2}");
+
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -100.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Start,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let y3 = text_y(&mut state, "Message 55").expect("Message 55 laid out after Start down");
+        assert!(y3 < y2 - 50.0, "TouchPhase::Start down should scroll: y2={y2} y3={y3}");
+
+        // 3. Wheel scrolling during active reading restoration cancels restore instead of snapping back.
+        crate::session::remember(
+            &crate::state::reading_key("agent-0"),
+            crate::state::Reading {
+                row: target_row_id,
+                top: 100.0,
+                rows: 60,
+            },
+        );
+        state.timelines.get_mut("agent-0").unwrap().restoring = Some(crate::state::Restoring::for_test(
+            crate::state::Reading {
+                row: target_row_id,
+                top: 100.0,
+                rows: 60,
+            },
+        ));
+        for _ in 0..4 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert!(
+            state.timelines["agent-0"].restoring.is_some(),
+            "restoring should still be active during FOLLOW window"
+        );
+        let restored_y = text_y(&mut state, "Message 30").expect("Message 30 visible after restore");
+        run_pass(
+            &ctx,
+            &mut state,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -2.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        assert!(
+            state.timelines["agent-0"].restoring.is_none(),
+            "wheel over conversation must cancel restoring"
+        );
+        let scrolled_y = text_y(&mut state, "Message 30").unwrap_or(f32::NEG_INFINITY);
+        assert!(
+            scrolled_y < restored_y - 100.0,
+            "wheel down during restore should stick: restored_y={restored_y} scrolled_y={scrolled_y}"
+        );
+    }
+}
