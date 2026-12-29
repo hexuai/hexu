@@ -73,7 +73,7 @@ impl Visits {
         self.seen.iter().map(|(id, _)| id.as_str())
     }
 
-    fn last(&self, id: &str) -> Option<i64> {
+    pub fn last(&self, id: &str) -> Option<i64> {
         self.seen.iter().find(|(seen, _)| seen == id).map(|(_, end)| *end)
     }
 }

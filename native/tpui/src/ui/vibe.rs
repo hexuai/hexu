@@ -2139,6 +2139,20 @@ mod tests {
     }
 
     #[test]
+    fn the_front_panel_follows_a_change_of_theme() {
+        use crate::theme::ThemeKind;
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.enter_vibe_mode(&ctx);
+        frame(&ctx, &mut state, 1.0, &[Key::P]);
+        for (theme, dark) in [(ThemeKind::Light, false), (ThemeKind::PaseoDark, true), (ThemeKind::AntigravityLight, false)] {
+            state.palette = Palette::for_theme_resolved(theme, dark);
+            frame(&ctx, &mut state, 1.1, &[]);
+            assert_eq!(state.vibe.panel.as_ref().unwrap().is_dark(), dark);
+        }
+    }
+
+    #[test]
     fn front_panel_switches_change_the_view_and_selected_agent() {
         let ctx = egui::Context::default();
         let (mut state, _sent) = window();

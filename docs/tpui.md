@@ -1,6 +1,6 @@
 # TPUI
 
-TPUI is a native Rust desktop client for Paseo, currently in development. Connect it to an existing Paseo 0.23.0, Paseo Bun, or TurboPaseo native daemon to manage workspaces, agents, diffs, terminals, and embedded browser tabs. The screenshots below show demo data.
+TPUI is a full, fresh native Rust rewrite of the Paseo desktop interface (`egui`/`wgpu`, not an Electron or WebView wrapper), currently in development. Connect it to an existing Paseo 0.23.0, Paseo Bun, or TurboPaseo native daemon to manage workspaces, agents, diffs, terminals, and embedded browser tabs. The screenshots below show demo data.
 
 [Install](#install-or-build) · [Setup](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Workspaces](#workspaces-and-agents) · [Import sessions](#importing-sessions) · [Resources](#resources-and-cleanup) · [Plugins](#plugins-and-yolo-mode) · [Bug reports](#bug-reports) · [Ambient views](#ambient-views) · [Appearance](#appearance-and-motion)
 
@@ -126,6 +126,8 @@ workspace and deletes older ones, so search covers only those.
 **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md),
 a companion to the Paseo orchestration skill.
 
+![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](tpui-board.png)
+
 ### Finding a workspace
 
 - A project with one workspace takes one row. Workspaces with one kind of name, such as
@@ -223,7 +225,9 @@ The round is shown as a duel in one of five settings: **Gladiators**, **Pirates*
 tool call into a special move that carries the tool's name. Damage, HP and MP are decoration. The
 first line of the judge's reply names the winner, and the loser goes to the lions, sharks,
 dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
-**Settings → Motion → Animate the interface** for a still one.
+**Settings → Motion → Animate the interface** for a still one, or use the image button in the
+header to hide the duel visualization and its sounds altogether. Visualizations are also off
+automatically in **Zen mode** without changing your saved preference.
 
 The arena is muted at first. Use the speaker button in the header to hear the fighters,
 announcer, crowd and battle effects. With animation off, you hear only the result and
@@ -271,6 +275,12 @@ clean up. The menu beside **Refresh** limits the CPU of the daemon and its agent
 started over an hour ago and still runs on this computer, without their MCP servers. Click a
 subagent or an agent to open its chat.
 
+The page also lists agents and workspaces without activity for seven days, and projects without
+workspaces. Archive or remove them one at a time or all at once. Pinned, open and busy ones are left
+out. A worktree with uncommitted changes or commits that are not on its base branch is listed
+separately with the reason and cannot be archived there. After the subagents of an idle agent
+ended, that agent reloads. If ending them fails, they stay in the list with the error.
+
 ## Statistics
 
 **Statistics** counts the tokens that Claude Code, Codex, OpenCode, Antigravity and microagent
@@ -310,13 +320,32 @@ remove local models.
 ## Plugins and YOLO mode
 
 Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch in
-**Settings → Plugins** removes the built-in UI. To use the UI of an installed `paseo-yolo`, open its
+**Settings → Plugins** removes the built-in UI. When you turn it on, choose 15 minutes, 30 minutes,
+1 hour, or **Until turned off**; the page shows the time left, with **Add 15 min** and **Keep on**.
+Requests that arrive after the time is up wait for you. `/yolo` asks to turn it on, `/yolo off` turns
+it off, and `/yolo log` opens the page. If an installed `paseo-yolo` is on in the daemon, the page
+says so and can turn it off. To use the UI of an installed `paseo-yolo`, open its
 row there, choose **Plugin UI**, select **Turn on** to run compiled plugins, and compile the plugin
 if prompted.
 
 Open **Settings → Plugins → Browse** to search the connected daemon’s registry by name, author,
 or category. Select **Install**, review the source, then choose **Trust and install**. Plugins run
 with the daemon’s permissions.
+
+**Aliases** needs the `paseo-alias` plugin. Its page lists your slash commands, with a search from
+six on. An alias is in the list once the plugin stored it. If saving fails, or the aliases changed
+in another app meanwhile, your text stays in the form with the reason. In a chat,
+`/alias add <name> <text>`, `/alias remove <name>` and `/alias list` do the same.
+
+With `paseo-daybreak`, the New workspace page has the **Daybreak** switch for Codex, also when the
+plugin is set to **Plugin UI**. Other message box items of compiled plugins are only in chats.
+`nested-workspaces` changes only the web page of Paseo, so with either UI this app nests the projects
+in its own sidebar.
+
+**Subscriptions** shows the accounts of `paseo-subscriptions` with their limits. **Add account** signs
+in to Claude, Codex, Grok Build, Antigravity or Muse Code. The menu of an account signs in again,
+renames or removes it, or uses a banked reset after asking. API keys, Azure, Bedrock and Vertex
+accounts, proxies, shared session folders and the order of accounts are only on the plugin's own page.
 
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
@@ -417,7 +446,8 @@ accents, memory use widens the stereo field and disk activity adds echo. Turn of
 in the sound menu to disable this. Press **V** to change the mood, key and tempo.
 
 Press **P** or flip **Potato** to switch between the record and a
-[low-power front panel](tpui-vibe-potato.png). Click an agent's name or numbered paddle to
+[low-power front panel](tpui-vibe-potato.png), black on dark themes and cream on light ones.
+Click an agent's name or numbered paddle to
 select its lamp column. Click the hex display to freeze or resume its activity buffer.
 Vibe remembers the panel, sound and sync settings.
 
@@ -458,7 +488,7 @@ Panels slide, folds open and close, rows and tabs glide into place, conversation
 
 While something moves, the window is drawn once per refresh of the display. Turn off **Settings → Appearance → VSync** to draw a focused window as often as the computer can. It applies at once, uses more power and may tear. With `--renderer glow` it needs a restart and has no effect on Wayland. Set **Settings → Appearance → Max FPS** (`Uncapped`, presets, or a custom limit from 15 to 1000 FPS) to limit animated repaints without waking idle frames or delaying input; with VSync on, the display refresh rate also caps presented frames, while lower caps still apply.
 
-**Zen mode** (Ctrl+Shift+H) shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on with the leaf at the top right, in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
+**Zen mode** (Ctrl+Shift+H) shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine, the sidebar its traffic graph and Agent arena its duel visualization, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on with the leaf at the top right, in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
 
 Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
 memory out of swap, so that switching stays fast while other programs need the memory. It stops doing

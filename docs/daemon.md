@@ -47,18 +47,33 @@ curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | 
 tpui
 ```
 
-TPUI connects to `ws://127.0.0.1:6767/ws` by default. Use `tpui --url ws://<host>:<port>/ws` for another host or port.
+TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when talking to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another host or port.
 
 You can also [install TPUI alone](tpui.md#install-or-build).
 
 ## Migrate from Paseo or Paseo Bun
 
-After installing `tp`, use the [setup wizard](tpui.md#setup-wizard) to switch daemons or follow these steps.
+After installing `tp`, run `tp migrate` to audit and resolve conflicts automatically, or use the [setup wizard](tpui.md#setup-wizard).
 
-TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup. A switch interrupts running agents.
+TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup. Switching daemons interrupts running agents.
 
 1. [Install](#installation) or run `tp update`. If an older `tp` refuses to update because another installation owns `bin/paseo`, rerun the installer.
-2. Run `tp migrate` to audit conflicting system packages, shadowed `PATH` entries, foreign `bin/paseo` or `bin/paseo-tp` shims, broken symlinks, user and vendor systemd or launchd services (including enabled/failed state, linger, and `AssertPathIsMountPoint=`), XDG autostart entries, stale sockets, orphaned processes, `PASEO_HOME` ownership and `worktrees.root`, runtime prerequisites (`git`, cgroup v2, `bwrap`/`socat`, glibc for `tpui`, `clang` for external server plugins), hardcoded old Paseo paths in agent configs or crontab, and stale unpack folders. In a terminal, `tp migrate` offers to apply safe, reversible fixes, backs up overwritten files with `.pre-tp-migrate.bak`, and prints manual commands for package-manager or privileged removals. Use `tp migrate --dry-run` to inspect only, `tp migrate --fix --yes` to apply safe fixes non-interactively, or `tp migrate --install-service --fix` on Linux to create and enable `~/.config/systemd/user/paseo.service` when no Paseo user unit exists yet.
+2. **Audit and fix conflicts with `tp migrate`:**
+
+   ```sh
+   tp migrate                      # scan and offer safe, reversible fixes in a terminal
+   tp migrate --dry-run            # inspect only without prompting or changing files
+   tp migrate --fix --yes          # apply safe user-owned fixes non-interactively
+   tp migrate --install-service --fix  # Linux: also create and enable ~/.config/systemd/user/paseo.service
+   ```
+
+   `tp migrate` backs up every overwritten user file with `.pre-tp-migrate.bak` and prints exact manual commands for package-manager or root-owned removals. It audits:
+
+   - System and package-manager installs (`pacman`, `dpkg`, `rpm`, Homebrew, Nix, Flatpak, `npm`/`bun`/`pnpm`/`yarn` globals, version-manager shims, Scoop, Chocolatey).
+   - `PATH` precedence, shadowed or foreign `bin/paseo` and `bin/paseo-tp` shims, broken symlinks, and stale `tpui` links.
+   - User and vendor systemd units (`/usr/lib`, `/lib`, `/etc/systemd/user`, including enabled/failed state, linger, and `AssertPathIsMountPoint=`), macOS LaunchAgents, Windows Startup/Scheduled Tasks, and XDG autostart entries.
+   - Stale sockets, orphaned Paseo processes, `PASEO_HOME` / SQLite ownership and `worktrees.root`, runtime prerequisites (`git`, cgroup v2, `bwrap`/`socat`, glibc for `tpui`, `clang` for external server plugins), hardcoded old Paseo paths in agent configs or crontab, and unused standalone unpack folders.
+
 3. **Switch the daemon:**
    - **Manual:** Run `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`, or run `tp migrate --fix --include-daemon --yes`.
    - **systemd user service (`paseo.service`):** Run `tp migrate --fix` to back up and update a user unit (or write `~/.config/systemd/user/<unit>.d/zz-turbopaseo.conf` for a vendor unit under `/usr/lib`, `/lib`, or `/etc/systemd/user`) and reload systemd, then run `systemctl --user restart paseo.service`. To edit it manually instead, set `ExecStart` as shown, then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`.
@@ -67,7 +82,7 @@ TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on
      ExecStart=
      ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo-tp daemon run --home %h/.paseo"
      ```
-4. Verify with `tp doctor && tp status && paseo-tp --version`.
+4. **Verify:** Run `tp doctor && tp status && paseo-tp --version`.
 
 To test side by side, use a separate home and a free port, for example `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`) and restart your previous daemon on `~/.paseo`.
 

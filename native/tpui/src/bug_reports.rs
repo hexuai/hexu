@@ -2164,6 +2164,7 @@ fn create(title: &str, place: &Path, run: &Run, images: Vec<(String, String)>) -
             mode_id: run.mode.clone(),
             thinking_option_id: run.choice.thinking.clone(),
             subscription_account_id: None,
+            daybreak: None,
             initial_prompt: Some(run.prompt.clone()),
             client_message_id: None,
             images,

@@ -2,7 +2,8 @@
 //!
 //! The handler may run while any lock is held and on a small stack, so it only writes to a file that
 //! is open already, with numbers formatted by hand. It then puts back the handler from before and
-//! returns, so that the fault happens again and is reported and dumped as it would be without it.
+//! returns, so that the fault happens again and is reported and dumped as it would be without it. A
+//! signal that was sent does not happen again, so the default action for it ends the app.
 
 use super::{CrashLog, Kind, PAGES, PAGE, PANICKED, REVISION};
 use std::ffi::c_void;
@@ -118,6 +119,12 @@ pub fn thread_id() -> i32 {
     return unsafe { libc::pthread_self() as usize as i32 };
 }
 
+/// Whether a signal was sent and not caused by a fault. Linux has numbers up to 0 for that, and macOS
+/// those from `SI_USER`, 0x10001.
+const fn was_sent(code: libc::c_int) -> bool {
+    code <= 0 || code > 0x10000
+}
+
 extern "C" fn handle(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
     let file = FILE.load(Relaxed);
     // A panic that could not unwind ends in an abort, and has its log.
@@ -130,7 +137,7 @@ extern "C" fn handle(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut c_
         // SAFETY: the system passes valid information for signals with `SA_SIGINFO`.
         let (code, address) = unsafe { ((*info).si_code, (*info).si_addr() as usize) };
         // A signal that was sent has no address.
-        if signal != libc::SIGABRT && code > 0 {
+        if signal != libc::SIGABRT && !was_sent(code) {
             write(file, b"\naddress 0x");
             write_number(file, address, 16);
         }
@@ -144,17 +151,22 @@ extern "C" fn handle(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut c_
             backtrace_symbols_fd(frames.as_ptr(), count, file);
         }
     }
+    // SAFETY: the system passes valid information. An action of zeros is the default one, and `raise`
+    // only marks the signal, which is delivered once this handler returns.
+    unsafe {
+        if was_sent((*info).si_code) {
+            let usual: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, &raw const usual, std::ptr::null_mut());
+            libc::raise(signal);
+            return;
+        }
+    }
     for (at, (known, _)) in SIGNALS.iter().enumerate() {
         let before = BEFORE[at].load(Relaxed);
         if *known == signal && !before.is_null() {
-            // SAFETY: the pointer is never freed. `raise` only marks the signal, which is delivered
-            // once this handler returns.
+            // SAFETY: the pointer is never freed.
             unsafe {
                 libc::sigaction(signal, before, std::ptr::null_mut());
-                // One that was sent does not happen again by itself.
-                if (*info).si_code <= 0 {
-                    libc::raise(signal);
-                }
             }
         }
     }
@@ -358,6 +370,12 @@ mod tests {
             "overflow" => {
                 std::hint::black_box(recurse(0));
             }
+            // SAFETY: the signal has a handler.
+            "sent" => unsafe {
+                libc::kill(libc::getpid(), libc::SIGSEGV);
+                std::thread::sleep(Duration::from_secs(5));
+                std::process::exit(0);
+            },
             _ => std::process::abort(),
         }
     }
@@ -368,9 +386,12 @@ mod tests {
         let segv = "SIGSEGV, invalid memory access at 0x";
         // The guard page of a stack is mapped, which macOS reports with the other signal.
         let guard = if cfg!(target_os = "macos") { "SIGBUS, invalid memory access at 0x" } else { segv };
-        for (way, signal, message) in
-            [("null", libc::SIGSEGV, segv), ("overflow", libc::SIGABRT, guard), ("abort", libc::SIGABRT, "SIGABRT, the app or a library gave up")]
-        {
+        for (way, signal, message) in [
+            ("null", libc::SIGSEGV, segv),
+            ("overflow", libc::SIGABRT, guard),
+            ("abort", libc::SIGABRT, "SIGABRT, the app or a library gave up"),
+            ("sent", libc::SIGSEGV, "SIGSEGV, invalid memory access"),
+        ] {
             let dir = std::env::temp_dir().join(format!("tpui-signal-{way}-{}", crate::browser::new_uuid_v4()));
             let mut child = Command::new(std::env::current_exe().expect("the tests"));
             child.args(["--exact", "crash::signals::tests::child_that_crashes", "--test-threads=1"]);
@@ -394,6 +415,7 @@ mod tests {
             let text = std::fs::read_to_string(file.path()).expect("the log");
             let log = parse(&text, |_, _, _| {}).expect("a crash");
             assert!(log.message.starts_with(message), "{way}: {}", log.message);
+            assert_eq!(log.message.contains(" at 0x"), matches!(way, "null" | "overflow"), "{way}: {}", log.message);
             assert!(log.frames.len() > 3, "{way}: {text}");
             std::fs::remove_dir_all(dir).expect("the folder");
         }

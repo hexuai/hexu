@@ -883,6 +883,7 @@ impl Spydr {
                     mode_id: None,
                     thinking_option_id: None,
                     subscription_account_id: None,
+                    daybreak: None,
                     initial_prompt: Some(call.input.clone()),
                     client_message_id: None,
                     images: Vec::new(),

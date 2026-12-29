@@ -15,7 +15,7 @@ use super::new_workspace::{agent_pills, provider_menu};
 use super::plugins::PAGE_WIDTH;
 use super::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, message_box_height,
-    message_editor, model_menu, model_menu_width, muted, page, page_column, page_header, paint_edge_fade, select,
+    message_editor, model_menu, model_menu_width, muted, page, page_column, page_header, paint_edge_fade, select, tooltip_text,
 };
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::icons::Icon;
@@ -340,6 +340,26 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     Seen { names, ruling, status }
 }
 
+/// Round state when the duel stage is hidden: no suspense, no animation, no stage audio.
+fn seen_without_stage(state: &mut AppState) -> Seen {
+    let theme = state.arena.theme();
+    let workspace = state.selected_workspace_id.as_deref();
+    let session = state.arena.session(workspace);
+    let round = session.round.as_ref();
+    let asks = |id: &str| {
+        state.agents.get(id).is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput)
+    };
+    let choices = [0, 1].map(|side| round.map_or(&session.choices[side], |round| &round.roles[side].choice));
+    let names = fighter_names(&state.providers, choices);
+    let ruling = round.map_or(Ruling::None, |round| round.bout(asks).ruling);
+    let asking = [0, 1, 2].map(|i| round.and_then(|round| round.roles[i].agent_id.as_deref()).is_some_and(asks));
+    let status = [0, 1, 2].map(|i| match round {
+        Some(round) => status(round, i, asking[i], ruling, true, theme),
+        None => (Tone::Neutral, String::new()),
+    });
+    Seen { names, ruling, status }
+}
+
 /// Stage colors for both fighters and the judge.
 fn role_color(p: &Palette, index: usize) -> Color32 {
     [Color32::from_rgb(74, 144, 226), Color32::from_rgb(222, 84, 70), p.foreground_muted][index]
@@ -366,18 +386,29 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let room = ui.clip_rect().height();
     let stage_height = (room - BESIDES).clamp(room * 0.42, room * 0.62);
     let avail = ui.available_width();
-    let zoom = |max_width: f32| frame_stage(page_column(avail, max_width), stage_height, ppp).0;
-    // The picture is wider than a page only where that makes its pixels larger. The title and the
-    // text start where they do elsewhere.
-    let widest = zoom(f32::INFINITY);
-    let width = if widest > zoom(PAGE_WIDTH) { (art::STAGE.x * widest / ppp).max(PAGE_WIDTH) } else { PAGE_WIDTH };
-    let margin = |max_width: f32| ((avail - page_column(avail, max_width)) * 0.5).floor();
-    let inset = margin(PAGE_WIDTH) - margin(width);
+    let show_viz = state.config.show_arena_visualizations();
+    let (width, inset) = if show_viz {
+        let zoom = |max_width: f32| frame_stage(page_column(avail, max_width), stage_height, ppp).0;
+        // The picture is wider than a page only where that makes its pixels larger. The title and the
+        // text start where they do elsewhere.
+        let widest = zoom(f32::INFINITY);
+        let width = if widest > zoom(PAGE_WIDTH) { (art::STAGE.x * widest / ppp).max(PAGE_WIDTH) } else { PAGE_WIDTH };
+        let margin = |max_width: f32| ((avail - page_column(avail, max_width)) * 0.5).floor();
+        (width, margin(PAGE_WIDTH) - margin(width))
+    } else {
+        (PAGE_WIDTH, 0.0)
+    };
     page(ui, "arena", width, |ui| {
         let purpose = "Two agents answer the same question. A third judges the duel.";
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
-        let seen = show_stage(ui, state, stage_height);
-        ui.add_space(16.);
+        let seen = if state.config.show_arena_visualizations() {
+            let seen = show_stage(ui, state, stage_height);
+            ui.add_space(16.);
+            seen
+        } else {
+            release(ui.ctx());
+            seen_without_stage(state)
+        };
         in_column(ui, inset, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             let session = state.arena.session(state.selected_workspace_id.as_deref());
@@ -399,35 +430,56 @@ fn in_column(ui: &mut Ui, inset: f32, content: impl FnOnce(&mut Ui)) {
     ui.scope_builder(UiBuilder::new().max_rect(column), content);
 }
 
-/// Fixed-position theme picker and round actions.
+/// Fixed-position visualization toggle, theme picker, and round actions.
 fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let workspace = state.selected_workspace_id.clone();
     let workspace = workspace.as_deref();
-    let theme = state.arena.theme();
-    let label = Theme::ALL.iter().find(|(value, _)| *value == theme).map_or("", |(_, label)| label);
-    let style = SelectStyle { icon: Some(Icon::Palette), tooltip: "Setting", max_text_width: 120., menu_width: 170., ..Default::default() };
-    // Narrow window fits icon only.
-    let label = if ui.available_width() < 300. { "" } else { label };
-    let mut picked = None;
-    select(ui, p, "arena-theme", label, style, |ui| {
-        for (value, label) in Theme::ALL {
-            if menu_row(ui, p, MenuRow { label, selected: value == theme, ..Default::default() }).clicked() {
-                picked = Some(value);
-            }
-        }
-    });
-    if let Some(theme) = picked {
-        state.arena.set_theme(theme);
-    }
-    let session = state.arena.session_mut(workspace);
-    let (icon, tip) = if session.sound_enabled {
-        (Icon::Volume2, "Mute arena sounds")
+    let zen = state.config.zen_mode;
+    let show_viz = state.config.show_arena_visualizations();
+    let (viz_icon, viz_tip) = if zen {
+        (Icon::ImageOff, "Visualizations are off in Zen mode")
+    } else if show_viz {
+        (Icon::Image, "Hide visualizations")
     } else {
-        (Icon::VolumeX, "Unmute arena sounds")
+        (Icon::ImageOff, "Show visualizations")
     };
-    if IconButton::new(icon, tip).active(session.sound_enabled).show(ui, p).clicked() {
-        session.sound_enabled = !session.sound_enabled;
-        session.remember_setup();
+    let viz_resp = ui
+        .add_enabled_ui(!zen, |ui| IconButton::new(viz_icon, viz_tip).active(show_viz).show(ui, p))
+        .inner;
+    if zen {
+        viz_resp.on_disabled_hover_ui(|ui| tooltip_text(ui, p, viz_tip, None));
+    } else if viz_resp.clicked() {
+        state.config.arena_visualizations = !state.config.arena_visualizations;
+        state.config.save();
+    }
+    let show_viz = state.config.show_arena_visualizations();
+    if show_viz {
+        let theme = state.arena.theme();
+        let label = Theme::ALL.iter().find(|(value, _)| *value == theme).map_or("", |(_, label)| label);
+        let style = SelectStyle { icon: Some(Icon::Palette), tooltip: "Setting", max_text_width: 120., menu_width: 170., ..Default::default() };
+        // Narrow window fits icon only.
+        let label = if ui.available_width() < 300. { "" } else { label };
+        let mut picked = None;
+        select(ui, p, "arena-theme", label, style, |ui| {
+            for (value, label) in Theme::ALL {
+                if menu_row(ui, p, MenuRow { label, selected: value == theme, ..Default::default() }).clicked() {
+                    picked = Some(value);
+                }
+            }
+        });
+        if let Some(theme) = picked {
+            state.arena.set_theme(theme);
+        }
+        let session = state.arena.session_mut(workspace);
+        let (icon, tip) = if session.sound_enabled {
+            (Icon::Volume2, "Mute arena sounds")
+        } else {
+            (Icon::VolumeX, "Unmute arena sounds")
+        };
+        if IconButton::new(icon, tip).active(session.sound_enabled).show(ui, p).clicked() {
+            session.sound_enabled = !session.sound_enabled;
+            session.remember_setup();
+        }
     }
     let Some(round) = &state.arena.session(workspace).round else { return };
     if round.active() {
@@ -442,7 +494,8 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let animates = state.config.animates_interface();
     let session = state.arena.session_mut(workspace);
     let mut replay = false;
-    if let Some(fight) = session.fight.as_mut().filter(|fight| animates && fight.winner().is_some() && fight.is_over())
+    if show_viz
+        && let Some(fight) = session.fight.as_mut().filter(|fight| animates && fight.winner().is_some() && fight.is_over())
         && IconButton::new(Icon::RotateCcw, "Watch the end again").show(ui, p).clicked()
     {
         fight.replay();
@@ -1247,5 +1300,173 @@ mod tests {
             .collect();
         assert!(texts.iter().any(|t| t.starts_with("All three chats run in Alpha")), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "Choose workspace"), "{texts:?}");
+    }
+
+    #[test]
+    fn visualizations_toggle_hides_stage_stops_repaints_and_persists_through_zen_mode() {
+        let (ctx, mut state) = arena_with_a_question();
+        ctx.enable_accesskit();
+        let mut clock = 0.0;
+        let has_stage = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.iter().any(|item| match &item.shape {
+                egui::Shape::Rect(shape) => shape.fill == Color32::from_rgb(18, 12, 28),
+                _ => false,
+            })
+        };
+        let mut run = |state: &mut AppState, events: Vec<egui::Event>, step: f64| {
+            clock += step;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 900.))),
+                time: Some(clock),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, state));
+            let update = output.platform_output.accesskit_update.take().unwrap();
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let stage = has_stage(&output.shapes);
+            output.drop_without_applying_deltas();
+            (stage, delay, update)
+        };
+
+        // Default: visualizations on, stage painted, fight animation requests repaints.
+        let (stage, delay, update) = run(&mut state, vec![], 1.0 / 30.0);
+        assert!(state.config.arena_visualizations);
+        assert!(stage, "stage should be painted by default");
+        assert!(delay < Duration::from_secs(1), "stage animation should request repaints: {delay:?}");
+
+        // Click "Hide visualizations" button.
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Hide visualizations"))
+            .expect("Hide visualizations button");
+        assert!(!node.is_disabled());
+        let rect = node.bounds().unwrap();
+        let pos = pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5);
+        run(&mut state, vec![egui::Event::PointerMoved(pos)], 1.0 / 30.0);
+        for pressed in [true, false] {
+            run(
+                &mut state,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                1.0 / 30.0,
+            );
+        }
+        assert!(!state.config.arena_visualizations);
+        assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+
+        // Move pointer away and let hover/layout settle: stage stays hidden and no continuous repaints occur.
+        run(&mut state, vec![egui::Event::PointerMoved(pos2(0.0, 0.0))], 0.1);
+        for _ in 0..15 {
+            run(&mut state, vec![], 0.1);
+        }
+        let (stage, delay, update) = run(&mut state, vec![], 0.1);
+        assert!(!stage, "stage must not paint when visualizations are off");
+        assert_eq!(delay, Duration::MAX, "no continuous repaints when visualizations are off");
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Show visualizations"))
+            .expect("Show visualizations button");
+        assert!(!node.is_disabled());
+
+        // Click "Show visualizations" to turn them back on.
+        let rect = node.bounds().unwrap();
+        let pos = pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5);
+        run(&mut state, vec![egui::Event::PointerMoved(pos)], 1.0 / 30.0);
+        for pressed in [true, false] {
+            run(
+                &mut state,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                1.0 / 30.0,
+            );
+        }
+        assert!(state.config.arena_visualizations);
+        let (stage, _, _) = run(&mut state, vec![], 1.0 / 30.0);
+        assert!(stage, "stage should return when visualizations are re-enabled");
+
+        // Zen mode hides visualizations without mutating the saved preference and disables the toggle.
+        state.config.zen_mode = true;
+        run(&mut state, vec![egui::Event::PointerMoved(pos2(0.0, 0.0))], 0.1);
+        for _ in 0..15 {
+            run(&mut state, vec![], 0.1);
+        }
+        let (stage, delay, update) = run(&mut state, vec![], 0.1);
+        assert!(state.config.arena_visualizations, "Zen mode must not mutate saved preference");
+        assert!(!state.config.show_arena_visualizations());
+        assert!(!stage, "stage must be hidden in Zen mode");
+        assert_eq!(delay, Duration::MAX, "no continuous repaints in Zen mode");
+        assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Visualizations are off in Zen mode"))
+            .expect("disabled Zen mode toggle");
+        assert!(node.is_disabled());
+
+        // Turning Zen mode off restores visualizations automatically.
+        state.config.zen_mode = false;
+        let (stage, _, _) = run(&mut state, vec![], 1.0 / 30.0);
+        assert!(state.config.show_arena_visualizations());
+        assert!(stage, "stage should return when Zen mode turns off");
+    }
+
+    #[test]
+    fn round_without_visualizations_shows_verdict_immediately_without_repaints() {
+        let (ctx, mut state) = arena_with_a_question();
+        state.config.arena_visualizations = false;
+        let mut clock = 0.0;
+        let mut run = |state: &mut AppState, step: f64| {
+            clock += step;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 900.))),
+                time: Some(clock),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| show(ui, state));
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let has_stage = output.shapes.iter().any(|item| match &item.shape {
+                egui::Shape::Rect(shape) => shape.fill == Color32::from_rgb(18, 12, 28),
+                _ => false,
+            });
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            (has_stage, delay, texts)
+        };
+
+        // Populate default choices via setup frame, then start a round and supply answers + verdict.
+        run(&mut state, 0.1);
+        arena::start(&mut state);
+        answer(&mut state, ["Use one writer.", "Use shards.", "Winner: B\n\nIt scales."]);
+        let (has_stage, _, texts) = run(&mut state, 0.1);
+        assert!(!has_stage, "stage must not paint when visualizations are off");
+        assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+        for expected in ["Claude B wins", "It scales.", "Use shards.", "Champion"] {
+            assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
+        }
+        // After layout settles, no continuous fight repaints are requested.
+        for _ in 0..5 {
+            run(&mut state, 0.1);
+        }
+        let (has_stage, delay, _) = run(&mut state, 0.1);
+        assert!(!has_stage, "stage must stay hidden");
+        assert_eq!(delay, Duration::MAX, "no continuous fight repaints when visualizations are off");
     }
 }
