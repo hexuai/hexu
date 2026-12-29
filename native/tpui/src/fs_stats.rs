@@ -2330,13 +2330,13 @@ fn compute_overall_health(
     if let Some(psi) = psi_io {
         let psi_health = if psi.full_avg10 >= 15.0 || psi.some_avg10 >= 40.0 {
             Some(FsHealth::crit(
-                "IO stall",
-                format!("IO PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+                "Stalling",
+                format!("Some tasks waited for the disk {:.0}% of the time, all {:.0}%", psi.some_avg10, psi.full_avg10),
             ))
         } else if psi.full_avg10 >= 5.0 || psi.some_avg10 >= 15.0 {
             Some(FsHealth::warn(
-                "IO busy",
-                format!("IO PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+                "Waiting",
+                format!("Some tasks waited for the disk {:.0}% of the time, all {:.0}%", psi.some_avg10, psi.full_avg10),
             ))
         } else {
             None
@@ -2476,25 +2476,25 @@ pub fn classify_btrfs_health(b: &BtrfsStats, psi: Option<&PsiIo>) -> FsHealth {
     let psi_full = psi.map_or(0.0, |p| p.full_avg10);
 
     if b.device_errors > 0 {
-        return FsHealth::crit("Dev err", format!("{} device I/O or checksum errors", b.device_errors));
+        return FsHealth::crit("Device errors", format!("{} device I/O or checksum errors", b.device_errors));
     }
     if b.missing_devices > 0 {
-        return FsHealth::crit("Degraded", format!("{} missing pool device(s)", b.missing_devices));
+        return FsHealth::crit("Degraded", format!("{} missing", crate::state::plural(b.missing_devices, "pool device")));
     }
     if cur_ms >= 500 || last_ms >= 500 {
         return FsHealth::crit("Thrashing", format!("Commit latency {}", format_duration_ms(cur_ms.max(last_ms))));
     }
     if rsv_ratio < 0.80 {
-        return FsHealth::crit("Rsv low", format!("Global metadata reserve at {:.0}%", rsv_ratio * 100.0));
+        return FsHealth::crit("Reserve low", format!("Global metadata reserve at {:.0}%", rsv_ratio * 100.0));
     }
     if unalloc_ratio < 0.10 {
-        return FsHealth::crit("Pool full", format!("Only {:.0}% pool unallocated", unalloc_ratio * 100.0));
+        return FsHealth::crit("Pool full", format!("Only {:.0}% of the pool unallocated", unalloc_ratio * 100.0));
     }
     if meta_eff_ratio >= 0.90 {
-        return FsHealth::crit("Meta high", format!("Effective metadata pressure {:.0}%", meta_eff_ratio * 100.0));
+        return FsHealth::crit("Metadata full", format!("Effective metadata pressure {:.0}%", meta_eff_ratio * 100.0));
     }
     if psi_full >= 15.0 || psi_some >= 40.0 {
-        return FsHealth::crit("IO stall", format!("IO PSI some {psi_some:.1}% full {psi_full:.1}%"));
+        return FsHealth::crit("Stalling", format!("Some tasks waited for the disk {psi_some:.0}% of the time, all {psi_full:.0}%"));
     }
 
     if !b.exclusive_op.is_empty() && b.exclusive_op != "none" {
@@ -2504,16 +2504,16 @@ pub fn classify_btrfs_health(b: &BtrfsStats, psi: Option<&PsiIo>) -> FsHealth {
         return FsHealth::warn("Busy", format!("Commit latency {}", format_duration_ms(cur_ms.max(last_ms))));
     }
     if psi_full >= 5.0 || psi_some >= 15.0 {
-        return FsHealth::warn("IO busy", format!("IO PSI some {psi_some:.1}% full {psi_full:.1}%"));
+        return FsHealth::warn("Waiting", format!("Some tasks waited for the disk {psi_some:.0}% of the time, all {psi_full:.0}%"));
     }
     if b.commits.rate_per_min.is_some_and(|r| r >= 15.0) {
         return FsHealth::warn("Busy", format!("{:.1} commits/min", b.commits.rate_per_min.unwrap_or(0.0)));
     }
     if unalloc_ratio < 0.20 {
-        return FsHealth::warn("Pool tight", format!("{:.0}% pool unallocated", unalloc_ratio * 100.0));
+        return FsHealth::warn("Pool tight", format!("{:.0}% of the pool unallocated", unalloc_ratio * 100.0));
     }
     if meta_used_ratio >= 0.80 {
-        return FsHealth::warn("Meta warm", format!("Metadata chunks {:.0}% full", meta_used_ratio * 100.0));
+        return FsHealth::warn("Metadata filling", format!("Metadata chunks {:.0}% full", meta_used_ratio * 100.0));
     }
     if b.discard.extents >= 150_000 {
         return FsHealth::warn("Trim queue", format!("{} discardable extents", format_compact_count(b.discard.extents)));
@@ -4270,7 +4270,7 @@ mod tests {
         assert_eq!(classify_btrfs_health(&b, None).level, HealthLevel::Crit);
         b.commits.last_ms = 10;
         b.device_errors = 1;
-        assert_eq!(classify_btrfs_health(&b, None).label, "Dev err");
+        assert_eq!(classify_btrfs_health(&b, None).label, "Device errors");
     }
 
     #[test]

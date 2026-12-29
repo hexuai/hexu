@@ -90,10 +90,10 @@ pub struct DaemonConfig {
     pub default_system_prompt: Option<bool>,
     pub append_system_prompt: Option<String>,
     /// Configured shell (`SHELL`) for launched agents: `None` if unsupported by daemon,
-    /// `Some(None)` to inherit daemon shell, `Some(Some(path))` for an explicit shell.
+    /// `Some(None)` for the default, `Some(Some(path))` for an explicit shell.
     #[serde(deserialize_with = "deserialize_present_option")]
     pub agent_shell: Option<Option<String>>,
-    /// Shell inherited from the daemon when `agent_shell` is unset.
+    /// Shell of agents while `agent_shell` is unset.
     pub default_agent_shell: Option<String>,
     /// Executable shells discovered on the daemon host.
     pub available_agent_shells: Option<Vec<String>>,

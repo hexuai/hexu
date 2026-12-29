@@ -93,18 +93,18 @@ impl ThrottleLevel {
     pub const fn cap_summary(self) -> &'static str {
         match self {
             Self::Calm => "Unlimited",
-            Self::Elevated => "150 MiB/s write, 2k IOPS",
-            Self::Heavy => "40 MiB/s write, 500 IOPS",
-            Self::Severe => "10 MiB/s write, 150 IOPS",
+            Self::Elevated => "150 MB/s write, 2k IOPS",
+            Self::Heavy => "40 MB/s write, 500 IOPS",
+            Self::Severe => "10 MB/s write, 150 IOPS",
         }
     }
 
     pub const fn short_cap(self) -> &'static str {
         match self {
             Self::Calm => "Calm",
-            Self::Elevated => "150 MiB/s",
-            Self::Heavy => "40 MiB/s",
-            Self::Severe => "10 MiB/s",
+            Self::Elevated => "150 MB/s",
+            Self::Heavy => "40 MB/s",
+            Self::Severe => "10 MB/s",
         }
     }
 
@@ -156,24 +156,29 @@ struct BlockDeviceTarget {
     name: String,
 }
 
+fn stall_text(psi: &PsiIo) -> String {
+    let [some, all] = [psi.some_avg10, psi.full_avg10];
+    format!("Some tasks waited for the disk {some:.0}% of the last 10 seconds, all of them {all:.0}%.")
+}
+
 fn assess_psi(out: &mut PressureAssessment, psi: &PsiIo) {
     if psi.full_avg10 >= 15.0 || psi.some_avg10 >= 40.0 {
         out.raise(
             ThrottleLevel::Severe,
-            "IO stall",
-            format!("IO PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+            "Tasks stall",
+            stall_text(psi),
         );
     } else if psi.full_avg10 >= 5.0 || psi.some_avg10 >= 15.0 {
         out.raise(
             ThrottleLevel::Heavy,
-            "IO busy",
-            format!("IO PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+            "Tasks wait",
+            stall_text(psi),
         );
     } else if psi.full_avg10 >= 2.0 || psi.some_avg10 >= 8.0 {
         out.raise(
             ThrottleLevel::Elevated,
-            "IO warm",
-            format!("IO PSI some {:.1}% full {:.1}%", psi.some_avg10, psi.full_avg10),
+            "Some tasks wait",
+            stall_text(psi),
         );
     }
 }
@@ -184,11 +189,11 @@ fn assess_devices(out: &mut PressureAssessment, devices: &[DeviceRate]) {
         let qd = dev.queue_depth;
         let name = if dev.short_name.is_empty() { &dev.name } else { &dev.short_name };
         if busy >= 90.0 && qd >= 8 {
-            out.raise(ThrottleLevel::Severe, "Disk saturated", format!("{name} {busy:.0}% busy, q{qd}"));
+            out.raise(ThrottleLevel::Severe, "Disk saturated", format!("{name} {busy:.0}% busy, {qd} requests wait."));
         } else if busy >= 80.0 || qd >= 8 {
-            out.raise(ThrottleLevel::Heavy, "Disk busy", format!("{name} {busy:.0}% busy, q{qd}"));
+            out.raise(ThrottleLevel::Heavy, "Disk busy", format!("{name} {busy:.0}% busy, {qd} requests wait."));
         } else if busy >= 50.0 || qd >= 4 {
-            out.raise(ThrottleLevel::Elevated, "Disk active", format!("{name} {busy:.0}% busy, q{qd}"));
+            out.raise(ThrottleLevel::Elevated, "Disk active", format!("{name} {busy:.0}% busy, {qd} requests wait."));
         }
     }
 }
@@ -214,7 +219,7 @@ fn assess_pressure(snapshot: &FsSnapshot) -> PressureAssessment {
                 HealthLevel::Ok => ThrottleLevel::Calm,
             };
             if level == ThrottleLevel::Elevated {
-                out.raise(level, "Warm", "Btrfs commit or discard activity is rising");
+                out.raise(level, "Warm", "Btrfs writes or discards more than usual.");
             } else {
                 out.raise(level, health.label, health.reason);
             }
@@ -230,14 +235,14 @@ fn assess_pressure(snapshot: &FsSnapshot) -> PressureAssessment {
     if pending_wb >= 512 * MIB {
         out.raise(
             ThrottleLevel::Heavy,
-            "Writeback heavy",
-            format!("Dirty + writeback {} MiB", pending_wb / MIB),
+            "Much to write",
+            format!("{} MB wait to be written.", pending_wb / MIB),
         );
     } else if pending_wb >= 256 * MIB {
         out.raise(
             ThrottleLevel::Elevated,
-            "Dirty high",
-            format!("Dirty + writeback {} MiB", pending_wb / MIB),
+            "More to write",
+            format!("{} MB wait to be written.", pending_wb / MIB),
         );
     }
     out

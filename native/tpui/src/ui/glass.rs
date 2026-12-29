@@ -312,6 +312,41 @@ fn build_backdrop_mesh(rect: Rect, g: GlassMaterial, cols: u32, rows: u32) -> Me
     mesh
 }
 
+/// A small backdrop with round corners, for previews.
+fn rounded_backdrop_mesh(rect: Rect, radius: CornerRadius, g: GlassMaterial) -> Mesh {
+    const COLUMNS: u32 = 8;
+    let [nw, ne, sw, se] = [radius.nw, radius.ne, radius.sw, radius.se].map(f32::from);
+    // How far a corner of radius `r` cuts into a row that is `y` away from its side.
+    let cut = |r: f32, y: f32| if y < r { r - (r * r - (r - y) * (r - y)).sqrt() } else { 0.0 };
+    let height = rect.height();
+    let mut rows: Vec<f32> = (0..=5).map(|i| height * i as f32 / 5.0).collect();
+    for part in [0.05, 0.15, 0.35, 0.65, 1.0] {
+        rows.extend([nw.max(ne) * part, height - sw.max(se) * part]);
+    }
+    rows.sort_by(f32::total_cmp);
+    rows.dedup_by(|b, a| *b - *a < 0.01);
+
+    let mut mesh = Mesh::default();
+    for &y in &rows {
+        let left = rect.left() + cut(nw, y).max(cut(sw, height - y));
+        let right = rect.right() - cut(ne, y).max(cut(se, height - y));
+        for column in 0..=COLUMNS {
+            let x = egui::lerp(left..=right, column as f32 / COLUMNS as f32);
+            let color = aurora_sample((x - rect.left()) / rect.width(), y / height, g);
+            mesh.colored_vertex(Pos2::new(x, rect.top() + y), color);
+        }
+    }
+    let across = COLUMNS + 1;
+    for row in 0..rows.len() as u32 - 1 {
+        for column in 0..COLUMNS {
+            let a = row * across + column;
+            mesh.add_triangle(a, a + 1, a + across);
+            mesh.add_triangle(a + 1, a + across + 1, a + across);
+        }
+    }
+    mesh
+}
+
 /// Builds the full-window shell aurora backdrop shape (1 GPU draw call on wgpu, cached mesh on CPU/GL).
 pub fn shell_backdrop_shape(
     ctx: &egui::Context,
@@ -824,8 +859,8 @@ pub fn paint_glass_orb(
     }
     const SEGS: u32 = 16;
     let mut mesh = Mesh::default();
-    mesh.reserve_vertices((SEGS + 2 + 12) as usize);
-    mesh.reserve_triangles((SEGS + 10) as usize);
+    mesh.reserve_vertices((SEGS + 2 + 16) as usize);
+    mesh.reserve_triangles((SEGS + 14) as usize);
 
     // Base sphere: luminous center-lower aqua bounce tapering to richer rim.
     let inner = fill.lerp_to_gamma(g.glow_accent, 0.22 + 0.16 * glow);
@@ -844,12 +879,13 @@ pub fn paint_glass_orb(
         mesh.add_triangle(0, i, i + 1);
     }
 
-    // Upper specular dome reflection (classic Vista Aero glass orb highlight).
+    // Upper specular dome reflection (classic Vista Aero glass orb highlight). It fades out towards
+    // its edge, or the edge would show as steps.
     let dome_center = Pos2::new(center.x, center.y - radius * 0.34);
-    let rx = radius * 0.66;
-    let ry = radius * 0.38;
+    let rx = radius * 0.72;
+    let ry = radius * 0.48;
     let dome_base = mesh.vertices.len() as u32;
-    let dome_segs: u32 = 10;
+    let dome_segs: u32 = 14;
     mesh.colored_vertex(
         Pos2::new(dome_center.x, dome_center.y - ry * 0.25),
         scale_alpha(Color32::WHITE, 0.68 + 0.18 * glow),
@@ -857,8 +893,7 @@ pub fn paint_glass_orb(
     for i in 0..=dome_segs {
         let a = TAU * (i as f32 / dome_segs as f32);
         let pt = Pos2::new(dome_center.x + a.cos() * rx, dome_center.y + a.sin() * ry);
-        let top_fade = (-a.sin()).max(0.0);
-        mesh.colored_vertex(pt, scale_alpha(Color32::WHITE, 0.06 + 0.22 * top_fade));
+        mesh.colored_vertex(pt, Color32::TRANSPARENT);
     }
     for i in 1..=dome_segs {
         mesh.add_triangle(dome_base, dome_base + i, dome_base + i + 1);
@@ -909,9 +944,7 @@ pub fn paint_glass_meter(painter: &Painter, rect: Rect, fraction: f32, fill: Col
 
 /// Paints an aurora glass sky + diagonal Aero reflection streaks for theme previews.
 pub fn paint_preview_aurora(painter: &Painter, rect: Rect, radius: CornerRadius, g: GlassMaterial) {
-    let mesh = build_backdrop_mesh(rect, g, 8, 5);
-    // Clip to rounded corners by painting clipped mesh inside rect (outer card strokes corners cleanly).
-    painter.add(Shape::mesh(mesh));
+    painter.add(Shape::mesh(rounded_backdrop_mesh(rect, radius, g)));
     // Crisp top specular sheen bar across the preview header.
     paint_top_specular_rim(painter, rect, f32::from(radius.nw), scale_alpha(g.rim_top, 0.78));
 }
@@ -944,6 +977,35 @@ mod tests {
         for v in &mesh.vertices {
             assert!(v.pos.x.is_finite() && v.pos.y.is_finite());
             assert!(bounds.contains(v.pos), "vertex {:?} outside {:?}", v.pos, rect);
+        }
+    }
+
+    #[test]
+    fn a_preview_has_nothing_outside_its_round_corners() {
+        let g = GlassMaterial::vista_liquid();
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 68.0));
+        let top = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+        for radius in [top, CornerRadius::same(5), CornerRadius::ZERO] {
+            let mesh = rounded_backdrop_mesh(rect, radius, g);
+            assert!(mesh.is_valid());
+            let corners = [
+                (rect.left_top(), Vec2::new(1.0, 1.0), radius.nw),
+                (rect.right_top(), Vec2::new(-1.0, 1.0), radius.ne),
+                (rect.left_bottom(), Vec2::new(1.0, -1.0), radius.sw),
+                (rect.right_bottom(), Vec2::new(-1.0, -1.0), radius.se),
+            ];
+            for (corner, inwards, r) in corners {
+                let r = f32::from(r);
+                let nearest = mesh
+                    .vertices
+                    .iter()
+                    .map(|vertex| (vertex.pos - corner) * inwards)
+                    .filter(|at| at.x < r && at.y < r)
+                    .map(|at| (Vec2::splat(r) - at).length())
+                    .fold(0.0, f32::max);
+                assert!(nearest <= r + 0.01, "{radius:?}: {nearest}");
+            }
+            assert_eq!(mesh.calc_bounds(), rect);
         }
     }
 

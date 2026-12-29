@@ -5403,9 +5403,9 @@ impl AppState {
                     });
                     self.config.save();
                     if relay_added {
-                        self.show_toast(format!("Paired with {label} (LAN + relay)"));
+                        self.show_toast(format!("Paired with {label}, also through the relay"));
                     } else if let Some(err) = relay_err {
-                        self.show_toast(format!("Paired with {label} (LAN only: {err})"));
+                        self.show_toast(format!("Paired with {label}, but not through the relay. {err}"));
                     } else {
                         self.show_toast(format!("Paired with {label}"));
                     }

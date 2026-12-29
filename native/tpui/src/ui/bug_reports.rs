@@ -1688,7 +1688,9 @@ pub fn show_settings(
     card(ui, p, |ui| {
         if let Some(problem) = view.obstacle {
             icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), problem);
-            ui.add_space(12.0);
+            ui.add_space(10.0);
+            hairline(ui, p);
+            ui.add_space(10.0);
         }
         let checks: Vec<&Check> = view.reports.checks().iter().collect();
         show_checks(ui, p, &checks, view.reports.is_checking(), &mut todo);
