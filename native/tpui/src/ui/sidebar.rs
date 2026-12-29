@@ -918,6 +918,14 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+    if p.win2k && selected {
+        // The beveled list background covers the pill drawn beneath the rows.
+        ui.painter().rect_filled(rect, 0.0, p.surface_sidebar_selected);
+        if hovered {
+            crate::win2k::paint_focus(ui.painter(), rect.shrink(2.0), p.foreground);
+        }
+        return;
+    }
     // Keep hovered row lit until selection pill arrives.
     let bare = !selected || pill.select(ui, id, rect);
     let radius = CornerRadius::same(if compact { 5 } else { 6 });
@@ -2706,6 +2714,39 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_selection_is_painted_over_the_list_background() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let slot = Rect::from_min_size(Pos2::new(15.0, 20.0), Vec2::new(150.0, 22.0));
+        let id = egui::Id::new("classic_row");
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let pill = Pill::new(ui, id);
+            crate::win2k::paint_bevel(
+                ui.painter(),
+                slot.expand(3.0),
+                crate::win2k::WINDOW,
+                crate::win2k::Edge::Sunken,
+            );
+            paint_row_fill(ui, &p.on_selection(), &pill, id, slot, true, false, false);
+            pill.paint_styled(ui, &p, 0, p.surface_sidebar_selected);
+        });
+        let row_fill = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.contains(slot.center()) => Some(rect.fill),
+            egui::Shape::Mesh(mesh) => {
+                let quad = mesh.vertices.get(..4)?;
+                Rect::from_two_pos(quad[0].pos, quad[3].pos)
+                    .contains(slot.center())
+                    .then_some(quad[0].color)
+            }
+            _ => None,
+        };
+        assert_eq!(
+            out.shapes.iter().rev().find_map(|shape| row_fill(&shape.shape)),
+            Some(p.surface_sidebar_selected),
+        );
+    }
 
     #[test]
     fn the_host_menu_names_the_computer_behind_a_label() {
