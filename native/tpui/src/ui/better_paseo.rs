@@ -15,6 +15,7 @@ use crate::state::{
     home_relative, model_name, plural, provider_name, relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::composer::usage_tone;
 use crate::ui::explorer::show_source;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::processes::paint_cpu_use;
@@ -2496,13 +2497,7 @@ fn context_window_ratio(usage: &crate::protocol::AgentUsage) -> Option<f32> {
 
 /// Escalating color as context nears compaction.
 fn context_bar_color(ratio: f32, p: &Palette) -> Color32 {
-    if ratio >= 0.90 {
-        p.status_danger
-    } else if ratio >= 0.70 {
-        p.status_warning
-    } else {
-        p.accent_bright.gamma_multiply(0.85)
-    }
+    usage_tone(f64::from(ratio) * 100.0).map_or(p.meter(), |tone| tone.fill(p))
 }
 
 /// Left-edge status accent for cards that need attention or are actively running.
@@ -3232,9 +3227,11 @@ mod tests {
     #[test]
     fn context_bar_color_escalates_with_utilization() {
         let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
-        assert_eq!(context_bar_color(0.4, &p), p.accent_bright.gamma_multiply(0.85));
-        assert_eq!(context_bar_color(0.75, &p), p.status_warning);
-        assert_eq!(context_bar_color(0.95, &p), p.status_danger);
+        assert_eq!(context_bar_color(0.72, &p), p.meter());
+        assert_eq!(context_bar_color(0.75, &p), p.dot_warning);
+        assert_eq!(context_bar_color(0.95, &p), p.dot_danger);
+        let claude = Palette::for_theme(crate::theme::ThemeKind::Claude);
+        assert_ne!(context_bar_color(0.4, &claude), claude.accent_bright, "it would read as a warning");
     }
 
     #[test]

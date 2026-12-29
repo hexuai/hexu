@@ -386,7 +386,7 @@ fn paint_overview(painter: &Painter, p: &Palette, area: Rect) {
     let y = row("Context", "38%", p.foreground).0 + (line * 0.5).round();
     let track = Rect::from_min_size(Pos2::new(left, y), Vec2::new(right - left, 3.0));
     painter.rect_filled(track, 1, p.surface3);
-    painter.rect_filled(track.with_max_x(track.left() + (track.width() * 0.38).round()), 1, p.accent);
+    painter.rect_filled(track.with_max_x(track.left() + (track.width() * 0.38).round()), 1, p.meter());
     let mut y = y + 9.0 + line * 0.5;
     text(painter, left, y, room, "Tasks", Weight::Medium, p.foreground);
     text_right(painter, right, y, "2/3", p.foreground_muted);
