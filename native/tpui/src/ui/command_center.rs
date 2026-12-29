@@ -3196,7 +3196,7 @@ fn show_footer(ui: &mut Ui, p: &Palette, height: f32, enter: &str, context: Opti
         let used = row.cursor().left() - inner.left();
         let avail = (inner.width() - used - 12.0).max(0.0);
         if avail > 70.0 {
-            let galley = truncated_galley(
+            let galley = super::widgets::middle_elided_galley(
                 ui.painter(),
                 ctx_text,
                 ui_font(Weight::Regular, 12.0),

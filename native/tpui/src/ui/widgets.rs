@@ -2874,6 +2874,57 @@ pub fn elided_galley(painter: &egui::Painter, job: egui::text::LayoutJob) -> Arc
     galley
 }
 
+/// Keeps the end of a path or filename when cutting it to one line.
+pub fn middle_elided_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> Arc<egui::Galley> {
+    cached_galley(painter, 7, text, font, color, width, |font| {
+        let width = (width.max(0.0) * 2.0).round() * 0.5;
+        let layout = |text: String| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font.clone(), color);
+            job.break_on_newline = false;
+            painter.layout_job(job)
+        };
+        let full = layout(text.to_owned());
+        if full.size().x <= width {
+            return full;
+        }
+        let ellipsis = layout("…".into());
+        let budget = width - ellipsis.size().x;
+        if budget <= 0.0 {
+            return layout(String::new());
+        }
+        let indices: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+        let Some(row) = full.rows.first().filter(|row| row.glyphs.len() == indices.len()) else {
+            return ellipsis;
+        };
+        let glyphs = &row.glyphs;
+        let tail_width = |i: usize| glyphs.last().unwrap().max_x() - glyphs[i].pos.x;
+        let tail_start = text.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        let mut tail = indices.partition_point(|&i| i < tail_start);
+        if tail == 0 || tail == indices.len() || tail_width(tail) > budget {
+            tail = (0..indices.len())
+                .rev()
+                .take_while(|&i| tail_width(i) <= budget * 0.65)
+                .last()
+                .unwrap_or(indices.len() - 1);
+        }
+        let prefix_room = budget - tail_width(tail);
+        let head = glyphs[..tail].partition_point(|glyph| glyph.max_x() <= prefix_room);
+        let suffix = &text[indices[tail]..];
+        let candidate = layout(format!("{}…{suffix}", &text[..indices[head]]));
+        if candidate.size().x <= width {
+            return candidate;
+        }
+        let suffix = layout(format!("…{suffix}"));
+        if suffix.size().x <= width { suffix } else { ellipsis }
+    })
+}
+
 /// Paints one line from `left_x`, centred on `center_y` and cut with an ellipsis at `max_width`.
 /// Returns the width it took.
 pub fn paint_truncated_text(
@@ -2977,6 +3028,33 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         assert!(recut > 10, "{recut}");
+    }
+
+    #[test]
+    fn middle_elision_keeps_path_and_file_endings_and_reuses_the_galley() {
+        let ctx = egui::Context::default();
+        frame(&ctx, Vec::new(), |ui| {
+            let galley = |text, size, color, width| {
+                middle_elided_galley(ui.painter(), text, FontId::proportional(size), color, width)
+            };
+            for (text, tail) in [
+                ("/workspace/very-long/project-name/checkout", "checkout"),
+                ("account-履歴-very-long-file-description.json", ".json"),
+            ] {
+                let cut = galley(text, 13.0, Color32::WHITE, 100.0);
+                assert!(cut.text().contains('…') && cut.text().ends_with(tail), "{}", cut.text());
+                assert!(cut.size().x <= 100.0);
+                assert!(Arc::ptr_eq(&cut, &galley(text, 13.0, Color32::WHITE, 100.0)));
+                for changed in [
+                    galley(text, 13.0, Color32::WHITE, 500.0),
+                    galley(text, 17.0, Color32::WHITE, 100.0),
+                    galley(text, 13.0, Color32::BLACK, 100.0),
+                ] {
+                    assert!(!Arc::ptr_eq(&cut, &changed));
+                }
+                assert_eq!(galley(text, 13.0, Color32::WHITE, 500.0).text(), text);
+            }
+        });
     }
 
     const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 400.0));

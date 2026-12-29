@@ -442,15 +442,15 @@ fn file_row(ui: &mut Ui, p: &Palette, entry: &crate::protocol::FileEntry) -> Res
             + 12.0;
     }
     let left = rect.left() + 32.0;
-    paint_truncated_text(
+    let name = super::widgets::middle_elided_galley(
         ui.painter(),
-        left,
-        cy,
-        right - left,
         &entry.name,
         ui_font(Weight::Regular, 13.0),
         p.foreground,
+        right - left,
     );
+    let top = super::widgets::row_galley_top(ui.painter(), cy, &name);
+    ui.painter().galley(Pos2::new(left, top), name, p.foreground);
     resp
 }
 
