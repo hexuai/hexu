@@ -37,12 +37,21 @@ test, the worker also held 800 MB of live objects and allocated 20 MB/s. Three a
 | Pings over 2 ms | 9.8, 9.3, 9.1% | 11.6, 11.3, 11.6% |
 | Worker CPU, share of a core | 27, 24, 28% | 30, 30, 30% |
 
+These pings were timed on the event loop of the twelve clients, so the p95, p99 and 2 ms rows include delay of the
+test itself. The probe now has its own thread. With it, on a VM that lost a third of its CPU time to other machines,
+the longest ping was 1,266 to 1,473 ms before and 168, 201 and 1,027 ms after.
+
+The longest ping also depends on the disk. On a desktop with a busy btrfs disk it was 170 to 1,638 ms before and 691 to
+960 ms after: the daemon syncs `paseo.db` on its main thread. In a trace of 60 s, every stop over 60 ms was such a wait,
+and none was a garbage collection.
+
 Pings over 2 ms remain. Collections of new objects run more often, because the nursery is 8 MB instead of up to
 32 MB. The snapshot itself stops the daemon while the kernel copies its page tables: about 25 ms per GB of memory on a
 Ryzen 9 9950X.
 
-A daemon in daily use, at 0.9 to 1.2 GB, had a median event-loop p99 of 178 to 246 ms before the patch. The effect of
-the patch there has not been measured.
+A daemon in daily use, at 0.9 to 1.2 GB, had a median event-loop p99 of 178 to 246 ms before the patch. Pinged at 0.8 GB
+for 40 s, twice, it answered with a p95 of 0.3 and 0.5 ms; 1.0 and 1.6% of the pings took over 2 ms, up to 165 ms. The
+effect of the patch there has not been measured.
 
 `make porffor-gc-pause-check` checks that no reachable object is lost during background collections. In its two parts,
 the longest timer delay fell from 57 to 15 ms and from 85 to 16 ms; p99 rose from 0.8 to 4.3 ms and from 2.1 to 6.5 ms.
