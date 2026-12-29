@@ -2720,7 +2720,7 @@ mod tests {
         let ctx = egui::Context::default();
         let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
         let slot = Rect::from_min_size(Pos2::new(15.0, 20.0), Vec2::new(150.0, 22.0));
-        let id = egui::Id::new("classic_row");
+        let id = egui::Id::unique("classic_row");
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let pill = Pill::new(ui, id);
             crate::win2k::paint_bevel(
