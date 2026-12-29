@@ -12,7 +12,8 @@
   only when one of these answers changes.
 - `egui` can be told when a kept panel was painted the last time (`Context::set_painted_before`). A scroll
   bar in it would otherwise be highlighted anew whenever the panel is painted. A tooltip that waits for the
-  pointer to rest asks for the frame it may come in, not for every frame until then.
+  pointer to rest asks for the frame it may come in, not for every frame until then. One that is refused
+  because another is still open asks for the next frame.
 - Both renderers get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey:
   text, icons, pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader
   of its own.

@@ -17,6 +17,9 @@ pub struct PointerReads {
 
     /// The areas on the screen that were asked whether the pointer is in them.
     pub rects: Vec<Rect>,
+
+    /// The areas in which any movement of the pointer counts.
+    pub moves: Vec<Rect>,
 }
 
 thread_local! {

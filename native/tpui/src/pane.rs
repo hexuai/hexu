@@ -1270,6 +1270,7 @@ impl Recording {
         let mut reads = PointerReads::replace(around.reads).unwrap_or_default();
         let at = |rect: Rect| f.pointer.is_some_and(|pos| rect.contains(pos));
         notes.zones.extend(reads.rects.iter().map(|rect| (*rect, at(*rect))));
+        notes.scrubs.append(&mut reads.moves);
         if self.owner.is_none() && f.scrolls.any() && at(area.intersect(clip)) || f.turns_over(&notes.wheels, Vec2::ZERO) {
             // Scroll area applies wheel offset next frame.
             ASKED.set(Some(Duration::ZERO));

@@ -360,6 +360,9 @@ impl Tooltip<'_> {
             // Similarly, clicking should hide the existing tooltip.
             // Only hovering should lead to a tooltip, not clicking.
             // The offset is only to allow small movement just right after the click.
+            if response.has_pointer() {
+                crate::PointerReads::note(|reads| reads.moves.push(response.interact_rect));
+            }
             return false;
         }
 
@@ -370,21 +373,6 @@ impl Tooltip<'_> {
                 // Handle the case of a big tooltip that covers the widget:
                 return true;
             }
-        }
-
-        let already_open_tooltip = response
-            .ctx
-            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
-        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
-            already_open_tooltip != response.id
-                // A widget may take over the tooltip from a container it is inside of:
-                && !response.ctx.viewport(|vp| {
-                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
-                })
-        });
-        if is_other_tooltip_open {
-            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
-            return false;
         }
 
         // Fast early-outs:
@@ -404,6 +392,23 @@ impl Tooltip<'_> {
             .ctx
             .rect_contains_pointer(response.layer_id, response.rect)
         {
+            return false;
+        }
+
+        let already_open_tooltip = response
+            .ctx
+            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
+        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
+            already_open_tooltip != response.id
+                // A widget may take over the tooltip from a container it is inside of:
+                && !response.ctx.viewport(|vp| {
+                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
+                })
+        });
+        if is_other_tooltip_open {
+            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
+            // By the next frame it has.
+            response.ctx.request_repaint();
             return false;
         }
 

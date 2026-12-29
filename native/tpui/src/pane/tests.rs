@@ -442,6 +442,59 @@ fn a_tooltip_waits_for_the_pointer_without_painting_its_part() {
     assert!((kept - plain).abs() < 0.025, "it came after {kept} s instead of {plain} s");
 }
 
+/// A tooltip is refused while another one is open and after a click. The part has to be painted again then.
+#[test]
+fn a_kept_part_shows_the_tooltip_that_was_refused_at_first() {
+    let run = |kept: bool| {
+        let mut window = Window::new();
+        let body = |ui: &mut Ui| {
+            for (pane, name, x) in [(Pane::Sidebar, "A", 0.0), (Pane::Conversation, "B", 200.0)] {
+                let place = Rect::from_min_size(pos2(x, 0.0), vec2(200.0, 300.0));
+                let buttons = |ui: &mut Ui| {
+                    for (at, name) in [(10.0, format!("{name}1")), (60.0, format!("{name}2"))] {
+                        let button = Rect::from_min_size(place.min + vec2(10.0, at), vec2(100.0, 30.0));
+                        ui.put(button, egui::Button::new("Button")).on_hover_text(name);
+                    }
+                };
+                if kept {
+                    show(ui, pane, place, |ui| {
+                        buttons(ui);
+                        0.0
+                    });
+                } else {
+                    buttons(&mut ui.new_child(UiBuilder::new().id_salt(name).max_rect(place)));
+                }
+            }
+        };
+        window.settle(body);
+        let mut waits = Vec::new();
+        let mut wait = |window: &mut Window, text: &str| {
+            let from = window.time;
+            while window.top_of(text).is_none() && window.time < from + 2.0 {
+                window.frame(Vec::new(), body);
+            }
+            waits.push((text.to_owned(), ((window.time - from) * 100.0).round() as i32));
+        };
+        for (at, text) in [(pos2(30.0, 25.0), "A1"), (pos2(30.0, 75.0), "A2"), (pos2(230.0, 25.0), "B1")] {
+            window.frame(vec![Event::PointerMoved(at)], body);
+            wait(&mut window, text);
+        }
+        for pressed in [true, false] {
+            let pos = pos2(230.0, 25.0);
+            let click = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            window.frame(vec![click], body);
+        }
+        (0..100).for_each(|_| window.frame(Vec::new(), body));
+        assert_eq!(window.top_of("B1"), None);
+        window.frame(vec![Event::PointerMoved(pos2(232.0, 25.0))], body);
+        wait(&mut window, "B1");
+        waits
+    };
+    let (kept, plain) = (run(true), run(false));
+    assert!(plain.iter().all(|(_, wait)| *wait < 100), "{plain:?}");
+    assert!(kept.iter().zip(&plain).all(|(kept, plain)| (kept.1 - plain.1).abs() < 3), "{kept:?} instead of {plain:?}");
+}
+
 #[test]
 fn a_button_in_a_kept_part_takes_a_click() {
     let mut window = Window::new();
@@ -568,6 +621,52 @@ fn a_widget_over_a_row_does_not_have_it_painted() {
     // Over the other widget, which is inside of the row's rectangle, and back.
     assert_eq!([moves(150.0), moves(90.0)], [(0, false); 2]);
     assert_eq!([moves(20.0), moves(90.0)], [(1, true), (1, false)]);
+}
+
+#[test]
+fn an_area_that_a_part_asked_for_has_it_painted() {
+    let mut window = Window::new();
+    let (painted, lit) = (Cell::new(0), Cell::new(false));
+    let area = Rect::from_min_size(pos2(50.0, 50.0), vec2(40.0, 20.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            lit.set(ui.rect_contains_pointer(area));
+            0.0
+        });
+    };
+    let mut moves = |x| {
+        painted.set(0);
+        window.frame(vec![Event::PointerMoved(pos2(x, 60.0))], body);
+        window.settle(body);
+        (painted.get(), lit.get())
+    };
+    moves(10.0);
+    assert_eq!([moves(20.0), moves(60.0), moves(70.0), moves(20.0)], [(0, false), (1, true), (0, true), (1, false)]);
+}
+
+#[test]
+fn a_disabled_widget_in_a_kept_part_leaves_the_pointer_to_what_is_under_it() {
+    let mut window = Window::new();
+    let (painted, lit) = (Cell::new(0), Cell::new(false));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            let place = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0));
+            lit.set(ui.interact(place, ui.id().with("under"), Sense::click()).hovered());
+            ui.add_enabled_ui(false, |ui| ui.put(place.shrink(5.0), egui::Button::new("Off")));
+            0.0
+        });
+    };
+    window.settle(body);
+    window.frame(vec![Event::PointerMoved(pos2(100.0, 20.0))], body);
+    window.settle(body);
+    painted.set(0);
+    for _ in 0..9 {
+        window.frame(Vec::new(), body);
+        assert!(lit.get());
+    }
+    assert_eq!(painted.get(), 0);
 }
 
 /// Whatever asks for the pointer looks the same as in a window that keeps nothing.

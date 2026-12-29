@@ -9,7 +9,63 @@
  
          if response.ctx.is_inspecting_widgets() && response.is_tooltip_open() {
              // Keep the tooltip open so the user can move the pointer over it to inspect it.
-@@ -414,23 +416,23 @@
+@@ -358,6 +360,9 @@
+             // Similarly, clicking should hide the existing tooltip.
+             // Only hovering should lead to a tooltip, not clicking.
+             // The offset is only to allow small movement just right after the click.
++            if response.has_pointer() {
++                crate::PointerReads::note(|reads| reads.moves.push(response.interact_rect));
++            }
+             return false;
+         }
+ 
+@@ -370,21 +375,6 @@
+             }
+         }
+ 
+-        let already_open_tooltip = response
+-            .ctx
+-            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
+-        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
+-            already_open_tooltip != response.id
+-                // A widget may take over the tooltip from a container it is inside of:
+-                && !response.ctx.viewport(|vp| {
+-                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
+-                })
+-        });
+-        if is_other_tooltip_open {
+-            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
+-            return false;
+-        }
+-
+         // Fast early-outs:
+         if response.enabled() {
+             // A container (e.g. `ui.horizontal(…).response`) is not hovered when the pointer
+@@ -405,6 +395,23 @@
+             return false;
+         }
+ 
++        let already_open_tooltip = response
++            .ctx
++            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
++        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
++            already_open_tooltip != response.id
++                // A widget may take over the tooltip from a container it is inside of:
++                && !response.ctx.viewport(|vp| {
++                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
++                })
++        });
++        if is_other_tooltip_open {
++            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
++            // By the next frame it has.
++            response.ctx.request_repaint();
++            return false;
++        }
++
+         // There is a tooltip_delay before showing the first tooltip,
+         // but once one tooltip is show, moving the mouse cursor to
+         // another widget should show the tooltip for that widget right away.
+@@ -414,23 +421,23 @@
              Self::seconds_since_last_tooltip(&response.ctx) < tooltip_grace_time;
  
          if !tooltip_was_recently_shown && !is_our_tooltip_open {
@@ -243,7 +299,7 @@
      /// Move keyboard focus in a specific direction.
 --- a/egui/src/pointer_reads.rs
 +++ b/egui/src/pointer_reads.rs
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,51 @@
 +//! What was asked about the pointer while something was painted.
 +
 +use std::cell::RefCell;
@@ -263,6 +319,9 @@
 +
 +    /// The areas on the screen that were asked whether the pointer is in them.
 +    pub rects: Vec<Rect>,
++
++    /// The areas in which any movement of the pointer counts.
++    pub moves: Vec<Rect>,
 +}
 +
 +thread_local! {
