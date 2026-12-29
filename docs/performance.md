@@ -359,7 +359,7 @@ of 14. The result runs on any x86-64 CPU. `scripts/build-tpui-pgo.ts` targets th
 At a load of 13, p95 with only spinners moving went from 0.86 to 0.68 ms. In the first 16 s, p99 went from
 4.36–4.44 to 3.69–3.79 ms. A profile recorded on the VM with Mesa's software Vulkan saves as many
 instructions as one from the GPU of the host. The binary shrank from 107 to 92 MB. The release
-workflow does not use the profile.
+workflow builds the Linux client this way.
 
 ### Tried and rejected
 

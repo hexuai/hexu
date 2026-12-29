@@ -96,10 +96,20 @@ jobs:
           flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
             org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+      - name: Install what records the profile of tpui (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mesa-vulkan-drivers xvfb
+          rustup component add llvm-tools
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
+          unzip -q bun.zip
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Build and verify the AppImage and the Flatpak
         if: runner.os == 'Linux'
         run: |
-          make tpui-appimage tpui-flatpak
+          make tpui-appimage tpui-flatpak TPUI_PGO=1
           (cd dist && sha256sum -c *.sha256)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
           # Both run on what a distribution with the oldest supported glibc has.
@@ -322,6 +332,16 @@ jobs:
         with:
           path: builds/static
           key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
+      - name: Install what records the profile of tpui (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mesa-vulkan-drivers xvfb
+          rustup component add llvm-tools
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
+          unzip -q bun.zip
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Prepare pinned Porffor compiler
         shell: bash
         run: make porffor-compiler
@@ -333,7 +353,7 @@ jobs:
           make porffor-smoke
           make porffor-pty-check
           make porffor-deps
-          make dist
+          make dist TPUI_PGO=1
           make tp-check
           if [ "$RUNNER_OS" = Linux ]; then
             (root="$PWD"; cd native/tpui && TPUI_GHOSTTY_PREFIX="$root/builds/ghostty-vt" CARGO_TARGET_DIR="$root/builds/tpui-target" cargo test --release --locked)
