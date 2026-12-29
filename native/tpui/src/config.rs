@@ -401,6 +401,16 @@ impl ChatDisplay {
             Self::CollapseTurns => "Each finished turn folds into one row.",
         }
     }
+
+    /// The hint under the setting. Simple and standard agent steps fold or hide tool calls themselves.
+    pub const fn hint(self, steps: Option<AgentStepsLevel>) -> &'static str {
+        match (self, steps) {
+            (Self::Full | Self::CollapseToolCalls, Some(AgentStepsLevel::Simple | AgentStepsLevel::Standard)) => {
+                "Better Paseo's agent steps decide how tool calls show."
+            }
+            _ => self.description(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1724,6 +1734,21 @@ mod tests {
             let mut config = AppConfig { user_bubble_percent: stored, ..AppConfig::default() };
             config.clamp();
             assert_eq!(config.user_bubble_percent, used);
+        }
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_calls_hint_says_when_agent_steps_win() {
+        let steps = Some(AgentStepsLevel::Standard);
+        assert!(ChatDisplay::Full.hint(steps).contains("agent steps"));
+        assert_eq!(ChatDisplay::CollapseTurns.hint(steps), ChatDisplay::CollapseTurns.description());
+        for shown in [None, Some(AgentStepsLevel::Detailed)] {
+            assert_eq!(ChatDisplay::Full.hint(shown), ChatDisplay::Full.description());
         }
     }
 }

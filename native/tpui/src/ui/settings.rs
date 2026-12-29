@@ -923,7 +923,7 @@ fn show_chat_section(
             ui,
             p,
             "Tool calls",
-            config.chat_display.description(),
+            config.chat_display.hint(config.use_better_paseo_agent_steps()),
             |ui| {
                 let choices = ChatDisplay::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.chat_display) {
