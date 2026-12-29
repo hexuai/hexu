@@ -804,7 +804,8 @@ fn account_card(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
-                ui.set_min_height(ui_row(24.0));
+                // The height of the menu button, or the row grows after the switch is placed.
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut enabled = !account.disabled;
