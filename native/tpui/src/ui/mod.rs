@@ -4180,6 +4180,69 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_browser_tab_is_gone_before_the_engine_answers() {
+        use crate::browser::{BrowserEvent, BrowserFrame, BrowserTabSummary};
+
+        let (ctx, mut state) = test_ctx_and_state();
+        let (events, receiver) = crossbeam_channel::unbounded();
+        state.attach_browser(None, Some(receiver));
+        let tab = |id: &str| BrowserTabSummary {
+            browser_id: id.into(),
+            url: format!("https://{id}.test/"),
+            title: format!("Page {id}"),
+            ..BrowserTabSummary::default()
+        };
+        let all = || BrowserEvent::TabsChanged(["one", "two", "three"].map(tab).into());
+        let frame = |id: &str| {
+            BrowserEvent::Frame(BrowserFrame { browser_id: id.into(), width: 1, height: 1, rgba: vec![0; 4] })
+        };
+        let open = |state: &AppState| -> Vec<String> {
+            state.browser.tabs.iter().map(|tab| tab.browser_id.clone()).collect()
+        };
+        events.send(all()).unwrap();
+        events.send(BrowserEvent::TabActivated("two".into())).unwrap();
+        events.send(frame("two")).unwrap();
+        state.open_browser_view();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(open(&state), ["one", "two", "three"]);
+
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
+        assert_eq!(open(&state), ["one", "three"]);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("three"));
+        assert!(state.browser.textures.is_empty());
+
+        // The engine was busy and still reports the tab.
+        events.send(all()).unwrap();
+        events.send(BrowserEvent::TabActivated("two".into())).unwrap();
+        events.send(frame("two")).unwrap();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(open(&state), ["one", "three"]);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("three"));
+        assert!(state.browser.textures.is_empty());
+
+        // A click in the strip closes as well, and another tab than the shown one leaves that open.
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let title = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Page one" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        });
+        let pos = title.expect("the tab in the strip");
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let (button, modifiers) = (egui::PointerButton::Middle, Modifiers::NONE);
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers }]);
+        }
+        assert_eq!(open(&state), ["three"]);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("three"));
+
+        // Once the engine has closed them nothing is remembered.
+        events.send(BrowserEvent::TabsChanged(vec![tab("three")])).unwrap();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(open(&state), ["three"]);
+        assert!(state.browser.closing.is_empty());
+    }
+
+    #[test]
     fn close_shortcut_in_browser_preserves_the_agent_tab() {
         let (ctx, mut state) = state_with_tabs(1);
         state.select_agent("tab-0".into());

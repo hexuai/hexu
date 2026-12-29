@@ -2018,6 +2018,8 @@ pub struct BrowserUiState {
     pub handle: Option<crate::browser::BrowserHandle>,
     pub event_rx: Option<crossbeam_channel::Receiver<crate::browser::BrowserEvent>>,
     pub tabs: Vec<crate::browser::BrowserTabSummary>,
+    /// Tabs that the user closed, while the engine still reports them.
+    pub closing: HashSet<String>,
     pub selected_tab_id: Option<String>,
     pub url_draft: String,
     pub url_synced_for: Option<(String, String)>,
@@ -2934,7 +2936,10 @@ impl AppState {
         }
         for ev in events {
             match ev {
-                crate::browser::BrowserEvent::TabsChanged(tabs) => {
+                crate::browser::BrowserEvent::TabsChanged(mut tabs) => {
+                    let closing = &mut self.browser.closing;
+                    closing.retain(|id| tabs.iter().any(|tab| tab.browser_id == *id));
+                    tabs.retain(|tab| !closing.contains(&tab.browser_id));
                     let existing_selected = self
                         .browser
                         .selected_tab_id
@@ -2953,6 +2958,9 @@ impl AppState {
                     }
                 }
                 crate::browser::BrowserEvent::Frame(frame) => {
+                    if self.browser.closing.contains(&frame.browser_id) {
+                        continue;
+                    }
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [frame.width, frame.height],
                         &frame.rgba,

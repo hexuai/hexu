@@ -19,6 +19,23 @@
 
 ---
 
+## Closing a browser tab
+
+2026-12-29, Ryzen 9 9950X, shared host at load 140–240. The browser engine handles one command at a
+time and waits for Chromium's answer to each. The tab strip waited for the engine, so a page that
+hung kept its tab on screen. TPUI now removes the tab by the frame after the click or `Ctrl+W`, and
+the engine gives up its pending and queued work in that tab.
+
+| Case, one run each | Before | After |
+| --- | ---: | ---: |
+| Click on X until a picture without the tab, server that never answers | 39,325 ms | 169 ms |
+| Click on X until a picture without the tab, idle blank tab | 165 ms | 165 ms |
+| Engine closes the tab, server that never answers, 200 queued pointer moves | 64.8 s | < 1 s |
+
+The clicks ran in release builds under Xvfb. The times of 165 and 169 ms are those of the first
+picture taken after the click, so they are upper limits. The last row comes from the unoptimized test
+build, and `a_page_that_never_answers_does_not_hold_up_closing_its_tab` checks its limit.
+
 ## Agent graph label placement
 
 2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with the 15-agent stand-in daemon. The graph places

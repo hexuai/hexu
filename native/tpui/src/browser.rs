@@ -5,14 +5,14 @@ use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command as TokioCommand};
-use tokio::sync::{mpsc as tokio_mpsc, oneshot};
+use tokio::sync::{mpsc as tokio_mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
@@ -186,12 +186,22 @@ pub enum BrowserCommand {
 #[derive(Clone)]
 pub struct BrowserHandle {
     cmd_tx: tokio_mpsc::UnboundedSender<BrowserCommand>,
+    /// Tabs that the user closed and the engine has yet to. It gives up its work in them.
+    closing: watch::Sender<HashSet<String>>,
     pub identity: BrowserHostIdentity,
 }
 
 impl BrowserHandle {
     pub fn send(&self, cmd: BrowserCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Closes a tab without waiting for what the engine still does in it.
+    pub fn close_tab(&self, browser_id: String) {
+        self.closing.send_modify(|ids| {
+            ids.insert(browser_id.clone());
+        });
+        self.send(BrowserCommand::CloseTab { browser_id });
     }
 
     pub fn execute_automation(
@@ -239,6 +249,8 @@ fn spawn_browser_engine_with_profile(
     let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel();
     let (event_tx, event_rx) = unbounded();
     let identity = BrowserHostIdentity::generate();
+    let closing = watch::Sender::new(HashSet::new());
+    let engine_closing = closing.clone();
 
     std::thread::Builder::new()
         .name("tpui-browser-engine".into())
@@ -249,6 +261,7 @@ fn spawn_browser_engine_with_profile(
                 .expect("tpui browser tokio runtime");
             rt.block_on(browser_engine_loop(
                 cmd_rx,
+                engine_closing,
                 event_tx,
                 egui_ctx,
                 profile_override,
@@ -256,7 +269,7 @@ fn spawn_browser_engine_with_profile(
         })
         .expect("spawn tpui-browser-engine");
 
-    (BrowserHandle { cmd_tx, identity }, event_rx)
+    (BrowserHandle { cmd_tx, closing, identity }, event_rx)
 }
 
 // ---------------------------------------------------------------------------
@@ -1028,6 +1041,7 @@ struct Engine {
     tabs: HashMap<String, BrowserTab>,
     tab_order: Vec<String>,
     session_to_browser: HashMap<String, String>,
+    closing: watch::Sender<HashSet<String>>,
     active_browser_id: Option<String>,
     screencast_browser_id: Option<String>,
     last_error: Option<String>,
@@ -1088,12 +1102,19 @@ impl Engine {
         params: Value,
     ) -> Result<Value, String> {
         self.ensure_cdp().await?;
-        let res = self
-            .cdp
-            .as_ref()
-            .unwrap()
-            .call(session_id, method, params)
-            .await;
+        let tab = session_id.and_then(|sid| self.session_to_browser.get(sid)).cloned();
+        let mut closing = self.closing.subscribe();
+        let closed = async {
+            match tab {
+                Some(id) => drop(closing.wait_for(|ids| ids.contains(&id)).await),
+                None => std::future::pending().await,
+            }
+        };
+        let res = tokio::select! {
+            biased;
+            () = closed => Err("Browser tab closed".to_owned()),
+            res = self.cdp.as_ref().unwrap().call(session_id, method, params) => res,
+        };
         if let Err(ref e) = res
             && (e.contains("DevTools connection closed") || e.contains("DevTools channel closed"))
         {
@@ -1210,7 +1231,14 @@ impl Engine {
         Ok(browser_id)
     }
 
+    fn is_closing(&self, browser_id: &str) -> bool {
+        self.closing.borrow().contains(browser_id)
+    }
+
     async fn close_tab(&mut self, browser_id: &str) -> Result<(), String> {
+        self.closing.send_modify(|ids| {
+            ids.remove(browser_id);
+        });
         let Some(tab) = self.tabs.remove(browser_id) else {
             return Err("Browser tab not found".to_owned());
         };
@@ -1366,7 +1394,7 @@ impl Engine {
                     }
                 }
             }
-            if tokio::time::Instant::now() >= deadline {
+            if self.is_closing(browser_id) || tokio::time::Instant::now() >= deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
@@ -2157,6 +2185,9 @@ impl Engine {
                             false,
                         ));
                     }
+                    if self.is_closing(browser_id) {
+                        return Err(("browser_tab_closed", "Browser tab closed".into(), false));
+                    }
                     if tokio::time::Instant::now() >= deadline {
                         return Err((
                             "browser_timeout",
@@ -2620,6 +2651,7 @@ impl Engine {
 
 async fn browser_engine_loop(
     mut cmd_rx: tokio_mpsc::UnboundedReceiver<BrowserCommand>,
+    closing: watch::Sender<HashSet<String>>,
     event_tx: Sender<BrowserEvent>,
     egui_ctx: egui::Context,
     profile_override: Option<PathBuf>,
@@ -2632,6 +2664,7 @@ async fn browser_engine_loop(
         tabs: HashMap::new(),
         tab_order: Vec::new(),
         session_to_browser: HashMap::new(),
+        closing,
         active_browser_id: None,
         screencast_browser_id: None,
         last_error: None,
@@ -2666,7 +2699,9 @@ async fn browser_engine_loop(
                         }
                     }
                     BrowserCommand::Navigate { browser_id, url } => {
-                        if let Err(err) = engine.navigate_tab(&browser_id, &url).await {
+                        if let Err(err) = engine.navigate_tab(&browser_id, &url).await
+                            && !engine.is_closing(&browser_id)
+                        {
                             engine.last_error = Some(err);
                             engine.emit_status();
                         }
@@ -3628,5 +3663,50 @@ mod tests {
             .blocking_recv()
             .expect("close_tab reply");
         assert_eq!(closed["ok"], true);
+    }
+
+    #[test]
+    fn a_page_that_never_answers_does_not_hold_up_closing_its_tab() {
+        if find_browser_binary().is_none() {
+            return;
+        }
+        // Takes connections and keeps them open without an answer.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", silent.local_addr().unwrap());
+        let again = url.clone();
+
+        let profile = std::env::temp_dir().join(format!("tpui-cdp-test-{}", new_uuid_v4()));
+        let (handle, events) =
+            spawn_browser_engine_with_profile(egui::Context::default(), Some(profile.clone()));
+        let _stopped = StopsBrowser { handle: handle.clone(), profile };
+        handle.send(BrowserCommand::OpenTab { workspace_id: "ws".into(), url, activate: true });
+        let next_tabs = || loop {
+            match events.recv_timeout(Duration::from_secs(60)).expect("the tabs") {
+                BrowserEvent::TabsChanged(tabs) => return tabs,
+                BrowserEvent::Status { error, .. } => assert_eq!(error, None),
+                _ => continue,
+            }
+        };
+        let browser_id = next_tabs()[0].browser_id.clone();
+        handle.send(BrowserCommand::Navigate { browser_id: browser_id.clone(), url: again });
+        // What the pointer did over the page before is still queued.
+        for x in 0..200 {
+            handle.send(BrowserCommand::Mouse {
+                browser_id: browser_id.clone(),
+                kind: BrowserMouseKind::Moved,
+                x: f64::from(x),
+                y: 10.0,
+                button: BrowserMouseButton::None,
+                clicks: 0,
+                modifiers: 0,
+                delta_x: 0.0,
+                delta_y: 0.0,
+            });
+        }
+        let closed_at = std::time::Instant::now();
+        handle.close_tab(browser_id);
+        while !next_tabs().is_empty() {}
+        let took = closed_at.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
     }
 }

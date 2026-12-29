@@ -39,13 +39,20 @@ fn active_tab(state: &AppState) -> Option<&BrowserTabSummary> {
         .or_else(|| visible_tabs(state).last())
 }
 
-fn close_tab(state: &AppState, browser_id: String) {
-    if let Some(ref handle) = state.browser.handle {
-        handle.send(BrowserCommand::CloseTab { browser_id });
+/// Takes the tab off the screen at once. The engine can be busy for seconds before it closes it.
+fn close_tab(state: &mut AppState, browser_id: String) {
+    let browser = &mut state.browser;
+    browser.tabs.retain(|tab| tab.browser_id != browser_id);
+    browser.textures.remove(&browser_id);
+    browser.closing.insert(browser_id.clone());
+    if let Some(handle) = &browser.handle {
+        handle.close_tab(browser_id);
     }
+    let selected = active_tab(state).map(|tab| tab.browser_id.clone());
+    state.browser.selected_tab_id = selected;
 }
 
-pub fn close_active_tab(state: &AppState) {
+pub fn close_active_tab(state: &mut AppState) {
     if let Some(tab) = active_tab(state) {
         close_tab(state, tab.browser_id.clone());
     }
