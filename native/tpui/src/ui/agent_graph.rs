@@ -2404,7 +2404,6 @@ mod tests {
         let named: std::collections::HashSet<&str> =
             texts.iter().map(|(text, _)| text.as_str()).filter(|text| text.starts_with("Name of")).collect();
         let laid_out = crate::ui::widgets::laid_out("Name of");
-        println!("{} named, {laid_out} laid out", named.len());
         assert!(named.len() > 5 && laid_out < 100, "{} named, {laid_out} laid out", named.len());
 
         // This much the early look takes for granted.

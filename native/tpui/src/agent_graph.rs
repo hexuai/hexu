@@ -1826,6 +1826,78 @@ mod tests {
         assert_eq!(graph.next_reads(&agents, later).len(), 1);
     }
 
+    #[test]
+    fn agents_are_looked_at_again_only_once_something_changed() {
+        let mut agents = agents(&[("a", "p", None), ("b", "p", None)]);
+        let mut graph = AgentGraph::default();
+        for id in ["a", "b"] {
+            graph.learn(id.into(), Some(HistoryRead { entries: 5, ..Default::default() }));
+        }
+        let color = |_: &AgentEntry| Color32::WHITE;
+        // Whether it did, though time since the last one is no reason to wait.
+        let syncs = |graph: &mut AgentGraph, agents: &Agents| {
+            graph.synced = None;
+            graph.sync_when_due(agents, color);
+            graph.synced.is_some()
+        };
+        assert!(syncs(&mut graph, &agents));
+        assert!(!syncs(&mut graph, &agents));
+        assert_eq!(graph.progress(&agents), (2, 2));
+        let _ = agents.get_mut("a");
+        assert!(syncs(&mut graph, &agents), "an agent may have changed");
+        agents.extend(self::agents(&[("c", "p", None)]).into_map());
+        assert_eq!(graph.progress(&agents), (2, 3));
+        assert!(syncs(&mut graph, &agents));
+        graph.learn("c".into(), Some(HistoryRead { entries: 5, ..Default::default() }));
+        assert_eq!(graph.progress(&agents), (3, 3));
+        assert!(syncs(&mut graph, &agents), "a history was read");
+        graph.invalidate_projects();
+        assert!(syncs(&mut graph, &agents), "a project may have another color");
+        assert!(!syncs(&mut graph, &agents));
+    }
+
+    #[test]
+    fn a_look_for_histories_to_read_is_good_for_a_moment() {
+        let mut agents = agents(&[("a", "p", None)]);
+        let mut graph = AgentGraph::default();
+        graph.learn("a".into(), Some(HistoryRead { entries: 5, ..Default::default() }));
+        let now = Instant::now();
+        let mut looks = |agents: &Agents, at: Instant| {
+            assert!(graph.next_reads(agents, at).is_empty());
+            graph.all_read.is_some_and(|(_, found)| found == at)
+        };
+        assert!(looks(&agents, now));
+        assert!(!looks(&agents, now + LOOK_AGAIN / 2));
+        assert!(looks(&agents, now + LOOK_AGAIN), "one may be due by now");
+        let _ = agents.get_mut("a");
+        assert!(looks(&agents, now + LOOK_AGAIN * 3 / 2), "an agent may have changed");
+    }
+
+    #[test]
+    fn totals_follow_the_time_what_is_hidden_and_the_agents() {
+        let mut agents = agents(&[("a", "p", None), ("b", "q", None), ("c", "q", None)]);
+        let start = seconds("2026-01-01T00:00:00Z").unwrap();
+        let mut graph = AgentGraph::default();
+        graph.agents_listed();
+        graph.keep(&agents, "a");
+        graph.sync(&agents);
+        let count = |graph: &AgentGraph, after| graph.galaxy.totals(start + after).agents;
+        assert_eq!([90, 90, 999, 999].map(|after| count(&graph, after)), [2, 2, 3, 3]);
+        graph.galaxy.only = graph.galaxy.systems.iter().position(|system| system.name == "q");
+        assert_eq!(count(&graph, 999), 2);
+        graph.galaxy.only = None;
+        assert_eq!(count(&graph, 999), 3);
+        // It stays as an archived one.
+        agents.remove("a");
+        graph.sync(&agents);
+        assert_eq!(count(&graph, 999), 3);
+        graph.galaxy.hide_archived = true;
+        assert_eq!(count(&graph, 999), 2);
+        agents.remove("b");
+        graph.sync(&agents);
+        assert_eq!(count(&graph, 999), 1);
+    }
+
     /// A database that is removed at the end.
     struct Temp(std::path::PathBuf);
 
