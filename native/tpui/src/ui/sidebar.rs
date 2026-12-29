@@ -102,6 +102,15 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             });
         }
         ui.add_space(section_gap);
+        if state.config.use_better_paseo_sidebar_tasks_card() {
+            pane::row(ui, part("tasks_card"), |ui| {
+                inset(ui, |ui| {
+                    super::better_paseo::show_sidebar_tasks_card(ui, state, &p);
+                });
+                0.0
+            });
+            ui.add_space(section_gap);
+        }
         let nav_height = if full_width {
             (ui.available_height() * 0.30).min(224.0)
         } else {
@@ -968,6 +977,17 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 state.config.save();
                 state.rebuild_sorted_agents();
                 tree.mark_dirty();
+            }
+            if state.use_builtin_better_paseo() && state.config.better_paseo.enabled {
+                let tasks_card_row = MenuRow {
+                    label: "Show Tasks card",
+                    selected: state.config.better_paseo.sidebar_tasks_card,
+                    ..Default::default()
+                };
+                if menu_row(ui, p, tasks_card_row).clicked() {
+                    state.config.better_paseo.sidebar_tasks_card ^= true;
+                    state.config.save();
+                }
             }
         });
 }

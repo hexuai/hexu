@@ -1295,6 +1295,21 @@ fn show_better_paseo_section(
             setting_row(
                 ui,
                 p,
+                "Sidebar card",
+                "Task counts at the top of the sidebar.",
+                |ui| {
+                    changed |= toggle_switch(
+                        ui,
+                        p,
+                        &mut bp.sidebar_tasks_card,
+                        "Sidebar card",
+                    );
+                },
+            );
+            row_rule(ui, p);
+            setting_row(
+                ui,
+                p,
                 "Board",
                 "Agents in lanes. Off lists workspaces in groups.",
                 |ui| {

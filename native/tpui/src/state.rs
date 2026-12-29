@@ -4134,6 +4134,24 @@ impl AppState {
         });
     }
 
+    /// Fetches archived agent metadata once per connection without triggering graph history reads.
+    pub fn ensure_archived_agents_listed(&mut self, ctx: &egui::Context) {
+        let ConnectionState::Connected(info) = &self.connection else {
+            return;
+        };
+        let before = self.graph.revision();
+        if !self.graph.recall(&info.server_id, ctx) {
+            return;
+        }
+        self.graph.sync_archived(&self.agents);
+        if self.graph.revision() != before {
+            self.changes.pane(crate::pane::Pane::Sidebar);
+        }
+        if self.graph.wants_archive() {
+            self.send_cmd(UiCommand::ListArchivedAgents { since: self.graph.archive_since() });
+        }
+    }
+
     /// Asks for what the agent graph does not know yet. Only while it is on screen.
     pub fn read_for_graph(&mut self, ctx: &egui::Context) {
         let ConnectionState::Connected(info) = &self.connection else {
@@ -4856,6 +4874,7 @@ impl AppState {
                     (agents_dirty, listed) = (true, true);
                     warm = true;
                     self.graph.agents_listed();
+                    self.graph.sync_archived(&self.agents);
                 }
                 DaemonEvent::HistoryRead { agent_id, read } => {
                     self.graph.learn(agent_id.clone(), read);
@@ -4864,6 +4883,8 @@ impl AppState {
                 DaemonEvent::ArchivedAgentsListed { list, is_last } => {
                     let list: Vec<_> = list.into_iter().map(|(snap, proj)| self.agent_entry(snap, proj)).collect();
                     self.graph.add_archived(list);
+                    self.graph.sync_archived(&self.agents);
+                    self.changes.pane(crate::pane::Pane::Sidebar);
                     if is_last {
                         self.graph.archive_listed();
                     }
@@ -4892,9 +4913,13 @@ impl AppState {
                         {
                             self.remove_archived_agent(&delta.id);
                         } else {
-                            self.agents.remove(&delta.id);
-                            self.staged_switches.remove(&delta.id);
-                            self.yolo_approved.retain(|(aid, _)| aid != &delta.id);
+                            let id = delta.id.clone();
+                            if let Some(mut entry) = self.agents.remove(&id) {
+                                delta.apply_to(&mut entry.snapshot);
+                                self.graph.add_archived([entry]);
+                            }
+                            self.staged_switches.remove(&id);
+                            self.yolo_approved.retain(|(aid, _)| aid != &id);
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
                         if let Some(proj) = delta.project.take() {
@@ -4932,9 +4957,14 @@ impl AppState {
                             {
                                 self.remove_archived_agent(&snap.id);
                             } else {
-                                self.agents.remove(&snap.id);
-                                self.staged_switches.remove(&snap.id);
-                                self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
+                                let id = snap.id.clone();
+                                let existing_proj =
+                                    proj.or_else(|| self.agents.get(&id).and_then(|a| a.project.clone()));
+                                self.agents.remove(&id);
+                                let entry = self.agent_entry(snap, existing_proj);
+                                self.graph.add_archived([entry]);
+                                self.staged_switches.remove(&id);
+                                self.yolo_approved.retain(|(aid, _)| aid != &id);
                             }
                         } else {
                             if self
@@ -6160,7 +6190,13 @@ impl AppState {
                 self.subagents.owner(child).is_some() && (own.is_none() || its.is_none() || own == its)
             };
             gone.extend(self.subagents.of(&id).iter().filter(goes_too).cloned());
-            self.agents.remove(&id);
+            if let Some(mut entry) = self.agents.remove(&id) {
+                entry
+                    .snapshot
+                    .archived_at
+                    .get_or_insert_with(|| jiff::Timestamp::now().to_string());
+                self.graph.add_archived([entry]);
+            }
             self.staged_switches.remove(&id);
             self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);

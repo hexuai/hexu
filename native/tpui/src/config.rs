@@ -472,6 +472,9 @@ pub struct BetterPaseoConfig {
     /// Multi-lane Kanban Tasks board with details sidebar and keyboard shortcuts.
     #[serde(default = "default_true")]
     pub kanban_tasks_board: bool,
+    /// Show the Better Paseo Tasks summary card at the top of the sidebar.
+    #[serde(default = "default_true")]
+    pub sidebar_tasks_card: bool,
     /// Automatically collapse empty lanes on the Kanban Tasks board.
     #[serde(default)]
     pub auto_collapse_empty_lanes: bool,
@@ -491,6 +494,7 @@ impl Default for BetterPaseoConfig {
             rich_turn_footer: true,
             quote_actions: true,
             kanban_tasks_board: true,
+            sidebar_tasks_card: true,
             auto_collapse_empty_lanes: false,
             details_zoom_percent: 100,
         }
@@ -528,6 +532,10 @@ impl BetterPaseoConfig {
 
     pub const fn use_kanban_board(&self) -> bool {
         self.enabled && self.kanban_tasks_board
+    }
+
+    pub const fn use_sidebar_tasks_card(&self) -> bool {
+        self.enabled && self.sidebar_tasks_card
     }
 }
 
@@ -975,6 +983,10 @@ impl AppConfig {
 
     pub const fn use_better_paseo_kanban(&self) -> bool {
         self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_kanban_board()
+    }
+
+    pub const fn use_better_paseo_sidebar_tasks_card(&self) -> bool {
+        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_sidebar_tasks_card()
     }
 
     pub const fn use_better_paseo_block_details(&self) -> bool {

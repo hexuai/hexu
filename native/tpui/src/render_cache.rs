@@ -1069,8 +1069,10 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.agent_arena) << 9)
         | (u64::from(state.config.builtin_plugin_uis.resources) << 10)
         | (u64::from(state.config.builtin_plugin_uis.map) << 11)
-        | (u64::from(state.config.builtin_plugin_uis.sweep) << 12);
+        | (u64::from(state.config.builtin_plugin_uis.sweep) << 12)
+        | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13);
     h = hash_u64(h, sections);
+    h = hash_u64(h, state.graph.revision());
     h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {

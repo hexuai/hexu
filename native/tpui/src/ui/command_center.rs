@@ -79,6 +79,7 @@ enum Command {
     FocusComposer,
     ToggleDictation,
     ToggleSidebar,
+    ToggleTasksCard,
     ToggleExplorer,
     Find,
     AnswerRequest { allow: bool },
@@ -165,7 +166,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 71] = [
+    const ALL: [Self; 72] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -216,6 +217,7 @@ impl Command {
         Self::FocusComposer,
         Self::ToggleDictation,
         Self::ToggleSidebar,
+        Self::ToggleTasksCard,
         Self::ToggleExplorer,
         Self::Find,
         Self::ToggleFocus,
@@ -262,6 +264,9 @@ impl Command {
         match self {
             Self::Open(page) => page.is_available(state),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
+            Self::ToggleTasksCard => {
+                state.use_builtin_better_paseo() && state.config.better_paseo.enabled
+            }
             Self::NewAgentInWorkspace | Self::TogglePinWorkspace | Self::ArchiveWorkspace => {
                 state.selected_workspace_id.is_some()
             }
@@ -370,6 +375,7 @@ impl Command {
             Self::FocusComposer => "Focus message box",
             Self::ToggleDictation => "Start/stop dictation",
             Self::ToggleSidebar => "Toggle sidebar",
+            Self::ToggleTasksCard => "Toggle sidebar Tasks card",
             Self::ToggleExplorer => "Toggle explorer",
             Self::Find => "Find in conversation",
             Self::AnswerRequest { allow: true } => "Allow the waiting request",
@@ -454,6 +460,7 @@ impl Command {
             Self::FocusComposer => "input prompt chat type",
             Self::ToggleDictation => "voice speech mic microphone transcribe record talk dictate",
             Self::ToggleSidebar => "left panel navigation hide show",
+            Self::ToggleTasksCard => "better paseo tasks summary counts waiting running review done archived hide show",
             Self::ToggleExplorer => "right panel files diff hide show",
             Self::Find => "search text match history",
             Self::AnswerRequest { allow: true } => "approve accept permission yes",
@@ -526,6 +533,7 @@ impl Command {
             Self::FocusComposer => Icon::MessageSquare,
             Self::ToggleDictation => Icon::MicVocal,
             Self::ToggleSidebar => Icon::PanelLeft,
+            Self::ToggleTasksCard => Icon::SquareKanban,
             Self::ToggleExplorer => Icon::PanelRight,
             Self::Find => Icon::Search,
             Self::AnswerRequest { allow: true } => Icon::ShieldCheck,
@@ -622,6 +630,9 @@ impl Command {
                 Some((format!("{} open", state.browser.tabs.len()), false))
             }
             Self::ToggleSidebar if state.show_left_sidebar && !state.focus_mode => {
+                Some(("Shown".into(), false))
+            }
+            Self::ToggleTasksCard if state.config.use_better_paseo_sidebar_tasks_card() => {
                 Some(("Shown".into(), false))
             }
             Self::ToggleExplorer if state.show_right_explorer && !state.focus_mode => {
@@ -3491,6 +3502,12 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::ToggleSidebar => {
             state.show_left_sidebar = !state.show_left_sidebar || state.focus_mode;
             state.focus_mode = false;
+        }
+        Command::ToggleTasksCard => {
+            state.config.better_paseo.sidebar_tasks_card ^= true;
+            state.config.save();
+            let shown = state.config.better_paseo.sidebar_tasks_card;
+            state.show_toast(if shown { "Tasks card shown" } else { "Tasks card hidden" });
         }
         Command::ToggleExplorer => {
             state.show_right_explorer = !state.show_right_explorer || state.focus_mode;
