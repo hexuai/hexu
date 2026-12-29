@@ -203,7 +203,7 @@ jobs:
           sum=$(command -v shasum >/dev/null && echo shasum -a 256 || echo sha256sum) # Windows has only this
           printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | $sum -c -
           case "$ZIG_ARCHIVE" in
-            *.zip) unzip -q "$ZIG_ARCHIVE" ;;
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$ZIG_ARCHIVE" ;; # bash has no unzip here
             *) tar -xf "$ZIG_ARCHIVE" ;;
           esac
           folder=${ZIG_ARCHIVE%.zip}
