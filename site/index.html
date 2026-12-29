@@ -137,9 +137,10 @@
   <div class="wrap intro">
     <h2 id="themes-title">Make it look like another desktop</h2>
     <p>TPUI has light and dark themes, and three that borrow from other systems. Hover over a theme in the palette to preview it. <a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
+    {{theme-note}}
   </div>
-  {{glass vista-aero | Windows Vista Aero | Dark frosted glass with a glossy upper half, over the green and blue ribbons of the Vista aurora.}}
-  {{glass liquid-glass | macOS Liquid Glass | Clear, light glass with bright rims and rounded controls that bend the backdrop behind them. It has no aurora.}}
+  {{glass vista-aero | Windows Vista Aero | Dark sapphire glass over teal and emerald aurora ribbons, with diagonal streaks and a hard line of gloss across the controls.}}
+  {{glass liquid-glass | macOS Liquid Glass | Light frosted crystal over a soft, blurred glow, with iridescent rims and capsule-shaped controls.}}
   <article class="look windows-2000"><div class="wrap"><div class="dialog"><h3>Windows 2000</h3><div class="body"><p>Beveled buttons, a menu bar, a status bar and square window controls, with icons from <a href="https://github.com/maci0/win2kcss">win2kcss</a>.</p><p>Start it with <code>tpui --theme win2k</code>.</p></div></div>{{shot tpui-windows-2000 | TPUI in the Windows 2000 theme with gray beveled controls and a blue title bar | (min-width: 1000px) 780px, 94vw}}</div></article>
 </section>
 
@@ -177,7 +178,7 @@
         <h3>TPUI with the daemon you have</h3>
         <p>Leave Paseo running and open TPUI. It connects to port 6767 on this computer. For another host, pass its address.</p>
         <div class="command"><pre><code>tpui --url ws://192.168.1.20:6767/ws</code></pre></div>
-        <h3>From source</h3>
+        <h3 id="source">From source</h3>
         <p>Needs Rust 1.98 and Zig 0.17 or newer. The program is <code>builds/tpui/tpui</code>.</p>
         <div class="command"><pre><code>git clone https://github.com/maci0/turbopaseo.git
 cd turbopaseo

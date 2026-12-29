@@ -16,8 +16,13 @@ on:
 permissions:
   contents: read
 
+# A new run replaces the one that waits in its group. Runs that follow the release workflow of a pull
+# request publish nothing, so they get a group of their own and cannot replace a waiting publish.
 concurrency:
-  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  group: >-
+    pages-${{ github.event_name == 'pull_request' && github.ref
+    || github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push' && github.run_id
+    || 'publish' }}
 
 jobs:
   build:
