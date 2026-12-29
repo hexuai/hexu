@@ -64,7 +64,7 @@ impl Loss {
             if text("/plugin/id") == Some("previews")
                 && let Some((host, _)) = message.strip_prefix("The preview at ").and_then(|s| s.split_once(" is still up"))
             {
-                return Self::other(format!("The preview at {host} will go offline."));
+                return Self::other(format!("The preview at {host} will go offline"));
             }
             return Self::other(format!("{plugin}: {message}"));
         }
@@ -76,7 +76,7 @@ impl Loss {
             Some("worktree.uncommitted_changes") => {
                 let lines = |at| count(at).unwrap_or(0);
                 let changed = line_changes(lines("/params/additions"), lines("/params/deletions"));
-                let files = count("/params/files").map(|n| format!("Deletes {}{changed}", plural(n, "uncommitted file")));
+                let files = count("/params/files").map(|n| format!("{} will be deleted{changed}", plural(n, "uncommitted file")));
                 Self::files(files.unwrap_or_else(|| message.to_owned()))
             }
             Some("directory.not_empty") => {
@@ -329,7 +329,7 @@ impl AppState {
             .map(|stat| line_changes(stat.additions, stat.deletions))
             .filter(|changes| !changes.is_empty());
         if let Some(changes) = changes {
-            losses.push(Loss::files(format!("Deletes uncommitted changes{changes}")));
+            losses.push(Loss::files(format!("Changes that are not committed will be deleted{changes}")));
         }
         if working > 0 {
             losses.push(Loss::work(running_agents(working)));
@@ -425,7 +425,7 @@ mod tests {
         ]);
         state.take_answer(ask, inspected(warnings));
         let expected = [
-            "Deletes 3 uncommitted files (+12 −4)",
+            "3 uncommitted files will be deleted (+12 −4)",
             "2 items in its folder will be deleted",
             "1 running agent will be stopped",
             "Something else",
@@ -506,7 +506,7 @@ mod tests {
     fn an_older_daemon_leaves_the_check_to_the_window() {
         let (mut state, _sent) = state(false);
         state.ask_to_archive_workspace("ws".into());
-        let expected = ["Deletes uncommitted changes (+12)", "1 running agent will be stopped"];
+        let expected = ["Changes that are not committed will be deleted (+12)", "1 running agent will be stopped"];
         assert_eq!(texts(&state), expected);
     }
 
