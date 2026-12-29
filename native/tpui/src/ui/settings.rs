@@ -1176,7 +1176,7 @@ fn slider_row(
         let is_default = (*value - default).abs() < f32::EPSILON;
         ui.add_enabled_ui(!is_default, |ui| {
             let tip = format!("Reset to {default}{unit}");
-            let reset = IconButton::new(Icon::RotateCcw, &tip).small();
+            let reset = IconButton::new(Icon::Undo2, &tip).small();
             if reset.show(ui, p).clicked() {
                 *value = default;
             }
@@ -1320,7 +1320,7 @@ fn show_voice_shortcuts_section(
                 // The row runs right to left. The reset slot stays reserved so the slider never shifts.
                 ui.add_enabled_ui(delay_ms != default_ms, |ui| {
                     let tip = format!("Reset to {:.1} s", f64::from(default_ms) / 1000.0);
-                    if IconButton::new(Icon::RotateCcw, &tip)
+                    if IconButton::new(Icon::Undo2, &tip)
                         .small()
                         .show(ui, p)
                         .clicked()

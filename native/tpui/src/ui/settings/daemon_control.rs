@@ -883,7 +883,7 @@ fn show_config_row(
             // Right-to-left row: Reset, Apply, TextField.
             if ui
                 .add_enabled_ui(!saving && !is_default, |ui| {
-                    IconButton::new(Icon::RotateCcw, &format!("Reset {title} to default"))
+                    IconButton::new(Icon::Undo2, &format!("Reset {title} to default"))
                         .show(ui, p)
                 })
                 .inner
@@ -958,7 +958,7 @@ fn show_config_row(
             }
             if ui
                 .add_enabled_ui(!saving && !is_default, |ui| {
-                    IconButton::new(Icon::RotateCcw, &format!("Reset {title} to default"))
+                    IconButton::new(Icon::Undo2, &format!("Reset {title} to default"))
                         .show(ui, p)
                 })
                 .inner
@@ -1279,7 +1279,7 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
                 && let Some(target) = list.rollback_target()
             {
                 let rb_btn = busy_button(
-                    TextButton::new(ButtonKind::Danger, "Roll back").icon(Icon::RotateCcw),
+                    TextButton::new(ButtonKind::Danger, "Roll back").icon(Icon::Undo2),
                     state.busy_lifecycle == Some(BusyLifecycle::Rollback),
                 );
                 if ui

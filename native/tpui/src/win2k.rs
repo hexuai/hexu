@@ -795,7 +795,6 @@ fastframe_icons::icons! {
         BrandZai => "brand-zai",
         Bug => "bug",
         Calendar => "calendar",
-        Cards => "cards",
         CdAudio => "cd-audio",
         Chart => "chart",
         Chat => "chat",
@@ -807,6 +806,7 @@ fastframe_icons::icons! {
         Computer => "computer",
         Copy => "copy",
         CopyToFolder => "copy-to-folder",
+        CreditCard => "credit-card",
         Cut => "cut",
         Database => "database",
         DateTime => "date-time",
@@ -815,6 +815,7 @@ fastframe_icons::icons! {
         Down => "down",
         Drive => "drive",
         Edit => "edit",
+        EnergyMeter => "energy-meter",
         Error => "error",
         ExpandAll => "expand-all",
         Favorites => "favorites",
@@ -955,7 +956,8 @@ pub fn drawing_in(icon: Icon, tint: Color32) -> Drawing {
 pub const fn drawing(icon: Icon) -> Drawing {
     use Win2kIcon as W;
     let art = match icon {
-        Icon::Activity | Icon::Gauge => W::MonitorGraph,
+        Icon::Activity => W::MonitorGraph,
+        Icon::Gauge => W::EnergyMeter,
         Icon::Archive => W::FileArchive,
         Icon::ArrowDown => W::Down,
         Icon::ArrowLeft => W::Back,
@@ -1078,7 +1080,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Undo2 => W::Undo,
         Icon::Unlink => W::Unlink,
         Icon::Users => W::Users,
-        Icon::Wallet => W::Cards,
+        Icon::Wallet => W::CreditCard,
         Icon::Wrench => W::AdminTools,
         Icon::Zap => W::Lightning,
         Icon::BrandAntigravity => W::BrandAntigravity,
@@ -1106,8 +1108,6 @@ pub const fn drawing(icon: Icon) -> Drawing {
     Drawing::Art(art)
 }
 
-/// The icon for a file, by what the file holds.
-pub const fn file_drawing(icon: FileIcon) -> Win2kIcon {
 /// The mark of a provider or model.
 pub const fn brand_drawing(brand: BrandIcon) -> Win2kIcon {
     match brand {
@@ -1128,6 +1128,8 @@ pub const fn brand_drawing(brand: BrandIcon) -> Win2kIcon {
     }
 }
 
+/// The icon for a file, by what the file holds.
+pub const fn file_drawing(icon: FileIcon) -> Win2kIcon {
     match icon {
         FileIcon::Console | FileIcon::Makefile => Win2kIcon::FileBatch,
         FileIcon::Css | FileIcon::Html | FileIcon::Less | FileIcon::Sass | FileIcon::Svelte | FileIcon::Vue => {
