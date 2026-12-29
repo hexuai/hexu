@@ -271,7 +271,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 80] = [
+    const ALL: [Self; 79] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -354,7 +354,7 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 6] = [
+    const SYSTEM: [Self; 7] = [
         Self::Settings,
         Self::SetupWizard,
         Self::ToggleHud,

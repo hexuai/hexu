@@ -30,10 +30,10 @@ The [macOS app](../../native/tpui/macos/) links the desktop client into a Swift 
 
 ## Setup wizard
 
-The wizard shows on the first start and behind **Settings → Setup wizard**. While you choose a theme,
-spacing, sidebar and alerts, a small window beside the options shows what they change. **Enable
-dictation** picks the speech model for your language and computer and downloads it. **Show advanced
-settings** has the provider, model and device.
+The wizard shows on the first start, behind **Settings → Setup wizard** and in the command palette.
+While you choose a theme, spacing, sidebar and alerts, a small window beside the options shows what
+they change. **Enable dictation** picks the speech model for your language and computer and
+downloads it. **Show advanced settings** has the provider, model and device.
 
 If this computer has data of Paseo, the wizard compares its daemon with TurboPaseo's and lets you
 choose. It stops one daemon and starts the other after you confirm, and both use the same `~/.paseo`:
