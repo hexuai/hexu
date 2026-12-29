@@ -2644,23 +2644,21 @@ mod tests {
             });
             cells.flatten().map(|cell| cell.natural_width.expect("measured").1).collect()
         };
-        let show = |md: &mut CachedMarkdown, picks_theme: bool| {
+        let show = |md: &mut CachedMarkdown| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 crate::ui::widgets::begin_frame(ui.ctx());
-                if picks_theme {
-                    ui.ctx().set_fonts(crate::theme::fonts_of(false));
-                    crate::ui::widgets::expect_new_atlas();
-                }
                 md.render(ui, &p, style, None);
             });
             output.textures_delta.clear();
             widths(md)
         };
         let mut md = CachedMarkdown::from_text(source.to_owned());
-        let before = show(&mut md, true);
-        let after = show(&mut md, false);
+        let before = show(&mut md);
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        crate::ui::widgets::expect_new_atlas();
+        let after = show(&mut md);
         assert_ne!(before, after);
-        assert_eq!(after, show(&mut CachedMarkdown::from_text(source.to_owned()), false));
+        assert_eq!(after, show(&mut CachedMarkdown::from_text(source.to_owned())));
     }
 
     #[test]

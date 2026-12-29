@@ -1923,18 +1923,29 @@ mod tests {
                 let state = &mut app.state;
                 let mut out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
                 out.textures_delta.clear();
-                let page = out.shapes.iter().filter_map(|shape| match &shape.shape {
-                    // The sidebar is left of it. Lines and bars carry no text.
-                    Shape::Rect(rect) if rect.rect.left() > 270.0 && rect.rect.width() > 100.0 && rect.rect.height() > 16.0 => Some(rect),
+                let p = p.on_face();
+                let painted = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+                    // A bevel mesh starts with the solid fill, followed by its narrow edges.
+                    Shape::Mesh(mesh) if p.win2k && mesh.texture_id == egui::TextureId::default() => {
+                        let quad = mesh.vertices.get(..4)?;
+                        let fill = quad[0].color;
+                        (quad.iter().all(|v| v.color == fill)
+                            && mesh.indices.get(..6) == Some(&[0, 1, 2, 2, 1, 3]))
+                            .then(|| (Rect::from_two_pos(quad[0].pos, quad[3].pos), fill))
+                    }
                     _ => None,
                 });
-                let page: Vec<_> = page.collect();
-                let is_backdrop = |rect: &&egui::epaint::RectShape| rect.fill == p.surface0 && rect.rect.height() > 600.0;
-                assert!(page.iter().copied().any(|rect| is_backdrop(&rect)), "{kind:?} {screen:?}");
-                for rect in page.iter().filter(|rect| rect.fill.a() > 200) {
-                    let ratio = crate::theme::contrast(p.foreground, p.surface0.blend(rect.fill));
-                    let is_button = rect.fill == p.accent || rect.fill == p.accent_hover;
-                    assert!(is_button || ratio >= 4.5, "{kind:?} {screen:?} {:?} {:?}: {ratio}", rect.rect, rect.fill);
+                // Exclude the sidebar and narrow decorations that carry no text.
+                let page: Vec<_> = painted
+                    .filter(|(rect, _)| rect.left() > 270.0 && rect.width() > 100.0 && rect.height() > 16.0)
+                    .collect();
+                assert!(page.iter().any(|(rect, fill)| *fill == p.surface0 && rect.height() > 600.0),
+                    "{kind:?} {screen:?}");
+                for (rect, fill) in page.iter().filter(|(_, fill)| fill.a() > 200) {
+                    let ratio = crate::theme::contrast(p.foreground, p.surface0.blend(*fill));
+                    let is_button = *fill == p.accent || *fill == p.accent_hover;
+                    assert!(is_button || ratio >= 4.5, "{kind:?} {screen:?} {rect:?} {fill:?}: {ratio}");
                 }
             }
         }
