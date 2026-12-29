@@ -109,6 +109,7 @@ impl Sampler {
                 pid,
                 parent: data.stat.parent,
                 started,
+                started_at: process.start_time() as i64,
                 name: data.name,
                 args: data.args,
                 owner,

@@ -5,21 +5,25 @@ use crate::motion;
 use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, PluginUiEvent, render_plugin_ui_tree};
-use crate::plugins::{ScanAgent, StuckAgent, SubscriptionAccount, UsageWindow, validate_alias_name};
+use crate::plugins::{
+    ScanAgent, StuckAgent, StuckSubagent, SubscriptionAccount, UsageWindow, validate_alias_name,
+};
+use crate::processes::LongRunning;
 use crate::protocol::AgentStatus;
 use crate::session::{recall, remember, remember_flag};
 use crate::state::{
-    AppState, clock_time, home_relative, plural, provider_label, provider_name,
+    AppState, clock_time, error_text, home_relative, plural, provider_label, provider_name,
     relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{take_enter, usage_tone};
-use crate::ui::processes::paint_cpu_use;
+use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley,
     empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
     paint_cached_text, paint_hover, paint_icon, paint_meter, paint_status_indicator, paint_truncated_text,
-    pointer_in, row_galley_top, search_field, text_field, toggle_switch, tooltip, wrapped_galley,
+    pointer_in, row_galley_top, search_field, text_field, text_tooltip, toggle_switch, tooltip,
+    wrapped_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1394,12 +1398,23 @@ fn alias_row(
 // Cleanup
 // ---------------------------------------------------------------------------
 
-/// Scan coverage and subagents that need attention.
+enum CleanupAction {
+    /// Opens the chat of an agent, or that of its subagent.
+    Open(String, Option<StuckSubagent>),
+    EndSubagents(String),
+    EndProcesses(String, Vec<u32>),
+}
+
+/// Scan coverage, and subagents and subprocesses that need attention.
 pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut scan = false;
-    let mut purge = None;
-    let mut review = None;
+    let mut action = None;
+    let now = state.frame_now_secs;
+    let sample = (state.processes.revision, now.div_euclid(60));
+    if state.cleanup.long_running.0 != sample {
+        state.cleanup.long_running = (sample, state.processes.snapshot.long_running(now));
+    }
     let cleanup = &mut state.cleanup;
     if let Some(deadline) = cleanup.scan_deadline
         && (cleanup.scanning || !cleanup.provider_pending.is_empty())
@@ -1495,11 +1510,13 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             provider(ui);
         }
         ui.add_space(20.0);
-        if cleanup.stuck_agents.is_empty() && provider_candidates.is_empty() {
-            let (title, detail) = if scanning {
-                ("Scanning", "Checking transcripts and provider subagent status.")
+        let long_running = &cleanup.long_running.1;
+        if cleanup.stuck_agents.is_empty() && provider_candidates.is_empty() && long_running.is_empty() {
+            let sampling = state.sees_processes() && state.processes.snapshot.cores == 0;
+            let (title, detail) = if scanning || sampling {
+                ("Scanning", "Checking transcripts, provider subagent status and subprocesses.")
             } else {
-                ("No stuck subagents", "Subagents that went silent show up here.")
+                ("Nothing is stuck", "Silent subagents and subprocesses older than an hour show up here.")
             };
             empty_state(ui, &p, Icon::BrushCleaning, title, detail, None);
             return;
@@ -1507,9 +1524,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         if !provider_candidates.is_empty() {
             section_title(ui, &p, "Still reported running after an hour", None);
             for agent in cleanup_oldest_first(&provider_candidates) {
-                if let Some(child_id) = stuck_agent_card(ui, &p, agent, true, None).1 {
-                    review = Some((agent.agent_id.clone(), child_id));
-                }
+                action = stuck_agent_card(ui, &p, agent, true, None).or(action.take());
                 ui.add_space(8.0);
             }
         }
@@ -1519,9 +1534,24 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             }
             section_title(ui, &p, "Stuck Claude subagents", None);
             for agent in cleanup_oldest_first(&cleanup.stuck_agents) {
-                if stuck_agent_card(ui, &p, agent, false, cleanup.scan_deadline).0 {
-                    purge = Some(agent.agent_id.clone());
+                action = stuck_agent_card(ui, &p, agent, false, cleanup.scan_deadline).or(action.take());
+                ui.add_space(8.0);
+            }
+        }
+        if !long_running.is_empty() {
+            if !provider_candidates.is_empty() || !cleanup.stuck_agents.is_empty() {
+                ui.add_space(12.0);
+            }
+            section_title(ui, &p, "Subprocesses older than an hour", None);
+            crate::pane::changes_in(60 - now.rem_euclid(60));
+            let mut agents: Vec<&str> = Vec::new();
+            for entry in long_running {
+                if !agents.contains(&entry.agent_id.as_str()) {
+                    agents.push(&entry.agent_id);
                 }
+            }
+            for id in agents {
+                action = long_running_card(ui, &p, state, id).or(action.take());
                 ui.add_space(8.0);
             }
         }
@@ -1530,12 +1560,31 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     if scan {
         state.trigger_cleanup_scan();
     }
-    if let Some(agent_id) = purge {
-        purge_agent(state, &agent_id);
-    }
-    if let Some((parent_id, child_id)) = review {
-        state.select_agent(parent_id.clone());
-        state.open_provider_subagent(parent_id, child_id);
+    match action {
+        Some(CleanupAction::Open(agent_id, stuck)) => {
+            let child_id = stuck.and_then(|stuck| state.stuck_subagent_id(&agent_id, &stuck));
+            state.select_agent(agent_id.clone());
+            if let Some(child_id) = child_id {
+                state.open_provider_subagent(agent_id, child_id);
+            }
+        }
+        Some(CleanupAction::EndSubagents(agent_id)) => purge_agent(state, &agent_id),
+        Some(CleanupAction::EndProcesses(name, pids)) => {
+            let mut failed = None;
+            for pid in pids {
+                match state.processes.end_tree(pid) {
+                    // It ended by itself since the last sample.
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => failed = Some(error),
+                    _ => {}
+                }
+            }
+            let message = match failed {
+                None => format!("Ended {name}"),
+                Some(error) => format!("Could not end {name}: {}", error_text(&error)),
+            };
+            state.show_toast(message);
+        }
+        None => {}
     }
 }
 
@@ -1593,80 +1642,156 @@ fn cleanup_oldest_first(agents: &[StuckAgent]) -> Vec<&StuckAgent> {
     ordered.into_iter().map(|(_, agent)| agent).collect()
 }
 
+/// Room for the chevron at the end of a row that opens a chat.
+const OPENS_W: f32 = 30.0;
+
+/// Makes `row` a button that opens a chat, with a chevron at its end.
+fn opening_row(ui: &Ui, p: &Palette, row: Rect, id: egui::Id, label: &str, radius: CornerRadius) -> egui::Response {
+    let resp = ui.interact(row, id, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    paint_hover(ui, p, id, row, radius, resp.hovered() || resp.has_focus());
+    let at = Pos2::new(row.right() - 15.0, row.center().y);
+    paint_icon(ui, Icon::ChevronRight, at, 13.0, p.foreground_muted);
+    resp
+}
+
+/// The first row of a card: an agent above its folder, and a button to end what the card lists.
+/// Returns whether each was clicked. Only a row that `opens` leads to the chat of the agent.
+fn cleanup_card_head(
+    ui: &mut Ui,
+    p: &Palette,
+    (title, cwd): (&str, Option<&str>),
+    opens: bool,
+    end: Option<&str>,
+) -> (bool, bool) {
+    let size = Vec2::new(ui.available_width(), ui_row(52.0));
+    let (head, slot) = ui.allocate_exact_size(size, Sense::hover());
+    let mut right = head.right() - 16.0;
+    let mut open = false;
+    if opens {
+        let radius = CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
+        let resp = opening_row(ui, p, head, slot.id.with("open"), title, radius);
+        open = resp.clicked();
+        tooltip(resp, p, "Open the agent's chat", None);
+        right = head.right() - OPENS_W;
+    }
+    let mut ended = false;
+    if let Some(end) = end {
+        let place = egui::UiBuilder::new()
+            .id_salt("end")
+            .max_rect(head.with_max_x(right))
+            .layout(Layout::right_to_left(Align::Center));
+        ui.scope_builder(place, |ui| {
+            let button = TextButton::new(ButtonKind::Danger, end).show(ui, p);
+            ended = button.clicked();
+            right = button.rect.left() - 12.0;
+        });
+    }
+    let left = head.left() + 16.0;
+    let (line, cy, width) = (ui_row(9.0), head.center().y, right - left);
+    let font = ui_font(Weight::Medium, 13.0);
+    paint_truncated_text(ui.painter(), left, cy - line, width, title, font, p.foreground);
+    let folder = home_relative(cwd.unwrap_or_default().as_ref());
+    let font = ui_font(Weight::Regular, 12.0);
+    paint_truncated_text(ui.painter(), left, cy + line, width, &folder, font, p.foreground_muted);
+    (open, ended)
+}
+
+/// What one agent started long ago and still runs.
+fn long_running_card(ui: &mut Ui, p: &Palette, state: &AppState, agent_id: &str) -> Option<CleanupAction> {
+    let entries: Vec<&LongRunning> =
+        state.cleanup.long_running.1.iter().filter(|entry| entry.agent_id == agent_id).collect();
+    let agent = state.agents.get(agent_id).map(|entry| &entry.snapshot);
+    let title = agent.map_or("Archived agent", |agent| agent.display_title());
+    let cwd = agent.map(|agent| agent.cwd.as_str()).or(entries.first()?.cwd.as_deref());
+    let asked_id = ui.make_persistent_id(("cleanup_end_process", state.cleanup.scan_deadline));
+    let mut action = None;
+    list_card(ui, p, |ui| {
+        if cleanup_card_head(ui, p, (title, cwd), agent.is_some(), None).0 {
+            action = Some(CleanupAction::Open(agent_id.to_owned(), None));
+        }
+        for entry in entries {
+            hairline(ui, p);
+            let size = Vec2::new(ui.available_width(), ui_row(38.0));
+            let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+            if !ui.is_rect_visible(row) {
+                continue;
+            }
+            let id = asked_id.with((agent_id, &entry.name, &entry.args));
+            let count = entry.pids.len();
+            let name = if count > 1 { format!("{count} × {}", entry.name) } else { entry.name.clone() };
+            let resp = ui.interact(row, id, Sense::hover());
+            text_tooltip(resp, p, &format!("{} {}", entry.name, entry.args), ui_font(Weight::Regular, 12.0));
+
+            let cy = row.center().y;
+            let icon_at = Pos2::new(row.left() + 24.0, cy);
+            paint_icon(ui, Icon::SquareTerminal, icon_at, 16.0, p.foreground_muted);
+            let asked = ui.data(|data| data.get_temp::<egui::Id>(asked_id)) == Some(id);
+            let end = id.with("end");
+            let mut right = row.right() - 36.0;
+            if asked {
+                let several = count > 1 || entry.has_children;
+                if end_button(ui, p, row, true, several, end) {
+                    ui.data_mut(|data| data.remove::<egui::Id>(asked_id));
+                    action = Some(CleanupAction::EndProcesses(name.clone(), entry.pids.clone()));
+                } else if ui.input(|i| i.pointer.any_click()) && !pointer_in(ui, row) {
+                    ui.data_mut(|data| data.remove::<egui::Id>(asked_id));
+                }
+                right -= 40.0;
+            } else {
+                let tip = match (count, entry.has_children) {
+                    (1, false) => "End this process",
+                    (1, true) => "End this process and everything under it",
+                    _ => "End these processes and everything under them",
+                };
+                let button = IconButton::new(Icon::X, tip).small().danger();
+                if button.show_at(ui, p, Pos2::new(row.right() - 18.0, cy), end).clicked() {
+                    ui.data_mut(|data| data.insert_temp(asked_id, id));
+                }
+                let age = format_minutes((state.frame_now_secs - entry.started_at) / 60);
+                let font = ui_font(Weight::Regular, 12.0);
+                let color = p.foreground_extra_muted;
+                let at = Pos2::new(right, cy);
+                right = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, age, font, color).left();
+            }
+            let names = (name.as_str(), entry.args.as_str());
+            paint_name(ui, p, row.left() + 40.0, cy, right - 12.0, names, Weight::Regular);
+        }
+    });
+    action
+}
+
+/// `review` is for subagents that the provider reports. The others can be ended here.
 fn stuck_agent_card(
     ui: &mut Ui,
     p: &Palette,
     agent: &StuckAgent,
     review: bool,
     scan: Option<std::time::Instant>,
-) -> (bool, Option<String>) {
-    let mut purge = false;
-    let mut open_child = None;
+) -> Option<CleanupAction> {
+    let mut action = None;
     let confirm_id = ui.make_persistent_id(("cleanup_confirm", &agent.agent_id, scan));
     let mut confirming = ui.data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
     list_card(ui, p, |ui| {
-        let width = ui.available_width();
-        let (head, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(52.0)), Sense::hover());
-        let mut right = head.right() - 16.0;
-        if !review {
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt(&agent.agent_id)
-                    .max_rect(head.with_max_x(right))
-                    .layout(Layout::right_to_left(Align::Center)),
-                |ui| {
-                    let label = if agent.subagents.len() == 1 { "End subagent" } else { "End all" };
-                    let button = TextButton::new(ButtonKind::Danger, label).show(ui, p);
-                    confirming |= button.clicked();
-                    right = button.rect.left() - 12.0;
-                },
-            );
-        }
-        let left = head.left() + 16.0;
         let title = agent.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(&agent.agent_id);
-        let line = ui_row(9.0);
-        let cy = head.center().y;
-        paint_truncated_text(
-            ui.painter(),
-            left,
-            cy - line,
-            right - left,
-            title,
-            ui_font(Weight::Medium, 13.0),
-            p.foreground,
-        );
-        paint_truncated_text(
-            ui.painter(),
-            left,
-            cy + line,
-            right - left,
-            &home_relative(agent.cwd.as_deref().unwrap_or_default().as_ref()),
-            ui_font(Weight::Regular, 12.0),
-            p.foreground_muted,
-        );
+        let end = if agent.subagents.len() == 1 { "End subagent" } else { "End all" };
+        let names = (title, agent.cwd.as_deref());
+        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end));
+        confirming |= ended;
+        if open {
+            action = Some(CleanupAction::Open(agent.agent_id.clone(), None));
+        }
         let mut subagents: Vec<_> = agent.subagents.iter().collect();
         subagents.sort_by(|a, b| b.idle_ms.total_cmp(&a.idle_ms));
         for sub in subagents {
             hairline(ui, p);
-            let (row, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(38.0)), Sense::hover());
-            let sense = if review { Sense::click() } else { Sense::hover() };
-            let resp = ui.interact(row, confirm_id.with(&sub.task_id), sense);
-            if review {
-                crate::render_cache::record_widget(&resp);
-                resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &sub.title)
-                });
-                paint_hover(ui, p, resp.id, row, CornerRadius::same(5), resp.hovered() || resp.has_focus());
-                if resp.clicked() {
-                    open_child = Some(sub.task_id.clone());
-                }
-                paint_icon(
-                    ui,
-                    Icon::ChevronRight,
-                    Pos2::new(row.right() - 15.0, row.center().y),
-                    13.0,
-                    p.foreground_muted,
-                );
+            let size = Vec2::new(ui.available_width(), ui_row(38.0));
+            let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+            let id = confirm_id.with(&sub.task_id);
+            let resp = opening_row(ui, p, row, id, &sub.title, CornerRadius::same(5));
+            if resp.clicked() {
+                action = Some(CleanupAction::Open(agent.agent_id.clone(), Some(sub.clone())));
             }
             let cy = row.center().y;
             let icon_at = Pos2::new(row.left() + 24.0, cy);
@@ -1674,7 +1799,7 @@ fn stuck_agent_card(
             let elapsed = format_minutes((sub.idle_ms / 60_000.0) as i64);
             let idle = if review { format!("{elapsed} ago") } else { format!("Idle {elapsed}") };
             let font = ui_font(Weight::Regular, 12.0);
-            let at = Pos2::new(row.right() - if review { 30.0 } else { 16.0 }, cy);
+            let at = Pos2::new(row.right() - OPENS_W, cy);
             let idle_w = paint_cached_text(
                 ui.painter(),
                 at,
@@ -1703,7 +1828,9 @@ fn stuck_agent_card(
                     ui.set_min_height(ui_row(CONTROL_HEIGHT));
                     ui.label(muted(p, format!("End {}?", plural(agent.subagents.len(), "subagent"))));
                     if let Some(end) = confirm_removal(ui, p, "End") {
-                        purge = end;
+                        if end {
+                            action = Some(CleanupAction::EndSubagents(agent.agent_id.clone()));
+                        }
                         confirming = false;
                     }
                 });
@@ -1715,7 +1842,7 @@ fn stuck_agent_card(
     } else {
         ui.data_mut(|data| data.remove::<bool>(confirm_id));
     }
-    (purge, open_child)
+    action
 }
 
 /// Drops the agent from the list at once and asks the plugin to end its subagents.
@@ -1888,8 +2015,11 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{alias_row, format_minutes};
-    use crate::theme::{Palette, ThemeKind};
+    use super::*;
+    use crate::processes::{Owner, ProcessInfo};
+    use crate::protocol::ProviderSubagentDescriptor;
+    use crate::state::ActiveView;
+    use crate::theme::ThemeKind;
 
     #[test]
     fn an_alias_row_keeps_its_height_while_it_asks() {
@@ -1911,6 +2041,153 @@ mod tests {
                 assert!(heights.windows(2).all(|pair| pair[0] == pair[1]), "{width}: {heights:?}");
             }
         }
+    }
+
+    /// Draws the Cleanup page after `events`. Returns where each text is.
+    fn cleanup_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0)));
+        let input = egui::RawInput { screen_rect, events, ..Default::default() };
+        let output = ctx.run_ui(input, |ui| show_cleanup_screen(ui, state));
+        let texts = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => {
+                let at = text.pos + text.galley.size() * 0.5;
+                Some((text.galley.text().to_owned(), at))
+            }
+            _ => None,
+        });
+        let texts = texts.collect();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        cleanup_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            let event = egui::Event::PointerButton { pos, button, pressed, modifiers };
+            cleanup_pass(ctx, state, vec![event]);
+        }
+    }
+
+    fn find(ctx: &egui::Context, state: &mut AppState, text: &str) -> Pos2 {
+        cleanup_pass(ctx, state, Vec::new());
+        let texts = cleanup_pass(ctx, state, Vec::new());
+        let found = texts.iter().find(|(shown, _)| shown == text);
+        found.unwrap_or_else(|| panic!("no {text:?} in {texts:?}")).1
+    }
+
+    #[test]
+    fn a_stuck_claude_subagent_opens_its_chat_or_that_of_its_agent() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let child = |id: &str, task: &str, status: &str| ProviderSubagentDescriptor {
+            id: id.into(),
+            title: Some("Explore".into()),
+            description: Some(task.into()),
+            status: status.into(),
+            ..Default::default()
+        };
+        let children = vec![
+            child("toolu_0", "Review the output", "completed"),
+            child("toolu_1", "Review the output", "running"),
+            child("toolu_2", "Search", "running"),
+            child("toolu_3", "Search", "running"),
+        ];
+        state.provider_subagents.insert("agent-0".into(), children);
+        let stuck = |task_id: &str, title: &str| StuckSubagent {
+            task_id: task_id.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        state.cleanup.stuck_agents = vec![StuckAgent {
+            agent_id: "agent-0".into(),
+            title: Some("Brand redesign".into()),
+            subagents: vec![stuck("a1", "Review the output"), stuck("a2", "Search")],
+            ..Default::default()
+        }];
+        let opened = |id: &str| Some(("agent-0".to_owned(), id.to_owned()));
+        for (text, child) in [
+            ("Review the output", opened("toolu_1")),
+            // Two have this task, so only their agent is certain.
+            ("Search", None),
+            ("Brand redesign", None),
+        ] {
+            state.active_view = ActiveView::Cleanup;
+            state.selected_agent_id = None;
+            let at = find(&ctx, &mut state, text);
+            click(&ctx, &mut state, at);
+            assert_eq!(state.active_view, ActiveView::Conversation, "{text}");
+            assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"), "{text}");
+            assert_eq!(state.viewing_provider_subagent, child, "{text}");
+        }
+
+        state.active_view = ActiveView::Cleanup;
+        let end = find(&ctx, &mut state, "End all");
+        click(&ctx, &mut state, end);
+        assert_eq!(state.active_view, ActiveView::Cleanup);
+        find(&ctx, &mut state, "End 2 subagents?");
+    }
+
+    #[test]
+    fn an_old_subprocess_opens_its_agent_and_ends_after_a_second_click() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let now = state.frame_now_secs;
+        // No process has these numbers, as if each had ended since the sample.
+        let process = |pid: u32, agent: &str, name: &str, hours: i64| ProcessInfo {
+            live_cwd: None,
+            pid,
+            parent: 1,
+            started: 1,
+            started_at: now - hours * 3600,
+            name: name.into(),
+            args: String::new(),
+            owner: Owner::Agent { id: agent.into(), cwd: Some("/w/old".into()) },
+            cpu: 0.0,
+            memory: 0,
+            disk: Default::default(),
+            gpu: 0.0,
+            vram: 0,
+            listening_ports: Vec::new(),
+            open_scratch_paths: Vec::new(),
+        };
+        state.processes.snapshot.processes = vec![
+            process(u32::MAX - 1, "agent-0", "vite", 3),
+            process(u32::MAX - 2, "agent-0", "fresh", 0),
+            process(u32::MAX - 3, "gone", "dbus-daemon", 5),
+            process(u32::MAX - 4, "gone", "dbus-daemon", 4),
+        ];
+        state.processes.revision += 1;
+        state.active_view = ActiveView::Cleanup;
+        for text in ["Archived agent", "2 × dbus-daemon", "5h", "vite", "3h"] {
+            find(&ctx, &mut state, text);
+        }
+        assert!(cleanup_pass(&ctx, &mut state, Vec::new()).iter().all(|(text, _)| text != "fresh"));
+
+        let at = find(&ctx, &mut state, "Archived agent");
+        click(&ctx, &mut state, at);
+        assert_eq!(state.active_view, ActiveView::Cleanup);
+
+        let cross = |ctx: &egui::Context, state: &mut AppState| {
+            let age = find(ctx, state, "3h");
+            Pos2::new(age.x + 24.0, age.y)
+        };
+        let at = cross(&ctx, &mut state);
+        click(&ctx, &mut state, at);
+        find(&ctx, &mut state, "End");
+        assert!(state.toast.is_none());
+        // A click elsewhere takes the question back.
+        click(&ctx, &mut state, Pos2::new(5.0, 890.0));
+        let at = cross(&ctx, &mut state);
+        click(&ctx, &mut state, at);
+        // Far enough from the first click to be no double click.
+        let end = find(&ctx, &mut state, "End") + Vec2::new(-8.0, 6.0);
+        click(&ctx, &mut state, end);
+        let (toast, _) = state.toast.as_ref().expect("the outcome is told");
+        assert_eq!(toast, "Ended vite");
+
+        let at = find(&ctx, &mut state, "Running task");
+        click(&ctx, &mut state, at);
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"));
     }
 
     #[test]

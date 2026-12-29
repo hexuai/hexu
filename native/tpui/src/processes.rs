@@ -63,6 +63,9 @@ const INTERVAL: Duration = Duration::from_secs(2);
 /// CPU use needs two samples. The second one follows the first after this long.
 const WARM_UP: Duration = Duration::from_millis(500);
 const MAX_ARGS_CHARS: usize = 400;
+const LONG_RUNNING_SECS: i64 = 60 * 60;
+/// What starts within this many seconds of an agent's program is its helper, such as an MCP server.
+const HELPER_SECS: i64 = 30;
 /// Command lines of the daemon's own processes hold one of these.
 const DAEMON_MARKS: [&str; 5] = [
     "daemon run",
@@ -148,6 +151,8 @@ pub struct ProcessInfo {
     pub parent: u32,
     /// Platform-specific start timestamp used to detect a reused PID.
     pub started: u64,
+    /// The start in seconds of Unix time, 0 when unknown.
+    pub started_at: i64,
     pub name: String,
     pub args: String,
     pub owner: Owner,
@@ -181,7 +186,84 @@ pub struct ProcessSnapshot {
     pub inotify_watches: u64,
 }
 
+/// Processes of one agent with the same command that have run for long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LongRunning {
+    pub agent_id: String,
+    pub cwd: Option<String>,
+    /// The command itself, not a shell or sandbox around it.
+    pub name: String,
+    pub args: String,
+    /// When the oldest started, in seconds of Unix time.
+    pub started_at: i64,
+    pub pids: Vec<u32>,
+    pub has_children: bool,
+}
+
 impl ProcessSnapshot {
+    /// What agents started an hour or more before `now` and still runs, oldest first. Leaves out the
+    /// programs of the agents and their helpers.
+    pub fn long_running(&self, now: i64) -> Vec<LongRunning> {
+        let by_pid: HashMap<u32, &ProcessInfo> = self.processes.iter().map(|p| (p.pid, p)).collect();
+        let mut children: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
+        for process in &self.processes {
+            children.entry(process.parent).or_default().push(process);
+        }
+        let mut found: Vec<LongRunning> = Vec::new();
+        let mut index: HashMap<(&str, &str, &str), usize> = HashMap::new();
+        for process in &self.processes {
+            let Owner::Agent { id, cwd } = &process.owner else { continue };
+            if process.started_at == 0 || now - process.started_at < LONG_RUNNING_SECS {
+                continue;
+            }
+            let of_agent = |p: &ProcessInfo| matches!(&p.owner, Owner::Agent { id: of, .. } if of == id);
+            let parent = |p: &&ProcessInfo| by_pid.get(&p.parent).copied().filter(|up| of_agent(up));
+            let above: Vec<&ProcessInfo> = std::iter::successors(Some(process), parent).take(64).collect();
+            // The daemon starts only the program of the agent. The rest lost the parent it had.
+            let program = above
+                .last()
+                .filter(|top| by_pid.get(&top.parent).is_some_and(|up| up.owner == Owner::Paseo));
+            let is_helper = |p: &ProcessInfo| {
+                program.is_some_and(|program| {
+                    p.started_at - program.started_at <= HELPER_SECS
+                        || p.is_part_of(program)
+                        || p.is_mcp_server()
+                })
+            };
+            if is_helper(process) || above[1..].iter().any(|up| !is_helper(up)) {
+                continue;
+            }
+            let below = |p: &ProcessInfo| children.get(&p.pid).map_or(&[][..], Vec::as_slice);
+            let mut command = process;
+            for _ in 0..8 {
+                let wraps = command.is_wrapper() || program.is_some_and(|program| command.is_part_of(program));
+                let [only] = below(command) else { break };
+                if !wraps {
+                    break;
+                }
+                command = only;
+            }
+            let at = *index.entry((id, &command.name, &command.args)).or_insert_with(|| {
+                found.push(LongRunning {
+                    agent_id: id.clone(),
+                    cwd: cwd.clone(),
+                    name: command.name.clone(),
+                    args: command.args.clone(),
+                    started_at: process.started_at,
+                    pids: Vec::new(),
+                    has_children: false,
+                });
+                found.len() - 1
+            });
+            let entry = &mut found[at];
+            entry.started_at = entry.started_at.min(process.started_at);
+            entry.pids.push(process.pid);
+            entry.has_children |= !below(process).is_empty();
+        }
+        found.sort_by_key(|entry| entry.started_at);
+        found
+    }
+
     /// `pid` and everything it started, parents first.
     fn tree(&self, pid: u32) -> Vec<&ProcessInfo> {
         let mut found: Vec<&ProcessInfo> =
@@ -197,6 +279,24 @@ impl ProcessSnapshot {
             next += 1;
         }
         found
+    }
+}
+
+impl ProcessInfo {
+    /// Whether this runs the command of a tool call instead of being it.
+    fn is_wrapper(&self) -> bool {
+        matches!(self.name.as_str(), "sh" | "bash" | "zsh" | "fish" | "bwrap")
+    }
+
+    /// Whether the command names MCP, as `playwright-mcp` and `cua-driver mcp` do.
+    fn is_mcp_server(&self) -> bool {
+        let mut words = [&self.name, &self.args].into_iter().flat_map(|t| t.split(|c: char| !c.is_alphanumeric()));
+        !self.is_wrapper() && words.any(|word| word.eq_ignore_ascii_case("mcp"))
+    }
+
+    /// Whether this is another binary of `program`, as `codex-code-mode-host` is of `codex`.
+    fn is_part_of(&self, program: &Self) -> bool {
+        self.name.strip_prefix(program.name.as_str()).is_some_and(|rest| rest.starts_with('-'))
     }
 }
 
@@ -337,6 +437,8 @@ impl Known {
 /// Keeps the previous readings, which CPU use is measured against.
 struct Sampler {
     root: PathBuf,
+    /// When the system started, in seconds of Unix time.
+    booted_at: Option<i64>,
     ticks_per_second: f64,
     page_size: u64,
     cores: usize,
@@ -356,10 +458,14 @@ impl Sampler {
                 line.trim().trim_end_matches("kB").trim().parse::<u64>().ok()
             })
             .map_or(0, |kib| kib * 1024);
+        let booted_at = std::fs::read_to_string(root.join("stat"))
+            .ok()
+            .and_then(|text| text.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok());
         let (ticks_per_second, page_size) = system_units();
         let gpu = GpuSampler::new(root.clone());
         Self {
             root,
+            booted_at,
             ticks_per_second,
             page_size,
             cores: std::thread::available_parallelism().map_or(1, usize::from),
@@ -507,6 +613,9 @@ impl Sampler {
                     pid: *pid,
                     parent: now.stat.parent,
                     started: now.stat.started,
+                    started_at: self
+                        .booted_at
+                        .map_or(0, |at| at + (now.stat.started as f64 / self.ticks_per_second) as i64),
                     name: now.name.clone(),
                     args: now.args.clone(),
                     owner,
@@ -1290,6 +1399,76 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn long_running_leaves_out_agents_and_their_helpers() {
+        const NOW: i64 = 100_000;
+        let info = |pid: u32, parent: u32, hours: f64, owner: Owner, command: &str| {
+            let (name, args) = command.split_once(' ').unwrap_or((command, ""));
+            ProcessInfo {
+                live_cwd: None,
+                pid,
+                parent,
+                started: u64::from(pid) * 10,
+                started_at: NOW - (hours * 3600.0) as i64,
+                name: name.into(),
+                args: args.into(),
+                owner,
+                cpu: 0.0,
+                memory: 0,
+                disk: DiskUse::default(),
+                gpu: 0.0,
+                vram: 0,
+                listening_ports: Vec::new(),
+                open_scratch_paths: Vec::new(),
+            }
+        };
+        let of = |id: &str| Owner::Agent { id: id.into(), cwd: None };
+        let terminal = Owner::Terminal { workspace: None };
+        let snapshot = ProcessSnapshot {
+            processes: vec![
+                info(10, 1, 20.0, Owner::Paseo, "paseo daemon run"),
+                info(20, 10, 9.0, of("a"), "claude"),
+                info(21, 20, 8.999, of("a"), "node playwright-mcp"),
+                // The browser of an MCP server came later than the server.
+                info(22, 21, 5.0, of("a"), "chrome"),
+                info(23, 22, 5.0, of("a"), "chrome --type=gpu"),
+                info(24, 20, 2.0, of("a"), "zsh -c eval"),
+                info(25, 24, 2.0, of("a"), "bun serve.ts"),
+                info(26, 20, 0.9, of("a"), "zsh -c cargo"),
+                // Codex starts these when it needs them.
+                info(27, 20, 6.0, of("a"), "node bin/rea mcp"),
+                info(28, 20, 1.5, of("a"), "zsh -c 'tail -f mcp.log'"),
+                info(30, 10, 9.0, of("b"), "codex"),
+                info(31, 30, 8.0, of("b"), "codex-linux-sandbox --policy"),
+                info(32, 31, 8.0, of("b"), "bwrap --as-pid-1"),
+                info(33, 32, 8.0, of("b"), "codex-linux-sandbox --launcher"),
+                info(34, 33, 8.0, of("b"), "blender -b"),
+                info(40, 1, 7.0, of("gone"), "dbus-daemon --nofork"),
+                info(41, 1, 6.0, of("gone"), "dbus-daemon --nofork"),
+                info(50, 10, 9.0, terminal, "zsh"),
+            ],
+            ..ProcessSnapshot::default()
+        };
+        let found = snapshot.long_running(NOW);
+        let found: Vec<_> = found
+            .iter()
+            .map(|e| {
+                let hours = (NOW - e.started_at) / 3600;
+                (e.agent_id.as_str(), e.name.as_str(), e.pids.clone(), hours, e.has_children)
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("b", "blender", vec![32], 8, true),
+                ("gone", "dbus-daemon", vec![40, 41], 7, false),
+                ("a", "chrome", vec![22], 5, true),
+                ("a", "bun", vec![24], 2, true),
+                ("a", "zsh", vec![28], 1, false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_real_process_is_found_and_ended() {
         let mut child = std::process::Command::new("sleep")
             .arg("30")
@@ -1322,6 +1501,8 @@ mod tests {
         let found = found.expect("the sampler sees the child");
         assert_eq!(Some(found.owner), agent("test-agent"));
         assert_eq!(found.args, "30");
+        let age = jiff::Timestamp::now().as_second() - found.started_at;
+        assert!((-2..60).contains(&age), "{age}");
         result.expect("the child can be ended");
         assert!(!status.success());
         assert!(monitor.snapshot.processes.iter().all(|p| p.pid != found.pid));

@@ -170,7 +170,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // Defer background process/plugin polling on frames with fresh typing/wheel/click input
     // so keystrokes, navigation, and scrolling render immediately without background contention.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
-    if state.active_view == ActiveView::Processes
+    if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || state.fs_stats.is_active()
         || (!defer_bg
             && (state.config.show_cpu_use || state.processes.is_active())

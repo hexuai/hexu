@@ -292,6 +292,10 @@ systemd units and scratch files, the sessions and memories of agents, and what t
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
 
+**Cleanup** needs the `paseo-cleanup` plugin. It lists subagents that went silent, and what agents
+started over an hour ago and still runs on this computer, without their MCP servers. Click a
+subagent or an agent to open its chat.
+
 **Statistics** counts the tokens that Claude Code, Codex, OpenCode, Antigravity and microagent
 used on this computer, what those tokens would cost at API list prices, and the lines that agents
 wrote with their edit tools. Break the numbers down by model, thinking level, provider, project,

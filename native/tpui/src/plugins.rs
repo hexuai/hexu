@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use crate::processes::LongRunning;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -368,6 +369,8 @@ pub struct CleanupState {
     pub claude_scan_failed: bool,
     pub scanning: bool,
     pub last_message: Option<String>,
+    /// Of the process sample with this revision, in this minute.
+    pub long_running: ((u64, i64), Vec<LongRunning>),
 }
 
 impl CleanupState {
