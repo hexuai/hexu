@@ -487,6 +487,12 @@ view.
 Open the palette icon at the bottom of the sidebar and hover over a theme to preview it.
 Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amber buttons and ice-blue links.
 
+Choose **Windows Vista Aero** (`tpui --theme vista-aero`) for a dark sapphire backdrop with teal and emerald Aurora ribbons, diagonal glass streaks, and split glossy chrome. Choose **macOS Liquid Glass** (`tpui --theme liquid-glass`) for luminous frosted crystal surfaces, soft optical bokeh, iridescent specular rims, and capsule controls.
+
+| Windows Vista Aero | macOS Liquid Glass |
+|---|---|
+| ![A conversation and its changes in the Windows Vista Aero theme](../images/screenshots/tpui-vista-aero.png) | ![A conversation and its changes in the macOS Liquid Glass theme](../images/screenshots/tpui-liquid-glass.png) |
+
 Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
 
 While something moves, the window is drawn once per refresh of the display. Turn off **Settings → Appearance → VSync** to draw a focused window as often as the computer can. It applies at once, uses more power and may tear. With `--renderer glow` it needs a restart and has no effect on Wayland. Set **Settings → Appearance → Max FPS** (`Uncapped`, presets, or a custom cap from 15 to 1000 FPS) to limit animated repaints without waking idle frames or delaying input; with VSync on, the display refresh rate also caps presented frames, while lower caps still apply.
