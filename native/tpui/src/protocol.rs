@@ -63,6 +63,9 @@ pub struct ServerFeatures {
     /// Options of a provider reach it as they are, and what would ask can be refused.
     #[serde(default)]
     pub tool_policy_evaluation: bool,
+    /// Daemon supports `daemon.database.compact.request` maintenance RPC.
+    #[serde(default)]
+    pub database_compaction: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -4293,13 +4296,15 @@ mod tests {
             "features": {
                 "providerSwitching": true,
                 "imperativeProviderSwitch": true,
-                "agentMessageQueue": true
+                "agentMessageQueue": true,
+                "databaseCompaction": true
             }
         }))
         .unwrap();
         assert!(info.features.provider_switching);
         assert!(info.features.imperative_provider_switch);
         assert!(info.features.agent_message_queue);
+        assert!(info.features.database_compaction);
 
         let legacy: ServerInfo = serde_json::from_value(json!({
             "serverId": "srv-old",
@@ -4310,6 +4315,7 @@ mod tests {
         assert!(!legacy.features.provider_switching);
         assert!(!legacy.features.imperative_provider_switch);
         assert!(!legacy.features.agent_message_queue);
+        assert!(!legacy.features.database_compaction);
 
         let mut provider_options = serde_json::Map::new();
         provider_options.insert("account".into(), json!("acct-work"));

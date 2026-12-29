@@ -1,3 +1,4 @@
+use crate::ask::DatabaseCompactMode;
 use crate::clipboard::write_clipboard_text;
 use crate::fs_stats::format_duration_ms;
 use crate::icons::Icon;
@@ -11,8 +12,9 @@ use crate::ui::fs_stats::{
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{ResourceMode, format_memory};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, copy_icon, fold_icon, hairline, mark_copied, muted,
-    neutral_fill, paint_meter, paint_spinner, paint_truncated_text, segmented_control, text_tooltip,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, confirm_dialog, copy_icon,
+    fold_icon, hairline, mark_copied, muted, neutral_fill, paint_meter, paint_spinner,
+    paint_truncated_text, segmented_control, text_tooltip, tooltip, tooltip_text,
     truncated_galley,
 };
 use crossbeam_channel::{Receiver, bounded};
@@ -28,6 +30,15 @@ const OPEN_INTERVAL: Duration = Duration::from_secs(5);
 const CLOSED_INTERVAL: Duration = Duration::from_secs(15);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_TABLE_SCAN: usize = 64;
+/// Minimum reclaimable free bytes before flagging fragmentation.
+const FRAGMENTED_MIN_FREE_BYTES: u64 = 1024 * 1024;
+const FRAGMENTED_MIN_FREE_PCT: f32 = 20.0;
+/// Absolute WAL size threshold, aligned with the daemon's 64 MiB `journal_size_limit`.
+const WAL_LARGE_ABS_BYTES: u64 = 64 * 1024 * 1024;
+/// Minimum WAL size before the WAL-vs-main ratio check can flag `Large WAL`.
+const WAL_LARGE_RATIO_MIN_BYTES: u64 = 4 * 1024 * 1024;
+/// Free-page threshold above which full `VACUUM` is offered instead of bounded incremental vacuum.
+const DAEMON_INCREMENTAL_VACUUM_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum QuerySort {
@@ -69,8 +80,11 @@ pub(super) struct StoragePage {
     last_history_at: Option<Instant>,
     last_counts: Option<(u64, u64)>,
     history: VecDeque<DbPerfSample>,
-    confirmation: Option<PathBuf>,
+    confirmation: Option<ConfirmCompact>,
     compacting: bool,
+    daemon_compacting: bool,
+    daemon_compact_mode: Option<DatabaseCompactMode>,
+    last_daemon_compact_seq: u64,
     scanning_db: Option<PathBuf>,
     was_open: bool,
     query_sort: QuerySort,
@@ -78,9 +92,33 @@ pub(super) struct StoragePage {
     rev: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConfirmCompact {
+    Cache {
+        path: PathBuf,
+        before_bytes: u64,
+        wal_before_bytes: u64,
+    },
+    DaemonVacuum {
+        total_bytes: u64,
+        free_bytes: u64,
+        free_pct_tenths: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DetailOutcome {
+    pub close: bool,
+    pub daemon_compact: Option<DatabaseCompactMode>,
+}
+
 enum JobKind {
     Refresh,
-    Compact { path: PathBuf, before_bytes: u64 },
+    Compact {
+        path: PathBuf,
+        before_bytes: u64,
+        wal_before_bytes: u64,
+    },
     ScanTables { path: PathBuf },
 }
 
@@ -98,11 +136,19 @@ struct Snapshot {
 #[derive(Clone, Debug)]
 enum CompactResult {
     Ok {
+        target: &'static str,
+        mode: &'static str,
         wal_truncated: bool,
         before_bytes: u64,
         after_bytes: u64,
+        wal_before_bytes: u64,
+        wal_after_bytes: u64,
+        duration_ms: Option<u64>,
     },
-    Err(String),
+    Err {
+        target: &'static str,
+        error: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -140,12 +186,33 @@ impl StorageGroup {
     }
 
     fn is_fragmented(&self) -> bool {
-        self.free_pct() >= 20.0 && self.free_bytes() >= 256 * 1024
+        self.free_pct() >= FRAGMENTED_MIN_FREE_PCT && self.free_bytes() >= FRAGMENTED_MIN_FREE_BYTES
     }
 
     fn wal_is_large(&self) -> bool {
-        self.wal_bytes >= 16 * 1024 * 1024
-            || (self.db_bytes > 0 && self.wal_bytes > self.db_bytes)
+        self.wal_bytes >= WAL_LARGE_ABS_BYTES
+            || (self.wal_bytes >= WAL_LARGE_RATIO_MIN_BYTES
+                && self.db_bytes > 0
+                && self.wal_bytes > self.db_bytes)
+    }
+
+    fn needs_compaction(&self) -> bool {
+        self.is_fragmented() || self.wal_is_large()
+    }
+
+    fn can_compact(&self, daemon_supported: bool) -> bool {
+        matches!(self.sqlite, Some(Ok(_))) && (self.writable_cache || daemon_supported)
+    }
+
+    fn daemon_compact_mode(&self) -> DatabaseCompactMode {
+        let incremental_auto_vacuum = matches!(&self.sqlite, Some(Ok(db)) if db.auto_vacuum == 2);
+        if self.is_fragmented()
+            && (!incremental_auto_vacuum || self.free_bytes() > DAEMON_INCREMENTAL_VACUUM_BUDGET_BYTES)
+        {
+            DatabaseCompactMode::Vacuum
+        } else {
+            DatabaseCompactMode::Checkpoint
+        }
     }
 }
 
@@ -261,7 +328,7 @@ fn format_cache_size(raw: i64, page_size: i64) -> String {
     }
 }
 
-fn db_file_footprint(path: &Path) -> u64 {
+fn db_file_footprint(path: &Path) -> (u64, u64) {
     let main = std::fs::metadata(path).map_or(0, |m| m.len());
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let wal = path
@@ -272,7 +339,7 @@ fn db_file_footprint(path: &Path) -> u64 {
         .with_file_name(format!("{name}-shm"))
         .metadata()
         .map_or(0, |m| m.len());
-    main.saturating_add(wal).saturating_add(shm)
+    (main.saturating_add(wal).saturating_add(shm), wal)
 }
 
 fn read_schema_versions(conn: &rusqlite::Transaction<'_>) -> Vec<(String, i64)> {
@@ -633,8 +700,8 @@ fn group(title: &'static str, root: PathBuf, name: &str, writable_cache: bool) -
 
 fn compact_cache(path: &Path) -> rusqlite::Result<bool> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.busy_timeout(Duration::from_millis(250))?;
-    conn.execute_batch("VACUUM")?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    conn.execute_batch("VACUUM; PRAGMA optimize;")?;
     let ok = conn
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             row.get::<_, i64>(0)
@@ -677,7 +744,10 @@ impl StoragePage {
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.job.is_some() || self.compacting || self.scanning_db.is_some()
+        self.job.is_some()
+            || self.compacting
+            || self.daemon_compacting
+            || self.scanning_db.is_some()
     }
 
     fn total_bytes(&self) -> u64 {
@@ -752,14 +822,30 @@ impl StoragePage {
                         }),
                         table_scan: None,
                     },
-                    JobKind::Compact { path, before_bytes } => {
+                    JobKind::Compact {
+                        path,
+                        before_bytes,
+                        wal_before_bytes,
+                    } => {
+                        let started = Instant::now();
                         let maintenance = match compact_cache(&path) {
-                            Ok(wal_truncated) => CompactResult::Ok {
-                                wal_truncated,
-                                before_bytes,
-                                after_bytes: db_file_footprint(&path),
+                            Ok(wal_truncated) => {
+                                let (after_bytes, wal_after_bytes) = db_file_footprint(&path);
+                                CompactResult::Ok {
+                                    target: "timeline cache",
+                                    mode: "vacuum",
+                                    wal_truncated,
+                                    before_bytes,
+                                    after_bytes,
+                                    wal_before_bytes,
+                                    wal_after_bytes,
+                                    duration_ms: Some(started.elapsed().as_millis() as u64),
+                                }
+                            }
+                            Err(err) => CompactResult::Err {
+                                target: "timeline cache",
+                                error: err.to_string(),
                             },
-                            Err(err) => CompactResult::Err(err.to_string()),
                         };
                         JobOutcome {
                             snapshot: Some(Snapshot {
@@ -789,9 +875,10 @@ impl StoragePage {
             if is_compact {
                 self.snapshot
                     .get_or_insert_with(Snapshot::default)
-                    .maintenance = Some(CompactResult::Err(format!(
-                    "Could not start storage worker: {err}"
-                )));
+                    .maintenance = Some(CompactResult::Err {
+                    target: "timeline cache",
+                    error: format!("Could not start storage worker: {err}"),
+                });
             }
             if let Some(path) = scanning {
                 self.table_scans
@@ -812,6 +899,9 @@ impl StoragePage {
             self.server = server;
             self.sampled = None;
             self.confirmation = None;
+            self.daemon_compacting = false;
+            self.daemon_compact_mode = None;
+            self.last_daemon_compact_seq = state.daemon_db_compact.seq;
             if let Some(snapshot) = &mut self.snapshot {
                 snapshot.groups.retain(|group| group.writable_cache);
             }
@@ -820,6 +910,46 @@ impl StoragePage {
                     .is_some_and(|n| n == "timeline-cache.db")
             });
             self.rev = self.rev.wrapping_add(1);
+        }
+
+        if self.daemon_compacting != state.daemon_db_compact.in_flight
+            || self.daemon_compact_mode != state.daemon_db_compact.mode
+        {
+            self.daemon_compacting = state.daemon_db_compact.in_flight;
+            self.daemon_compact_mode = state.daemon_db_compact.mode;
+            self.rev = self.rev.wrapping_add(1);
+        }
+
+        let mut daemon_finished = false;
+        if state.daemon_db_compact.seq != self.last_daemon_compact_seq {
+            self.last_daemon_compact_seq = state.daemon_db_compact.seq;
+            if let Some(result) = &state.daemon_db_compact.last_result {
+                let maintenance = match result {
+                    Ok(reply) => CompactResult::Ok {
+                        target: "Paseo daemon database",
+                        mode: if reply.mode == "vacuum" {
+                            "vacuum"
+                        } else {
+                            "checkpoint"
+                        },
+                        wal_truncated: reply.wal_truncated,
+                        before_bytes: reply.before_bytes,
+                        after_bytes: reply.after_bytes,
+                        wal_before_bytes: reply.wal_before_bytes,
+                        wal_after_bytes: reply.wal_after_bytes,
+                        duration_ms: Some(reply.duration_ms),
+                    },
+                    Err(error) => CompactResult::Err {
+                        target: "Paseo daemon database",
+                        error: error.clone(),
+                    },
+                };
+                self.snapshot
+                    .get_or_insert_with(Snapshot::default)
+                    .maintenance = Some(maintenance);
+                daemon_finished = true;
+                self.rev = self.rev.wrapping_add(1);
+            }
         }
 
         if let Some(job) = &self.job {
@@ -864,8 +994,11 @@ impl StoragePage {
         let interval = if open { OPEN_INTERVAL } else { CLOSED_INTERVAL };
         let just_opened = open && !self.was_open;
         self.was_open = open;
-        let due = refresh || just_opened || self.sampled.is_none_or(|at| at.elapsed() >= interval);
-        if self.job.is_none() && due && self.confirmation.is_none() {
+        let due = refresh
+            || just_opened
+            || daemon_finished
+            || self.sampled.is_none_or(|at| at.elapsed() >= interval);
+        if self.job.is_none() && !self.daemon_compacting && due && self.confirmation.is_none() {
             self.spawn_job(ctx, JobKind::Refresh);
             self.sampled = Some(Instant::now());
         }
@@ -1031,20 +1164,29 @@ impl StoragePage {
         p: &Palette,
         state: &AppState,
         window: GraphWindow,
-    ) -> bool {
+    ) -> DetailOutcome {
         let mut close = false;
         let mut request_refresh = false;
-        let mut compact_req: Option<(PathBuf, u64)> = None;
+        let mut compact_req: Option<(PathBuf, u64, u64)> = None;
+        let mut daemon_compact: Option<DatabaseCompactMode> = None;
         let mut scan_req: Option<PathBuf> = None;
 
-        let any_warn = self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.groups.iter().any(|g| g.is_fragmented() || g.wal_is_large()));
+        let daemon_compact_supported = state.features().database_compaction;
         let any_err = self
             .snapshot
             .as_ref()
             .is_some_and(|s| s.groups.iter().any(|g| matches!(g.sqlite, Some(Err(_)))));
+        let any_actionable_warn = self.snapshot.as_ref().is_some_and(|s| {
+            s.groups
+                .iter()
+                .any(|g| g.needs_compaction() && g.can_compact(daemon_compact_supported))
+        });
+        let any_unactionable_warn = !any_actionable_warn
+            && self.snapshot.as_ref().is_some_and(|s| {
+                s.groups
+                    .iter()
+                    .any(|g| g.needs_compaction() && !g.can_compact(daemon_compact_supported))
+            });
 
         egui::Frame::new()
             .fill(p.surface1)
@@ -1060,8 +1202,16 @@ impl StoragePage {
                     super::processes::detail_heading(ui, p, Icon::Database, "Database details");
                     if any_err {
                         badge(ui, p, Tone::Danger, "Error");
-                    } else if any_warn {
+                    } else if any_actionable_warn {
                         badge(ui, p, Tone::Warning, "Needs compaction");
+                    } else if any_unactionable_warn {
+                        let resp = badge(ui, p, Tone::Warning, "Update daemon to compact");
+                        tooltip(
+                            resp,
+                            p,
+                            "Database bloat detected on paseo.db, but this daemon version does not support remote database compaction.",
+                            None,
+                        );
                     } else if self.snapshot.is_some() {
                         badge(ui, p, Tone::Success, "Healthy");
                     }
@@ -1106,6 +1256,20 @@ impl StoragePage {
                         ui.label(muted(p, "Compacting timeline cache"));
                     });
                     ui.add_space(8.0);
+                } else if self.daemon_compacting {
+                    let msg = match self.daemon_compact_mode {
+                        Some(DatabaseCompactMode::Vacuum) => {
+                            "Running full VACUUM on Paseo daemon database"
+                        }
+                        _ => "Compacting Paseo daemon database",
+                    };
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        paint_spinner(ui.painter(), r.center(), 5.0, p.accent_bright, state.anim_time());
+                        ui.ctx().request_repaint();
+                        ui.label(muted(p, msg));
+                    });
+                    ui.add_space(8.0);
                 } else if let Some(result) = self.snapshot.as_ref().and_then(|s| s.maintenance.as_ref()) {
                     show_maintenance_banner(ui, p, result);
                     ui.add_space(8.0);
@@ -1127,10 +1291,10 @@ impl StoragePage {
                     return;
                 };
 
+                let idle = !self.is_busy() && self.confirmation.is_none();
                 for group in &snapshot.groups {
                     let scan = self.table_scans.get(&group.database);
                     let scanning = self.scanning_db.as_ref() == Some(&group.database);
-                    let confirming = self.confirmation.as_ref() == Some(&group.database);
                     let action = show_group_card(
                         ui,
                         p,
@@ -1139,21 +1303,31 @@ impl StoragePage {
                         group,
                         scan,
                         scanning,
-                        confirming,
-                        self.job.is_none(),
+                        daemon_compact_supported,
+                        !group.writable_cache && self.daemon_compacting,
+                        idle,
                     );
                     match action {
-                        GroupAction::RequestCompact => {
-                            self.confirmation = Some(group.database.clone());
+                        GroupAction::RequestCacheCompact => {
+                            self.confirmation = Some(ConfirmCompact::Cache {
+                                path: group.database.clone(),
+                                before_bytes: group.total_db_bytes(),
+                                wal_before_bytes: group.wal_bytes,
+                            });
                             self.rev = self.rev.wrapping_add(1);
                         }
-                        GroupAction::ConfirmCompact => {
-                            self.confirmation = None;
-                            compact_req = Some((group.database.clone(), group.total_db_bytes()));
-                        }
-                        GroupAction::CancelCompact => {
-                            self.confirmation = None;
-                            self.rev = self.rev.wrapping_add(1);
+                        GroupAction::RequestDaemonCompact => {
+                            let mode = group.daemon_compact_mode();
+                            if mode == DatabaseCompactMode::Vacuum {
+                                self.confirmation = Some(ConfirmCompact::DaemonVacuum {
+                                    total_bytes: group.total_db_bytes(),
+                                    free_bytes: group.free_bytes(),
+                                    free_pct_tenths: (group.free_pct() * 10.0).round().max(0.0) as u32,
+                                });
+                                self.rev = self.rev.wrapping_add(1);
+                            } else {
+                                daemon_compact = Some(DatabaseCompactMode::Checkpoint);
+                            }
                         }
                         GroupAction::ScanTables => {
                             scan_req = Some(group.database.clone());
@@ -1174,20 +1348,103 @@ impl StoragePage {
                 self.show_query_stats_card(ui, p, state);
             });
 
-        if request_refresh && self.job.is_none() {
+        if let Some(pending) = self.confirmation.clone() {
+            match pending {
+                ConfirmCompact::Cache {
+                    path,
+                    before_bytes,
+                    wal_before_bytes,
+                } => {
+                    let confirm = TextButton::new(ButtonKind::Danger, "Compact cache");
+                    if let Some(answer) = confirm_dialog(
+                        ui.ctx(),
+                        p,
+                        "storage_compact_cache_confirm",
+                        420.0,
+                        "Compact timeline cache?",
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "VACUUM rewrites timeline-cache.db, sweeps orphaned cache blobs, and truncates the WAL. Cache writes may wait briefly while it runs.",
+                                )
+                                .font(ui_font(Weight::Regular, 13.0))
+                                .color(p.foreground_muted),
+                            );
+                        },
+                        confirm,
+                    ) {
+                        self.confirmation = None;
+                        self.rev = self.rev.wrapping_add(1);
+                        if answer {
+                            compact_req = Some((path, before_bytes, wal_before_bytes));
+                        }
+                    }
+                }
+                ConfirmCompact::DaemonVacuum {
+                    total_bytes,
+                    free_bytes,
+                    free_pct_tenths,
+                } => {
+                    let confirm = TextButton::new(ButtonKind::Danger, "Run full VACUUM");
+                    let pct = free_pct_tenths as f32 / 10.0;
+                    let total_label = format_memory(total_bytes);
+                    let free_label = format_memory(free_bytes);
+                    if let Some(answer) = confirm_dialog(
+                        ui.ctx(),
+                        p,
+                        "storage_compact_daemon_confirm",
+                        440.0,
+                        "Run full VACUUM on Paseo daemon?",
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "paseo.db is {total_label} with {free_label} ({pct:.1}%) reclaimable free pages. Full VACUUM rewrites the entire database inside the daemon, requires temporary free disk space, and pauses daemon requests while it runs."
+                                ))
+                                .font(ui_font(Weight::Regular, 13.0))
+                                .color(p.foreground_muted),
+                            );
+                        },
+                        confirm,
+                    ) {
+                        self.confirmation = None;
+                        self.rev = self.rev.wrapping_add(1);
+                        if answer {
+                            daemon_compact = Some(DatabaseCompactMode::Vacuum);
+                        }
+                    }
+                }
+            }
+        }
+
+        if request_refresh && self.job.is_none() && !self.daemon_compacting {
             self.spawn_job(ui.ctx(), JobKind::Refresh);
             self.sampled = Some(Instant::now());
-        } else if let Some((path, before_bytes)) = compact_req {
+        } else if let Some((path, before_bytes, wal_before_bytes)) = compact_req {
             if let Some(snapshot) = &mut self.snapshot {
                 snapshot.maintenance = None;
             }
-            self.spawn_job(ui.ctx(), JobKind::Compact { path, before_bytes });
+            self.spawn_job(
+                ui.ctx(),
+                JobKind::Compact {
+                    path,
+                    before_bytes,
+                    wal_before_bytes,
+                },
+            );
             self.sampled = Some(Instant::now());
+        } else if daemon_compact.is_some() {
+            if let Some(snapshot) = &mut self.snapshot {
+                snapshot.maintenance = None;
+            }
+            self.rev = self.rev.wrapping_add(1);
         } else if let Some(path) = scan_req {
             self.spawn_job(ui.ctx(), JobKind::ScanTables { path });
         }
 
-        close
+        DetailOutcome {
+            close,
+            daemon_compact,
+        }
     }
 
     fn show_hero_kpis(&self, ui: &mut Ui, p: &Palette, state: &AppState) {
@@ -1237,11 +1494,12 @@ impl StoragePage {
         } else {
             0.0
         };
-        let free_color = if free_pct >= 20.0 && free_bytes >= 256 * 1024 {
-            Tone::Warning.color(p)
-        } else {
-            p.foreground
-        };
+        let free_color =
+            if free_pct >= f64::from(FRAGMENTED_MIN_FREE_PCT) && free_bytes >= FRAGMENTED_MIN_FREE_BYTES {
+                Tone::Warning.color(p)
+            } else {
+                p.foreground
+            };
 
         let (queue_str, queue_color) = match cache_stats {
             Some((_, [urgent, warm, writes, evictions])) => {
@@ -1673,9 +1931,8 @@ impl StoragePage {
 
 enum GroupAction {
     None,
-    RequestCompact,
-    ConfirmCompact,
-    CancelCompact,
+    RequestCacheCompact,
+    RequestDaemonCompact,
     ScanTables,
 }
 
@@ -1688,7 +1945,8 @@ fn show_group_card(
     group: &StorageGroup,
     scan: Option<&Result<TableScan, String>>,
     scanning: bool,
-    confirming: bool,
+    daemon_compact_supported: bool,
+    daemon_compacting: bool,
     idle: bool,
 ) -> GroupAction {
     let mut action = GroupAction::None;
@@ -1744,12 +2002,57 @@ fn show_group_card(
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(12.0);
-                if group.writable_cache && matches!(group.sqlite, Some(Ok(_))) && !confirming && idle
-                    && TextButton::new(ButtonKind::Secondary, "Compact")
-                        .show(ui, p)
-                        .clicked()
-                {
-                    action = GroupAction::RequestCompact;
+                if matches!(group.sqlite, Some(Ok(_))) {
+                    if group.writable_cache {
+                        if idle
+                            && TextButton::new(ButtonKind::Secondary, "Compact")
+                                .show(ui, p)
+                                .clicked()
+                        {
+                            action = GroupAction::RequestCacheCompact;
+                        }
+                    } else if daemon_compacting {
+                        let resp = ui
+                            .add_enabled_ui(false, |ui| {
+                                TextButton::new(ButtonKind::Secondary, "Compacting")
+                                    .busy()
+                                    .show(ui, p)
+                            })
+                            .inner;
+                        resp.on_disabled_hover_ui(|ui| {
+                            tooltip_text(ui, p, "Daemon database compaction is in progress.", None);
+                        });
+                    } else if daemon_compact_supported {
+                        if idle {
+                            let mode = group.daemon_compact_mode();
+                            let tip = match mode {
+                                DatabaseCompactMode::Vacuum => {
+                                    "Run full VACUUM, PRAGMA optimize, and WAL checkpoint/truncate inside the daemon"
+                                }
+                                DatabaseCompactMode::Checkpoint => {
+                                    "Run safe daemon maintenance (incremental vacuum, PRAGMA optimize, and WAL checkpoint/truncate)"
+                                }
+                            };
+                            let resp = TextButton::new(ButtonKind::Secondary, "Compact").show(ui, p);
+                            if tooltip(resp, p, tip, None).clicked() {
+                                action = GroupAction::RequestDaemonCompact;
+                            }
+                        }
+                    } else {
+                        let resp = ui
+                            .add_enabled_ui(false, |ui| {
+                                TextButton::new(ButtonKind::Secondary, "Compact").show(ui, p)
+                            })
+                            .inner;
+                        resp.on_disabled_hover_ui(|ui| {
+                            tooltip_text(
+                                ui,
+                                p,
+                                "Database compaction requires a newer Paseo daemon.",
+                                None,
+                            );
+                        });
+                    }
                 }
                 if matches!(group.sqlite, Some(Ok(_))) {
                     if scanning {
@@ -1772,39 +2075,6 @@ fn show_group_card(
                 }
             });
         });
-
-        // Inline compaction confirmation bar
-        if confirming {
-            hairline(ui, p);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(
-                    egui::RichText::new(
-                        "VACUUM rewrites the cache and needs temporary disk space. Writes can wait while it runs.",
-                    )
-                    .font(ui_font(Weight::Regular, 12.0))
-                    .color(Tone::Warning.color(p)),
-                );
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                if TextButton::new(ButtonKind::Danger, "Confirm compaction")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action = GroupAction::ConfirmCompact;
-                }
-                if TextButton::new(ButtonKind::Ghost, "Cancel")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action = GroupAction::CancelCompact;
-                }
-            });
-            ui.add_space(6.0);
-        }
 
         // File footprint segmented bar
         if group.sqlite.is_some() {
@@ -2319,16 +2589,28 @@ fn show_table_scan(ui: &mut Ui, p: &Palette, scan: &Result<TableScan, String>) {
 fn show_maintenance_banner(ui: &mut Ui, p: &Palette, result: &CompactResult) {
     let (tone, text) = match result {
         CompactResult::Ok {
+            target,
+            mode,
             wal_truncated,
             before_bytes,
             after_bytes,
+            wal_before_bytes,
+            wal_after_bytes,
+            duration_ms,
         } => {
             let saved = before_bytes.saturating_sub(*after_bytes);
             let wal_note = if *wal_truncated {
-                "WAL truncated."
+                format!(
+                    "WAL {} -> {}.",
+                    format_memory(*wal_before_bytes),
+                    format_memory(*wal_after_bytes),
+                )
             } else {
-                "WAL could not be truncated."
+                "WAL checkpoint was busy (active reader); try again.".to_owned()
             };
+            let timing = duration_ms
+                .map(|ms| format!(" in {}", format_duration_ms(ms)))
+                .unwrap_or_default();
             let tone = if *wal_truncated {
                 Tone::Success
             } else {
@@ -2337,14 +2619,17 @@ fn show_maintenance_banner(ui: &mut Ui, p: &Palette, result: &CompactResult) {
             (
                 tone,
                 format!(
-                    "Compacted timeline cache: reclaimed {} ({} → {}). {wal_note}",
+                    "Compacted {target} ({mode}){timing}: reclaimed {} ({} -> {}). {wal_note}",
                     format_memory(saved),
                     format_memory(*before_bytes),
                     format_memory(*after_bytes),
                 ),
             )
         }
-        CompactResult::Err(err) => (Tone::Danger, format!("Compaction failed: {err}")),
+        CompactResult::Err { target, error } => (
+            Tone::Danger,
+            format!("Failed to compact {target}: {error}"),
+        ),
     };
     egui::Frame::new()
         .fill(tone.fill(p).linear_multiply(0.12))
@@ -2709,5 +2994,130 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn synthetic_group(
+        writable_cache: bool,
+        db_bytes: u64,
+        wal_bytes: u64,
+        pages: i64,
+        free: i64,
+        page_size: i64,
+        auto_vacuum: i64,
+    ) -> StorageGroup {
+        StorageGroup {
+            title: if writable_cache { "TurboPaseo client" } else { "Paseo daemon" },
+            root: PathBuf::from("/tmp"),
+            files: Ok(Vec::new()),
+            database: PathBuf::from(if writable_cache {
+                "/tmp/timeline-cache.db"
+            } else {
+                "/tmp/paseo.db"
+            }),
+            db_bytes,
+            wal_bytes,
+            shm_bytes: 32 * 1024,
+            sqlite: Some(Ok(SqliteStats {
+                sqlite_version: "3.55.0".to_owned(),
+                page_size,
+                pages,
+                free,
+                journal: "wal".to_owned(),
+                auto_vacuum,
+                synchronous: 1,
+                encoding: "UTF-8".to_owned(),
+                cache_size: -65536,
+                mmap_size: 0,
+                secure_delete: 0,
+                wal_autocheckpoint: 1000,
+                user_version: 4,
+                data_version: 1,
+                tables: 1,
+                indexes: 0,
+                views: 0,
+                triggers: 0,
+                schema_versions: Vec::new(),
+                cache: None,
+            })),
+            writable_cache,
+        }
+    }
+
+    #[test]
+    fn wal_large_requires_minimum_byte_floor_and_sensible_absolute_threshold() {
+        // Tiny 32 KB timeline-cache.db with 32 KB+ WAL must never trigger Large WAL.
+        let tiny_cache = synthetic_group(true, 32 * 1024, 32 * 1024 + 512, 2, 0, 16_384, 0);
+        assert!(!tiny_cache.wal_is_large());
+        assert!(!tiny_cache.needs_compaction());
+
+        // Under 4 MiB floor, ratio > 1x still does not trigger.
+        let small_cache = synthetic_group(true, 1024 * 1024, 3 * 1024 * 1024, 64, 0, 16_384, 0);
+        assert!(!small_cache.wal_is_large());
+
+        // >= 4 MiB WAL and larger than main DB triggers Large WAL.
+        let bloated_cache = synthetic_group(true, 2 * 1024 * 1024, 5 * 1024 * 1024, 128, 0, 16_384, 0);
+        assert!(bloated_cache.wal_is_large());
+        assert!(bloated_cache.needs_compaction());
+
+        // 7.8 GB paseo.db with 32 MiB WAL (below 64 MiB journal_size_limit) is healthy.
+        let steady_daemon = synthetic_group(
+            false,
+            7_800_000_000,
+            32 * 1024 * 1024,
+            476_074,
+            0,
+            16_384,
+            2,
+        );
+        assert!(!steady_daemon.wal_is_large());
+        assert!(!steady_daemon.needs_compaction());
+
+        // >= 64 MiB WAL on paseo.db triggers Large WAL.
+        let bloated_daemon = synthetic_group(
+            false,
+            7_800_000_000,
+            64 * 1024 * 1024,
+            476_074,
+            0,
+            16_384,
+            2,
+        );
+        assert!(bloated_daemon.wal_is_large());
+        assert!(bloated_daemon.needs_compaction());
+    }
+
+    #[test]
+    fn fragmentation_and_daemon_compact_mode_selection() {
+        // 50% free of 512 KiB (256 KiB free) is below 1 MiB floor.
+        let tiny_frag = synthetic_group(true, 512 * 1024, 0, 32, 16, 16_384, 0);
+        assert!(!tiny_frag.is_fragmented());
+
+        // 25% free of 8 MiB (2 MiB free) triggers fragmentation.
+        let real_frag = synthetic_group(true, 8 * 1024 * 1024, 0, 512, 128, 16_384, 0);
+        assert!(real_frag.is_fragmented());
+
+        // Daemon with Large WAL and 0 free pages uses fast Checkpoint mode.
+        let wal_only = synthetic_group(false, 7_800_000_000, 80 * 1024 * 1024, 476_074, 0, 16_384, 2);
+        assert_eq!(wal_only.daemon_compact_mode(), DatabaseCompactMode::Checkpoint);
+
+        // Daemon with incremental auto_vacuum and <= 64 MiB free pages uses Checkpoint (incremental_vacuum).
+        let inc_small = synthetic_group(false, 100 * 1024 * 1024, 0, 6400, 2000, 16_384, 2);
+        assert!(inc_small.is_fragmented());
+        assert_eq!(inc_small.daemon_compact_mode(), DatabaseCompactMode::Checkpoint);
+
+        // Daemon with incremental auto_vacuum and > 64 MiB free pages offers full Vacuum.
+        let inc_huge = synthetic_group(false, 500 * 1024 * 1024, 0, 32_000, 10_000, 16_384, 2);
+        assert!(inc_huge.is_fragmented());
+        assert_eq!(inc_huge.daemon_compact_mode(), DatabaseCompactMode::Vacuum);
+
+        // Daemon with auto_vacuum = none and fragmented pages offers full Vacuum.
+        let no_autovac = synthetic_group(false, 100 * 1024 * 1024, 0, 6400, 2000, 16_384, 0);
+        assert!(no_autovac.is_fragmented());
+        assert_eq!(no_autovac.daemon_compact_mode(), DatabaseCompactMode::Vacuum);
+
+        // Feature gate: older daemon cannot compact paseo.db, newer daemon can.
+        assert!(!wal_only.can_compact(false));
+        assert!(wal_only.can_compact(true));
+        assert!(real_frag.can_compact(false));
     }
 }
