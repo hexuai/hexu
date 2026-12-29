@@ -2825,7 +2825,6 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if row(ui, icon, label, "", false) {
         action = Some(Action::TogglePin(id.clone()));
     }
-    menu_separator(ui, p);
 
     // Split actions. The keys work on the active tab only.
     let key = |shortcut: &'static str| if tab.active { shortcut } else { "" };
@@ -2847,6 +2846,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
             action = Some(Action::CloseSplitPane(pane_id));
         }
     }
+    menu_separator(ui, p);
     let bc_label = if tab.in_broadcast {
         "Remove from multi-send"
     } else {
@@ -2855,8 +2855,6 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if row(ui, Icon::Users, bc_label, "Ctrl+Click", false) {
         action = Some(Action::ToggleBroadcast(id.clone()));
     }
-
-    menu_separator(ui, p);
 
     // Tab group actions
     if row(ui, Icon::Group, "Add tab to new group", "", false) {
@@ -2887,8 +2885,14 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         action = Some(Action::RemoveFromGroup(id.clone()));
     }
 
+    let cwd = &tab.entry.snapshot.cwd;
+    if !cwd.is_empty() {
+        menu_separator(ui, p);
+        if row(ui, Icon::Copy, "Copy directory", "", false) {
+            action = Some(Action::CopyDirectory(cwd.clone()));
+        }
+    }
     menu_separator(ui, p);
-
     if row(
         ui,
         Icon::X,
@@ -2909,14 +2913,6 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if !tab.is_last && row(ui, icon, label, "", false) {
         action = Some(Action::CloseRight(id.clone()));
     }
-    let cwd = &tab.entry.snapshot.cwd;
-    if !cwd.is_empty() {
-        menu_separator(ui, p);
-        if row(ui, Icon::Copy, "Copy directory", "", false) {
-            action = Some(Action::CopyDirectory(cwd.clone()));
-        }
-    }
-    menu_separator(ui, p);
     let is_subagent = state.subagents.owner(tab.id).is_some();
     let archive = if is_subagent {
         "Archive subagent"
