@@ -39,6 +39,9 @@ A release has one file for each program:
 unpacks its programs to `~/.local/share/paseo-tp`, or the folder in `PASEO_TP_DIR`. Git and the
 agents you use have to be installed.
 
+The static programs find hosts only in `/etc/hosts` and DNS. A `.local` name that Avahi resolves
+for other programs does not work in them.
+
 ```
 tp status        # installed release, link target, daemon and its limits
 tp update        # update tp and Paseo to the latest release; also tp upgrade
@@ -204,7 +207,7 @@ text errors, not JSON ones. `make tp-check` tests a build.
 ## tpui
 
 `tpui` is a native desktop client for Paseo, in development. `tp` installs it on Linux x64. It
-needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui` with Rust 1.98
+needs Vulkan or OpenGL, and Wayland or X11. To build the client standalone, run `make tpui` with Rust 1.98
 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
 `builds/tpui/tpui`.
 

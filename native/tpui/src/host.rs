@@ -72,7 +72,7 @@ pub fn load_keyboard_libraries() {
     }
 }
 
-/// Loads a library from memory, through a file that is only there.
+/// Loads a library from a file that exists only in memory.
 #[cfg(tpui_keyboard_libraries)]
 fn load(library: &[u8]) -> std::io::Result<std::fs::File> {
     use std::io::{Error, Write};

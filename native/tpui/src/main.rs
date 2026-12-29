@@ -1158,7 +1158,9 @@ fn main() -> eframe::Result {
     };
 
     let bench_startup = args.bench_startup;
-    eframe::run_native(
+    #[cfg(target_os = "linux")]
+    let default_renderer = args.renderer.is_none();
+    let result = eframe::run_native(
         "Paseo",
         options,
         Box::new(move |cc| {
@@ -1173,5 +1175,17 @@ fn main() -> eframe::Result {
                 bench_startup,
             )))
         }),
-    )
+    );
+    // A computer without a driver for Vulkan may have one for OpenGL. Only a new process can open a
+    // window again.
+    #[cfg(target_os = "linux")]
+    if default_renderer && matches!(result, Err(eframe::Error::Wgpu(_))) {
+        if let Ok(exe) = std::env::current_exe() {
+            let mut command = std::process::Command::new(exe);
+            command.args(std::env::args_os().skip(1)).args(["--renderer", "glow"]);
+            let error = std::os::unix::process::CommandExt::exec(&mut command);
+            log::error!("could not start again with OpenGL: {error}");
+        }
+    }
+    result
 }
