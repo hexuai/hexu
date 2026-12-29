@@ -164,16 +164,13 @@ impl AppState {
                     Err(reason) => self.show_toast(format!("Project not removed: {reason}")),
                 }
             }
-            Ask::BackgroundWork { agent_id } => {
-                if let Ok(answer) = output {
-                    self.background_work.insert(agent_id, list(&answer, "items"));
-                }
-            }
-            Ask::StopBackgroundWork { item_id, .. } => {
+            Ask::BackgroundWork { agent_id } => match output {
+                Ok(answer) => self.take_background_work(agent_id, list(&answer, "items")),
+                Err(reason) => self.keep_unchecked_tab(&agent_id, &reason),
+            },
+            Ask::StopBackgroundWork { agent_id, item_id, .. } => {
                 self.stopping_work.remove(&item_id);
-                if let Err(reason) = output {
-                    self.show_toast(format!("Not stopped: {reason}"));
-                }
+                self.take_stop(&agent_id, &item_id, output.err());
             }
             // The daemon sends the list with the new name.
             Ask::RenameTerminal { .. } => {
@@ -190,6 +187,7 @@ impl AppState {
         self.file_hits = FileHits::default();
         self.slash_commands.clear();
         self.stopping_work.clear();
+        self.closing_tabs.clear();
         self.loss_question = None;
     }
 
@@ -648,6 +646,34 @@ mod tests {
         assert!(alerts(&mut sent).is_empty());
         state.config.set_alert_mode(AlertMode::Standard);
         assert_eq!(state.config.alerts, standard);
+    }
+
+    #[test]
+    fn yolo_mode_alerts_for_questions_but_never_for_what_it_approves() {
+        use serde_json::json;
+        let (mut state, mut sent, events) = state();
+        let ctx = egui::Context::default();
+        state.enable_yolo_mode();
+        let attention = || DaemonEvent::AttentionRequired {
+            agent_id: "a1".into(),
+            reason: AttentionReason::Permission,
+            body: String::new(),
+        };
+        let request = |id: &str, kind: &str| DaemonEvent::PermissionRequested {
+            agent_id: "a1".into(),
+            request: serde_json::from_value(json!({"id": id, "kind": kind, "name": "Bash"})).unwrap(),
+        };
+        // The daemon may report the request before or after it asks for attention.
+        for event in [attention(), request("r1", "tool"), attention()] {
+            events.send(event).unwrap();
+            state.drain_daemon_events(&ctx);
+        }
+        assert!(alerts(&mut sent).is_empty());
+        for event in [request("q1", "question"), attention()] {
+            events.send(event).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert_eq!(alerts(&mut sent).len(), 1);
     }
 
     #[test]

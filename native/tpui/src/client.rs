@@ -1070,6 +1070,12 @@ impl DaemonClientHandle {
     }
 }
 
+/// The address as `DaemonEvent::Connecting` names it. A relay link holds a key.
+pub fn shown_address(url: &str) -> String {
+    let relay = crate::connection::Connection::parse(url).is_ok_and(|target| target.relay.is_some());
+    if relay { "Paseo relay".into() } else { url.to_owned() }
+}
+
 /// Spawns the background Tokio WebSocket client thread.
 pub fn spawn_daemon_client(
     initial_url: String,
@@ -1437,13 +1443,7 @@ async fn run_client_loop(
             &event_tx,
             &egui_ctx,
             DaemonEvent::Connecting {
-                url: if crate::connection::Connection::parse(&url)
-                    .is_ok_and(|target| target.relay.is_some())
-                {
-                    "Paseo relay".into()
-                } else {
-                    url.clone()
-                },
+                url: shown_address(&url),
             },
         );
 

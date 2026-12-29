@@ -264,7 +264,7 @@ libghostty-xterm-replay-check: libghostty-replay-check
 	"$(BUILD_DIR)/libghostty-replay-check$(EXE)" --emit-replay > "$(BUILD_DIR)/libghostty-replay.vt"
 	cd "$(PASEO)" && $(NODE) "$(ROOT)/scripts/libghostty-xterm-replay-check.mjs" "$(BUILD_DIR)/libghostty-replay.vt"
 
-.PHONY: porffor-terminal-worker porffor-terminal-check porffor-pty-check porffor-xterm
+.PHONY: porffor-terminal-worker porffor-terminal-check porffor-pty-check porffor-xterm porffor-xterm-check
 porffor-xterm:
 	$(NODE) "$(PASEO)/node_modules/typescript/bin/tsc" -p "$(ROOT)/native/xterm/tsconfig.json" --noEmit false --outDir "$(BUILD_DIR)/porffor/xterm"
 porffor-pty-check: porffor-compiler $(PORFFOR_PTY_FILE)
@@ -310,6 +310,13 @@ porffor-terminal-worker: porffor-build porffor-xterm $(PORFFOR_PTY_FILE)
 
 porffor-terminal-check: porffor-terminal-worker
 	cd "$(PASEO)" && $(NODE) --import tsx "$(ROOT)/scripts/porffor-terminal-check.mjs" "$(BUILD_DIR)/porffor/paseo-terminal-worker$(EXE)"
+
+# Needs porffor-deps: the npm packages under Node are the reference.
+porffor-xterm-check: porffor-compiler porffor-xterm
+	$(PORF) native $(PORFFOR_OPT) $(PORFFOR_TERMINAL_ALIASES) "$(ROOT)/native/porffor/xterm-smoke.mjs" -o "$(BUILD_DIR)/porffor/xterm-smoke$(EXE)"
+	cd "$(PASEO)" && $(NODE) --import ../native/porffor/xterm-npm.mjs "$(ROOT)/native/porffor/xterm-smoke.mjs" > "$(BUILD_DIR)/porffor/xterm-smoke.expected"
+	"$(BUILD_DIR)/porffor/xterm-smoke$(EXE)" > "$(BUILD_DIR)/porffor/xterm-smoke.actual"
+	diff "$(BUILD_DIR)/porffor/xterm-smoke.expected" "$(BUILD_DIR)/porffor/xterm-smoke.actual"
 
 define copy_porffor_assets
 mkdir -p "$(1)/assets" "$(1)/opencode/v2"; \

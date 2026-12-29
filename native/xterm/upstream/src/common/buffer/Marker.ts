@@ -5,7 +5,7 @@
 
 import { dispose, IDisposable } from '../Lifecycle';
 import { IMarker } from './Types';
-import { VoidEmitter } from '../Event';
+import { Emitter } from '../Event';
 
 export class Marker implements IMarker {
   private static _nextId = 1;
@@ -16,7 +16,7 @@ export class Marker implements IMarker {
   private readonly _id: number = Marker._nextId++;
   public get id(): number { return this._id; }
 
-  private readonly _onDispose = this.register(new VoidEmitter());
+  private readonly _onDispose = this.register(new Emitter<void>());
   public readonly onDispose = this._onDispose.event;
 
   constructor(

@@ -1,6 +1,7 @@
 //! The process list: what every agent runs on this computer, and what that costs.
 
 use crate::clipboard::write_clipboard_text;
+use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};
 use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
@@ -17,7 +18,7 @@ use crate::state::{
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::fs_stats::{
-    FsPage, GraphSeries, GraphWindow, format_scrub_age, paint_area_graph,
+    FsPage, GraphSeries, GraphWindow, ScrubHit, format_scrub_age, paint_area_graph,
     paint_area_graph_scrubbable, show_filesystem,
 };
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
@@ -31,7 +32,7 @@ use crate::ui::widgets::{
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
-    submenu_row, TILE_GAP, TILE_PAD,
+    submenu_row, SelectStyle, TILE_GAP, TILE_PAD, select,
 };
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -642,7 +643,7 @@ fn rate_figure(bytes: u64, size: f64) -> String {
     }
 }
 
-fn format_rate(bytes: u64) -> String {
+pub(super) fn format_rate(bytes: u64) -> String {
     let (unit, size) = rate_unit(bytes);
     format!("{} {unit}", rate_figure(bytes, size))
 }
@@ -806,10 +807,60 @@ fn priority_menu(p: &Palette, resp: &egui::Response, row: &Row) -> Option<Action
     })
 }
 
+/// Shows the CPU limit of the daemon and offers others. `pending` is one that is being set. Returns
+/// the percentage that was picked, or `None` in its place to remove the limit.
+fn cpu_limit_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    limit: &CpuLimit,
+    pending: Option<Option<u32>>,
+    cores: usize,
+) -> Option<(Group, Option<u32>)> {
+    const CHOICES: [Option<u32>; 8] =
+        [Some(DEFAULT_PERCENT), Some(90), Some(80), Some(70), Some(60), Some(50), Some(25), None];
+    let of = |percent: Option<u32>| percent.map(|percent| cpu_limit::cores(percent, cores));
+    let now = pending.map_or(limit.cores, of);
+    let current = cpu_limit::label(now, cores);
+    let text = if now.is_some() { format!("CPU limit {current}") } else { "No CPU limit".to_owned() };
+    let style = SelectStyle {
+        icon: Some(Icon::Cpu),
+        tooltip: "CPU that the daemon and all it starts may use together",
+        max_text_width: 170.0,
+        menu_width: 250.0,
+        ..Default::default()
+    };
+    // A narrow window has room for the icon alone.
+    let text = if ui.available_width() < ui_row(200.0) { "" } else { &text };
+    let mut picked = None;
+    select(ui, p, "cpu_limit", text, style, |ui| {
+        let Some(group) = &limit.group else {
+            menu_note(ui, p, "The daemon shares its systemd unit with other programs, or the unit is \
+                              not yours. To limit it, start it with tp start or as a user service of \
+                              its own.");
+            return;
+        };
+        for choice in CHOICES {
+            let label = cpu_limit::label(of(choice), cores);
+            let selected = label == current;
+            let label = if choice == Some(DEFAULT_PERCENT) { format!("{label} (default)") } else { label };
+            let detail = of(choice).map_or_else(String::new, cpu_limit::count_text);
+            let row = MenuRow { label: &label, detail: &detail, selected, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some((group.clone(), choice));
+                ui.close();
+            }
+        }
+        menu_separator(ui, p);
+        menu_note(ui, p, "Shared by the daemon, its agents, terminals and scripts, and all they start.");
+    });
+    picked
+}
+
 pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut view = std::mem::take(&mut state.process_page);
     let mut action = None;
+    let mut new_limit = None;
     let mut refresh = false;
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
@@ -839,6 +890,12 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     .icon(Icon::RefreshCw)
                     .show(ui, &p)
                     .clicked();
+            }
+            // The smallest windows have no room beside the title.
+            let fits = ui.available_width() >= ui_row(32.0);
+            if here && fits && let Some(limit) = state.cpu_limit() {
+                let pending = state.processes.limiter.pending();
+                new_limit = cpu_limit_menu(ui, &p, limit, pending, snapshot.cores);
             }
         });
         let modes = [
@@ -1119,6 +1176,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if let Some((group, percent)) = new_limit {
+        let cores = state.processes.snapshot.cores;
+        state.processes.limiter.set(group, percent, cores, ui.ctx());
+        view.ui_rev = view.ui_rev.wrapping_add(1);
+    }
     let behavior = state.config.send_behavior;
     let sent = show_cleanup_confirm_modal(ui.ctx(), &p, behavior, &mut view.pending_prompt);
     action = sent.or(action);
@@ -1413,6 +1475,52 @@ impl TileGraph {
             });
         }
         series
+    }
+}
+
+/// What a tile says about the sample under the pointer.
+struct PastFigures {
+    value: String,
+    age: String,
+    /// The last line, where it changes with the value.
+    foot: Option<String>,
+    /// The value as a part of the latest one.
+    part: f32,
+}
+
+impl PastFigures {
+    fn at(graph: &TileGraph, hit: ScrubHit) -> Self {
+        let first = graph.primary.get(hit.index).copied().unwrap_or(0.0);
+        let second = graph
+            .secondary
+            .as_ref()
+            .and_then(|(values, _)| values.get(hit.index).copied())
+            .unwrap_or(0.0);
+        let latest = graph.primary.last().copied().unwrap_or(0.0);
+        let mut base = 0.0;
+        let (value, foot) = match graph.scrub {
+            TileScrubKind::Cpu => (format_cpu(first), None),
+            TileScrubKind::Memory => (format_memory(first as u64), None),
+            TileScrubKind::DiskRate => {
+                let disk = DiskUse { read: first as u64, written: second as u64 };
+                (format_rate(disk.total()), Some(disk_split(disk)))
+            }
+            TileScrubKind::NetRate => {
+                let (received, sent) = (first as u64, second as u64);
+                (format_rate(received + sent), Some(net_split(received, sent)))
+            }
+            TileScrubKind::DiskUsedBase(used) => {
+                base = used as f32;
+                (format_memory(used.saturating_add(first as u64)), None)
+            }
+            TileScrubKind::CacheActivity => {
+                let share = first / (first + second).max(1.0);
+                let counts = format!("{} hit, {} missed", first as u64, second as u64);
+                (format!("{:.0}% hit", share * 100.0), Some(counts))
+            }
+        };
+        let part = if base + latest > 0.0 { (base + first) / (base + latest) } else { 1.0 };
+        Self { value, age: format_scrub_age(hit.samples_ago, graph.window), foot, part }
     }
 }
 
@@ -1931,10 +2039,7 @@ fn show_summary(
         foot: Foot::Text(if net.ifaces.is_empty() {
             String::new()
         } else {
-            let (unit, size) = rate_unit(net.rx_bps.max(net.tx_bps));
-            let rx = rate_figure(net.rx_bps, size);
-            let tx = rate_figure(net.tx_bps, size);
-            format!("↓ {rx}  ↑ {tx} {unit}")
+            net_split(net.rx_bps, net.tx_bps)
         }),
         graph: net_graph,
         tooltip: None,
@@ -2555,6 +2660,12 @@ fn disk_text(disk: DiskUse) -> String {
     format!("{read} read, {written} written")
 }
 
+/// Both directions in the unit of the larger one.
+fn net_split(received: u64, sent: u64) -> String {
+    let (unit, size) = rate_unit(received.max(sent));
+    format!("↓ {}  ↑ {} {unit}", rate_figure(received, size), rate_figure(sent, size))
+}
+
 /// Both directions in the unit that [`format_rate`] picks for their total.
 fn disk_split(disk: DiskUse) -> String {
     let (_, size) = rate_unit(disk.total());
@@ -2586,38 +2697,8 @@ fn paint_tile(
     const LABEL_X: f32 = 20.0;
     paint_icon(ui, tile.icon, Pos2::new(x + 7.0, label_y), 14.0, muted);
     let label_max = (max - 16.0 - LABEL_X).max(0.0);
-    let label_w =
-        LABEL_X + paint_truncated_text(painter, x + LABEL_X, label_y, label_max, tile.label, small, muted);
-    let y = rect.top() + ui_row(44.0);
-    let large = ui_font(Weight::SemiBold, 18.0);
-    let value = truncated_galley(painter, &tile.value, large, p.foreground, max);
-    let value_top = row_galley_top(painter, y, &value);
-    // The detail is left out where only a stub of it would fit.
-    let regular = ui_font(Weight::Regular, 12.0);
-    let detail_x = x + value.size().x + 8.0;
-    let detail_max = rect.right() - TILE_PAD - detail_x;
-    if !tile.detail.is_empty() && detail_max > 0.0 {
-        let full = painter.layout_no_wrap(tile.detail.clone(), regular.clone(), muted);
-        let detail = if full.size().x <= detail_max {
-            Some(full)
-        } else if detail_max >= 72.0 {
-            Some(truncated_galley(
-                painter,
-                &tile.detail,
-                regular.clone(),
-                muted,
-                detail_max,
-            ))
-        } else {
-            None
-        };
-        if let Some(detail) = detail {
-            let detail_top = value_top + first_baseline(&value) - first_baseline(&detail);
-            painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
-        }
-    }
-    painter.galley(Pos2::new(x, value_top), value, p.foreground);
-    let mut scrubbing = false;
+    paint_truncated_text(painter, x + LABEL_X, label_y, label_max, tile.label, small, muted);
+    let mut past = None;
     if let Some(graph) = &tile.graph {
         let foot_top = match &tile.foot {
             Foot::Meter(_, _) => (rect.bottom() - 22.0).round_to_pixels(ui.pixels_per_point()),
@@ -2641,73 +2722,58 @@ fn paint_tile(
                 &[],
                 pointer,
             ) {
-                scrubbing = true;
-                let pv = graph.primary.get(hit.index).copied().unwrap_or(0.0);
-                let sv = graph
-                    .secondary
-                    .as_ref()
-                    .and_then(|(v, _)| v.get(hit.index).copied())
-                    .unwrap_or(0.0);
-                let age = format_scrub_age(hit.samples_ago, graph.window);
-                let readout = match graph.scrub {
-                    TileScrubKind::Cpu => format!("{age} · {}", format_cpu(pv)),
-                    TileScrubKind::Memory => format!("{age} · {}", format_memory(pv as u64)),
-                    TileScrubKind::DiskRate => {
-                        format!(
-                            "{age} · R {} W {}",
-                            crate::fs_stats::format_rate_compact(pv as u64),
-                            crate::fs_stats::format_rate_compact(sv as u64)
-                        )
-                    }
-                    TileScrubKind::NetRate => {
-                        format!(
-                            "{age} · ↓{} ↑{}",
-                            crate::fs_stats::format_rate_compact(pv as u64),
-                            crate::fs_stats::format_rate_compact(sv as u64)
-                        )
-                    }
-                    TileScrubKind::DiskUsedBase(base) => {
-                        format!("{age} · {}", format_memory(base.saturating_add(pv as u64)))
-                    }
-                    TileScrubKind::CacheActivity => {
-                        format!("{age} · {} hit {} miss", pv as u64, sv as u64)
-                    }
-                };
-                let pill_right = rect.right() - 28.0;
-                let pill_max = (pill_right - (x + label_w + 8.0)).max(0.0);
-                if pill_max >= 48.0 {
-                    let galley = truncated_galley(
-                        painter,
-                        &readout,
-                        ui_mono(10.0),
-                        p.foreground,
-                        pill_max - 8.0,
-                    );
-                    let pw = (galley.size().x + 8.0).ceil();
-                    let prect = Rect::from_min_size(
-                        Pos2::new(pill_right - pw, (label_y - 8.0).round_to_pixels(ui.pixels_per_point())),
-                        Vec2::new(pw, 16.0),
-                    );
-                    painter.rect_filled(prect, CornerRadius::same(4), hover_fill(p));
-                    painter.galley(prect.center() - galley.size() * 0.5, galley, p.foreground);
-                }
+                past = Some(PastFigures::at(graph, hit));
             }
         }
     }
+    let (value, detail) = past
+        .as_ref()
+        .map_or((&tile.value, &tile.detail), |past| (&past.value, &past.age));
+    let y = rect.top() + ui_row(44.0);
+    let large = ui_font(Weight::SemiBold, 18.0);
+    let value = truncated_galley(painter, value, large, p.foreground, max);
+    let value_top = row_galley_top(painter, y, &value);
+    // The detail is left out where only a stub of it would fit.
+    let regular = ui_font(Weight::Regular, 12.0);
+    let detail_x = x + value.size().x + 8.0;
+    let detail_max = rect.right() - TILE_PAD - detail_x;
+    if !detail.is_empty() && detail_max > 0.0 {
+        let full = painter.layout_no_wrap(detail.clone(), regular.clone(), muted);
+        let detail = if full.size().x <= detail_max {
+            Some(full)
+        } else if detail_max >= 72.0 {
+            Some(truncated_galley(
+                painter,
+                detail,
+                regular.clone(),
+                muted,
+                detail_max,
+            ))
+        } else {
+            None
+        };
+        if let Some(detail) = detail {
+            let detail_top = value_top + first_baseline(&value) - first_baseline(&detail);
+            painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
+        }
+    }
+    painter.galley(Pos2::new(x, value_top), value, p.foreground);
     match &tile.foot {
         Foot::Meter(share, color) => {
             let bar = Rect::from_min_size(
                 Pos2::new(x, (rect.bottom() - 18.0).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(max, 4.0),
             );
-            paint_meter(ui, p, bar, *share, *color);
+            let share = share * past.as_ref().map_or(1.0, |past| past.part);
+            paint_meter(ui, p, bar, share, *color);
         }
         Foot::Text(text) => {
             let y = rect.bottom() - 16.0;
+            let text = past.as_ref().and_then(|past| past.foot.as_ref()).unwrap_or(text);
             paint_truncated_text(painter, x, y, max, text, regular, muted);
         }
     }
-    scrubbing
+    past.is_some()
 }
 
 /// Right edges of the columns in a row, and whether the CPU column has room for its bar.
@@ -4086,6 +4152,85 @@ mod tests {
     }
 
     #[test]
+    fn a_cpu_limit_is_picked_from_the_menu() {
+        let p = Palette::for_theme(ThemeKind::Light);
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let run = |limit: &CpuLimit, pending, click: Option<Pos2>| {
+            let mut picked = None;
+            let mut texts = Vec::new();
+            // Down, up, and one frame in which an opened menu has its size.
+            for pressed in [Some(true), Some(false), None] {
+                let events = click.zip(pressed).map_or_else(Vec::new, |(pos, pressed)| {
+                    let button = egui::PointerButton::Primary;
+                    let modifiers = egui::Modifiers::NONE;
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button, pressed, modifiers },
+                    ]
+                });
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 500.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    if let Some((_, percent)) = cpu_limit_menu(ui, &p, limit, pending, 32) {
+                        picked = Some(percent);
+                    }
+                });
+                texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                    _ => None,
+                }).collect();
+                output.drop_without_applying_deltas();
+            }
+            (picked, texts)
+        };
+        let at = |texts: &[(String, Pos2)], label: &str| {
+            let found = texts.iter().find(|(text, _)| text == label);
+            found.unwrap_or_else(|| panic!("{label} is not in {texts:?}")).1
+        };
+
+        let own = cpu_limit::limit(&[6767], Some(30.4), Some("paseo.service"));
+        let (_, texts) = run(&own, None, None);
+        let (_, menu) = run(&own, None, Some(at(&texts, "CPU limit 95%")));
+        at(&menu, "95% (default)");
+        at(&menu, "16 cores");
+        assert_eq!(run(&own, None, Some(at(&menu, "50%"))).0, Some(Some(50)));
+        let (_, menu) = run(&own, None, Some(at(&texts, "CPU limit 95%")));
+        assert_eq!(run(&own, None, Some(at(&menu, "No limit"))).0, Some(None));
+        // What is being set shows before systemd is done.
+        at(&run(&own, Some(Some(50)), None).1, "CPU limit 50%");
+        at(&run(&own, Some(None), None).1, "No CPU limit");
+
+        let shared = cpu_limit::limit(&[6767], None, None);
+        let (_, menu) = run(&shared, None, Some(at(&texts, "CPU limit 95%")));
+        at(&menu, "No CPU limit");
+        assert!(menu.iter().all(|(text, _)| text != "50%"), "{menu:?}");
+        assert!(menu.iter().any(|(text, _)| text.contains("tp start")), "{menu:?}");
+    }
+
+    #[test]
+    fn the_cpu_limit_is_that_of_the_connected_daemon() {
+        let mut state = state();
+        let port = |state: &AppState| state.cpu_limit().map(|limit| limit.ports[0]);
+        state.daemon_url = "ws://127.0.0.1:6767/ws".into();
+        assert_eq!(port(&state), None);
+        let limits = [(7000, "a.service"), (7001, "a.service"), (6767, "b.service")];
+        let limits = limits.map(|(port, unit)| cpu_limit::limit(&[port], None, Some(unit)));
+        state.processes.snapshot.cpu_limits = limits.to_vec();
+        assert_eq!(port(&state), Some(6767));
+        state.daemon_url = "ws://127.0.0.1:6800/ws".into();
+        assert_eq!(port(&state), None);
+        state.daemon_url = "unix:///run/user/1000/paseo.sock".into();
+        assert_eq!(port(&state), None);
+        state.processes.snapshot.cpu_limits.pop();
+        assert_eq!(port(&state), Some(7000));
+    }
+
+    #[test]
     fn resource_history_shows_the_sample_under_the_pointer() {
         let p = Palette::for_theme(ThemeKind::Light);
         let tile = Tile {
@@ -4125,6 +4270,29 @@ mod tests {
         assert!(has_text("Sample 2 of 3"));
         assert!(has_text("−2 KB"));
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_tile_shows_the_sample_under_the_pointer_in_its_own_figures() {
+        const MB: f32 = 1_048_576.0;
+        let at = |scrub, index, samples_ago| {
+            let graph = TileGraph {
+                primary: vec![3.0 * MB, MB],
+                primary_color: Color32::RED,
+                secondary: Some((vec![5.0 * MB, MB], Color32::RED)),
+                y_max: 8.0 * MB,
+                window: GraphWindow::TwoMin,
+                scrub,
+            };
+            let past = PastFigures::at(&graph, ScrubHit { index, samples_ago, marked: false });
+            (past.value, past.age, past.foot.unwrap_or_default(), past.part)
+        };
+        let disk = at(TileScrubKind::DiskRate, 0, 40);
+        assert_eq!(disk, ("8.0 MB/s".into(), "1m 20s ago".into(), "3.0 read, 5.0 written".into(), 3.0));
+        let network = at(TileScrubKind::NetRate, 1, 0);
+        assert_eq!(network, ("2.0 MB/s".into(), "now".into(), "↓ 1.0  ↑ 1.0 MB/s".into(), 1.0));
+        let memory = at(TileScrubKind::Memory, 0, 1);
+        assert_eq!(memory, ("3 MB".into(), "2s ago".into(), String::new(), 3.0));
     }
 
     #[test]

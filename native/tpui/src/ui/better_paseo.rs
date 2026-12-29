@@ -16,6 +16,7 @@ use crate::state::{
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::show_source;
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::question::{asked, short_title, subject};
 use crate::ui::timeline::{
@@ -33,8 +34,8 @@ use crate::ui::widgets::{
     single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rangef, Rect,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
@@ -381,17 +382,20 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
     }
 
     let avail = ui.available_width();
-    egui::Panel::right("better_paseo_block_details")
-        .resizable(true)
-        .default_size((avail * 0.4).clamp(340.0, 520.0))
-        .size_range(320.0..=(avail * 0.55).max(320.0))
+    let usual = (avail * 0.4).clamp(340.0, 520.0);
+    let id = "better_paseo_block_details";
+    let panel = egui::Panel::right(id)
+        .default_size(usual)
         .frame(egui::Frame::new().fill(p.surface1).inner_margin(Margin {
             bottom: if state.frame_stats.show_hud { frame_stats::STRIP as i8 } else { 0 },
             ..Margin::ZERO
         }))
-        .show_separator_line(true)
+        .show_separator_line(true);
+    FitPanel { id, panel, widths: Rangef::new(320.0, (avail * 0.55).max(320.0)) }
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            // Prose fills any width. The rule beside the panel is part of it.
+            fit::lacks(ui.painter(), |_| usual - 1.0 - ui.max_rect().width());
             let shown = match &target {
                 BlockDetailsTarget::Row { row_id, from, .. } => {
                     show_row_details(ui, state, &p, &target, *row_id, from.as_deref(), wrap)
@@ -583,7 +587,11 @@ fn show_card_details(
     let rows = &state.timelines.get(agent_id)?.rows;
     let calls: Vec<&TimelineRow> = rows.iter().filter(|row| row_ids.contains(&row.id)).collect();
 
-    let title = plural(calls.len(), "tool call");
+    let mut title = plural(calls.len(), "tool call");
+    let shown = calls.iter().filter(|row| filter.matches(row)).count();
+    if shown < calls.len() {
+        title = format!("{shown} of {title}");
+    }
     let header = DetailsHeader { icon: Some(Icon::Summary), title: &title, ..Default::default() };
     let mut event = details_header(ui, p, header, 0.0);
 
@@ -635,9 +643,11 @@ fn show_card_details(
             let left = rect.left() + 36.0;
             let font = ui_font(Weight::Medium, 13.0);
             let color = if hot { p.foreground } else { p.foreground_muted };
-            let after = left + paint_truncated_text(ui.painter(), left, cy, right - left, name, font, color) + 10.0;
             let (text, is_path) = tool_target(summary, detail.as_ref(), cwd);
-            let font = FontId::monospace(code_size);
+            let mono = FontId::monospace(code_size);
+            fit::lacks(ui.painter(), |width| width(name, &font) + 10.0 + width(&text, &mono) - (right - left));
+            let after = left + paint_truncated_text(ui.painter(), left, cy, right - left, name, font, color) + 10.0;
+            let font = mono;
             let column = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
             let text = if is_path {
                 shorten_path(&text, ((right - after) / column).max(0.0) as usize)
@@ -839,6 +849,10 @@ fn details_header(
     }
     left += 24.0;
     let font = ui_font(Weight::Medium, 13.0);
+    fit::lacks(ui.painter(), |width| {
+        let note = ui_font(Weight::Regular, 12.0);
+        width(header.title, &font) + 8.0 + width(header.note, &note) - (right - left)
+    });
     let title_w = paint_truncated_text(ui.painter(), left, cy, right - left, header.title, font, p.foreground);
     left += title_w + 8.0;
     let font = ui_font(Weight::Regular, 12.0);
@@ -1063,7 +1077,7 @@ enum KanbanAction {
     RespondPermission {
         agent_id: String,
         request_id: String,
-        behavior: &'static str,
+        answer: PermissionAnswer,
     },
     OpenTerminals(String),
 }
@@ -1274,12 +1288,12 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
 
     let has_room = ui.available_width() >= 760.0;
     if let Some(id) = selected_id.clone().filter(|_| show_details && has_room) {
-        egui::Panel::right("bp_board_details_panel")
-            .resizable(true)
+        let panel_id = "bp_board_details_panel";
+        let panel = egui::Panel::right(panel_id)
             .default_size(320.0)
-            .size_range(280.0..=460.0)
             .frame(egui::Frame::new().fill(p.surface1))
-            .show_separator_line(true)
+            .show_separator_line(true);
+        FitPanel { id: panel_id, panel, widths: Rangef::new(280.0, 460.0) }
             .show(ui, |ui| match show_task_details(ui, state, &p, &id) {
                 Some(TaskEvent::Close) => selected_id = None,
                 Some(TaskEvent::Act(picked)) => action = Some(picked),
@@ -1454,8 +1468,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         Some(KanbanAction::StopAgent(id)) => state.stop_agent(id),
         Some(KanbanAction::MarkRead(id)) => state.send_cmd(UiCommand::ClearAttention { agent_id: id }),
         Some(KanbanAction::ArchiveAgent(id)) => state.ask_to_archive_agent(id),
-        Some(KanbanAction::RespondPermission { agent_id, request_id, behavior }) => {
-            let answer = PermissionAnswer::from_behavior(behavior, None);
+        Some(KanbanAction::RespondPermission { agent_id, request_id, answer }) => {
             state.respond_permission(&agent_id, &request_id, answer);
         }
         Some(KanbanAction::OpenTerminals(id)) => {
@@ -1878,13 +1891,14 @@ fn task_card(
         {
             action = Some(KanbanAction::OpenAgent(id.to_owned()));
         }
-        let choices = [(ButtonKind::Primary, "Allow", "allow"), (ButtonKind::Danger, "Deny", "deny")];
-        for (kind, label, behavior) in choices.into_iter().filter(|_| opens.is_none()) {
+        let allow = request.auto_approve_answer().map(|answer| (ButtonKind::Primary, request.allow_label(), answer));
+        let deny = (ButtonKind::Danger, "Deny", PermissionAnswer::Deny { action_id: None, message: None });
+        for (kind, label, answer) in allow.into_iter().chain([deny]).filter(|_| opens.is_none()) {
             if TextButton::new(kind, label).show(&mut buttons, p).clicked() {
                 action = Some(KanbanAction::RespondPermission {
                     agent_id: id.to_owned(),
                     request_id: request.id.clone(),
-                    behavior,
+                    answer,
                 });
             }
         }
@@ -1928,13 +1942,29 @@ fn task_card(
     let model = snap.model.as_deref().map(|m| model_name(&state.providers, &snap.provider, m));
     let model = model.unwrap_or(&provider);
     let color = p.foreground_extra_muted;
-    paint_truncated_text(ui.painter(), left + 20.0, cy, right - left - 20.0, model, small, color);
+    let from = left + 20.0;
+    let room = right - from;
+    // What the bar at the bottom of the card shows.
+    let filled = context_fill.map(|ratio| {
+        let text = format!("{:.0}% context", ratio * 100.0);
+        cached_no_wrap_galley(ui.painter(), &text, small.clone(), color)
+    });
+    let drawn = paint_truncated_text(ui.painter(), from, cy, room, model, small, color);
+    let beside = filled.as_ref().filter(|filled| drawn + 10.0 + filled.size().x <= room);
+    if let Some(filled) = beside {
+        let at = Pos2::new(from + drawn + 10.0, row_galley_top(ui.painter(), cy, filled));
+        ui.painter().galley(at, filled.clone(), color);
+    }
     if let Some(ratio) = context_fill {
         let track = Rect::from_min_max(
             Pos2::new(rect.left() + PAD, rect.bottom() - 6.0),
             Pos2::new(rect.right() - PAD, rect.bottom() - 4.0),
         );
         ui.painter().rect_filled(track, 1.0, p.foreground.gamma_multiply(0.07));
+        if beside.is_none() && let Some(filled) = &filled {
+            let hit = ui.interact(track.expand2(Vec2::new(0.0, 3.0)), card_id.with("context"), Sense::hover());
+            tooltip(hit, p, filled.text(), None);
+        }
         let fill_w = (track.width() * ratio).clamp(2.0, track.width());
         let bar = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
         let full = compaction::fullness(snap).unwrap_or(ratio);
@@ -2125,12 +2155,13 @@ fn show_facts<const N: usize>(ui: &mut Ui, p: &Palette, facts: [(&str, Option<St
         paint_truncated_text(ui.painter(), rect.left(), cy, column - 8.0, name, font.clone(), color);
         let left = rect.left() + column;
         let room = rect.right() - left;
-        let fit = |text: &str| truncated_galley(ui.painter(), text, font.clone(), p.foreground, room);
-        let mut galley = fit(&value);
+        fit::lacks(ui.painter(), |width| width(&value, &font) - room);
+        let cut_to_room = |text: &str| truncated_galley(ui.painter(), text, font.clone(), p.foreground, room);
+        let mut galley = cut_to_room(&value);
         let cut = galley.elided;
         // The last folders of a path tell more than the first ones.
         if cut && value.starts_with(['~', '/']) {
-            let ends = value.match_indices('/').skip(1).map(|(at, _)| fit(&format!("…{}", &value[at..])));
+            let ends = value.match_indices('/').skip(1).map(|(at, _)| cut_to_room(&format!("…{}", &value[at..])));
             galley = ends.into_iter().find(|end| !end.elided).unwrap_or(galley);
         }
         let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &galley));

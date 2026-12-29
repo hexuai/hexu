@@ -137,8 +137,13 @@ impl Page {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
-            Self::Schedules | Self::AgentGraph | Self::Arena | Self::Skills => true,
-            Self::Processes => state.sees_processes(),
+            Self::Schedules => state.config.builtin_plugin_uis.use_schedules(),
+            Self::AgentGraph => state.config.builtin_plugin_uis.use_agent_graph(),
+            Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
+            Self::Skills => state.config.builtin_plugin_uis.use_skills(),
+            Self::Processes => {
+                state.config.builtin_plugin_uis.use_resources() && state.sees_processes()
+            }
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
             }
@@ -152,7 +157,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 65] = [
+    const ALL: [Self; 66] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -189,6 +194,7 @@ impl Command {
         Self::Open(Page::Statistics),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
+        Self::ExplorerTab(ExplorerTab::Disk),
         Self::TerminalTabs,
         Self::BrowserTabs,
         Self::NextAttention,
@@ -336,6 +342,7 @@ impl Command {
             Self::Open(Page::Statistics) => "Statistics",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
+            Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::TerminalTabs => "Workspace terminals",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
@@ -414,6 +421,7 @@ impl Command {
             Self::Open(Page::Statistics) => "token usage cost price spend lines of code activity",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
+            Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
             Self::TerminalTabs => "shell console bash",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
@@ -480,6 +488,7 @@ impl Command {
             Self::Open(Page::Statistics) => Icon::ChartColumn,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
+            Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
             Self::TerminalTabs => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
@@ -957,7 +966,12 @@ impl PaletteStateKey {
             | (u32::from(state.use_builtin_cleanup()) << 9)
             | (u32::from(state.config.builtin_plugin_uis.use_yolo()) << 10)
             | (u32::from(state.config.builtin_plugin_uis.use_spydr()) << 11)
-            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 12);
+            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 12)
+            | (u32::from(state.config.builtin_plugin_uis.use_skills()) << 13)
+            | (u32::from(state.config.builtin_plugin_uis.use_schedules()) << 14)
+            | (u32::from(state.config.builtin_plugin_uis.use_agent_graph()) << 15)
+            | (u32::from(state.config.builtin_plugin_uis.use_agent_arena()) << 16)
+            | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()
@@ -3299,7 +3313,6 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::StopAgent => {
             if let Some(id) = state.selected_agent_id.clone() {
                 state.stop_agent(id);
-                state.show_toast("Stopping the agent");
             }
         }
         Command::TogglePinWorkspace => {
@@ -3310,7 +3323,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::CloseTab => {
             if let Some(id) = state.selected_agent_id.clone() {
-                state.close_tab(&id);
+                state.ask_to_close_tab(&id);
             }
         }
         Command::CloseOtherTabs => {
@@ -3492,6 +3505,18 @@ mod tests {
         let text = fastframe_text::detect();
         let url = "ws://127.0.0.1:6767/ws".to_owned();
         AppState::new(url, None, ThemeKind::PaseoDark, text, None, config)
+    }
+
+    #[test]
+    fn a_page_that_is_turned_off_closes_and_is_not_offered() {
+        let mut state = test_state();
+        state.config.builtin_plugin_uis.enabled = false;
+        for command in Command::ALL {
+            let Command::Open(page) = command else { continue };
+            assert!(!command.is_available(&state), "{}", command.label());
+            state.open_view(page.view());
+            assert_eq!(state.active_view, ActiveView::Conversation, "{}", command.label());
+        }
     }
 
     #[test]

@@ -6,8 +6,9 @@
 
 use crate::clipboard::PastedImage;
 use crate::diff_cache::{ChangesLayout, DiffViewMode, FNV_OFFSET, fnv_bytes, with_explorer_state};
+use crate::host_layout::{HostLayout, host_key};
 use crate::state::{
-    ActiveView, AddProjectTab, AppState, ComposerDraft, ExplorerTab, NewWorkspaceDraft, OnAgents,
+    ActiveView, AddProjectTab, AppState, ComposerDraft, ExplorerTab, NewWorkspaceDraft,
     SidebarGrouping,
 };
 use crate::tabs_layout::{SplitLayout, TabGroupsState};
@@ -309,6 +310,9 @@ pub struct Session {
     split_layout: Option<SplitLayout>,
     selected: Option<String>,
     selected_workspace: Option<String>,
+    /// The layouts of the other daemons, by `host_key`.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    host_layouts: BTreeMap<String, HostLayout>,
     /// The main agent and the subagent of its provider that is shown in its place.
     provider_subagent: Option<(String, String)>,
     #[serde(deserialize_with = "lenient")]
@@ -496,6 +500,7 @@ impl Session {
         } else {
             outer_rect.map(|rect| [(rect.min.x * zoom).round(), (rect.min.y * zoom).round()])
         };
+        let (daemon_url, layout, host_layouts) = state.layouts_to_save();
         let explorer = &state.explorer;
         let (filter, changes_layout, diff_mode, folded_files, collapsed_folders) =
             with_explorer_state(explorer_view_id(), |view| {
@@ -517,13 +522,7 @@ impl Session {
                 focused,
                 zoom,
             },
-            daemon_url: if crate::connection::Connection::parse(&state.daemon_url)
-                .is_ok_and(|target| !target.rememberable())
-            {
-                state.config.daemon_url.clone()
-            } else {
-                state.daemon_url.clone()
-            },
+            daemon_url,
             view: state.active_view,
             compiled_screen: state.selected_aot_screen.clone(),
             focus_mode: state.focus_mode,
@@ -538,7 +537,7 @@ impl Session {
                 pinned: state.pinned_ids.iter().cloned().collect(),
                 filter: state.sidebar_filter.clone(),
             },
-            workspace_panels: state.workspace_panels.clone(),
+            workspace_panels: layout.workspace_panels,
             sidebar_sections: [state.inbox_open, state.working_open, state.tools_open],
             explorer: ExplorerPanel {
                 shown: state.show_right_explorer,
@@ -553,19 +552,15 @@ impl Session {
                 folded_files,
                 collapsed_folders,
             },
-            tabs: state.open_tabs.clone(),
-            tab_order: state.tab_order.clone(),
-            closed_tabs: {
-                let mut closed: Vec<String> = state.closed_tabs.iter().cloned().collect();
-                // An unchanged session is not written again.
-                closed.sort_unstable();
-                closed
-            },
-            tab_groups: state.tab_groups.clone(),
+            tabs: layout.tabs,
+            tab_order: layout.tab_order,
+            closed_tabs: layout.closed_tabs,
+            tab_groups: layout.tab_groups,
             pinned_arena_workspaces: state.arena.pinned_workspaces(),
-            split_layout: state.split_layout.clone(),
-            selected: state.selected_agent_id.clone(),
-            selected_workspace: state.selected_workspace_id.clone(),
+            split_layout: layout.split_layout,
+            selected: layout.selected,
+            selected_workspace: layout.selected_workspace,
+            host_layouts,
             provider_subagent: state.viewing_provider_subagent.clone(),
             composer: Draft::default(),
             drafts: BTreeMap::new(),
@@ -633,21 +628,29 @@ impl Session {
             state.command_center.query = query;
             state.command_center.selected_index = selected;
         }
-        if self.daemon_url != state.daemon_url {
+        state.host_layouts = self.host_layouts;
+        state.host_layouts.insert(
+            host_key(&self.daemon_url),
+            HostLayout {
+                tabs: self.tabs,
+                tab_order: self.tab_order,
+                closed_tabs: self.closed_tabs,
+                tab_groups: self.tab_groups,
+                split_layout: self.split_layout,
+                workspace_panels: self.workspace_panels,
+                selected: self.selected,
+                selected_workspace: self.selected_workspace,
+            },
+        );
+        state.restore_layout();
+        state.host_layouts.retain(|_, layout| !layout.is_blank());
+        if host_key(&self.daemon_url) != host_key(&state.daemon_url) {
             return;
         }
 
-        state.workspace_panels = self.workspace_panels;
         [state.inbox_open, state.working_open, state.tools_open] = self.sidebar_sections;
         state.yolo_mode = self.yolo_mode;
-        state.open_tabs = self.tabs;
-        state.tab_order = self.tab_order;
-        state.closed_tabs = self.closed_tabs.into_iter().collect();
-        state.tab_groups = self.tab_groups;
         state.arena.restore_pinned_workspaces(self.pinned_arena_workspaces);
-        state.split_layout = self.split_layout;
-        state.selected_agent_id = self.selected;
-        state.selected_workspace_id = self.selected_workspace;
         if self.view == ActiveView::Arena {
             state
                 .arena
@@ -699,7 +702,6 @@ impl Session {
         let composer = restored_draft(state, self.composer, dir);
         state.composer_text = composer.text;
         state.pasted_images = composer.images;
-        state.on_agents = OnAgents::RestoreView;
         state.warm_restored_timelines();
     }
 }
@@ -1080,6 +1082,7 @@ pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<
 mod tests {
     use super::*;
     use crate::config::AppConfig;
+    use crate::state::OnAgents;
     use crate::theme::ThemeKind;
 
     struct TempDir(PathBuf);
@@ -1300,6 +1303,42 @@ mod tests {
         assert!(!after.yolo_mode);
         assert!(after.open_tabs.is_empty());
         assert_eq!(after.on_agents, OnAgents::OpenFirst);
+    }
+
+    #[test]
+    fn the_tab_groups_of_every_daemon_come_back() {
+        let dir = TempDir::new("daemon-layouts");
+        let ctx = egui::Context::default();
+        let relay = "wss://relay.example/ws?serverId=srv";
+        let mut before = state();
+        before.config.daemon_url.clone_from(&before.daemon_url);
+        before.open_tabs = vec!["a".into()];
+        before.tab_groups.create_group(Some("a".into()), Some("Local".into()));
+        before.host_layouts.insert(
+            host_key("ws://other/ws"),
+            HostLayout { tabs: vec!["b".into()], ..HostLayout::default() },
+        );
+        before.connect_to(relay.into(), None);
+        before.open_tabs = vec!["r".into()];
+        SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
+
+        // The next start opens the daemon that may be remembered, here by its other address.
+        let mut after = state();
+        after.daemon_url = "ws://localhost:1/ws".into();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.open_tabs, ["a"]);
+        assert_eq!(after.tab_groups.group_of("a").map(|group| group.name.as_str()), Some("Local"));
+        assert_eq!(after.on_agents, OnAgents::RestoreView);
+        assert_eq!(after.host_layouts[&host_key("ws://other/ws")].tabs, ["b"]);
+        assert_eq!(after.host_layouts[&host_key(relay)].tabs, ["r"]);
+
+        // Another daemon finds its own.
+        let mut other = state();
+        other.daemon_url = "ws://other/ws".into();
+        Session::load(&dir.0).restore(&ctx, &mut other, &dir.0);
+        assert_eq!(other.open_tabs, ["b"]);
+        assert!(other.tab_groups.groups.is_empty());
+        assert_eq!(other.host_layouts[&host_key("ws://127.0.0.1:1/ws")].tabs, ["a"]);
     }
 
     #[test]

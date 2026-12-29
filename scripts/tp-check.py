@@ -204,6 +204,12 @@ def main() -> None:
         assert data("config", "set", "memory", "3g")["changed"] is True
         assert data("config", "--json", "set", "memory", "3G")["changed"] is False
         assert run("-o", "text", "config", "get", "memory").stdout == "3G\n"
+        assert data("config", "get", "cpu")["value"] == "95%"
+        for value in ("50%", "100%", "2.5", "none"):
+            assert data("config", "set", "cpu", value)["value"] == value
+        for value in ("0%", "101%", "0.05", "8G"):
+            fails("usage", "config", "set", "cpu", value)
+        assert data("config", "unset", "cpu")["value"] == "95%"
         assert data("config", "get", "tmp-mount")["value"] == "none"
         fails("usage", "config", "set", "tmp-mount", "relative/path")
         assert data("config", "set", "tmp-mount", "tmpfs")["value"] == "tmpfs"

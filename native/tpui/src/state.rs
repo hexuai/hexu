@@ -1,14 +1,19 @@
 use crate::agent_data::AgentData;
 use crate::ask::Ask;
-use crate::client::{ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
+use crate::client::{
+    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand, shown_address,
+};
 use crate::clipboard::PastedImage;
 use crate::compaction;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
+use crate::connection::Connection;
+use crate::cpu_limit::CpuLimit;
 use crate::dictation::ListenMode;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
 use crate::fs_stats::{FsMonitor, SampleMode};
+use crate::host_layout::HostLayout;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, first_text};
 use crate::plugin_facts;
@@ -195,6 +200,7 @@ pub enum ExplorerTab {
     #[serde(alias = "Terminals", alias = "Browser")]
     Files,
     Changes,
+    Disk,
 }
 
 #[derive(Clone, Debug)]
@@ -2018,6 +2024,8 @@ pub struct BrowserUiState {
     pub handle: Option<crate::browser::BrowserHandle>,
     pub event_rx: Option<crossbeam_channel::Receiver<crate::browser::BrowserEvent>>,
     pub tabs: Vec<crate::browser::BrowserTabSummary>,
+    /// Tabs that the user closed, while the engine still reports them.
+    pub closing: HashSet<String>,
     pub selected_tab_id: Option<String>,
     pub url_draft: String,
     pub url_synced_for: Option<(String, String)>,
@@ -2444,6 +2452,11 @@ pub struct AppState {
     pub closed_tabs: HashSet<String>,
     pub tab_groups: TabGroupsState,
     pub split_layout: Option<SplitLayout>,
+    /// The layouts of the daemons that are not shown, by `host_key`.
+    pub host_layouts: BTreeMap<String, HostLayout>,
+    /// The address that the client was told to move to. What arrives before the client starts on it
+    /// is from the previous daemon.
+    moving_to: Option<String>,
     pub broadcast: BroadcastState,
     pub active_view: ActiveView,
 
@@ -2507,6 +2520,8 @@ pub struct AppState {
     pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
     /// Background work that was asked to stop.
     pub stopping_work: HashSet<String>,
+    /// The background work that has to stop before the tab of an agent closes, by agent.
+    pub closing_tabs: HashMap<String, HashSet<String>>,
     /// Agents with a desktop notification.
     pub alerted: HashSet<String>,
     pub presence: crate::answers::PresenceReport,
@@ -2563,6 +2578,8 @@ pub struct AppState {
     pub graph: crate::agent_graph::AgentGraph,
     pub processes: ProcessMonitor,
     pub folder_sizes: FolderSizes,
+    pub worktrees: crate::worktrees::Worktrees,
+    pub disk_tab: crate::ui::disk::DiskTab,
     pub agent_data: AgentData,
     pub statistics: crate::statistics::Statistics,
     pub statistics_page: crate::ui::statistics::StatisticsPage,
@@ -2630,6 +2647,8 @@ pub struct YoloAuditEntry {
 }
 
 const YOLO_AUDIT_LIMIT: usize = 200;
+/// Above this, a start drops the marks of closed tabs whose agents are not listed.
+const MAX_CLOSED_TABS: usize = 1000;
 
 pub struct ApprovalKey {
     pub agent_id: String,
@@ -2726,6 +2745,8 @@ impl AppState {
             closed_tabs: HashSet::new(),
             tab_groups: TabGroupsState::default(),
             split_layout: None,
+            host_layouts: BTreeMap::new(),
+            moving_to: None,
             broadcast: BroadcastState::default(),
             active_view: ActiveView::Conversation,
             composer_text: String::new(),
@@ -2777,6 +2798,7 @@ impl AppState {
             file_hits: crate::answers::FileHits::default(),
             background_work: HashMap::new(),
             stopping_work: HashSet::new(),
+            closing_tabs: HashMap::new(),
             alerted: HashSet::new(),
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
@@ -2816,6 +2838,8 @@ impl AppState {
             graph: crate::agent_graph::AgentGraph::default(),
             processes: ProcessMonitor::default(),
             folder_sizes: FolderSizes::default(),
+            worktrees: crate::worktrees::Worktrees::default(),
+            disk_tab: crate::ui::disk::DiskTab::default(),
             agent_data: AgentData::default(),
             statistics: crate::statistics::Statistics::default(),
             statistics_page: crate::ui::statistics::StatisticsPage::default(),
@@ -2934,7 +2958,10 @@ impl AppState {
         }
         for ev in events {
             match ev {
-                crate::browser::BrowserEvent::TabsChanged(tabs) => {
+                crate::browser::BrowserEvent::TabsChanged(mut tabs) => {
+                    let closing = &mut self.browser.closing;
+                    closing.retain(|id| tabs.iter().any(|tab| tab.browser_id == *id));
+                    tabs.retain(|tab| !closing.contains(&tab.browser_id));
                     let existing_selected = self
                         .browser
                         .selected_tab_id
@@ -2953,6 +2980,9 @@ impl AppState {
                     }
                 }
                 crate::browser::BrowserEvent::Frame(frame) => {
+                    if self.browser.closing.contains(&frame.browser_id) {
+                        continue;
+                    }
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [frame.width, frame.height],
                         &frame.rgba,
@@ -3032,6 +3062,11 @@ impl AppState {
             ActiveView::Statistics => !self.config.builtin_plugin_uis.use_statistics(),
             ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
             ActiveView::Spydr => !self.config.builtin_plugin_uis.use_spydr(),
+            ActiveView::Skills => !self.config.builtin_plugin_uis.use_skills(),
+            ActiveView::Schedules => !self.config.builtin_plugin_uis.use_schedules(),
+            ActiveView::AgentGraph => !self.config.builtin_plugin_uis.use_agent_graph(),
+            ActiveView::Arena => !self.config.builtin_plugin_uis.use_agent_arena(),
+            ActiveView::Processes => !self.config.builtin_plugin_uis.use_resources(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -3974,13 +4009,21 @@ impl AppState {
         }
     }
 
-    /// Drops what the current daemon reported, remembers `url` and connects to it.
+    /// Drops what the current daemon reported, remembers `url` and connects to it. The tabs, groups
+    /// and splits of each daemon are kept for when it is shown again.
     pub fn connect_to(&mut self, url: String, password: Option<String>) {
+        self.keep_layout();
+        let shown = self.selected_agent_id.clone();
+        self.swap_draft(shown.as_deref(), None);
         self.clear_host_state();
         self.daemon_url.clone_from(&url);
+        self.restore_layout();
+        let shown = self.selected_agent_id.clone();
+        self.swap_draft(None, shown.as_deref());
+        self.moving_to = self.client.is_some().then(|| url.clone());
         self.daemon_password.clone_from(&password);
         self.settings_url_draft.clone_from(&url);
-        if crate::connection::Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
+        if Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
             self.config.daemon_url.clone_from(&url);
             self.config.save();
         }
@@ -4130,6 +4173,19 @@ impl AppState {
         host.is_some_and(|h| self.processes.runs_here(h))
     }
 
+    /// The CPU limit of the connected daemon, if it runs on this computer.
+    pub fn cpu_limit(&self) -> Option<&CpuLimit> {
+        let limits = &self.processes.snapshot.cpu_limits;
+        let direct = Connection::parse(&self.daemon_url).ok().filter(|target| target.relay.is_none());
+        match direct.and_then(|target| target.url.port_or_known_default()) {
+            Some(port) => limits.iter().find(|limit| limit.ports.contains(&port)),
+            // A relay or a socket does not tell which daemon it is, so there must be only one.
+            None => limits.first().filter(|first| {
+                limits.iter().all(|limit| (&limit.group, limit.cores) == (&first.group, first.cores))
+            }),
+        }
+    }
+
     /// Whether Resources telemetry is served via on-demand RPC from a connected remote host.
     pub fn is_remote_resources(&self) -> bool {
         !self.sees_processes()
@@ -4174,6 +4230,24 @@ impl AppState {
             self.remote_resources.last_requested = None;
             ctx.request_repaint();
         }
+    }
+
+    /// Whether the explorer shows what the selected workspace takes on the disk.
+    pub fn shows_disk_tab(&self) -> bool {
+        self.show_right_explorer && !self.focus_mode && self.explorer.active_tab == ExplorerTab::Disk
+    }
+
+    /// Reads and measures the worktrees of the selected workspace while the explorer lists them.
+    pub fn poll_worktrees(&mut self, ctx: &egui::Context) {
+        if !self.shows_disk_tab() || !self.sees_processes() {
+            self.worktrees.stop();
+            return;
+        }
+        let mut worktrees = std::mem::take(&mut self.worktrees);
+        if worktrees.update(self, ctx) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+        self.worktrees = worktrees;
     }
 
     /// Runs the process sampler while a view uses its data and takes its latest sample.
@@ -4280,6 +4354,7 @@ impl AppState {
                 self,
                 ctx,
                 matches!(view, Some(ProcessView::Scratch | ProcessView::Suggestions)),
+                self.selected_workspace_id.as_deref().filter(|_| self.shows_disk_tab()),
             );
             self.scratch = scratch;
         } else {
@@ -4393,6 +4468,13 @@ impl AppState {
                 next = batch_iter.next().or_else(|| rx.try_recv().ok());
                 continue;
             }
+            if let Some(url) = &self.moving_to {
+                if !matches!(&ev, DaemonEvent::Connecting { url: now } if *now == shown_address(url)) {
+                    next = batch_iter.next().or_else(|| rx.try_recv().ok());
+                    continue;
+                }
+                self.moving_to = None;
+            }
             processed += 1;
             let updated = match &ev {
                 DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
@@ -4463,7 +4545,7 @@ impl AppState {
                 DaemonEvent::Answered { ask, output } => self.take_answer(ask, output),
                 DaemonEvent::QueueUpdate(update) => self.update_queue(&update),
                 DaemonEvent::BackgroundWork { agent_id, items } => {
-                    self.background_work.insert(agent_id, items);
+                    self.take_background_work(agent_id, items);
                 }
                 DaemonEvent::AttentionRequired { agent_id, reason, body } => {
                     self.alert(agent_id, reason, body);
@@ -4872,7 +4954,7 @@ impl AppState {
                         self.agents.remove(&id);
                         self.staged_switches.remove(&id);
                         self.yolo_approved.retain(|(aid, _)| aid != &id);
-                        self.close_tab(&id);
+                        self.forget_tab(&id);
                         self.timelines.remove(&id);
                         self.evict_cached_timeline(&id);
                         agents_dirty = true;
@@ -5476,15 +5558,23 @@ impl AppState {
                     refresh_usage,
                     reason,
                 } => {
-                    if plugin_id == "paseo-subscriptions"
-                        && method == "subscriptions.state"
-                        && refresh_usage
-                    {
+                    let reads_accounts =
+                        plugin_id == "paseo-subscriptions" && method == "subscriptions.state";
+                    if reads_accounts && refresh_usage {
                         if std::mem::take(&mut self.subscriptions_refreshing) {
                             self.subscriptions_revision =
                                 self.subscriptions_revision.wrapping_add(1);
                         }
                         self.show_toast(format!("Could not refresh usage: {reason}"));
+                    } else if reads_accounts {
+                        // The accounts last read stay, and the next ping asks again.
+                        log::warn!("could not read the subscription accounts: {reason}");
+                        // Without any, the open page would only say that there are none.
+                        if self.active_view == ActiveView::Subscriptions
+                            && self.subscriptions.accounts.is_empty()
+                        {
+                            self.show_toast(format!("Could not load accounts: {reason}"));
+                        }
                     } else {
                         self.show_toast(reason);
                     }
@@ -5737,10 +5827,13 @@ impl AppState {
         let view = self.active_view;
         for id in self.open_tabs.clone() {
             if !self.agents.contains_key(&id) {
-                self.close_tab(&id);
+                self.forget_tab(&id);
             }
         }
-        self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        // The list ends after the 200 latest agents. An older one can return to it, still closed.
+        if self.closed_tabs.len() > MAX_CLOSED_TABS {
+            self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        }
         // The agent snapshot can arrive before the workspace snapshot.
         self.tab_order.retain(|_, ids| {
             ids.retain(|id| self.agents.contains_key(id));
@@ -5924,8 +6017,10 @@ impl AppState {
         self.arena.on_agent_stopped(&agent_id, "The agent was stopped.");
         self.spydr.on_agent_stopped(&agent_id, "The agent was stopped.");
         crate::motion::agent_stopped(&agent_id);
+        let title = self.agents.get(&agent_id).map(|agent| agent.snapshot.display_title());
+        let notice = title.map_or_else(|| "Stopping the agent".to_owned(), |title| format!("Stopping “{title}”"));
         self.send_cmd(UiCommand::CancelAgent { agent_id });
-        self.show_toast("Stopping the agent");
+        self.show_toast(notice);
     }
 
     pub fn refresh_agent_budgets(&mut self) {
@@ -6014,6 +6109,7 @@ impl AppState {
             self.staged_switches.remove(&id);
             self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);
+            self.closed_tabs.remove(&id);
             self.timelines.remove(&id);
             self.evict_cached_timeline(&id);
         }
@@ -6572,7 +6668,7 @@ impl AppState {
             .collect();
         for aid in removed_agents {
             self.agents.remove(&aid);
-            self.close_tab(&aid);
+            self.forget_tab(&aid);
         }
         if self.selected_workspace_id.as_deref() == Some(&workspace_id) {
             self.selected_workspace_id = None;
@@ -7442,6 +7538,7 @@ impl AppState {
         self.open_tabs.clear();
         self.tab_order.clear();
         self.closed_tabs.clear();
+        self.closing_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
         self.broadcast.clear();
@@ -7575,9 +7672,20 @@ impl AppState {
         self.subscribe_timelines();
     }
 
+    /// Takes the tab of a missing agent out of the strip. If the agent returns, so does the tab,
+    /// unless the user had closed it.
+    fn forget_tab(&mut self, id: &str) {
+        let closed = self.closed_tabs.contains(id);
+        self.close_tab(id);
+        if !closed {
+            self.closed_tabs.remove(id);
+        }
+    }
+
     /// Takes a tab out of the strip. Its draft stays, as the sidebar can open it again.
     fn drop_tab(&mut self, id: &str) {
         self.closed_tabs.insert(id.to_owned());
+        self.closing_tabs.remove(id);
         self.open_tabs.retain(|t| t != id);
         self.tab_groups.remove_tab(id);
         self.tab_groups.unpin(id);
@@ -8950,6 +9058,8 @@ impl AppState {
                         .request_list(epoch, cwd, ignore_whitespace, None);
                 }
             }
+            // [`Self::poll_worktrees`] reads them.
+            ExplorerTab::Disk => {}
         }
     }
 
@@ -9802,9 +9912,9 @@ impl AppState {
                 .and_then(|actions| actions.iter().find(|a| a.id == *id))
                 .map(|a| a.label.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Allow")
+                .unwrap_or("Allow once")
                 .to_owned(),
-            _ => "Allow".to_owned(),
+            _ => "Allow once".to_owned(),
         };
         let timestamp_secs = if self.frame_now_secs > 0 {
             self.frame_now_secs
@@ -10273,6 +10383,7 @@ fn parse_remote_resources_payload(
             gpus: Vec::new(),
             inotify_instances,
             inotify_watches,
+            cpu_limits: Vec::new(),
         },
         FsSnapshot {
             filesystems,
@@ -10951,6 +11062,74 @@ mod tests {
             .unwrap();
         state.drain_daemon_events(&ctx);
         assert!(!state.subscriptions_refreshing);
+    }
+
+    #[test]
+    fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        state.plugins = vec![
+            serde_json::from_value(json!({ "id": "paseo-subscriptions", "enabled": true, "status": "running" }))
+                .expect("plugin"),
+        ];
+        let toast_after_failure = |state: &mut AppState, method: &str| {
+            state.toast = None;
+            events
+                .send(DaemonEvent::PluginRpcFailed {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: method.into(),
+                    refresh_usage: false,
+                    reason: "timed out".into(),
+                })
+                .unwrap();
+            state.drain_daemon_events(&ctx);
+            state.toast.take().map(|(message, _)| message)
+        };
+
+        // Nothing is loaded: only the page that would show the accounts reports it.
+        state.active_view = ActiveView::Conversation;
+        assert_eq!(toast_after_failure(&mut state, "subscriptions.state"), None);
+        state.active_view = ActiveView::Subscriptions;
+        assert_eq!(
+            toast_after_failure(&mut state, "subscriptions.state").as_deref(),
+            Some("Could not load accounts: timed out")
+        );
+
+        state.handle_plugin_rpc_response(
+            "paseo-subscriptions",
+            "subscriptions.state",
+            false,
+            json!({ "accounts": [{ "id": "a", "family": "claude", "label": "Work" }] }),
+        );
+        assert_eq!(state.subscriptions.accounts.len(), 1);
+        // A usage refresh the user asked for goes on when a background read fails.
+        state.subscriptions_refreshing = true;
+        assert_eq!(toast_after_failure(&mut state, "subscriptions.state"), None);
+        assert!(state.subscriptions_refreshing);
+        assert_eq!(state.subscriptions.accounts.len(), 1);
+
+        // The next ping asks again.
+        while sent.try_recv().is_ok() {}
+        state.refresh_subscriptions();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::PluginRpc { method, .. }) if method == "subscriptions.state"
+        ));
+
+        // A change the user made still reports its failure.
+        assert_eq!(
+            toast_after_failure(&mut state, "subscriptions.accounts.priority").as_deref(),
+            Some("timed out")
+        );
     }
 
     #[test]
@@ -12030,6 +12209,51 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_tab_stays_closed_when_its_agent_is_missing_from_the_first_list() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let agent = |id: &str| AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some("ws".into()),
+            ..Default::default()
+        };
+        state.on_agents = OnAgents::RestoreView;
+        state.selected_workspace_id = Some("ws".into());
+        state.open_tabs = vec!["listed".into(), "open".into()];
+        state.closed_tabs.insert("closed".into());
+        events.send(DaemonEvent::AgentsSnapshot(vec![(agent("listed"), None)])).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.workspace_tabs(), ["listed"]);
+
+        for id in ["closed", "open"] {
+            events.send(DaemonEvent::AgentUpsert(agent(id), None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert!(state.agents.contains_key("closed"));
+        assert_eq!(state.workspace_tabs(), ["listed", "open"], "only the user closes a tab for good");
+
+        for id in ["closed", "open"] {
+            events.send(DaemonEvent::AgentRemove(id.into())).unwrap();
+            events.send(DaemonEvent::AgentUpsert(agent(id), None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.workspace_tabs(), ["listed", "open"]);
+
+        state.closed_tabs.extend((0..MAX_CLOSED_TABS).map(|n| format!("gone-{n}")));
+        state.load_restored_view();
+        assert_eq!(state.closed_tabs, HashSet::from(["closed".to_owned()]), "the marks have a limit");
+    }
+
+    #[test]
     fn restored_tab_group_order_survives_agents_arriving_before_workspaces() {
         let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
@@ -12206,6 +12430,48 @@ mod tests {
         events.send(DaemonEvent::AgentUpsert(snapshot, None)).unwrap();
         state.drain_daemon_events(&ctx);
         assert_eq!(cancel_count(&mut sent), 0);
+    }
+
+    #[test]
+    fn a_new_status_of_another_agent_concerns_only_its_rows_and_the_tabs() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let mut changes = |agent: &AgentSnapshot, state: &mut AppState| {
+            state.changes = crate::pane::Changes::default();
+            events.send(DaemonEvent::AgentUpsert(agent.clone(), None)).unwrap();
+            state.drain_daemon_events(&ctx);
+            std::mem::take(&mut state.changes)
+        };
+        let agent = |id: &str| AgentSnapshot {
+            id: id.into(),
+            status: "idle".into(),
+            workspace_id: Some("ws".into()),
+            ..Default::default()
+        };
+        let (shown, mut other) = (agent("shown"), agent("other"));
+        changes(&shown, &mut state);
+        changes(&other, &mut state);
+        state.select_agent("shown".into());
+
+        other.status = "running".into();
+        let mut expected = crate::pane::Changes::default();
+        expected.pane(crate::pane::Pane::Tabs);
+        expected.listed("other", Some("ws"));
+        assert_eq!(changes(&other, &mut state), expected);
+
+        other.title = Some("Another title".into());
+        let mut expected = crate::pane::Changes::default();
+        expected.everything();
+        assert_eq!(changes(&other, &mut state), expected);
     }
 
     #[test]

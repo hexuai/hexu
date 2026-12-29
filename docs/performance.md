@@ -19,6 +19,71 @@
 
 ---
 
+## Closing a browser tab
+
+2026-12-29, Ryzen 9 9950X, shared host at load 140–240. The browser engine handles one command at a
+time and waits for Chromium's answer to each. The tab strip waited for the engine, so a page that
+hung kept its tab on screen. TPUI now removes the tab by the frame after the click or `Ctrl+W`, and
+the engine gives up its pending and queued work in that tab.
+
+| Case, one run each | Before | After |
+| --- | ---: | ---: |
+| Click on X until a picture without the tab, server that never answers | 39,325 ms | 169 ms |
+| Click on X until a picture without the tab, idle blank tab | 165 ms | 165 ms |
+| Engine closes the tab, server that never answers, 200 queued pointer moves | 64.8 s | < 1 s |
+
+The clicks ran in release builds under Xvfb. The times of 165 and 169 ms are those of the first
+picture taken after the click, so they are upper limits. The last row comes from the unoptimized test
+build, and `a_page_that_never_answers_does_not_hold_up_closing_its_tab` checks its limit.
+
+## TPUI tab switches on a loaded host
+
+2026-12-29, Ryzen 9 9950X with 123 GB, load 135 to 210 from other builds. The running app had 905 MB in
+zram and 145 MB in memory. Its UI thread had taken 711,000 major page faults, but had waited only 6.6 s
+for a CPU in 4,268 s of work, as it is already `SCHED_RR`. A page from zram costs the thread 4.1 to 5.2 µs.
+
+`--bench-scale switch` times the first frame after another tab is selected: layout and tessellation
+without a window, in two runs with `bench-fast`. `switch.swapped` first moves the heap to swap with
+`MADV_PAGEOUT`. `switch.kept` does the same after `perf::keep_in_memory`.
+
+| Rows | Never swapped | Swapped, before | Kept, after | First time shown |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.65–0.66 ms | 5.33–5.95 ms | 0.65–0.74 ms | 4.08–4.30 ms |
+| 100 | 1.07–1.24 ms | 8.51–8.65 ms | 1.08–1.24 ms | 5.36–5.64 ms |
+| 1,000 | 2.31–2.51 ms | 15.99–17.56 ms | 2.17–2.32 ms | 5.55–5.57 ms |
+| 10,000 | 9.62–11.43 ms | 34.53–34.76 ms | 9.32–10.59 ms | 13.49–14.26 ms |
+
+- `perf::keep_in_memory` calls `mlockall` after the first frame, for what is touched from then on as well.
+  It took 4 ms with 64 MB in memory. It needs an unlimited `RLIMIT_MEMLOCK` (`ulimit -l`), and does nothing
+  elsewhere, as allocations would fail at the limit. Past a sixteenth of the physical memory the app
+  gives the lock up until it restarts.
+- A press of the mouse opens a tab. Before, the release did, so each click also waited for as long as the
+  button was down. A finger and Ctrl+Click still act on the release. A tab dragged out of the strip brings
+  back the conversation from before the press, to be dropped beside it.
+- Rows in the sidebar still open on the release: dragging one into the message box needs the
+  conversation that is open.
+
+What remains: the frame goes over all rows of the history twice, at about 500 instructions per row, so
+its cost follows the length of the history. Switches of the real window, with upload and GPU time, were
+not measured.
+
+## Spoken words in Vibe Mode
+
+2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with a software Vulkan renderer, six invented agents and a
+stand-in microphone. `TPUI_SCRIPT` counted each frame of a `bench-fast` build in parts of half a second.
+The two runs overlapped, at a host load of about 65.
+
+| Part | Instructions per frame, p50 of each half second | Layout p50 |
+| --- | ---: | ---: |
+| Music only | 3.80–3.83 M | 0.50–0.67 ms |
+| Space held, words on screen | 3.84–4.05 M | 0.56–0.82 ms |
+| Words fly, label pulses | 4.06–4.37 M | 0.61–0.86 ms |
+| Two seconds and more afterwards | 4.07–4.25 M | 0.48–0.68 ms |
+
+The count also rises with the notes on the record, so the words and the pulse cost less than the
+difference between the parts. The UI thread used 1.5 to 2.8 ms of CPU per frame in every part, music only
+included, which is above the budget of 1 ms. Neither a build without the change nor a real GPU was measured.
+
 ## Agent graph label placement
 
 2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with the 15-agent stand-in daemon. The graph places
@@ -45,6 +110,24 @@ Immediate hiding produced 40 blinks in the rotation test. Keeping the last side 
 fade timing produced 9. Applying the extra room for new labels to their own discs hid all agent
 labels in the stand-in view. The final placement checks that extra room against other discs and
 passes the rotation test with visible labels.
+
+## Disk tab of the explorer
+
+2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with software rendering, a stand-in daemon and a `bench-fast`
+build. The tab was open and Refresh was pressed once per second for 14 s, with 5,000 scratch files of the
+shown workspace. Each press brings a new listing.
+
+| Listing split by place and totalled | Instructions/frame p50 / p95 (M) | Layout p50 / p95 / p99 (ms) | Host load |
+| --- | ---: | ---: | ---: |
+| in the frame that shows it | 7.9 / 28.1 | 0.52 / 5.88 / 55.36 | about 200 |
+| by the thread that makes it | 7.9 / 10.7 | 0.66 / 1.73 / 3.32 | 65 to 80 |
+
+The times are not comparable because of the load. On an idle four-core VM the second build took 0.95 / 1.40 /
+1.61 ms with the 5,000 files and 0.77 / 1.38 / 1.45 ms without them.
+
+Threads read the worktrees, the folders and the history. The worktrees are read only while the tab is in
+view. One listing took 69 ms for `/tmp` with 32,430 entries and 78 ms for `~/.cache` with 419. In a picture
+of kept panels and one painted anew, the tab was the same.
 
 ## TPUI frame time (after `64fff24`)
 
@@ -84,6 +167,9 @@ stayed at 267.6 MB.
 - Panels and rows stay on the GPU until something they show changes. [`pane.rs`](../native/tpui/src/pane.rs)
   lists the reasons. `state.rs` notes what a daemon event changes: an update of another agent repaints its
   sidebar row and the tabs, new text of the shown agent its last rows.
+- What is kept holds a counted reference to its textures. egui frees the sizes of an SVG that nothing asked
+  for in the last frames once it has several, and `egui-wgpu` destroys a freed texture even while a bind
+  group points to it. Drawing with one ends the program.
 - Triangles are ordered by texture and clip rectangle where they do not overlap. An idle frame went from
   313 to about 70 draw calls.
 - Spinners that look the same share one tessellated arc per frame.

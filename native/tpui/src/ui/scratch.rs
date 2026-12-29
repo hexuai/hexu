@@ -1,4 +1,4 @@
-//! The tab of the process list with what workspaces left in `/tmp` and in `.scratch` folders.
+//! The tab of the process list with what workspaces left in `/tmp`, `~/.cache` and `.scratch` folders.
 
 use crate::flow;
 use crate::clipboard::write_clipboard_text;
@@ -236,7 +236,7 @@ pub fn show_scratch(
     }
     if page.rows.is_empty() {
         let (title, detail) = if filter.trim().is_empty() {
-            ("No scratch files", "What agents leave in /tmp and in .scratch folders shows up here.")
+            ("No scratch files", "What agents leave in /tmp, ~/.cache and .scratch folders shows up here.")
         } else {
             ("No matching files", "Try a file, a workspace or a command.")
         };
@@ -395,7 +395,7 @@ pub fn time_ago(secs: i64, now: i64) -> String {
 }
 
 /// Who named an entry when, and with what. The flag marks a line of code.
-fn describe(listing: &Listing, entry: &Entry, now: i64) -> Vec<(String, bool)> {
+pub(super) fn describe(listing: &Listing, entry: &Entry, now: i64) -> Vec<(String, bool)> {
     let made = format!("Made {}", time_ago(entry.born, now));
     let mut lines = vec![(home_relative(Path::new(&entry.path)), false), (made, false)];
     let title = |id: &String| {

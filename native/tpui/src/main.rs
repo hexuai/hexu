@@ -16,6 +16,7 @@ mod config;
 mod cron;
 #[path = "../mobile/src/connection.rs"]
 mod connection;
+mod cpu_limit;
 mod daemon_socket;
 mod dictation;
 mod diff_cache;
@@ -28,6 +29,7 @@ mod fs_stats;
 mod gpu;
 mod highlight;
 mod host;
+mod host_layout;
 mod icon_atlas;
 mod icon_data;
 mod icons;
@@ -76,6 +78,7 @@ mod ui;
 mod units;
 mod update;
 mod wayland_dnd;
+mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
 mod ios_host;
@@ -324,6 +327,7 @@ impl PaseoApp {
                 self.updater_started = true;
                 icon_atlas::clear_preloaded_icons();
                 self.updater = Updater::spawn(&self.ctx);
+                perf::keep_in_memory();
             }
         }
     }
@@ -563,6 +567,11 @@ fn parse_args() -> CliArgs {
             "--version" => {
                 println!("tpui {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
+            }
+            // Ignored, it would open a window on the user's daemon that alerts and never exits.
+            flag if flag.starts_with("--bench") => {
+                eprintln!("This build has no {flag}. Some benchmarks need --features bench.");
+                std::process::exit(2);
             }
             _ => {}
         }

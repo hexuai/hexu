@@ -764,10 +764,17 @@ fn show_calendar(
             ui.label(RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
         });
     });
-    ui.add_space(6.0);
-    let Some(start) = report.calendar_start else { return };
     let room = ui.available_width() - ui_row(30.0);
     let weeks = (((room + CELL_GAP) / (MIN_CELL + CELL_GAP)) as usize).clamp(1, WEEKS);
+    // A narrow window has no room for a year.
+    let span = if weeks == WEEKS { "12 months".to_owned() } else { plural(weeks as u64, "week") };
+    ui.label(
+        RichText::new(format!("Always the last {span}. The counts cover all time."))
+            .font(ui_font(Weight::Regular, 12.0))
+            .color(p.foreground_muted),
+    );
+    ui.add_space(6.0);
+    let Some(start) = report.calendar_start else { return };
     let cell = ((room + CELL_GAP) / weeks as f32 - CELL_GAP).min(16.0).floor();
     let pitch = cell + CELL_GAP;
     let months = ui_row(16.0);

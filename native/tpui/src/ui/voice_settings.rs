@@ -40,37 +40,37 @@ struct RecommendedSetup {
 const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best overall (GPU)",
-        summary: "Cohere 2.0 Nano · 14 languages, no errors in noise, ~225x real time on a GPU.",
+        summary: "Cohere 2.0 Nano · 14 languages, no errors in the noise test, ~225× real time on a GPU.",
         model_id: "gguf-cohere-transcribe-2.0-nano-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Fastest English (GPU)",
-        summary: "Parakeet v2 (GGUF) · English, no errors in noise down to -5 dB, ~245x real time.",
+        summary: "Parakeet v2 (GGUF) · English, no errors in the noise test down to −5 dB, ~245× real time.",
         model_id: "gguf-parakeet-tdt-0.6b-v2-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Best English (CPU only)",
-        summary: "Parakeet v2 (sherpa-onnx) · English, no errors in noise, ~11–14x real time without a GPU.",
+        summary: "Parakeet v2 (sherpa-onnx) · no errors in the noise test, ~11–14× real time without a GPU.",
         model_id: "parakeet-tdt-0.6b-v2-int8",
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "Fastest lightweight (CPU)",
-        summary: "Moonshine Streaming Medium · 296 MB, starts cold in ~31 ms, ~18x real time on CPU.",
+        summary: "Moonshine Streaming Medium · 296 MB, starts cold in ~31 ms, ~18× real time on CPU.",
         model_id: "gguf-moonshine-streaming-medium-q8",
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "European multilingual (CPU)",
-        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, ~18x real time on CPU.",
+        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, ~18× real time on CPU.",
         model_id: "parakeet-tdt-0.6b-v3-int8",
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "Multilingual streaming (40 locales)",
-        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5x faster than ONNX on CPU, GPU too.",
+        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5× faster than ONNX on CPU, GPU too.",
         model_id: "gguf-nemotron-3.5-asr-streaming-0.6b-q8",
         device: "auto",
     },

@@ -30,8 +30,8 @@ use egui::epaint::{ClippedShape, Primitive};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::output::IMEOutput;
 use egui::{
-    Color32, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureId, Ui,
-    UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
+    Color32, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
+    TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
 pub use gpu::use_gpu;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -67,7 +67,7 @@ impl Pane {
 }
 
 /// What the daemon changed since the last frame.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Changes {
     all: bool,
     panes: u8,
@@ -612,8 +612,8 @@ struct Kept {
 /// A piece of a kept part, in the order of painting.
 #[derive(Clone)]
 enum Piece {
-    /// Not on the GPU.
-    Shape(ClippedShape),
+    /// Not on the GPU. An image comes with its texture, which must not be freed before.
+    Shape(ClippedShape, Option<TextureHandle>),
     Gpu(Arc<[gpu::Group]>),
     Moving(MovingPart),
 }
@@ -724,16 +724,17 @@ impl Kept {
         if !is_nested {
             self.shows.set(self.shows.get() + 1);
             let is_still = self.shows.get() > STILL && by == Vec2::ZERO && clip == self.clip;
-            let picture = if is_still { self.folded.get_or_init(|| self.fold()) } else { &self.picture };
+            let picture = if is_still { self.folded.get_or_init(|| self.fold(ui.ctx())) } else { &self.picture };
             paint(ui, picture, by, clip);
         }
     }
 
-    fn fold(&self) -> Vec<Piece> {
+    fn fold(&self, ctx: &egui::Context) -> Vec<Piece> {
         let scale = FRAME.get().scale;
         let fold = |piece: &Piece| match piece {
             Piece::Gpu(groups) => {
-                Piece::Gpu(gpu::fold(groups, self.clip, scale).map_or_else(|| Arc::clone(groups), |g| [g].into()))
+                let fewer = gpu::fold(ctx, groups, self.clip, scale);
+                Piece::Gpu(fewer.map_or_else(|| Arc::clone(groups), |g| [g].into()))
             }
             piece => piece.clone(),
         };
@@ -752,7 +753,7 @@ fn moved(shape: &ClippedShape, by: Vec2, clip: Rect) -> ClippedShape {
 fn paint(ui: &Ui, picture: &[Piece], by: Vec2, clip: Rect) {
     for piece in picture {
         match piece {
-            Piece::Shape(shape) => add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]),
+            Piece::Shape(shape, _) => add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]),
             Piece::Gpu(groups) => {
                 let paint = gpu::Paint { groups: Arc::clone(groups), home: clip.min - by };
                 let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
@@ -777,7 +778,9 @@ impl MovingPart {
             return;
         }
         widgets::keep_animated();
-        let painter = ui.painter().with_clip_rect(self.clip);
+        // It is painted where it was at first, which may be out of view, and moved with its clip.
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(self.clip.translate(-self.by));
         let from = next_shape(&painter);
         (self.paint)(&painter, FRAME.get().now + self.ahead);
         if self.by != Vec2::ZERO {
@@ -1162,7 +1165,7 @@ fn bake(
                 .picture
                 .iter()
                 .map(|piece| match piece {
-                    Piece::Shape(shape) => Piece::Shape(moved(shape, by + shift, cut)),
+                    Piece::Shape(shape, texture) => Piece::Shape(moved(shape, by + shift, cut), texture.clone()),
                     Piece::Gpu(groups) => {
                         Piece::Gpu(groups.iter().map(|group| group.moved(by + shift, cut)).collect())
                     }
@@ -1185,9 +1188,9 @@ fn bake(
     if gpu::is_used() {
         let tessellate = |run| if Vec::is_empty(&run) { Vec::new() } else { ctx.tessellate(run, scale) };
         let meshes: Vec<_> = runs.iter_mut().map(|run| tessellate(std::mem::take(run))).collect();
-        match gpu::upload(&meshes, clip, down, scale) {
+        match gpu::upload(ctx, &meshes, clip, down, scale) {
             Some(groups) => on_gpu = groups,
-            // A texture is not there yet.
+            // A texture is not there yet, or gone.
             None => {
                 for (run, meshes) in runs.iter_mut().zip(meshes) {
                     run.extend(meshes.into_iter().filter_map(|p| match p.primitive {
@@ -1199,12 +1202,18 @@ fn bake(
         }
     }
 
+    let with_texture = |shape: ClippedShape| {
+        let id = shape.shape.texture_id();
+        // The glyph atlas is never freed.
+        let texture = if id == TextureId::default() { None } else { gpu::hold(ctx, id) };
+        Piece::Shape(shape, texture)
+    };
     let (mut picture, mut on_top) = (Vec::new(), Vec::new());
     let mut groups: Vec<gpu::Group> = Vec::new();
     let mut between = between.into_iter();
     for (i, run) in runs.into_iter().enumerate() {
         groups.extend(on_gpu.get(i).cloned().flatten());
-        picture.extend(run.into_iter().map(Piece::Shape));
+        picture.extend(run.into_iter().map(with_texture));
         let Some((range, pieces)) = between.next() else {
             continue;
         };

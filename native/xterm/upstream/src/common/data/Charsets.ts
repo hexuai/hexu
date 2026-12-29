@@ -98,7 +98,7 @@ CHARSETS['4'] = {
  * ESC (C or ESC (5
  * Reference: http://vt100.net/docs/vt220-rm/table2-7.html
  */
-CHARSETS['5'] = {
+CHARSETS['C'] = CHARSETS['5'] = {
   '[': 'Ä',
   '\\': 'Ö',
   ']': 'Å',
@@ -109,7 +109,6 @@ CHARSETS['5'] = {
   '}': 'å',
   '~': 'ü'
 };
-CHARSETS['C'] = CHARSETS['5'];
 
 /**
  * French character set
@@ -185,7 +184,7 @@ CHARSETS['Y'] = {
  * ESC (E or ESC (6
  * Reference: http://vt100.net/docs/vt220-rm/table2-12.html
  */
-CHARSETS['6'] = {
+CHARSETS['E'] = CHARSETS['6'] = {
   '@': 'Ä',
   '[': 'Æ',
   '\\': 'Ø',
@@ -197,7 +196,6 @@ CHARSETS['6'] = {
   '}': 'å',
   '~': 'ü'
 };
-CHARSETS['E'] = CHARSETS['6'];
 
 /**
  * Spanish character set
@@ -220,7 +218,7 @@ CHARSETS['Z'] = {
  * ESC (H or ESC (7
  * Reference: http://vt100.net/docs/vt220-rm/table2-14.html
  */
-CHARSETS['7'] = {
+CHARSETS['H'] = CHARSETS['7'] = {
   '@': 'É',
   '[': 'Ä',
   '\\': 'Ö',
@@ -232,7 +230,6 @@ CHARSETS['7'] = {
   '}': 'å',
   '~': 'ü'
 };
-CHARSETS['H'] = CHARSETS['7'];
 
 /**
  * Swiss character set

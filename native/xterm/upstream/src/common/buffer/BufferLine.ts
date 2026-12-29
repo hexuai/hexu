@@ -66,12 +66,12 @@ const $extended = DEFAULT_ATTR_DATA.extended.clone() as IExtendedAttrsExt;
  * (if only one particular value is needed) or `loadCell`. For `loadCell` in a loop
  * memory allocs / GC pressure can be greatly reduced by reusing the CellData object.
  */
-export class BufferLine {
+export class BufferLine implements IBufferLine {
   protected _data: Uint32Array;
   /** Sparse cache; only read when `IS_COMBINED_MASK` is set in `_data`. */
-  protected _combined: {[index: string]: string} = {};
+  protected _combined: {[index: number]: string} = {};
   /** Sparse cache; only read when `HAS_EXTENDED` is set in `_data`. */
-  protected _extendedAttrs: {[index: string]: IExtendedAttrs | undefined} = {};
+  protected _extendedAttrs: {[index: number]: IExtendedAttrs | undefined} = {};
   public length: number;
 
   // INTERNAL - if modifying, use Buffer.setWrapped.
@@ -294,7 +294,7 @@ export class BufferLine {
     let content = this._data[index * Constants.CELL_INDICIES + Cell.CONTENT];
     if (content & Content.IS_COMBINED_MASK) {
       // we already have a combined string, simply add
-      this._combined[index] = this._combined[index] + stringFromCodePoint(codePoint);
+      this._combined[index] += stringFromCodePoint(codePoint);
     } else {
       if (content & Content.CODEPOINT_MASK) {
         // normal case for combining chars:
@@ -438,7 +438,7 @@ export class BufferLine {
       for (let i = 0; i < keys.length; i++) {
         const key = parseInt(keys[i], 10);
         if (key >= cols) {
-          delete this._combined[keys[i]];
+          delete this._combined[key];
         }
       }
       // remove any cut off extended attributes
@@ -446,7 +446,7 @@ export class BufferLine {
       for (let i = 0; i < extKeys.length; i++) {
         const key = parseInt(extKeys[i], 10);
         if (key >= cols) {
-          delete this._extendedAttrs[extKeys[i]];
+          delete this._extendedAttrs[key];
         }
       }
       // handle fullwidth at line end: reset last cell if it is first cell of a wide char

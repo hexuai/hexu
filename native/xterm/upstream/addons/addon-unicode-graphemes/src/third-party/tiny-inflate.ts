@@ -353,8 +353,10 @@ function tinf_uncompress(source: Uint8Array, dest: Uint8Array) {
   } while (!bfinal);
 
   if (d.destLen < d.dest.length) {
-    // native: Uint8Array always has slice.
-    return d.dest.slice(0, d.destLen);
+    if (typeof d.dest.slice === 'function')
+      return d.dest.slice(0, d.destLen);
+    else
+      return d.dest.subarray(0, d.destLen);
   }
   
   return d.dest;

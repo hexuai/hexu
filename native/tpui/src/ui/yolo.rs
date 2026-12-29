@@ -442,7 +442,7 @@ fn show_waiting_row(
                                 },
                             });
                         }
-                        if TextButton::new(ButtonKind::Primary, "Allow").show(ui, p).clicked() {
+                        if TextButton::new(ButtonKind::Primary, item.request.allow_label()).show(ui, p).clicked() {
                             *action = Some(YoloPageAction::RespondPermission {
                                 agent_id: item.agent_id.clone(),
                                 request_id: item.request.id.clone(),

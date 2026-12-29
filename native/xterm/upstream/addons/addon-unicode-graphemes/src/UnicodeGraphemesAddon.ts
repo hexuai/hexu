@@ -6,11 +6,11 @@
  * (The provider is still registered as versions '15' and '15-graphemes'.)
  */
 
-import type { Terminal, ITerminalAddon, IUnicodeHandling } from '../../../../types';
+import type { Terminal, ITerminalAddon, IUnicodeHandling } from '../../../typings/xterm';
 import type { UnicodeGraphemesAddon as IUnicodeGraphemesApi } from '../typings/addon-unicode-graphemes';
 import { UnicodeGraphemeProvider } from './UnicodeGraphemeProvider';
 
-export class UnicodeGraphemesAddon implements ITerminalAddon {
+export class UnicodeGraphemesAddon implements ITerminalAddon, IUnicodeGraphemesApi {
   private _provider15Graphemes?: UnicodeGraphemeProvider;
   private _provider15?: UnicodeGraphemeProvider;
   private _unicode?: IUnicodeHandling;

@@ -4,9 +4,7 @@
  */
 
 import type { IEvent } from '../Event';
-import type { CircularList } from '../CircularList';
-import type { BufferLine } from './BufferLine';
-import type { CellData } from './CellData';
+import type { ICircularList } from '../CircularList';
 import type { ICharset } from '../Types';
 import type { IDisposable } from '../Lifecycle';
 import type { UnderlineStyle } from './Constants';
@@ -105,15 +103,52 @@ export interface IAttributeData {
 }
 
 /** Cell data */
-// native: the internal cell type is its one implementation (see IBufferLine).
-export type ICellData = CellData;
+export interface ICellData extends IAttributeData {
+  content: number;
+  combinedData: string;
+  isCombined(): number;
+  getWidth(): number;
+  getChars(): string;
+  getCode(): number;
+  setFromCharData(value: CharData): void;
+  getAsCharData(): CharData;
+}
 
 /**
  * Interface for a line in the terminal buffer.
  */
-// native: the internal line type is its one implementation, so scriptc sees a class, not an
-// interface (it cannot instantiate CircularList over an interface).
-export type IBufferLine = BufferLine;
+export interface IBufferLine {
+  length: number;
+  readonly isWrapped: boolean;
+  get(index: number): CharData;
+  set(index: number, value: CharData): void;
+  loadCell(index: number, cell: ICellData): ICellData;
+  setCell(index: number, cell: ICellData): void;
+  setCellFromCodepoint(index: number, codePoint: number, width: number, attrs: IAttributeData): void;
+  addCodepointToCell(index: number, codePoint: number, width: number): void;
+  insertCells(pos: number, n: number, ch: ICellData): void;
+  deleteCells(pos: number, n: number, fill: ICellData): void;
+  replaceCells(start: number, end: number, fill: ICellData, respectProtect?: boolean): void;
+  resize(cols: number, fill: ICellData): boolean;
+  cleanupMemory(): number;
+  fill(fillCellData: ICellData, respectProtect?: boolean): void;
+  copyFrom(line: IBufferLine, blank?: boolean): void;
+  clone(blank?: boolean): IBufferLine;
+  getTrimmedLength(): number;
+  getNoBgTrimmedLength(): number;
+  translateToString(trimRight?: boolean, startCol?: number, endCol?: number, outColumns?: number[]): string;
+
+  /* direct access to cell attrs */
+  getWidth(index: number): number;
+  hasWidth(index: number): number;
+  getFg(index: number): number;
+  getBg(index: number): number;
+  hasContent(index: number): number;
+  getCodePoint(index: number): number;
+  isCombined(index: number): number;
+  getString(index: number): string;
+  getExtended(index: number): IExtendedAttrs;
+}
 
 export interface IMarker extends IDisposable {
   readonly id: number;
@@ -123,7 +158,7 @@ export interface IMarker extends IDisposable {
 }
 
 export interface IBuffer {
-  readonly lines: CircularList<IBufferLine>;
+  readonly lines: ICircularList<IBufferLine>;
   ydisp: number;
   ybase: number;
   y: number;

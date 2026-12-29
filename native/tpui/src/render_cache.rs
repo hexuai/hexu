@@ -1060,7 +1060,12 @@ pub fn compute_frame_key(
         | (u64::from(state.tools_open) << 2)
         | (u64::from(state.config.tabs_on_left) << 3)
         | (u64::from(state.filter_open_tabs) << 4)
-        | (u64::from(state.config.builtin_plugin_uis.spydr) << 5);
+        | (u64::from(state.config.builtin_plugin_uis.spydr) << 5)
+        | (u64::from(state.config.builtin_plugin_uis.skills) << 6)
+        | (u64::from(state.config.builtin_plugin_uis.schedules) << 7)
+        | (u64::from(state.config.builtin_plugin_uis.agent_graph) << 8)
+        | (u64::from(state.config.builtin_plugin_uis.agent_arena) << 9)
+        | (u64::from(state.config.builtin_plugin_uis.resources) << 10);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
@@ -2353,6 +2358,14 @@ mod tests {
         state.left_sidebar_width += 10.0;
         let k_resize = compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state);
         assert_ne!(k0, k_resize);
+        state.left_sidebar_width -= 10.0;
+        // Pages of the sidebar that are turned off
+        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources"] {
+            state.config.builtin_plugin_uis.set_builtin_for(id, false);
+            assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state), "{id}");
+            state.config.builtin_plugin_uis.set_builtin_for(id, true);
+            assert_eq!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state), "{id}");
+        }
     }
 
     #[test]

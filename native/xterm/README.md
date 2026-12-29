@@ -1,7 +1,8 @@
 # xterm for the native daemon
 
-The native terminal worker and daemon use xterm.js built from its TypeScript sources,
-because one npm package's webpack bundle crashed during native initialisation.
+The native terminal worker and daemon use xterm.js built from its TypeScript sources, because the
+minified npm bundles fail under Porffor: `@xterm/headless` takes it for a browser and stops at
+startup, and with that fixed they later throw "Cannot access 'e' before initialization".
 `make porffor-xterm` compiles these files to JavaScript, and the Makefile aliases `@xterm/headless`, `@xterm/addon-serialize` and
 `@xterm/addon-unicode-graphemes` to the result.
 
@@ -12,12 +13,17 @@ because one npm package's webpack bundle crashed during native initialisation.
   `--check`. It copies the listed files at the pinned commits, rewrites imports to
   relative paths, then applies `local.patch`.
 - `headless.ts`, `addon-serialize.ts`, `addon-unicode-graphemes.ts`: the entries.
-- `types.ts`: the public types, with `Terminal` bound to its implementation class.
 
-`local.patch` and the comments it adds date from an earlier native compiler, scriptc.
-Its rewrites (direct service construction, `Map` handler tables, no parameter
-decorators) keep xterm's behaviour under Node except for the limits below. Whether
-Porffor needs each of them has not been checked.
+`local.patch` makes three changes:
+
+- `Platform.ts`: `isNode` is `true`, since Porffor's `navigator.userAgent` is not Node's.
+- `SerializeAddon.ts` and `utf32ToString`: strings are joined from arrays, because `+=` is slow in
+  Porffor. Serializing takes 64 % fewer instructions with this.
+- `SerializeAddon.ts`: one type is imported from where the headless commit has it.
+
+After a change of the patch, the pins or the Porffor revision, run `make porffor-xterm-check`. It
+compares what the native build prints for `native/porffor/xterm-smoke.mjs` with the npm packages
+under Node, and needs `make porffor-deps` first.
 
 ## Upstream
 
@@ -35,12 +41,6 @@ radix and a `transparent` keyword, none on the path the addon takes.
 
 ## Limits
 
-- `terminal.options.x = value` stores the value without validation, change event or the
-  constructor-only check. Use `terminal.options = { x: value }`. Nothing in Paseo writes options.
-- An addon disposed directly (`addon.dispose()`) stays registered and is disposed again with the
-  terminal. Paseo never disposes addons directly.
 - `SerializeAddon.serializeAsHTML({ onlySelection: true })` throws a `TypeError`, as it does
   under Node for a headless terminal.
-- Not compiled or tested natively: anything outside Paseo's use, in particular `registerMarker`,
-  decorations, `serializeAsHTML`, OSC 52, kitty keyboard and image protocols, async parser
-  handlers, and the `logger` option.
+- Not tested natively: OSC 52 and the kitty keyboard and image protocols.

@@ -714,6 +714,19 @@ mod tests {
     }
 
     #[test]
+    fn a_hover_is_forgotten_once_a_pass_does_not_draw_it() {
+        let mut m = motion(true);
+        let id = Id::unique("row");
+        flow::begin_pass(false);
+        assert_eq!(m.hover(id, true), 1.0);
+        flow::begin_pass(false);
+        assert!(m.hover(id, false) > 0.0, "it fades");
+        flow::begin_pass(false);
+        flow::begin_pass(false);
+        assert_eq!(m.hover(id, false), 0.0);
+    }
+
+    #[test]
     fn a_tab_knows_in_the_frame_of_the_landing_that_the_fill_is_there() {
         let ctx = egui::Context::default();
         let id = Id::unique("tab_fill");

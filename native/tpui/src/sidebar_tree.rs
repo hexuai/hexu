@@ -271,12 +271,7 @@ impl SidebarTree {
         }
         let agents = state.agents_in(ws_id);
         let meta = build_workspace_meta(state, ws, agents, loc.inside_project_group);
-        let name = ws.sidebar_name(state.config.workspace_names);
-        let title_str = if loc.inside_project_group || !is_main_name(name) {
-            name
-        } else {
-            ws.effective_project_name()
-        };
+        let title_str = workspace_row_title(state, ws, loc.inside_project_group);
         if let SidebarRowKind::Workspace {
             workspace_id,
             title,
@@ -288,9 +283,9 @@ impl SidebarTree {
             if workspace_id != ws_id {
                 return false;
             }
-            if title != title_str {
+            if title.as_str() != title_str {
                 title.clear();
-                title.push_str(title_str);
+                title.push_str(&title_str);
             }
             *row_meta = meta;
             *agent_count = agents.len();
@@ -816,14 +811,8 @@ impl SidebarTree {
             };
             let collapsed = expandable && is_folded(state, &collapse_key);
 
-            let project_name = ws.effective_project_name();
             let meta = build_workspace_meta(state, ws, agents, inside_project_group);
-            let name = ws.sidebar_name(state.config.workspace_names);
-            let title = if inside_project_group || !is_main_name(name) {
-                name
-            } else {
-                project_name
-            };
+            let title = workspace_row_title(state, ws, inside_project_group);
             let (id_color, id_initial) = match group_identity {
                 Some(pair) => pair,
                 None => {
@@ -836,7 +825,7 @@ impl SidebarTree {
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::Workspace {
                     workspace_id: ws.id.clone(),
-                    title: title.to_owned(),
+                    title: title.into_owned(),
                     meta,
                     identity_color: id_color,
                     identity_initial: id_initial,
@@ -1271,6 +1260,25 @@ fn push_meta_part(out: &mut String, part: &str) {
     out.push_str(part);
 }
 
+/// The title of a workspace's row. Outside its project's group a main workspace also names the
+/// project: beside its own name in one-line rows, instead of it where the second line has the name.
+fn workspace_row_title<'a>(
+    state: &AppState,
+    ws: &'a WorkspaceDescriptor,
+    inside_project_group: bool,
+) -> Cow<'a, str> {
+    let name = ws.sidebar_name(state.config.workspace_names);
+    if inside_project_group || !is_main_name(name) {
+        return name.into();
+    }
+    let project = ws.effective_project_name();
+    if state.config.density.is_two_line_sidebar() {
+        project.into()
+    } else {
+        format!("{name} · {project}").into()
+    }
+}
+
 fn build_workspace_meta(
     state: &AppState,
     ws: &WorkspaceDescriptor,
@@ -1564,6 +1572,7 @@ fn status_bucket(status: AgentStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DensityPreset;
     use crate::protocol::{AgentSnapshot, ProjectPlacement};
     use crate::theme::ThemeKind;
 
@@ -1824,17 +1833,51 @@ mod tests {
     fn a_list_without_projects_names_them_in_its_rows() {
         let mut state = make_workspace_state();
         state.sidebar_grouping = SidebarGrouping::Flat;
+        for (density, main_title) in [
+            (DensityPreset::Compact, "Main · App"),
+            (DensityPreset::Default, "Main · App"),
+            (DensityPreset::Comfortable, "App"),
+        ] {
+            state.config.density = density;
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(&state, true);
+            let rows = tree.rows().iter().filter_map(|row| match &row.kind {
+                SidebarRowKind::Workspace { workspace_id, title, meta, .. } => {
+                    Some((workspace_id.as_str(), title.as_str(), meta.split(" · ").next()?))
+                }
+                _ => None,
+            });
+            let mut rows: Vec<_> = rows.collect();
+            rows.sort_unstable();
+            assert_eq!(rows, [("ws_main", main_title, "Main"), ("ws_wt", "fix-login", "App")]);
+        }
+    }
+
+    #[test]
+    fn a_main_workspace_keeps_its_name_when_pinned() {
+        let mut state = make_workspace_state();
+        let title = |tree: &SidebarTree| {
+            tree.rows().iter().find_map(|row| match &row.kind {
+                SidebarRowKind::Workspace { workspace_id, title, .. } if workspace_id == "ws_main" => {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+        };
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
-        let rows = tree.rows().iter().filter_map(|row| match &row.kind {
-            SidebarRowKind::Workspace { workspace_id, title, meta, .. } => {
-                Some((workspace_id.as_str(), title.as_str(), meta.split(" · ").next()?))
-            }
-            _ => None,
-        });
-        let mut rows: Vec<_> = rows.collect();
-        rows.sort_unstable();
-        assert_eq!(rows, [("ws_main", "App", "Main"), ("ws_wt", "fix-login", "App")]);
+        assert_eq!(title(&tree).as_deref(), Some("Main"), "the group above names the project");
+
+        state.toggle_workspace_pin("ws_main".into());
+        tree.mark_dirty();
+        tree.ensure_fresh(&state, true);
+        assert_eq!(title(&tree).as_deref(), Some("Main · App"));
+
+        let loc = tree.locate_workspace_for_update(&state, "ws_main").unwrap();
+        state.workspaces.get_mut("ws_main").unwrap().project_custom_name = Some("Shop".into());
+        let status = state.workspace_status("ws_main");
+        assert!(tree.finish_workspace_update(&state, "ws_main", status, status, loc));
+        assert_eq!(title(&tree).as_deref(), Some("Main · Shop"));
     }
 
     #[test]

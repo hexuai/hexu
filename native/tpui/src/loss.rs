@@ -3,13 +3,20 @@
 use crate::ask::Ask;
 use crate::client::UiCommand;
 use crate::icons::Icon;
+use crate::processes::terminal_is_idle;
+use crate::protocol::BackgroundWorkItem;
 use crate::state::{AppState, ConnectionState, plural};
+use crate::ui::widgets::single_line_summary;
+use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
+use std::path::Path;
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {
     Agent(String),
+    /// The tab of an agent. The agent stays, and its background work is stopped.
+    Tab(String),
     Workspace(String),
     Project(String),
     Terminal(String),
@@ -20,7 +27,7 @@ impl Removal {
         match self {
             Self::Agent(_) | Self::Workspace(_) => "Archive",
             Self::Project(_) => "Remove",
-            Self::Terminal(_) => "Close",
+            Self::Tab(_) | Self::Terminal(_) => "Close",
         }
     }
 }
@@ -45,6 +52,10 @@ impl Loss {
 
     const fn files(text: String) -> Self {
         Self::new(Icon::Trash, text)
+    }
+
+    fn terminal() -> Self {
+        Self::work("What runs in this terminal will be stopped".to_owned())
     }
 
     const fn other(text: String) -> Self {
@@ -116,15 +127,53 @@ fn read_losses(answer: &Value, workspace_id: &str) -> Vec<Loss> {
     losses
 }
 
-/// A question that waits for the user, or for the daemon to say whether it has to be asked.
+/// What closing the tab of an agent with this background work does to it. Empty if nothing runs.
+fn background_losses(items: &[BackgroundWorkItem]) -> Vec<Loss> {
+    let name = |item: &BackgroundWorkItem| {
+        let description = item.description.as_deref().map(str::trim).filter(|text| !text.is_empty());
+        single_line_summary(description.or(item.command.as_deref()).unwrap_or("A background task"), 160)
+    };
+    let (stopped, left): (Vec<_>, Vec<_>) =
+        items.iter().filter(|item| item.is_running()).partition(|item| item.is_stoppable());
+    let mut losses: Vec<_> =
+        stopped.iter().map(|item| Loss::work(format!("“{}” will be stopped", name(item)))).collect();
+    if !losses.is_empty() {
+        losses.push(Loss::other("Stopping a task can lose unsaved data or leave files half written".to_owned()));
+    }
+    let goes_on = |item: &&BackgroundWorkItem| {
+        Loss::other(format!("“{}” cannot be stopped from here and will go on running", name(item)))
+    };
+    losses.extend(left.iter().map(goes_on));
+    losses
+}
+
+/// A question that waits for the user, or for a check of whether it has to be asked.
 pub struct LossQuestion {
     pub removal: Removal,
     pub name: String,
     pub losses: Vec<Loss>,
     /// What the user may fear to lose, but keeps.
     pub kept: Option<&'static str>,
-    /// When the daemon was asked what would be lost, until it answers.
+    /// When the check of what would be lost began, until it ends.
     pub checking: Option<Instant>,
+    /// Gets whether nothing runs in the terminal in question.
+    idle: Option<Receiver<bool>>,
+}
+
+/// Looks on a thread for processes in a terminal of this computer. Sends whether there are none.
+fn check_terminal(terminal_id: String, ctx: egui::Context) -> Option<Receiver<bool>> {
+    let (tx, idle) = crossbeam_channel::bounded(1);
+    let spawned = std::thread::Builder::new().name("paseo-terminal-check".into()).spawn(move || {
+        let _ = tx.send(terminal_is_idle(Path::new("/proc"), &terminal_id));
+        ctx.request_repaint();
+    });
+    match spawned {
+        Ok(_) => Some(idle),
+        Err(error) => {
+            log::warn!("cannot check the terminal: {error}");
+            None
+        }
+    }
 }
 
 impl LossQuestion {
@@ -135,6 +184,7 @@ impl LossQuestion {
             {
                 "Archive and delete files"
             }
+            Removal::Tab(_) if self.losses.iter().any(|loss| loss.icon == Icon::CircleStop) => "Stop and close",
             _ => self.removal.verb(),
         }
     }
@@ -155,7 +205,100 @@ impl AppState {
             losses,
             kept: None,
             checking: None,
+            idle: None,
         });
+    }
+
+    /// Closes the tab of an agent. Background work would go on unseen, so it is stopped first, after
+    /// a question.
+    pub fn ask_to_close_tab(&mut self, agent_id: &str) {
+        if self.closing_tabs.contains_key(agent_id) {
+            return;
+        }
+        let agent = self.agents.get(agent_id).map(|agent| &agent.snapshot);
+        let Some(agent) = agent.filter(|agent| agent.background_tasks() > 0) else {
+            self.close_tab(agent_id);
+            return;
+        };
+        let name = agent.display_title().to_owned();
+        let running = plural(agent.background_tasks(), "background task");
+        let features = self.features();
+        let stops = features.agent_background_work && features.agent_background_work_stop;
+        let losses = if stops {
+            Vec::new()
+        } else {
+            vec![Loss::other(format!("{running} cannot be stopped from here and will go on running"))]
+        };
+        let checking = stops.then(Instant::now);
+        let removal = Removal::Tab(agent_id.to_owned());
+        self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking, idle: None });
+        if stops {
+            self.list_background_work(agent_id);
+        }
+    }
+
+    /// Keeps what an agent runs in the background, and what the question about its tab says of it.
+    pub(crate) fn take_background_work(&mut self, agent_id: String, items: Vec<BackgroundWorkItem>) {
+        let is_it = |question: &&mut LossQuestion| matches!(&question.removal, Removal::Tab(id) if *id == agent_id);
+        if let Some(question) = self.loss_question.as_mut().filter(is_it) {
+            question.checking = None;
+            question.losses = background_losses(&items);
+            if question.losses.is_empty() {
+                self.loss_question = None;
+                self.close_tab(&agent_id);
+            }
+        }
+        self.background_work.insert(agent_id, items);
+    }
+
+    /// Leaves a tab open whose background work could not be listed, as it could not be stopped.
+    pub(crate) fn keep_unchecked_tab(&mut self, agent_id: &str, reason: &str) {
+        let waits = |question: &mut LossQuestion| {
+            question.checking.is_some() && matches!(&question.removal, Removal::Tab(id) if id == agent_id)
+        };
+        if self.loss_question.take_if(waits).is_some() {
+            self.show_toast(format!("Tab not closed, its background tasks are unknown: {reason}"));
+        }
+    }
+
+    /// Stops the background work of an agent. Its tab closes once all of it has ended.
+    fn stop_work_and_close_tab(&mut self, agent_id: String) {
+        let items = self.background_work.get(&agent_id).into_iter().flatten();
+        let stopped: Vec<_> = items.filter(|item| item.is_running() && item.is_stoppable()).cloned().collect();
+        if stopped.is_empty() {
+            self.close_tab(&agent_id);
+            return;
+        }
+        self.show_toast(format!("Stopping {}", plural(stopped.len(), "background task")));
+        for item in &stopped {
+            // The daemon refuses a second request to stop the same work.
+            if !self.stopping_work.contains(&item.id) {
+                self.stop_background_work(&agent_id, item);
+            }
+        }
+        self.closing_tabs.insert(agent_id, stopped.into_iter().map(|item| item.id).collect());
+    }
+
+    /// Takes the answer to a request to stop background work. A tab that waits for it closes with the
+    /// last of it, and stays open if some goes on.
+    pub(crate) fn take_stop(&mut self, agent_id: &str, item_id: &str, refused: Option<String>) {
+        let Some(waits) = self.closing_tabs.get_mut(agent_id) else {
+            if let Some(reason) = refused {
+                self.show_toast(format!("Not stopped: {reason}"));
+            }
+            return;
+        };
+        // Work that ends by itself before the request arrives is refused too.
+        let runs = self.background_work.get(agent_id).is_some_and(|items| items.iter().any(|item| item.id == item_id));
+        if let Some(reason) = refused.filter(|_| runs) {
+            self.closing_tabs.remove(agent_id);
+            self.show_toast(format!("Tab not closed, a background task still runs: {reason}"));
+            return;
+        }
+        waits.remove(item_id);
+        if waits.is_empty() {
+            self.close_tab(agent_id);
+        }
     }
 
     /// Archives a workspace, after a question if that stops work or deletes files.
@@ -172,7 +315,7 @@ impl AppState {
         if self.features().workspace_archive_warnings {
             let checking = Some(Instant::now());
             let ask = Ask::InspectArchive { removal: removal.clone(), workspace_ids: vec![workspace_id] };
-            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), kept: None, checking });
+            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), kept: None, checking, idle: None });
             self.ask(ask);
             return;
         }
@@ -180,7 +323,7 @@ impl AppState {
         if losses.is_empty() {
             self.archive_workspace(workspace_id, false);
         } else {
-            self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None });
+            self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None, idle: None });
         }
     }
 
@@ -210,21 +353,45 @@ impl AppState {
             losses,
             kept: Some("The project folder stays on disk."),
             checking: checks.then(Instant::now),
+            idle: None,
         });
         if checks {
             self.ask(Ask::InspectArchive { removal, workspace_ids });
         }
     }
 
-    /// Closes a terminal after a question. The daemon does not say whether anything runs in it.
-    pub fn ask_to_close_terminal(&mut self, terminal_id: String, name: String) {
+    /// Closes a terminal, after a question unless nothing runs in it. The daemon does not say, so
+    /// this is known only for terminals on this computer, and only on Linux.
+    pub fn ask_to_close_terminal(&mut self, terminal_id: String, name: String, ctx: &egui::Context) {
+        let here = cfg!(target_os = "linux") && self.sees_processes();
+        let idle = here.then(|| check_terminal(terminal_id.clone(), ctx.clone())).flatten();
         self.loss_question = Some(LossQuestion {
             removal: Removal::Terminal(terminal_id),
             name,
-            losses: vec![Loss::work("What runs in this terminal will be stopped".to_owned())],
+            losses: if idle.is_some() { Vec::new() } else { vec![Loss::terminal()] },
             kept: None,
-            checking: None,
+            checking: idle.is_some().then(Instant::now),
+            idle,
         });
+    }
+
+    /// Takes the result of the check of a terminal, and closes the terminal if nothing runs in it.
+    pub fn poll_terminal_check(&mut self) {
+        let Some(question) = &mut self.loss_question else {
+            return;
+        };
+        let idle = match question.idle.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(Ok(idle)) => idle,
+            Some(Err(TryRecvError::Disconnected)) => false,
+        };
+        question.idle = None;
+        question.checking = None;
+        if idle {
+            self.answer_loss_question(true);
+        } else {
+            question.losses.push(Loss::terminal());
+        }
     }
 
     pub(crate) fn take_inspection(
@@ -268,6 +435,7 @@ impl AppState {
         };
         match question.removal {
             Removal::Agent(agent_id) => self.archive_agent(agent_id),
+            Removal::Tab(agent_id) => self.stop_work_and_close_tab(agent_id),
             Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
             Removal::Project(project_id) => {
                 self.show_toast(format!("Removing {}", question.name));
@@ -407,6 +575,164 @@ mod tests {
         assert!(matches!(sent.try_recv(), Ok(UiCommand::Archive(ArchiveTarget::Agent(id))) if id == "busy"));
     }
 
+    /// Gives "idle" a tab and the background work `items`, of which `running` count as running.
+    fn with_background(items: Value, running: usize) -> (AppState, UnboundedReceiver<UiCommand>) {
+        let (mut state, mut sent) = state(true);
+        let features = ServerFeatures {
+            agent_background_work: true,
+            agent_background_work_stop: true,
+            ..Default::default()
+        };
+        state.connection = ConnectionState::Connected(ServerInfo { features, ..Default::default() });
+        let count = items.as_array().expect("a list").len();
+        let work = json!({ "count": count, "runningCount": running });
+        let agent = state.agents.get_mut("idle").expect("the agent");
+        agent.snapshot.background_work = Some(serde_json::from_value(work).expect("a summary"));
+        state.open_tabs = vec!["idle".into(), "busy".into()];
+        state.ask_to_close_tab("idle");
+        let asked = Ask::BackgroundWork { agent_id: "idle".into() };
+        assert!(all(&mut sent).iter().any(|command| matches!(command, UiCommand::Ask(ask) if *ask == asked)));
+        state.answer_loss_question(true);
+        assert!(state.loss_question.is_some() && is_open(&state), "nothing is known yet");
+        state.take_answer(asked, Ok(json!({ "items": items, "error": null })));
+        (state, sent)
+    }
+
+    fn is_open(state: &AppState) -> bool {
+        state.open_tabs.iter().any(|id| id == "idle") && !state.closed_tabs.contains("idle")
+    }
+
+    fn shell(id: &str) -> Value {
+        json!({ "id": id, "kind": "shell", "description": null, "command": format!("run {id}"), "canStop": true, "stopToken": id })
+    }
+
+    fn stop(id: &str) -> Ask {
+        Ask::StopBackgroundWork { agent_id: "idle".into(), item_id: id.into(), stop_token: id.into() }
+    }
+
+    fn stops(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<Ask> {
+        let stop = |command| match command {
+            UiCommand::Ask(ask @ Ask::StopBackgroundWork { .. }) => Some(ask),
+            _ => None,
+        };
+        all(sent).into_iter().filter_map(stop).collect()
+    }
+
+    const DATA_LOSS: &str = "Stopping a task can lose unsaved data or leave files half written";
+
+    #[test]
+    fn a_tab_without_background_work_closes_at_once() {
+        let (mut state, _sent) = state(true);
+        state.open_tabs = vec!["idle".into(), "busy".into()];
+        state.ask_to_close_tab("idle");
+        assert!(state.loss_question.is_none() && !is_open(&state));
+    }
+
+    #[test]
+    fn a_tab_closes_only_after_its_background_work_was_stopped() {
+        let heartbeat = json!({ "id": "heartbeat:h", "kind": "heartbeat", "description": "check", "canStop": true, "stopToken": "h" });
+        let watch = json!({ "id": "w", "kind": "monitor", "description": " watch the log " });
+        let (mut state, mut sent) = with_background(json!([shell("a"), heartbeat, watch, shell("b")]), 3);
+        let expected = [
+            "“run a” will be stopped",
+            "“run b” will be stopped",
+            DATA_LOSS,
+            "“watch the log” cannot be stopped from here and will go on running",
+        ];
+        assert_eq!(texts(&state), expected);
+        assert_eq!(state.loss_question.as_ref().map(LossQuestion::confirm_label), Some("Stop and close"));
+
+        state.answer_loss_question(true);
+        assert_eq!(stops(&mut sent), [stop("a"), stop("b")]);
+        state.ask_to_close_tab("idle");
+        assert!(state.loss_question.is_none(), "it closes already");
+        state.take_answer(stop("a"), Ok(json!({})));
+        assert!(is_open(&state), "one still runs");
+        state.take_answer(stop("b"), Ok(json!({})));
+        assert!(!is_open(&state) && state.closing_tabs.is_empty());
+    }
+
+    #[test]
+    fn a_no_leaves_the_tab_and_its_background_work() {
+        let (mut state, mut sent) = with_background(json!([shell("a")]), 1);
+        state.answer_loss_question(false);
+        assert!(state.loss_question.is_none() && is_open(&state) && stops(&mut sent).is_empty());
+    }
+
+    #[test]
+    fn a_tab_stays_if_its_background_work_goes_on() {
+        let (mut state, _sent) = with_background(json!([shell("a"), shell("b")]), 2);
+        state.answer_loss_question(true);
+        state.take_answer(stop("a"), Err("timeout".into()));
+        assert_eq!(
+            state.toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("Tab not closed, a background task still runs: timeout")
+        );
+        state.take_answer(stop("b"), Ok(json!({})));
+        assert!(is_open(&state));
+    }
+
+    #[test]
+    fn a_tab_that_waits_to_close_is_forgotten_with_its_host() {
+        let forget: [fn(&mut AppState); 2] = [AppState::clear_host_state, AppState::forget_requests];
+        for forget in forget {
+            let (mut state, _sent) = with_background(json!([shell("a")]), 1);
+            state.answer_loss_question(true);
+            assert!(state.closing_tabs.contains_key("idle"));
+            forget(&mut state);
+            assert!(state.closing_tabs.is_empty(), "its close button would do nothing");
+        }
+    }
+
+    #[test]
+    fn background_work_that_ends_by_itself_does_not_keep_the_tab() {
+        let (mut state, _sent) = with_background(json!([shell("a")]), 1);
+        state.answer_loss_question(true);
+        state.take_background_work("idle".into(), Vec::new());
+        state.take_answer(stop("a"), Err("Background work is no longer available to stop".into()));
+        assert!(!is_open(&state));
+
+        // It can also end before the user has answered.
+        let (mut state, _sent) = with_background(json!([shell("a")]), 1);
+        state.take_background_work("idle".into(), Vec::new());
+        assert!(state.loss_question.is_none() && !is_open(&state));
+    }
+
+    #[test]
+    fn the_question_about_a_tab_follows_its_background_work() {
+        let (mut state, mut sent) = with_background(json!([shell("a")]), 1);
+        let items = json!([shell("a"), shell("b")]);
+        state.take_background_work("busy".into(), Vec::new());
+        assert_eq!(texts(&state), ["“run a” will be stopped", DATA_LOSS], "that was another agent");
+        state.take_background_work("idle".into(), serde_json::from_value(items).expect("items"));
+        assert_eq!(texts(&state), ["“run a” will be stopped", "“run b” will be stopped", DATA_LOSS]);
+        state.stop_background_work("idle", &serde_json::from_value(shell("a")).expect("an item"));
+        state.answer_loss_question(true);
+        assert_eq!(stops(&mut sent), [stop("a"), stop("b")], "none is asked to stop twice");
+    }
+
+    #[test]
+    fn a_tab_stays_if_its_background_work_is_unknown() {
+        let (mut state, _sent) = with_background(json!([shell("a")]), 1);
+        state.answer_loss_question(false);
+        state.ask_to_close_tab("idle");
+        state.take_answer(Ask::BackgroundWork { agent_id: "idle".into() }, Err("no session".into()));
+        assert!(state.loss_question.is_none() && is_open(&state));
+    }
+
+    #[test]
+    fn a_daemon_that_cannot_stop_background_work_is_told_of() {
+        let (mut state, mut sent) = with_background(json!([shell("a")]), 1);
+        state.answer_loss_question(false);
+        state.background_work.clear();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        state.ask_to_close_tab("idle");
+        assert_eq!(texts(&state), ["1 background task cannot be stopped from here and will go on running"]);
+        assert_eq!(state.loss_question.as_ref().map(LossQuestion::confirm_label), Some("Close"));
+        state.answer_loss_question(true);
+        assert!(!is_open(&state) && stops(&mut sent).is_empty());
+    }
+
     #[test]
     fn a_workspace_stays_until_what_it_loses_is_agreed_to() {
         let (mut state, mut sent) = state(true);
@@ -479,10 +805,60 @@ mod tests {
     fn a_terminal_closes_after_a_yes() {
         let (mut state, mut sent) = state(true);
         for (yes, closed) in [(false, 0), (true, 1)] {
-            state.ask_to_close_terminal("t1".into(), "zsh".into());
+            state.ask_to_close_terminal("t1".into(), "zsh".into(), &egui::Context::default());
+            assert_eq!(texts(&state), ["What runs in this terminal will be stopped"], "on another computer");
             state.answer_loss_question(yes);
             assert_eq!(all(&mut sent).len(), closed);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_terminal_on_this_computer_is_asked_about_only_if_something_runs_in_it() {
+        use std::io::Write;
+        use std::time::Duration;
+        fn wait_for(mut done: impl FnMut() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "it takes too long");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let (mut state, mut sent) = state(true);
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("a name");
+        let info = ServerInfo { hostname: hostname.trim().to_owned(), ..Default::default() };
+        state.connection = ConnectionState::Connected(info);
+        let id = format!("tpui-test-{}", std::process::id());
+        let mut shell = std::process::Command::new("sh")
+            .env("PASEO_TERMINAL_ID", &id)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh starts");
+        let check = |state: &mut AppState| {
+            state.ask_to_close_terminal(id.clone(), "sh".into(), &egui::Context::default());
+            assert!(texts(state).is_empty(), "nothing is known yet");
+            state.answer_loss_question(true);
+            wait_for(|| {
+                state.poll_terminal_check();
+                state.loss_question.as_ref().is_none_or(|question| question.checking.is_none())
+            });
+        };
+        let proc = Path::new("/proc");
+        // The child is a copy of this test until it has become the shell.
+        wait_for(|| terminal_is_idle(proc, &id));
+        check(&mut state);
+        assert!(state.loss_question.is_none());
+        assert!(matches!(&all(&mut sent)[..], [UiCommand::CloseTerminal { terminal_id }] if *terminal_id == id));
+
+        let mut input = shell.stdin.take().expect("its input");
+        // `read` ends with the input, and `sleep` with it.
+        input.write_all(b"sleep 60 & read _; kill $!\n").expect("a command");
+        wait_for(|| !terminal_is_idle(proc, &id));
+        check(&mut state);
+        assert_eq!(texts(&state), ["What runs in this terminal will be stopped"]);
+        assert!(all(&mut sent).is_empty());
+        drop(input);
+        shell.wait().expect("the shell ends");
     }
 
     #[test]

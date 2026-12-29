@@ -289,8 +289,8 @@ fn connect(instance: Option<u32>) -> io::Result<UnixStream> {
 /// The files of the bundled skills, by their path in a skills directory.
 const SKILL_FILES: [(&str, &[u8]); 3] = [
     (
-        "tabbar/SKILL.md",
-        include_bytes!("../skills/tabbar/SKILL.md"),
+        "tpui-tabbar/SKILL.md",
+        include_bytes!("../skills/tpui-tabbar/SKILL.md"),
     ),
     (
         "paseo-tidy/SKILL.md",
@@ -437,11 +437,11 @@ mod tests {
             );
         }
 
-        fs::write(root.join("tabbar/SKILL.md"), "mine").unwrap();
+        fs::write(root.join("tpui-tabbar/SKILL.md"), "mine").unwrap();
         fs::remove_dir_all(root.join("paseo-tidy")).unwrap();
         let error = install_skills(&root).unwrap_err();
-        assert!(error.contains("tabbar/SKILL.md") && !error.contains("paseo-tidy"));
-        assert_eq!(fs::read(root.join("tabbar/SKILL.md")).unwrap(), b"mine");
+        assert!(error.contains("tpui-tabbar/SKILL.md") && !error.contains("paseo-tidy"));
+        assert_eq!(fs::read(root.join("tpui-tabbar/SKILL.md")).unwrap(), b"mine");
         assert!(root.join("paseo-tidy/scripts/tidy.ts").is_file());
         fs::remove_dir_all(&root).unwrap();
     }

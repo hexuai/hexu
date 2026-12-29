@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { note, warn } from "./cli.ts";
 import { fail } from "./errors.ts";
-import { bytes, read, savedConfig, SETTINGS } from "./settings.ts";
+import { bytes, cores, read, savedConfig, SETTINGS } from "./settings.ts";
 import type { Config } from "./settings.ts";
 
 const CGROUPS = "/sys/fs/cgroup";
@@ -21,9 +21,14 @@ function limitsOf(config: Config): Limits {
   return {
     memory: memory === undefined ? undefined : bytes(memory),
     swap: swap === undefined ? undefined : swap === "0" ? 0 : bytes(swap),
-    cpu: cpu === undefined ? undefined : Number(cpu),
+    cpu: cpu === undefined ? undefined : cores(cpu),
     tasks: tasks === undefined ? undefined : Number(tasks),
   };
+}
+
+/** Some systems let a user limit memory but not CPU, which must not cost the other limits. */
+function warnWithoutCpu(): void {
+  warn("this system does not let you limit cpu, so the daemon starts without that limit");
 }
 
 /** A command that runs the arguments after it within the limits. */
@@ -48,10 +53,12 @@ function systemdScope(limits: Limits): Sandbox | undefined {
   const command = ["systemd-run", ...user, "--scope", "--quiet", "--collect", "--description=Paseo daemon started by tp"];
   for (const property of properties) command.push("-p", property);
   command.push("--");
-  // Older systems accept the limit and ignore it.
-  const probe = `cat "${CGROUPS}$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max"`;
+  // Older systems accept the limits and ignore them.
+  const probe = `cd "${CGROUPS}$(sed -n 's/^0:://p' /proc/self/cgroup)" && cat memory.max && { cat cpu.max 2>/dev/null || echo max; }`;
   const result = spawnSync(command[0], [...command.slice(1), "sh", "-c", probe], { encoding: "utf8" });
-  if (result.status !== 0 || !/^(\d+|max)$/.test((result.stdout ?? "").trim())) return undefined;
+  const [memory, cpu] = (result.stdout ?? "").trim().split("\n");
+  if (result.status !== 0 || !/^(\d+|max)$/.test(memory)) return undefined;
+  if (limits.cpu !== undefined && cpu.startsWith("max")) warnWithoutCpu();
   return { name: "systemd", command };
 }
 
@@ -72,8 +79,12 @@ function cgroup(limits: Limits): Sandbox | undefined {
     mkdirSync(group);
     set("memory.max", String(limits.memory ?? "max"));
     if (limits.swap !== undefined) set("memory.swap.max", String(limits.swap));
-    if (limits.cpu !== undefined) set("cpu.max", `${Math.round(limits.cpu * 100_000)} 100000`);
     if (limits.tasks !== undefined) set("pids.max", String(limits.tasks));
+    try {
+      if (limits.cpu !== undefined) set("cpu.max", `${Math.round(limits.cpu * 100_000)} 100000`);
+    } catch {
+      warnWithoutCpu();
+    }
   } catch {
     removeEmptyGroups();
     return undefined;

@@ -59,7 +59,7 @@ const HIGH_COMBINING = [
 ];
 
 // BMP lookup table, lazy initialized during first addon loading
-let table: Uint8Array | undefined;
+let table: Uint8Array;
 
 function bisearch(ucs: number, data: number[][]): boolean {
   let min = 0;
@@ -83,8 +83,6 @@ function bisearch(ucs: number, data: number[][]): boolean {
 
 export class UnicodeV6 implements IUnicodeVersionProvider {
   public readonly version = '6';
-  // native: scriptc reads the lazily created module table only through a field.
-  private readonly _table: Uint8Array;
 
   constructor() {
     // init lookup table once
@@ -120,13 +118,12 @@ export class UnicodeV6 implements IUnicodeVersionProvider {
         table.fill(0, BMP_COMBINING[r][0], BMP_COMBINING[r][1] + 1);
       }
     }
-    this._table = table;
   }
 
   public wcwidth(num: number): UnicodeCharWidth {
     if (num < 32) return 0;
     if (num < 127) return 1;
-    if (num < 65536) return this._table[num] as UnicodeCharWidth;
+    if (num < 65536) return table[num] as UnicodeCharWidth;
     if (bisearch(num, HIGH_COMBINING)) return 0;
     if ((num >= 0x20000 && num <= 0x2fffd) || (num >= 0x30000 && num <= 0x3fffd)) return 2;
     return 1;

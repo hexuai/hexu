@@ -920,6 +920,16 @@ impl AgentPermissionRequest {
         (!questions.is_empty()).then_some(questions)
     }
 
+    /// What the button that sends [`Self::auto_approve_answer`] says. A plain allow is for this
+    /// request only; an offered action says itself how far it goes.
+    pub fn allow_label(&self) -> &str {
+        let Some(PermissionAnswer::Allow { action_id: Some(id), .. }) = self.auto_approve_answer() else {
+            return "Allow once";
+        };
+        let action = self.actions.iter().flatten().find(|action| action.id == id);
+        action.map(|action| action.label.trim()).filter(|label| !label.is_empty()).unwrap_or("Allow once")
+    }
+
     /// The approval answer for YOLO mode, or `None` for requests that ask a question or offer no
     /// allow action.
     pub fn auto_approve_answer(&self) -> Option<PermissionAnswer> {
@@ -1153,6 +1163,17 @@ pub struct BackgroundWorkItem {
     pub can_stop: bool,
     #[serde(default)]
     pub stop_token: Option<String>,
+}
+
+impl BackgroundWorkItem {
+    /// Whether it counts in [`AgentSnapshot::background_tasks`]. A heartbeat only waits for its time.
+    pub fn is_running(&self) -> bool {
+        self.kind != "heartbeat"
+    }
+
+    pub const fn is_stoppable(&self) -> bool {
+        self.can_stop && self.stop_token.is_some()
+    }
 }
 
 /// Something a plugin tells the user.
@@ -3735,6 +3756,7 @@ mod tests {
             fallback_allow.auto_approve_answer().unwrap().to_json(),
             json!({ "behavior": "allow", "selectedActionId": "ok" })
         );
+        assert_eq!([bare.allow_label(), opencode.allow_label(), plan.allow_label()], ["Allow once", "Allow once", "Implement"]);
 
         let deny_only: AgentPermissionRequest = serde_json::from_value(json!({
             "id": "p5",

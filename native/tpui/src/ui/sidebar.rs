@@ -14,6 +14,7 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
@@ -176,10 +177,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     if full_width {
         body(ui);
     } else {
-        egui::Panel::left("paseo_left_sidebar")
-            .resizable(true)
+        let id = "paseo_left_sidebar";
+        let panel = egui::Panel::left(id)
             .default_size(width)
-            .size_range(220.0..=600.0)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
@@ -188,7 +188,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                         right: 1,
                         ..egui::Margin::ZERO
                     }),
-            )
+            );
+        FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
             .show(ui, |ui| {
                 pane::show(ui, Pane::Sidebar, ui.max_rect(), |ui| {
                     body(ui);
@@ -404,7 +405,7 @@ fn attention_row(
     let bottom = slot.center().y + height * 0.19;
     paint_status_indicator(painter, Pos2::new(slot.left() + ICON_COLUMN_X, top), status, p, state.anim_time());
     let title = agent.display_title();
-    paint_truncated_text(painter, x, top, right - x, title, ui_font(Weight::Medium, 13.0), p.foreground);
+    fit::paint_text(painter, x, top, right - x, title, ui_font(Weight::Medium, 13.0), p.foreground);
     let has_percent = running && agent_progress.is_some();
     let progress = running && !has_percent && !tasks.is_empty();
     let count = if let Some(prog) = agent_progress.as_ref().filter(|_| running) {
@@ -519,16 +520,18 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     state.inbox_open = inbox;
     state.working_open = working;
-    if nav_row(
-        ui,
-        p,
-        pill,
-        density,
-        Icon::Blocks,
-        "Skills",
-        NavFigure::Count(state.skills.inventory.update_count()),
-        state.active_view == ActiveView::Skills,
-    ) {
+    if state.config.builtin_plugin_uis.use_skills()
+        && nav_row(
+            ui,
+            p,
+            pill,
+            density,
+            Icon::Blocks,
+            "Skills",
+            NavFigure::Count(state.skills.inventory.update_count()),
+            state.active_view == ActiveView::Skills,
+        )
+    {
         state.open_view(ActiveView::Skills);
     }
     let arrow = if state.tools_open { Icon::ChevronDown } else { Icon::ChevronRight };
@@ -574,22 +577,30 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     } else if state.lists_compiled("better-paseo") {
         aot_row(ui, "better-paseo", Icon::SquareKanban, "Tasks", count(not_idle));
     }
-    let active_schedules = count(state.active_schedule_count());
-    row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
-    row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
-    row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
+    if state.config.builtin_plugin_uis.use_schedules() {
+        let active_schedules = count(state.active_schedule_count());
+        row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
+    }
+    if state.config.builtin_plugin_uis.use_agent_graph() {
+        row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
+    }
+    if state.config.builtin_plugin_uis.use_agent_arena() {
+        row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
+    }
     if state.config.builtin_plugin_uis.use_spydr() {
         row(ui, Icon::GitFork, "Spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
     }
-    let resource_figure = if state.sees_processes() {
-        NavFigure::Cpu {
-            cpu: state.busy_total,
-            cores: state.processes.snapshot.cores,
-        }
-    } else {
-        count(0)
-    };
-    row(ui, Icon::Cpu, "Resources", resource_figure, ActiveView::Processes);
+    if state.config.builtin_plugin_uis.use_resources() {
+        let resource_figure = if state.sees_processes() {
+            NavFigure::Cpu {
+                cpu: state.busy_total,
+                cores: state.processes.snapshot.cores,
+            }
+        } else {
+            count(0)
+        };
+        row(ui, Icon::Cpu, "Resources", resource_figure, ActiveView::Processes);
+    }
     if state.config.builtin_plugin_uis.use_statistics() {
         row(ui, Icon::ChartColumn, "Statistics", count(0), ActiveView::Statistics);
     }
@@ -738,7 +749,7 @@ fn paint_nav_row(
         _ => {}
     }
     let left = slot.left() + TEXT_COLUMN_X;
-    paint_truncated_text(
+    fit::paint_text(
         ui.painter(),
         left,
         cy,
@@ -777,7 +788,7 @@ fn paint_row_fill(
 }
 
 fn row_action_button<'a>(icon: Icon, tooltip: &'a str, compact: bool) -> IconButton<'a> {
-    let button = IconButton::new(icon, tooltip);
+    let button = IconButton::new(icon, tooltip).strong();
     if compact { button.tiny() } else { button.small() }
 }
 
@@ -837,7 +848,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     );
 
     let filter_x = rect.right() - ROW_INSET_X - if compact { 10.0 } else { 12.0 };
-    let add_proj_center = Pos2::new(filter_x - if compact { 20.0 } else { 26.0 }, cy);
+    let add_proj_center = Pos2::new(filter_x - if compact { 20.0 } else { 24.0 }, cy);
     if row_action_button(Icon::Plus, "Add project", compact)
         .show_at(ui, p, add_proj_center, ui.scope_id().with("add_project"))
         .clicked()
@@ -1145,7 +1156,7 @@ fn apply_actions(
         state.select_agent(id);
     }
     if let Some(id) = actions.close_tab {
-        state.close_tab(&id);
+        state.ask_to_close_tab(&id);
     }
     if let Some(ws_id) = actions.new_agent_in_workspace {
         state.open_new_agent_in_workspace(Some(ws_id));
@@ -1257,7 +1268,7 @@ fn draw_row(
                 }
             }
             let tint = if hot { p.foreground } else { p.foreground_muted };
-            let label_w = paint_truncated_text(
+            let label_w = fit::paint_text(
                 ui.painter(),
                 left,
                 cy,
@@ -1273,7 +1284,7 @@ fn draw_row(
                     Icon::ChevronDown
                 };
                 let center = Pos2::new(left + label_w + 10.0, cy);
-                paint_icon(ui, chevron, center, 12.0, p.foreground_extra_muted);
+                paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
             }
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -1548,7 +1559,7 @@ fn draw_workspace_row(
     } else {
         p.foreground.lerp_to_gamma(p.foreground_muted, 0.4)
     };
-    paint_truncated_text(
+    fit::paint_text(
         ui.painter(),
         left,
         title_y,
@@ -1558,7 +1569,7 @@ fn draw_workspace_row(
         title_color,
     );
     if two_line && !meta.is_empty() {
-        paint_truncated_text(
+        fit::paint_text(
             ui.painter(),
             left,
             slot.center().y + ui_row(9.0),
@@ -1810,7 +1821,7 @@ fn draw_agent_row(
     } else {
         p.foreground.lerp_to_gamma(p.foreground_muted, 0.4)
     };
-    paint_truncated_text(
+    fit::paint_text(
         ui.painter(),
         left,
         title_y,
@@ -1820,7 +1831,7 @@ fn draw_agent_row(
         title_color,
     );
     if two_line && (waiting_for_quota || !meta.is_empty()) {
-        paint_truncated_text(
+        fit::paint_text(
             ui.painter(),
             left,
             slot.center().y + ui_row(9.0),

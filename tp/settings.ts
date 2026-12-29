@@ -1,6 +1,6 @@
 // The settings of `tp config`: limits on what the daemon and everything it starts may use.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir, totalmem } from "node:os";
+import { cpus, homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fail } from "./errors.ts";
 
@@ -13,7 +13,8 @@ const MIN_MEMORY = 256 * 1024 ** 2;
 
 type Setting = { default: string; help: string; check: (value: string) => boolean };
 
-const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || /^([1-9]\d?|100)%$/.test(value);
+const isPercent = (value: string) => /^([1-9]\d?|100)%$/.test(value);
+const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || isPercent(value);
 
 export const DAEMON_SETTINGS = {
   ugit: {
@@ -42,9 +43,9 @@ export const SETTINGS: Record<string, Setting> = {
     check: (value) => value === "none" || value === "0" || isSize(value),
   },
   cpu: {
-    default: "none",
-    help: "processor cores: 8, 2.5, or none",
-    check: (value) => value === "none" || (/^\d+(\.\d+)?$/.test(value) && Number(value) >= 0.1),
+    default: "95%",
+    help: "the total for the daemon and all it starts: 95% of all processor cores, 8 or 2.5 cores, or none",
+    check: (value) => value === "none" || isPercent(value) || (/^\d+(\.\d+)?$/.test(value) && Number(value) >= 0.1),
   },
   tasks: {
     default: "none",
@@ -116,6 +117,11 @@ export function bytes(size: string): number {
   }
   const unit = "KMGT".indexOf(size.slice(-1));
   return Math.floor(parseFloat(size) * 1024 ** (unit + 1));
+}
+
+/** Processor cores. Percentages use all cores of the computer. */
+export function cores(count: string): number {
+  return count.endsWith("%") ? (cpus().length * parseInt(count, 10)) / 100 : Number(count);
 }
 
 export function read(path: string): string | undefined {

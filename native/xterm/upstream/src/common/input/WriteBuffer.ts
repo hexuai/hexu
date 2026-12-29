@@ -6,7 +6,7 @@
 
 import { TimeoutTimer } from '../Async';
 import { Disposable, toDisposable } from '../Lifecycle';
-import { Emitter, VoidEmitter } from '../Event';
+import { Emitter } from '../Event';
 
 const enum Constants {
   /**
@@ -33,11 +33,6 @@ const enum Constants {
   WRITE_BUFFER_LENGTH_THRESHOLD = 50
 }
 
-// native: scriptc reads .length of a string | Uint8Array union only after narrowing.
-function chunkLength(data: string | Uint8Array): number {
-  return typeof data === 'string' ? data.length : data.length;
-}
-
 export class WriteBuffer extends Disposable {
   private _writeBuffer: (string | Uint8Array)[] = [];
   private _callbacks: ((() => void) | undefined)[] = [];
@@ -48,7 +43,7 @@ export class WriteBuffer extends Disposable {
   private _didUserInput = false;
 
   private readonly _innerWriteTimer = this._register(new TimeoutTimer());
-  private readonly _onWriteParsed = this._register(new VoidEmitter());
+  private readonly _onWriteParsed = this._register(new Emitter<void>());
   public readonly onWriteParsed = this._onWriteParsed.event;
 
   constructor(private _action: (data: string | Uint8Array, promiseResult?: boolean) => void | Promise<boolean>) {
@@ -121,7 +116,7 @@ export class WriteBuffer extends Disposable {
       return;
     }
     // append chunk to buffer
-    this._pendingData += chunkLength(data);
+    this._pendingData += data.length;
     this._writeBuffer.push(data);
     this._callbacks.push(undefined);
 
@@ -170,7 +165,7 @@ export class WriteBuffer extends Disposable {
       // otherwise schedule for the next event
       if (this._didUserInput) {
         this._didUserInput = false;
-        this._pendingData += chunkLength(data);
+        this._pendingData += data.length;
         this._writeBuffer.push(data);
         this._callbacks.push(callback);
         this._innerWrite();
@@ -180,7 +175,7 @@ export class WriteBuffer extends Disposable {
       this._scheduleInnerWrite();
     }
 
-    this._pendingData += chunkLength(data);
+    this._pendingData += data.length;
     this._writeBuffer.push(data);
     this._callbacks.push(callback);
   }
@@ -294,7 +289,7 @@ export class WriteBuffer extends Disposable {
       // Retire the chunk before its callback can synchronously flush the remaining queue.
       const cb = this._callbacks[this._bufferOffset];
       this._bufferOffset++;
-      this._pendingData -= chunkLength(data);
+      this._pendingData -= data.length;
       if (cb) cb();
 
       if (performance.now() - startTime >= Constants.WRITE_TIMEOUT_MS) {

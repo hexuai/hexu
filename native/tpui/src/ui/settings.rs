@@ -1132,7 +1132,7 @@ fn show_notifications_section(
                     changed |= toggle_switch(ui, p, sound, "Sound");
                 });
                 row_rule(ui, p);
-                setting_row(ui, p, "Test", "Shows one as it is set up here.", |ui| {
+                setting_row(ui, p, "Test", "Sends one with these settings.", |ui| {
                     let send = TextButton::new(ButtonKind::Secondary, "Send a notification");
                     action.test_alert |= send.show(ui, p).clicked();
                 });
@@ -1334,7 +1334,7 @@ fn show_sidebar_section(
             ui,
             p,
             "Names",
-            "Branch falls back to the title where there is none.",
+            "Branch shows the title of a workspace without one.",
             |ui| {
                 let choices = WorkspaceNames::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.workspace_names) {
@@ -1584,11 +1584,11 @@ fn show_updates_section(
         setting_row(
             ui,
             p,
-            "Restart by itself",
+            "Restart automatically",
             "Moves to a newly installed build once you pause for 3 seconds.",
             |ui| {
                 let on = &mut config.restart_on_update;
-                action.config_changed |= toggle_switch(ui, p, on, "Restart by itself");
+                action.config_changed |= toggle_switch(ui, p, on, "Restart automatically");
             },
         );
         row_rule(ui, p);

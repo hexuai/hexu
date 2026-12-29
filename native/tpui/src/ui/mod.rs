@@ -10,9 +10,11 @@ pub mod daemon_settings;
 pub mod composer;
 pub mod composer_light;
 pub mod curtain;
+pub mod disk;
 pub mod explorer;
 mod execution_timeline;
 pub mod find;
+mod fit;
 pub mod frame_stats;
 pub mod fs_stats;
 pub mod help;
@@ -167,13 +169,19 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
+    if let Some(message) = state.processes.poll_cpu_limit() {
+        state.show_toast(message);
+        had_events = true;
+        state.changes.everything();
+    }
+
     // Frames with new input defer process and plugin polling, so that it does not delay typing,
     // navigation or scrolling.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || state.fs_stats.is_active()
         || (!defer_bg
-            && (state.config.show_cpu_use || state.processes.is_active())
+            && (state.config.show_cpu_use || state.processes.is_active() || state.shows_disk_tab())
             && ctx.cumulative_pass_nr() > 0)
     {
         if state.poll_processes(&ctx) {
@@ -181,6 +189,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.changes.everything();
         }
     }
+    state.poll_worktrees(&ctx);
     if !defer_bg {
         state.poll_statistics(&ctx, true);
     }
@@ -1035,8 +1044,10 @@ fn show_tab_rail(
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
     let arenas = arena::rail(ui, state, room);
-    let browsers = browser::rail(ui, state, room - arenas.width);
-    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width);
+    let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
+    let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
+    let browsers = browser::rail(ui, state, room - arenas.width, agents_and_terminals);
+    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width, agents);
     let reserve = terminals.width + browsers.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
     let agent_right = if tabs_on_left {
@@ -1156,6 +1167,7 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
 fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
     /// Most checks are over sooner, and a dialog that goes at once would only flash.
     const PATIENCE: Duration = Duration::from_millis(300);
+    state.poll_terminal_check();
     let Some(question) = &state.loss_question else {
         return;
     };
@@ -1593,7 +1605,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             if state.active_view == ActiveView::Browser {
                 browser::close_active_tab(state);
             } else if let Some(cur) = state.selected_agent_id.clone() {
-                state.close_tab(&cur);
+                state.ask_to_close_tab(&cur);
             }
         }
         if i.consume_key(Modifiers::COMMAND, Key::B) {
@@ -3618,6 +3630,33 @@ mod tests {
     }
 
     #[test]
+    fn a_built_in_page_has_a_sidebar_row_until_it_is_turned_off() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        let has_row = |state: &mut AppState, label: &str| {
+            run_pass(&ctx, state, Vec::new());
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+            })
+        };
+        for (id, label, view) in [
+            ("tpui-skills", "Skills", ActiveView::Skills),
+            ("tpui-schedules", "Schedules", ActiveView::Schedules),
+            ("tpui-agent-graph", "Agent graph", ActiveView::AgentGraph),
+            ("tpui-agent-arena", "Agent arena", ActiveView::Arena),
+            ("tpui-resources", "Resources", ActiveView::Processes),
+        ] {
+            assert!(has_row(&mut state, label), "{label}");
+            state.active_view = view;
+            state.config.builtin_plugin_uis.set_builtin_for(id, false);
+            state.changes.everything();
+            assert!(!has_row(&mut state, label), "{label}");
+            assert_eq!(state.active_view, ActiveView::Conversation, "{label}");
+        }
+    }
+
+    #[test]
     fn sidebar_schedules_entrance_opens_standing_schedules_view() {
         let (ctx, mut state) = test_ctx_and_state();
         state.tools_open = true;
@@ -4180,6 +4219,69 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_browser_tab_is_gone_before_the_engine_answers() {
+        use crate::browser::{BrowserEvent, BrowserFrame, BrowserTabSummary};
+
+        let (ctx, mut state) = test_ctx_and_state();
+        let (events, receiver) = crossbeam_channel::unbounded();
+        state.attach_browser(None, Some(receiver));
+        let tab = |id: &str| BrowserTabSummary {
+            browser_id: id.into(),
+            url: format!("https://{id}.test/"),
+            title: format!("Page {id}"),
+            ..BrowserTabSummary::default()
+        };
+        let all = || BrowserEvent::TabsChanged(["one", "two", "three"].map(tab).into());
+        let frame = |id: &str| {
+            BrowserEvent::Frame(BrowserFrame { browser_id: id.into(), width: 1, height: 1, rgba: vec![0; 4] })
+        };
+        let open = |state: &AppState| -> Vec<String> {
+            state.browser.tabs.iter().map(|tab| tab.browser_id.clone()).collect()
+        };
+        events.send(all()).unwrap();
+        events.send(BrowserEvent::TabActivated("two".into())).unwrap();
+        events.send(frame("two")).unwrap();
+        state.open_browser_view();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(open(&state), ["one", "two", "three"]);
+
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
+        assert_eq!(open(&state), ["one", "three"]);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("three"));
+        assert!(state.browser.textures.is_empty());
+
+        // The engine was busy and still reports the tab.
+        events.send(all()).unwrap();
+        events.send(BrowserEvent::TabActivated("two".into())).unwrap();
+        events.send(frame("two")).unwrap();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(open(&state), ["one", "three"]);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("three"));
+        assert!(state.browser.textures.is_empty());
+
+        // A click in the strip closes as well, and another tab than the shown one leaves that open.
+        let (shapes, _) = shapes_and_page(&mut state, &ctx);
+        let title = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Page one" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        });
+        let pos = title.expect("the tab in the strip");
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let (button, modifiers) = (egui::PointerButton::Middle, Modifiers::NONE);
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers }]);
+        }
+        assert_eq!(open(&state), ["three"]);
+        assert_eq!(state.browser.selected_tab_id.as_deref(), Some("three"));
+
+        // Once the engine has closed them nothing is remembered.
+        events.send(BrowserEvent::TabsChanged(vec![tab("three")])).unwrap();
+        run_pass(&ctx, &mut state, Vec::new());
+        assert_eq!(open(&state), ["three"]);
+        assert!(state.browser.closing.is_empty());
+    }
+
+    #[test]
     fn close_shortcut_in_browser_preserves_the_agent_tab() {
         let (ctx, mut state) = state_with_tabs(1);
         state.select_agent("tab-0".into());
@@ -4188,6 +4290,18 @@ mod tests {
         run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
 
         assert!(state.workspace_tabs().iter().any(|id| id == "tab-0"));
+    }
+
+    #[test]
+    fn close_shortcut_asks_about_background_work() {
+        let (ctx, mut state) = state_with_tabs(1);
+        state.select_agent("tab-0".into());
+        let work = crate::protocol::BackgroundWorkSummary { count: 1, running_count: None };
+        state.agents.get_mut("tab-0").expect("the agent").snapshot.background_work = Some(work);
+
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
+
+        assert!(state.loss_question.is_some() && !state.closed_tabs.contains("tab-0"));
     }
 
     #[test]
@@ -4422,6 +4536,75 @@ mod tests {
         assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
         state.select_agent("agent-0".into());
         assert_eq!(state.split_layout.as_ref().unwrap().active_pane, panes[1]);
+    }
+
+    #[test]
+    fn a_press_of_the_mouse_shows_a_tab_before_the_release() {
+        let (ctx, mut state) = state_with_tabs(2);
+        for (id, title) in [("tab-0", "Alpha"), ("tab-1", "Beta")] {
+            state.agents.get_mut(id).unwrap().snapshot.title = Some(title.into());
+        }
+        // Tabs that glide are painted beside the place that takes the press.
+        state.config.animate_interface = false;
+        state.select_agent("agent-0".into());
+        for _ in 0..6 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let place = |state: &mut AppState, title: &str| -> Pos2 {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            let at = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(title) && t.pos.y < BAR_HEIGHT => {
+                    Some(shape.transform_after_tessellation * t.pos)
+                }
+                _ => None,
+            });
+            Pos2::new(at.expect("the tab is painted").x + 12.0, BAR_HEIGHT * 0.5)
+        };
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+
+        let beta = place(&mut state, "Beta");
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(beta)]);
+        run_pass(&ctx, &mut state, vec![button(beta, true, Modifiers::NONE)]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-1"));
+        // Selecting again would clear this.
+        state.history_cursor = Some(0);
+        run_pass(&ctx, &mut state, vec![button(beta, false, Modifiers::NONE)]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-1"));
+        assert_eq!(state.history_cursor, Some(0));
+
+        // A finger selects when it lifts, as it may scroll the tabs instead.
+        let alpha = place(&mut state, "Alpha");
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(0),
+            phase,
+            pos: alpha,
+            force: None,
+        };
+        let down = vec![
+            touch(egui::TouchPhase::Start),
+            egui::Event::PointerMoved(alpha),
+            button(alpha, true, Modifiers::NONE),
+        ];
+        run_pass(&ctx, &mut state, down);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-1"));
+        run_pass(&ctx, &mut state, vec![touch(egui::TouchPhase::End), button(alpha, false, Modifiers::NONE)]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-0"));
+
+        // Ctrl+Click takes the tab into multi-send and leaves the page alone.
+        let beta = place(&mut state, "Beta");
+        let ctrl = egui::Event::ModifiersChanged(Modifiers::COMMAND);
+        run_pass(&ctx, &mut state, vec![ctrl, egui::Event::PointerMoved(beta)]);
+        for pressed in [true, false] {
+            run_pass(&ctx, &mut state, vec![button(beta, pressed, Modifiers::COMMAND)]);
+            assert_eq!(state.selected_agent_id.as_deref(), Some("tab-0"));
+        }
+        assert!(state.broadcast.is_targeted("tab-1"));
     }
 
     #[test]

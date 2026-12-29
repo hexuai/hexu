@@ -12,7 +12,7 @@ import type { IBufferCell as IBufferCellApi } from '../../../typings/xterm';
 /**
  * CellData - represents a single Cell in the terminal buffer.
  */
-export class CellData extends AttributeData {
+export class CellData extends AttributeData implements ICellData {
   /** Helper to create CellData from CharData. */
   public static fromCharData(value: CharData): CellData {
     const obj = new CellData();

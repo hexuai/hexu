@@ -19,7 +19,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1321,6 +1321,7 @@ fn show_status_pills(
 fn show_cpu_pill(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &str) -> Option<PillAction> {
     if let Some(cpu) = state.busy_agents.get(agent_id).filter(|cpu| **cpu >= 100.0)
         && state.sees_processes()
+        && state.config.builtin_plugin_uis.use_resources()
     {
         let label = format!("{cpu:.0}% CPU");
         let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Cpu), label)], false);
@@ -1374,7 +1375,7 @@ fn show_background_work(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &s
             let height = (items.len() as f32 * ui_row(WORK_ROW_HEIGHT)).min(320.0);
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
                 for item in items {
-                    let can_stop = features.agent_background_work_stop && item.can_stop && item.stop_token.is_some();
+                    let can_stop = features.agent_background_work_stop && item.is_stoppable();
                     let stopping = state.stopping_work.contains(&item.id);
                     if show_background_item(ui, state, p, item, can_stop, stopping) {
                         action = Some(PillAction::StopBackgroundWork(item.clone()));
@@ -1606,8 +1607,8 @@ fn show_agent_settings(
     };
     let active_api = account.filter(|a| a.is_api() && agent.account == Some(a.id.as_str()));
     let active_sub = account.copied().filter(|a| !a.is_api());
+    let used = active_sub.and_then(|account| account.max_used_percent());
     let account_at = (!agent.accounts.is_empty()).then(|| {
-        let used = account.filter(|a| !a.is_api()).and_then(|a| a.max_used_percent());
         let base = account.map_or("Account", |a| a.label.as_str());
         let text = match used {
             Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}%")),
@@ -1694,7 +1695,17 @@ fn show_agent_settings(
         });
         pills.len() - 1
     });
-    let widths = fit_pills(ui, &pills);
+    let mut widths = measure_pills(ui, &pills);
+    let available = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    if let (Some(i), Some(_)) = (account_at, used) {
+        let long = format!("{} used", pills[i].text);
+        let wide = pill_text_width(ui, &long);
+        if use_wider_pill(&mut widths, i, wide, available, gap) {
+            pills[i].text = std::borrow::Cow::Owned(long);
+        }
+    }
+    shrink_to_fit(&mut widths, available, gap);
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,
@@ -1756,7 +1767,8 @@ fn show_agent_settings(
         model_style.menu_width = model_menu_width(ui, models, agent.staged);
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
-        *new_model = model_menu(ui, p, models, agent.model, agent.staged);
+        let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
+        *new_model = model_menu(ui, p, models, agent.model, agent.staged, below);
         if let Some(active) = active_sub {
             *refresh_usage |=
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
@@ -2328,6 +2340,11 @@ pub(crate) fn show_subscription_usage_card(
     refresh
 }
 
+/// The height that [`show_model_usage_submenu`] takes in the menu.
+pub(crate) fn model_usage_row_height() -> f32 {
+    MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT)
+}
+
 /// Footer row (`View usage >`) inside a model menu that opens a side popover with quota rings.
 /// Returns whether refresh was clicked.
 pub(crate) fn show_model_usage_submenu(
@@ -2515,43 +2532,46 @@ pub fn usage_tone(used_percent: f64) -> Option<Tone> {
 
 /// The text width each pill gets, zero for icon only.
 pub fn fit_pills(ui: &Ui, pills: &[Pill<'_>]) -> Vec<f32> {
-    let font = ui_font(Weight::Regular, 13.0);
-    let painter = ui.painter();
-    let mut widths: Vec<f32> = pills
-        .iter()
-        .map(|pill| {
-            let galley = crate::ui::widgets::cached_no_wrap_galley(
-                painter,
-                pill.text.as_ref(),
-                font.clone(),
-                Color32::WHITE,
-            );
-            galley.size().x.ceil() + 1.0
-        })
-        .collect();
+    let mut widths = measure_pills(ui, pills);
     shrink_to_fit(&mut widths, ui.available_width(), ui.spacing().item_spacing.x);
     widths
 }
 
-/// Drops texts from the last pill backwards until the row fits `available`, then cuts the first.
-fn shrink_to_fit(widths: &mut [f32], available: f32, gap: f32) {
-    // Side padding with the icon, and what a text adds beside its own width: a gap and a chevron.
+fn pill_text_width(ui: &Ui, text: &str) -> f32 {
+    let font = ui_font(Weight::Regular, 13.0);
+    let galley = crate::ui::widgets::cached_no_wrap_galley(ui.painter(), text, font, Color32::WHITE);
+    galley.size().x.ceil() + 1.0
+}
+
+fn measure_pills(ui: &Ui, pills: &[Pill<'_>]) -> Vec<f32> {
+    pills.iter().map(|pill| pill_text_width(ui, &pill.text)).collect()
+}
+
+fn pill_row_width(widths: &[f32], gap: f32) -> f32 {
+    // Side padding with the icon, and the extra gap and chevron when there is text.
     const ICON_ONLY: f32 = 30.0;
     const TEXT_EXTRA: f32 = 22.0;
-    let row = |widths: &[f32]| {
-        widths
-            .iter()
-            .map(|w| ICON_ONLY + if *w > 0.0 { w + TEXT_EXTRA } else { 0.0 })
-            .sum::<f32>()
-            + gap * widths.len().saturating_sub(1) as f32
-    };
+    widths.iter().map(|w| ICON_ONLY + if *w > 0.0 { w + TEXT_EXTRA } else { 0.0 }).sum::<f32>()
+        + gap * widths.len().saturating_sub(1) as f32
+}
+
+fn use_wider_pill(widths: &mut [f32], i: usize, wide: f32, available: f32, gap: f32) -> bool {
+    if pill_row_width(widths, gap) + wide - widths[i] > available {
+        return false;
+    }
+    widths[i] = wide;
+    true
+}
+
+/// Drops texts from the last pill backwards until the row fits `available`, then cuts the first.
+fn shrink_to_fit(widths: &mut [f32], available: f32, gap: f32) {
     for i in (1..widths.len()).rev() {
-        if row(widths) <= available {
+        if pill_row_width(widths, gap) <= available {
             return;
         }
         widths[i] = 0.0;
     }
-    let excess = row(widths) - available;
+    let excess = pill_row_width(widths, gap) - available;
     if excess > 0.0
         && let Some(first) = widths.first_mut()
     {
@@ -3119,6 +3139,18 @@ fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_usage_uses_the_longest_label_that_fits_the_row() {
+        let mut widths = [60.0, 40.0, 70.0];
+        assert!(!use_wider_pill(&mut widths, 2, 100.0, 350.0, 2.0));
+        assert_eq!(widths, [60.0, 40.0, 70.0]);
+        shrink_to_fit(&mut widths, 250.0, 2.0);
+        assert_eq!(widths[2], 0.0);
+        let mut widths = [60.0, 40.0, 70.0];
+        assert!(use_wider_pill(&mut widths, 2, 100.0, 360.0, 2.0));
+        assert_eq!(widths, [60.0, 40.0, 100.0]);
+    }
 
     #[test]
     fn pills_keep_their_text_when_the_row_fits() {

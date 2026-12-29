@@ -17,11 +17,10 @@ declare const process: unknown;
 // navigator.userAgent is also checked here because bundling with the process module can cause
 // issues otherwise. Note that navigator exists in Node.js 21+ but the userAgent is
 // "Node.js/<version>".
-// native: this copy only runs in scriptc binaries, which are Node.js programs; upstream detects
-// Node.js from `process.title` and `navigator.userAgent`, which Node.js answers with true.
+// native: Porffor is no browser either, but its userAgent starts with "Porffor/".
 export const isNode = true;
-const userAgent: string = 'node';
-const platform: string = 'node';
+const userAgent = (isNode) ? 'node' : navigator.userAgent;
+const platform = (isNode) ? 'node' : navigator.platform;
 
 export const isFirefox = userAgent.includes('Firefox');
 export const isChrome = userAgent.includes('Chrome');
@@ -52,5 +51,5 @@ export function getSafariVersion(): number {
 export const isMac = ['Macintosh', 'MacIntel', 'MacPPC', 'Mac68K'].includes(platform);
 export const isWindows = ['Windows', 'Win16', 'Win32', 'WinCE'].includes(platform);
 export const isLinux = platform.indexOf('Linux') >= 0;
-// When this is true, isLinux will also be true.
+// Note that when this is true, isLinux will also be true.
 export const isChromeOS = /\bCrOS\b/.test(userAgent);

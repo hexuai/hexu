@@ -1008,6 +1008,7 @@ fn window_elapsed_fraction(window: &UsageWindow, now_secs: i64) -> Option<f32> {
 fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountAction)> {
     let is_next = account.next_agent_until.is_some();
     let signed_out = account.status == "signed_out";
+    let limited = account.status == "limited" || account.limited_until.is_some();
     let mut buttons = Vec::new();
     if account.limited_until.is_some() {
         buttons.push(("Clear limit", AccountAction::ClearLimit));
@@ -1017,7 +1018,7 @@ fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountA
     }
     if is_next {
         buttons.push(("Clear next agent", AccountAction::SetNext(false)));
-    } else if !signed_out {
+    } else if !signed_out && !limited {
         buttons.push(("Use for next agent", AccountAction::SetNext(true)));
     }
     buttons
@@ -1039,6 +1040,14 @@ fn signed_out_accounts_can_clear_but_cannot_be_selected() {
         ("Make default", AccountAction::SetDefault),
         ("Clear next agent", AccountAction::SetNext(false)),
     ]);
+    account.next_agent_until = None;
+    assert_eq!(account_actions(&account), [
+        ("Clear limit", AccountAction::ClearLimit),
+        ("Make default", AccountAction::SetDefault),
+    ]);
+    account.status = "ready".into();
+    account.limited_until = None;
+    assert!(account_actions(&account).contains(&("Use for next agent", AccountAction::SetNext(true))));
 }
 
 fn account_buttons(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) -> Option<AccountAction> {
@@ -1775,9 +1784,12 @@ fn stuck_agent_card(
     let mut confirming = ui.data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
     list_card(ui, p, |ui| {
         let title = agent.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(&agent.agent_id);
-        let end = if agent.subagents.len() == 1 { "End subagent" } else { "End all" };
+        let end = match agent.subagents.len() {
+            1 => "End subagent".to_owned(),
+            count => format!("End {count} subagents"),
+        };
         let names = (title, agent.cwd.as_deref());
-        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end));
+        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end.as_str()));
         confirming |= ended;
         if open {
             action = Some(CleanupAction::Open(agent.agent_id.clone(), None));
@@ -2121,7 +2133,7 @@ mod tests {
         }
 
         state.active_view = ActiveView::Cleanup;
-        let end = find(&ctx, &mut state, "End all");
+        let end = find(&ctx, &mut state, "End 2 subagents");
         click(&ctx, &mut state, end);
         assert_eq!(state.active_view, ActiveView::Cleanup);
         find(&ctx, &mut state, "End 2 subagents?");

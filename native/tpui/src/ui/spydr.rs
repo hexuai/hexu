@@ -564,7 +564,10 @@ impl Page<'_> {
                 self.view.stage.follows = !follows;
             }
             if view.width() >= 440.0 {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                let (rule, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+                ui.painter().vline(rule.center().x, rule.y_range(), Stroke::new(1.0, p.border));
+                ui.add_space(4.0);
                 let (icon, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 paint_icon(ui, Icon::Bot, icon.center(), 15.0, p.foreground_muted);
                 lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), true)]);
@@ -1510,7 +1513,7 @@ fn model_selects(
             };
             let mut model = None;
             select(ui, p, "model", text, style, |ui| {
-                model = model_menu(ui, p, models, choice.model.as_deref(), true);
+                model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
             });
             if let Some(model) = model {
                 choice.model = model;

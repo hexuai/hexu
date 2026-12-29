@@ -130,16 +130,19 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. With a `tp` of v0.22.4-13 or older, run `tp update` twice: the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
-### Memory limit
+### Memory and CPU limits
 
-On Linux, `tp start` caps memory for the daemon, its agents, terminals and scripts at 80% of installed memory by default. At the cap the kernel kills one process in the group, usually the largest, and the rest keep running.
+On Linux, `tp start` limits the daemon, its agents, terminals and scripts, and all they start, to 80% of installed memory and 95% of all processor cores by default. The limits apply to the group as a whole. At the memory limit the kernel kills one process in the group, usually the largest, and the rest keep running. At the CPU limit the whole group slows down, including the daemon.
 
 ```
 tp config set memory 16G  # or 50%, or none
-tp config set swap 0      # also cpu 8 (cores) and tasks 4096; no limit by default
+tp config set cpu 50%     # of all cores; or 8 (cores), or none
+tp config set swap 0      # also tasks 4096; no limit by default
 tp config unset memory    # back to 80%
 tp restart                # apply and keep terminals
 ```
+
+**Resources** in TPUI has a menu that changes the CPU limit of a running daemon on the same computer at once. If `tp` started the daemon, the menu also saves the limit as `tp config set cpu` does. If the daemon runs as a systemd user service, systemd keeps the limit for that service, `tp config` does not apply, and there is no limit until you pick one.
 
 `tp config set sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
 
@@ -301,7 +304,8 @@ Launch the client to connect to the local daemon on port 6767:
 ```
 
 Use `tpui` in place of `./builds/tpui/tpui` if the binary is on your PATH. For a daemon on
-another host or port, pass its WebSocket URL to `--url`.
+another host or port, pass its WebSocket URL to `--url`. `tpui` keeps the tabs, tab groups and splits
+of each daemon and shows them again when you switch back.
 
 The **+** menu of the workspace tab bar opens a libghostty-vt terminal or an embedded browser tab.
 Terminals are shared with other Paseo clients on the same daemon, such as the mobile app: each one
@@ -316,7 +320,7 @@ The screenshots show demo data.
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
 **Install Paseo skills** to install the selected Paseo skills on the connected daemon:
 
-- [tabbar](native/tpui/skills/tabbar/SKILL.md) organizes the open tabs in groups.
+- [tpui-tabbar](native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
 - [paseo-tidy](native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
 
@@ -331,11 +335,16 @@ The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit
 **Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
 excludes finished work. When only unread results remain, **Finished** shows their count.
 **Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
+Turn off pages you do not use in **Settings → Plugins**. Schedules still run while their page is off.
 
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.
 - Right-click an agent and choose **Open beside conversation** to compare two chats.
 - In **Changes**, click a file to open its diff over the window. Esc or a click outside closes it.
+- **Disk**, beside **Changes**, lists the git worktrees of the repository with their size, when each was
+  last used and who works in it. Below are the files that agents of the workspace left in `/tmp`,
+  `.scratch`, `~/.scratch` and `~/.cache`, the largest first. Click a row to open its workspace or
+  agent. The tab needs the daemon to run on this computer.
 - Click a workspace diff line to append its location and text to the draft.
   Add feedback and repeat for other lines before sending. **Turn edits** shows patches
   recorded by tools for a single turn. The arrows switch turns.
@@ -387,7 +396,8 @@ click, and download or remove local models.
 started by agents, terminals and scripts, grouped by project and agent with Simple, Standard
 and Expert views. Other tabs list disk space per project, filesystem and SQLite storage stats,
 leftover systemd units and scratch files, the sessions and memories of agents, and what to
-clean up.
+clean up. The menu beside **Refresh** limits the CPU of the daemon and its agents
+([limits](#memory-and-cpu-limits)).
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
 
@@ -471,7 +481,8 @@ and failures take priority.
 **Agent graph** shows all agents as a galaxy around you, in 3D or 2D. Each project is a system of
 its own, and the longer an agent's history, the larger its planet. A working agent shines as a star,
 and a comet flies for every message between agents. Click an agent for its figures and whom it
-wrote to, or press Space to replay how it all grew. Agents that the graph has read are kept in
+wrote to, or press Space to replay how it all grew. The filter button shows one project without the
+others, with its own counts and time line. Agents that the graph has read are kept in
 `~/.local/state/tpui/agent-graph.db`. They stay in it when their folders are deleted or Paseo no
 longer lists them, and the 2,000 that were active last are shown.
 
@@ -494,10 +505,17 @@ Spydr off in **Settings → Plugins**.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](docs/tpui-spydr.png)
 
+Double-click the edge of the sidebar, the explorer or another side panel to fit it to the texts in
+view.
+
 Open the palette icon at the bottom of the sidebar and hover over a theme to preview it.
 Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amber buttons and ice-blue links.
 
 Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
+
+Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
+memory out of swap, so that switching stays fast while other programs need the memory. It stops doing
+so when it uses more than a sixteenth of the physical memory.
 
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone

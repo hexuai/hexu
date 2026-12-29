@@ -13,6 +13,8 @@ struct Window {
     time: f64,
     /// The texts of the last frame, and where they were.
     texts: Vec<(String, Pos2)>,
+    /// The textures of its images.
+    images: Vec<TextureId>,
     delay: Duration,
 }
 
@@ -23,7 +25,8 @@ impl Window {
         let mut state = AppState::new(url, None, theme, text, None, config);
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts: Vec::new(), delay: Duration::ZERO }
+        let (texts, images) = Default::default();
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, delay: Duration::ZERO }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -48,6 +51,7 @@ impl Window {
             _ => None,
         };
         self.texts = out.shapes.iter().filter_map(text).collect();
+        self.images = out.shapes.iter().map(|s| s.shape.texture_id()).filter(|id| *id != TextureId::default()).collect();
     }
 
     /// Paints until nothing is new to the window.
@@ -183,6 +187,40 @@ fn a_row_moves_with_the_list_without_being_painted() {
     scrolled.set(40.5);
     window.frame(Vec::new(), body);
     assert_eq!(painted.get(), 1);
+}
+
+#[test]
+fn what_moves_in_a_row_stays_visible_wherever_the_row_goes() {
+    let mut window = Window::new();
+    let (painted, scrolled) = (Cell::new(0), Cell::new(0.0));
+    // Below the view, where rows are painted ahead.
+    let start = VIEW.bottom() + MARGIN - 40.0;
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            ui.advance_cursor_after_rect(Rect::from_min_size(Pos2::ZERO, vec2(1.0, start - scrolled.get())));
+            row(ui, row_part("runs"), |ui| {
+                painted.set(painted.get() + 1);
+                let (rect, _) = ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover());
+                let write = move |painter: &Painter, _: f64| {
+                    let font = egui::FontId::default();
+                    painter.text(rect.min, egui::Align2::LEFT_TOP, "moves", font, Color32::WHITE);
+                };
+                moving(ui.painter(), rect, 0.0, write);
+                1.0
+            });
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.set(0);
+    let offset = window.ctx.global_style().spacing.item_spacing.y;
+    for by in [400.0, 550.0, 670.0] {
+        scrolled.set(by);
+        window.frame(Vec::new(), body);
+        assert_eq!(window.top_of("moves"), Some(start + offset - by), "moved by {by}");
+    }
+    assert_eq!(painted.get(), 0, "the row was kept");
 }
 
 #[test]
@@ -509,4 +547,46 @@ fn a_part_that_is_gone_is_forgotten() {
         window.frame(Vec::new(), body);
     }
     assert_eq!(kept(), 2);
+}
+
+#[test]
+fn an_image_in_a_kept_part_is_not_freed() {
+    const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>"#;
+    let mut window = Window::new();
+    egui_extras::install_image_loaders(&window.ctx);
+    let (painted, is_kept_shown, is_other_shown) = (Cell::new(0), Cell::new(true), Cell::new(false));
+    let icon = |ui: &Ui, size: f32| {
+        let image = egui::Image::from_bytes("bytes://project.svg", ICON);
+        image.paint_at(ui, Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(size)));
+    };
+    let body = |ui: &mut Ui| {
+        if is_kept_shown.get() {
+            show(ui, Pane::Sidebar, VIEW, |ui| {
+                painted.set(painted.get() + 1);
+                icon(ui, 14.0);
+                0.0
+            });
+        }
+        if is_other_shown.get() {
+            icon(ui, 16.0);
+        }
+    };
+    let is_there = |window: &Window, id: TextureId| window.ctx.tex_manager().read().meta(id).is_some();
+    window.settle(body);
+    let [small] = window.images[..] else { panic!("one image is shown: {:?}", window.images) };
+
+    // egui frees each size of an SVG that nothing asked for in the last frames, once there are several.
+    is_other_shown.set(true);
+    painted.set(0);
+    for _ in 0..2 {
+        window.settle(body);
+    }
+    assert_eq!((painted.get(), window.images.len()), (0, 2));
+    assert!(window.images.contains(&small) && is_there(&window, small), "the kept part shows a texture that is gone");
+
+    is_kept_shown.set(false);
+    for _ in 0..2 * SWEEP {
+        window.frame(Vec::new(), body);
+    }
+    assert!(!is_there(&window, small), "a part that is gone still holds its texture");
 }

@@ -22,6 +22,7 @@ use crate::ui::better_paseo::{
 use crate::ui::composer::SIDE_MARGIN;
 use crate::ui::execution_timeline;
 use crate::ui::find;
+use crate::ui::fit;
 use crate::ui::question::{short_title, show_question};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
@@ -2797,7 +2798,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         (true, false) => Icon::ChevronRight,
         (true, true) => Icon::ChevronDown,
     };
-    let mark_tint = if hovered { p.foreground } else { p.foreground_extra_muted };
+    let mark_tint = if hovered { p.foreground } else { p.foreground_muted };
     paint_icon(ui, mark_icon, mark, 14.0, mark_tint);
 
     let mut right = mark.x - 16.0;
@@ -4009,6 +4010,11 @@ fn show_diff_line(ui: &mut Ui, sign: char, text: &str, style: DetailStyle<'_>) {
     let indent = if sign == '@' { 0.0 } else { sign_width };
     let mut column = ui.available_width();
     let width = if style.wrap { column - 24.0 - indent } else { f32::INFINITY };
+    let first_line = ui.available_rect_before_wrap();
+    let first_line = style.band(ui, first_line.with_max_y(first_line.top() + style.code_font_size));
+    if ui.is_rect_visible(first_line) {
+        fit::lacks(ui.painter(), |width| width(text, &mono) + 24.0 + indent - first_line.width());
+    }
     let galley = wrapped_galley(ui, text, mono.clone(), color, width);
     column = column.max(galley.size().x + 24.0 + indent);
     let height = galley.size().y;
@@ -4279,7 +4285,7 @@ impl Choice<'_> {
 fn choices(request: &AgentPermissionRequest) -> Vec<Choice<'_>> {
     let Some(actions) = request.actions.as_deref().filter(|actions| !actions.is_empty()) else {
         let plain = |kind, label, behavior| Choice { kind, label, behavior, action_id: None };
-        return vec![plain(ButtonKind::Primary, "Allow", "allow"), plain(ButtonKind::Danger, "Deny", "deny")];
+        return vec![plain(ButtonKind::Primary, "Allow once", "allow"), plain(ButtonKind::Danger, "Deny", "deny")];
     };
     ordered_actions(actions)
         .into_iter()

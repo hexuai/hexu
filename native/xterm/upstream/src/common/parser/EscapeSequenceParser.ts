@@ -101,14 +101,14 @@ export const VT500_TRANSITION_TABLE = (function (): TransitionTable {
 
   // range macro for byte
   const BYTE_VALUES = 256;
-  const blueprint = Array.from({ length: BYTE_VALUES }, (unused: unknown, i: number) => i);
+  const blueprint = Array.apply(null, Array(BYTE_VALUES)).map((unused: any, i: number) => i);
   const r = (start: number, end: number): number[] => blueprint.slice(start, end);
 
   // Default definitions.
   const PRINTABLES = r(0x20, 0x7f); // 0x20 (SP) included, 0x7F (DEL) excluded
   const EXECUTABLES = r(0x00, 0x18);
   EXECUTABLES.push(0x19);
-  EXECUTABLES.push(...r(0x1c, 0x20));
+  EXECUTABLES.push.apply(EXECUTABLES, r(0x1c, 0x20));
 
   const states: number[] = r(ParserState.GROUND, ParserState.STATE_LENGTH);
 
@@ -254,16 +254,12 @@ export const VT500_TRANSITION_TABLE = (function (): TransitionTable {
  * This parser follows the assumptions of the vt100.net parser with these restrictions:
  * - only one prefix byte is allowed as first parameter byte, byte range 0x3c .. 0x3f
  * - max. two intermediates are respected, byte range 0x20 .. 0x2f
- * This is not in line with ECMA-48 which does not limit either of those.
+ * Note that this is not in line with ECMA-48 which does not limit either of those.
  * Furthermore ECMA-48 allows the prefix byte range at any param byte position. Currently
  * there are no known sequences that follow the broader definition of the specification.
  *
  * TODO: implement error recovery hook via error handler return values
  */
-// Read-only stand-ins for an absent handler list (Map.get returns undefined).
-const NO_CSI_HANDLERS: CsiHandlerType[] = [];
-const NO_ESC_HANDLERS: EscHandlerType[] = [];
-
 export class EscapeSequenceParser extends Disposable implements IEscapeSequenceParser {
   public initialState: number;
   public currentState: number;
@@ -275,7 +271,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
 
   // handler lookup containers
   protected _printHandler: PrintHandlerType;
-  protected _executeHandlers: Map<number, ExecuteHandlerType>;
+  protected _executeHandlers: { [flag: number]: ExecuteHandlerType };
   // fast path for EXE bytes < 0x18
   protected _executeHandlersArr: (ExecuteHandlerType | undefined)[];
   protected _csiHandlers: IHandlerCollection<CsiHandlerType>;
@@ -320,15 +316,15 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
     this._escHandlerFb = (ident: number): void => { };
     this._errorHandlerFb = (state: IParsingState): IParsingState => state;
     this._printHandler = this._printHandlerFb;
-    this._executeHandlers = new Map();
-    this._executeHandlersArr = new Array<ExecuteHandlerType | undefined>(0x18).fill(undefined);
-    this._csiHandlers = new Map();
-    this._escHandlers = new Map();
+    this._executeHandlers = Object.create(null);
+    this._executeHandlersArr = new Array(0x18).fill(undefined);
+    this._csiHandlers = Object.create(null);
+    this._escHandlers = Object.create(null);
     this._register(toDisposable(() => {
-      this._csiHandlers = new Map();
-      this._executeHandlers = new Map();
-      this._executeHandlersArr = new Array<ExecuteHandlerType | undefined>(0x18).fill(undefined);
-      this._escHandlers = new Map();
+      this._csiHandlers = Object.create(null);
+      this._executeHandlers = Object.create(null);
+      this._executeHandlersArr = new Array(0x18).fill(undefined);
+      this._escHandlers = Object.create(null);
     }));
     this._oscParser = this._register(new OscParser());
     this._dcsParser = this._register(new DcsParser());
@@ -394,11 +390,8 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
 
   public registerEscHandler(id: IFunctionIdentifier, handler: EscHandlerType): IDisposable {
     const ident = this._identifier(id, [0x30, 0x7e]);
-    let handlerList = this._escHandlers.get(ident);
-    if (!handlerList) {
-      handlerList = [];
-      this._escHandlers.set(ident, handlerList);
-    }
+    this._escHandlers[ident] ??= [];
+    const handlerList = this._escHandlers[ident];
     handlerList.push(handler);
     return {
       dispose: () => {
@@ -410,7 +403,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
     };
   }
   public clearEscHandler(id: IFunctionIdentifier): void {
-    this._escHandlers.delete(this._identifier(id, [0x30, 0x7e]));
+    if (this._escHandlers[this._identifier(id, [0x30, 0x7e])]) delete this._escHandlers[this._identifier(id, [0x30, 0x7e])];
   }
   public setEscHandlerFallback(handler: EscFallbackHandlerType): void {
     this._escHandlerFb = handler;
@@ -418,12 +411,12 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
 
   public setExecuteHandler(flag: string, handler: ExecuteHandlerType): void {
     const code = flag.charCodeAt(0);
-    this._executeHandlers.set(code, handler);
+    this._executeHandlers[code] = handler;
     if (code < 0x18) this._executeHandlersArr[code] = handler;
   }
   public clearExecuteHandler(flag: string): void {
     const code = flag.charCodeAt(0);
-    this._executeHandlers.delete(code);
+    if (this._executeHandlers[code]) delete this._executeHandlers[code];
     if (code < 0x18) this._executeHandlersArr[code] = undefined;
   }
   public setExecuteHandlerFallback(handler: ExecuteFallbackHandlerType): void {
@@ -432,11 +425,8 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
 
   public registerCsiHandler(id: IFunctionIdentifier, handler: CsiHandlerType): IDisposable {
     const ident = this._identifier(id);
-    let handlerList = this._csiHandlers.get(ident);
-    if (!handlerList) {
-      handlerList = [];
-      this._csiHandlers.set(ident, handlerList);
-    }
+    this._csiHandlers[ident] ??= [];
+    const handlerList = this._csiHandlers[ident];
     handlerList.push(handler);
     return {
       dispose: () => {
@@ -448,7 +438,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
     };
   }
   public clearCsiHandler(id: IFunctionIdentifier): void {
-    this._csiHandlers.delete(this._identifier(id));
+    if (this._csiHandlers[this._identifier(id)]) delete this._csiHandlers[this._identifier(id)];
   }
   public setCsiHandlerFallback(callback: (ident: number, params: IParams) => void): void {
     this._csiHandlerFb = callback;
@@ -724,7 +714,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
           } else if (ch === 0x3a) {
             this._params.addSubParam(-1);
           } else if (ch >= 0x40 && ch <= 0x7e) {
-            const handlers = this._csiHandlers.get(this._collect << 8 | ch) ?? NO_CSI_HANDLERS;
+            const handlers = this._csiHandlers[this._collect << 8 | ch];
             let j = handlers ? handlers.length - 1 : -1;
             for (; j >= 0; j--) {
               handlerResult = handlers[j](this._params);
@@ -780,8 +770,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
           i = c - 1;
           break;
         case ParserAction.EXECUTE:
-          const executeHandler = this._executeHandlers.get(code);
-          if (executeHandler) executeHandler();
+          if (this._executeHandlers[code]) this._executeHandlers[code]();
           else this._executeHandlerFb(code);
           this.precedingJoinState = 0;
           break;
@@ -802,7 +791,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
           break;
         case ParserAction.CSI_DISPATCH:
           // Trigger CSI Handler
-          const handlers = this._csiHandlers.get(this._collect << 8 | code) ?? NO_CSI_HANDLERS;
+          const handlers = this._csiHandlers[this._collect << 8 | code];
           let j = handlers ? handlers.length - 1 : -1;
           for (; j >= 0; j--) {
             // true means success and to stop bubbling
@@ -841,7 +830,7 @@ export class EscapeSequenceParser extends Disposable implements IEscapeSequenceP
           this._collect |= code;
           break;
         case ParserAction.ESC_DISPATCH:
-          const handlersEsc = this._escHandlers.get(this._collect << 8 | code) ?? NO_ESC_HANDLERS;
+          const handlersEsc = this._escHandlers[this._collect << 8 | code];
           let jj = handlersEsc ? handlersEsc.length - 1 : -1;
           for (; jj >= 0; jj--) {
             // true means success and to stop bubbling

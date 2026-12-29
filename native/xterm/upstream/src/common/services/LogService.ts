@@ -5,7 +5,6 @@
 
 import { Disposable } from '../Lifecycle';
 import { ILogService, IOptionsService, LogLevelEnum } from './Services';
-import type { ILogger } from '../../../typings/xterm';
 
 type LogType = (message?: any, ...optionalParams: any[]) => void;
 
@@ -32,12 +31,6 @@ const optionsKeyToLogLevel: { [key: string]: LogLevelEnum } = {
 
 const LOG_PREFIX = 'xterm.js: ';
 
-function loggerMethod(logger: ILogger | null, level: 'trace' | 'debug' | 'info' | 'warn' | 'error'): LogType | undefined {
-  if (!logger) return undefined;
-  const method: LogType = (message?: any, ...optionalParams: any[]) => logger[level](message, ...optionalParams);
-  return method;
-}
-
 export class LogService extends Disposable implements ILogService {
   public serviceBrand: any;
 
@@ -45,7 +38,7 @@ export class LogService extends Disposable implements ILogService {
   public get logLevel(): LogLevelEnum { return this._logLevel; }
 
   constructor(
-    private readonly _optionsService: IOptionsService
+    @IOptionsService private readonly _optionsService: IOptionsService
   ) {
     super();
     this._updateLogLevel();
@@ -66,37 +59,36 @@ export class LogService extends Disposable implements ILogService {
 
   private _log(type: LogType, message: string, optionalParams: any[]): void {
     this._evalLazyOptionalParams(optionalParams);
-    // native: direct calls instead of .call and .bind; Node console methods are bound.
-    type((this._optionsService.options.logger ? '' : LOG_PREFIX) + message, ...optionalParams);
+    type.call(console, (this._optionsService.options.logger ? '' : LOG_PREFIX) + message, ...optionalParams);
   }
 
   public trace(message: string, ...optionalParams: any[]): void {
     if (this._logLevel <= LogLevelEnum.TRACE) {
-      this._log(loggerMethod(this._optionsService.options.logger, 'trace') ?? console.log, message, optionalParams);
+      this._log(this._optionsService.options.logger?.trace.bind(this._optionsService.options.logger) ?? console.log, message, optionalParams);
     }
   }
 
   public debug(message: string, ...optionalParams: any[]): void {
     if (this._logLevel <= LogLevelEnum.DEBUG) {
-      this._log(loggerMethod(this._optionsService.options.logger, 'debug') ?? console.log, message, optionalParams);
+      this._log(this._optionsService.options.logger?.debug.bind(this._optionsService.options.logger) ?? console.log, message, optionalParams);
     }
   }
 
   public info(message: string, ...optionalParams: any[]): void {
     if (this._logLevel <= LogLevelEnum.INFO) {
-      this._log(loggerMethod(this._optionsService.options.logger, 'info') ?? console.info, message, optionalParams);
+      this._log(this._optionsService.options.logger?.info.bind(this._optionsService.options.logger) ?? console.info, message, optionalParams);
     }
   }
 
   public warn(message: string, ...optionalParams: any[]): void {
     if (this._logLevel <= LogLevelEnum.WARN) {
-      this._log(loggerMethod(this._optionsService.options.logger, 'warn') ?? console.warn, message, optionalParams);
+      this._log(this._optionsService.options.logger?.warn.bind(this._optionsService.options.logger) ?? console.warn, message, optionalParams);
     }
   }
 
   public error(message: string, ...optionalParams: any[]): void {
     if (this._logLevel <= LogLevelEnum.ERROR) {
-      this._log(loggerMethod(this._optionsService.options.logger, 'error') ?? console.error, message, optionalParams);
+      this._log(this._optionsService.options.logger?.error.bind(this._optionsService.options.logger) ?? console.error, message, optionalParams);
     }
   }
 }

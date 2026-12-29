@@ -1635,7 +1635,8 @@ fn show_request(ui: &mut Ui, state: &mut AppState, screen: Rect, counter: Rect, 
                     dialog_buttons(ui, |ui| {
                         let p = &state.palette;
                         if can_answer {
-                            allow = TextButton::new(ButtonKind::Primary, "Allow (Y)").show(ui, p).clicked();
+                            let label = format!("{} (Y)", request.allow_label());
+                            allow = TextButton::new(ButtonKind::Primary, &label).show(ui, p).clicked();
                             deny = TextButton::new(ButtonKind::Secondary, "Deny (N)").show(ui, p).clicked();
                         } else {
                             open = TextButton::new(ButtonKind::Primary, "Answer (Enter)").show(ui, p).clicked();

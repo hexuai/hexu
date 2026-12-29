@@ -13,7 +13,7 @@ import { LimitedStringBuilder } from '../StringBuilder';
 const EMPTY_HANDLERS: IDcsHandler[] = [];
 
 export class DcsParser implements IDcsParser {
-  private _handlers: IHandlerCollection<IDcsHandler> = new Map();
+  private _handlers: IHandlerCollection<IDcsHandler> = Object.create(null);
   private _active: IDcsHandler[] = EMPTY_HANDLERS;
   private _ident: number = 0;
   private _handlerFb: DcsFallbackHandlerType = () => { };
@@ -24,17 +24,14 @@ export class DcsParser implements IDcsParser {
   };
 
   public dispose(): void {
-    this._handlers = new Map();
+    this._handlers = Object.create(null);
     this._handlerFb = () => { };
     this._active = EMPTY_HANDLERS;
   }
 
   public registerHandler(ident: number, handler: IDcsHandler): IDisposable {
-    let handlerList = this._handlers.get(ident);
-    if (!handlerList) {
-      handlerList = [];
-      this._handlers.set(ident, handlerList);
-    }
+    this._handlers[ident] ??= [];
+    const handlerList = this._handlers[ident];
     handlerList.push(handler);
     return {
       dispose: () => {
@@ -47,7 +44,7 @@ export class DcsParser implements IDcsParser {
   }
 
   public clearHandler(ident: number): void {
-    this._handlers.delete(ident);
+    if (this._handlers[ident]) delete this._handlers[ident];
   }
 
   public setHandlerFallback(handler: DcsFallbackHandlerType): void {
@@ -70,7 +67,7 @@ export class DcsParser implements IDcsParser {
     // always reset leftover handlers
     this.reset();
     this._ident = ident;
-    this._active = this._handlers.get(ident) || EMPTY_HANDLERS;
+    this._active = this._handlers[ident] || EMPTY_HANDLERS;
     if (!this._active.length) {
       this._handlerFb(this._ident, 'HOOK', params);
     } else {

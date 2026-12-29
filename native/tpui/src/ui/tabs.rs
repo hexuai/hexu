@@ -16,6 +16,7 @@ use crate::state::{
 use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::paint_fade;
 use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
@@ -27,8 +28,8 @@ use crate::ui::widgets::{
 };
 use egui::emath::TSTransform;
 use egui::{
-    Align2, Color32, CornerRadius, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    Align2, Color32, CornerRadius, Id, LayerId, Order, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
@@ -274,6 +275,7 @@ fn show_left_header(ui: &mut Ui, state: &AppState, p: &Palette, count: usize) {
         let label = workspace_label(workspace);
         let left = title.right() + 8.0;
         let room = (count.left() - 8.0 - left).max(0.0);
+        fit::lacks(painter, |width| width(&label, &font) - room);
         let name = truncated_galley(painter, &label, font, p.foreground_muted, room);
         let cut = name.elided;
         painter.galley(Pos2::new(left, title.top()), name, p.foreground_muted);
@@ -291,12 +293,12 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     let margin = egui::Margin { right: 0, ..egui::Margin::same(LEFT_TABS_MARGIN as i8) };
     let mut hovered_collapsed_group: Option<String> = None;
 
-    egui::Panel::left("paseo_left_tabs")
-        .resizable(true)
+    let id = "paseo_left_tabs";
+    let panel = egui::Panel::left(id)
         .default_size(240.0)
-        .size_range(160.0..=440.0)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(margin))
+        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(margin));
+    FitPanel { id, panel, widths: Rangef::new(160.0, 440.0) }
         .show(ui, |ui| {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
@@ -602,6 +604,26 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     apply_action(ui, state, action);
 }
 
+/// The room in which every open tab shows its whole title.
+pub fn whole_width(ui: &Ui, state: &AppState, p: &Palette) -> f32 {
+    let mut width = 0.0;
+    for entry in state.tab_groups.ordered_strip(&state.displayed_workspace_tabs()) {
+        match entry {
+            StripEntry::Tab(id) => width += tab_width(ui, state, &id) + GAP,
+            StripEntry::Group { group_id, members } => {
+                let Some(group) = state.tab_groups.get(&group_id) else {
+                    continue;
+                };
+                width += measure_group_chip(ui, p, group, members.len()) + GAP;
+                if !group.collapsed {
+                    width += members.iter().map(|id| tab_width(ui, state, id) + GAP).sum::<f32>();
+                }
+            }
+        }
+    }
+    width
+}
+
 /// Draws the open tabs within `span` and returns the right edge of what it took. A wheel anywhere
 /// over `bar` scrolls them.
 pub fn show_tabs(
@@ -629,20 +651,14 @@ pub fn show_tabs(
     let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
 
     // Flatten visible slots so group chips keep their exact width and visible tabs share the rest.
-    let font = ui_font(Weight::Regular, 13.0);
     let mut slots: Vec<StripSlot> = Vec::with_capacity(raw_tabs.len() + state.tab_groups.groups.len());
     let mut tab_widths: Vec<f32> = Vec::with_capacity(raw_tabs.len());
     let mut chip_total_w = 0.0f32;
     for entry in &entries {
         match entry {
             StripEntry::Tab(id) => {
-                let title = state.agents[id].snapshot.display_title();
-                let text = cached_no_wrap_galley(ui.painter(), title, font.clone(), p.foreground);
-                let w = (MARK_W + text.size().x + tab_trailing_width(state, id))
-                    .ceil()
-                    .min(ui_row(WIDEST));
                 let tab_idx = tab_widths.len();
-                tab_widths.push(w);
+                tab_widths.push(tab_width(ui, state, id));
                 slots.push(StripSlot::Tab {
                     id: id.clone(),
                     group_id: None,
@@ -666,14 +682,8 @@ pub fn show_tabs(
                 });
                 if !collapsed {
                     for id in members {
-                        let title = state.agents[id].snapshot.display_title();
-                        let text =
-                            cached_no_wrap_galley(ui.painter(), title, font.clone(), p.foreground);
-                        let w = (MARK_W + text.size().x + tab_trailing_width(state, id))
-                            .ceil()
-                            .min(ui_row(WIDEST));
                         let tab_idx = tab_widths.len();
-                        tab_widths.push(w);
+                        tab_widths.push(tab_width(ui, state, id));
                         slots.push(StripSlot::Tab {
                             id: id.clone(),
                             group_id: Some(group_id.clone()),
@@ -2134,7 +2144,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         }
         Some(Action::CloseOthers(id)) => state.close_other_tabs(&id),
         Some(Action::CloseRight(id)) => state.close_tabs_to_right(&id),
-        Some(Action::Close(id)) => state.close_tab(&id),
+        Some(Action::Close(id)) => state.ask_to_close_tab(&id),
         Some(Action::Select(id)) => state.select_agent(id),
         Some(Action::TogglePin(id)) => {
             state.tab_groups.toggle_pin(&id);
@@ -2278,7 +2288,7 @@ fn show_group_chip(
     };
     ui.painter().circle_filled(Pos2::new(dot_x, cy), 3.5, color);
     if !label.is_empty() {
-        paint_truncated_text(
+        fit::paint_text(
             ui.painter(),
             pill_rect.left() + 20.0,
             cy,
@@ -2636,10 +2646,10 @@ fn left_tab_height(has_place: bool) -> f32 {
 fn paint_title(painter: &egui::Painter, p: &Palette, at: Pos2, width: f32, title: &str, place: Option<&str>, color: Color32) {
     let apart = if place.is_some() { ui_row(8.0) } else { 0.0 };
     let font = ui_font(Weight::Regular, 13.0);
-    paint_truncated_text(painter, at.x, at.y - apart, width, title, font, color);
+    fit::paint_text(painter, at.x, at.y - apart, width, title, font, color);
     if let Some(place) = place {
         let font = ui_font(Weight::Regular, 11.0);
-        paint_truncated_text(painter, at.x, at.y + apart, width, place, font, p.foreground_muted);
+        fit::paint_text(painter, at.x, at.y + apart, width, place, font, p.foreground_muted);
     }
 }
 
@@ -2661,6 +2671,12 @@ pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
     ui.painter().rect_filled(solid, radius, fill);
 }
 
+fn tab_width(ui: &Ui, state: &AppState, id: &str) -> f32 {
+    let title = state.agents[id].snapshot.display_title();
+    let text = cached_no_wrap_galley(ui.painter(), title, ui_font(Weight::Regular, 13.0), Color32::PLACEHOLDER);
+    (MARK_W + text.size().x + tab_trailing_width(state, id)).ceil().min(ui_row(WIDEST))
+}
+
 fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
     let pin = if state.tab_groups.is_pinned(id) { PIN_W } else { 0.0 };
     let background = if state.agents[id].snapshot.background_tasks() > 0 {
@@ -2675,6 +2691,11 @@ fn paint_background_badge(ctx: &egui::Context, painter: &egui::Painter, p: &Pale
     let badge = Rect::from_center_size(center, Vec2::splat(20.0));
     painter.rect_filled(badge, CornerRadius::same(5), p.dot_running.gamma_multiply(0.18));
     paint_icon_at(ctx, painter, Icon::SquareTerminal, center, 15.0, p.dot_running);
+}
+
+/// Holds the tab that the last press of the mouse selected, whose release has nothing left to do.
+fn selected_by_press() -> Id {
+    Id::unique("tab_selected_by_press")
 }
 
 fn show_tab(
@@ -2707,6 +2728,12 @@ fn show_tab(
                 (pos.y - rect.top()).clamp(0.0, height),
             ),
         );
+        // A finger may be about to scroll, and Ctrl+Click is for multi-send. Both wait for the release.
+        let selects = ui.input(|i| !i.any_touches() && !i.modifiers.command);
+        if selects {
+            action = Some(Action::Select(id.to_owned()));
+        }
+        ui.data_mut(|data| data.insert_temp(selected_by_press(), selects.then(|| id.to_owned())));
     }
     let reveal_pin = ui.data_mut(|data| {
         let key = Id::unique("reveal_pinned_tab");
@@ -2821,10 +2848,11 @@ fn show_tab(
     if resp.middle_clicked() {
         action = Some(Action::Close(id.to_owned()));
     } else if resp.clicked() && action.is_none() && !tab_drag::is_active(ui.ctx()) {
-        let ctrl = ui.input(|i| i.modifiers.command);
+        let (ctrl, released) = ui.input(|i| (i.modifiers.command, i.pointer.primary_released()));
+        let pressed = ui.data_mut(|data| data.remove_temp::<Option<String>>(selected_by_press())).flatten();
         if ctrl {
             action = Some(Action::ToggleBroadcast(id.to_owned()));
-        } else {
+        } else if !released || pressed.as_deref() != Some(id) {
             action = Some(Action::Select(id.to_owned()));
         }
     }
@@ -3179,19 +3207,24 @@ mod tests {
 
     /// The shapes of the tabs on the left once they are at rest, with the pointer at `pointer`.
     fn left_tabs(ctx: &egui::Context, state: &mut AppState, pointer: Pos2) -> Vec<egui::Shape> {
-        let mut shapes = Vec::new();
-        for frame in 0..60 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 400.0))),
-                time: Some(ctx.input(|i| i.time) + 0.05),
-                events: if frame == 0 { vec![egui::Event::PointerMoved(pointer)] } else { Vec::new() },
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| show_left_tabs(ui, state));
-            out.textures_delta.clear();
-            shapes = out.shapes.into_iter().map(|clipped| clipped.shape).collect();
+        let mut shapes = left_tabs_after(ctx, state, vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 1..60 {
+            shapes = left_tabs_after(ctx, state, Vec::new());
         }
         shapes
+    }
+
+    /// The shapes of the tabs on the left in the frame that gets `events`.
+    fn left_tabs_after(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> Vec<egui::Shape> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 400.0))),
+            time: Some(ctx.input(|i| i.time) + 0.05),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show_left_tabs(ui, state));
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|clipped| clipped.shape).collect()
     }
 
     fn texts(shapes: &[egui::Shape]) -> Vec<&str> {
@@ -3221,6 +3254,40 @@ mod tests {
             texts(&shapes),
             ["Open tabs", "2", "main task 0", "App", "fix-login task 0", "fix-login · App"]
         );
+    }
+
+    #[test]
+    fn a_tab_with_background_work_asks_before_a_click_closes_it() {
+        use egui::PointerButton::{Middle, Primary};
+        let (ctx, mut state) = state_with_workspaces(1);
+        let id = "ws-main-0";
+        let shapes = left_tabs(&ctx, &mut state, Pos2::new(900.0, 300.0));
+        let tab = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Rect(shape) if shape.rect.width() > 100.0 && shape.rect.height() == LEFT_TAB_HEIGHT => Some(shape.rect),
+            _ => None,
+        });
+        let tab = tab.expect("the selected tab");
+        let cross = Pos2::new(tab.right() - 14.0, tab.center().y);
+        let click = |state: &mut AppState, pos, button| {
+            left_tabs(&ctx, state, pos);
+            for pressed in [true, false] {
+                let event = egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+                left_tabs_after(&ctx, state, vec![event]);
+            }
+        };
+        let work = crate::protocol::BackgroundWorkSummary { count: 1, running_count: None };
+        for (pos, button) in [(tab.center(), Middle), (cross, Primary)] {
+            state.agents.get_mut(id).expect("the agent").snapshot.background_work = Some(work);
+            click(&mut state, pos, button);
+            let asked = state.loss_question.take().map(|question| question.removal);
+            assert_eq!(asked, Some(crate::loss::Removal::Tab(id.into())), "{button:?}");
+            assert!(!state.closed_tabs.contains(id));
+
+            state.agents.get_mut(id).expect("the agent").snapshot.background_work = None;
+            click(&mut state, pos, button);
+            assert!(state.loss_question.is_none() && state.closed_tabs.contains(id), "{button:?}");
+            state.select_agent(id.into());
+        }
     }
 
     #[test]
