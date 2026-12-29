@@ -78,6 +78,8 @@ TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on
      ```
 3. **Verify:** `tp doctor && tp status && paseo --version`.
 
+The [setup wizard](#setup-wizard) of `tpui` does step 2 for you once `tp` is installed.
+
 Test side by side first with `tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`), restore your previous `paseo` link, and restart it on `~/.paseo`.
 
 ### Commands
@@ -267,6 +269,26 @@ Launch the client to connect to the local daemon on port 6767:
 Use `tpui` in place of `./builds/tpui/tpui` if the binary is on your PATH. For a daemon on
 another host or port, pass its WebSocket URL to `--url`. `tpui` keeps the tabs, tab groups and splits
 of each daemon and shows them again when you switch back.
+
+#### Setup wizard
+
+The wizard shows on the first start and behind **Settings → Setup wizard**. While you choose a theme,
+spacing, sidebar and alerts, a small window beside the options shows what they change. **Enable
+dictation** picks the speech model for your language and computer and downloads it. **Show advanced
+settings** has the provider, model and device.
+
+If this computer has data of Paseo, the wizard compares its daemon with TurboPaseo's and lets you
+choose. It stops one daemon and starts the other after you confirm, and both use the same `~/.paseo`:
+
+- A systemd user service keeps its name. The wizard writes `zz-turbopaseo.conf` to
+  `~/.config/systemd/user/<service>.d/` and restarts the service. If TurboPaseo does not answer
+  within 45 seconds, it removes the file and restarts the earlier daemon. **Go back** does the same
+  later.
+- Without a service, it runs `tp restart --force`.
+
+It installs nothing, and shows the command for what is missing.
+
+#### Tabs and terminals
 
 The **+** menu of the workspace tab bar opens a libghostty-vt terminal or an embedded browser tab.
 Terminals are shared with other Paseo clients on the same daemon, such as the mobile app: each one

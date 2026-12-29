@@ -39,13 +39,13 @@ struct Parts {
 }
 
 impl Parts {
-    fn of(d: &AppConfig) -> Self {
+    fn of(d: &AppConfig, scene: Scene) -> Self {
         let part = |name: &str, on| flow::presence(Id::unique("setup_preview").with(name), on);
         Self {
             agents: part("agents", d.sidebar_show_agents),
             subagents: part("subagents", d.sidebar_show_agents && d.list_subagents),
             cpu: part("cpu", d.show_cpu_use),
-            overview: part("overview", d.show_overview),
+            overview: part("overview", d.show_overview && scene != Scene::Home),
             reasoning: part("reasoning", d.auto_expand_reasoning),
         }
     }
@@ -63,7 +63,7 @@ fn description(d: &AppConfig, scene: Scene) -> String {
         (d.sidebar_show_agents, "agents"),
         (d.sidebar_show_agents && d.list_subagents, "subagents"),
         (d.show_cpu_use, "CPU activity"),
-        (d.show_overview, "overview"),
+        (d.show_overview && scene != Scene::Home, "overview"),
         (scene == Scene::Messages && d.auto_expand_reasoning, "reasoning"),
     ] {
         if on {
@@ -91,19 +91,19 @@ pub(super) fn show(ui: &mut Ui, outer: &Palette, p: &Palette, d: &AppConfig, sce
 }
 
 fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
-    let parts = Parts::of(d);
+    let parts = Parts::of(d, scene);
+    let is_home = scene == Scene::Home;
     let painter = &ui.painter().clone();
     let bar = ui_row(26.0);
     let side = (rect.width() * 0.35).clamp(132.0, 184.0).round();
     let split = rect.left() + side;
-    paint_sidebar(painter, p, d, &parts, rect.with_max_x(split));
+    paint_sidebar(painter, p, d, &parts, !is_home, rect.with_max_x(split));
 
     let room = (rect.width() * 0.26).clamp(104.0, 142.0).round();
     let overview = (room * parts.overview).round_to_pixels(ui.pixels_per_point());
     let main = Rect::from_min_max(Pos2::new(split, rect.top() + bar), rect.max - Vec2::splat(6.0));
     let main = main.with_max_x(main.right() - overview);
     let middle = rect.top() + bar * 0.5 + 1.0;
-    let is_home = scene == Scene::Home;
     let name = if is_home { "New conversation" } else { "Dark mode" };
     let behind = painter.add(egui::Shape::Noop);
     let width = text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
@@ -170,7 +170,7 @@ fn wrapped(painter: &Painter, at: Pos2, width: f32, text: &str, color: Color32) 
 }
 
 fn text_right(painter: &Painter, right: f32, cy: f32, text: &str, color: Color32) -> f32 {
-    let galley = painter.layout_no_wrap(text.to_owned(), ui_font(Weight::Regular, TEXT - 0.5), color);
+    let galley = painter.layout_no_wrap(text.to_owned(), ui_font(Weight::Regular, TEXT), color);
     let size = galley.size();
     painter.galley(top_left(painter, right - size.x, cy, size.y), galley, color);
     right - size.x
@@ -195,7 +195,7 @@ struct Row {
     selected: bool,
 }
 
-fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, area: Rect) {
+fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, selected: bool, area: Rect) {
     let left = area.left() + 11.0;
     let right = area.right() - 9.0;
     let mut y = area.top() + ui_row(26.0) * 0.5 + 1.0;
@@ -217,12 +217,12 @@ fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, a
     let idle = Mark::Dot(p.dot_idle);
     let rows = [
         Row { cpu: Some("120%"), ..row(1.0, 0.0, Mark::Project("A", purple), "acme-web", "2 workspaces", "2") },
-        Row { cpu: Some("120%"), selected: true, ..row(1.0, 1.0, Mark::Working, "Dark mode", "dark-mode", "now") },
+        Row { cpu: Some("120%"), selected, ..row(1.0, 1.0, Mark::Working, "Dark mode", "dark-mode", "now") },
         row(parts.agents, 2.0, Mark::Working, "Write the switch", "Working", "now"),
         row(parts.subagents, 3.0, Mark::Working, "Check contrast", "Subagent", "now"),
         row(parts.agents, 2.0, Mark::Dot(p.dot_success), "Pick the colors", "Done", "4m"),
         row(1.0, 1.0, Mark::Dot(p.dot_success), "Redesign", "redesign", "1m"),
-        row(1.0, 0.0, Mark::Project("A", red), "api", "1 workspace", "1"),
+        row(1.0, 0.0, Mark::Project("A", red), "api", "2 workspaces", "2"),
         row(1.0, 1.0, Mark::Dot(p.dot_warning), "Rate limiting", "limits", "2m"),
         row(parts.agents, 2.0, Mark::Dot(p.dot_warning), "Find the limit", "Asks a question", "2m"),
         row(1.0, 1.0, idle, "Clean up logs", "logs", "3d"),
@@ -345,11 +345,11 @@ fn paint_overview(painter: &Painter, p: &Palette, area: Rect) {
     let mut row = |name, value, color| {
         y += line;
         text(painter, left, y, room, name, Weight::Regular, p.foreground_muted);
-        text_right(painter, right, y, value, color);
-        y
+        (y, text_right(painter, right, y, value, color))
     };
-    row("Changes", "+42 −3", p.diff_add_text);
-    let y = row("Context", "38%", p.foreground) + (line * 0.5).round();
+    let (y, removed) = row("Changes", "−3", p.diff_del_text);
+    text_right(painter, removed - 5.0, y, "+42", p.diff_add_text);
+    let y = row("Context", "38%", p.foreground).0 + (line * 0.5).round();
     let track = Rect::from_min_size(Pos2::new(left, y), Vec2::new(right - left, 3.0));
     painter.rect_filled(track, 1, p.surface3);
     painter.rect_filled(track.with_max_x(track.left() + (track.width() * 0.38).round()), 1, p.accent);
