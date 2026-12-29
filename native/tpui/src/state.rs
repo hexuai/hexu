@@ -242,6 +242,7 @@ pub enum ExplorerTab {
     Processes,
     Board,
     Sortie,
+    Cua,
 }
 
 #[derive(Clone, Debug)]
@@ -2790,6 +2791,7 @@ pub struct AppState {
     /// Checkouts with an in-flight `checkout_status_request`.
     checkout_status_requested: HashSet<String>,
     pub board: crate::board::Board,
+    pub cua: crate::cua::CuaState,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
@@ -3122,6 +3124,7 @@ impl AppState {
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
             board: Default::default(),
+            cua: Default::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
@@ -5518,6 +5521,7 @@ impl AppState {
                     self.explorer.diff_subscribed = None;
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
+                    self.cua.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -5539,6 +5543,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
+                DaemonEvent::CuaStatus { watch, result } => {
+                    self.cua.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                    self.changes.pane(crate::pane::Pane::Composer);
+                }
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
@@ -5547,6 +5556,10 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                    } else if plugin_id == crate::cua::PLUGIN {
+                        self.cua.answered(&method, call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        self.changes.pane(crate::pane::Pane::Composer);
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
@@ -8933,6 +8946,7 @@ impl AppState {
         self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.board = Default::default();
+        self.cua = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
@@ -10669,6 +10683,15 @@ impl AppState {
                 }
             }
             ExplorerTab::Board => self.board.refresh |= force,
+            ExplorerTab::Cua => {
+                if force {
+                    self.cua.refresh = true;
+                    if self.cua_available() {
+                        let cmd = self.cua.control("refresh_diagnostics");
+                        self.send_cmd(cmd);
+                    }
+                }
+            }
             ExplorerTab::Processes => {
                 if force {
                     if self.sees_processes() {

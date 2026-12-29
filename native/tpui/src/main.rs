@@ -21,6 +21,7 @@ mod cron;
 mod connection;
 mod cpu_limit;
 mod crash;
+mod cua;
 mod daemon_socket;
 mod device_auth;
 mod dictation;

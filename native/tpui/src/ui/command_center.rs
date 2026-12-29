@@ -269,7 +269,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 78] = [
+    const ALL: [Self; 79] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -317,6 +317,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Processes),
         Self::ExplorerTab(ExplorerTab::Board),
         Self::ExplorerTab(ExplorerTab::Sortie),
+        Self::ExplorerTab(ExplorerTab::Cua),
         Self::TerminalTabs,
         Self::BrowserTabs,
         Self::NextAttention,
@@ -374,6 +375,7 @@ impl Command {
             Self::Open(page) => page.is_available(state),
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
             Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
+            Self::ExplorerTab(ExplorerTab::Cua) => state.cua_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => {
@@ -484,6 +486,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
+            Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: CUA computer use",
             Self::TerminalTabs => "Workspace terminals",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
@@ -575,6 +578,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Processes) => "processes running spawned pid port kill",
             Self::ExplorerTab(ExplorerTab::Board) => "workspace agents swarm coordination posts mentions",
             Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
+            Self::ExplorerTab(ExplorerTab::Cua) => "cua computer use desktop screen control driver private",
             Self::TerminalTabs => "shell console bash",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
@@ -654,6 +658,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
             Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
             Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
+            Self::ExplorerTab(ExplorerTab::Cua) => Icon::Monitor,
             Self::TerminalTabs => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
@@ -3683,6 +3688,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::ExplorerTab(ExplorerTab::Sortie) => {
             state.open_view(ActiveView::Conversation);
             state.open_sortie_explorer();
+        }
+        Command::ExplorerTab(ExplorerTab::Cua) => {
+            state.open_view(ActiveView::Conversation);
+            state.open_cua_explorer();
         }
         Command::ExplorerTab(tab) => {
             state.focus_mode = false;

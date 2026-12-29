@@ -8,6 +8,7 @@ Guides, release procedures, performance reports, research notes, and media for T
 - [Native daemon guide](guides/daemon.md) — running, migrating, and configuring the Porffor daemon (`tp`).
 - [Porffor port](guides/porffor-port.md) — build architecture, compiler patches, and verification notes.
 - [Model usage](guides/model-usage.md) — picker rate hints, billing routes, and refresh steps.
+- [CUA driver plugin](../plugins/cua-driver/README.md): installing and configuring `@trycua/cua-driver` for local or private-desktop computer use.
 
 ## Releases (`releases/`)
 
