@@ -10,12 +10,40 @@ import {
   loadProfiles,
   loadSavedLog,
   loadSessions,
+  scopeSessions,
   openSortieTerminal,
   stopCommands,
 } from "./server/sortie";
 
+function workspaceChoice(entry: {
+  id: string;
+  name: string;
+  projectDisplayName: string | null;
+  branch?: string | null;
+  projectKind: string | null;
+}) {
+  return {
+    id: entry.id,
+    name: entry.name,
+    project: entry.projectDisplayName ?? "",
+    branch: entry.branch ?? "",
+    git: entry.projectKind === "git",
+  };
+}
+
 export default function contribute(server: PluginServerContext) {
-  server.handle(listSessions, loadSessions);
+  server.handle(listSessions, async (input, { paseo }) => {
+    const { workspaceId } = input;
+    if (!workspaceId) return loadSessions(input);
+    const workspace = await paseo.workspaces.ref(workspaceId).refresh();
+    if (!workspace) throw new Error("This workspace is unavailable.");
+    const result = await loadSessions(input);
+    return {
+      ...result,
+      workspace: workspaceChoice(workspace),
+      snapshot: result.snapshot ? await scopeSessions(result.snapshot, workspace) : null,
+    };
+  });
   server.handle(readSavedLog, loadSavedLog);
   server.handle(launchProfiles, loadProfiles);
   server.handle(workspaceChoices, async ({ query }, { paseo }) => {
@@ -24,13 +52,7 @@ export default function contribute(server: PluginServerContext) {
       page: { limit: 12 },
     });
     return {
-      workspaces: result.entries.map((entry) => ({
-        id: entry.id,
-        name: entry.name,
-        project: entry.projectDisplayName ?? "",
-        branch: entry.branch ?? "",
-        git: entry.projectKind === "git",
-      })),
+      workspaces: result.entries.map(workspaceChoice),
       more: result.pageInfo.hasMore,
     };
   });

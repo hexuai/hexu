@@ -1,4 +1,5 @@
 mod board;
+mod sortie;
 
 use crate::flow;
 use crate::client::UiCommand;
@@ -133,6 +134,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Disk => show_disk_tab(ui, state),
         ExplorerTab::Processes => show_processes_tab(ui, state),
         ExplorerTab::Board => board::show(ui, state, p),
+        ExplorerTab::Sortie => sortie::show(ui, state, p),
     }
 }
 
@@ -164,8 +166,10 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let changes = state.explorer.diff_files.len();
         let processes = state.workspace_spawned_processes().len();
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
-        let compact = ui.available_width() < if board { ui_row(445.0) } else { 380.0 };
-        let icons = board && ui.available_width() < ui_row(306.0);
+        let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
+        let width = ui.available_width();
+        let compact = width < if sortie { ui_row(500.0) } else if board { ui_row(445.0) } else { 380.0 };
+        let icons = (board || sortie) && width < ui_row(300.0);
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
@@ -176,16 +180,19 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             (ExplorerTab::Disk, "Disk", 0, Icon::HardDrive),
             (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
+            (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
         ] {
-            if tab == ExplorerTab::Board && !board {
+            if tab == ExplorerTab::Board && !board || tab == ExplorerTab::Sortie && !sortie {
                 continue;
             }
             let active = state.explorer.active_tab == tab;
             let tip = if tab == ExplorerTab::Board { "Messaging board" } else { label };
-            let response = if icons {
+            let icon_only = icons || sortie && width < ui_row(390.0)
+                && matches!(tab, ExplorerTab::Disk | ExplorerTab::Processes);
+            let response = if icon_only {
                 IconButton::new(icon, tip).active(active).show(ui, p)
             } else {
-                let count = if board && compact { 0 } else { count };
+                let count = if (board || sortie) && compact { 0 } else { count };
                 let button = tab_button(ui, p, &pill, label, count, active, compact);
                 if tab == ExplorerTab::Board { tooltip(button, p, tip, None) } else { button }
             };
@@ -195,6 +202,9 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
         }
         pill.paint_styled(ui, p, 6, p.surface_sidebar_selected);
+        if state.explorer.active_tab == ExplorerTab::Sortie {
+            return;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if IconButton::new(Icon::RefreshCw, "Refresh")
                 .show(ui, p)

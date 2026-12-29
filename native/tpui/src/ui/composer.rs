@@ -579,6 +579,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.set_diff_scope(DiffScope::All);
             state.sync_explorer_for_selected();
         }
+        Some(PillAction::Sortie) => state.open_sortie_explorer(),
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
         Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
         None => {}
@@ -780,6 +781,7 @@ enum PillAction {
     Resources,
     Steps(AgentStepsLevel),
     Changes,
+    Sortie,
     ListBackgroundWork,
     StopBackgroundWork(BackgroundWorkItem),
 }
@@ -1386,6 +1388,21 @@ fn show_status_pills(
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         if tooltip(resp, p, "Open budget settings", None).clicked() {
             action = Some(PillAction::Budgets);
+        }
+    }
+    if state.sortie_available() {
+        let open = state.show_right_explorer && !state.focus_mode
+            && state.explorer.active_tab == ExplorerTab::Sortie;
+        let running = state.sortie_running().filter(|n| *n > 0);
+        let text = running.map_or_else(|| "Sortie".to_owned(), |n| format!("Sortie · {n} running"));
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Server), text)], open);
+        let label = running.map_or_else(
+            || "Open Sortie sessions for this workspace".to_owned(),
+            |n| format!("Open Sortie sessions for this workspace. {n} running at last refresh."),
+        );
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
+        if tooltip(resp, p, &label, None).clicked() {
+            action = Some(PillAction::Sortie);
         }
     }
     pull_request::show_pill(ui, state, p);

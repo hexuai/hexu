@@ -185,6 +185,12 @@ pub struct AotPluginScreen {
     pub icon: Option<String>,
     #[serde(default)]
     pub is_settings: bool,
+    /// Workspace used to render an embedded screen, if any.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// Whether this screen supports being shown with a workspace scope.
+    #[serde(default)]
+    pub workspace_scoped: bool,
     /// Whether the plugin left its content as it was, because the screen is not open.
     #[serde(default)]
     pub asleep: bool,
@@ -4108,7 +4114,7 @@ impl AotPluginHost {
                     {
                         let mut last = Arc::unwrap_or_clone(last).screens;
                         for screen in output.screens.iter_mut().filter(|s| s.asleep) {
-                            if let Some(at) = last.iter().position(|s| s.id == screen.id) {
+                            if let Some(at) = last.iter().position(|s| s.id == screen.id && s.workspace_id == screen.workspace_id) {
                                 screen.tree = last.swap_remove(at).tree;
                             }
                         }

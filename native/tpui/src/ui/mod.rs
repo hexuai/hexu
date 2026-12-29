@@ -3309,6 +3309,50 @@ mod tests {
     }
 
     #[test]
+    fn the_sortie_pill_opens_the_workspace_tab_and_rejects_other_workspaces() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.show_right_explorer = false;
+        state.config.experimental_aot_plugins = true;
+        state.connection = ConnectionState::Connected(Default::default());
+        state.selected_workspace_id = Some("selected".into());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: "sortie".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.composer_text = "Keep this draft".into();
+        let screen = |workspace, label| serde_json::json!({"screens": [{
+            "id": "sessions", "workspaceScoped": true, "workspaceId": workspace,
+            "tree": {"kind": "text", "text": label}
+        }]});
+        state.aot_plugins.show_output("sortie", screen("different", "Wrong sessions"));
+        run_pass(&ctx, &mut state, Vec::new());
+        let texts = |state: &mut AppState, name: &str| {
+            shapes_and_page(state, &ctx).0.into_iter().find_map(|shape| match shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let pill = texts(&mut state, "Sortie").expect("the composer pill");
+        assert!(pill.x > state.left_sidebar_width && pill.y > 410.0, "{pill:?}");
+        click_at(&ctx, &mut state, pill);
+        assert!(state.show_right_explorer);
+        assert_eq!(state.explorer.active_tab, crate::state::ExplorerTab::Sortie);
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert_eq!(state.composer_text, "Keep this draft");
+        assert_eq!(state.sortie_explorer_workspace(), Some("selected"));
+        assert!(texts(&mut state, "Loading workspace sessions").is_some());
+        assert!(texts(&mut state, "Wrong sessions").is_none());
+        state.aot_plugins.show_output("sortie", screen("selected", "Workspace sessions"));
+        state.changes.pane(crate::pane::Pane::Explorer);
+        run_pass(&ctx, &mut state, Vec::new());
+        assert!(texts(&mut state, "Workspace sessions").is_some());
+    }
+
+    #[test]
     fn the_yolo_warning_names_what_it_approves_at_once() {
         let (ctx, mut state) = test_ctx_and_state();
         let request = |id: &str, command: &str| {

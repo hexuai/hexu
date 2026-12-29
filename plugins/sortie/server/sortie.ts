@@ -238,6 +238,44 @@ export async function loadSessions({ job }: { job: number }) {
     : { job: current.job, pending: true, snapshot: null, error: null };
 }
 
+/** Sortie reports GitHub repositories as owner/name. */
+export function githubRepository(remote: string) {
+  const match = /^(?:https?:\/\/(?:[^/@\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([a-z0-9_.-]+\/[a-z0-9_.-]+)\/?$/i.exec(remote.trim());
+  return match?.[1].replace(/\.git$/i, "").toLowerCase() ?? "";
+}
+
+export function sessionsInWorkspace(sessions: Session[], repo: string, branch: string) {
+  return repo && branch
+    ? sessions.filter((session) => session.repo.toLowerCase() === repo && session.branch === branch)
+    : [];
+}
+
+export async function scopeSessions(
+  snapshot: Snapshot,
+  workspace: { workspaceDirectory: string; projectKind: string | null; branch?: string | null }
+): Promise<Snapshot> {
+  let repo = "";
+  if (workspace.projectKind === "git" && workspace.branch) {
+    try {
+      const { stdout } = await execCommand("git", ["remote", "get-url", "origin"], {
+        cwd: workspace.workspaceDirectory,
+        timeout: 2_000,
+        maxBuffer: 4096,
+        signal: stopping.signal,
+      });
+      repo = githubRepository(stdout);
+    } catch {
+      // The checkout can be gone or have no origin.
+    }
+  }
+  const hint = repo ? "" : "A GitHub origin and checked-out branch are needed to match sessions.";
+  return {
+    ...snapshot,
+    sessions: sessionsInWorkspace(snapshot.sessions, repo, workspace.branch ?? ""),
+    warning: [snapshot.warning, hint].filter(Boolean).join("\n"),
+  };
+}
+
 async function readLog(id: string): Promise<SavedLog> {
   // Sortie can still read the saved log of a session that was removed after it was listed.
   if (!sessionId.test(id) || !listedIds.has(id))
