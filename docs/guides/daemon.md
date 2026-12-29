@@ -2,7 +2,7 @@
 
 Install and run the experimental Porffor-compiled Paseo daemon (`paseo-tp`) and its launcher (`tp`) without Node.js on Linux x64, macOS, and Windows x64. The native daemon shares `~/.paseo` and port `6767` with Paseo, so follow the migration steps below if you already run Paseo or Paseo Bun.
 
-[Quickstart](../README.md#quickstart) · [Installation](#installation) · [Use with Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Auto I/O](#automatic-disk-io-limits-on-linux) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
+[Quickstart](../../README.md#quickstart) · [Installation](#installation) · [Use with Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Auto I/O](#automatic-disk-io-limits-on-linux) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
@@ -303,7 +303,7 @@ Keep existing worktrees accessible while in use. Git reflinks require source and
 
 ## Scripts and agents
 
-On Linux, the optional [on-demand MCP proxy](../scripts/mcp-on-demand/README.md) lets agents discover
+On Linux, the optional [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md) lets agents discover
 Blender and SolidCraft without starting a copy of each server in every session.
 
 `tp` prints text in a terminal and JSON otherwise; `-o text` or `-o json` chooses. Results go to

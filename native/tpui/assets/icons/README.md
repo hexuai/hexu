@@ -9,7 +9,7 @@ Run `bun native/tpui/assets/icons/export.ts` from the repo root with
 
 | Use | Output |
 | --- | --- |
-| Desktop | 48, 64, 128, 256, 512 and 1024 px icons, with a 1024 px copy at `docs/logo.png` |
+| Desktop | 48, 64, 128, 256, 512 and 1024 px icons, with a 1024 px copy at `docs/images/logo.png` |
 | Compact | 16 and 32 px desktop icons with pixel-aligned speed marks |
 | iOS | 1024 px RGB `TPUI.png` in `AppIcon.appiconset` |
 | Android | 432 px RGBA `drawable-xxxhdpi/tpui_foreground.png` |

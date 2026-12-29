@@ -1,6 +1,6 @@
 # SQLite 3.55.0 vs libSQL vs Turso 0.8.4 — Paseo & TurboPaseo Scale, Query & Compatibility Study
 
-[Interactive 1 → 100B 3-way charts & full tables](turso-vs-sqlite.html) · [Unified raw & modeled JSON](turso-vs-sqlite.json)
+[Interactive 1 → 100B 3-way charts & full tables](../performance/benchmarks/turso-vs-sqlite.html) · [Unified raw & modeled JSON](../performance/benchmarks/turso-vs-sqlite.json)
 
 ## Verdict
 
@@ -160,7 +160,7 @@ Each suite ran via `vitest --pool=forks --maxWorkers=1` under `perf stat -e inst
 
 ## 12-Decade Scaling Study (`1` → `100B` Objects Across All 13 Object Types)
 
-Native Rust harnesses (`rusqlite 0.44` / SQLite `3.55.0`, `libsql 0.10.0` `core` feature, and `turso 0.8.4` syscall I/O; identical PRAGMAs: `WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -65536`, `temp_store = MEMORY`). Full 12-decade (`1` → `100B`) 3-way measured (`M`) and held-out validated projected (`P`) curves are in [turso-vs-sqlite.html](turso-vs-sqlite.html) and [turso-vs-sqlite.json](turso-vs-sqlite.json).
+Native Rust harnesses (`rusqlite 0.44` / SQLite `3.55.0`, `libsql 0.10.0` `core` feature, and `turso 0.8.4` syscall I/O; identical PRAGMAs: `WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -65536`, `temp_store = MEMORY`). Full 12-decade (`1` → `100B`) 3-way measured (`M`) and held-out validated projected (`P`) curves are in [turso-vs-sqlite.html](../performance/benchmarks/turso-vs-sqlite.html) and [turso-vs-sqlite.json](../performance/benchmarks/turso-vs-sqlite.json).
 
 ### All 13 Paseo & TPUI Object Types — Largest Shared Measured Scale & Storage Limits
 

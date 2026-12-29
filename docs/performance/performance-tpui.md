@@ -1,6 +1,6 @@
 # TPUI Performance: Frame Budgets, Scaling, and Flamegraphs
 
-Methodology, whole-frame measurements, multi-decade scaling curves, and differential CPU flamegraphs for `native/tpui`. Full chronological logs: [docs/performance.md](performance.md) and [docs/picker-performance.md](picker-performance.md).
+Methodology, whole-frame measurements, multi-decade scaling curves, and differential CPU flamegraphs for `native/tpui`. Full chronological logs: [docs/performance/performance.md](performance.md) and [docs/research/picker-performance.md](../research/picker-performance.md).
 
 ## Full-Stack Comparison: Electron UI vs TPUI (`sortie` VM)
 
@@ -33,19 +33,19 @@ Note: On a headless CPU-only VM (`Xvfb` without GPU), TPUI runs OpenGL via Mesa 
 
 ## 1. Whole-Frame Latency: Retained GPU Panels (`pane.rs`)
 
-[`pane.rs`](../native/tpui/src/pane.rs) retains geometry for the five primary panels (sidebar, tabs, conversation, message box, explorer) and their rows in GPU buffers; single-row updates repaint only that row and shift others by offset. Non-overlapping texture/clip batching cut idle draw calls 313 -> ~70, and identical spinners share one tessellated arc/frame.
+[`pane.rs`](../../native/tpui/src/pane.rs) retains geometry for the five primary panels (sidebar, tabs, conversation, message box, explorer) and their rows in GPU buffers; single-row updates repaint only that row and shift others by offset. Non-overlapping texture/clip batching cut idle draw calls 313 -> ~70, and identical spinners share one tessellated arc/frame.
 
 Workload: stand-in daemon, 320 agents (24 working), 300-row chat, split diff, 2419x1623 @ 60 fps, two paired 10 s runs/profile. Full per-profile table, rejected experiments, and checks: [performance.md](performance.md#tpui-frame-time-after-64fff24).
 
-![TPUI whole-frame cost before and after retained GPU panels](perf-tpui-frametime.svg)
+![TPUI whole-frame cost before and after retained GPU panels](../images/charts/perf-tpui-frametime.svg)
 
 - **Idle / hover / scroll / sidebar / typing:** p50 fell 1.15-2.06 -> 0.47-1.44 ms (2.2-4.1x fewer instructions: 6.15-6.50 M -> 1.50-2.89 M); at 10 daemon events/s, p50 0.99-1.97 -> 0.58-1.14 ms, p95 1.96-2.66 -> 1.16-1.82 ms. RSS +1.6 MB (198.6 -> 200.2 MB); reserved GPU memory 267.6 MB.
 
 ## 2. Algorithmic Scaling (`N = 1` to `100,000`)
 
-Pass `8dd4e99` -> `b4a6358` eliminated O(N) per-frame scans and O(N^2) history/dedup loops across 22 workloads ([interactive 12-decade scaling report](tpui-perf.html), [raw JSON](tpui-perf.json), [full table](performance.md#tpui-scaling-and-frame-budgets)):
+Pass `8dd4e99` -> `b4a6358` eliminated O(N) per-frame scans and O(N^2) history/dedup loops across 22 workloads ([interactive 12-decade scaling report](benchmarks/tpui-perf.html), [raw JSON](benchmarks/tpui-perf.json), [full table](performance.md#tpui-scaling-and-frame-budgets)):
 
-![TPUI log-log algorithmic scaling curves](perf-tpui-scaling.svg)
+![TPUI log-log algorithmic scaling curves](../images/charts/perf-tpui-scaling.svg)
 
 - **Top shifts @ 10K (bounded at 100K):** `update.agent` 125.1x (`179.12 M -> 1.43 M` ins, O(N)->O(log N)), `update.workspace` 99.1x (`131.27 M -> 1.33 M`), `palette.idle` 25.8x (`46.69 M -> 1.81 M`, O(1)), `frame.board` 7.3x, `history.load` 6.4x (O(N^2)->O(N)), `frame.sidebar` 5.2x (O(1)), `palette.type` 4.0x, `stream.code` 3.7x @ 100 KB (O(doc)->O(delta)), and `find.type` 34.8x total (`226.1 M -> 10.6 M -> 6.50 M`, O(rows*matches)->O(rows+matches)).
 
@@ -68,9 +68,9 @@ Whole frames with 600 sessions (2419x1623, 320 agents, one 6-8 s run beside a co
 
 ### Pickers, Streaming, and Skills Scanning
 
-![Measured speedups across TPUI, pickers, Find, streaming, and skills](perf-tpui-speedups.svg)
+![Measured speedups across TPUI, pickers, Find, streaming, and skills](../images/charts/perf-tpui-speedups.svg)
 
-- **Pickers ([picker-performance.md](picker-performance.md), [interactive report](tpui-pickers.html)):** At 10K agents, empty split dropped 1,160.25 M -> 3.05 M ins (381x, 118.54 -> 0.64 ms CPU) via a 20-item bounded borrowed scan; `@` and `@task` dropped 7.8x and 5.5x via a fixed 3-item sorted prefix (`partition_point`), cutting allocs from 41K-81K to <1K/frame.
+- **Pickers ([picker-performance.md](../research/picker-performance.md), [interactive report](benchmarks/tpui-pickers.html)):** At 10K agents, empty split dropped 1,160.25 M -> 3.05 M ins (381x, 118.54 -> 0.64 ms CPU) via a 20-item bounded borrowed scan; `@` and `@task` dropped 7.8x and 5.5x via a fixed 3-item sorted prefix (`partition_point`), cutting allocs from 41K-81K to <1K/frame.
 - **Web turn timing:** `deriveStreamTurnTiming` separates carried IDs from active head IDs until turn close (O(T + H) -> O(H)): 26.89 -> 1.97 us CPU at 10K carried rows (13.7x), peak RSS 189.3 -> 99.7 MB at 100K rows.
 - **Skills (`native/tpui/src/skills.rs`):** Event-scoped Linux `inotify`, reused `PathBuf` + carried `FileStamp`, lockstep duplicate checks, lazy Hygiene consolidations, and precomputed UI haystacks cut warm rescans 63.15 -> 0.0293 ms (2,155x, -99.95%) with 100% parity (158 skills, 38 duplicate groups).
 
@@ -78,23 +78,23 @@ Whole frames with 600 sessions (2419x1623, 320 agents, one 6-8 s run beside a co
 
 Sampled `perf_event` `instructions:u` on identical inputs and op counts; width = baseline share, blue = eliminated, red = hotter.
 
-![TPUI differential CPU flamegraphs](perf-flamegraph-tpui.svg)
+![TPUI differential CPU flamegraphs](../images/charts/perf-flamegraph-tpui.svg)
 
 ### Interactive Flamegraph and Regression Index
 
 | Workload | Baseline -> Candidate samples | Reduction | Interactive / SVG Artifact |
 | --- | ---: | ---: | --- |
-| `palette.idle` (10K agents) | 558 -> 13 | -97.7% | [HTML flamegraph](tpui-palette-flamegraph.html) ([JSON](tpui-palette-flamegraph.json)) |
-| `frame.board` (10K agents) | 799 -> 21 | -97.4% | [HTML flamegraph](tpui-frame-board-flamegraph.html) ([JSON](tpui-frame-board-flamegraph.json)) |
-| `find.type` (10K rows) | 2,599 -> 121 | -95.3% | [HTML flamegraph](tpui-find-flamegraph.html) ([JSON](tpui-find-flamegraph.json)) |
-| `update.workspace` (10K agents) | 579 -> 30 | -94.8% | [HTML flamegraph](tpui-update-workspace-flamegraph.html) ([JSON](tpui-update-workspace-flamegraph.json)) |
-| `history.load` (10K rows) | 948 -> 142 | -85.0% | [HTML flamegraph](tpui-history-flamegraph.html) ([JSON](tpui-history-flamegraph.json)) |
-| `stream.code` (100 KB) | 10,853 -> 1,801 | -83.4% | [HTML flamegraph](tpui-stream-code-flamegraph.html) ([JSON](tpui-stream-code-flamegraph.json)) |
-| `frame.hover` (10K rows) | 84 -> 102 | noise floor | [HTML flamegraph](tpui-frame-hover-flamegraph.html) ([JSON](tpui-frame-hover-flamegraph.json)) |
-| Empty split picker (10K agents) | 13,920 -> 36 | -99.7% | [Before](picker-profiles/split_empty-before.svg) / [After](picker-profiles/split_empty-after.svg) / [Diff](picker-profiles/split_empty-diff-before.svg) |
-| Bare `@` mention (10K agents) | 2,355 -> 357 | -84.8% | [Before](picker-profiles/mention-before.svg) / [After](picker-profiles/mention-after.svg) / [Diff](picker-profiles/mention-diff-before.svg) |
-| Partial `@task` mention (10K agents) | 2,209 -> 703 | -68.2% | [Before](picker-profiles/partial-before.svg) / [After](picker-profiles/partial-after.svg) / [Diff](picker-profiles/partial-diff-before.svg) |
-| 25-workload desktop check | 130 baseline / 98 final pts | max +4.4% noise | [HTML sweep](tpui-desktop-check.html) ([JSON](tpui-desktop-check.json)) |
+| `palette.idle` (10K agents) | 558 -> 13 | -97.7% | [HTML flamegraph](benchmarks/tpui-palette-flamegraph.html) ([JSON](benchmarks/tpui-palette-flamegraph.json)) |
+| `frame.board` (10K agents) | 799 -> 21 | -97.4% | [HTML flamegraph](benchmarks/tpui-frame-board-flamegraph.html) ([JSON](benchmarks/tpui-frame-board-flamegraph.json)) |
+| `find.type` (10K rows) | 2,599 -> 121 | -95.3% | [HTML flamegraph](benchmarks/tpui-find-flamegraph.html) ([JSON](benchmarks/tpui-find-flamegraph.json)) |
+| `update.workspace` (10K agents) | 579 -> 30 | -94.8% | [HTML flamegraph](benchmarks/tpui-update-workspace-flamegraph.html) ([JSON](benchmarks/tpui-update-workspace-flamegraph.json)) |
+| `history.load` (10K rows) | 948 -> 142 | -85.0% | [HTML flamegraph](benchmarks/tpui-history-flamegraph.html) ([JSON](benchmarks/tpui-history-flamegraph.json)) |
+| `stream.code` (100 KB) | 10,853 -> 1,801 | -83.4% | [HTML flamegraph](benchmarks/tpui-stream-code-flamegraph.html) ([JSON](benchmarks/tpui-stream-code-flamegraph.json)) |
+| `frame.hover` (10K rows) | 84 -> 102 | noise floor | [HTML flamegraph](benchmarks/tpui-frame-hover-flamegraph.html) ([JSON](benchmarks/tpui-frame-hover-flamegraph.json)) |
+| Empty split picker (10K agents) | 13,920 -> 36 | -99.7% | [Before](benchmarks/picker-profiles/split_empty-before.svg) / [After](benchmarks/picker-profiles/split_empty-after.svg) / [Diff](benchmarks/picker-profiles/split_empty-diff-before.svg) |
+| Bare `@` mention (10K agents) | 2,355 -> 357 | -84.8% | [Before](benchmarks/picker-profiles/mention-before.svg) / [After](benchmarks/picker-profiles/mention-after.svg) / [Diff](benchmarks/picker-profiles/mention-diff-before.svg) |
+| Partial `@task` mention (10K agents) | 2,209 -> 703 | -68.2% | [Before](benchmarks/picker-profiles/partial-before.svg) / [After](benchmarks/picker-profiles/partial-after.svg) / [Diff](benchmarks/picker-profiles/partial-diff-before.svg) |
+| 25-workload desktop check | 130 baseline / 98 final pts | max +4.4% noise | [HTML sweep](benchmarks/tpui-desktop-check.html) ([JSON](benchmarks/tpui-desktop-check.json)) |
 
 ## Reproduction
 

@@ -11,7 +11,7 @@ On Linux x64, [`tp`](daemon.md#installation) installs TPUI alongside the native 
 - `tpui-linux-x64` needs glibc 2.28 or newer. Make it executable and run it.
 - `tpui-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
 - `tpui-linux-x64.flatpak` installs with `flatpak install --user <file>` and starts with
-  `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../native/tpui/linux/README.md#flatpak).
+  `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../../native/tpui/linux/README.md#flatpak).
 - `tpui-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
   notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
 - `tpui-windows-x64.exe` is for 64-bit Windows 10 or newer and needs no installation. It is not
@@ -23,10 +23,10 @@ for a newer release 10 seconds after they start and then every 6 hours, compare 
 SHA-256 sum, install it and restart once you pause. **Settings → Updates** turns off each step. What
 `tp` installed waits for `tp update`, and a build of your own never replaces itself.
 
-To build the client from [source](../native/tpui), run `make tpui` with Rust 1.98 and Zig 0.17 or newer. The binary is `builds/tpui/tpui`. Run `make tpui-check` for tests or `make tpui TPUI_PGO=1` for a [profile-guided build](performance.md#profile-guided-build) in two passes.
+To build the client from [source](../../native/tpui), run `make tpui` with Rust 1.98 and Zig 0.17 or newer. The binary is `builds/tpui/tpui`. Run `make tpui-check` for tests or `make tpui TPUI_PGO=1` for a [profile-guided build](../performance/performance.md#profile-guided-build) in two passes.
 
-[TPUI mobile](../native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
-The [macOS app](../native/tpui/macos/) links the desktop client into a Swift AppKit shell.
+[TPUI mobile](../../native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
+The [macOS app](../../native/tpui/macos/) links the desktop client into a Swift AppKit shell.
 
 ## Setup wizard
 
@@ -94,20 +94,20 @@ Quick Terminal. If **Settings → Plugins** turns it off, its shell shows as a t
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
 **Install Paseo skills** to install the selected Paseo skills on the connected daemon:
 
-- [tpui-tabbar](../native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
-- [tpui-plugin](../native/tpui/skills/tpui-plugin/SKILL.md) makes the UI of Paseo plugins work in TPUI. It
+- [tpui-tabbar](../../native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
+- [tpui-plugin](../../native/tpui/skills/tpui-plugin/SKILL.md) makes the UI of Paseo plugins work in TPUI. It
   needs Bun, Node.js and a checkout of this repository.
-- [paseo-tidy](../native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
+- [paseo-tidy](../../native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
-- [tpui-bug-triage](../native/tpui/skills/tpui-bug-triage/SKILL.md) finds the cause of a TPUI bug, and
-  [tpui-bug-fix](../native/tpui/skills/tpui-bug-fix/SKILL.md) fixes it. **Bug reports** gives both to its agents.
+- [tpui-bug-triage](../../native/tpui/skills/tpui-bug-triage/SKILL.md) finds the cause of a TPUI bug, and
+  [tpui-bug-fix](../../native/tpui/skills/tpui-bug-fix/SKILL.md) fixes it. **Bug reports** gives both to its agents.
 
 On Linux and macOS, you can also install the TPUI skills with
 `tpui tabbar install-skill "$HOME/.agents/skills"`. Reload your agent's skills after installation.
 
 ## Workspaces and agents
 
-![A conversation with its tool calls, tasks and background work](tpui-chat.png)
+![A conversation with its tool calls, tasks and background work](../images/screenshots/tpui-chat.png)
 
 **Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
 excludes finished work. When only unread results remain, **Finished** shows their count.
@@ -126,7 +126,7 @@ workspace and deletes older ones, so search covers only those.
 **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md),
 a companion to the Paseo orchestration skill.
 
-![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](tpui-board.png)
+![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
 
 ### Finding a workspace
 
@@ -178,7 +178,7 @@ them to one agent or to the open workspace.
 The page is also behind **Import a session** on the New workspace page and in the palette. Turn it off
 in **Settings → Plugins**.
 
-![Sessions of Claude Code, Codex and OpenCode, two of them ticked](tpui-import.png)
+![Sessions of Claude Code, Codex and OpenCode, two of them ticked](../images/screenshots/tpui-import.png)
 
 ### Agents and changes
 
@@ -205,11 +205,11 @@ shows live latency, layout time and network protocol.
 
 | Changes beside the conversation | Subscriptions and their limits |
 |---|---|
-| ![Changed files in a side panel](tpui-changes.png) | ![Usage of each account](tpui-subscriptions.png) |
+| ![Changed files in a side panel](../images/screenshots/tpui-changes.png) | ![Usage of each account](../images/screenshots/tpui-subscriptions.png) |
 
 | Task board | Schedules and heartbeats |
 |---|---|
-| ![Agents in columns by what they need](tpui-tasks.png) | ![Agents that run on a timer](tpui-schedules.png) |
+| ![Agents in columns by what they need](../images/screenshots/tpui-tasks.png) | ![Agents that run on a timer](../images/screenshots/tpui-schedules.png) |
 
 ## Agent arena
 
@@ -239,7 +239,7 @@ arena does. All arenas share the setting of the duel.
 Before a round the picture can be clicked: poke a fighter, pet a beast, ask the judge. It hides
 nine secrets, and something happens when you find them all.
 
-![A samurai has won a round. The verdict and both answers follow below the duel](tpui-arena.png)
+![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/tpui-arena.png)
 
 ## Spydr
 
@@ -258,7 +258,7 @@ without changing files. New agents start only while TPUI is open, and an interru
 when you open it again. Chats of finished agents are archived unless **Keep chats** is on. Turn
 Spydr off in **Settings → Plugins**.
 
-![A task split into subtasks in a spider web, with a spider for each agent at work](tpui-spydr.png)
+![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 
 ## Resources and cleanup
 
@@ -269,7 +269,7 @@ leftover systemd units and scratch files, the sessions and memories of agents, a
 clean up. The menu beside **Refresh** limits the CPU of the daemon and its agents
 ([limits](daemon.md#memory-and-cpu-limits)).
 
-![Processes of each agent with their CPU, memory and disk use](tpui-resources.png)
+![Processes of each agent with their CPU, memory and disk use](../images/screenshots/tpui-resources.png)
 
 **Cleanup** needs the `paseo-cleanup` plugin. It lists subagents that went silent, and what agents
 started over an hour ago and still runs on this computer, without their MCP servers. Click a
@@ -302,7 +302,7 @@ The app has a list of prices from models.dev. When that list is a week old or ol
 open, the app downloads the current one by itself. No usage data is sent. A model that has left the
 list keeps its last price. **Update prices** on the page downloads the list at once.
 
-![Cost per day, favorites, a calendar of activity and totals for 30 days](tpui-statistics.png)
+![Cost per day, favorites, a calendar of activity and totals for 30 days](../images/screenshots/tpui-statistics.png)
 
 ## Budgets and voice
 
@@ -398,7 +398,7 @@ step can be disabled individually.
   pull request for the `paseo` submodule.
 - Turn Bug reports off in its settings or in **Settings → Plugins**.
 
-![A fix that waits for approval, with its files and the text of the pull request](tpui-bug-reports.png)
+![A fix that waits for approval, with its files and the text of the pull request](../images/screenshots/tpui-bug-reports.png)
 
 ## Ambient views
 
@@ -407,7 +407,7 @@ step can be disabled individually.
 **Stroll** (Ctrl+Shift+P) takes your agents to the promenade. Running ones walk, idle ones doze on
 a bench, and one that finished waits for you with a balloon. Click an agent to open it.
 
-![Agents walking and dozing on a promenade by the sea](tpui-stroll.png)
+![Agents walking and dozing on a promenade by the sea](../images/screenshots/tpui-stroll.png)
 
 ### Vibe mode
 
@@ -424,7 +424,7 @@ microphone button. With the built-in YOLO UI selected, Vibe mode enables auto-ap
 turns it off on exit if Vibe mode turned it on.
 
 Choose a sound in the top bar or press **S** to cycle through nine styles. They crossfade
-over two seconds. Vibe plays [recorded notes](../native/tpui/assets/instruments) and synthesizes
+over two seconds. Vibe plays [recorded notes](../../native/tpui/assets/instruments) and synthesizes
 other instruments locally. On macOS and Windows, music and dictation use the default sound devices
 and need no other program. On Linux they use the programs of PipeWire, PulseAudio or ALSA, or
 FFmpeg. macOS asks once whether TPUI may use the microphone.
@@ -446,7 +446,7 @@ accents, memory use widens the stereo field and disk activity adds echo. Turn of
 in the sound menu to disable this. Press **V** to change the mood, key and tempo.
 
 Press **P** or flip **Potato** to switch between the record and a
-[low-power front panel](tpui-vibe-potato.png), black on dark themes and cream on light ones.
+[low-power front panel](../images/screenshots/tpui-vibe-potato.png), black on dark themes and cream on light ones.
 Click an agent's name or numbered paddle to
 select its lamp column. Click the hex display to freeze or resume its activity buffer.
 Vibe remembers the panel, sound and sync settings.
@@ -456,7 +456,7 @@ and **Page Down** to switch banks. The music and the marks along the record's ri
 banks too. Simultaneous notes share up to four voices per grid step, or two in Focus. Questions
 and failures take priority.
 
-![A record with a groove for each agent and a mark for everything it did](tpui-vibe.png)
+![A record with a groove for each agent and a mark for everything it did](../images/screenshots/tpui-vibe.png)
 
 ### Agent graph
 
@@ -468,7 +468,7 @@ others, with its own counts and time line. Agents that the graph has read are ke
 `~/.local/state/tpui/agent-graph.db`. They stay in it when their folders are deleted or Paseo no
 longer lists them, and the 2,000 that were active last are shown.
 
-![Agents as planets and stars, joined by the messages between them](tpui-graph.png)
+![Agents as planets and stars, joined by the messages between them](../images/screenshots/tpui-graph.png)
 
 ## Appearance and motion
 
@@ -476,7 +476,7 @@ Choose **Windows 2000** in **Settings → Appearance** or start `tpui --theme wi
 This theme uses its own window controls, menu and status bars, beveled controls, scroll arrows
 and the icons from [win2kcss](https://github.com/maci0/win2kcss).
 
-![A conversation and its changes in the Windows 2000 theme](tpui-windows-2000.png)
+![A conversation and its changes in the Windows 2000 theme](../images/screenshots/tpui-windows-2000.png)
 
 Double-click the edge of the sidebar, the explorer or another side panel to fit it to the texts in
 view.

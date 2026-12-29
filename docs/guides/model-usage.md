@@ -44,7 +44,7 @@ Neither gives one effort multiplier to apply across accounts.
 The [models.dev catalog](https://models.dev/api.json) snapshot contained 10,883 model
 entries across 330 providers. It yielded 174 comparable speed and service-tier prices
 from 20 providers, plus 11 distinct reasoning-token prices. The generated Rust table
-keeps network and JSON work out of menu rendering. The [license](../native/tpui/assets/prices/LICENSE)
+keeps network and JSON work out of menu rendering. The [license](../../native/tpui/assets/prices/LICENSE)
 is bundled with the price data.
 
 To reproduce the table, use the 2026-12-29 snapshot with SHA-256

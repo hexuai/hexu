@@ -333,3 +333,38 @@ fn files_that_run_on_other_computers_need_a_look() {
         assert_eq!(change(path).sensitive_file(), None, "{path}");
     }
 }
+
+#[test]
+fn pull_request_references_are_parsed_and_checked() {
+    let repo = "maci0/turbopaseo";
+    assert_eq!(parse_pull_ref("29", repo), Ok(29));
+    assert_eq!(parse_pull_ref(" #29 ", repo), Ok(29));
+    assert_eq!(parse_pull_ref("https://github.com/maci0/turbopaseo/pull/29", repo), Ok(29));
+    assert_eq!(parse_pull_ref("https://github.com/MACI0/TurboPaseo/pull/29/files?w=1#diff", repo), Ok(29));
+    assert_eq!(parse_pull_ref("https://github.com/other/repo/pull/29", repo), Err("That pull request is in another repository".into()));
+    for bad in ["", "0", "#0", "abc", "https://github.com/maci0/turbopaseo/issues/25", "https://example.com/maci0/turbopaseo/pull/29"] {
+        assert_eq!(parse_pull_ref(bad, repo), Err("Enter a pull request number or URL".into()), "{bad}");
+    }
+}
+
+#[test]
+fn matching_pulls_keeps_all_exact_id_matches_in_order() {
+    let item = |number: u64, state: &str, body: &str| Item {
+        number,
+        url: format!("https://github.com/o/n/pull/{number}"),
+        state: state.into(),
+        body: body.into(),
+        merge_commit: None,
+    };
+    let id = "tpui-bb432bdbcc6343eb";
+    let line = marker(id);
+    let items = [
+        item(29, "MERGED", &format!("Related to #25.\n\n{line}\n")),
+        item(30, "OPEN", "Bug ID: `tpui-other`"),
+        item(35, "OPEN", &line),
+        item(29, "MERGED", &line),
+        item(12, "CLOSED", &line),
+    ];
+    let found: Vec<_> = matching(&items, id).into_iter().map(|link| (link.number, link.state)).collect();
+    assert_eq!(found, [(35, LinkState::Open), (29, LinkState::Merged), (12, LinkState::Closed)]);
+}

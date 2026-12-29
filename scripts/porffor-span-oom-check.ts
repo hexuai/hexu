@@ -16,31 +16,62 @@ function run(command: string, ...args: string[]) {
   return result.stdout;
 }
 
-try {
-  const input = join(work, "span.mjs");
-  const generated = join(work, "span.c");
-  const binary = join(work, "span");
-  writeFileSync(input, `
-    const retained = [];
-    for (let i = 0; i < 32; i++) retained.push(new ArrayBuffer(1531904));
-    console.log(retained.length);
-  `);
+function compileWithCap(name: string, source: string, capMb: number) {
+  const input = join(work, `${name}.mjs`);
+  const generated = join(work, `${name}.c`);
+  const binary = join(work, name);
+  writeFileSync(input, source);
   run(process.env.NODE ?? "node", "--experimental-import-text",
     resolve(compiler, "runtime/index.js"), "c", "-O2", "-j=2", input, "-o", generated);
   const c = readFileSync(generated, "utf8");
   const cap = /^#define PORF_HEAP_LIMIT .+$/m;
   assert.match(c, cap);
-  writeFileSync(generated, c.replace(cap, "#define PORF_HEAP_LIMIT (32ull << 20)"));
+  writeFileSync(generated, c.replace(cap, `#define PORF_HEAP_LIMIT (${capMb}ull << 20)`));
   run(process.env.CC ?? "cc", "-O1", generated, "-lm", "-o", binary);
-  const result = spawnSync("sh", ["-c", 'ulimit -c 0; exec "$1"', "sh", binary], { encoding: "utf8" });
-  assert.equal(result.signal, "SIGABRT", result.stderr);
-  assert.match(result.stderr, /^porffor: out of memory \(span 188 pages; heap_top=\d+\)$/m);
-  const details = /^porffor: span allocation details \(req=(\d+) type=(\d+) live_bytes=(\d+) free_pages=(\d+) largest_free_run=(\d+)\)$/m.exec(result.stderr);
-  assert.ok(details, result.stderr);
+  return binary;
+}
+
+try {
+  // 1. Live exhaustion still aborts and prints span allocation details.
+  const oomBin = compileWithCap("span-oom", `
+    const retained = [];
+    for (let i = 0; i < 32; i++) retained.push(new ArrayBuffer(1531904));
+    console.log(retained.length);
+  `, 32);
+  const oomResult = spawnSync("sh", ["-c", 'ulimit -c 0; exec "$1"', "sh", oomBin], { encoding: "utf8" });
+  assert.equal(oomResult.signal, "SIGABRT", oomResult.stderr);
+  assert.match(oomResult.stderr, /^porffor: out of memory \(span 188 pages; heap_top=\d+\)$/m);
+  const details = /^porffor: span allocation details \(req=(\d+) type=(\d+) live_bytes=(\d+) free_pages=(\d+) largest_free_run=(\d+)\)$/m.exec(oomResult.stderr);
+  assert.ok(details, oomResult.stderr);
   const [, request, type, live, free, largest] = details.map(Number);
   assert.equal(Math.ceil(request / 8192), 188);
   assert.ok(type >= 0 && live > 0);
   assert.ok(largest <= free && largest < 188);
+
+  // 2. A contiguous free run straddling porf_gc_run_cursor must be found instead of aborting.
+  const wrapBin = compileWithCap("span-wrap", `
+    const bufs = [];
+    // Fill ~30.5 MiB of the 32 MiB cap with 100-page (800 KiB) buffers.
+    for (let i = 0; i < 38; i++) bufs.push(new ArrayBuffer(811008));
+    // Fill remaining headroom with 16-page (128 KiB) buffers so heap_top is within <25 pages of 32 MiB,
+    // pinning heap_top high so subsequent 25-page and 188-page allocations must reuse freed pages.
+    const capFill = [];
+    for (let i = 0; i < 17; i++) capFill.push(new ArrayBuffer(122880));
+    // Free bufs[2] (100 pages), then allocate a 25-page buffer so GC sweeps bufs[2] and
+    // porf_gc_pool_run(25) places porf_gc_run_cursor at bufs[2]_start + 25.
+    bufs[2] = null;
+    let mid = new ArrayBuffer(196608);
+    // Free bufs[1] (100p), mid (25p), and bufs[3] (100p): 300 contiguous free pages straddle the cursor
+    // with 125 pages below and 175 pages above (< 188 on each side).
+    bufs[1] = null;
+    bufs[3] = null;
+    mid = null;
+    const big = new ArrayBuffer(1531904);
+    console.log(big.byteLength, capFill.length, bufs.length);
+  `, 32);
+  const wrapResult = spawnSync("sh", ["-c", 'ulimit -c 0; exec "$1"', "sh", wrapBin], { encoding: "utf8" });
+  assert.equal(wrapResult.status, 0, `expected wrap-around span allocation to succeed, got signal=${wrapResult.signal} stderr=${wrapResult.stderr}`);
+  assert.match(wrapResult.stdout, /^1531904 17 38$/m);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
