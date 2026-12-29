@@ -1932,13 +1932,29 @@ fn task_card(
     let model = snap.model.as_deref().map(|m| model_name(&state.providers, &snap.provider, m));
     let model = model.unwrap_or(&provider);
     let color = p.foreground_extra_muted;
-    paint_truncated_text(ui.painter(), left + 20.0, cy, right - left - 20.0, model, small, color);
+    let from = left + 20.0;
+    let room = right - from;
+    // What the bar at the bottom of the card shows.
+    let filled = context_fill.map(|ratio| {
+        let text = format!("{:.0}% context", ratio * 100.0);
+        cached_no_wrap_galley(ui.painter(), &text, small.clone(), color)
+    });
+    let drawn = paint_truncated_text(ui.painter(), from, cy, room, model, small, color);
+    let beside = filled.as_ref().filter(|filled| drawn + 10.0 + filled.size().x <= room);
+    if let Some(filled) = beside {
+        let at = Pos2::new(from + drawn + 10.0, row_galley_top(ui.painter(), cy, filled));
+        ui.painter().galley(at, filled.clone(), color);
+    }
     if let Some(ratio) = context_fill {
         let track = Rect::from_min_max(
             Pos2::new(rect.left() + PAD, rect.bottom() - 6.0),
             Pos2::new(rect.right() - PAD, rect.bottom() - 4.0),
         );
         ui.painter().rect_filled(track, 1.0, p.foreground.gamma_multiply(0.07));
+        if beside.is_none() && let Some(filled) = &filled {
+            let hit = ui.interact(track.expand2(Vec2::new(0.0, 3.0)), card_id.with("context"), Sense::hover());
+            tooltip(hit, p, filled.text(), None);
+        }
         let fill_w = (track.width() * ratio).clamp(2.0, track.width());
         let bar = Rect::from_min_size(track.min, Vec2::new(fill_w, track.height()));
         let full = compaction::fullness(snap).unwrap_or(ratio);
