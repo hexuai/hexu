@@ -1099,13 +1099,7 @@ impl StoragePage {
                     format_memory(c.total_db_bytes()),
                 )
             }
-            (None, Some(c)) => {
-                if let Some(entries) = cache_entries {
-                    format!("cache {} · {entries}/{MAX_CACHED_TIMELINES}", format_memory(c.total_db_bytes()))
-                } else {
-                    format!("cache {}", format_memory(c.total_db_bytes()))
-                }
-            }
+            (None, Some(_)) => "cache on this computer".to_owned(),
             (Some(d), None) => format!("Paseo {}", format_memory(d.total_db_bytes())),
             (None, None) => "Waiting for DB metadata".to_owned(),
         };

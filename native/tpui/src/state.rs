@@ -231,6 +231,9 @@ pub struct RemoteResourcesState {
     pub last_requested: Option<Instant>,
     pub unsupported: Option<String>,
     pub received_any: bool,
+    /// Whether the last request asked for the filesystems too.
+    pub asked_fs: bool,
+    pub received_fs: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -5062,6 +5065,16 @@ impl AppState {
             && self.remote_resources.unsupported.is_none()
     }
 
+    /// What to say in place of the processes of a daemon that does not report them.
+    pub fn no_resources_text(&self) -> String {
+        match &self.connection {
+            ConnectionState::Connected(info) => {
+                format!("The daemon on {} does not report them. It may need an update.", info.hostname)
+            }
+            _ => "Connect to a daemon to see them.".to_owned(),
+        }
+    }
+
     /// Whether Resources telemetry is available locally or from the daemon.
     pub fn has_resources_view(&self) -> bool {
         self.sees_processes() || self.is_remote_resources()
@@ -5284,17 +5297,19 @@ impl AppState {
                 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(2);
                 let now = Instant::now();
                 if !self.remote_resources.in_flight {
-                    let due = self
-                        .remote_resources
-                        .last_requested
-                        .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_POLL_INTERVAL);
+                    let include_fs = self.active_view == ActiveView::Processes
+                        && matches!(
+                            self.process_page.view(),
+                            ProcessView::Filesystem | ProcessView::Suggestions
+                        );
+                    let due = (include_fs && !self.remote_resources.asked_fs)
+                        || self
+                            .remote_resources
+                            .last_requested
+                            .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_POLL_INTERVAL);
                     if due {
-                        let include_fs = self.active_view == ActiveView::Processes
-                            && matches!(
-                                self.process_page.view(),
-                                ProcessView::Filesystem | ProcessView::Suggestions
-                            );
                         self.remote_resources.in_flight = true;
+                        self.remote_resources.asked_fs = include_fs;
                         self.remote_resources.last_requested = Some(now);
                         self.send_cmd(UiCommand::FetchHostResources { include_fs });
                     } else if let Some(last) = self.remote_resources.last_requested {
@@ -5891,7 +5906,16 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.remote_resources.unsupported = None;
                     self.remote_resources.received_any = true;
-                    if let Some((proc_snap, fs_snap)) = parse_remote_resources_payload(&payload) {
+                    if let Some((proc_snap, mut fs_snap)) = parse_remote_resources_payload(&payload) {
+                        if self.remote_resources.asked_fs {
+                            self.remote_resources.received_fs = true;
+                        } else if self.remote_resources.received_fs {
+                            // Without them the answer has none, which does not mean that they are gone.
+                            let known = &self.fs_stats.snapshot;
+                            fs_snap.filesystems.clone_from(&known.filesystems);
+                            fs_snap.kernel.nvme.clone_from(&known.kernel.nvme);
+                            fs_snap.overall_health = known.overall_health.clone();
+                        }
                         self.processes.apply_remote(proc_snap);
                         self.fs_stats.apply_remote(fs_snap);
                         self.refresh_busy_agents();
@@ -13663,8 +13687,36 @@ mod tests {
         full["mounts"][0]["availBytes"] = 20_000_000_000_u64.into();
         let (_, fs_snap) = parse_remote_resources_payload(&full).expect("valid payload");
         assert_eq!(fs_snap.overall_health.label, "Full", "worded as for this computer");
+        assert_eq!(fs_snap.overall_health.reason, "/ · 96% space used");
         assert!(!proc_snap.has_net_io);
         assert!(proc_snap.gpus.is_empty());
+    }
+
+    #[test]
+    fn a_remote_answer_without_filesystems_keeps_the_known_ones() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let mut answer = |asked_fs: bool, mounts: serde_json::Value| {
+            state.remote_resources.asked_fs = asked_fs;
+            let payload = serde_json::json!({ "cores": 4, "mounts": mounts });
+            event_tx.send(DaemonEvent::HostResourcesSnapshot(payload)).unwrap();
+            state.drain_daemon_events(&ctx);
+            (state.fs_stats.snapshot.filesystems.len(), state.remote_resources.received_fs)
+        };
+        let full = serde_json::json!([{ "mountPoint": "/", "totalBytes": 100, "usedBytes": 97, "availBytes": 3 }]);
+        assert_eq!(answer(false, serde_json::json!([])), (0, false));
+        assert_eq!(answer(true, full), (1, true));
+        assert_eq!(answer(false, serde_json::json!([])), (1, true));
+        assert_eq!(answer(true, serde_json::json!([])), (0, true), "unmounted since");
     }
 
     #[test]

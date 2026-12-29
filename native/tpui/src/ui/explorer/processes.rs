@@ -1758,12 +1758,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if !state.has_resources_view() {
-        let hint = state
-            .remote_resources
-            .unsupported
-            .as_deref()
-            .unwrap_or("Process inspection is not available for this daemon.");
-        empty_state(ui, &p, Icon::Cpu, "Processes unavailable", hint, None);
+        empty_state(ui, &p, Icon::Cpu, "Processes not available", &state.no_resources_text(), None);
         return;
     }
     let has_sample = if state.sees_processes() {

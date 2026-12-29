@@ -1128,20 +1128,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 &mut view.storage,
             );
             ui.add_space(10.0);
-            let detail = match &state.connection {
-                ConnectionState::Connected(info) if state.remote_resources.unsupported.is_some() => {
-                    format!(
-                        "{} is running an older daemon that does not expose remote resource snapshots yet.",
-                        info.hostname
-                    )
-                }
-                ConnectionState::Connected(info) => format!(
-                    "{} is another computer, and only processes on this one can be read.",
-                    info.hostname
-                ),
-                _ => "Connect to a daemon to see its resources.".to_owned(),
-            };
-            empty_state(ui, &p, Icon::Cpu, "Resources not available", &detail, None);
+            empty_state(ui, &p, Icon::Cpu, "Resources not available", &state.no_resources_text(), None);
             return;
         }
         let sampled = state.processes.snapshot.cores != 0;
@@ -1204,7 +1191,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 ProcessView::AgentData => agent_progress_text(state.agent_data.listing()),
                 ProcessView::Suggestions => {
                     if remote {
-                        None
+                        (!state.remote_resources.received_fs).then(|| "Reading filesystems".to_owned())
                     } else if cfg!(target_os = "linux") && state.units.list().is_none() {
                         Some("Checking systemd units".to_owned())
                     } else if state.folder_sizes.left() > 0 {
@@ -1253,6 +1240,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
             ProcessView::Running => "Filter processes",
             ProcessView::Folders => "Filter folders",
+            ProcessView::Filesystem if remote => "Filter filesystems",
             ProcessView::Filesystem => "Filter filesystems or worktrees",
             ProcessView::Units => "Filter units",
             ProcessView::Scratch => "Filter files",
@@ -2650,7 +2638,7 @@ fn show_summary_detail(
                                 bytes(ui, "Host swap capacity", kernel.mem.swap_total_bytes);
                             }
                             if fs.sampled_secs != 0
-                                && (cfg!(target_os = "linux") || state.is_remote_resources())
+                                && (if state.is_remote_resources() { kernel.is_linux() } else { cfg!(target_os = "linux") })
                             {
                                 bytes(ui, "Host dirty pages", kernel.mem.dirty_bytes);
                                 bytes(ui, "Host writeback", kernel.mem.writeback_bytes);
@@ -3972,7 +3960,7 @@ fn show_row(
         }
         RowKind::Paseo => {
             paint_icon(ui, Icon::Server, icon_at, 16.0, p.foreground_muted);
-            let text = ("Paseo", "daemon, plugins and this window");
+            let text = ("Paseo", if list.can_end { "daemon, plugins and TPUI" } else { "daemon and plugins" });
             paint_name(ui, p, name_at, cy, right, text, Weight::Medium);
             text.0
         }
