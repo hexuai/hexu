@@ -119,6 +119,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let mut actions = ListActions::default();
         egui::ScrollArea::vertical().id_salt("agent_navigation").max_height(nav_height).show(ui, |ui| {
             show_attention(ui, state, &p, &pill, &mut actions);
+            reveal_open_page(ui, state, &pill);
         });
         ui.add_space(section_gap);
         hairline(ui, &p);
@@ -464,6 +465,22 @@ fn attention_row(
         let tip = if beside { format!("{title}\n{subtitle}\nShift-click to open beside conversation") }
             else { format!("{title}\n{subtitle}") };
         super::widgets::tooltip(resp, p, &tip, None);
+    }
+}
+
+/// Scrolls the row of a page into view when that page opens.
+fn reveal_open_page(ui: &Ui, state: &AppState, pill: &Pill) {
+    let screen = state.selected_aot_screen.as_ref().filter(|_| state.active_view == ActiveView::AotPlugin);
+    let page = egui::Id::unique((state.active_view as u8, screen));
+    let before = ui.data_mut(|data| {
+        let slot = data.get_temp_mut_or(egui::Id::unique("sidebar_revealed_page"), egui::Id::NULL);
+        std::mem::replace(slot, page)
+    });
+    if before != page
+        && state.active_view != ActiveView::Conversation
+        && let Some(row) = pill.place()
+    {
+        ui.scroll_to_rect(row, None);
     }
 }
 
@@ -2643,5 +2660,37 @@ mod tests {
         };
         assert_eq!(row(&mut state, 37), ("harbour, waiting for 37".to_owned(), true, 8));
         assert_eq!(row(&mut state, 0), ("harbour".to_owned(), false, 0));
+    }
+
+    #[test]
+    fn the_row_of_a_page_that_opens_scrolls_into_view() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.tools_open = true;
+        let mut time = 0.0;
+        // Where the row "YOLO mode" is, and the bottom of what the list shows.
+        let mut row = |state: &mut AppState| {
+            let mut found = None;
+            for _ in 0..60 {
+                state.changes.everything();
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 600.0))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+                found = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "YOLO mode" => {
+                        Some((text.visual_bounding_rect(), shape.clip_rect))
+                    }
+                    _ => None,
+                });
+                out.textures_delta.clear();
+            }
+            found.is_some_and(|(text, clip)| clip.contains_rect(text))
+        };
+        assert!(!row(&mut state), "the list is long enough to hide its last row");
+        state.open_view(ActiveView::Yolo);
+        assert!(row(&mut state));
     }
 }
