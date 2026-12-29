@@ -5,6 +5,7 @@ use crate::icons::Icon;
 use crate::state::{AgentTimeline, AppState, TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::take_enter;
+use crate::ui::overview;
 use crate::ui::widgets::{IconButton, cached_no_wrap_galley, paint_icon, put_line_edit, row_galley_top};
 use crate::win2k::{self, Edge};
 use egui::layers::ShapeIdx;
@@ -568,9 +569,10 @@ pub fn follow(ui: &Ui, find: &mut Find, at: Option<(Rect, bool)>) {
     find.go = !exact;
 }
 
-/// Find bar anchored at top-right of `view`.
-pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
+/// Find bar anchored at top-right of `view`, beside an overview card that `has_card` says is there.
+pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect, has_card: bool) {
     const WIDTH: f32 = 340.0;
+    const MIN_WIDTH: f32 = 240.0;
     const PAD: f32 = 8.0;
     if !state.find.open {
         return;
@@ -581,9 +583,17 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
     let find = &mut state.find;
     let older = find.older(older_than);
     let id = Id::unique("find_in_conversation");
-    let width = WIDTH.min(view.width() - 32.0);
+    let mut right = view.right() - 20.0;
+    if has_card && view.width() - overview::space() - 12.0 >= MIN_WIDTH {
+        right = view.right() - overview::space();
+    } else if has_card {
+        // The bar and a card that was opened over so narrow a conversation do not fit together.
+        state.overview_over = false;
+        ui.ctx().request_repaint();
+    }
+    let width = WIDTH.min(right - view.left() - 12.0);
     let size = Vec2::new(width, ui_row(38.0));
-    let bar = Rect::from_min_size(Pos2::new((view.right() - 20.0 - width).round(), view.top() + 12.0), size);
+    let bar = Rect::from_min_size(Pos2::new((right - width).round(), view.top() + 12.0), size);
     let (mut close, mut step) = (false, None);
     egui::Area::new(id.with("bar")).order(egui::Order::Middle).fixed_pos(bar.min).show(ui.ctx(), |ui| {
         let (rect, _) = ui.allocate_exact_size(size, Sense::click());
@@ -719,6 +729,38 @@ mod tests {
         let mut tl = AgentTimeline::new("a");
         tl.rows = rows;
         tl
+    }
+
+    #[test]
+    fn the_bar_leaves_the_overview_card_free() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.find.open = true;
+        let mut bar = |width: f32, has_card: bool| {
+            state.overview_over = has_card;
+            let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0));
+            let input = egui::RawInput { screen_rect: Some(view), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = state.palette;
+                show_bar(ui, &mut state, &p, view, has_card);
+            });
+            out.textures_delta.clear();
+            let rect = ctx.memory(|m| m.area_rect(Id::unique("find_in_conversation").with("bar")));
+            (rect.expect("the bar is shown"), state.overview_over)
+        };
+        // The first frame of an area only measures it.
+        bar(560.0, true);
+        for width in [560.0, 700.0, 1000.0] {
+            for _ in 0..2 {
+                let (rect, card_stays) = bar(width, true);
+                assert!(card_stays && rect.left() >= 12.0, "{width}: {rect:?}");
+                assert_eq!(rect.right(), width - overview::space());
+            }
+        }
+        for _ in 0..2 {
+            let (rect, card_stays) = bar(500.0, true);
+            assert!(!card_stays && rect.right() == 480.0, "{rect:?}");
+            assert_eq!(bar(1000.0, false).0.right(), 980.0);
+        }
     }
 
     #[test]

@@ -772,7 +772,7 @@ impl Command {
             Self::ContentWidth(w) => state.config.content_width == w,
             Self::SidebarSort(s) => state.config.sidebar_sort == s,
             Self::ToggleFocus => state.focus_mode,
-            Self::ToggleOverview => state.config.show_overview,
+            Self::ToggleOverview => super::overview::is_open(state),
             Self::ToggleHud => state.frame_stats.show_hud,
             Self::ToggleDictation => {
                 state.dictation.is_recording() || state.dictation.is_transcribing()
@@ -3782,8 +3782,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::ToggleFocus => state.focus_mode = !state.focus_mode,
         Command::ToggleOverview => {
-            state.config.show_overview = !state.config.show_overview;
-            state.config.save();
+            let open = super::overview::is_open(state);
+            super::overview::set_open(state, !open);
         }
         Command::CycleTheme => {
             let next = state.theme.next();

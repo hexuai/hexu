@@ -387,10 +387,12 @@ pub fn show_settings_screen(
         crate::flow::keep_still(nav.x_range());
         let shown = section;
         let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
-        show_left_nav(&mut column, &mut section, &p, level);
-        if section != shown && top > nav.top() {
-            // The new section starts beside the first name, not in the middle.
-            let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y;
+        let picked = show_left_nav(&mut column, &mut section, &p, level);
+        if let Some(picked) = picked.filter(|_| section != shown && top > nav.top()) {
+            // The new section starts beside the first name, not in the middle, unless that moves the
+            // picked name out of view.
+            let below = (picked.bottom() - top + 2.0 * NAV_MARGIN - view.height()).max(0.0);
+            let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y + below;
             let start = Rect::from_min_size(Pos2::new(nav.left(), start), Vec2::splat(1.0));
             ui.scroll_to_rect_animation(start, Some(Align::Min), egui::style::ScrollAnimation::none());
         }
@@ -451,14 +453,16 @@ fn nav_height(level: SettingsLevel) -> f32 {
     height - NAV_GROUP_GAP - NAV_ROW_GAP
 }
 
-/// Where the names on the left start: at their place in the page, or at the top of the window once
-/// that has scrolled away and all of them fit.
+/// Where the names on the left start: at their place in the page, or once that has scrolled away, at
+/// the top of the window. Names that do not all fit there stay with the last one at the bottom.
 fn nav_top(place: Rect, view: Rect) -> f32 {
-    let fits = place.height() + 2.0 * NAV_MARGIN <= view.height();
-    if fits { place.top().max(view.top() + NAV_MARGIN) } else { place.top() }
+    let at_bottom = view.bottom() - NAV_MARGIN - place.height();
+    place.top().max(at_bottom.min(view.top() + NAV_MARGIN))
 }
 
-fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) {
+/// Returns where the name is that was picked.
+fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) -> Option<Rect> {
+    let mut picked = None;
     ui.spacing_mut().item_spacing.y = NAV_ROW_GAP;
     let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
     let mut last = None;
@@ -502,9 +506,11 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: 
         );
         if resp.clicked() {
             *active = item;
+            picked = Some(rect);
         }
     }
     pill.paint_styled(ui, p, 6, selected_fill(p));
+    picked
 }
 
 fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) {
@@ -1409,7 +1415,7 @@ fn show_chat_section(
         );
         row_rule(ui, p);
         let title = "Overview card";
-        let detail = "Show changes, context, tasks and subagents beside or over the chat.";
+        let detail = "Show changes, context, tasks and subagents beside the chat. In a narrow view it opens from the bar above.";
         setting_row(ui, p, title, detail, |ui| {
             changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
@@ -1991,7 +1997,7 @@ fn show_connection_section(
         }
         status_row(ui, p, (title, &detail, color), |ui| {
             if is_local
-                && TextButton::new(ButtonKind::Secondary, "Local daemon (tp)")
+                && TextButton::new(ButtonKind::Secondary, "Local daemon")
                     .icon(Icon::SquareTerminal)
                     .show(ui, p)
                     .clicked()
@@ -2658,11 +2664,16 @@ mod tests {
     }
 
     #[test]
-    fn the_section_names_stay_in_view_when_they_fit() {
+    fn the_section_names_stay_in_view() {
         let names = |top: f32| Rect::from_min_size(Pos2::new(0.0, top), Vec2::new(NAV_WIDTH, 400.0));
         let window = |height: f32| Rect::from_min_size(Pos2::new(0.0, 40.0), Vec2::new(900.0, height));
         assert_eq!(nav_top(names(120.0), window(700.0)), 120.0);
         assert_eq!(nav_top(names(-300.0), window(700.0)), 40.0 + NAV_MARGIN);
-        assert_eq!(nav_top(names(-300.0), window(420.0)), -300.0);
+        // Too many for the window: the last one stays at the bottom.
+        assert_eq!(nav_top(names(-10.0), window(420.0)), 36.0);
+        assert_eq!(nav_top(names(50.0), window(420.0)), 50.0);
+        assert_eq!(nav_top(names(-300.0), window(420.0)), 36.0);
+        // It moves on without a jump from the height at which they just fit.
+        assert_eq!(nav_top(names(-300.0), window(448.0)), 40.0 + NAV_MARGIN);
     }
 }
