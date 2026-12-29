@@ -3049,6 +3049,8 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
         Some(CardMenuAction::HideCard) => {
             state.config.better_paseo.sidebar_tasks_card = false;
             state.config.save();
+            state.changes.pane(crate::pane::Pane::Sidebar);
+            ui.ctx().request_repaint();
             return;
         }
         None => {}

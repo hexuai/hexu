@@ -287,11 +287,46 @@ fn show_tab_filter(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
 }
 
+fn tasks_card_menu_state(state: &AppState) -> Option<bool> {
+    (state.use_builtin_better_paseo() && state.config.better_paseo.enabled)
+        .then_some(state.config.better_paseo.sidebar_tasks_card)
+}
+
+fn toggle_sidebar_tasks_card(ctx: &egui::Context, state: &mut AppState) {
+    state.config.better_paseo.sidebar_tasks_card ^= true;
+    state.config.save();
+    state.changes.pane(Pane::Sidebar);
+    ctx.request_repaint();
+}
+
+fn show_tasks_card_menu(resp: &egui::Response, p: &Palette, shown: bool) -> bool {
+    let mut toggle = false;
+    context_menu(resp, |ui| {
+        let row = MenuRow {
+            icon: Some(if shown { Icon::X } else { Icon::SquareKanban }),
+            label: if shown { "Hide Tasks card" } else { "Show Tasks card" },
+            ..Default::default()
+        };
+        if menu_row(ui, p, row).clicked() {
+            toggle = true;
+        }
+    });
+    toggle
+}
+
 fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
-    let (bar, _) = ui.allocate_exact_size(
+    let tasks_card = tasks_card_menu_state(state);
+    let sense = if tasks_card.is_some() { Sense::CLICK } else { Sense::hover() };
+    let (bar, bar_resp) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), BAR_HEIGHT),
-        Sense::hover(),
+        sense,
     );
+    if let Some(shown) = tasks_card {
+        crate::render_cache::record_widget(&bar_resp);
+        if show_tasks_card_menu(&bar_resp, p, shown) {
+            toggle_sidebar_tasks_card(ui.ctx(), state);
+        }
+    }
     let cy = bar_center(ui, bar);
     let id = ui.scope_id();
     let toggle = IconButton::new(Icon::PanelLeft, "Hide sidebar").shortcut("Ctrl+B");
@@ -498,6 +533,8 @@ fn reveal_page(ui: &Ui, page: Option<egui::Id>, pill: &Pill) {
 
 fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions: &mut ListActions) {
     let density = state.config.density;
+    let tasks_card = tasks_card_menu_state(state);
+    let mut toggle_tasks_card = false;
     let fallback;
     let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
         &state.attention_rows
@@ -517,7 +554,7 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
         }
         let finished = items.iter().all(|(_, status)| *status == AgentStatus::Unread);
         let title = if finished { "Finished" } else { label };
-        if NavRow::fold(title, *expanded, items.len()).show(ui, p, pill, density) {
+        if NavRow::fold(title, *expanded, items.len()).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             *expanded = !*expanded;
         }
         if *expanded {
@@ -561,11 +598,11 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
             hint: "Manage installed skills · Updates available",
             indent: 0.0,
         };
-        if row.show(ui, p, pill, density) {
+        if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             state.open_view(ActiveView::Skills);
         }
     }
-    if NavRow::fold("Tools", state.tools_open, 0).show(ui, p, pill, density) {
+    if NavRow::fold("Tools", state.tools_open, 0).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
         state.tools_open = !state.tools_open;
     }
     if state.tools_open {
@@ -579,9 +616,12 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
             hint: "Review bug reports · Pending reports",
             indent: 0.0,
         };
-        if row.show(ui, p, pill, density) {
+        if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             state.open_view(ActiveView::BugReports);
         }
+    }
+    if toggle_tasks_card {
+        toggle_sidebar_tasks_card(ui.ctx(), state);
     }
 }
 
@@ -623,6 +663,8 @@ impl ToolGroups {
 
 fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     let density = state.config.density;
+    let tasks_card = tasks_card_menu_state(state);
+    let mut toggle_tasks_card = false;
     let mut open = None;
     let mut open_aot = None;
     let mut groups = ToolGroups::default();
@@ -705,7 +747,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             _ => page.label(),
         };
         let row = NavRow { icon: page.icon(), label, figure, active, hint, indent: TOOL_INDENT };
-        if row.show(ui, p, pill, density) {
+        if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             if let Some((id, _, screen)) = compiled {
                 open_aot = Some((id.to_owned(), screen.id.clone()));
             } else {
@@ -750,10 +792,13 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
                 break;
             }
             let row = NavRow { icon, label: &label, figure: count(trailing), active, hint: "", indent: TOOL_INDENT };
-            if row.show(ui, p, pill, density) {
+            if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
                 open_aot = Some((plugin_id, screen_id));
             }
         }
+    }
+    if toggle_tasks_card {
+        toggle_sidebar_tasks_card(ui.ctx(), state);
     }
     if let Some((plugin_id, screen_id)) = open_aot {
         state.open_aot_screen(plugin_id, screen_id);
@@ -788,14 +833,32 @@ impl<'a> NavRow<'a> {
         Self { icon, label, figure: NavFigure::Count(count), active: false, hint: "", indent: 0.0 }
     }
 
-    fn show(self, ui: &mut Ui, p: &Palette, pill: &Pill, density: DensityPreset) -> bool {
+    fn show(
+        self,
+        ui: &mut Ui,
+        p: &Palette,
+        pill: &Pill,
+        density: DensityPreset,
+        tasks_card: Option<bool>,
+        toggle_tasks_card: &mut bool,
+    ) -> bool {
         // The active row carries the pill.
         let id = ui.scope_id().with(("nav", self.label));
         let part = Part { live: self.active, ..Part::new(Pane::Sidebar, id) };
-        pane::row(ui, part, |ui| f32::from(self.paint(ui, p, pill, density))) != 0.0
+        pane::row(ui, part, |ui| {
+            f32::from(self.paint(ui, p, pill, density, tasks_card, toggle_tasks_card))
+        }) != 0.0
     }
 
-    fn paint(self, ui: &mut Ui, p: &Palette, pill: &Pill, density: DensityPreset) -> bool {
+    fn paint(
+        self,
+        ui: &mut Ui,
+        p: &Palette,
+        pill: &Pill,
+        density: DensityPreset,
+        tasks_card: Option<bool>,
+        toggle_tasks_card: &mut bool,
+    ) -> bool {
         let Self { icon, label, figure, active, hint, indent } = self;
         let compact = density == DensityPreset::Compact;
         let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
@@ -805,7 +868,7 @@ impl<'a> NavRow<'a> {
         if spacing > 0.0 {
             ui.add_space(spacing);
         }
-        let hot = resp.hovered() || resp.has_focus();
+        let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
@@ -827,6 +890,11 @@ impl<'a> NavRow<'a> {
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
         });
+        if let Some(shown) = tasks_card
+            && show_tasks_card_menu(&resp, p, shown)
+        {
+            *toggle_tasks_card = true;
+        }
         let hint = if matches!(figure, NavFigure::Count(0)) {
             hint.split_once(" · ").map_or(hint, |(description, _)| description)
         } else {
@@ -1031,15 +1099,14 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 state.rebuild_sorted_agents();
                 tree.mark_dirty();
             }
-            if state.use_builtin_better_paseo() && state.config.better_paseo.enabled {
+            if let Some(shown) = tasks_card_menu_state(state) {
                 let tasks_card_row = MenuRow {
                     label: "Show Tasks card",
-                    selected: state.config.better_paseo.sidebar_tasks_card,
+                    selected: shown,
                     ..Default::default()
                 };
                 if menu_row(ui, p, tasks_card_row).clicked() {
-                    state.config.better_paseo.sidebar_tasks_card ^= true;
-                    state.config.save();
+                    toggle_sidebar_tasks_card(ui.ctx(), state);
                 }
             }
         });
@@ -2745,5 +2812,115 @@ mod tests {
         assert_ne!(state.active_view, ActiveView::Conversation, "the click opened {name}");
         let texts = (0..60).map(|_| frame(&mut state, height, Vec::new())).last().expect("frames");
         assert!(texts.iter().any(|(text, rect, clip)| *text == name && clip.contains_rect(*rect)));
+    }
+
+    #[test]
+    fn right_clicking_attention_headers_toggles_the_tasks_card() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        // Put one agent in Finished (unread) and one in Working (running).
+        let finished = state.agents.get_mut("agent-0").expect("seed agent");
+        finished.snapshot.status = "idle".into();
+        finished.snapshot.requires_attention = Some(true);
+        let running = crate::state::AgentEntry::from_snapshot(
+            crate::protocol::AgentSnapshot {
+                id: "agent-1".into(),
+                title: Some("Runner".into()),
+                status: "running".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        state.agents.insert("agent-1".into(), running);
+        state.rebuild_sorted_agents();
+        state.config.better_paseo.sidebar_tasks_card = false;
+
+        let mut time = 0.0;
+        let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            state.changes.everything();
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let click = |pos: Pos2, button: egui::PointerButton| {
+            [
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button, pressed: true, modifiers: Default::default() },
+                egui::Event::PointerButton { pos, button, pressed: false, modifiers: Default::default() },
+            ]
+        };
+
+        let texts = frame(&mut state, Vec::new());
+        assert!(!texts.iter().any(|(text, _)| text == "2 tasks"), "card starts hidden");
+        let finished_pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Finished").then(|| rect.center()))
+            .expect("Finished row");
+
+        // Right-click Finished -> menu shows "Show Tasks card".
+        for event in click(finished_pos, egui::PointerButton::Secondary) {
+            frame(&mut state, vec![event]);
+        }
+        let menu_texts = frame(&mut state, Vec::new());
+        let show_pos = menu_texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Show Tasks card").then(|| rect.center()))
+            .expect("Show Tasks card menu item");
+        assert!(!state.inbox_open, "right-click must not expand Finished");
+
+        // Click "Show Tasks card" -> card turns on and renders.
+        for event in click(show_pos, egui::PointerButton::Primary) {
+            frame(&mut state, vec![event]);
+        }
+        assert!(state.config.better_paseo.sidebar_tasks_card);
+        let texts = frame(&mut state, Vec::new());
+        assert!(texts.iter().any(|(text, _)| text == "2 tasks"), "card renders after showing");
+
+        // Right-click Working while shown -> menu shows "Hide Tasks card".
+        let working_pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Working").then(|| rect.center()))
+            .expect("Working row");
+        for event in click(working_pos, egui::PointerButton::Secondary) {
+            frame(&mut state, vec![event]);
+        }
+        let menu_texts = frame(&mut state, Vec::new());
+        let hide_pos = menu_texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Hide Tasks card").then(|| rect.center()))
+            .expect("Hide Tasks card menu item");
+        assert!(!state.working_open, "right-click must not expand Working");
+
+        for event in click(hide_pos, egui::PointerButton::Primary) {
+            frame(&mut state, vec![event]);
+        }
+        assert!(!state.config.better_paseo.sidebar_tasks_card);
+
+        // When Better Paseo is disabled, right-clicking Finished opens no menu.
+        state.config.better_paseo.enabled = false;
+        let texts = frame(&mut state, Vec::new());
+        let finished_pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Finished").then(|| rect.center()))
+            .expect("Finished row");
+        for event in click(finished_pos, egui::PointerButton::Secondary) {
+            frame(&mut state, vec![event]);
+        }
+        frame(&mut state, Vec::new());
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 }
