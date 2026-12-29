@@ -17,7 +17,7 @@ use crate::state::{AppState, ConnectionState, format_duration_secs, model_name, 
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
+    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
@@ -1071,11 +1071,7 @@ impl Page<'_> {
         self.show_numbers(ui, width, settings);
         if depth.unwrap_or(settings.max_depth) != Some(0) {
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                toggle_switch(ui, &p, &mut draft.force_split, "Always split");
-                ui.add(egui::Label::new(muted(&p, "Always split, even where one agent could do it all")).wrap());
-            });
+            checkbox(ui, &p, &mut draft.force_split, "Always split, even where one agent could do it all");
         }
         ui.add_space(18.0);
 

@@ -1367,7 +1367,7 @@ pub fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) {
         *value = !*value;
     }
     paint_hover(ui, p, resp.id, rect.expand2(Vec2::new(4.0, 0.0)), CornerRadius::same(5), resp.hovered() || resp.has_focus());
-    paint_checkbox(ui, p, Pos2::new(rect.left() + 9.0, rect.center().y), *value);
+    paint_checkbox(ui, p, Pos2::new(rect.left() + 7.0, rect.center().y), *value);
     ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5), galley, p.foreground);
     let checked = *value;
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), checked, label));
