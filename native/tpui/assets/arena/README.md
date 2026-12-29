@@ -27,7 +27,7 @@ clip. The `blue-` and `red-` prefixes identify fighters A and B.
 
 Lobby clicks and animation events trigger cues in `src/arena/fight/antics.rs`. Clip selection,
 volume, pitch, and battle timing live in `src/arena/fight/audio.rs`. Lobby cues with multiple
-takes cycle independently.
+takes cycle independently. Each secret has its own sound regardless of discovery order.
 
-New themes need fighter reactions and replies, landing and sky sounds, and cues for the pet,
-escaping beast, judge, and tokens.
+New themes need fighter reactions and replies, jump, landing, dizziness, sky, and blackout
+sounds, and cues for the pet, escaping beast, judge, and tokens.

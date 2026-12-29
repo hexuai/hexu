@@ -505,7 +505,7 @@ impl Fight {
             return;
         }
         self.antics.found.push(secret);
-        self.cue(Cue::Secret, 0.0);
+        self.cue(Cue::Secret(secret), 0.0);
         let (found, all) = (self.antics.found.len(), Secret::ALL.len());
         let title = Secret::ALL.iter().find(|(known, _)| *known == secret).map_or("", |(_, title)| title);
         self.technique = Some((format!("Secret {found} of {all}: {title}"), 3.2));
@@ -656,6 +656,7 @@ impl Fight {
         let number = self.antics.hatched;
         if self.antics.ducks.len() >= MOST_DUCKS {
             let old = self.antics.ducks.remove(0);
+            self.cue(Cue::Poof, old.x);
             self.burst(Burst::Dust, old.x, old.lift.max(-20.0), old.left, 1.0);
         }
         self.antics.ducks.push(Duck { number, x, lift, high: 190.0, speed: 0.0, left: x > 0.0 });
@@ -838,7 +839,12 @@ impl Fight {
                     self.cue(Cue::Dizzy, home(side));
                 }
             }
-            Stunt::Splat => fighter.pose = if t < 0.5 { Pose::HitFace } else { Pose::Dazed },
+            Stunt::Splat => {
+                fighter.pose = if t < 0.5 { Pose::HitFace } else { Pose::Dazed };
+                if now(0.5) {
+                    self.cue(Cue::Sputter(side), home(side));
+                }
+            }
             Stunt::Launch => {
                 fighter.x = home(side);
                 (fighter.pose, fighter.lift) = match t {
