@@ -2340,6 +2340,16 @@ pub fn titled_block(
 /// A copy button that shows a check mark for a moment after a click.
 pub fn copy_button(ui: &mut Ui, p: &Palette, tooltip: &str, text: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+/// A [`copy_button`] that takes no space in the layout.
+pub fn copy_button_at(ui: &Ui, p: &Palette, rect: Rect, id: egui::Id, tooltip: &str, text: &str) {
+    let resp = ui.interact(rect, id, Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+fn show_copy_button(ui: &Ui, p: &Palette, rect: Rect, resp: Response, tooltip: &str, text: &str) {
     if resp.clicked() {
         crate::clipboard::write_clipboard_text(ui.ctx(), text);
         mark_copied(ui, resp.id);
