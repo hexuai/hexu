@@ -10,7 +10,9 @@
 //!   it was painted ([`PointerReads`]): a widget, a [`zone`] or a [`scrub`] area. A widget that only sets the
 //!   cursor does not count,
 //! - it, or a part in it, asked for a frame itself, once that frame is due,
-//! - it is the message box, and the user types.
+//! - it is the message box, and the user types in it.
+//!
+//! Keys that only write or move in the field of the palette change no part: the palette is none.
 //!
 //! Otherwise it is painted from before. With wgpu its geometry stays on the GPU and nothing is
 //! copied. Its widgets are registered again, so that hits do not depend on what was kept. Shimmers
@@ -503,7 +505,9 @@ impl Panes {
         let (scale, resets) = widgets::frame_render_metrics(ctx);
         let atlas = ctx.fonts(|f| f.font_image_resolution());
         let focused = ctx.memory(|m| m.focused());
-        let writes = focused == Some(crate::ui::composer::composer_id());
+        let in_composer = focused == Some(crate::ui::composer::composer_id());
+        let in_palette = focused == Some(crate::ui::command_center::field_id());
+        let writes = in_composer || in_palette;
         let (now, pointer, wheel, typed, discrete, look) = ctx.input(|i| {
             let mut typed = false;
             let mut expected = |event: &Event| match event {
@@ -515,7 +519,8 @@ impl Panes {
                 }
                 Event::Key { key, modifiers, .. } => {
                     typed = true;
-                    writes && !(modifiers.alt || modifiers.ctrl || modifiers.command) && only_writes(*key)
+                    let is_plain = !(modifiers.alt || modifiers.ctrl || modifiers.command);
+                    is_plain && (writes && only_writes(*key) || in_palette && only_moves(*key))
                 }
                 _ => false,
             };
@@ -592,7 +597,7 @@ impl Panes {
             repeats: if is_first { 0 } else { repeats },
             plain,
             passing: self.whole > WHOLE,
-            typed,
+            typed: typed && in_composer,
             pointer,
             moved: std::mem::replace(&mut self.pointer, pointer) != pointer,
             // Without a step in this frame it can go on along any axis.
@@ -661,6 +666,12 @@ const fn only_writes(key: egui::Key) -> bool {
     is_sign && !matches!(key, Key::Slash)
         || matches!(key, Key::Space | Key::Backspace | Key::Delete | Key::ArrowLeft | Key::ArrowRight)
         || matches!(key, Key::ShiftLeft | Key::ShiftRight)
+}
+
+/// Whether `key` does nothing in the palette but select another row.
+const fn only_moves(key: egui::Key) -> bool {
+    use egui::Key;
+    matches!(key, Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown | Key::Home | Key::End)
 }
 
 /// Forgets the parts that are no longer shown.

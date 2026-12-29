@@ -4780,6 +4780,7 @@ impl AppState {
         } else {
             crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
             self.palette = palette;
+            self.changes.everything();
         }
         self.applied_theme = Some(source);
     }

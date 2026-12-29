@@ -2283,6 +2283,11 @@ fn matching_items(state: &AppState, query: &str) -> Vec<(&'static str, Vec<Item>
         .collect()
 }
 
+/// The ID of the field to search in.
+pub fn field_id() -> egui::Id {
+    egui::Id::unique("paseo_cmd_query")
+}
+
 /// How long after the last letter a theme that was found is previewed, in seconds. The whole window is
 /// painted again for that, and the next letter may find something else.
 const TYPING_RESTS: f64 = 0.14;
@@ -2706,7 +2711,7 @@ fn show_search(
     }
 
     let line = Rect::from_x_y_ranges(left_x..=right_x.max(left_x + 40.0), rect.y_range());
-    let id = egui::Id::unique("paseo_cmd_query");
+    let id = field_id();
     if state.command_center.just_opened {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
