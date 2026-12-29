@@ -10,8 +10,9 @@ use crate::ui::tab_drag;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, hover_fill, menu_row, menu_caption, menu_separator, muted, paint_hairline, paint_icon, paint_meter,
-    paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, tooltip,
+    context_menu, hover_fill, menu_row, menu_caption, menu_separator, muted, paint_hairline, paint_hover, paint_icon,
+    paint_meter, paint_meter_mark, paint_selection, paint_status_indicator, paint_truncated_text, pointer_in,
+    selected_fill, tooltip,
 };
 use egui::{
     Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
@@ -807,10 +808,10 @@ fn picker_agent_row(
     let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.has_focus() || pointer_in(ui, rect);
-    if hot || selected {
-        let fill = if selected { selected_fill(p) } else { hover_fill(p) };
-        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    if selected {
+        paint_selection(ui.painter(), p, rect, 5, selected_fill(p));
     }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot && !selected);
     let p = &p.when_selected(selected);
     let cy = rect.center().y;
     if let Some(entry) = state.agents.get(id) {

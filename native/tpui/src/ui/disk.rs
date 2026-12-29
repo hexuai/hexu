@@ -14,8 +14,8 @@ use crate::ui::processes::format_memory;
 use crate::ui::scratch::{describe as describe_entry, progress_text, time_ago};
 use crate::ui::widgets::{
     MenuRow, Tone, context_menu, empty_state, lines_tooltip, menu_row, middle_elided_galley,
-    paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter, paint_truncated_text,
-    row_galley_top, selected_fill, text_tooltip, tooltip,
+    paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter, paint_selection,
+    paint_truncated_text, row_galley_top, selected_fill, text_tooltip, tooltip,
 };
 use crate::worktrees::Listing;
 use egui::emath::GuiRounding as _;
@@ -293,7 +293,7 @@ fn show_worktree(
     let resp = ui.interact(slot, id, Sense::click());
     let rect = slot.shrink2(Vec2::new(0.0, 1.0));
     if is_current {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), selected_fill(p));
+        paint_selection(ui.painter(), p, rect, 6, selected_fill(p));
     }
     let hot = opens.is_some() && (resp.hovered() || resp.has_focus());
     paint_hover(ui, p, id, rect, CornerRadius::same(6), hot);

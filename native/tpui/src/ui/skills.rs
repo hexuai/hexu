@@ -11,7 +11,7 @@ use crate::ui::settings::setting_row;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, cached_no_wrap_galley, confirm_dialog, empty_state,
     first_baseline, fold_icon, hairline, muted, notice, page, page_header, paint_hover, paint_icon,
-    paint_truncated_text, search_field, segmented_control, selected_fill, tooltip,
+    paint_selection, paint_truncated_text, search_field, segmented_control, selected_fill, tooltip,
 };
 use egui::{Align, Color32, Layout, RichText, Stroke, TextWrapMode, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -635,7 +635,7 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         )
     });
     if selected {
-        ui.painter().rect_filled(rect, 6, selected_fill(p));
+        paint_selection(ui.painter(), p, rect, 6, selected_fill(p));
     } else {
         let hot = response.hovered() || response.has_focus();
         paint_hover(ui, p, response.id, rect, egui::CornerRadius::same(6), hot);

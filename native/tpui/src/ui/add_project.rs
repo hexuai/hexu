@@ -12,7 +12,8 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, cached_no_wrap_galley, dialog_backdrop,
     paint_hover, key_hints, notice, paint_icon,
-    paint_project_icon, paint_spinner, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, text_field, truncated_galley,
+    paint_project_icon, paint_selection, paint_spinner, paint_truncated_text, row_galley_top, search_field,
+    segmented_control, selected_fill, text_field, truncated_galley,
 };
 use egui::{
     Align, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2,
@@ -522,7 +523,7 @@ fn show_list(
                 ui.scroll_to_rect(rect, None);
             }
             if selected {
-                ui.painter().rect_filled(rect, CornerRadius::same(6), selected_fill(p));
+                paint_selection(ui.painter(), p, rect, 6, selected_fill(p));
             }
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), !selected && resp.hovered());
             paint_choice(ui, &p.when_selected(selected), choice, rect, dialog.tab == AddProjectTab::Existing);

@@ -8,7 +8,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::{cursor_char_index, take_key};
 use crate::ui::widgets::{
     cached_no_wrap_galley, key_cap, key_cap_label, paint_file_icon, paint_hover, paint_icon,
-    paint_truncated_text, selected_fill, text_tooltip,
+    paint_selection, paint_truncated_text, selected_fill, text_tooltip,
 };
 use egui::{Align, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -472,7 +472,7 @@ fn show_list(
                     let fill = selected_fill(p).blend(p.accent_bright.gamma_multiply(glow));
                     let hot = i != selected && resp.hovered();
                     if i == selected {
-                        ui.painter().rect_filled(rect, radius, fill);
+                        paint_selection(ui.painter(), p, rect, 7, fill);
                     }
                     paint_hover(ui, p, resp.id, rect, radius, hot);
                     let under = ui.stack().bg_color().blend(if hot { super::widgets::hover_fill(p) } else { fill });

@@ -843,6 +843,17 @@ pub fn selected_fill(p: &Palette) -> Color32 {
     p.foreground.gamma_multiply(if p.dark { 0.085 } else { 0.11 })
 }
 
+/// Paints `fill` behind a selected row, in the glass themes as the pill that the sidebar has.
+pub fn paint_selection(painter: &egui::Painter, p: &Palette, rect: Rect, radius: u8, fill: Color32) {
+    let Some(g) = p.glass else {
+        painter.rect_filled(rect, radius, fill);
+        return;
+    };
+    // Light glass takes the color of the fill, and the channels of a translucent one are dark.
+    let fill = if p.dark { fill } else { p.surface1.blend(fill) };
+    painter.add(super::glass::glass_pill_shape(rect, f32::from(radius), fill, g));
+}
+
 /// Whether the pointer is in `rect`. The edge between two rows that touch belongs to the later one,
 /// so that only one of them reacts.
 pub fn pointer_in(ui: &Ui, rect: Rect) -> bool {
