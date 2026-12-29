@@ -709,7 +709,7 @@ fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
     ];
     let before = config.effective_max_fps();
     let mut cap = before;
-    setting_row(ui, p, "Max FPS", "Limits animations, below the refresh rate if VSync is on.", |ui| {
+    setting_row(ui, p, "Max FPS", "Limits the frame rate of animations.", |ui| {
         cap = segmented_control(ui, p, CHOICES, cap).unwrap_or(cap);
     });
     if let Some(fps) = cap {
