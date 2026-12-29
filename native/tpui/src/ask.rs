@@ -23,6 +23,8 @@ pub enum CommandTarget {
 pub enum Ask {
     PluginRegistry,
     InstallPlugin(String),
+    /// Keep a typed command locally until the plugin answers.
+    Daybreak { agent_id: String, value: bool, command: Option<String> },
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.
@@ -59,6 +61,11 @@ impl Ask {
         let mut message = match self {
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
+            Self::Daybreak { agent_id, value, .. } => {
+                return crate::protocol::build_plugin_rpc_invoke(
+                    request_id, "paseo-daybreak", "daybreak.toggle", json!({ "agentId": agent_id, "value": value }),
+                );
+            }
             Self::Queue { agent_id } => json!({
                 "type": "agent.queue.sync.request",
                 "args": { "agentId": agent_id },

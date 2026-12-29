@@ -3161,6 +3161,28 @@ impl AppState {
         self.config.builtin_plugin_uis.use_daybreak()
     }
 
+    fn daybreak_change(&self, agent_id: &str, value: Option<bool>) -> Result<bool, &'static str> {
+        let Some(agent) = self.agents.get(agent_id).filter(|a| a.snapshot.provider == "codex") else {
+            return Err("Daybreak requires Codex");
+        };
+        let db = crate::plugins::daybreak_state(&agent.snapshot);
+        let value = value.unwrap_or(!db.requested);
+        if value && let Some(reason) = db.blocked {
+            return Err(reason);
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn set_daybreak(&mut self, agent_id: &str, value: Option<bool>, from_command: bool) {
+        let value = match self.daybreak_change(agent_id, value) {
+            Ok(value) => value,
+            Err(reason) => return self.show_toast(reason),
+        };
+        let command = from_command.then(|| std::mem::take(&mut self.composer_text));
+        self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command });
+        self.show_toast(if value { "Turning Daybreak on" } else { "Turning Daybreak off" });
+    }
+
     pub fn use_builtin_nested_workspaces(&self) -> bool {
         self.config.effective_nested_workspaces()
             || (self.lists_compiled("nested-workspaces")
@@ -3482,6 +3504,18 @@ impl AppState {
         ctx: &egui::Context,
     ) {
         for effect in effects {
+            // A compiled plugin may predate session eligibility or have rendered before a login change.
+            if let crate::plugin_aot::PluginEffect::Rpc { method, input, call } = &effect
+                && plugin_id == "paseo-daybreak" && method == "daybreak.toggle"
+                && input["value"] != false
+                && let Err(reason) = self.daybreak_change(input["agentId"].as_str().unwrap_or_default(), Some(true))
+            {
+                if let Some(call) = call {
+                    self.answer_plugin(plugin_id.to_owned(), *call, Err(reason.to_owned()));
+                }
+                self.show_toast(reason);
+                continue;
+            }
             match effect {
                 crate::plugin_aot::PluginEffect::Copy { text } => {
                     crate::clipboard::write_clipboard_text(ctx, &text);
@@ -8034,8 +8068,8 @@ impl AppState {
         }
     }
 
-    /// Puts a refused message back before what has been typed since.
-    fn take_back(&mut self, client_message_id: &str, agent_id: &str, mut draft: ComposerDraft) {
+    /// Puts a refused message or command back before what has been typed since.
+    pub(crate) fn restore_draft(&mut self, agent_id: &str, mut draft: ComposerDraft) {
         let selected = self.selected_agent_id.as_deref() == Some(agent_id);
         let (text, images) = if selected {
             (&mut self.composer_text, &mut self.pasted_images)
@@ -8048,6 +8082,10 @@ impl AppState {
         }
         text.insert_str(0, &draft.text);
         images.splice(0..0, draft.images);
+    }
+
+    fn take_back(&mut self, client_message_id: &str, agent_id: &str, draft: ComposerDraft) {
+        self.restore_draft(agent_id, draft);
         if let Some(tl) = self.timelines.get_mut(agent_id) {
             tl.rows.retain(|row| {
                 !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
@@ -9702,51 +9740,19 @@ impl AppState {
             return;
         }
 
-        // Handle `/daybreak [on|off]` for Codex chats with `paseo-daybreak`
         if self.use_builtin_daybreak()
-            && (text == "/daybreak" || text.starts_with("/daybreak "))
+            && let Some(args) = text.strip_prefix("/daybreak")
+            && (args.is_empty() || args.starts_with(char::is_whitespace))
             && self.has_plugin("paseo-daybreak")
             && let Some(agent_id) = self.selected_agent_id.clone()
         {
-            let is_codex = self
-                .agents
-                .get(&agent_id)
-                .is_some_and(|a| a.snapshot.provider == "codex");
-            if !is_codex {
-                self.show_toast("Daybreak requires Codex");
-                return;
-            }
-            let arg = text
-                .strip_prefix("/daybreak")
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            let current = self
-                .agents
-                .get(&agent_id)
-                .map(|a| crate::plugins::daybreak_state(&a.snapshot.metadata).enabled)
-                .unwrap_or(true);
-            let value = match arg.as_str() {
-                "" => !current,
-                "on" => true,
-                "off" => false,
-                _ => {
-                    self.show_toast("Use /daybreak on or /daybreak off");
-                    return;
-                }
+            let value = match args.trim().to_ascii_lowercase().as_str() {
+                "" => None,
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => return self.show_toast("Use /daybreak on or /daybreak off"),
             };
-            self.composer_text.clear();
-            self.send_cmd(UiCommand::PluginRpc {
-                plugin_id: "paseo-daybreak".into(),
-                method: "daybreak.toggle".into(),
-                input: json!({ "agentId": agent_id, "value": value }),
-            });
-            self.show_toast(if value {
-                "Turning Daybreak on"
-            } else {
-                "Turning Daybreak off"
-            });
-            return;
+            return self.set_daybreak(&agent_id, value, true);
         }
 
         if self.use_builtin_aliases()
@@ -11159,6 +11165,88 @@ mod tests {
         state.apply_aot_effects("p", vec![effect], &ctx);
         assert_eq!(state.new_workspace.prompt, "expanded");
         assert_eq!(state.composer_text, "chat");
+    }
+
+    fn daybreak_chat() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        state.plugins.push(PluginListItem {
+            id: "paseo-daybreak".into(), enabled: true, status: "running".into(), ..Default::default()
+        });
+        let snapshot = AgentSnapshot { id: "a".into(), provider: "codex".into(), ..Default::default() };
+        state.agents.insert("a".into(), AgentEntry::from_snapshot(snapshot, None));
+        state.selected_agent_id = Some("a".into());
+        (state, sent)
+    }
+
+    #[test]
+    fn daybreak_commands_require_session_eligibility_only_to_turn_on() {
+        use crate::plugins::{DAYBREAK_ELIGIBLE_KEY, DAYBREAK_KEY};
+        let (mut state, mut sent) = daybreak_chat();
+        for command in ["/daybreak", "/daybreak on", "/daybreak\tON"] {
+            state.composer_text = command.into();
+            state.send_composer_message();
+            assert_eq!(state.composer_text, command);
+            assert!(state.toast.as_ref().unwrap().0.contains("hardware-key"));
+            assert!(sent.try_recv().is_err());
+        }
+        state.agents.get_mut("a").unwrap().snapshot.metadata.insert(DAYBREAK_KEY.into(), json!(true));
+        for command in ["/daybreak", "/daybreak off"] {
+            state.composer_text = command.into();
+            state.send_composer_message();
+            assert!(matches!(sent.try_recv(), Ok(UiCommand::Ask(Ask::Daybreak { value: false, .. }))));
+        }
+
+        let metadata = &mut state.agents.get_mut("a").unwrap().snapshot.metadata;
+        metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        metadata.insert(DAYBREAK_KEY.into(), json!(false));
+        state.composer_text = "/daybreak on".into();
+        state.send_composer_message();
+        let UiCommand::Ask(ask @ Ask::Daybreak { value: true, .. }) = sent.try_recv().unwrap() else {
+            panic!("missing Daybreak request");
+        };
+        let payload: serde_json::Value = serde_json::from_str(&ask.message("r")).unwrap();
+        assert_eq!(payload["message"], json!({
+            "type": "plugin.rpc.invoke.request", "requestId": "r", "pluginId": "paseo-daybreak",
+            "method": "daybreak.toggle", "input": { "agentId": "a", "value": true },
+        }));
+        assert!(state.composer_text.is_empty());
+        state.composer_text = "new text".into();
+        state.take_answer(ask, Err("Session changed".into()));
+        assert_eq!(state.composer_text, "/daybreak on\n\nnew text");
+        assert_eq!(state.toast.unwrap().0, "Session changed");
+    }
+
+    #[test]
+    fn daybreak_rechecks_the_target_chat_for_native_and_compiled_controls() {
+        use crate::plugins::{DAYBREAK_ELIGIBLE_KEY, DAYBREAK_UNSUPPORTED_KEY};
+        let (mut state, mut sent) = daybreak_chat();
+        let ctx = egui::Context::default();
+        let agent = &mut state.agents.get_mut("a").unwrap().snapshot;
+        agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        agent.model = Some("codex/other".into());
+        agent.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["other"]));
+        state.set_daybreak("a", Some(true), false);
+        assert!(state.toast.as_ref().unwrap().0.contains("model"));
+        assert!(sent.try_recv().is_err());
+
+        state.agents.get_mut("a").unwrap().snapshot.metadata.clear();
+        state.set_daybreak("a", Some(true), false);
+        let toggle = |value, call| crate::plugin_aot::PluginEffect::Rpc {
+            method: "daybreak.toggle".into(), input: json!({ "agentId": "a", "value": value }), call,
+        };
+        state.apply_aot_effects("paseo-daybreak", vec![toggle(true, None), toggle(true, Some(4))], &ctx);
+        assert!(sent.try_recv().is_err());
+        let reply = &state.aot_answers["paseo-daybreak"][0];
+        assert_eq!(reply["call"], 4);
+        assert!(reply["error"].as_str().unwrap().contains("hardware-key"));
+        state.apply_aot_effects("paseo-daybreak", vec![toggle(false, Some(5))], &ctx);
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginCall { call: 5, .. })));
     }
 
     #[test]
