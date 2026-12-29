@@ -292,6 +292,32 @@ pub struct AliasesState {
     pub error: Option<String>,
     /// The alias whose row asks whether to remove it.
     pub removing: Option<String>,
+    /// What the plugin was asked to store, until it answers.
+    pub saving: Option<AliasChange>,
+    /// The `/alias` message that started `saving`.
+    pub unsent: Option<String>,
+    /// Why the stored aliases could not be read.
+    pub load_error: Option<String>,
+    /// Whether the text field takes the focus in the next frame.
+    pub focus_text: bool,
+}
+
+/// A change of one alias. Without a text it is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AliasChange {
+    pub name: String,
+    pub text: Option<String>,
+}
+
+impl AliasesState {
+    /// The names whose command or text contains the filter.
+    pub fn found(&self) -> Vec<&str> {
+        let term = self.filter.trim().to_lowercase();
+        let matches = |(name, text): &(&String, &String)| {
+            term.is_empty() || format!("/{name}").contains(&term) || text.to_lowercase().contains(&term)
+        };
+        self.aliases.iter().filter(matches).map(|(name, _)| name.as_str()).collect()
+    }
 }
 
 const MAX_ALIAS_DEPTH: usize = 4;
@@ -356,6 +382,33 @@ fn split_first_word(s: &str) -> (&str, &str) {
         Some(idx) => (&s[..idx], s[idx..].trim_start()),
         None => (s, ""),
     }
+}
+
+/// What `/alias` in a message asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AliasCommand {
+    List,
+    Change(AliasChange),
+}
+
+/// Parses `/alias [list | add <name> <text> | remove <name>]` as `paseo-alias` does.
+pub fn parse_alias_command(text: &str) -> Option<Result<AliasCommand, String>> {
+    let (head, rest) = split_first_word(text.trim());
+    if head != "/alias" {
+        return None;
+    }
+    let (verb, rest) = split_first_word(rest);
+    let (name, text) = split_first_word(rest);
+    let name = name.strip_prefix('/').unwrap_or(name).to_owned();
+    Some(match verb {
+        "" | "list" => Ok(AliasCommand::List),
+        "add" | "set" if name.is_empty() || text.is_empty() => Err("Use /alias add <name> <text>".to_owned()),
+        "add" | "set" => validate_alias_name(&name)
+            .map(|()| AliasCommand::Change(AliasChange { name, text: Some(text.to_owned()) })),
+        "remove" | "rm" | "delete" if name.is_empty() => Err("Use /alias remove <name>".to_owned()),
+        "remove" | "rm" | "delete" => Ok(AliasCommand::Change(AliasChange { name, text: None })),
+        _ => Err("Use /alias add <name> <text>, /alias remove <name> or /alias list".to_owned()),
+    })
 }
 
 pub fn validate_alias_name(name: &str) -> Result<(), String> {
