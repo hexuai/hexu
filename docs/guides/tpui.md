@@ -17,9 +17,15 @@ On Linux x64 and macOS, the [install script](daemon.md#installation) installs TP
   signed: if Windows blocks the first start, choose **More info → Run anyway**. Keep it in a
   writable folder, not `Program Files`, or it cannot update itself.
 
-Standalone downloads check GitHub for a newer release 10 seconds after start and every 6 hours, verify its
-SHA-256, install it and restart once you pause. **Settings → Updates** turns off each step. What
-`tp` installed waits for `tp update`; your own builds never replace themselves.
+Standalone downloads (AppImage, Flatpak, macOS app, Windows executable and standalone Linux binary)
+check GitHub for a newer release 10 seconds after start and every 6 hours, verify its SHA-256,
+install it and restart once you pause.
+
+In **Settings → Updates**, use **Check for updates** to check immediately, toggle automatic
+downloads and restarts, and update both **TPUI** (including `tp`-managed installs) and the local
+native daemon (**paseo-tp & tp**) via `tp update`. When `paseo-tp` updates while a local TurboPaseo
+daemon is running, **Restart daemon to apply update** asks for confirmation before restarting. Your
+own builds never replace themselves.
 
 To build from [source](../../native/tpui), run `make tpui` with Rust 1.98 and Zig 0.17 or newer; the binary is `builds/tpui/tpui`. `make tpui-check` runs the tests, and `make tpui TPUI_PGO=1` makes a two-pass [profile-guided build](../performance/performance.md#profile-guided-build).
 

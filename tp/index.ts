@@ -28,6 +28,17 @@ import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
+import {
+  buildUpdateCheckReport,
+  detectInstalledUi,
+  formatUpdateCheckText,
+  macAppTarget,
+  sha256File,
+  uiAssetSpec,
+  windowsShimText,
+  windowsUiShimTarget,
+} from "./updates.ts";
+import type { InstalledUi, UiAssetSpec, UpdateTarget } from "./updates.ts";
 import { VERSION } from "./version.ts";
 
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
@@ -46,8 +57,46 @@ const OS_NAME = IS_WIN ? "windows" : process.platform;
 const HOST = `${OS_NAME}-${process.arch}`;
 /** The daemon and its command line, one file that unpacks itself. */
 const PASEO_FILE = `paseo-tp-${HOST}${EXE}`;
-/** The desktop client, for Linux only. The one for macOS is a disk image. */
-const UI_FILE = HOST === "linux-x64" ? `tpui-${HOST}` : undefined;
+const HOME_DIR = homedir();
+
+function resolveUiSpec(preferAppImage: boolean): UiAssetSpec | undefined {
+  if (preferAppImage && HOST !== "linux-x64") {
+    fail("unsupported", "--appimage is supported on Linux x64 only");
+  }
+  return uiAssetSpec(HOST, preferAppImage);
+}
+
+function installedUi(): InstalledUi | undefined {
+  return detectInstalledUi({
+    host: HOST,
+    prefix: PREFIX,
+    homeDir: HOME_DIR,
+    currentRelease: currentRelease(),
+    currentTag: installedTag(),
+    envAppImagePath: process.env.TP_APPIMAGE_PATH,
+  });
+}
+
+function preferAppImage(flag: boolean): boolean {
+  if (flag) {
+    if (HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
+    return true;
+  }
+  const existing = installedUi();
+  return existing?.kind === "tp-appimage" || existing?.kind === "standalone-appimage";
+}
+
+function cleanAppImageEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env.APPIMAGE;
+  delete env.APPDIR;
+  delete env.ARGV0;
+  delete env.OWD;
+  delete env.DISPLAY;
+  delete env.WAYLAND_DISPLAY;
+  delete env.WAYLAND_SOCKET;
+  return env;
+}
 
 /** Fetches a page or file. The signal ends it if the server does not answer in time. */
 async function get(url: string, redirect: "follow" | "manual" = "follow", signal = AbortSignal.timeout(STALL_MS)): Promise<Response> {
@@ -145,9 +194,33 @@ const PASEO_LINK = join(BIN, IS_WIN ? "paseo-tp.cmd" : "paseo-tp");
 const ALIAS_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
-const UI_LINK = join(BIN, "tpui");
+const UI_LINK = join(BIN, IS_WIN ? "tpui.cmd" : "tpui");
 const UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
 const UI_MARKER = "X-Turbopaseo-Managed=true";
+
+/** The tpui executable inside `dir` (`tpui.AppImage`, `tpui`, or `tpui.exe`). */
+function releaseUiBinary(dir: string): string | undefined {
+  const names = IS_WIN ? ["tpui.exe"] : ["tpui.AppImage", "tpui"];
+  for (const name of names) {
+    const file = join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+/** The active tp-managed tpui binary (in `current`, or standalone under `opt/turbopaseo/tpui`). */
+function managedUiBinary(): { target: string; dir: string } | undefined {
+  const current = currentRelease();
+  if (current !== undefined) {
+    const dir = join(OPT, IS_WIN ? current : "current");
+    const file = releaseUiBinary(dir);
+    if (file !== undefined) return { target: file, dir };
+  }
+  const standaloneDir = join(OPT, "tpui");
+  const standalone = releaseUiBinary(standaloneDir);
+  if (standalone !== undefined) return { target: standalone, dir: standaloneDir };
+  return undefined;
+}
 
 function currentRelease(): string | undefined {
   const cur = join(OPT, "current");
@@ -204,25 +277,40 @@ function linkPaseo(): boolean {
 
 /** Links tpui and adds it to the desktop's menu, if the release has it. Returns whether that changed anything. */
 function linkUi(): boolean {
-  if (!existsSync(join(OPT, "current", "tpui"))) return removeUi();
-  const target = join(OPT, "current", "tpui");
+  const found = managedUiBinary();
+  if (found === undefined) return removeUi();
+  const { target, dir } = found;
+  if (IS_WIN) {
+    const current = windowsUiShimTarget(UI_LINK, OPT);
+    if (current === target) return false;
+    if (current === "") {
+      warn(`left ${UI_LINK}, not a turbopaseo link; the installed one is ${target}`);
+      return false;
+    }
+    mkdirSync(BIN, { recursive: true });
+    replaceFile(UI_LINK, windowsShimText(target));
+    return true;
+  }
   const link = readLink(UI_LINK);
   if (link !== undefined && !link.startsWith(OPT + "/")) {
     warn(`left ${UI_LINK}, not a turbopaseo link; the installed one is ${target}`);
     return false;
   }
-  // The menu needs absolute paths, and quotes around a path with spaces.
-  const entry = readFileSync(join(OPT, "current", "tpui.desktop"), "utf8")
-    .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
-    .replace(/^Icon=.*$/m, () => `Icon=${join(OPT, "current", "tpui.png")}`)
-    .replace(/\n*$/, `\n${UI_MARKER}\n`);
+  const desktopFile = join(dir, "tpui.desktop");
+  const entry = existsSync(desktopFile)
+    ? readFileSync(desktopFile, "utf8")
+        .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
+        .replace(/^Icon=.*$/m, () => `Icon=${join(dir, "tpui.png")}`)
+        .replace(/\n*$/, `\n${UI_MARKER}\n`)
+    : undefined;
   const old = existsSync(UI_ENTRY) ? readFileSync(UI_ENTRY, "utf8") : undefined;
-  if (link === target && (old === entry || (old !== undefined && !old.includes(UI_MARKER)))) return false;
+  const desktopUnchanged = entry === undefined || old === entry || (old !== undefined && !old.includes(UI_MARKER));
+  if (link === target && desktopUnchanged) return false;
   if (link !== target) {
     mkdirSync(BIN, { recursive: true });
     replaceLink(target, UI_LINK);
   }
-  if (old === undefined || old.includes(UI_MARKER)) {
+  if (entry !== undefined && (old === undefined || old.includes(UI_MARKER))) {
     mkdirSync(dirname(UI_ENTRY), { recursive: true });
     replaceFile(UI_ENTRY, entry);
   }
@@ -231,6 +319,15 @@ function linkUi(): boolean {
 
 /** Removes what linkUi made. Returns whether there was anything. */
 function removeUi(): boolean {
+  if (IS_WIN) {
+    const target = windowsUiShimTarget(UI_LINK, OPT);
+    if (target) {
+      rmSync(UI_LINK);
+      return true;
+    }
+    if (target === "") warn(`left ${UI_LINK}, not a turbopaseo link`);
+    return false;
+  }
   const linked = readLink(UI_LINK)?.startsWith(OPT + "/") === true;
   if (linked) rmSync(UI_LINK);
   const listed = existsSync(UI_ENTRY) && readFileSync(UI_ENTRY, "utf8").includes(UI_MARKER);
@@ -239,7 +336,7 @@ function removeUi(): boolean {
 }
 
 /** Makes a release from the files that `put` writes into the folder it is given, and makes it current. */
-async function unpack(tag: string, put: (folder: string) => Promise<void>): Promise<void> {
+async function unpack(tag: string, uiSpec: UiAssetSpec | undefined, put: (folder: string) => Promise<void>): Promise<boolean> {
   checkPaseoLink();
   const stage = join(OPT, ".stage");
   rmSync(stage, { recursive: true, force: true });
@@ -252,7 +349,10 @@ async function unpack(tag: string, put: (folder: string) => Promise<void>): Prom
   const run = spawnSync(file, [`--unpack=${files}`], { stdio: ["ignore", "ignore", "inherit"] });
   if (run.status !== 0) fail("io", `${PASEO_FILE} could not unpack itself`);
   if (!releaseBinary(files)) fail("not_found", `${PASEO_FILE} holds no ${PASEO_BIN}`);
-  if (UI_FILE !== undefined && existsSync(join(stage, UI_FILE))) unpackUi(join(stage, UI_FILE), files);
+  let uiInstalled = false;
+  if (uiSpec !== undefined && !uiSpec.isMacDmg && existsSync(join(stage, uiSpec.asset))) {
+    uiInstalled = unpackUi(join(stage, uiSpec.asset), files, uiSpec);
+  }
   const { version } = JSON.parse(readFileSync(join(files, "package.json"), "utf8")) as { version: string };
   if (!/^[\w.-]+$/.test(version)) fail("parse", `${PASEO_FILE} has no usable version`);
   await fetchTranscribe(files);
@@ -261,10 +361,12 @@ async function unpack(tag: string, put: (folder: string) => Promise<void>): Prom
   let release = name;
   for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
   writeFileSync(join(files, ".tp-tag"), `${tag}\n`);
+  if (uiInstalled) writeFileSync(join(files, ".tp-tpui-tag"), `${tag}\n`);
   flushTree(files);
   renameSync(files, join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
   activateRelease(release);
+  return uiInstalled;
 }
 
 function extract(file: string, into: string, ...flags: string[]): void {
@@ -300,14 +402,31 @@ async function fetchTranscribe(release: string): Promise<void> {
   }
 }
 
+/** Runs a downloaded Linux tpui binary or AppImage with clean AppImage env vars. */
+function runLinuxUiHelper(target: string, args: string[], isAppImage: boolean): boolean {
+  const env = cleanAppImageEnv();
+  if (spawnSync(target, args, { stdio: "ignore", env }).status === 0) return true;
+  if (isAppImage) {
+    return spawnSync(target, args, { stdio: "ignore", env: { ...env, APPIMAGE_EXTRACT_AND_RUN: "1" } }).status === 0;
+  }
+  return false;
+}
+
 /** Puts tpui, its menu entry, icon and licenses among the files. Paseo works without them. */
-function unpackUi(file: string, files: string): void {
-  const target = join(files, "tpui");
+function unpackUi(file: string, files: string, spec: UiAssetSpec): boolean {
+  const target = join(files, spec.storedName);
   renameSync(file, target);
+  if (spec.isWindowsExe) {
+    if (spawnSync(target, ["--version"], { stdio: "ignore" }).status === 0) return true;
+    rmSync(target, { force: true });
+    warn("left out tpui.exe, which did not start here");
+    return false;
+  }
   chmodSync(target, 0o755);
-  if (spawnSync(target, ["desktop-files", files], { stdio: "ignore" }).status === 0) return;
-  rmSync(target);
+  if (runLinuxUiHelper(target, ["desktop-files", files], spec.isAppImage)) return true;
+  rmSync(target, { force: true });
   warn("left out tpui, which does not run here: it needs glibc 2.28 or newer");
+  return false;
 }
 
 function activateRelease(release: string): void {
@@ -325,7 +444,7 @@ function activateRelease(release: string): void {
   if (tag === undefined) rmSync(record, { force: true });
   else replaceFile(record, `${tag}\n`);
   linkPaseo();
-  if (!IS_WIN) linkUi();
+  linkUi();
 }
 
 function acquireInstallLock(): string {
@@ -373,25 +492,213 @@ function isRunning(pid: number): boolean {
   }
 }
 
-/** Installs a release. Returns false if already installed. */
-async function install(tag: string): Promise<boolean> {
-  checkPaseoLink();
-  if (installedTag() === tag && installedPaseo() !== undefined) {
-    await fetchTranscribe(join(OPT, currentRelease()!));
-    const linked = linkPaseo();
-    return (!IS_WIN && linkUi()) || linked;
+/** Fetches an optional release asset's SHA-256, returning undefined on 404. */
+async function tryFetchSha256(tag: string, name: string): Promise<string | undefined> {
+  const url = `${RELEASES}/download/${tag}/${name}.sha256`;
+  const response = await fetch(url, { headers: { "user-agent": "tp" }, signal: AbortSignal.timeout(STALL_MS) }).catch(
+    () => undefined,
+  );
+  if (response === undefined || response.status === 404) return undefined;
+  if (response.status >= 400) fail("unavailable", `${url}: HTTP ${response.status}`, "try again later");
+  return (await response.text()).split(/\s/)[0];
+}
+
+/** Replaces a single file atomically (moving aside a running Windows exe if needed). */
+function replaceExecutable(target: string, staged: string): void {
+  flushFile(staged);
+  if (!IS_WIN) {
+    chmodSync(staged, 0o755);
+    renameSync(staged, target);
+    return;
   }
-  await unpack(tag, async (folder) => {
-    for (const name of UI_FILE === undefined ? [PASEO_FILE] : [PASEO_FILE, UI_FILE]) {
-      writeFileSync(join(folder, name), await download(tag, name));
+  const old = `${target}.old`;
+  rmSync(old, { force: true });
+  if (existsSync(target)) renameSync(target, old);
+  try {
+    renameSync(staged, target);
+  } catch (error) {
+    if (existsSync(old) && !existsSync(target)) renameSync(old, target);
+    throw error;
+  }
+  rmSync(old, { force: true });
+}
+
+/** Installs or updates `TPUI.app` from `tpui-macos.dmg` on macOS without modifying the signed bundle. */
+async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
+  const existing = installedUi();
+  if (!required && existing?.kind !== "macos-app") {
+    note("install the macOS desktop client with: tp update --only tpui");
+    return false;
+  }
+  const expected = required ? await fetchSha256(tag, "tpui-macos.dmg") : await tryFetchSha256(tag, "tpui-macos.dmg");
+  if (expected === undefined) {
+    warn(`tpui-macos.dmg is not published for ${tag} yet`);
+    return false;
+  }
+  const target = macAppTarget(HOME_DIR, existing);
+  if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target)) {
+    return false;
+  }
+  const stage = join(OPT, ".tpui-macos-stage");
+  const disk = join(stage, "disk");
+  const dmg = join(stage, "tpui-macos.dmg");
+  const copied = join(stage, "TPUI.app");
+  rmSync(stage, { recursive: true, force: true });
+  mkdirSync(disk, { recursive: true });
+  let mounted = false;
+  try {
+    writeFileSync(dmg, await download(tag, "tpui-macos.dmg", expected));
+    const attach = spawnSync(
+      "hdiutil",
+      ["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", disk, dmg],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+    if (attach.status !== 0) fail("io", "hdiutil could not mount tpui-macos.dmg");
+    mounted = true;
+    const ditto = spawnSync("ditto", [join(disk, "TPUI.app"), copied], { stdio: ["ignore", "ignore", "inherit"] });
+    if (ditto.status !== 0) fail("io", "ditto could not copy TPUI.app");
+    spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
+    mounted = false;
+    const probe = spawnSync(join(copied, "Contents", "MacOS", "TPUI"), ["--version"], { stdio: "ignore" });
+    if (probe.status !== 0) fail("io", "downloaded TPUI.app did not start");
+    mkdirSync(dirname(target), { recursive: true });
+    const backup = `${target}.old`;
+    rmSync(backup, { recursive: true, force: true });
+    if (existsSync(target)) renameSync(target, backup);
+    try {
+      renameSync(copied, target);
+    } catch (error) {
+      if (existsSync(backup) && !existsSync(target)) renameSync(backup, target);
+      throw error;
     }
-  });
+    rmSync(backup, { recursive: true, force: true });
+    mkdirSync(OPT, { recursive: true });
+    replaceFile(join(OPT, "tpui-macos.json"), JSON.stringify({ tag, sha256: expected, path: target }) + "\n");
+    return true;
+  } finally {
+    if (mounted) spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/** Updates only tpui (tp-managed binary/AppImage/Windows exe, standalone AppImage, or macOS TPUI.app). */
+async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean> {
+  const useAppImage = preferAppImage(appImageFlag);
+  const spec = resolveUiSpec(useAppImage);
+  if (spec === undefined) fail("unsupported", `no tpui release is published for ${HOST}`);
+  if (spec.isMacDmg) return updateMacUi(tag, true);
+
+  const existing = installedUi();
+  const expected = await fetchSha256(tag, spec.asset);
+
+  // Standalone AppImage outside opt/turbopaseo: update in place atomically.
+  if (existing?.kind === "standalone-appimage" && !appImageFlag) {
+    if (existing.sha256 === expected) return false;
+    const bytes = await download(tag, spec.asset, expected);
+    const staged = join(dirname(existing.path), `.${basename(existing.path)}.new`);
+    writeFileSync(staged, bytes);
+    chmodSync(staged, 0o755);
+    if (!runLinuxUiHelper(staged, ["--version"], true)) {
+      rmSync(staged, { force: true });
+      fail("io", `downloaded ${spec.asset} did not start`);
+    }
+    replaceExecutable(existing.path, staged);
+    return true;
+  }
+
+  // Managed inside the active release folder, or standalone under opt/turbopaseo/tpui.
+  const current = currentRelease();
+  const targetDir = current !== undefined ? join(OPT, current) : join(OPT, "tpui");
+  mkdirSync(targetDir, { recursive: true });
+  const target = join(targetDir, spec.storedName);
+  if (existsSync(target) && sha256File(target) === expected) {
+    linkUi();
+    return false;
+  }
+
+  const bytes = await download(tag, spec.asset, expected);
+  const staged = join(targetDir, `.${spec.storedName}.new`);
+  writeFileSync(staged, bytes);
+  if (spec.isWindowsExe) {
+    if (spawnSync(staged, ["--version"], { stdio: "ignore" }).status !== 0) {
+      rmSync(staged, { force: true });
+      fail("io", `downloaded ${spec.asset} did not start`);
+    }
+  } else {
+    chmodSync(staged, 0o755);
+    if (!runLinuxUiHelper(staged, ["desktop-files", targetDir], spec.isAppImage)) {
+      rmSync(staged, { force: true });
+      fail("io", `downloaded ${spec.asset} did not start (needs glibc 2.28 or newer)`);
+    }
+  }
+  replaceExecutable(target, staged);
+  // If switching between raw binary and AppImage inside the same dir, remove the previous flavor.
+  if (!IS_WIN) {
+    const other = join(targetDir, spec.isAppImage ? "tpui" : "tpui.AppImage");
+    if (existsSync(other)) rmSync(other, { force: true });
+  }
+  replaceFile(join(targetDir, ".tp-tpui-tag"), `${tag}\n`);
+  linkUi();
   return true;
 }
 
+/** Installs a release. Returns `{ paseoChanged, tpuiChanged }`. */
+async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boolean }): Promise<{ paseoChanged: boolean; tpuiChanged: boolean }> {
+  checkPaseoLink();
+  const includeUi = opts?.includeUi ?? true;
+  const useAppImage = includeUi && preferAppImage(opts?.appImage === true);
+  const uiSpec = includeUi ? resolveUiSpec(useAppImage) : undefined;
+  const current = currentRelease();
+
+  if (installedTag() === tag && installedPaseo() !== undefined && current !== undefined) {
+    await fetchTranscribe(join(OPT, current));
+    const linkedPaseo = linkPaseo();
+    let tpuiChanged = false;
+    if (includeUi && uiSpec !== undefined) {
+      if (uiSpec.isMacDmg) {
+        tpuiChanged = await updateMacUi(tag, false);
+      } else if (opts?.appImage === true && !existsSync(join(OPT, current, uiSpec.storedName))) {
+        tpuiChanged = await updateUiOnly(tag, true);
+      } else {
+        const existing = installedUi();
+        if (existing?.kind === "standalone-appimage") {
+          tpuiChanged = await updateUiOnly(tag, false);
+        }
+      }
+    }
+    const linkedUi = linkUi();
+    return { paseoChanged: linkedPaseo, tpuiChanged: tpuiChanged || linkedUi };
+  }
+
+  let uiInstalled = false;
+  await unpack(tag, uiSpec, async (folder) => {
+    writeFileSync(join(folder, PASEO_FILE), await download(tag, PASEO_FILE));
+    if (uiSpec !== undefined && !uiSpec.isMacDmg) {
+      if (uiSpec.isWindowsExe) {
+        const sum = await tryFetchSha256(tag, uiSpec.asset);
+        if (sum === undefined) {
+          warn(`${uiSpec.asset} is not published for ${tag}; installed paseo-tp without tpui`);
+        } else {
+          writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset, sum));
+          uiInstalled = true;
+        }
+      } else {
+        writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset));
+        uiInstalled = true;
+      }
+    }
+  });
+  let macChanged = false;
+  if (includeUi && uiSpec?.isMacDmg) {
+    macChanged = await updateMacUi(tag, false);
+  }
+  return { paseoChanged: true, tpuiChanged: uiInstalled || macChanged };
+}
+
 /** Installs the files of `make dist`: a paseo-tp, and the tpui beside it if there is one. Returns their tag. */
-async function installLocal(file: string): Promise<string> {
-  const ui = UI_FILE === undefined ? undefined : join(dirname(file), UI_FILE);
+async function installLocal(file: string, appImageFlag: boolean): Promise<string> {
+  const uiSpec = resolveUiSpec(appImageFlag);
+  const ui = uiSpec === undefined || uiSpec.isMacDmg ? undefined : join(dirname(file), uiSpec.asset);
   const files = ui !== undefined && existsSync(ui) ? [file, ui] : [file];
   for (const path of files) {
     for (const needed of [path, `${path}.sha256`]) if (!existsSync(needed)) fail("not_found", `${needed} does not exist`);
@@ -399,9 +706,9 @@ async function installLocal(file: string): Promise<string> {
     if (sha256(readFileSync(path)) !== sum) fail("checksum", `checksum mismatch for ${path}`, "build it again: make dist");
   }
   const tag = `local:${basename(file)}`;
-  await unpack(tag, async (folder) => {
+  await unpack(tag, uiSpec, async (folder) => {
     copyFileSync(file, join(folder, PASEO_FILE));
-    if (files.length > 1) copyFileSync(files[1], join(folder, UI_FILE!));
+    if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
   });
   return tag;
 }
@@ -440,7 +747,7 @@ function remove(): boolean {
     if (target) rmSync(link);
     else if (target === "") warn(`left ${link}, not a turbopaseo link`);
   }
-  if (!IS_WIN) removeUi();
+  removeUi();
   rmSync(OPT, { recursive: true, force: true });
   return installed;
 }
@@ -532,10 +839,11 @@ function doctor(home: string, flags: string[]): void {
       if (target === binary || (link === ALIAS_LINK && target === "")) continue;
       issues.push(`Paseo launcher missing, broken or points outside this release: ${link}`);
     }
-    if (!IS_WIN && existsSync(join(OPT, "current", "tpui")) && !existsSync(UI_LINK)) {
+    const managedUi = managedUiBinary();
+    if (managedUi !== undefined && !existsSync(UI_LINK)) {
       issues.push(`desktop launcher missing or broken: ${UI_LINK}`);
     }
-    if (!IS_WIN && existsSync(join(OPT, "current", "tpui.desktop")) && !existsSync(UI_ENTRY)) {
+    if (!IS_WIN && managedUi !== undefined && existsSync(join(managedUi.dir, "tpui.desktop")) && !existsSync(UI_ENTRY)) {
       issues.push(`desktop menu entry missing: ${UI_ENTRY}`);
     }
   }
@@ -574,14 +882,17 @@ function status(home: string[]): void {
   const path = binary === undefined ? null : join(OPT, currentRelease() ?? "current");
   const daemon = binary === undefined ? null : daemonStatus(binary, home);
   const target = launcherTarget(PASEO_LINK) || null;
-  const ui = join(OPT, "current", "tpui");
-  const tpui = !IS_WIN && existsSync(ui) ? ui : null;
+  const ui = installedUi();
+  const tpui = ui?.path ?? null;
   const lines = [
     `tp: ${VERSION}`,
     binary === undefined ? `paseo-tp: not installed in ${PREFIX}` : `paseo-tp: ${tag} in ${path}`,
     `link: ${PASEO_LINK} -> ${target ?? "missing"}`,
   ];
-  if (tpui !== null) lines.push(`tpui: ${readLink(UI_LINK) === tpui ? UI_LINK : tpui}`);
+  if (tpui !== null) {
+    const shown = !IS_WIN && readLink(UI_LINK) === tpui ? UI_LINK : tpui;
+    lines.push(`tpui: ${shown}`);
+  }
   if (daemon !== null) lines.push(daemonText(daemon));
   result({ tp_version: VERSION, tag, path, link: PASEO_LINK, link_target: target, tpui, daemon }, lines.join("\n"));
   if (binary === undefined) note("install it with: tp install");
@@ -645,30 +956,93 @@ async function run({ command, args, words }: Invocation): Promise<void> {
   switch (command) {
     case "install": {
       const { file } = args;
+      const appImage = args.appimage === "true";
+      if (appImage && HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
       const tag = file === undefined ? await latestTag() : `local:${basename(file)}`;
-      const changed = await locked(async () => (file === undefined ? install(tag) : (await installLocal(file)) === tag));
+      const changed = await locked(async () => {
+        if (file !== undefined) return (await installLocal(file, appImage)) === tag;
+        const { paseoChanged, tpuiChanged } = await install(tag, { appImage });
+        return paseoChanged || tpuiChanged;
+      });
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
-      if (changed && existsSync(join(OPT, "current", "tpui"))) note("open the desktop client: tpui");
+      if (changed && managedUiBinary() !== undefined) note("open the desktop client: tpui");
       if (changed) note("start the daemon with tp start, or switch a running daemon with tp restart");
       return;
     }
     case "update": {
+      const only = args.only as UpdateTarget | undefined;
+      const appImage = args.appimage === "true";
+      if (appImage && HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
       const tag = await latestTag();
-      checkPaseoLink();
-      // The new tp installs its release, as this one may not know all of it.
-      const tpChanged = process.env.TP_UPDATED === tag;
-      if (!tpChanged && (await locked(() => updateTp(tag)))) {
-        const env = { ...process.env, TP_UPDATED: tag };
-        const next = spawnSync(SELF, process.argv.slice(2), { stdio: "inherit", env });
-        if (next.status === null) fail("io", `cannot run the new ${SELF}`, "run it again: tp update");
-        process.exit(next.status);
+
+      if (args.check === "true") {
+        const useAppImage = preferAppImage(appImage);
+        const uiSpec = resolveUiSpec(useAppImage);
+        const selfSha = sha256File(SELF);
+        const remoteTpSha = only === undefined || only === "tp" ? await tryFetchSha256(tag, `tp-${HOST}${EXE}`) : undefined;
+        const remoteUiSha =
+          uiSpec !== undefined && (only === undefined || only === "tpui")
+            ? await tryFetchSha256(tag, uiSpec.asset)
+            : undefined;
+        const checkReport = buildUpdateCheckReport({
+          latestTag: tag,
+          currentTag: installedTag(),
+          tpVersion: VERSION,
+          hasPaseo: installedPaseo() !== undefined,
+          selfSha256: selfSha,
+          remoteTpSha256: remoteTpSha,
+          installedUi: installedUi(),
+          remoteUiSha256: remoteUiSha,
+          uiSupported: uiSpec !== undefined,
+          only,
+        });
+        result(checkReport, formatUpdateCheckText(checkReport));
+        if (checkReport.update_available) note("install available updates with: tp update");
+        return;
       }
-      const paseoChanged = await locked(() => install(tag));
+
+      if (only === undefined || only === "paseo-tp") checkPaseoLink();
+      // The new tp installs its release, as this one may not know all of it.
+      let tpChanged = process.env.TP_UPDATED === tag;
+      if ((only === undefined || only === "tp") && !tpChanged && (await locked(() => updateTp(tag)))) {
+        if (only === "tp") {
+          tpChanged = true;
+        } else {
+          const env = { ...process.env, TP_UPDATED: tag };
+          const next = spawnSync(SELF, process.argv.slice(2), { stdio: "inherit", env });
+          if (next.status === null) fail("io", `cannot run the new ${SELF}`, "run it again: tp update");
+          process.exit(next.status);
+        }
+      }
+
+      let paseoChanged = false;
+      let tpuiChanged = false;
+      if (only === "tpui") {
+        tpuiChanged = await locked(() => updateUiOnly(tag, appImage));
+      } else if (only === "paseo-tp") {
+        const res = await locked(() => install(tag, { appImage: false, includeUi: false }));
+        paseoChanged = res.paseoChanged;
+      } else if (only === undefined) {
+        const res = await locked(() => install(tag, { appImage, includeUi: true }));
+        paseoChanged = res.paseoChanged;
+        tpuiChanged = res.tpuiChanged;
+      }
+
       const line = (name: string, changed: boolean) => `${name} ${changed ? "updated to" : "is up to date:"} ${tag}`;
+      const lines: string[] = [];
+      if (only === undefined || only === "tp") lines.push(line("tp", tpChanged));
+      if (only === undefined || only === "paseo-tp") lines.push(line("Paseo", paseoChanged));
+      if (only === undefined || only === "tpui") lines.push(line("tpui", tpuiChanged));
       result(
-        { tag, tp_changed: tpChanged, paseo_changed: paseoChanged, changed: tpChanged || paseoChanged },
-        `${line("tp", tpChanged)}\n${line("Paseo", paseoChanged)}`,
+        {
+          tag,
+          tp_changed: tpChanged,
+          paseo_changed: paseoChanged,
+          tpui_changed: tpuiChanged,
+          changed: tpChanged || paseoChanged || tpuiChanged,
+        },
+        lines.join("\n"),
       );
       if (paseoChanged) note("switch a running daemon to the update with tp restart");
       return;

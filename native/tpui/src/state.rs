@@ -2942,7 +2942,11 @@ pub struct AppState {
     pub update_ready: bool,
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
+    pub update_status: crate::releases::ReleaseStatus,
     pub update_note: Option<String>,
+    pub check_updates_requested: bool,
+    pub install_update_requested: bool,
+    pub tp_updates: crate::ui::settings::updates::TpUpdatesState,
     pub restart_requested: bool,
     /// When this build was made.
     pub build_time: Option<String>,
@@ -3235,7 +3239,11 @@ impl AppState {
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
             updates_itself: false,
+            update_status: crate::releases::ReleaseStatus::Idle,
             update_note: None,
+            check_updates_requested: false,
+            install_update_requested: false,
+            tp_updates: crate::ui::settings::updates::TpUpdatesState::default(),
             restart_requested: false,
             build_time: None,
             wayland_dnd_rx: None,
