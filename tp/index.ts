@@ -140,7 +140,8 @@ function installedTag(): string | undefined {
 const PASEO_BIN = `paseo-tp${EXE}`;
 const LEGACY_BIN = `paseo${EXE}`;
 const PASEO_LINK = join(BIN, IS_WIN ? "paseo-tp.cmd" : "paseo-tp");
-const LEGACY_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
+/** A second name for the same program. Left alone if another Paseo has it. */
+const ALIAS_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
 const UI_LINK = join(BIN, "tpui");
@@ -167,14 +168,13 @@ function launcherTarget(link: string): string | undefined {
   const target = readLink(link);
   if (target === undefined) return undefined;
   if (!IS_WIN) {
-    if (target === join(OPT, "current", LEGACY_BIN)) return target;
-    return link === PASEO_LINK && target === join(OPT, "current", PASEO_BIN) ? target : "";
+    return [PASEO_BIN, LEGACY_BIN].some((name) => target === join(OPT, "current", name)) ? target : "";
   }
   if (target !== "" || !lstatSync(link).isFile()) return "";
   const text = readFileSync(link, "utf8");
   const path = /^@echo off\r\nREM turbopaseo\r\n"([^"]+)" %\*\r\n$/.exec(text)?.[1];
   if (!path || dirname(dirname(path)) !== OPT) return "";
-  return basename(path) === LEGACY_BIN || (link === PASEO_LINK && basename(path) === PASEO_BIN) ? path : "";
+  return [PASEO_BIN, LEGACY_BIN].includes(basename(path)) ? path : "";
 }
 
 function checkPaseoLink(): void {
@@ -185,15 +185,20 @@ function checkPaseoLink(): void {
 
 function linkPaseo(): boolean {
   const binary = neededPaseo();
-  const changed = launcherTarget(PASEO_LINK) !== binary;
-  if (changed) {
+  let changed = false;
+  for (const link of [PASEO_LINK, ALIAS_LINK]) {
+    const target = launcherTarget(link);
+    if (target === binary) continue;
+    if (target === "") {
+      warn(`left ${link}, not a turbopaseo link; the installed Paseo is ${PASEO_LINK}`);
+      continue;
+    }
     mkdirSync(BIN, { recursive: true });
-    if (IS_WIN) replaceFile(PASEO_LINK, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${binary}" %*\r\n`);
-    else replaceLink(binary, PASEO_LINK);
+    if (IS_WIN) replaceFile(link, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${binary}" %*\r\n`);
+    else replaceLink(binary, link);
+    changed = true;
   }
-  if (!launcherTarget(LEGACY_LINK)) return changed;
-  rmSync(LEGACY_LINK);
-  return true;
+  return changed;
 }
 
 /** Links tpui and adds it to the desktop's menu, if the release has it. Returns whether that changed anything. */
@@ -416,10 +421,11 @@ async function updateTp(tag: string): Promise<boolean> {
 /** Deletes the installation. Returns false if absent. */
 function remove(): boolean {
   const installed = existsSync(OPT);
-  const target = launcherTarget(PASEO_LINK);
-  if (target) rmSync(PASEO_LINK);
-  else if (target === "") warn(`left ${PASEO_LINK}, not a turbopaseo link`);
-  if (launcherTarget(LEGACY_LINK)) rmSync(LEGACY_LINK);
+  for (const link of [PASEO_LINK, ALIAS_LINK]) {
+    const target = launcherTarget(link);
+    if (target) rmSync(link);
+    else if (target === "") warn(`left ${link}, not a turbopaseo link`);
+  }
   if (!IS_WIN) removeUi();
   rmSync(OPT, { recursive: true, force: true });
   return installed;
@@ -507,8 +513,10 @@ function doctor(home: string, flags: string[]): void {
     } catch {
       issues.push("could not read the daemon status");
     }
-    if (launcherTarget(PASEO_LINK) !== binary) {
-      issues.push(`Paseo launcher missing, broken or points outside this release: ${PASEO_LINK}`);
+    for (const link of [PASEO_LINK, ALIAS_LINK]) {
+      const target = launcherTarget(link);
+      if (target === binary || (link === ALIAS_LINK && target === "")) continue;
+      issues.push(`Paseo launcher missing, broken or points outside this release: ${link}`);
     }
     if (!IS_WIN && existsSync(join(OPT, "current", "tpui")) && !existsSync(UI_LINK)) {
       issues.push(`desktop launcher missing or broken: ${UI_LINK}`);

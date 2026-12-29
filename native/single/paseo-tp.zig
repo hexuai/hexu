@@ -74,6 +74,8 @@ fn unpack(io: Io, arena: std.mem.Allocator, path: []const u8) !void {
         const buffer = try arena.alloc(u8, 8 * zstd.default_window_len);
         var files: zstd.Decompress = .init(&input, buffer, .{});
         try extract(io, arena, dir, &files.reader);
+        // Elsewhere the archive has `paseo` as a symbolic link, which needs a privilege on Windows.
+        if (windows) try dir.copyFile(program, dir, "paseo.exe", io, .{});
     }
     try cwd.rename(stage, cwd, path, io);
 }
