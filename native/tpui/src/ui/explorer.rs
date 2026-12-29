@@ -170,51 +170,51 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
-        let extra = usize::from(show_subagents)
-            + usize::from(board)
-            + usize::from(sortie)
-            + usize::from(cua);
-        let width = ui.available_width();
-        let compact = width < match extra {
-            0 => 380.0,
-            1 if board => ui_row(445.0),
-            1 => ui_row(500.0),
-            _ => ui_row(540.0),
-        };
-        // Where not all names fit, no tab has one.
-        let icons = width < [0.0, 300.0, 390.0, 440.0, 490.0].map(ui_row)[extra.min(4)];
-        if compact {
-            ui.spacing_mut().item_spacing.x = 2.0;
-        }
-        let pill = Pill::new(ui, Id::unique("explorer_pill"));
-        for (tab, label, count, icon) in [
+        let tabs = [
             (ExplorerTab::Files, "Files", 0, Icon::FolderOpen),
             (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
             (ExplorerTab::Disk, "Disk", 0, Icon::HardDrive),
             (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
-            (ExplorerTab::Subagents, "Subagents", subagent_count, Icon::Bot),
+            (ExplorerTab::Subagents, "Agents", subagent_count, Icon::Bot),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
             (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
-        ] {
-            if tab == ExplorerTab::Subagents && !show_subagents
-                || tab == ExplorerTab::Board && !board
-                || tab == ExplorerTab::Sortie && !sortie
-                || tab == ExplorerTab::Cua && !cua
-            {
-                continue;
-            }
+        ];
+        let is_shown = |tab: ExplorerTab| match tab {
+            ExplorerTab::Subagents => show_subagents,
+            ExplorerTab::Board => board,
+            ExplorerTab::Sortie => sortie,
+            ExplorerTab::Cua => cua,
+            _ => true,
+        };
+        let shown = tabs.into_iter().filter(|(tab, ..)| is_shown(*tab));
+        // The refresh button stays clear of the tabs.
+        let room = ui.available_width() - CONTROL_HEIGHT;
+        let gap = ui.spacing().item_spacing.x;
+        let fits = |&(compact, with_counts): &(bool, bool)| {
+            let gap = if compact { COMPACT_TAB_GAP } else { gap };
+            let width = |count: usize, label| tab_width(ui, p, label, if with_counts { count } else { 0 }, compact) + gap;
+            shown.clone().map(|(_, label, count, _)| width(count, label)).sum::<f32>() <= room
+        };
+        // Where not all names fit, no tab has one.
+        let style = [(false, true), (true, true), (true, false)].into_iter().find(fits);
+        let (compact, with_counts) = style.unwrap_or((true, false));
+        if compact {
+            ui.spacing_mut().item_spacing.x = COMPACT_TAB_GAP;
+        }
+        let pill = Pill::new(ui, Id::unique("explorer_pill"));
+        for (tab, label, count, icon) in shown {
             let active = state.explorer.active_tab == tab;
             let tip = match tab {
-                ExplorerTab::Subagents => "Subagents & swarm workers",
+                ExplorerTab::Subagents => "Subagents and swarm workers",
                 ExplorerTab::Board => "Messaging board",
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
             };
-            let response = if icons {
+            let response = if style.is_none() {
                 IconButton::new(icon, tip).active(active).show(ui, p)
             } else {
-                let count = if extra > 0 && compact { 0 } else { count };
+                let count = if with_counts { count } else { 0 };
                 let button = tab_button(ui, p, &pill, label, count, active, compact);
                 if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
                     tooltip(button, p, tip, None)
@@ -267,6 +267,29 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     hairline(ui, p);
 }
 
+const COMPACT_TAB_GAP: f32 = 2.0;
+
+/// The room beside the text of a tab, and between its name and its count.
+const fn tab_padding(compact: bool) -> (f32, f32) {
+    if compact { (6.0, 4.0) } else { (10.0, 6.0) }
+}
+
+/// The name of a tab and its count.
+fn tab_galleys(ui: &Ui, p: &Palette, label: &str, count: usize) -> (Arc<Galley>, Option<Arc<Galley>>) {
+    let name = cached_no_wrap_galley(ui.painter(), label, ui_font(Weight::Medium, 13.0), Color32::PLACEHOLDER);
+    let count = (count > 0).then(|| {
+        let font = ui_font(Weight::Regular, 12.0);
+        cached_no_wrap_galley(ui.painter(), &count.to_string(), font, p.foreground_extra_muted)
+    });
+    (name, count)
+}
+
+fn tab_width(ui: &Ui, p: &Palette, label: &str, count: usize, compact: bool) -> f32 {
+    let (pad, gap) = tab_padding(compact);
+    let (name, count) = tab_galleys(ui, p, label, count);
+    (name.size().x + count.map_or(0.0, |g| g.size().x + gap) + pad * 2.0).ceil()
+}
+
 fn tab_button(
     ui: &mut Ui,
     p: &Palette,
@@ -276,22 +299,10 @@ fn tab_button(
     active: bool,
     compact: bool,
 ) -> Response {
-    let font = ui_font(Weight::Medium, 13.0);
-    let label_galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let count_galley = (count > 0).then(|| {
-        ui.painter().layout_no_wrap(
-            count.to_string(),
-            ui_font(Weight::Regular, 12.0),
-            p.foreground_extra_muted,
-        )
-    });
-    let pad = if compact { 6.0 } else { 10.0 };
-    let gap = if compact { 4.0 } else { 6.0 };
+    let (label_galley, count_galley) = tab_galleys(ui, p, label, count);
+    let (pad, gap) = tab_padding(compact);
     let label_w = label_galley.size().x;
-    let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
-    let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
+    let size = Vec2::new(tab_width(ui, p, label, count, compact), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
     if p.win2k {
@@ -3289,6 +3300,39 @@ mod tests {
     fn gutter_digits_share_code_baselines_across_sizes_and_scales() {
         for scale in [1.0, 1.25, 1.5] {
             let ctx = egui::Context::default();
+    #[test]
+    fn every_tab_ends_before_the_refresh_button() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let worker = crate::protocol::ProviderSubagentDescriptor { parent_agent_id: "agent-0".into(), ..Default::default() };
+        state.selected_agent_id = Some("agent-0".into());
+        for (workers, active) in [(0, ExplorerTab::Files), (12, ExplorerTab::Files), (12, ExplorerTab::Board), (12, ExplorerTab::Cua)] {
+            state.provider_subagents.insert("agent-0".into(), vec![worker.clone(); workers]);
+            state.explorer.active_tab = active;
+            for width in (240..=640).step_by(20) {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width as f32, 200.0)));
+                let input = egui::RawInput { screen_rect, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| _ = show_tabs(ui, &mut state, &p));
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.take().expect("accessible names");
+                let mut spans: Vec<(f64, f64)> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| matches!(node.role(), egui::accesskit::Role::Button | egui::accesskit::Role::RadioButton))
+                    .filter_map(|(_, node)| node.bounds().map(|bounds| (bounds.x0, bounds.x1)))
+                    .collect();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(spans.len() >= if workers > 0 { 6 } else { 5 }, "{} buttons", spans.len());
+                assert!(spans.windows(2).all(|pair| pair[0].1 <= pair[1].0), "{workers} {active:?} {width}: {spans:?}");
+                // The usual width has room for the names of the five common tabs.
+                let has_names = out.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text() == "Processes"));
+                assert!(has_names || width < 340 || active != ExplorerTab::Files, "{width}");
+            }
+        }
+    }
+
             ctx.set_pixels_per_point(scale);
             let p = Palette::for_theme(crate::theme::ThemeKind::Light);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
