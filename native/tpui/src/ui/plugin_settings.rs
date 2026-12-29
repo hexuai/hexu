@@ -327,8 +327,15 @@ impl<'a> Entry<'a> {
     }
 }
 
+fn is_starting(plugin: &PluginListItem) -> bool {
+    plugin.status == "failed" && plugin.error.as_deref() == Some("Plugin is still starting")
+}
+
 /// Why the daemon could not run a plugin.
 fn failure(plugin: &PluginListItem) -> Option<String> {
+    if is_starting(plugin) {
+        return None;
+    }
     let error = plugin.error.as_deref().map(str::trim).filter(|error| !error.is_empty());
     let unknown = (plugin.status == "failed").then_some("The daemon gives no reason.");
     error.or(unknown).map(|error| single_line_summary(error, 600))
@@ -668,12 +675,16 @@ fn show_heading(
     };
     let failed = count(&|plugin| failure(plugin).is_some());
     let off = count(&|plugin| !plugin.enabled && failure(plugin).is_none());
-    let running = installed.len() - failed - off;
+    let starting = count(&is_starting);
+    let running = installed.len() - failed - off - starting;
     let mut text = if installed.is_empty() {
         "The daemon reports no plugins.".to_owned()
     } else {
         format!("{running} running on the daemon")
     };
+    if starting > 0 {
+        text += &format!(", {starting} starting");
+    }
     if off > 0 {
         text += &format!(", {off} off");
     }
@@ -797,7 +808,12 @@ fn show_row(
 ) -> Option<String> {
     let summary = entry.summary(shown);
     let problem = shown.problem.as_ref().filter(|problem| !problem.failed);
-    let detail = problem.map_or(summary.as_str(), |problem| &problem.text).to_owned();
+    let detail = if entry.plugin.is_some_and(is_starting) {
+        "Starting on the daemon"
+    } else {
+        problem.map_or(summary.as_str(), |problem| &problem.text)
+    };
+    let detail = detail.to_owned();
     let small = ui_font(Weight::Regular, 12.0);
     let tile = Vec2::new(ui_row(50.0), ui_row(34.0));
     // The height of the row depends on the room its controls leave the description, which they
@@ -1804,6 +1820,21 @@ mod tests {
         section.click("Alias details");
         assert!(section.has("Restart"));
         assert!(!section.has("Alias") && !section.has("Remove"));
+    }
+
+    #[test]
+    fn a_starting_plugin_has_no_failure_or_restart_prompt() {
+        let starting = PluginListItem {
+            status: "failed".into(),
+            error: Some("Plugin is still starting".into()),
+            ..alias()
+        };
+        assert!(is_starting(&starting));
+        assert!(failure(&starting).is_none());
+        let mut section =
+            Section::with_settings(AppConfig::default(), vec![starting], 660.0);
+        assert!(!section.has("Restart"));
+        assert!(!section.has("Show the log"));
     }
 
     #[test]
