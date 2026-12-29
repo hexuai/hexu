@@ -546,7 +546,10 @@ endif
 tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	mkdir -p "$(BUILD_DIR)/tpui"
 	$(PYTHON) scripts/tpui-licenses.py "$(ROOT)/native/ghostty/LICENSE" \
-	  $(foreach name,libxkbcommon0 libxcb-xkb1,$(TPUI_PARTS:%="%/usr/share/doc/$(name)/copyright")) > "$(BUILD_DIR)/tpui/tpui-licenses.txt"
+	  $(foreach name,libxkbcommon0 libxcb-xkb1,$(TPUI_PARTS:%="%/usr/share/doc/$(name)/copyright")) > "$(BUILD_DIR)/tpui/tpui-licenses.new"
+	@# A newer date alone makes cargo compile the app again.
+	cd "$(BUILD_DIR)/tpui" && { cmp -s tpui-licenses.new tpui-licenses.txt || cp tpui-licenses.new tpui-licenses.txt; }
+	rm "$(BUILD_DIR)/tpui/tpui-licenses.new"
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
 	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(CARGO) build --release --locked $(TPUI_CARGO_TARGET)
 	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
