@@ -76,3 +76,33 @@ const { rnd, pick } = generator(4242);
   for (const t of [0, -1, 1, lo, lo - 1, lo + 5097600000 - 1, lo + 5097600000, hi - 1, hi, 1.7e12, 951782400000, 951868800000, 1.5, -1.5, 8.64e15, -8.64e15]) console.log(new Date(t).toISOString());
   for (const s of ["2024-02-29T23:59:59.999Z", "2023-02-31T00:00:00.000Z", "2024-13-01T00:00:00.000Z", "2024-00-01T00:00:00.000Z", "2024-01-32T00:00:00.000Z", "2024-01-00T00:00:00.000Z", "2024-01-01T24:00:00.000Z", "2024-01-01T24:00:00.001Z", "2024-01-01T23:60:00.000Z", "2024-01-01T23:59:60.000Z", "2024-01-01 23:59:00.000Z", "2024-01-01t23:59:00.000z", "0000-01-01T00:00:00.000Z", "0000-02-29T00:00:00.000Z", "0000-03-01T00:00:00.000Z", "9999-12-31T23:59:59.999Z", "2024-01-01T00:00:00.00aZ", "2024-1-011T00:00:00.000Z", "+02024-01-01T00:00:00.00Z", "2024-01-01T00:00:00.123+", "2024-01-01T00:00:00.1234", "2024-01-01T00:00:00.12Z", "2024-01-01T00:00:00Z", "2024-01-01", "2024", ""]) console.log(s, Date.parse(s), new Date(s).getTime());
 }
+
+{
+  const P = (1n << 255n) - 19n;
+  const keys = [
+    0n, 1n, -1n, 42n, -42n,
+    0x7fffffffn, 0x80000000n, -0x80000000n, 0xffffffffn, -0xffffffffn,
+    0x100000000n, -0x100000000n,
+    (1n << 40n) | 0xdeadbeefn, -((1n << 40n) | 0xdeadbeefn),
+    (1n << 50n) - 1n, 1n << 50n, (1n << 51n) - 1n, 1n << 51n, -(1n << 51n),
+    (1n << 64n) - 1n, 1n << 64n, -(1n << 64n),
+    P - 1n, -(P - 1n), P,
+    325606250916557431795983626356110631294008115727848805560023387167927233504n,
+    39382357235489614581723060781553021112529911719440698176882885853963445705823n,
+  ];
+  const s = new Set(keys);
+  const m = new Map();
+  for (let i = 0; i < keys.length; i++) m.set(keys[i], i);
+  const out = [s.size, m.size];
+  for (let i = 0; i < keys.length; i++) {
+    const fresh = (keys[i] + 1n) - 1n;
+    out.push(s.has(fresh), m.get(fresh) === i, s.has(fresh + 7n));
+    m.set(fresh, i + 100);
+  }
+  out.push(m.size, m.get((P - 1n) + 0n));
+  // Distinctness between BigInt and Number keys in Set/Map.
+  s.add(0); s.add(1);
+  out.push(s.has(0), s.has(0n), s.has(1), s.has(1n), s.size);
+  out.push(s.delete((P - 1n) + 0n), s.has((P - 1n) + 0n), m.delete((P - 1n) + 0n), m.has((P - 1n) + 0n));
+  console.log("bigint-collections", out.join(","));
+}
