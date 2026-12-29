@@ -519,6 +519,7 @@ impl AppState {
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
+        self.watch_import(ctx);
         self.poll_statistics(ctx, false);
         self.report_presence(false, false);
     }

@@ -131,6 +131,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
     crate::bug_reports::tick(state, &ctx);
+    state.watch_import(&ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();

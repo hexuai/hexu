@@ -147,7 +147,7 @@ pub struct SessionImport {
     pages: usize,
     asked: Option<Search>,
     /// Counts the searches. An answer to an earlier one is dropped.
-    generation: u64,
+    pub generation: u64,
     typed_at: Option<Instant>,
     listings: Vec<Listing>,
     jobs: HashMap<String, Job>,
@@ -297,19 +297,26 @@ fn is_enabled(provider: &&ProviderSnapshotEntry) -> bool {
 }
 
 impl AppState {
-    /// Asks for the sessions that the page is set to, and gives up on an import that takes too long.
+    /// Gives up on an import that takes too long, for the ones after it. Call it whatever page is open.
+    pub fn watch_import(&mut self, ctx: &egui::Context) {
+        let Some((session, since)) = &self.session_import.running else {
+            return;
+        };
+        let left = PATIENCE.saturating_sub(since.elapsed());
+        if left.is_zero() {
+            let key = session.key.clone();
+            self.take_import(&key, Err("The daemon did not answer in two minutes".to_owned()));
+            self.changes.everything();
+        }
+        if self.session_import.running.is_some() {
+            ctx.request_repaint_after(if left.is_zero() { PATIENCE } else { left });
+        }
+    }
+
+    /// Asks for the sessions that the page is set to.
     pub fn follow_session_import(&mut self, ctx: &egui::Context) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             return;
-        }
-        if let Some((session, since)) = &self.session_import.running {
-            let left = PATIENCE.saturating_sub(since.elapsed());
-            if left.is_zero() {
-                let key = session.key.clone();
-                self.take_import(&key, Err("The daemon did not answer in two minutes".to_owned()));
-            } else {
-                ctx.request_repaint_after(left);
-            }
         }
         let searches = self.features().import_session_search;
         let here = self.selected_directory().filter(|_| self.session_import.only_here).map(str::to_owned);
@@ -739,15 +746,19 @@ pub mod tests {
     }
 
     #[test]
-    fn a_daemon_that_does_not_answer_holds_up_the_others_for_two_minutes_at_most() {
+    fn a_daemon_that_does_not_answer_holds_up_the_others_for_two_minutes_at_most_on_any_page() {
         let (mut state, mut sent) = connected(&["claude"]);
         follow(&mut state);
         answer(&mut state, "claude", &[entry("claude", "a", 2), entry("claude", "b", 1)]);
         let all = state.session_import.rows().to_vec();
         state.import_sessions(all.clone());
         asks(&mut sent);
+        state.open_view(ActiveView::Conversation);
+        let ctx = egui::Context::default();
+        state.work_while_hidden(&ctx);
+        assert!(asks(&mut sent).is_empty());
         state.session_import.running.as_mut().unwrap().1 = Instant::now().checked_sub(PATIENCE).unwrap();
-        follow(&mut state);
+        state.work_while_hidden(&ctx);
         assert!(matches!(state.session_import.job(&all[0]), Some(Job::Failed(_))));
         assert!(matches!(&asks(&mut sent)[..], [Ask::ImportSession { key, .. }] if *key == all[1].key));
         // It came in after all.
