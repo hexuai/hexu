@@ -139,7 +139,26 @@ fn publish(staging: &Path, target: &Path) -> io::Result<()> {
         renameat_with(CWD, staging, CWD, target, RenameFlags::NOREPLACE)?;
         Ok(())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        unsafe extern "system" {
+            fn MoveFileW(existing_file_name: *const u16, new_file_name: *const u16) -> i32;
+        }
+        let wide = |path: &Path| -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let from = wide(staging);
+        let to = wide(target);
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         absent(target)?;
         fs::rename(staging, target)
@@ -198,5 +217,91 @@ mod tests {
         assert_ne!(other.is_ok(), first.is_ok());
         assert_eq!(fs::read(target.join(PROGRAM)).unwrap(), b"cli");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn preserves_symlinks_and_file_permissions() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut exec = tar::Header::new_gnu();
+        exec.set_size(3);
+        exec.set_mode(0o755);
+        tar.append_data(&mut exec, PROGRAM, &b"cli"[..]).unwrap();
+
+        let mut data = tar::Header::new_gnu();
+        data.set_size(4);
+        data.set_mode(0o644);
+        tar.append_data(&mut data, "sub/data.txt", &b"data"[..])
+            .unwrap();
+
+        #[cfg(unix)]
+        {
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            link.set_mode(0o777);
+            tar.append_link(&mut link, "bin-link", PROGRAM).unwrap();
+        }
+
+        let payload = zstd::stream::encode_all(&tar.into_inner().unwrap()[..], 1).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("release");
+        unpack(&payload, &target).unwrap();
+
+        assert_eq!(fs::read(target.join(PROGRAM)).unwrap(), b"cli");
+        assert_eq!(fs::read(target.join("sub/data.txt")).unwrap(), b"data");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exec_mode = fs::metadata(target.join(PROGRAM))
+                .unwrap()
+                .permissions()
+                .mode();
+            let data_mode = fs::metadata(target.join("sub/data.txt"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(exec_mode & 0o111, 0o111);
+            assert_eq!(data_mode & 0o111, 0);
+
+            let link_meta = fs::symlink_metadata(target.join("bin-link")).unwrap();
+            assert!(link_meta.file_type().is_symlink());
+            assert_eq!(
+                fs::read_link(target.join("bin-link")).unwrap(),
+                Path::new(PROGRAM)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_replace_a_dangling_symlink() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("release");
+        std::os::unix::fs::symlink(directory.path().join("missing"), &target).unwrap();
+        let error = unpack(&payload(true), &target).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn removes_staging_for_corrupt_payload() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("release");
+        let valid = payload(true);
+        let truncated = &valid[..valid.len() / 2];
+        assert!(unpack(truncated, &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+        assert!(unpack(b"not zstd", &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn rejects_invalid_release_identifier() {
+        let error = run(&[], "not-a-hex-id", Vec::new()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

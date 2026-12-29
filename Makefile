@@ -681,7 +681,7 @@ porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
 	$(MAKE) porffor-package
 	cp "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)" "$(DIST_DIR)/"
 	$(call sha256_beside,tp-$(HOST_NAME)$(EXE))
-	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
+	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt" && bun "$(ROOT)/scripts/single-licenses.ts" "$(SINGLE_RUST_TARGET)" >> "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
 	$(if $(UI),cp "$(BUILD_DIR)/tpui/tpui" "$(DIST_DIR)/tpui-$(HOST_NAME)")
 	$(if $(UI),$(call sha256_beside,tpui-$(HOST_NAME)))
 
@@ -700,7 +700,7 @@ ifeq ($(UNAME_S),Linux)
     CARGO_TARGET_$(shell echo $(SINGLE_RUST_TARGET) | tr a-z- A-Z_)_LINKER="$(ROOT)/scripts/zig-cc.sh"
 else ifneq ($(EXE),)
   SINGLE_RUST_TARGET := x86_64-pc-windows-msvc
-  SINGLE_RUST_ENV := CC_x86_64_pc_windows_msvc=cl CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+  SINGLE_RUST_ENV := env -u CC -u CXX CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
 else
   SINGLE_RUST_TARGET := $(HOST_TARGET)
   SINGLE_RUST_ENV := MACOSX_DEPLOYMENT_TARGET=13.0
