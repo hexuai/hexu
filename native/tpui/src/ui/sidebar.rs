@@ -520,16 +520,18 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     state.inbox_open = inbox;
     state.working_open = working;
-    if nav_row(
-        ui,
-        p,
-        pill,
-        density,
-        Icon::Blocks,
-        "Skills",
-        NavFigure::Count(state.skills.inventory.update_count()),
-        state.active_view == ActiveView::Skills,
-    ) {
+    if state.config.builtin_plugin_uis.use_skills()
+        && nav_row(
+            ui,
+            p,
+            pill,
+            density,
+            Icon::Blocks,
+            "Skills",
+            NavFigure::Count(state.skills.inventory.update_count()),
+            state.active_view == ActiveView::Skills,
+        )
+    {
         state.open_view(ActiveView::Skills);
     }
     let arrow = if state.tools_open { Icon::ChevronDown } else { Icon::ChevronRight };
@@ -575,22 +577,30 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     } else if state.lists_compiled("better-paseo") {
         aot_row(ui, "better-paseo", Icon::SquareKanban, "Tasks", count(not_idle));
     }
-    let active_schedules = count(state.active_schedule_count());
-    row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
-    row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
-    row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
+    if state.config.builtin_plugin_uis.use_schedules() {
+        let active_schedules = count(state.active_schedule_count());
+        row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
+    }
+    if state.config.builtin_plugin_uis.use_agent_graph() {
+        row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
+    }
+    if state.config.builtin_plugin_uis.use_agent_arena() {
+        row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
+    }
     if state.config.builtin_plugin_uis.use_spydr() {
         row(ui, Icon::GitFork, "Spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
     }
-    let resource_figure = if state.sees_processes() {
-        NavFigure::Cpu {
-            cpu: state.busy_total,
-            cores: state.processes.snapshot.cores,
-        }
-    } else {
-        count(0)
-    };
-    row(ui, Icon::Cpu, "Resources", resource_figure, ActiveView::Processes);
+    if state.config.builtin_plugin_uis.use_resources() {
+        let resource_figure = if state.sees_processes() {
+            NavFigure::Cpu {
+                cpu: state.busy_total,
+                cores: state.processes.snapshot.cores,
+            }
+        } else {
+            count(0)
+        };
+        row(ui, Icon::Cpu, "Resources", resource_figure, ActiveView::Processes);
+    }
     if state.config.builtin_plugin_uis.use_statistics() {
         row(ui, Icon::ChartColumn, "Statistics", count(0), ActiveView::Statistics);
     }

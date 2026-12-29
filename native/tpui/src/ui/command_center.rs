@@ -137,8 +137,13 @@ impl Page {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
-            Self::Schedules | Self::AgentGraph | Self::Arena | Self::Skills => true,
-            Self::Processes => state.sees_processes(),
+            Self::Schedules => state.config.builtin_plugin_uis.use_schedules(),
+            Self::AgentGraph => state.config.builtin_plugin_uis.use_agent_graph(),
+            Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
+            Self::Skills => state.config.builtin_plugin_uis.use_skills(),
+            Self::Processes => {
+                state.config.builtin_plugin_uis.use_resources() && state.sees_processes()
+            }
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
             }
@@ -961,7 +966,12 @@ impl PaletteStateKey {
             | (u32::from(state.use_builtin_cleanup()) << 9)
             | (u32::from(state.config.builtin_plugin_uis.use_yolo()) << 10)
             | (u32::from(state.config.builtin_plugin_uis.use_spydr()) << 11)
-            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 12);
+            | (u32::from(state.config.builtin_plugin_uis.use_statistics()) << 12)
+            | (u32::from(state.config.builtin_plugin_uis.use_skills()) << 13)
+            | (u32::from(state.config.builtin_plugin_uis.use_schedules()) << 14)
+            | (u32::from(state.config.builtin_plugin_uis.use_agent_graph()) << 15)
+            | (u32::from(state.config.builtin_plugin_uis.use_agent_arena()) << 16)
+            | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()
@@ -3495,6 +3505,18 @@ mod tests {
         let text = fastframe_text::detect();
         let url = "ws://127.0.0.1:6767/ws".to_owned();
         AppState::new(url, None, ThemeKind::PaseoDark, text, None, config)
+    }
+
+    #[test]
+    fn a_page_that_is_turned_off_closes_and_is_not_offered() {
+        let mut state = test_state();
+        state.config.builtin_plugin_uis.enabled = false;
+        for command in Command::ALL {
+            let Command::Open(page) = command else { continue };
+            assert!(!command.is_available(&state), "{}", command.label());
+            state.open_view(page.view());
+            assert_eq!(state.active_view, ActiveView::Conversation, "{}", command.label());
+        }
     }
 
     #[test]

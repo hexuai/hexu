@@ -3630,6 +3630,33 @@ mod tests {
     }
 
     #[test]
+    fn a_built_in_page_has_a_sidebar_row_until_it_is_turned_off() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        let has_row = |state: &mut AppState, label: &str| {
+            run_pass(&ctx, state, Vec::new());
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+            })
+        };
+        for (id, label, view) in [
+            ("tpui-skills", "Skills", ActiveView::Skills),
+            ("tpui-schedules", "Schedules", ActiveView::Schedules),
+            ("tpui-agent-graph", "Agent graph", ActiveView::AgentGraph),
+            ("tpui-agent-arena", "Agent arena", ActiveView::Arena),
+            ("tpui-resources", "Resources", ActiveView::Processes),
+        ] {
+            assert!(has_row(&mut state, label), "{label}");
+            state.active_view = view;
+            state.config.builtin_plugin_uis.set_builtin_for(id, false);
+            state.changes.everything();
+            assert!(!has_row(&mut state, label), "{label}");
+            assert_eq!(state.active_view, ActiveView::Conversation, "{label}");
+        }
+    }
+
+    #[test]
     fn sidebar_schedules_entrance_opens_standing_schedules_view() {
         let (ctx, mut state) = test_ctx_and_state();
         state.tools_open = true;

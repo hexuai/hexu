@@ -39,9 +39,10 @@ const TITLE: &str = "Agent arena";
 const GAP: f32 = 12.0;
 
 pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
-    let pinned = state
-        .arena
-        .is_pinned_for_active(state.selected_workspace_id.as_deref());
+    let pinned = state.config.builtin_plugin_uis.use_agent_arena()
+        && state
+            .arena
+            .is_pinned_for_active(state.selected_workspace_id.as_deref());
     Rail::new(ui, pinned.then_some(TITLE).into_iter(), true, available, || available)
 }
 
@@ -49,7 +50,9 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
     let Some(workspace_id) = state
         .selected_workspace_id
         .clone()
-        .filter(|id| state.arena.is_pinned_to(id))
+        .filter(|id| {
+            state.config.builtin_plugin_uis.use_agent_arena() && state.arena.is_pinned_to(id)
+        })
     else {
         return left;
     };
@@ -1207,6 +1210,9 @@ mod tests {
         assert_eq!(rail_width(&state), 0.);
 
         state.selected_workspace_id = Some("ws-a".into());
+        state.config.builtin_plugin_uis.agent_arena = false;
+        assert_eq!(rail_width(&state), 0., "its tab goes when it is turned off");
+        state.config.builtin_plugin_uis.agent_arena = true;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 900.))),
             ..Default::default()

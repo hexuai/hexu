@@ -1321,6 +1321,7 @@ fn show_status_pills(
 fn show_cpu_pill(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &str) -> Option<PillAction> {
     if let Some(cpu) = state.busy_agents.get(agent_id).filter(|cpu| **cpu >= 100.0)
         && state.sees_processes()
+        && state.config.builtin_plugin_uis.use_resources()
     {
         let label = format!("{cpu:.0}% CPU");
         let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Cpu), label)], false);

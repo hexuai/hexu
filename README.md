@@ -309,6 +309,7 @@ The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit
 **Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
 excludes finished work. When only unread results remain, **Finished** shows their count.
 **Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
+Turn off pages you do not use in **Settings → Plugins**. Schedules still run while their page is off.
 
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.

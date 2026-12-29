@@ -157,11 +157,54 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: true,
     },
     BuiltinUi {
+        id: "tpui-skills",
+        name: "Skills",
+        summary: "Sidebar page with the installed skills and their updates.",
+        adds: &[(Place::Page, "Page with skills and their updates")],
+        page: Some(ActiveView::Skills),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: "tpui-schedules",
+        name: "Schedules",
+        summary: "Sidebar page for agents that run on a timer. They keep running while it is off.",
+        adds: &[(Place::Page, "Page to edit schedules and read their runs")],
+        page: Some(ActiveView::Schedules),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: "tpui-agent-graph",
+        name: "Agent graph",
+        summary: "Sidebar page that shows all agents as a galaxy, in 3D or 2D.",
+        adds: &[(Place::Page, "Page with the galaxy of agents")],
+        page: Some(ActiveView::AgentGraph),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: "tpui-agent-arena",
+        name: "Agent arena",
+        summary: "Two agents answer the same question and a third one judges them.",
+        adds: &[(Place::Page, "Page with the duel, also as a tab of the workspace")],
+        page: Some(ActiveView::Arena),
+        standalone: true,
+    },
+    BuiltinUi {
         id: crate::spydr::PLUGIN_ID,
         name: "Spydr",
         summary: "Sidebar page that splits a task into a tree and has agents do it.",
         adds: &[(Place::Page, "Page with the tree of a task")],
         page: Some(ActiveView::Spydr),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: "tpui-resources",
+        name: "Resources",
+        summary: "Processor, memory and disk use of your agents.",
+        adds: &[
+            (Place::Page, "Page with processes, folders and disk use"),
+            (Place::MessageBox, "Processor use of a busy agent"),
+        ],
+        page: Some(ActiveView::Processes),
         standalone: true,
     },
     BuiltinUi {
@@ -1235,6 +1278,11 @@ mod tests {
             "spydr",
             "quick-terminal",
             "paseo-statistics",
+            "tpui-skills",
+            "tpui-schedules",
+            "tpui-agent-graph",
+            "tpui-agent-arena",
+            "tpui-resources",
             "windows-2000-theme",
         ] {
             let builtin = BuiltinPluginUisConfig::has_builtin(id);
@@ -1422,6 +1470,29 @@ mod tests {
         assert!(section.changed && section.actions.is_empty());
         section.click("Alias details");
         assert!(!section.has("No UI"), "a second click closes the details");
+    }
+
+    #[test]
+    fn the_pages_of_the_app_are_listed_with_a_switch() {
+        let mut section = Section::new();
+        for (id, name) in [
+            ("tpui-skills", "Skills"),
+            ("tpui-schedules", "Schedules"),
+            ("tpui-agent-graph", "Agent graph"),
+            ("tpui-agent-arena", "Agent arena"),
+            ("spydr", "Spydr"),
+            ("tpui-resources", "Resources"),
+            ("paseo-statistics", "Statistics"),
+        ] {
+            section.changed = false;
+            section.click(name);
+            assert!(section.changed && !section.config.builtin_plugin_uis.uses_builtin_for(id), "{id}");
+            let json = serde_json::to_string(&section.config).unwrap();
+            let saved: AppConfig = serde_json::from_str(&json).unwrap();
+            assert!(!saved.builtin_plugin_uis.uses_builtin_for(id), "{id} is on after a restart");
+            section.click(name);
+            assert!(section.config.builtin_plugin_uis.uses_builtin_for(id), "{id}");
+        }
     }
 
     #[test]

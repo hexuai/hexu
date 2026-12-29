@@ -3062,6 +3062,11 @@ impl AppState {
             ActiveView::Statistics => !self.config.builtin_plugin_uis.use_statistics(),
             ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
             ActiveView::Spydr => !self.config.builtin_plugin_uis.use_spydr(),
+            ActiveView::Skills => !self.config.builtin_plugin_uis.use_skills(),
+            ActiveView::Schedules => !self.config.builtin_plugin_uis.use_schedules(),
+            ActiveView::AgentGraph => !self.config.builtin_plugin_uis.use_agent_graph(),
+            ActiveView::Arena => !self.config.builtin_plugin_uis.use_agent_arena(),
+            ActiveView::Processes => !self.config.builtin_plugin_uis.use_resources(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins

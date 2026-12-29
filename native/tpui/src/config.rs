@@ -552,6 +552,16 @@ pub struct BuiltinPluginUisConfig {
     pub quick_terminal: bool,
     #[serde(default = "default_true")]
     pub statistics: bool,
+    #[serde(default = "default_true")]
+    pub skills: bool,
+    #[serde(default = "default_true")]
+    pub schedules: bool,
+    #[serde(default = "default_true")]
+    pub agent_graph: bool,
+    #[serde(default = "default_true")]
+    pub agent_arena: bool,
+    #[serde(default = "default_true")]
+    pub resources: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -568,6 +578,11 @@ impl Default for BuiltinPluginUisConfig {
             spydr: true,
             quick_terminal: true,
             statistics: true,
+            skills: true,
+            schedules: true,
+            agent_graph: true,
+            agent_arena: true,
+            resources: true,
         }
     }
 }
@@ -609,6 +624,26 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.statistics
     }
 
+    pub const fn use_skills(&self) -> bool {
+        self.enabled && self.skills
+    }
+
+    pub const fn use_schedules(&self) -> bool {
+        self.enabled && self.schedules
+    }
+
+    pub const fn use_agent_graph(&self) -> bool {
+        self.enabled && self.agent_graph
+    }
+
+    pub const fn use_agent_arena(&self) -> bool {
+        self.enabled && self.agent_arena
+    }
+
+    pub const fn use_resources(&self) -> bool {
+        self.enabled && self.resources
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -622,6 +657,11 @@ impl BuiltinPluginUisConfig {
                 | "spydr"
                 | "quick-terminal"
                 | "paseo-statistics"
+                | "tpui-skills"
+                | "tpui-schedules"
+                | "tpui-agent-graph"
+                | "tpui-agent-arena"
+                | "tpui-resources"
         )
     }
 
@@ -637,6 +677,11 @@ impl BuiltinPluginUisConfig {
             "spydr" => self.use_spydr(),
             "quick-terminal" => self.enabled && self.quick_terminal,
             "paseo-statistics" => self.use_statistics(),
+            "tpui-skills" => self.use_skills(),
+            "tpui-schedules" => self.use_schedules(),
+            "tpui-agent-graph" => self.use_agent_graph(),
+            "tpui-agent-arena" => self.use_agent_arena(),
+            "tpui-resources" => self.use_resources(),
             _ => false,
         }
     }
@@ -653,6 +698,11 @@ impl BuiltinPluginUisConfig {
             "spydr" => self.spydr = enabled,
             "quick-terminal" => self.quick_terminal = enabled,
             "paseo-statistics" => self.statistics = enabled,
+            "tpui-skills" => self.skills = enabled,
+            "tpui-schedules" => self.schedules = enabled,
+            "tpui-agent-graph" => self.agent_graph = enabled,
+            "tpui-agent-arena" => self.agent_arena = enabled,
+            "tpui-resources" => self.resources = enabled,
             _ => return false,
         }
         true
@@ -929,6 +979,11 @@ impl AppConfig {
                         spydr: false,
                         quick_terminal: false,
                         statistics: false,
+                        skills: false,
+                        schedules: false,
+                        agent_graph: false,
+                        agent_arena: false,
+                        resources: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
