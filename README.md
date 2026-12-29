@@ -72,8 +72,9 @@ while `paseo daemon restart` keeps those of `tp start`. Without
 
 ### Temporary filesystem
 
-On Linux, Paseo and its subprocesses can use a separate `/tmp` to avoid Btrfs metadata churn.
-Choose a RAM-backed tmpfs or bind a writable directory on an already mounted filesystem, such as a loopback-mounted ext4 volume.
+On Linux, Paseo and its subprocesses can use a separate `/tmp` to avoid Btrfs metadata churn: a
+RAM-backed tmpfs, or a writable directory on a mounted filesystem, such as a loopback-mounted ext4
+volume. Keep `PASEO_HOME` and projects outside `/tmp`.
 
 #### Existing systemd user service
 
@@ -98,7 +99,7 @@ Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
 
 The mount must be writable by your user. `AssertPathIsMountPoint=` prevents startup if the backing filesystem is missing. The user service needs kernel support for unprivileged user namespaces. The [systemd execution environment reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) describes both mount directives.
 
-Restart with `systemctl --user restart paseo.service` and run `findmnt -T /tmp` from an agent shell to verify the backing filesystem. Restarting the unit closes its running terminals. Keep `PASEO_HOME` and projects outside `/tmp`.
+Restart with `systemctl --user restart paseo.service`, which closes the unit's running terminals. Then run `findmnt -T /tmp` from an agent shell to verify the backing filesystem.
 
 #### Daemon started by tp
 
@@ -110,8 +111,8 @@ tp stop
 tp start
 ```
 
-The override requires Bubblewrap, support for user namespaces, and a short, writable `XDG_RUNTIME_DIR` outside `/tmp` for local IPC. Keep `PASEO_HOME` and projects outside `/tmp`.
-Tmpfs uses memory from the daemon's cgroup budget. Use a full stop and start when changing the setting so terminal workers also pick up the new mount. This closes running terminals. `tp config unset tmp-mount` restores the host `/tmp` on the next full start.
+The override requires Bubblewrap, support for user namespaces, and a short, writable `XDG_RUNTIME_DIR` outside `/tmp` for local IPC.
+Tmpfs uses memory from the daemon's cgroup budget. After changing the setting, use a full stop and start so that terminal workers also get the new mount. This closes running terminals. `tp config unset tmp-mount` restores the host `/tmp` on the next full start.
 
 ### Git executable
 
@@ -121,34 +122,31 @@ the daemon default. Pass `--home` when the service uses a separate Paseo home.
 
 ### Workspace folders
 
-A workspace is a place to run agents and terminals together. In a managed workspace, Paseo
-creates the working directory and tracks it as belonging to that workspace. The folder choice
-in TPUI determines where the work happens.
+A workspace runs agents and terminals together. In a managed workspace, Paseo creates the working
+directory and tracks it as the workspace's own. The folder choice in TPUI sets where the work happens.
 
 | Choice | Where the work happens |
 |---|---|
-| **New worktree** | Select a Git project and choose **New worktree** in the folder menu. Paseo creates a separate checkout of that repository and starts the workspace's agents there. This is a Paseo-managed Git worktree. |
-| **Project folder** | Agents work directly in the existing project directory. Edits appear in that checkout. |
-| **No project** | Paseo creates a standalone, managed folder under `<PASEO_HOME>/workspaces`. No Git checkout is created. |
+| **New worktree** | Select a Git project and choose **New worktree** in the folder menu. Paseo creates a managed Git worktree, a separate checkout of that repository, and starts the workspace's agents there. |
+| **Project folder** | Agents work directly in the existing project directory, so edits appear in that checkout. |
+| **No project** | Paseo creates a standalone managed folder under `<PASEO_HOME>/workspaces`, without a Git checkout. |
 
 ### Worktrees on XFS
 
-`worktrees.root` controls where Paseo puts checkouts created through **New worktree**. Existing worktrees
-stay at their original paths. An agent that runs its own `git worktree add` supplies its own
-destination.
+`worktrees.root` sets where Paseo puts checkouts created through **New worktree**. Existing worktrees
+stay at their original paths. An agent that runs `git worktree add` supplies its own destination.
 
 For a Btrfs host with heavy worktree churn, mount a fixed-size XFS volume or loopback image at
 `/mnt/paseo-xfs`. Keep the mount outside the worktree and temporary directories. Provision the
 filesystem and persistent host mount separately, then create writable `worktrees` and `tmp`
-directories for the service account. The fixed image size limits how much disk space the volume
-can consume. Leave free space on the host filesystem and monitor the XFS volume with
-`df -h /mnt/paseo-xfs`.
+directories for the service account. The fixed image size limits the volume's disk use. Leave free
+space on the host filesystem and monitor the XFS volume with `df -h /mnt/paseo-xfs`.
 
-For a loopback setup, create a new image file, allocate its final size, and format that file
-with `mkfs.xfs -m reflink=1`. Mount the image as XFS with the host's `loop` mount option and
-make that mount persistent before enabling the Paseo service. On Btrfs, `chattr +C` on the empty
-image before allocation is an option for disposable scratch storage. It disables Btrfs data
-checksums and compression for the image. [XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)
+For a loopback setup, create a new image file, allocate its final size, format it with
+`mkfs.xfs -m reflink=1`, mount it as XFS with the host's `loop` option, and make that mount
+persistent before enabling the Paseo service. On Btrfs, `chattr +C` on the empty image before
+allocation is an option for disposable scratch storage. It disables Btrfs data checksums and
+compression for the image. [XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)
 
 Set **TPUI → Settings → Git → Worktrees → Worktree directory** or run:
 
@@ -172,18 +170,16 @@ BindPaths=/mnt/paseo-xfs/tmp:/tmp
 Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
 ```
 
-Put the same mount assertion in the unit even if you only redirect worktrees. It keeps Paseo
-from starting against the directory underneath a missing mount. Keep the unit's memory limits
-for Paseo and its agents.
+Keep the mount assertion even if you only redirect worktrees: it stops Paseo from starting against
+the directory underneath a missing mount. Keep the unit's memory limits for Paseo and its agents.
 
-Restart the daemon after saving the root. With a user service, restart it with
-`systemctl --user restart paseo.service`. Create a managed workspace and run `findmnt -T "$PWD"`
-and `findmnt -T /tmp` from an agent shell to verify both paths. Keep existing worktrees available at
-their original paths while they are in use.
+Restart the daemon after saving the root (user service: `systemctl --user restart paseo.service`).
+Create a managed workspace and run `findmnt -T "$PWD"` and `findmnt -T /tmp` from an agent shell to
+verify both paths. Keep existing worktrees available at their original paths while they are in use.
 
-Git reflinks are an optional optimization after the paths are on XFS. A reflink source and
-destination must be on the same mounted filesystem. Start with stock Git and measure checkout
-cost before replacing Git for every agent.
+Once the paths are on XFS, Git reflinks are an optional optimization. Their source and destination
+must be on the same mounted filesystem. Start with stock Git and measure checkout cost before
+replacing Git for every agent.
 
 ### Scripts and agents
 
@@ -200,12 +196,12 @@ needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui`
 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
 `builds/tpui/tpui`.
 
-If your daemon is already running, skip the start command. Otherwise, start one of these daemons.
+Unless your daemon is already running, start one of these:
 
 - Regular [Paseo](https://github.com/getpaseo/paseo): `paseo daemon start`
 - [Paseo Bun](https://github.com/maci0/paseo-bun): `paseo-bun daemon start`
 
-Launch the client to connect to the local daemon on port 6767.
+Launch the client to connect to the local daemon on port 6767:
 
 ```sh
 ./builds/tpui/tpui --url ws://127.0.0.1:6767/ws
@@ -219,10 +215,9 @@ Terminals are shared with other Paseo clients on the same daemon, such as the mo
 shows the same tabs and shells, and a shell takes the size and colours of the client that was used
 last. This works with a stock Paseo 0.23.0 daemon as well.
 
-Press **Ctrl+`** to open the workspace's Quick Terminal. Press it again to dock the same running
-shell in the tab bar. The backtick key alone does the same while neither a text field nor a terminal
-has the focus. Each workspace can have one Quick Terminal. You can turn off the shortcut in
-**Settings → Plugins**.
+Press **Ctrl+`** to open the workspace's Quick Terminal and again to dock the same running shell in the
+tab bar. The backtick key alone does the same while neither a text field nor a terminal
+has the focus. Each workspace can have one Quick Terminal. **Settings → Plugins** turns off the shortcut.
 The screenshots show demo data.
 
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
@@ -311,11 +306,10 @@ subagent or an agent to open its chat.
 used on this computer, what those tokens would cost at API list prices, and the lines that agents
 wrote with their edit tools. Break the numbers down by model, thinking level, provider, project,
 agent or subagent. A calendar shows the activity of the last year. Click a day or a row to see
-only that. The first look reads all transcripts, which can take several minutes. After that they are
-read every five minutes while TPUI is open. The counts are kept in
-`~/.local/state/tpui/statistics.db`, so they stay when you delete `~/.claude`, `~/.codex`, the folder
-of a subscription account or that of another agent. Open the page before you do, to count the last
-minutes too. **Settings → Plugins** turns the page off.
+only that. The first look reads all transcripts, which can take several minutes. After that they are read every
+five minutes while TPUI is open. The counts are kept in `~/.local/state/tpui/statistics.db`, so they
+stay when you delete `~/.claude`, `~/.codex`, or the folder of a subscription account or another
+agent. Open the page before you do, to count the last minutes too. **Settings → Plugins** turns the page off.
 
 The app has a list of prices from models.dev. When that list is a week old or older and the page is
 open, the app downloads the current one by itself. No usage data is sent. A model that has left the
