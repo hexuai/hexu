@@ -9,12 +9,11 @@ import { ICoreTerminal } from '../CoreTerminal';
 import { Disposable } from '../Lifecycle';
 import { Emitter } from '../Event';
 
-// native: no `implements` of the typings; the native build types the public API by these classes.
-export class BufferNamespaceApi extends Disposable {
+export class BufferNamespaceApi extends Disposable implements IBufferNamespaceApi {
   private _normal: BufferApiView;
   private _alternate: BufferApiView;
 
-  private readonly _onBufferChange = this._register(new Emitter<BufferApiView>());
+  private readonly _onBufferChange = this._register(new Emitter<IBufferApi>());
   public readonly onBufferChange = this._onBufferChange.event;
 
   constructor(private _core: ICoreTerminal) {
@@ -23,15 +22,15 @@ export class BufferNamespaceApi extends Disposable {
     this._alternate = new BufferApiView(this._core.buffers.alt, 'alternate');
     this._register(this._core.buffers.onBufferActivate(() => this._onBufferChange.fire(this.active)));
   }
-  public get active(): BufferApiView {
+  public get active(): IBufferApi {
     if (this._core.buffers.active === this._core.buffers.normal) { return this.normal; }
     if (this._core.buffers.active === this._core.buffers.alt) { return this.alternate; }
     throw new Error('Active buffer is neither normal nor alternate');
   }
-  public get normal(): BufferApiView {
+  public get normal(): IBufferApi {
     return this._normal.init(this._core.buffers.normal);
   }
-  public get alternate(): BufferApiView {
+  public get alternate(): IBufferApi {
     return this._alternate.init(this._core.buffers.alt);
   }
 }

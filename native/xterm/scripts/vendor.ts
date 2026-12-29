@@ -61,6 +61,7 @@ const FILES: ReadonlyArray<readonly [string, string]> = [
     "src/common/services/BufferService.ts",
     "src/common/services/CharsetService.ts",
     "src/common/services/CoreService.ts",
+    "src/common/services/InstantiationService.ts",
     "src/common/services/LogService.ts",
     "src/common/services/MouseStateService.ts",
     "src/common/services/OptionsService.ts",

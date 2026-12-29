@@ -42,8 +42,7 @@ export interface ICircularList<T> {
  * Represents a circular list; a list with a maximum size that wraps around when push is called,
  * overriding values at the start of the list.
  */
-// native: no `implements ICircularList<T>`; with it scriptc cannot lay out CircularList<BufferLine>.
-export class CircularList<T> extends Disposable {
+export class CircularList<T> extends Disposable implements ICircularList<T> {
   protected _array: (T | undefined)[];
   private _startIndex: number;
   private _length: number;

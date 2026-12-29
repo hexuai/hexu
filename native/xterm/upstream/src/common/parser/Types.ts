@@ -245,7 +245,9 @@ export interface IFunctionIdentifier {
   final: string;
 }
 
-export type IHandlerCollection<T> = Map<number, T[]>;
+export interface IHandlerCollection<T> {
+  [key: string]: T[];
+}
 
 /**
  * Types for async parser support.

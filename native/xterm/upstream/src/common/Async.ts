@@ -33,7 +33,7 @@ export function disposableTimeout(handler: () => void, timeout = 0, store?: Disp
 }
 
 export class TimeoutTimer implements IDisposable {
-  private _token: ReturnType<typeof setTimeout> | undefined = undefined;
+  private _token: any = -1;
   private _isDisposed = false;
 
   public dispose(): void {
@@ -42,9 +42,9 @@ export class TimeoutTimer implements IDisposable {
   }
 
   public cancel(): void {
-    if (this._token !== undefined) {
+    if (this._token !== -1) {
       clearTimeout(this._token);
-      this._token = undefined;
+      this._token = -1;
     }
   }
 
@@ -54,7 +54,7 @@ export class TimeoutTimer implements IDisposable {
     }
     this.cancel();
     this._token = setTimeout(() => {
-      this._token = undefined;
+      this._token = -1;
       runner();
     }, timeout);
   }
@@ -63,11 +63,11 @@ export class TimeoutTimer implements IDisposable {
     if (this._isDisposed) {
       throw new Error('Calling setIfNotSet on a disposed TimeoutTimer');
     }
-    if (this._token !== undefined) {
+    if (this._token !== -1) {
       return;
     }
     this._token = setTimeout(() => {
-      this._token = undefined;
+      this._token = -1;
       runner();
     }, timeout);
   }

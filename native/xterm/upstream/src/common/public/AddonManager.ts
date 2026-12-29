@@ -3,15 +3,10 @@
  * @license MIT
  */
 
-import { IDisposable } from '../../../typings/xterm';
-import type { ITerminalAddon, Terminal } from '../../../../types';
+import { ITerminalAddon, IDisposable, Terminal } from '../../../typings/xterm';
 
-// native: addons are held as closures made in a generic loadAddon (scriptc compiles a copy per
-// addon class, and cannot hold different addon classes in one interface-typed slot). Upstream
-// also replaces each addon's dispose method so that disposing an addon directly unloads it;
-// scriptc cannot assign to methods, so here an addon disposed directly is disposed again when
-// the terminal is disposed.
 export interface ILoadedAddon {
+  instance: ITerminalAddon;
   dispose: () => void;
   isDisposed: boolean;
 }
@@ -21,17 +16,19 @@ export class AddonManager implements IDisposable {
 
   public dispose(): void {
     for (let i = this._addons.length - 1; i >= 0; i--) {
-      this._wrappedAddonDispose(this._addons[i]);
+      this._addons[i].instance.dispose();
     }
   }
 
-  public loadAddon<T extends ITerminalAddon>(terminal: Terminal, instance: T): void {
+  public loadAddon(terminal: Terminal, instance: ITerminalAddon): void {
     const loadedAddon: ILoadedAddon = {
-      dispose: () => instance.dispose(),
+      instance,
+      dispose: instance.dispose,
       isDisposed: false
     };
     this._addons.push(loadedAddon);
-    instance.activate(terminal);
+    instance.dispose = () => this._wrappedAddonDispose(loadedAddon);
+    instance.activate(terminal as any);
   }
 
   private _wrappedAddonDispose(loadedAddon: ILoadedAddon): void {
@@ -50,7 +47,7 @@ export class AddonManager implements IDisposable {
       throw new Error('Could not dispose an addon that has not been loaded');
     }
     loadedAddon.isDisposed = true;
-    loadedAddon.dispose();
+    loadedAddon.dispose.apply(loadedAddon.instance);
     this._addons.splice(index, 1);
   }
 }

@@ -25,12 +25,12 @@ import { DEFAULT_ATTR_DATA } from '../common/buffer/BufferLine';
 import { IBuffer, IMarker } from '../common/buffer/Types';
 import { CoreTerminal } from '../common/CoreTerminal';
 import { ITerminalOptions } from '../common/Types';
-import { Emitter, VoidEmitter, EventUtils } from '../common/Event';
+import { Emitter, EventUtils } from '../common/Event';
 
 export class Terminal extends CoreTerminal {
-  private readonly _onBell = this._register(new VoidEmitter());
+  private readonly _onBell = this._register(new Emitter<void>());
   public readonly onBell = this._onBell.event;
-  private readonly _onCursorMove = this._register(new VoidEmitter());
+  private readonly _onCursorMove = this._register(new Emitter<void>());
   public readonly onCursorMove = this._onCursorMove.event;
   private readonly _onTitleChange = this._register(new Emitter<string>());
   public readonly onTitleChange = this._onTitleChange.event;
@@ -49,7 +49,7 @@ export class Terminal extends CoreTerminal {
     // Setup InputHandler listeners
     this._register(this._inputHandler.onRequestBell(() => this.bell()));
     this._register(this._inputHandler.onRequestReset(() => this.reset()));
-    this._register(EventUtils.forwardVoid(this._inputHandler.onCursorMove, this._onCursorMove));
+    this._register(EventUtils.forward(this._inputHandler.onCursorMove, this._onCursorMove));
     this._register(EventUtils.forward(this._inputHandler.onTitleChange, this._onTitleChange));
     this._register(EventUtils.forward(this._inputHandler.onA11yChar, this._onA11yCharEmitter));
     this._register(EventUtils.forward(this._inputHandler.onA11yTab, this._onA11yTabEmitter));
@@ -124,8 +124,8 @@ export class Terminal extends CoreTerminal {
      * Since _setup handles a full terminal creation, we have to carry forward
      * a few things that should not reset.
      */
-    this.optionsService.setOption('rows', this.rows);
-    this.optionsService.setOption('cols', this.cols);
+    this.options.rows = this.rows;
+    this.options.cols = this.cols;
 
     this._setup();
     super.reset();

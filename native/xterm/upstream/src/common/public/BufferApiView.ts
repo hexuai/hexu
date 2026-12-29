@@ -5,11 +5,9 @@
 
 import { IBuffer as IBufferApi, IBufferLine as IBufferLineApi, IBufferCell as IBufferCellApi } from '../../../typings/xterm';
 import { IBuffer } from '../buffer/Types';
-import { BufferLine } from '../buffer/BufferLine';
 import { CellData } from '../buffer/CellData';
 
-// native: no `implements` of the typings; the native build types the public API by these classes.
-export class BufferApiView {
+export class BufferApiView implements IBufferApi {
   constructor(
     private _buffer: IBuffer,
     public readonly type: 'normal' | 'alternate'
@@ -25,9 +23,9 @@ export class BufferApiView {
   public get viewportY(): number { return this._buffer.ydisp; }
   public get baseY(): number { return this._buffer.ybase; }
   public get length(): number { return this._buffer.lines.length; }
-  public getLine(y: number): BufferLine | undefined {
-    // native: every line in the buffer is a BufferLine.
-    return this._buffer.lines.get(y) as BufferLine | undefined;
+  public getLine(y: number): IBufferLineApi | undefined {
+    const line = this._buffer.lines.get(y);
+    return line && line as unknown as IBufferLineApi;
   }
-  public getNullCell(): CellData { return new CellData(); }
+  public getNullCell(): IBufferCellApi { return new CellData(); }
 }

@@ -29,11 +29,10 @@ interface ITaskDeadline {
   timeRemaining(): number;
 }
 type CallbackWithDeadline = (deadline: ITaskDeadline) => void;
-type CallbackId = ReturnType<typeof setTimeout>;
 
 abstract class TaskQueue implements ITaskQueue {
   private _tasks: (() => boolean | void)[] = [];
-  private _idleCallback?: CallbackId;
+  private _idleCallback?: number;
   private _i = 0;
   protected readonly _logService: ILogService;
 
@@ -41,8 +40,8 @@ abstract class TaskQueue implements ITaskQueue {
     this._logService = logService;
   }
 
-  protected abstract _requestCallback(callback: CallbackWithDeadline): CallbackId;
-  protected abstract _cancelCallback(identifier: CallbackId): void;
+  protected abstract _requestCallback(callback: CallbackWithDeadline): number;
+  protected abstract _cancelCallback(identifier: number): void;
 
   public enqueue(task: () => boolean | void): void {
     this._tasks.push(task);
@@ -69,7 +68,7 @@ abstract class TaskQueue implements ITaskQueue {
 
   private _start(): void {
     if (!this._idleCallback) {
-      this._idleCallback = this._requestCallback(deadline => this._process(deadline));
+      this._idleCallback = this._requestCallback(this._process.bind(this));
     }
   }
 
@@ -113,11 +112,11 @@ abstract class TaskQueue implements ITaskQueue {
  * and care should be taken to ensure they're non-urgent and will not introduce race conditions.
  */
 export class PriorityTaskQueue extends TaskQueue {
-  protected _requestCallback(callback: CallbackWithDeadline): CallbackId {
+  protected _requestCallback(callback: CallbackWithDeadline): number {
     return setTimeout(() => callback(this._createDeadline(16)));
   }
 
-  protected _cancelCallback(identifier: CallbackId): void {
+  protected _cancelCallback(identifier: number): void {
     clearTimeout(identifier);
   }
 
@@ -126,6 +125,16 @@ export class PriorityTaskQueue extends TaskQueue {
     return {
       timeRemaining: () => Math.max(0, end - performance.now())
     };
+  }
+}
+
+class IdleTaskQueueInternal extends TaskQueue {
+  protected _requestCallback(callback: IdleRequestCallback): number {
+    return requestIdleCallback(callback);
+  }
+
+  protected _cancelCallback(identifier: number): void {
+    cancelIdleCallback(identifier);
   }
 }
 
@@ -138,7 +147,7 @@ export class PriorityTaskQueue extends TaskQueue {
  * This reverts to a {@link PriorityTaskQueue} if the environment does not support idle callbacks.
  */
 // eslint-disable-next-line @typescript-eslint/naming-convention
-export const IdleTaskQueue = PriorityTaskQueue;
+export const IdleTaskQueue = ('requestIdleCallback' in globalThis) ? IdleTaskQueueInternal : PriorityTaskQueue;
 
 /**
  * An object that tracks a single debounced task that will run on the next idle frame. When called

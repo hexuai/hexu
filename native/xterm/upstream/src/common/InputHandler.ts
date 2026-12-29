@@ -22,7 +22,7 @@ import { OscHandler } from './parser/OscParser';
 import { DcsHandler } from './parser/DcsParser';
 import { ApcHandler } from './parser/ApcParser';
 import { parseColor } from './input/XParseColor';
-import { Emitter, VoidEmitter } from './Event';
+import { Emitter } from './Event';
 import { XTERM_VERSION } from './Version';
 
 /**
@@ -112,15 +112,15 @@ export class InputHandler extends Disposable implements IInputHandler {
 
   private _activeBuffer: IBuffer;
 
-  private readonly _onRequestBell = this._register(new VoidEmitter());
+  private readonly _onRequestBell = this._register(new Emitter<void>());
   public readonly onRequestBell = this._onRequestBell.event;
   private readonly _onRequestRefreshRows = this._register(new Emitter<{ start: number, end: number } | undefined>());
   public readonly onRequestRefreshRows = this._onRequestRefreshRows.event;
-  private readonly _onRequestReset = this._register(new VoidEmitter());
+  private readonly _onRequestReset = this._register(new Emitter<void>());
   public readonly onRequestReset = this._onRequestReset.event;
-  private readonly _onRequestSendFocus = this._register(new VoidEmitter());
+  private readonly _onRequestSendFocus = this._register(new Emitter<void>());
   public readonly onRequestSendFocus = this._onRequestSendFocus.event;
-  private readonly _onRequestSyncScrollBar = this._register(new VoidEmitter());
+  private readonly _onRequestSyncScrollBar = this._register(new Emitter<void>());
   public readonly onRequestSyncScrollBar = this._onRequestSyncScrollBar.event;
   private readonly _onRequestWindowsOptionsReport = this._register(new Emitter<WindowsOptionsReportType>());
   public readonly onRequestWindowsOptionsReport = this._onRequestWindowsOptionsReport.event;
@@ -129,9 +129,9 @@ export class InputHandler extends Disposable implements IInputHandler {
   public readonly onA11yChar = this._onA11yChar.event;
   private readonly _onA11yTab = this._register(new Emitter<number>());
   public readonly onA11yTab = this._onA11yTab.event;
-  private readonly _onCursorMove = this._register(new VoidEmitter());
+  private readonly _onCursorMove = this._register(new Emitter<void>());
   public readonly onCursorMove = this._onCursorMove.event;
-  private readonly _onLineFeed = this._register(new VoidEmitter());
+  private readonly _onLineFeed = this._register(new Emitter<void>());
   public readonly onLineFeed = this._onLineFeed.event;
   private readonly _onScroll = this._register(new Emitter<number>());
   public readonly onScroll = this._onScroll.event;
@@ -139,7 +139,7 @@ export class InputHandler extends Disposable implements IInputHandler {
   public readonly onTitleChange = this._onTitleChange.event;
   private readonly _onColor = this._register(new Emitter<IColorEvent>());
   public readonly onColor = this._onColor.event;
-  private readonly _onRequestColorSchemeQuery = this._register(new VoidEmitter());
+  private readonly _onRequestColorSchemeQuery = this._register(new Emitter<void>());
   public readonly onRequestColorSchemeQuery = this._onRequestColorSchemeQuery.event;
 
   private _parseStack: IParseStack = {
@@ -390,10 +390,8 @@ export class InputHandler extends Disposable implements IInputHandler {
     // log a limited warning about an async handler taking too long
     if (this._logService.logLevel <= LogLevelEnum.WARN) {
       let slowTimeout: ReturnType<typeof setTimeout> | undefined;
-      // native: scriptc rejects only with Error values; compared by identity below.
-      const slowError = new Error('#SLOW_TIMEOUT');
       const slowPromise = new Promise<never>((_res, rej) => {
-        slowTimeout = setTimeout(() => rej(slowError), Constants.SLOW_ASYNC_LIMIT);
+        slowTimeout = setTimeout(() => rej('#SLOW_TIMEOUT'), Constants.SLOW_ASYNC_LIMIT);
       });
       Promise.race([p, slowPromise])
         .then(() => {
@@ -404,7 +402,7 @@ export class InputHandler extends Disposable implements IInputHandler {
           if (slowTimeout !== undefined) {
             clearTimeout(slowTimeout);
           }
-          if (err !== slowError) {
+          if (err !== '#SLOW_TIMEOUT') {
             throw err;
           }
           console.warn(`async parser handler taking longer than ${Constants.SLOW_ASYNC_LIMIT} ms`);
@@ -435,8 +433,6 @@ export class InputHandler extends Disposable implements IInputHandler {
     let cursorStartY = this._activeBuffer.y;
     let start = 0;
     const wasPaused = this._parseStack.paused;
-    // native: scriptc reads .length of a string | Uint8Array union only after narrowing.
-    const dataLength = typeof data === 'string' ? data.length : data.length;
 
     if (wasPaused) {
       // assumption: _parseBuffer never mutates between async calls
@@ -447,7 +443,7 @@ export class InputHandler extends Disposable implements IInputHandler {
       cursorStartX = this._parseStack.cursorStartX;
       cursorStartY = this._parseStack.cursorStartY;
       this._parseStack.paused = false;
-      if (dataLength > Constants.MAX_PARSEBUFFER_LENGTH) {
+      if (data.length > Constants.MAX_PARSEBUFFER_LENGTH) {
         start = this._parseStack.position + Constants.MAX_PARSEBUFFER_LENGTH;
       }
     }
@@ -464,9 +460,9 @@ export class InputHandler extends Disposable implements IInputHandler {
     }
 
     // resize input buffer if needed
-    if (this._parseBuffer.length < dataLength) {
+    if (this._parseBuffer.length < data.length) {
       if (this._parseBuffer.length < Constants.MAX_PARSEBUFFER_LENGTH) {
-        this._parseBuffer = new Uint32Array(Math.min(dataLength, Constants.MAX_PARSEBUFFER_LENGTH));
+        this._parseBuffer = new Uint32Array(Math.min(data.length, Constants.MAX_PARSEBUFFER_LENGTH));
       }
     }
 
@@ -477,9 +473,9 @@ export class InputHandler extends Disposable implements IInputHandler {
     }
 
     // process big data in smaller chunks
-    if (dataLength > Constants.MAX_PARSEBUFFER_LENGTH) {
-      for (let i = start; i < dataLength; i += Constants.MAX_PARSEBUFFER_LENGTH) {
-        const end = i + Constants.MAX_PARSEBUFFER_LENGTH < dataLength ? i + Constants.MAX_PARSEBUFFER_LENGTH : dataLength;
+    if (data.length > Constants.MAX_PARSEBUFFER_LENGTH) {
+      for (let i = start; i < data.length; i += Constants.MAX_PARSEBUFFER_LENGTH) {
+        const end = i + Constants.MAX_PARSEBUFFER_LENGTH < data.length ? i + Constants.MAX_PARSEBUFFER_LENGTH : data.length;
         const len = (typeof data === 'string')
           ? this._stringDecoder.decode(data.substring(i, end), this._parseBuffer)
           : this._utf8Decoder.decode(data.subarray(i, end), this._parseBuffer);
@@ -1813,7 +1809,7 @@ export class InputHandler extends Disposable implements IInputHandler {
           this._coreService.modes.insertMode = true;
           break;
         case 20:
-          this._optionsService.setOption('convertEol', true);
+          this._optionsService.options.convertEol = true;
           break;
       }
     }
@@ -1967,7 +1963,7 @@ export class InputHandler extends Disposable implements IInputHandler {
           break;
         case 12:
           if (this._optionsService.rawOptions.quirks?.allowSetCursorBlink) {
-            this._optionsService.setOption('cursorBlink', true);
+            this._optionsService.options.cursorBlink = true;
           }
           break;
         case 45:
@@ -2019,9 +2015,10 @@ export class InputHandler extends Disposable implements IInputHandler {
           this.saveCursor();
           break;
         case 1049: // alt screen buffer cursor
+          this.saveCursor();
+        // FALL-THROUGH
         case 47: // alt screen buffer
         case 1047: // alt screen buffer
-          if (params.params[i] === 1049) this.saveCursor();
           // Swap kitty keyboard flags: save main, restore alt
           if (this._optionsService.rawOptions.vtExtensions?.kittyKeyboard) {
             const state = this._coreService.kittyKeyboard;
@@ -2082,7 +2079,7 @@ export class InputHandler extends Disposable implements IInputHandler {
           this._coreService.modes.insertMode = false;
           break;
         case 20:
-          this._optionsService.setOption('convertEol', false);
+          this._optionsService.options.convertEol = false;
           break;
       }
     }
@@ -2225,7 +2222,7 @@ export class InputHandler extends Disposable implements IInputHandler {
           break;
         case 12:
           if (this._optionsService.rawOptions.quirks?.allowSetCursorBlink) {
-            this._optionsService.setOption('cursorBlink', false);
+            this._optionsService.options.cursorBlink = false;
           }
           break;
         case 45:
@@ -3658,7 +3655,7 @@ class DirtyRowTracker implements IDirtyRowTracker {
   public end!: number;
 
   constructor(
-    private readonly _bufferService: IBufferService
+    @IBufferService private readonly _bufferService: IBufferService
   ) {
     this.clearRange();
   }

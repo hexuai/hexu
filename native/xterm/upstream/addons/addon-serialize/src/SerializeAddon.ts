@@ -5,10 +5,10 @@
  * (EXPERIMENTAL) This Addon is still under development
  */
 
-import type { IBufferRange } from '../../../typings/xterm';
-import type { IBuffer, IBufferCell, ITerminalAddon, Terminal } from '../../../../types';
+import type { IBuffer, IBufferCell, IBufferRange, ITerminalAddon, Terminal } from '../../../typings/xterm';
 import type { IHTMLSerializeOptions, SerializeAddon as ISerializeApi, ISerializeOptions, ISerializeRange } from '../typings/addon-serialize';
 import { IColor } from '../../../src/common/Types';
+// native: where the headless commit has it.
 import { IAttributeData } from '../../../src/common/buffer/Types';
 import { DEFAULT_ANSI_COLORS } from '../../../src/browser/Types';
 
@@ -432,7 +432,7 @@ class StringSerializeHandler extends BaseSerializeHandler {
   }
 }
 
-export class SerializeAddon implements ITerminalAddon {
+export class SerializeAddon implements ITerminalAddon , ISerializeApi {
   private _terminal: Terminal | undefined;
 
   public activate(terminal: Terminal): void {
@@ -477,9 +477,13 @@ export class SerializeAddon implements ITerminalAddon {
       });
     }
 
-    // native: a headless terminal has no getSelectionPosition (under Node this call throws a
-    // TypeError); the native build types the terminal as the headless class.
-    if (this._terminal !== undefined) throw new TypeError('terminal.getSelectionPosition is not a function');
+    const selection = this._terminal?.getSelectionPosition();
+    if (selection !== undefined) {
+      return handler.serialize({
+        start: { x: selection.start.x, y: selection.start.y },
+        end:   { x: selection.end.x,   y: selection.end.y   }
+      });
+    }
 
     return '';
   }

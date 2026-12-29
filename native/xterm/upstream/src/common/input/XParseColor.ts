@@ -41,12 +41,12 @@ export function parseColor(data: string): [number, number, number] | undefined {
     low = low.slice(1);
     if (HASH_REX.exec(low) && [3, 6, 9, 12].includes(low.length)) {
       const adv = low.length / 3;
-      const result: number[] = [0, 0, 0];
+      const result: [number, number, number] = [0, 0, 0];
       for (let i = 0; i < 3; ++i) {
         const c = parseInt(low.slice(adv * i, adv * i + adv), 16);
         result[i] = adv === 1 ? c << 4 : adv === 2 ? c : adv === 3 ? c >> 4 : c >> 8;
       }
-      return [result[0], result[1], result[2]];
+      return result;
     }
   }
 

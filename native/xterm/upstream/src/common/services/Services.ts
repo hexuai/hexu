@@ -6,9 +6,10 @@
 import type { IDecoration, IDecorationOptions, ILinkHandler, ILogger, IWindowsPty, IOverviewRulerOptions } from '../../../typings/xterm';
 import { CoreMouseEncoding, CoreMouseEventType, CursorInactiveStyle, CursorStyle, ICharset, IColor, ICoreMouseEvent, ICoreMouseProtocol, IDecPrivateModes, IDisposable, IKittyKeyboardState, IModes, IOscLinkData, IWindowOptions } from '../Types';
 import { IAttributeData, IBuffer, IBufferSet } from '../buffer/Types';
-import type { IServiceIdentifier } from './ServiceRegistry';
-import type { Emitter, IEvent, VoidEmitter } from '../Event';
+import { createDecorator, IServiceIdentifier } from './ServiceRegistry';
+import type { Emitter, IEvent } from '../Event';
 
+export const IBufferService = createDecorator<IBufferService>('BufferService');
 export interface IBufferService {
   serviceBrand: undefined;
 
@@ -32,6 +33,7 @@ export interface IBufferResizeEvent {
   rowsChanged: boolean;
 }
 
+export const IMouseStateService = createDecorator<IMouseStateService>('MouseStateService');
 export interface IMouseStateService {
   serviceBrand: undefined;
 
@@ -54,6 +56,7 @@ export interface IMouseStateService {
   readonly isPixelEncoding: boolean;
 }
 
+export const ICoreService = createDecorator<ICoreService>('CoreService');
 export interface ICoreService {
   serviceBrand: undefined;
 
@@ -92,6 +95,7 @@ export interface ICoreService {
   triggerBinaryEvent(data: string): void;
 }
 
+export const ICharsetService = createDecorator<ICharsetService>('CharsetService');
 export interface ICharsetService {
   serviceBrand: undefined;
 
@@ -123,6 +127,7 @@ type GetLeadingNonServiceArgs<TArgs extends any[]> = TArgs extends [] ? []
   : TArgs extends [...infer TFirst, infer TLast] ? TLast extends IBrandedService ? GetLeadingNonServiceArgs<TFirst> : TArgs
     : never;
 
+export const IInstantiationService = createDecorator<IInstantiationService>('InstantiationService');
 export interface IInstantiationService {
   serviceBrand: undefined;
 
@@ -140,6 +145,7 @@ export enum LogLevelEnum {
   OFF = 5
 }
 
+export const ILogService = createDecorator<ILogService>('LogService');
 export interface ILogService {
   serviceBrand: undefined;
 
@@ -152,6 +158,7 @@ export interface ILogService {
   error(message: any, ...optionalParams: any[]): void;
 }
 
+export const IOptionsService = createDecorator<IOptionsService>('OptionsService');
 export interface IOptionsService {
   serviceBrand: undefined;
 
@@ -168,7 +175,6 @@ export interface IOptionsService {
    * all internal usage for performance reasons.
    */
   readonly options: Required<ITerminalOptions>;
-  setOption(propName: string, value: any): void;
 
   /**
    * Adds an event listener for when any option changes.
@@ -296,6 +302,7 @@ export interface IVtExtensions {
   colorSchemeQuery?: boolean;
 }
 
+export const IOscLinkService = createDecorator<IOscLinkService>('OscLinkService');
 export interface IOscLinkService {
   serviceBrand: undefined;
   /**
@@ -334,6 +341,7 @@ export type UnicodeCharProperties = number;
  */
 export type UnicodeCharWidth = 0 | 1 | 2;
 
+export const IUnicodeService = createDecorator<IUnicodeService>('UnicodeService');
 export interface IUnicodeService {
   serviceBrand: undefined;
   /** Register a Unicode version provider. */
@@ -364,6 +372,7 @@ export interface IUnicodeVersionProvider {
   charProperties(codepoint: number, preceding: UnicodeCharProperties): UnicodeCharProperties;
 }
 
+export const IDecorationService = createDecorator<IDecorationService>('DecorationService');
 export interface IDecorationService extends IDisposable {
   serviceBrand: undefined;
   readonly decorations: IterableIterator<IInternalDecoration>;

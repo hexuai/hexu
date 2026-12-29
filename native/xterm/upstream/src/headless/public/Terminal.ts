@@ -6,8 +6,7 @@
 import { BufferNamespaceApi } from '../../common/public/BufferNamespaceApi';
 import { ParserApi } from '../../common/public/ParserApi';
 import { UnicodeApi } from '../../common/public/UnicodeApi';
-import { IBufferNamespace as IBufferNamespaceApi, IMarker, IModes, IParser, ITerminalInitOnlyOptions, IUnicodeHandling, Terminal as ITerminalApi } from '../../../typings/xterm-headless';
-import type { ITerminalAddon } from '../../../../types';
+import { IBufferNamespace as IBufferNamespaceApi, IMarker, IModes, IParser, ITerminalAddon, ITerminalInitOnlyOptions, IUnicodeHandling, Terminal as ITerminalApi } from '../../../typings/xterm-headless';
 import { Terminal as TerminalCore } from '../Terminal';
 import { AddonManager } from '../../common/public/AddonManager';
 import { ITerminalOptions } from '../../common/Types';
@@ -18,11 +17,10 @@ import type { IEvent } from '../../common/Event';
  */
 const CONSTRUCTOR_ONLY_OPTIONS = ['cols', 'rows'];
 
-// native: no `implements` of the typings; the native build types the public API by these classes.
-export class Terminal extends Disposable {
+export class Terminal extends Disposable implements ITerminalApi {
   private _core: TerminalCore;
   private _addonManager: AddonManager;
-  private _parser: ParserApi | undefined;
+  private _parser: IParser | undefined;
   private _buffer: BufferNamespaceApi | undefined;
   private _publicOptions: Required<ITerminalOptions>;
 
@@ -32,8 +30,22 @@ export class Terminal extends Disposable {
     this._core = this._register(new TerminalCore(options));
     this._addonManager = this._register(new AddonManager());
 
-    // native: the core's options object itself; writes go through the options setter below.
-    this._publicOptions = this._core.options;
+    this._publicOptions = { ... this._core.options };
+    const getter = (propName: string): any => {
+      return this._core.options[propName];
+    };
+    const setter = (propName: string, value: any): void => {
+      this._checkReadonlyOptions(propName);
+      this._core.options[propName] = value;
+    };
+
+    for (const propName in this._core.options) {
+      const desc = {
+        get: getter.bind(this, propName),
+        set: setter.bind(this, propName)
+      };
+      Object.defineProperty(this._publicOptions, propName, desc);
+    }
   }
 
   private _checkReadonlyOptions(propName: string): void {
@@ -62,17 +74,17 @@ export class Terminal extends Disposable {
   public get onTitleChange(): IEvent<string> { return this._core.onTitleChange; }
   public get onWriteParsed(): IEvent<void> { return this._core.onWriteParsed; }
 
-  public get parser(): ParserApi {
+  public get parser(): IParser {
     this._parser ??= new ParserApi(this._core);
     return this._parser;
   }
-  public get unicode(): UnicodeApi {
+  public get unicode(): IUnicodeHandling {
     this._checkProposedApi();
     return new UnicodeApi(this._core);
   }
   public get rows(): number { return this._core.rows; }
   public get cols(): number { return this._core.cols; }
-  public get buffer(): BufferNamespaceApi {
+  public get buffer(): IBufferNamespaceApi {
     this._buffer ??= this._register(new BufferNamespaceApi(this._core));
     return this._buffer;
   }
@@ -108,8 +120,7 @@ export class Terminal extends Disposable {
   }
   public set options(options: ITerminalOptions) {
     for (const propName in options) {
-      this._checkReadonlyOptions(propName);
-      this._core.optionsService.setOption(propName, options[propName]);
+      this._publicOptions[propName] = options[propName];
     }
   }
   public input(data: string, wasUserInput: boolean = true): void {
@@ -160,9 +171,9 @@ export class Terminal extends Disposable {
   public reset(): void {
     this._core.reset();
   }
-  public loadAddon<T extends ITerminalAddon>(addon: T): void {
+  public loadAddon(addon: ITerminalAddon): void {
     // TODO: This could cause issues if the addon calls renderer apis
-    this._addonManager.loadAddon(this, addon);
+    this._addonManager.loadAddon(this as any, addon);
   }
 
   private _verifyIntegers(...values: number[]): void {

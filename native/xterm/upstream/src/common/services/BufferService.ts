@@ -35,8 +35,8 @@ export class BufferService extends Disposable implements IBufferService {
   private _cachedBlankLine: IBufferLine | undefined;
 
   constructor(
-    optionsService: IOptionsService,
-    logService: ILogService
+    @IOptionsService optionsService: IOptionsService,
+    @ILogService logService: ILogService
   ) {
     super();
     this.cols = Math.max(optionsService.rawOptions.cols || 0, BufferServiceConstants.MINIMUM_COLS);

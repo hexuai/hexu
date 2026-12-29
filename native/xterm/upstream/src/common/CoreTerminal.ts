@@ -21,7 +21,8 @@
  *   http://linux.die.net/man/7/urxvt
  */
 
-import { IOptionsService, IBufferService, ILogService, ICharsetService, ICoreService, IMouseStateService, IUnicodeService, LogLevelEnum, IOscLinkService } from './services/Services';
+import { IInstantiationService, IOptionsService, IBufferService, ILogService, ICharsetService, ICoreService, IMouseStateService, IUnicodeService, LogLevelEnum, IOscLinkService } from './services/Services';
+import { InstantiationService } from './services/InstantiationService';
 import { LogService } from './services/LogService';
 import { BufferService, BufferServiceConstants } from './services/BufferService';
 import { OptionsService } from './services/OptionsService';
@@ -37,7 +38,7 @@ import { IFunctionIdentifier } from './parser/Types';
 import { InputHandler } from './InputHandler';
 import { WriteBuffer } from './input/WriteBuffer';
 import { OscLinkService } from './services/OscLinkService';
-import { Emitter, VoidEmitter, EventUtils, type IEvent } from './Event';
+import { Emitter, EventUtils, type IEvent } from './Event';
 import { Disposable, MutableDisposable, toDisposable } from './Lifecycle';
 
 // Only trigger this warning a single time per session
@@ -58,6 +59,7 @@ export interface ICoreTerminal {
 }
 
 export abstract class CoreTerminal extends Disposable implements ICoreTerminal {
+  protected readonly _instantiationService: IInstantiationService;
   protected readonly _bufferService: IBufferService;
   protected readonly _logService: ILogService;
   protected readonly _charsetService: ICharsetService;
@@ -76,13 +78,13 @@ export abstract class CoreTerminal extends Disposable implements ICoreTerminal {
   public readonly onBinary = this._onBinary.event;
   private readonly _onData = this._register(new Emitter<string>());
   public readonly onData = this._onData.event;
-  protected _onLineFeed = this._register(new VoidEmitter());
+  protected _onLineFeed = this._register(new Emitter<void>());
   public readonly onLineFeed = this._onLineFeed.event;
   protected readonly _onRender = this._register(new Emitter<{ start: number, end: number }>());
   public readonly onRender = this._onRender.event;
   private readonly _onResize = this._register(new Emitter<{ cols: number, rows: number }>());
   public readonly onResize = this._onResize.event;
-  protected readonly _onWriteParsed = this._register(new VoidEmitter());
+  protected readonly _onWriteParsed = this._register(new Emitter<void>());
   public readonly onWriteParsed = this._onWriteParsed.event;
 
   /**
@@ -107,7 +109,7 @@ export abstract class CoreTerminal extends Disposable implements ICoreTerminal {
   public get options(): Required<ITerminalOptions> { return this.optionsService.options; }
   public set options(options: ITerminalOptions) {
     for (const key in options) {
-      this.optionsService.setOption(key, options[key]);
+      this.optionsService.options[key] = options[key];
     }
   }
 
@@ -117,21 +119,29 @@ export abstract class CoreTerminal extends Disposable implements ICoreTerminal {
     super();
 
     // Setup and initialize services
-    // native: services are constructed directly; scriptc compiles no parameter decorators.
+    this._instantiationService = new InstantiationService();
     this.optionsService = this._register(new OptionsService(options));
-    this._logService = this._register(new LogService(this.optionsService));
-    this._bufferService = this._register(new BufferService(this.optionsService, this._logService));
-    this.coreService = this._register(new CoreService(this._bufferService, this._logService, this.optionsService));
-    this.mouseStateService = this._register(new MouseStateService());
-    this.unicodeService = this._register(new UnicodeService());
+    this._instantiationService.setService(IOptionsService, this.optionsService);
+    this._logService = this._register(this._instantiationService.createInstance(LogService));
+    this._instantiationService.setService(ILogService, this._logService);
+    this._bufferService = this._register(this._instantiationService.createInstance(BufferService));
+    this._instantiationService.setService(IBufferService, this._bufferService);
+    this.coreService = this._register(this._instantiationService.createInstance(CoreService));
+    this._instantiationService.setService(ICoreService, this.coreService);
+    this.mouseStateService = this._register(this._instantiationService.createInstance(MouseStateService));
+    this._instantiationService.setService(IMouseStateService, this.mouseStateService);
+    this.unicodeService = this._register(this._instantiationService.createInstance(UnicodeService));
     this.unicodeService.register(new UnicodeV6());
-    this._charsetService = new CharsetService();
-    this._oscLinkService = new OscLinkService(this._bufferService);
+    this._instantiationService.setService(IUnicodeService, this.unicodeService);
+    this._charsetService = this._instantiationService.createInstance(CharsetService);
+    this._instantiationService.setService(ICharsetService, this._charsetService);
+    this._oscLinkService = this._instantiationService.createInstance(OscLinkService);
+    this._instantiationService.setService(IOscLinkService, this._oscLinkService);
 
 
     // Register input handler and handle/forward events
     this._inputHandler = this._register(new InputHandler(this._bufferService, this._charsetService, this.coreService, this._logService, this.optionsService, this._oscLinkService, this.mouseStateService, this.unicodeService));
-    this._register(EventUtils.forwardVoid(this._inputHandler.onLineFeed, this._onLineFeed));
+    this._register(EventUtils.forward(this._inputHandler.onLineFeed, this._onLineFeed));
 
     // Setup listeners
     this._register(EventUtils.forward(this._bufferService.onResize, this._onResize));
@@ -146,7 +156,7 @@ export abstract class CoreTerminal extends Disposable implements ICoreTerminal {
     }));
     // Setup WriteBuffer
     this._writeBuffer = this._register(new WriteBuffer((data, promiseResult) => this._inputHandler.parse(data, promiseResult)));
-    this._register(EventUtils.forwardVoid(this._writeBuffer.onWriteParsed, this._onWriteParsed));
+    this._register(EventUtils.forward(this._writeBuffer.onWriteParsed, this._onWriteParsed));
   }
 
   public write(data: string | Uint8Array, callback?: () => void): void {
@@ -282,7 +292,7 @@ export abstract class CoreTerminal extends Disposable implements ICoreTerminal {
   protected _enableWindowsWrappingHeuristics(): void {
     if (!this._windowsWrappingHeuristics.value) {
       const disposables: IDisposable[] = [];
-      disposables.push(this.onLineFeed(() => updateWindowsModeWrappedState(this._bufferService)));
+      disposables.push(this.onLineFeed(updateWindowsModeWrappedState.bind(null, this._bufferService)));
       disposables.push(this.registerCsiHandler({ final: 'H' }, () => {
         updateWindowsModeWrappedState(this._bufferService);
         return false;

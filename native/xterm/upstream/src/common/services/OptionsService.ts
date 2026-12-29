@@ -88,8 +88,8 @@ export class OptionsService extends Disposable implements IOptionsService {
 
     // set up getters and setters for each option
     this.rawOptions = defaultOptions;
-    // native: no per-option accessors; writes go through setOption.
-    this.options = defaultOptions;
+    this.options = { ... defaultOptions };
+    this._setupOptions();
 
     // Clear out options that could link outside xterm.js as they could easily cause an embedder
     // memory leak
@@ -117,16 +117,33 @@ export class OptionsService extends Disposable implements IOptionsService {
     });
   }
 
-  public setOption(propName: string, value: any): void {
-    if (!(propName in DEFAULT_OPTIONS)) {
-      throw new Error(`No option with key "${propName}"`);
-    }
+  private _setupOptions(): void {
+    const getter = (propName: string): any => {
+      if (!(propName in DEFAULT_OPTIONS)) {
+        throw new Error(`No option with key "${propName}"`);
+      }
+      return this.rawOptions[propName];
+    };
 
-    value = this._sanitizeAndValidateOption(propName, value);
-    // Don't fire an option change event if they didn't change
-    if (this.rawOptions[propName] !== value) {
-      this.rawOptions[propName] = value;
-      this._onOptionChange.fire(propName);
+    const setter = (propName: string, value: any): void => {
+      if (!(propName in DEFAULT_OPTIONS)) {
+        throw new Error(`No option with key "${propName}"`);
+      }
+
+      value = this._sanitizeAndValidateOption(propName, value);
+      // Don't fire an option change event if they didn't change
+      if (this.rawOptions[propName] !== value) {
+        this.rawOptions[propName] = value;
+        this._onOptionChange.fire(propName);
+      }
+    };
+
+    for (const propName in this.rawOptions) {
+      const desc = {
+        get: getter.bind(this, propName),
+        set: setter.bind(this, propName)
+      };
+      Object.defineProperty(this.options, propName, desc);
     }
   }
 
@@ -160,9 +177,10 @@ export class OptionsService extends Disposable implements IOptionsService {
         }
         break;
       case 'cursorWidth':
+        value = Math.floor(value);
+        // Fall through for bounds check
       case 'lineHeight':
       case 'tabStopWidth':
-        if (key === 'cursorWidth') value = Math.floor(value);
         if (value < 1) {
           throw new Error(`${key} cannot be less than 1, value: ${value}`);
         }

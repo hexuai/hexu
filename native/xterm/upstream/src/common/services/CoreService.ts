@@ -6,7 +6,7 @@
 import { Disposable } from '../Lifecycle';
 import { IDecPrivateModes, IKittyKeyboardState, IModes } from '../Types';
 import { IBufferService, ICoreService, ILogService, IOptionsService } from './Services';
-import { Emitter, VoidEmitter } from '../Event';
+import { Emitter } from '../Event';
 
 const DEFAULT_MODES: IModes = Object.freeze({
   insertMode: false
@@ -46,17 +46,17 @@ export class CoreService extends Disposable implements ICoreService {
 
   private readonly _onData = this._register(new Emitter<string>());
   public readonly onData = this._onData.event;
-  private readonly _onUserInput = this._register(new VoidEmitter());
+  private readonly _onUserInput = this._register(new Emitter<void>());
   public readonly onUserInput = this._onUserInput.event;
   private readonly _onBinary = this._register(new Emitter<string>());
   public readonly onBinary = this._onBinary.event;
-  private readonly _onRequestScrollToBottom = this._register(new VoidEmitter());
+  private readonly _onRequestScrollToBottom = this._register(new Emitter<void>());
   public readonly onRequestScrollToBottom = this._onRequestScrollToBottom.event;
 
   constructor(
-    private readonly _bufferService: IBufferService,
-    private readonly _logService: ILogService,
-    private readonly _optionsService: IOptionsService
+    @IBufferService private readonly _bufferService: IBufferService,
+    @ILogService private readonly _logService: ILogService,
+    @IOptionsService private readonly _optionsService: IOptionsService
   ) {
     super();
     this.isCursorInitialized = _optionsService.rawOptions.showCursorImmediately ?? false;

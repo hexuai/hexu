@@ -15,7 +15,7 @@ export class OscParser implements IOscParser {
   private _state = OscState.START;
   private _active = EMPTY_HANDLERS;
   private _id = -1;
-  private _handlers: IHandlerCollection<IOscHandler> = new Map();
+  private _handlers: IHandlerCollection<IOscHandler> = Object.create(null);
   private _handlerFb: OscFallbackHandlerType = () => { };
   private _stack: ISubParserStackState = {
     paused: false,
@@ -24,11 +24,8 @@ export class OscParser implements IOscParser {
   };
 
   public registerHandler(ident: number, handler: IOscHandler): IDisposable {
-    let handlerList = this._handlers.get(ident);
-    if (!handlerList) {
-      handlerList = [];
-      this._handlers.set(ident, handlerList);
-    }
+    this._handlers[ident] ??= [];
+    const handlerList = this._handlers[ident];
     handlerList.push(handler);
     return {
       dispose: () => {
@@ -40,14 +37,14 @@ export class OscParser implements IOscParser {
     };
   }
   public clearHandler(ident: number): void {
-    this._handlers.delete(ident);
+    if (this._handlers[ident]) delete this._handlers[ident];
   }
   public setHandlerFallback(handler: OscFallbackHandlerType): void {
     this._handlerFb = handler;
   }
 
   public dispose(): void {
-    this._handlers = new Map();
+    this._handlers = Object.create(null);
     this._handlerFb = () => { };
     this._active = EMPTY_HANDLERS;
   }
@@ -66,7 +63,7 @@ export class OscParser implements IOscParser {
   }
 
   private _start(): void {
-    this._active = this._handlers.get(this._id) || EMPTY_HANDLERS;
+    this._active = this._handlers[this._id] || EMPTY_HANDLERS;
     if (!this._active.length) {
       this._handlerFb(this._id, 'START');
     } else {

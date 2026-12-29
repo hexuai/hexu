@@ -3,7 +3,7 @@
 import { Terminal } from "./upstream/src/headless/public/Terminal";
 
 export { Terminal };
-export type * from "./types";
+export type * from "./upstream/typings/xterm-headless";
 
 // Paseo imports the CommonJS package through its default export.
 export default { Terminal };
