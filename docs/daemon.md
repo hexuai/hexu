@@ -149,7 +149,7 @@ tp config unset workspace-sandbox      # disable
 
 ## Automatic disk I/O limits on Linux
 
-In **Resources → Auto I/O**, choose **Auto** to limit disk activity when Btrfs commits stall, metadata space runs low, or the kernel reports I/O pressure, writeback or busy disks. Pressure raises the limit's severity immediately. Three consecutive calmer samples lower it one step.
+In the disk limit menu of **Resources**, choose **Auto** to limit disk activity when Btrfs commits stall, metadata space runs low, or the kernel reports I/O pressure, writeback or busy disks. Pressure raises the limit's severity immediately. Three consecutive calmer samples lower it one step.
 
 | Setting | Read cap per disk | Write cap per disk |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ In **Resources → Auto I/O**, choose **Auto** to limit disk activity when Btrfs
 | Heavy | 150 MiB/s, 2,000 IOPS | 40 MiB/s, 500 IOPS |
 | Strict | 50 MiB/s, 500 IOPS | 10 MiB/s, 150 IOPS |
 
-The control requires a local daemon with a dedicated systemd unit and a writable cgroup v2 `io.max`. It targets the populated `workspaces/` subtree when available, otherwise the daemon and its children. The menu shows the target and disks. Existing disk caps prevent activation. **Off** or a normal TPUI exit removes this session's limits.
+The control requires a local daemon with a dedicated systemd unit and a writable cgroup v2 `io.max`. It targets the populated `workspaces/` subtree when available, otherwise the daemon and its children. The menu shows the target and disks. Existing disk caps prevent activation. **No limit** or a normal TPUI exit removes this session's limits.
 
 ## Temporary filesystem
 

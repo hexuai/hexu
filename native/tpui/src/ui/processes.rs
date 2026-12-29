@@ -981,7 +981,7 @@ fn cpu_limit_menu(
 fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThrottler) -> Option<IoThrottleMode> {
     let style = SelectStyle {
         icon: Some(Icon::HardDrive),
-        tooltip: "Limit local disk I/O when storage is busy",
+        tooltip: "Disk use that the daemon and all it starts may reach together",
         max_text_width: 210.0,
         menu_width: 300.0,
         ..Default::default()
@@ -989,24 +989,25 @@ fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThro
     let text = if ui.available_width() < ui_row(200.0) {
         String::new()
     } else if control.pending {
-        "I/O · Applying".to_owned()
+        "Setting disk limit".to_owned()
     } else {
         match control.mode {
-            IoThrottleMode::Off => "Auto I/O · Off".to_owned(),
-            IoThrottleMode::Auto => format!("Auto I/O · {}", control.level.short_cap()),
-            IoThrottleMode::Manual(level) => format!("I/O · {}", level.short_cap()),
+            IoThrottleMode::Off => "No disk limit".to_owned(),
+            IoThrottleMode::Auto if control.level == ThrottleLevel::Calm => "Auto disk limit".to_owned(),
+            IoThrottleMode::Auto => format!("Auto disk limit {}", control.level.short_cap()),
+            IoThrottleMode::Manual(level) => format!("Disk limit {}", level.short_cap()),
         }
     };
     let mut picked = None;
     select(ui, p, "io_throttle", &text, style, |ui| {
         if limit.group.is_none() {
-            menu_note(ui, p, "Start the local daemon with tp start in a delegated systemd scope to limit its disk I/O.");
+            menu_note(ui, p, "To limit its disk use, start the daemon with tp start.");
             return;
         }
         let automatic = if control.mode == IoThrottleMode::Auto {
             control.assessment.label.as_str()
         } else {
-            "Follow storage pressure"
+            "While the disk is busy"
         };
         let mut row = |ui: &mut Ui, mode, label: &str, detail: &str| {
             let row = MenuRow { label, detail, selected: control.mode == mode, ..Default::default() };
@@ -1016,7 +1017,7 @@ fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThro
             }
         };
         row(ui, IoThrottleMode::Auto, "Auto", automatic);
-        row(ui, IoThrottleMode::Off, "Off", "Remove these limits");
+        row(ui, IoThrottleMode::Off, "No limit", "");
         menu_separator(ui, p);
         for level in [ThrottleLevel::Elevated, ThrottleLevel::Heavy, ThrottleLevel::Severe] {
             row(ui, IoThrottleMode::Manual(level), level.label(), level.cap_summary());
@@ -1026,7 +1027,7 @@ fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThro
             menu_note(ui, p, &control.assessment.reason);
             menu_note(ui, p, &control.target);
         } else {
-            menu_note(ui, p, "Auto follows Btrfs commits, metadata pressure, disk load and I/O stalls.");
+            menu_note(ui, p, "Shared by the daemon, its agents, terminals and scripts, and all they start.");
         }
     });
     picked
@@ -4482,7 +4483,7 @@ mod tests {
 
         let own = cpu_limit::limit(&[6768], None, Some("test.scope"));
         let (_, texts) = run(&own, None);
-        let open = at(&texts, "Auto I/O · Off");
+        let open = at(&texts, "No disk limit");
         let (_, menu) = run(&own, Some(open));
         assert_eq!(run(&own, Some(at(&menu, "Auto"))).0, Some(IoThrottleMode::Auto));
         let shared = cpu_limit::limit(&[6768], None, None);
