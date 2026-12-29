@@ -22,10 +22,10 @@ use crate::ui::paint_fade;
 use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
-    FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu,
+    FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, ProjectMark, cached_no_wrap_galley, context_menu,
     has_open_menu, hover_fill, menu_row, menu_caption, menu_separator, paint_icon, paint_icon_at,
     paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
-    truncated_galley,
+    row_galley_top, truncated_galley,
 };
 use egui::emath::TSTransform;
 use egui::{
@@ -249,41 +249,53 @@ fn place_elsewhere<'a>(state: &'a AppState, entry: &'a AgentEntry) -> Option<Cow
     Some(workspace.map_or(entry.project_label.as_str().into(), workspace_label))
 }
 
-/// The heading of the tabs on the left: the workspace they belong to and how many there are.
+/// The selected workspace followed by the open tab count.
 fn show_left_header(ui: &mut Ui, state: &AppState, p: &Palette, count: usize) {
-    let size = Vec2::new(ui.available_width() - LEFT_TABS_MARGIN, super::sidebar::BAR_HEIGHT - 8.0);
-    let (header, resp) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    let cy = header.center().y - 2.0;
-    let font = ui_font(Weight::Regular, 12.0);
-    let title = painter.text(
-        Pos2::new(header.left() + 8.0, cy),
-        Align2::LEFT_CENTER,
-        "Open tabs",
-        ui_font(Weight::Medium, 12.0),
-        p.foreground,
-    );
-    let count = painter.text(
-        Pos2::new(header.right() - 8.0, cy),
-        Align2::RIGHT_CENTER,
-        count.to_string(),
-        font.clone(),
-        p.foreground_muted,
-    );
-    painter.hline(header.x_range(), header.bottom() - 1.0, Stroke::new(1.0, p.border));
     let workspace = state.selected_workspace_id.as_ref().and_then(|id| state.workspaces.get(id));
-    if let Some(workspace) = workspace {
-        let label = workspace_label(workspace);
-        let left = title.right() + 8.0;
-        let room = (count.left() - 8.0 - left).max(0.0);
-        fit::lacks(painter, |width| width(&label, &font) - room);
-        let name = truncated_galley(painter, &label, font, p.foreground_muted, room);
-        let cut = name.elided;
-        painter.galley(Pos2::new(left, title.top()), name, p.foreground_muted);
-        if cut {
+    let heading = ui_font(Weight::Medium, 12.0);
+    let regular = ui_font(Weight::Regular, 12.0);
+    let (font, color) = if workspace.is_some() {
+        (regular.clone(), p.foreground_muted)
+    } else {
+        (heading.clone(), p.foreground)
+    };
+    let width = ui.available_width() - LEFT_TABS_MARGIN;
+    let count = cached_no_wrap_galley(ui.painter(), &count.to_string(), regular, p.foreground_muted);
+    let count_x = width - 8.0 - count.size().x;
+    let title = truncated_galley(ui.painter(), "Open tabs", font, color, count_x - 16.0);
+    let title_x = count_x - 8.0 - title.size().x;
+    let name_room = title_x - 8.0 - MARK_W;
+    // Keep the name legible in a narrow panel or with large UI text.
+    let stacked = workspace.is_some() && name_room < ui_row(36.0);
+    let extra = if stacked { ui_row(20.0) } else { 0.0 };
+    let height = super::sidebar::BAR_HEIGHT - 8.0;
+    let (header, resp) = ui.allocate_exact_size(Vec2::new(width, height + extra), Sense::hover());
+    let painter = ui.painter();
+    let cy = header.top() + height * 0.5 - 2.0;
+    if let Some(ws) = workspace {
+        let project = ws.effective_project_name();
+        let image = ws
+            .project_id
+            .as_deref()
+            .and_then(|id| state.project_icon_for_project_id(id))
+            .or_else(|| state.project_icon_for_cwd(ws.directory()));
+        ProjectMark { image, name: project }.paint(ui, Pos2::new(header.left() + 16.0, cy));
+        let label = workspace_label(ws);
+        let room = if stacked { width - 8.0 - MARK_W } else { name_room };
+        fit::lacks(painter, |width| width(&label, &heading) - room);
+        let name = truncated_galley(painter, &label, heading, p.foreground, room);
+        if name.elided {
             tooltip(resp, p, &label, None);
         }
+        let pos = Pos2::new(header.left() + MARK_W, row_galley_top(painter, cy, &name));
+        painter.galley(pos, name, p.foreground);
     }
+    let cy = cy + extra;
+    let x = header.left() + if workspace.is_some() && !stacked { title_x } else { 8.0 };
+    painter.galley(Pos2::new(x, row_galley_top(painter, cy, &title)), title, color);
+    let pos = Pos2::new(header.left() + count_x, row_galley_top(painter, cy, &count));
+    painter.galley(pos, count, p.foreground_muted);
+    painter.hline(header.x_range(), header.bottom() - 1.0, Stroke::new(1.0, p.border));
 }
 
 pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
@@ -3251,11 +3263,11 @@ mod tests {
     fn the_tabs_on_the_left_tell_their_workspace() {
         let (ctx, mut state) = state_with_workspaces(1);
         let away = Pos2::new(900.0, 300.0);
-        assert_eq!(texts(&left_tabs(&ctx, &mut state, away)), ["Open tabs", "1", "App", "main task 0"]);
+        assert_eq!(texts(&left_tabs(&ctx, &mut state, away)), ["A", "App", "Open tabs", "1", "main task 0"]);
 
         state.select_agent("ws-fix-0".into());
         let shapes = left_tabs(&ctx, &mut state, away);
-        assert_eq!(texts(&shapes), ["Open tabs", "1", "fix-login · App", "fix-login task 0"]);
+        assert_eq!(texts(&shapes), ["A", "fix-login · App", "Open tabs", "1", "fix-login task 0"]);
 
         // Without a workspace the list mixes them, and each tab names its own.
         state.selected_workspace_id = None;
@@ -3264,6 +3276,41 @@ mod tests {
             texts(&shapes),
             ["Open tabs", "2", "main task 0", "App", "fix-login task 0", "fix-login · App"]
         );
+    }
+
+    #[test]
+    fn left_header_keeps_the_project_icon_and_name_before_the_tab_count() {
+        let (ctx, mut state) = state_with_workspaces(1);
+        crate::media::install_fast_image_loaders(&ctx);
+        let ws = state.workspaces.get_mut("ws-main").unwrap();
+        ws.project_id = Some("repo".into());
+        ws.project_display_name = Some("TurboPaseo".into());
+        let logo = include_bytes!("../../assets/icons/TurboPaseo.svg");
+        state.project_icons.insert("repo".into(), ("bytes://repo.svg".into(), logo.as_slice().into()));
+        for width in [240.0, 160.0] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width - LEFT_TABS_MARGIN);
+                show_left_header(ui, &state, &state.palette, 38);
+            });
+            out.textures_delta.clear();
+            let logo = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            }).expect("project logo");
+            let [name, title, count] = ["TurboPaseo", "Open tabs", "38"].map(|label| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                    _ => None,
+                }).expect(label)
+            });
+            assert!(logo.right() < name.left());
+            assert!(title.right() < count.left());
+            if width == 240.0 {
+                assert!(name.right() < title.left());
+            } else {
+                assert!(name.bottom() < title.top());
+            }
+        }
     }
 
     #[test]
