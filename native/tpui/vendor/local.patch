@@ -767,3 +767,110 @@
              vsync_sec += start.elapsed().as_secs_f32();
          }
  
+--- a/epaint/src/text/font_face.rs
++++ b/epaint/src/text/font_face.rs
+@@ -11,6 +11,7 @@
+ 
+ use crate::{
+     ColorImage, TextOptions,
++    mutex::Mutex,
+     text::{
+         FontTweak, GlyphBitmap, VariationCoords,
+         font_data::Blob,
+@@ -404,6 +405,10 @@
+     /// The font as seen by `harfrust`, which caches its parsed GSUB/GPOS tables.
+     shaper_font: harfrust::Font,
+ 
++    /// The plans that texts in this face were shaped with. Making one takes longer than shaping a
++    /// short text with it.
++    shape_plans: Mutex<Vec<harfrust::ShapePlan>>,
++
+     /// Location-independent: `char → GlyphId | Invisible`.
+     ///
+     /// Only depends on the font's charmap + `FontTweak`. A miss means the char
+@@ -478,6 +483,7 @@
+             tweak,
+             subpixel_binning,
+             shaper_font,
++            shape_plans: Default::default(),
+             glyph_id_cache: Default::default(),
+             advance_width_cache: Default::default(),
+         })
+@@ -686,6 +692,10 @@
+         &self.shaper_font
+     }
+ 
++    pub(crate) fn shape_plans(&self) -> &Mutex<Vec<harfrust::ShapePlan>> {
++        &self.shape_plans
++    }
++
+     /// Whether to render this face at up to four sub-pixel offsets.
+     #[inline]
+     pub(crate) fn subpixel_binning(&self) -> bool {
+--- a/epaint/src/text/text_layout.rs
++++ b/epaint/src/text/text_layout.rs
+@@ -1634,6 +1634,28 @@
+     }
+ }
+ 
++/// More than the scripts and weights that a program shows in one face at a time.
++const MOST_PLANS: usize = 32;
++
++/// The plan for the text in `buffer`, which `harfrust::shape` would make each time.
++fn plan_for<'a>(
++    plans: &'a mut Vec<harfrust::ShapePlan>,
++    font: &harfrust::Font,
++    buffer: &harfrust::Buffer,
++) -> &'a harfrust::ShapePlan {
++    let (direction, script, language) = (buffer.direction(), buffer.script(), buffer.language());
++    let key = harfrust::ShapePlanKey::new(font, script, direction).language(language);
++    let at = plans.iter().position(|plan| key.matches(plan));
++    let at = at.unwrap_or_else(|| {
++        if plans.len() == MOST_PLANS {
++            plans.clear();
++        }
++        plans.push(harfrust::ShapePlan::new(font, direction, script, language, &[]));
++        plans.len() - 1
++    });
++    &plans[at]
++}
++
+ /// Shape a text run into `buffer`, replacing its (empty) contents with positioned glyphs.
+ ///
+ /// The caller should iterate `glyph_infos()` / `glyph_positions()` (both
+@@ -1662,8 +1684,11 @@
+     buffer.push_str(text);
+     buffer.guess_segment_properties();
+ 
++    let mut plans = font_face.shape_plans().lock();
++    let plan = plan_for(&mut plans, font, buffer);
+     let shaper_font = harfrust::ShaperFont::new(font);
+-    if let Err(err) = harfrust::shape(&shaper_font, buffer, harfrust::ShapeOptions::new()) {
++    let options = harfrust::ShapeOptions::new().plan(Some(plan));
++    if let Err(err) = harfrust::shape(&shaper_font, buffer, options) {
+         debug_assert!(false, "harfrust failed to shape {text:?}: {err}");
+         buffer.clear();
+     }
+@@ -1681,6 +1706,22 @@
+         FontsImpl::new(TextOptions::default(), FontDefinitions::default())
+     }
+ 
++    #[test]
++    fn a_shape_plan_is_made_once_per_script() {
++        let definitions = FontDefinitions::default();
++        let data = Arc::clone(&definitions.font_data["Ubuntu-Light"].font);
++        let font = harfrust::Font::new(harfrust::font::Blob::from(data), 0).unwrap();
++        let mut plans = Vec::new();
++        for (text, count) in [("one", 1), ("two", 1), ("раз", 2), ("two", 2), ("два", 2)] {
++            let mut buffer = harfrust::Buffer::new();
++            buffer.push_str(text);
++            buffer.guess_segment_properties();
++            let plan = plan_for(&mut plans, &font, &buffer);
++            assert_eq!(plan.script(), buffer.script());
++            assert_eq!(plans.len(), count, "after {text}");
++        }
++    }
++
+     fn layout_without_fonts(text: &str, policy: MissingGlyphPolicy) -> Arc<Galley> {
+         let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::empty())
+             .with_missing_glyph_policy(policy);
