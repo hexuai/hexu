@@ -337,6 +337,18 @@ impl InlineSpan {
             Self::Link { label, .. } => label,
         }
     }
+
+    /// The same style around `text`. A link becomes plain text.
+    fn restyle(&self, text: String) -> Self {
+        match self {
+            Self::Text(_) | Self::Link { .. } => Self::Text(text),
+            Self::Bold(_) => Self::Bold(text),
+            Self::Italic(_) => Self::Italic(text),
+            Self::BoldItalic(_) => Self::BoldItalic(text),
+            Self::Strikethrough(_) => Self::Strikethrough(text),
+            Self::Code(_) => Self::Code(text),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -723,6 +735,17 @@ pub fn may_have_code_markup(text: &str) -> bool {
     text.contains('`') || text.contains("~~~")
 }
 
+const PREVIEW_SOURCE: usize = 4096;
+
+/// The whole lines in the first `max` bytes of `text`, or those bytes when a line is longer.
+fn first_lines(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let head = &text[..text.floor_char_boundary(max)];
+    head.rfind('\n').map_or(head, |end| &head[..end])
+}
+
 /// Pre-parsed markdown with per-block `LayoutJob` and `Galley` caching and height culling.
 #[derive(Clone, Debug, Default)]
 pub struct CachedMarkdown {
@@ -775,10 +798,8 @@ impl CachedMarkdown {
         };
         let mut out = String::new();
         for block in blocks {
-            let (mark, spans) = match &block.kind {
-                BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } => ("", spans),
-                BlockKind::ListItem { spans, .. } => ("• ", spans),
-                _ => continue,
+            let Some((mark, spans)) = block.prose() else {
+                continue;
             };
             if !out.is_empty() {
                 out.push('\n');
@@ -790,6 +811,46 @@ impl CachedMarkdown {
                 out.truncate(out.trim_end().len());
                 out.push('…');
                 break;
+            }
+        }
+        out
+    }
+
+    /// The prose at the start on one line with its inline styles, cut at `max_chars`. Reads at most
+    /// [`PREVIEW_SOURCE`] bytes of a message that grew since it was parsed.
+    pub fn preview_spans(&self, max_chars: usize) -> Vec<InlineSpan> {
+        let parsed;
+        let blocks = if self.parsed_len == self.source.len() {
+            &self.blocks
+        } else {
+            parsed = parse_markdown(first_lines(&self.source, PREVIEW_SOURCE)).blocks;
+            &parsed
+        };
+        let mut out = Vec::new();
+        let mut left = max_chars;
+        let mut after_space = true;
+        for (mark, spans) in blocks.iter().filter_map(MdBlock::prose) {
+            let mark = InlineSpan::Text(format!(" {mark}"));
+            for span in std::iter::once(&mark).chain(spans) {
+                let mut text = String::new();
+                for ch in span.text().chars() {
+                    let is_space = ch.is_whitespace();
+                    if is_space && after_space {
+                        continue;
+                    }
+                    if left == 0 {
+                        text.truncate(text.trim_end().len());
+                        text.push('…');
+                        out.push(span.restyle(text));
+                        return out;
+                    }
+                    text.push(if is_space { ' ' } else { ch });
+                    after_space = is_space;
+                    left -= 1;
+                }
+                if !text.is_empty() {
+                    out.push(span.restyle(text));
+                }
             }
         }
         out
@@ -1036,6 +1097,15 @@ impl MdBlock {
             cache: CachedJob::default(),
             table_cache: None,
             height: 0.0,
+        }
+    }
+
+    /// The mark before a block of prose and its text, or `None` for code, tables and images.
+    fn prose(&self) -> Option<(&'static str, &[InlineSpan])> {
+        match &self.kind {
+            BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } => Some(("", spans)),
+            BlockKind::ListItem { spans, .. } => Some(("• ", spans)),
+            _ => None,
         }
     }
 
@@ -1719,6 +1789,11 @@ fn without_fill_at_wraps(galley: &Galley) -> Option<LayoutJob> {
     job
 }
 
+/// The font of inline code in text of `size`.
+fn inline_code_font(size: f32) -> FontId {
+    FontId::monospace((size * 0.86 * 2.0).round() * 0.5)
+}
+
 fn build_inline_job(
     spans: &[InlineSpan],
     p: &Palette,
@@ -1755,7 +1830,7 @@ fn build_inline_job(
                 ..base.clone()
             },
             InlineSpan::Code(_) => TextFormat {
-                font_id: FontId::monospace((size * 0.86 * 2.0).round() * 0.5),
+                font_id: inline_code_font(size),
                 background: p.surface2,
                 background_margin: Margin::symmetric(4, 1),
                 background_corner_radius: CornerRadius::same(4),
@@ -1767,6 +1842,30 @@ fn build_inline_job(
                 ..base.clone()
             },
         };
+        job.append(span.text(), 0.0, format);
+    }
+    job
+}
+
+/// `spans` for a small preview that cannot be clicked: in one color, with no fill behind code.
+pub fn preview_job(spans: &[InlineSpan], size: f32, color: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for span in spans {
+        let mut format = TextFormat::simple(Weight::Regular.font_id(size), color);
+        match span {
+            InlineSpan::Text(_) | InlineSpan::Link { .. } => {}
+            InlineSpan::Bold(_) => format.font_id = Weight::SemiBold.font_id(size),
+            InlineSpan::Italic(_) => format.italics = true,
+            InlineSpan::BoldItalic(_) => {
+                format.font_id = Weight::SemiBold.font_id(size);
+                format.italics = true;
+            }
+            InlineSpan::Strikethrough(_) => format.strikethrough = Stroke::new(1.0, color),
+            InlineSpan::Code(_) => {
+                format.font_id = inline_code_font(size);
+                format.valign = Align::Center;
+            }
+        }
         job.append(span.text(), 0.0, format);
     }
     job
@@ -2401,6 +2500,71 @@ mod tests {
         assert_eq!(md.excerpt(9), "Plan\nThe…");
         md.append("\nMore.");
         assert!(md.excerpt(100).ends_with("More."));
+    }
+
+    #[test]
+    fn a_preview_keeps_inline_styles_on_one_line() {
+        let text = "## Done\n\n**Meet  Afterburner.** 🔥 A [theme](https://example.com) in `theme.rs`\nwith ~~no~~ *blue*:\n\n```rust\nfn main() {}\n```\n\n- 2 * 3 # 4\n";
+        let spans = [
+            InlineSpan::Text("Done".into()),
+            InlineSpan::Text(" ".into()),
+            InlineSpan::Bold("Meet Afterburner.".into()),
+            InlineSpan::Text(" 🔥 A ".into()),
+            InlineSpan::Text("theme".into()),
+            InlineSpan::Text(" in ".into()),
+            InlineSpan::Code("theme.rs".into()),
+            InlineSpan::Text(" with ".into()),
+            InlineSpan::Strikethrough("no".into()),
+            InlineSpan::Text(" ".into()),
+            InlineSpan::Italic("blue".into()),
+            InlineSpan::Text(":".into()),
+            InlineSpan::Text(" • ".into()),
+            InlineSpan::Text("2 * 3 # 4".into()),
+        ];
+        assert_eq!(CachedMarkdown::from_text(text.into()).preview_spans(200), spans);
+
+        let mut streamed = CachedMarkdown::default();
+        streamed.append(text);
+        assert_eq!(streamed.preview_spans(200), spans);
+        assert_eq!(streamed.preview_spans(9), [
+            InlineSpan::Text("Done".into()),
+            InlineSpan::Text(" ".into()),
+            InlineSpan::Bold("Meet…".into()),
+        ]);
+        assert!(CachedMarkdown::from_text("```\ncode\n```".into()).preview_spans(200).is_empty());
+    }
+
+    #[test]
+    fn a_preview_of_a_growing_message_reads_whole_lines_of_its_start() {
+        assert_eq!(first_lines("one\ntwo", 7), "one\ntwo");
+        assert_eq!(first_lines("one\ntwo", 6), "one");
+        assert_eq!(first_lines("ééé", 3), "é");
+        let mut md = CachedMarkdown::default();
+        md.append(&"word **bold** ".repeat(1000));
+        assert_eq!(md.preview_spans(170), CachedMarkdown::from_text(md.source.clone()).preview_spans(170));
+    }
+
+    #[test]
+    fn a_preview_job_styles_each_span_in_one_color() {
+        let color = Color32::from_gray(150);
+        let md = CachedMarkdown::from_text("a **b** `c` [d](https://example.com) ~~e~~ *f* ***g***".into());
+        let job = preview_job(&md.preview_spans(200), 11.5, color);
+        assert_eq!(job.text, "a b c d e f g");
+        let plain = TextFormat::simple(Weight::Regular.font_id(11.5), color);
+        let bold = TextFormat::simple(Weight::SemiBold.font_id(11.5), color);
+        for (text, format) in [
+            ("a", plain.clone()),
+            ("b", bold.clone()),
+            ("c", TextFormat { font_id: inline_code_font(11.5), valign: Align::Center, ..plain.clone() }),
+            ("d", plain.clone()),
+            ("e", TextFormat { strikethrough: Stroke::new(1.0, color), ..plain.clone() }),
+            ("f", TextFormat { italics: true, ..plain }),
+            ("g", TextFormat { italics: true, ..bold }),
+        ] {
+            let at = ByteIndex(job.text.find(text).expect("the text"));
+            let section = job.sections.iter().find(|s| s.byte_range.contains(&at)).expect("a section");
+            assert_eq!(section.format, format, "{text}");
+        }
     }
 
     #[test]
