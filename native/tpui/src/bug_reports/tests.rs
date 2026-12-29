@@ -585,7 +585,7 @@ fn without_its_checkout_a_bug_gets_no_fix() {
     app.answer(Outcome::Deleted(Ok(())));
     assert_eq!((app.case().lacks(Step::Fix), app.next_steps()), (Some(Lack::Checkout), vec![Step::Issue]));
     // Its folder for the results would be made wherever the app was started.
-    let desk = Desk { state: PathBuf::new(), settings: app.settings.clone(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
+    let desk = Desk { state: PathBuf::new(), settings: app.settings.clone(), rules: Rules::default(), saved: None, cancelled: Arc::default(), gh_program: None };
     assert_eq!(desk.ask_for_fix(app.case(), None, "").err().as_deref(), Some("The checkout was deleted"));
 }
 
@@ -770,7 +770,7 @@ fn an_agent_only_works_on_this_computer() {
 fn a_text_that_the_user_made_private_again_is_not_published() {
     let folder = std::env::temp_dir().join(format!("tpui-desk-{}", crate::browser::new_uuid_v4()));
     let rules = Rules { personal: true, homes: vec!["/home/jane".into()], ..Rules::default() };
-    let desk = Desk { state: folder.clone(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default() };
+    let desk = Desk { state: folder.clone(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default(), gh_program: None };
     let case = Case { id: ID.into(), ..Case::default() };
     let draft = desk.draft("Panic in /home/jane/x", "See @jane at jane@example.com. Fixes #3");
     assert_eq!((draft.title.as_str(), draft.body.as_str()), ("Panic in <path>", "See `@jane` at <email>. see #3"));
@@ -786,7 +786,7 @@ fn a_text_that_the_user_made_private_again_is_not_published() {
 #[test]
 fn only_a_folder_of_this_app_is_deleted() {
     let root = std::env::temp_dir().join(format!("tpui-delete-{}", crate::browser::new_uuid_v4()));
-    let desk = Desk { state: root.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
+    let desk = Desk { state: root.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default(), gh_program: None };
     let case = |name: &str| Case { id: ID.into(), place: root.join(name), ..Case::default() };
     for name in ["documents", ID] {
         std::fs::create_dir_all(root.join(name)).expect("a folder");
@@ -804,7 +804,7 @@ fn only_a_folder_of_this_app_is_deleted() {
 #[test]
 fn the_report_for_the_agent_has_nothing_private() {
     let rules = Rules { personal: true, homes: vec!["/home/jane".into()], ..Rules::default() };
-    let desk = Desk { state: PathBuf::new(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default() };
+    let desk = Desk { state: PathBuf::new(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default(), gh_program: None };
     let case = Case { id: ID.into(), alone: true, ..Case::default() };
     let log = CrashLog { message: "cannot open \"/home/jane/x\": `run this` ```".into(), ..log(1) };
     let text = desk.report(&case, Some(&log));
@@ -840,7 +840,7 @@ fn the_state_survives_a_restart() {
     app.reports.writer.as_ref().expect("a writer").send(Write::Barrier(sender)).expect("a writer");
     assert_eq!(written.recv(), Ok(Ok(())));
     let read = |lock: bool| {
-        let desk = Desk { state: dir.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
+        let desk = Desk { state: dir.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default(), gh_program: None };
         let end = std::time::Instant::now() + Duration::from_secs(20);
         loop {
             let Outcome::Opened(opened) = desk.open(false) else { panic!("it was not opened") };
@@ -957,18 +957,23 @@ fn a_draft_becomes_ready_and_its_issue_closes_with_it() {
     app.answer(published('c'));
     assert!(app.case().is_draft(), "it is opened as one");
     let looked = |pull, draft, issue| Looked { pull, status: PullStatus { draft, ..PullStatus::default() }, issue };
-    app.answer(Outcome::Status(Ok(looked(LinkState::Open, true, None))));
+    let rechecked = |pull, draft, issue: Option<LinkState>| Rechecked {
+        issue: issue.map(|state| Link { state, ..link(5, state) }),
+        pull: Some((pull, PullStatus { draft, ..PullStatus::default() })),
+        related: Vec::new(),
+    };
+    app.answer(Outcome::Rechecked(Ok(rechecked(LinkState::Open, true, None))));
     let before = app.case().history.len();
     app.answer(Outcome::Ready(Err("no network".into())));
     assert!(app.case().is_draft() && app.case().history.len() == before);
     assert!(app.reports.notices.iter().any(|(_, title, text)| title.contains("still a draft") && text == "no network"));
     app.answer(Outcome::Ready(Ok(looked(LinkState::Open, false, Some(LinkState::Open)))));
     assert!(!app.case().is_draft() && app.case().history.len() == before + 1);
-    app.answer(Outcome::Status(Ok(looked(LinkState::Open, false, None))));
+    app.answer(Outcome::Rechecked(Ok(rechecked(LinkState::Open, false, None))));
     assert_eq!(app.case().history.len(), before + 1, "nothing new");
     let states = |app: &App| [&app.case().issue_link, &app.case().pull_link].map(|link| link.as_ref().map(|link| link.state));
     assert_eq!(states(&app), [Some(LinkState::Open); 2], "an issue that cannot be looked at stays as it was");
-    app.answer(Outcome::Status(Ok(looked(LinkState::Merged, false, Some(LinkState::Closed)))));
+    app.answer(Outcome::Rechecked(Ok(rechecked(LinkState::Merged, false, Some(LinkState::Closed)))));
     assert_eq!(states(&app), [Some(LinkState::Closed), Some(LinkState::Merged)]);
 
     let mut app = App::new(Level::Pull);
@@ -976,4 +981,154 @@ fn a_draft_becomes_ready_and_its_issue_closes_with_it() {
     app.start();
     app.answer(published('c'));
     assert!(!app.case().is_draft());
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_report_recheck_discovers_external_pr_persists_and_survives_lookup_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = std::env::temp_dir().join(format!("tpui-recheck-{}", crate::browser::new_uuid_v4()));
+    let gh_data = root.join("gh-data");
+    std::fs::create_dir_all(&gh_data).expect("a folder");
+
+    // Fake `gh` CLI reading JSON responses from files in `gh_data`.
+    let fake_gh = root.join("fake-gh");
+    let script = format!(
+        r#"#!/bin/sh
+DATA='{data}'
+if [ -f "$DATA/fail" ]; then
+  echo "HTTP 503: temporary error" >&2
+  exit 1
+fi
+if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
+  cat "$DATA/issue-$3.json"
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  cat "$DATA/pr-list.json"
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  if [ -f "$DATA/pr-$3.json" ]; then
+    cat "$DATA/pr-$3.json"
+    exit 0
+  fi
+  echo "GraphQL: Could not resolve to a PullRequest with the number of $3" >&2
+  exit 1
+fi
+echo "unexpected gh args: $*" >&2
+exit 1
+"#,
+        data = gh_data.display()
+    );
+    std::fs::write(&fake_gh, script).expect("fake gh");
+    std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).expect("executable");
+
+    std::fs::write(gh_data.join("issue-25.json"), r#"{"state":"OPEN"}"#).expect("issue");
+    std::fs::write(gh_data.join("pr-list.json"), "[]").expect("empty pr list");
+
+    let mut case = Case {
+        id: ID.into(),
+        is_crash: true,
+        of_daemon: true,
+        title: "porffor: out of memory (span 188 pages)".into(),
+        step: Step::Issue,
+        stage: Stage::Done,
+        note: "The issue is filed".into(),
+        repository: "maci0/turbopaseo".into(),
+        issue_link: Some(Link { number: 25, url: "https://github.com/maci0/turbopaseo/issues/25".into(), state: LinkState::Open }),
+        ..Case::default()
+    };
+    case.set_progress(Step::Cause, Progress::Done);
+    case.set_progress(Step::Issue, Progress::Done);
+
+    let mut app = App::new(Level::Pull);
+    app.reports.dir = Some(root.clone());
+    app.reports.lock = take_lock(&root.join(FOLDER));
+    app.reports.gh_program = Some(fake_gh.clone());
+    app.reports.saved.cases.push(case);
+    app.reports.save();
+
+    let drain = |app: &mut App| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.reports.working > 0 {
+            assert!(std::time::Instant::now() < deadline, "background job timed out");
+            if let Some(answer) = app.reports.answers.as_ref().and_then(|(_, rx)| rx.recv_timeout(Duration::from_millis(50)).ok()) {
+                app.reports.working -= 1;
+                if app.reports.jobs.get(&answer.id).is_some_and(|job| Arc::ptr_eq(job, &answer.cancelled)) {
+                    app.reports.jobs.remove(&answer.id);
+                }
+                app.reports.apply(answer, &app.settings, &app.state, &app.ctx);
+            }
+        }
+        if let Some(writer) = &app.reports.writer {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            writer.send(Write::Barrier(tx)).expect("barrier");
+            rx.recv_timeout(Duration::from_secs(5)).expect("saved").expect("ok");
+        }
+    };
+
+    // 1. Add an external diagnostic PR (#29, merged) carrying the Bug ID, then recheck.
+    let pr29 = json!([{
+        "number": 29,
+        "url": "https://github.com/maci0/turbopaseo/pull/29",
+        "state": "MERGED",
+        "body": format!("Related to #25.\n\n{}\n", github::marker(ID)),
+    }]);
+    std::fs::write(gh_data.join("pr-list.json"), pr29.to_string()).expect("pr list");
+
+    app.act(Action::Refresh(ID.into()));
+    assert!(app.reports.is_refreshing(ID));
+    drain(&mut app);
+    assert!(!app.reports.is_refreshing(ID));
+
+    let current = app.case();
+    assert_eq!(current.related_pulls, vec![Link {
+        number: 29,
+        url: "https://github.com/maci0/turbopaseo/pull/29".into(),
+        state: LinkState::Merged,
+    }]);
+    assert_eq!(current.issue_link.as_ref().map(|l| (l.number, l.state)), Some((25, LinkState::Open)));
+    assert_eq!(current.pull_link, None, "external diagnostic PR is related work, not a TPUI fix PR");
+    assert_eq!(current.progress(Step::Fix), Progress::Open, "fix status stays unchanged");
+    assert_eq!(current.progress(Step::Pull), Progress::Open, "PR step status stays unchanged");
+    assert_eq!(current.stage, Stage::Done);
+    assert!(app.commands().is_empty(), "no fix or publish job starts");
+
+    // Verify persistence on disk.
+    let saved: Saved = serde_json::from_slice(&std::fs::read(root.join(FOLDER).join(FILE)).expect("cases.json")).expect("valid json");
+    assert_eq!(saved.cases[0].related_pulls.len(), 1);
+    assert_eq!(saved.cases[0].related_pulls[0].number, 29);
+
+    // 2. Link a newly opened PR (#35) directly by URL before search indexing includes it.
+    std::fs::write(
+        gh_data.join("pr-35.json"),
+        r#"{"number":35,"url":"https://github.com/maci0/turbopaseo/pull/35","state":"OPEN"}"#,
+    )
+    .expect("pr 35");
+    app.act(Action::LinkPull { id: ID.into(), reference: "https://github.com/maci0/turbopaseo/pull/35".into() });
+    drain(&mut app);
+
+    let numbers: Vec<(u64, LinkState)> = app.case().related_pulls.iter().map(|l| (l.number, l.state)).collect();
+    assert_eq!(numbers, [(35, LinkState::Open), (29, LinkState::Merged)]);
+    assert!(app.commands().is_empty(), "direct PR link starts no fix or publish job");
+
+    // 3. Simulate a temporary GitHub lookup failure; existing links MUST NOT be erased.
+    std::fs::write(gh_data.join("fail"), "1").expect("fail flag");
+    app.act(Action::Refresh(ID.into()));
+    drain(&mut app);
+    app.act(Action::LinkPull { id: ID.into(), reference: "#99".into() });
+    drain(&mut app);
+
+    let after_fail = app.case();
+    assert_eq!(after_fail.issue_link.as_ref().map(|l| (l.number, l.state)), Some((25, LinkState::Open)));
+    let numbers_after: Vec<(u64, LinkState)> = after_fail.related_pulls.iter().map(|l| (l.number, l.state)).collect();
+    assert_eq!(numbers_after, [(35, LinkState::Open), (29, LinkState::Merged)], "lookup failure must not erase existing links");
+    assert!(app.reports.notices.iter().any(|(_, title, _)| title == "GitHub could not be checked"));
+
+    let saved: Saved = serde_json::from_slice(&std::fs::read(root.join(FOLDER).join(FILE)).expect("cases.json")).expect("valid json");
+    assert_eq!(saved.cases[0].related_pulls.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&root);
 }

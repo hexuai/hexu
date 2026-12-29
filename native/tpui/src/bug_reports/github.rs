@@ -113,6 +113,13 @@ pub struct Looked {
     pub issue: Option<LinkState>,
 }
 
+/// What an explicit GitHub recheck found for a case.
+pub struct Rechecked {
+    pub issue: Option<Link>,
+    pub pull: Option<(LinkState, PullStatus)>,
+    pub related: Vec<Link>,
+}
+
 /// The line in an issue or pull request that names the crash.
 pub fn marker(id: &str) -> String {
     format!("Bug ID: `{id}`")
@@ -126,6 +133,8 @@ pub struct Repository {
     pub cache: PathBuf,
     /// Where repositories are, up to the name.
     host: String,
+    #[cfg(test)]
+    pub(crate) gh_program: Option<PathBuf>,
 }
 
 impl Repository {
@@ -134,7 +143,31 @@ impl Repository {
             return Err(format!("“{}” is not a repository such as owner/name", clip(name, 80)));
         }
         let cache = folder.join(format!("{}.git", name.replace('/', "--")));
-        Ok(Self { name: name.to_owned(), cache, host: "https://github.com/".into() })
+        Ok(Self {
+            name: name.to_owned(),
+            cache,
+            host: "https://github.com/".into(),
+            #[cfg(test)]
+            gh_program: None,
+        })
+    }
+
+    fn gh_cmd<S: AsRef<std::ffi::OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Command {
+        #[cfg(test)]
+        if let Some(program) = &self.gh_program {
+            let mut command = Command::new(program);
+            for name in ["GH_REPO", "GH_HOST", "GH_DEBUG", "GH_FORCE_TTY", "CLICOLOR_FORCE"] {
+                command.env_remove(name);
+            }
+            command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").args(args);
+            return command;
+        }
+        gh(args)
+    }
+
+    fn ask<T: serde::de::DeserializeOwned, S: AsRef<std::ffi::OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Result<T, String> {
+        let answer = run(&mut self.gh_cmd(args), QUICK)?;
+        serde_json::from_str(&answer).map_err(|_| "gh gave an answer that this app does not understand".to_owned())
     }
 
     fn url_of(&self, name: &str) -> String {
@@ -370,7 +403,7 @@ impl Repository {
             #[serde(default)]
             push: bool,
         }
-        let raw: Raw = ask(["api", &format!("repos/{}", self.name)])?;
+        let raw: Raw = self.ask(["api", &format!("repos/{}", self.name)])?;
         if raw.archived {
             return Err(format!("{} is archived", self.name));
         }
@@ -386,7 +419,7 @@ impl Repository {
         if self.access()?.push {
             return Ok(self.name.clone());
         }
-        let fork: Fork = ask(["api", "--method", "POST", &format!("repos/{}/forks", self.name)])?;
+        let fork: Fork = self.ask(["api", "--method", "POST", &format!("repos/{}/forks", self.name)])?;
         if !is_repository_name(&fork.full_name) {
             return Err("GitHub gave the fork an unexpected name".into());
         }
@@ -404,9 +437,9 @@ impl Repository {
     pub fn look_up(&self, id: &str, revision: &str) -> Result<Found, String> {
         let query = format!("\"{id}\" in:body");
         let common = ["--repo", &self.name, "--state", "all", "--limit", "20", "--search", &query];
-        let issues: Vec<Item> = ask(["issue", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body"]))?;
+        let issues: Vec<Item> = self.ask(["issue", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body"]))?;
         let pulls: Vec<Item> =
-            ask(["pr", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body,mergeCommit"]))?;
+            self.ask(["pr", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body,mergeCommit"]))?;
         let pull = pick(&pulls, id);
         let merged = pull.filter(|pull| pull.state == "MERGED").and_then(|pull| pull.merge_commit.as_ref());
         Ok(Found {
@@ -414,6 +447,32 @@ impl Repository {
             pull: pull.map(Item::link),
             has_fix: merged.and_then(|merge| self.contains(revision, &merge.oid)),
         })
+    }
+
+    /// Pull requests whose body contains the exact Bug ID marker for `id`.
+    pub fn find_pulls(&self, id: &str) -> Result<Vec<Link>, String> {
+        let query = format!("\"{id}\" in:body");
+        let args = [
+            "pr", "list", "--repo", &self.name, "--state", "all", "--limit", "20", "--search", &query,
+            "--json", "number,url,state,body",
+        ];
+        let pulls: Vec<Item> = self.ask(args)?;
+        Ok(matching(&pulls, id))
+    }
+
+    /// Looks up a pull request directly by number, without waiting for search indexing.
+    pub fn pull(&self, number: u64) -> Result<Link, String> {
+        #[derive(Deserialize)]
+        struct Raw {
+            number: u64,
+            url: String,
+            state: String,
+        }
+        let raw: Raw = self.ask(["pr", "view", &number.to_string(), "--repo", &self.name, "--json", "number,url,state"])?;
+        if !is_link(&raw.url) {
+            return Err("gh gave a link that this app does not understand".into());
+        }
+        Ok(Link { number: raw.number, url: raw.url, state: link_state(&raw.state) })
     }
 
     /// Whether the build of `revision` has `commit` in it.
@@ -426,7 +485,7 @@ impl Repository {
         if !is_commit(revision) || !is_commit(commit) {
             return None;
         }
-        let raw: Raw = ask(["api", &format!("repos/{}/compare/{commit}...{revision}?per_page=1", self.name)]).ok()?;
+        let raw: Raw = self.ask(["api", &format!("repos/{}/compare/{commit}...{revision}?per_page=1", self.name)]).ok()?;
         Some(matches!(raw.status.as_str(), "ahead" | "identical"))
     }
 
@@ -434,11 +493,11 @@ impl Repository {
     /// the answer to an earlier attempt was lost.
     pub fn file_issue(&self, id: &str, title: &str, body: &Path) -> Result<Link, String> {
         let list = ["issue", "list", "--repo", &self.name, "--state", "all", "--author", "@me", "--limit", "30"];
-        let own: Vec<Item> = ask(list.into_iter().chain(["--json", "number,url,state,body"]))?;
+        let own: Vec<Item> = self.ask(list.into_iter().chain(["--json", "number,url,state,body"]))?;
         if let Some(known) = pick(&own, id) {
             return Ok(known.link());
         }
-        let mut create = gh(["issue", "create", "--repo", &self.name, "--title", title, "--body-file"]);
+        let mut create = self.gh_cmd(["issue", "create", "--repo", &self.name, "--title", title, "--body-file"]);
         read_link(&run(create.arg(body), QUICK)?)
     }
 
@@ -459,13 +518,13 @@ impl Repository {
             login: String,
         }
         let owner = from.split('/').next().unwrap_or_default();
-        let known: Vec<Raw> = ask(list.into_iter().chain(["--json", "number,url,state,body,headRepositoryOwner"]))?;
+        let known: Vec<Raw> = self.ask(list.into_iter().chain(["--json", "number,url,state,body,headRepositoryOwner"]))?;
         if let Some(known) = known.iter().find(|pull| pull.head_repository_owner.login.eq_ignore_ascii_case(owner)) {
             return Ok(known.item.link());
         }
         let (base, _) = self.update()?;
         let head = if from == self.name { branch.to_owned() } else { format!("{owner}:{branch}") };
-        let mut create = gh(["pr", "create", "--repo", &self.name, "--base", &base, "--head", &head, "--title", title]);
+        let mut create = self.gh_cmd(["pr", "create", "--repo", &self.name, "--base", &base, "--head", &head, "--title", title]);
         create.arg("--no-maintainer-edit").arg("--body-file").arg(body);
         if draft {
             create.arg("--draft");
@@ -475,7 +534,7 @@ impl Repository {
 
     /// Says that a draft can be reviewed.
     pub fn mark_ready(&self, number: u64) -> Result<(), String> {
-        run(&mut gh(["pr", "ready", &number.to_string(), "--repo", &self.name]), QUICK).map(drop)
+        run(&mut self.gh_cmd(["pr", "ready", &number.to_string(), "--repo", &self.name]), QUICK).map(drop)
     }
 
     pub fn issue_state(&self, number: u64) -> Result<LinkState, String> {
@@ -483,7 +542,7 @@ impl Repository {
         struct Raw {
             state: String,
         }
-        let raw: Raw = ask(["issue", "view", &number.to_string(), "--repo", &self.name, "--json", "state"])?;
+        let raw: Raw = self.ask(["issue", "view", &number.to_string(), "--repo", &self.name, "--json", "state"])?;
         Ok(link_state(&raw.state))
     }
 
@@ -510,7 +569,7 @@ impl Repository {
             conclusion: String,
         }
         let fields = "state,isDraft,headRefOid,reviewDecision,statusCheckRollup";
-        let raw: Raw = ask(["pr", "view", &number.to_string(), "--repo", &self.name, "--json", fields])?;
+        let raw: Raw = self.ask(["pr", "view", &number.to_string(), "--repo", &self.name, "--json", fields])?;
         let mut status = PullStatus {
             draft: raw.is_draft,
             approved: raw.review_decision == "APPROVED",
@@ -535,7 +594,7 @@ impl Repository {
         let mut all: Vec<Comment> = Vec::new();
         for kind in ["pulls/{}/comments", "pulls/{}/reviews", "issues/{}/comments"] {
             let path = format!("repos/{}/{}?per_page=100", self.name, kind.replace("{}", &number.to_string()));
-            all.extend(ask::<Vec<Comment>, _>(["api", &path])?);
+            all.extend(self.ask::<Vec<Comment>, _>(["api", &path])?);
         }
         all.retain(|comment| {
             let is_member = matches!(comment.author_association.as_str(), "OWNER" | "MEMBER" | "COLLABORATOR");
@@ -569,11 +628,11 @@ impl Repository {
             return Err("The commit of the pull request is not known".into());
         }
         let list = ["run", "list", "--repo", &self.name, "--commit", commit, "--status", "failure", "--limit", "5"];
-        let runs: Vec<Run> = ask(list.into_iter().chain(["--json", "databaseId,name"]))?;
+        let runs: Vec<Run> = self.ask(list.into_iter().chain(["--json", "databaseId,name"]))?;
         let mut text = String::new();
         for failed in runs {
             let id = failed.database_id.to_string();
-            let log = run(&mut gh(["run", "view", &id, "--repo", &self.name, "--log-failed"]), LONG).unwrap_or_else(|error| error);
+            let log = run(&mut self.gh_cmd(["run", "view", &id, "--repo", &self.name, "--log-failed"]), LONG).unwrap_or_else(|error| error);
             let lines: Vec<&str> = log.lines().collect();
             let end = lines[lines.len().saturating_sub(200)..].join("\n");
             text.push_str(&format!("## Check: {}\n\n{}\n\n", failed.name, quoted(&end)));
@@ -636,17 +695,53 @@ fn link_state(state: &str) -> LinkState {
     }
 }
 
+pub(crate) const fn state_rank(state: LinkState) -> u8 {
+    match state {
+        LinkState::Open => 2,
+        LinkState::Merged => 1,
+        LinkState::Closed => 0,
+    }
+}
+
 /// The entry with the line for `id`: an open one, else a merged one, else the newest. GitHub also
 /// finds texts that only resemble the ID.
 fn pick<'a>(items: &'a [Item], id: &str) -> Option<&'a Item> {
     let line = marker(id);
-    let rank = |item: &&Item| match link_state(&item.state) {
-        LinkState::Open => 2,
-        LinkState::Merged => 1,
-        LinkState::Closed => 0,
-    };
     let known = items.iter().filter(|item| item.body.lines().any(|text| text.trim() == line) && is_link(&item.url));
-    known.max_by_key(|item| (rank(item), item.number))
+    known.max_by_key(|item| (state_rank(link_state(&item.state)), item.number))
+}
+
+fn matching(items: &[Item], id: &str) -> Vec<Link> {
+    let line = marker(id);
+    let mut found: Vec<Link> = items
+        .iter()
+        .filter(|item| item.body.lines().any(|text| text.trim() == line) && is_link(&item.url))
+        .map(Item::link)
+        .collect();
+    found.sort_by_key(|link| (std::cmp::Reverse(state_rank(link.state)), std::cmp::Reverse(link.number)));
+    found.dedup_by_key(|link| link.number);
+    found
+}
+
+/// Parses a pull request number (such as `29` or `#29`) or GitHub pull request URL for `repository`.
+pub fn parse_pull_ref(input: &str, repository: &str) -> Result<u64, String> {
+    let text = input.trim();
+    if let Some(number) = text.strip_prefix('#').unwrap_or(text).parse::<u64>().ok().filter(|n| *n > 0) {
+        return Ok(number);
+    }
+    let Some(rest) = text.strip_prefix("https://github.com/") else {
+        return Err("Enter a pull request number or URL".into());
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path.split('/');
+    let (Some(owner), Some(name), Some("pull"), Some(number)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err("Enter a pull request number or URL".into());
+    };
+    let repo = format!("{owner}/{name}");
+    if !repo.eq_ignore_ascii_case(repository) {
+        return Err("That pull request is in another repository".into());
+    }
+    number.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| "Enter a pull request number or URL".into())
 }
 
 fn ask<T: serde::de::DeserializeOwned, S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> Result<T, String> {
