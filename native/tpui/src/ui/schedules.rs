@@ -540,7 +540,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
                 }
                 let expanded = expanded_id.as_ref() == Some(&schedule.id);
                 let confirming = confirming_delete.as_ref() == Some(&schedule.id);
-                // The fill of a row stays inside the round corners of the card.
+                // Keep row fill inside rounded card corners.
                 let (top, bottom) = (u8::from(i == 0) * 7, u8::from(i == last && !expanded) * 7);
                 let corners = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
                 let row = Row { schedule, derived, target, cadence, expanded, confirming };
@@ -678,7 +678,7 @@ fn save_fields(draft: &ScheduleDraft, old: Option<&ScheduleSummary>) -> Result<V
         let zone = draft.timezone.trim();
         jiff::tz::TimeZone::get(zone).map_err(|_| format!("\"{zone}\" is not a time zone"))?;
         let cadence = json!({ "type": "cron", "expression": expression, "timezone": zone });
-        // An unchanged cadence is left out, so that saving does not move the next run.
+        // Omit unchanged cadence so saving doesn't move the next run.
         let same = old.is_some_and(|s| matches!(&s.cadence, ScheduleCadence::Cron { expression: e, timezone: z }
             if *e == expression && z.as_deref().unwrap_or("UTC") == zone));
         if !same {
@@ -711,7 +711,7 @@ fn chosen(draft: &ScheduleDraft) -> Result<String, String> {
     }
 }
 
-/// Below this width the rows of the form put their answer under the label.
+/// Width below which form inputs stack under labels.
 const NARROW_FORM: f32 = 460.0;
 
 /// A row of the form: what is asked at the left, and the answer beside it. In a narrow page the
@@ -755,7 +755,7 @@ fn chip(ui: &mut Ui, p: &Palette, label: &str, on: bool) -> bool {
     resp.clicked()
 }
 
-/// A row of chips, one of which is `value`.
+/// Chip row selecting `value`.
 fn chips(ui: &mut Ui, p: &Palette, choices: &[(u32, &str)], value: &mut u32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -881,7 +881,7 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, kept: Option<&
     });
 }
 
-/// The time zone, and the cron expression with what each of its fields means.
+/// Time zone and cron input with field legend.
 fn show_details(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft) {
     let small = ui_font(Weight::Regular, 12.0);
     let width = ui.available_width().min(260.0);
@@ -901,7 +901,7 @@ fn show_details(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft) {
     ui.add(egui::Label::new(muted(p, cron::SYNTAX).font(small)).wrap());
 }
 
-/// The form for a new or a changed schedule, above the list.
+/// Create/edit schedule form above list.
 fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) {
     let Some(mut draft) = state.schedules.editor.take() else {
         return;
@@ -952,7 +952,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
                         save = TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked();
                     });
                     cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
-                    // What is wrong with the time is already said above.
+                    // Schedule timing error already shown above.
                     if let Err(missing) = &fields
                         && chosen(&draft).is_ok()
                     {
@@ -974,7 +974,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
     state.schedules.editor = Some(draft);
 }
 
-/// The project and the provider that a new schedule starts its agents with.
+/// Project and provider pickers for a new schedule.
 fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleDraft) {
     let width = ((ui.available_width() - 8.0) * 0.5).floor().min(220.0);
     let style = |icon, brand| SelectStyle {
@@ -1029,7 +1029,7 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
     });
 }
 
-/// A schedule on one row of the list, and below it its details when it is open.
+/// Schedule list row with expandable details below.
 fn show_schedule_row(
     ui: &mut Ui,
     state: &AppState,
@@ -1093,7 +1093,7 @@ fn show_schedule_row(
     };
     let left = rect.left() + 44.0;
     let mut badges_w: f32 = badges.iter().map(badge_w).sum();
-    // In a narrow row the title needs the room more than the kind does.
+    // Narrow rows prioritize title over kind badge.
     if right - left - badges_w < 80.0 {
         badges_w -= badges.pop().as_ref().map_or(0.0, badge_w);
     }
@@ -1318,7 +1318,7 @@ fn show_schedule_details(
             let mut runs: Vec<_> = runs.iter().collect();
             runs.sort_by_key(|run| std::cmp::Reverse(iso_secs(&run.started_at)));
             runs.truncate(10);
-            // The columns are as wide as their widest entry.
+            // Size columns to widest entry.
             let small = ui_font(Weight::Regular, 12.0);
             let width = |run: &&ScheduleRun| {
                 let started = clock_time(&run.started_at);
@@ -1350,7 +1350,7 @@ fn show_schedule_details(
     action
 }
 
-/// The agent that a run started, while it is still listed.
+/// Agent started by a run, if still listed.
 fn agent_of_run<'a>(state: &AppState, run: &'a ScheduleRun) -> Option<&'a String> {
     run.agent_id.as_ref().filter(|id| state.agents.contains_key(*id))
 }

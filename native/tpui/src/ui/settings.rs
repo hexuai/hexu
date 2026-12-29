@@ -517,7 +517,7 @@ fn show_appearance_section(
     const GAP: f32 = 12.0;
     let width = ui.available_width();
     let cols = if width >= 460.0 { 3 } else { 2 };
-    // Edges on whole points, so the last card ends with the column.
+    // Whole-point edges align the final card with the column.
     let left = |col: usize| ((width + GAP) * col as f32 / cols as f32).floor();
     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
     for row in ThemeKind::ALL.chunks(cols) {
@@ -953,7 +953,7 @@ fn slider_row(
     (*value - before).abs() > f32::EPSILON
 }
 
-/// A thin stepped slider that is filled up to its value.
+/// Thin stepped slider filled to current value.
 pub(super) fn slider(
     ui: &mut Ui,
     p: &Palette,

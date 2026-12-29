@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const BANK_SIZE: usize = 10;
-/// Points between two grooves, at most and at least.
+/// Max/min groove spacing (pt).
 const GROOVE_GAP: (f32, f32) = (38.0, 18.0);
 pub(super) const HUD_HEIGHT: f32 = 52.0;
 /// Seconds without the pointer after which the controls fade.
@@ -113,7 +113,7 @@ pub struct VibeState {
     pointer: Option<Pos2>,
     pointer_moved: f64,
     hud_alpha: f32,
-    /// How far the mark on the label has turned, from 0 to 1.
+    /// Label rotation fraction (`0..=1`).
     turned: f32,
     /// The record stands still, since nobody works and it is empty.
     is_resting: bool,
@@ -240,7 +240,7 @@ impl VibeState {
         Some(color.gamma_multiply(alpha))
     }
 
-    /// Turns the sound on or off. The record turns either way.
+    /// Toggles audio (record spins regardless).
     fn play(&mut self, on: bool) {
         // Tests run this too, and must not make a sound.
         self.player = (on && !cfg!(test)).then(|| Player::start(Arc::clone(&self.band)));
@@ -522,7 +522,7 @@ fn waiting_request(state: &AppState) -> Option<(&str, &AgentPermissionRequest)> 
     request.auto_approve_answer().is_some().then_some((id, request))
 }
 
-/// The first other agent that waits for the user, and its title.
+/// First other agent awaiting input, and its title.
 fn asking(state: &AppState) -> Option<(String, String)> {
     state.vibe.band.seats().into_iter().find_map(|seat| {
         let snapshot = &state.agents.get(&seat.id)?.snapshot;
@@ -1079,7 +1079,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
             let glow_width = if is_large { 8.0 } else { 5.0 };
             painter.add(Shape::line(points, Stroke::new(glow_width, groove.color.gamma_multiply(0.16))));
         }
-        // The line fades out before it reaches the names.
+        // Fade the groove line before the labels.
         for (from, to, part) in [(0.0, 0.62, 1.0), (0.62, 0.70, 0.7), (0.70, 0.77, 0.4), (0.77, 0.83, 0.15)] {
             let color = groove.color.gamma_multiply(strength * part);
             let points = arc(center, at, from * TAU, to * TAU, lens);
@@ -1135,7 +1135,7 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
         let at = center + Vec2::new(0.0, label + 15.0);
         painter.rect_filled(Rect::from_center_size(at, Vec2::new(128.0, 22.0)), 5, Color32::from_black_alpha(200));
         chosen = bank_picker(ui, state, &all, start, at).or(chosen);
-        // Each tick on the lower rim follows one agent, including the other banks.
+        // Lower-rim ticks track every agent across all banks.
         let shown = all.len().min(100);
         let step = (PI * 0.76 / shown as f32).min(0.045);
         for (i, g) in all.iter().take(shown).enumerate() {
@@ -1233,7 +1233,7 @@ fn paint_note(
     }
 }
 
-/// The middle of the record, which is also the microphone.
+/// Center record label and mic button.
 fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_large: bool, c: &Colors) {
     let hit = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
     let resp = ui.interact(hit, Id::unique("vibe_label"), Sense::click());
@@ -1478,7 +1478,7 @@ fn show_speech(ui: &Ui, state: &mut AppState, rect: Rect, c: &Colors, now: f64) 
     }
 }
 
-/// The end of what a working agent writes, or the start of what it concluded.
+/// Tail of streaming reply or start of finished conclusion.
 fn last_words(state: &AppState, agent_id: &str, is_running: bool) -> Option<String> {
     let rows = &state.timelines.get(agent_id)?.rows;
     let text = rows.iter().rev().find_map(|row| match &row.kind {
@@ -1721,7 +1721,7 @@ fn show_typing(ui: &mut Ui, state: &mut AppState, screen: Rect, c: &Colors, now:
     }
 }
 
-/// The controls at the top, which fade while the pointer rests.
+/// Top controls fading on pointer idle.
 fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     let ctx = ui.ctx().clone();
     let (p, y, id) = (state.palette, rect.center().y, Id::unique("vibe_hud"));
@@ -1913,7 +1913,7 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
             "CPU adds accents, memory widens the stereo field and disk activity adds echo."
         };
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 7 }).show(ui, |ui| {
-            // The menu would stretch the words of a plain label to its width.
+            // Plain label would stretch to menu width.
             let font = ui_font(Weight::Regular, 12.0);
             let galley = wrapped_galley(ui, detail, font, p.foreground_muted, ui.available_width());
             ui.label(galley);

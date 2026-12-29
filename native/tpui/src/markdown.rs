@@ -204,8 +204,8 @@ struct GalleyCacheKey {
     atlas_resets: u32,
 }
 
-/// Caches both the built `LayoutJob` and the shaped `Arc<Galley>` per block.
-/// Steady-state frames perform zero allocations and zero font shaping.
+/// Cache each block’s `LayoutJob` and shaped `Arc<Galley>`. Steady frames allocate nothing and shape no
+/// text.
 #[derive(Clone, Debug, Default)]
 pub struct CachedJob {
     job_key: Option<LayoutCacheKey>,
@@ -214,7 +214,7 @@ pub struct CachedJob {
     galley: Option<Arc<Galley>>,
     /// Holds code without colours, as its grammar was not ready.
     plain: bool,
-    /// Whether code is being added, so that its finished lines are worth keeping.
+    /// True while code is streaming (worth caching finished lines).
     grows: bool,
     lines: Option<Box<CodeLines>>,
 }
@@ -406,7 +406,7 @@ pub enum BlockKind {
     ListItem {
         /// Lists around this item, itself included.
         depth: u8,
-        /// Whether this is the first item of its list.
+        /// First item of its list.
         opens_list: bool,
         marker: ListMarker,
         spans: Vec<InlineSpan>,
@@ -433,12 +433,12 @@ struct TableCache {
 #[derive(Clone, Debug)]
 struct MdBlock {
     kind: BlockKind,
-    /// Left offset in ems, from the lists around the block.
+    /// List nesting indent in ems.
     indent: f32,
     quoted: bool,
     cache: CachedJob,
     table_cache: Option<Box<TableCache>>,
-    /// Height when last drawn, or 0 before the first time.
+    /// Last painted height (0 before first paint).
     height: f32,
 }
 
@@ -608,7 +608,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
     let margin = (screen.size().min_elem() * 0.05).clamp(12.0, 48.0);
     let size = vec2((screen.width() - 2.0 * margin).min(MAX_WIDTH), screen.height() - 2.0 * margin);
     let content = |ui: &mut Ui| {
-        // The frame adds its border of one point on each side.
+        // The frame adds a 1 pt border on each side.
         ui.set_width((size.x - 2.0).floor());
         ui.set_height((size.y - 2.0 - BOTTOM).floor());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -696,7 +696,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
     }
 }
 
-/// Paints the name of a file with its folder behind it, in what is left of a bar.
+/// Paints filename followed by parent folder in remaining bar width.
 fn show_file_name(ui: &Ui, p: &Palette, path: &std::path::Path) {
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     let folder = path.parent().map(home_relative).unwrap_or_default();
@@ -1057,7 +1057,7 @@ impl CachedMarkdown {
         let clip = ui.clip_rect();
         let origin_x = ui.cursor().left();
         let width = ui.available_width();
-        // The first and last blocks of a quote share one bar, drawn when the quote ends.
+        // Quote blocks share one left bar, drawn at the end of the quote.
         let mut quote_top: Option<f32> = None;
         let mut prev_gap: Option<(BlockGapKind, f32)> = None;
         let mut skipped_space = 0.0;
@@ -1312,7 +1312,7 @@ fn is_drawn(lang: &str) -> bool {
     ["svg", "mermaid", "mmd", "html", "htm"].iter().any(|drawn| lang.eq_ignore_ascii_case(drawn))
 }
 
-/// Paints a marker to the left of an item's text, whose first row starts at `pos`.
+/// Paints list marker left of item's first row at `pos`.
 fn paint_list_marker(
     ui: &Ui,
     p: &Palette,
@@ -1323,7 +1323,7 @@ fn paint_list_marker(
     size: f32,
 ) {
     let painter = ui.painter();
-    // Lowercase letters sit below the middle of the row.
+    // Lowercase glyphs sit below row midpoint.
     let center = pos2(pos.x - (size * 0.8).round(), pos.y + row_height * 0.5 + 0.5);
     match marker {
         ListMarker::Bullet => {
@@ -1452,8 +1452,8 @@ fn inline_text(
     tooltip(link, p, url, None);
 }
 
-/// The area and baseline of the characters in `range` on each row they cover, relative to the
-/// galley. The area is as high as its row and leaves out the space the row wraps at.
+/// Galley-relative bounds and baseline of `range` on each row. Bounds span the row height but exclude the
+/// wrap space.
 pub fn row_parts(galley: &Galley, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> {
     let mut next = 0;
     galley.rows.iter().filter_map(move |row| {
@@ -1554,7 +1554,7 @@ pub fn highlighted_source(
 /// Code that scrolls sideways inside a [`titled_block`].
 pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, text: impl Into<egui::WidgetText>) {
     let text = text.into();
-    /// Radius of the block's corners, which the scroll bar and the fades stay clear of.
+    /// Corner radius cleared by scrollbar and edge fades.
     const CORNER: f32 = 8.0;
     let key = format!("code/{:016x}", ui.make_persistent_id(id_salt).value());
     let bar = ui.available_rect_before_wrap().shrink2(vec2(CORNER, 0.0));
@@ -1807,8 +1807,7 @@ pub fn line_height(font_size: f32, factor: f32) -> f32 {
     (font_size * factor * 0.5).round() * 2.0
 }
 
-/// Moves the rows that start with inline code to the right, so that the fill and not the text in it
-/// starts where the other rows do.
+/// Shift rows beginning with inline code right so their fill aligns with other rows.
 fn align_filled_rows(galley: &mut Arc<Galley>) {
     if !galley.job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT) {
         return;
@@ -1980,7 +1979,7 @@ struct OpenList {
     has_items: bool,
 }
 
-/// An item whose first text has not been seen yet.
+/// List item awaiting its first text.
 #[derive(Clone, Copy)]
 struct PendingItem {
     depth: u8,
@@ -2006,7 +2005,7 @@ impl BlockBuilder {
             .push(MdBlock::new(kind, indent, self.quote_depth > 0));
     }
 
-    /// Ends the current run of inline text as a heading, list item or paragraph.
+    /// Flushes inline text run as heading, list item, or paragraph.
     fn flush(&mut self) {
         while matches!(self.spans.last(), Some(InlineSpan::Text(t)) if t.trim().is_empty()) {
             self.spans.pop();
@@ -2030,7 +2029,7 @@ impl BlockBuilder {
         self.push(kind);
     }
 
-    /// Pushes a block that is not inline text. An item that starts with one still gets its marker.
+    /// Pushes non-inline block (list items starting with one still get markers).
     fn push_standalone(&mut self, kind: BlockKind) {
         self.flush();
         if let Some(item) = self.item.take() {
@@ -2064,7 +2063,7 @@ impl BlockBuilder {
         list.has_items = true;
     }
 
-    /// Widens the indent of an ordered list whose numbers have more than one digit.
+    /// Widens ordered-list indent for multi-digit indices.
     fn end_list(&mut self) {
         let Some(list) = self.lists.pop() else {
             return;
@@ -2362,7 +2361,7 @@ fn parse_markdown(input: &str) -> Parsed {
     Parsed { blocks: out.blocks, settled, has_definitions, open_fence }
 }
 
-/// Makes links of the web addresses written out in plain text.
+/// Auto-links bare URLs in plain text.
 fn link_addresses(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
     // Fast path: skip allocating when there are no adjacent `Text` spans and no `"http"`.
     let mut needs_merge = false;

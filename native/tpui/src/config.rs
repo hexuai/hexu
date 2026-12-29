@@ -455,14 +455,14 @@ fn default_details_zoom() -> u16 {
     100
 }
 
-/// Toggleable Better Paseo enhancements for the timeline and Tasks board.
+/// Better Paseo timeline and Tasks board toggles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BetterPaseoConfig {
     /// Master toggle for all Better Paseo features.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// How much of each turn's tool activity is shown.
+    /// Verbosity of per-turn tool activity.
     #[serde(default)]
     pub agent_steps: AgentStepsLevel,
     /// Show program and MCP service icons on shell and MCP tool rows.
@@ -884,12 +884,12 @@ pub struct AppConfig {
     /// The last choice on the New workspace page.
     #[serde(default)]
     pub new_workspace_isolation: WorkspaceIsolation,
-    /// The folder that got the last cloned or created project.
+    /// Parent folder of last cloned/created project.
     #[serde(default)]
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
-    /// Shows a desktop notification when an agent wants the user, who looks at something else.
+    /// Desktop notification when an unfocused agent needs attention.
     #[serde(default = "default_true")]
     pub desktop_alerts: bool,
     #[serde(default)]
@@ -910,7 +910,7 @@ pub struct AppConfig {
     pub disabled_plugin_uis: BTreeSet<String>,
     #[serde(default = "default_true")]
     pub show_fps_hud: bool,
-    /// Shows the overview card beside a conversation when the window has room for it.
+    /// Shows the overview card beside the conversation when space allows.
     #[serde(default = "default_true")]
     pub show_overview: bool,
     /// Shows the app in shades of grey, without animations and effects.

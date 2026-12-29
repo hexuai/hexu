@@ -1,4 +1,4 @@
-//! The process list: what every agent runs on this computer, and what that costs.
+//! Local agent process list and resource costs.
 
 use crate::clipboard::write_clipboard_text;
 use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};
@@ -149,7 +149,7 @@ pub struct ProcessPage {
     summary_selection: Option<&'static str>,
     filter: String,
     column: SortColumn,
-    /// Against the column's natural order: names from A, numbers from the largest.
+    /// Reverse of natural sort (names A-Z, numbers descending).
     reversed: bool,
     agents_open: bool,
     fold_depth: Option<u8>,
@@ -241,7 +241,7 @@ impl ProcessPage {
 enum RowKind {
     Project {
         label: String,
-        /// A directory in the project, which its icon is looked up by.
+        /// Project directory used for icon lookup.
         cwd: String,
         /// The directory of the project itself.
         folder: String,
@@ -258,7 +258,7 @@ enum RowKind {
     },
     Process {
         info: ProcessInfo,
-        /// Whether the process that started it is not part of the list.
+        /// True if the parent process is absent from the list.
         is_root: bool,
     },
 }
@@ -364,7 +364,7 @@ impl Node {
         }
     }
 
-    /// Drops what `query` does not match. A match keeps everything below it.
+    /// Filters by `query` (matches retain their descendants).
     fn filter(mut self, query: &str) -> Option<Self> {
         let port_query = query.strip_prefix(':').unwrap_or(query);
         let port_match = port_query
@@ -738,7 +738,7 @@ pub fn format_memory(bytes: u64) -> String {
     }
 }
 
-/// The unit for a rate, and how many bytes per second it stands for.
+/// Rate unit label and bytes/s divisor.
 fn rate_unit(bytes: u64) -> (&'static str, f64) {
     const KIB: f64 = 1024.0;
     match bytes as f64 / KIB {
@@ -748,7 +748,7 @@ fn rate_unit(bytes: u64) -> (&'static str, f64) {
     }
 }
 
-/// `bytes` in units of `size`, with a decimal where it carries information.
+/// Formats `bytes` in `size` units (1 decimal when meaningful).
 fn rate_figure(bytes: u64, size: f64) -> String {
     let value = bytes as f64 / size;
     if bytes == 0 || size <= 1024.0 || value >= 9.95 {
@@ -1432,7 +1432,7 @@ impl FolderRow<'_> {
     }
 }
 
-/// The workspace folders that match `query`, the largest first.
+/// Workspace folders matching `query`, largest first.
 fn folder_rows<'a>(state: &'a AppState, query: &str) -> Vec<FolderRow<'a>> {
     let matches = |text: &str| text.to_lowercase().contains(query);
     let mut rows: Vec<_> = workspace_folders(&state.agents)
@@ -4258,11 +4258,11 @@ pub fn end_button(
     let pos = button.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, p.status_danger);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    // The second half of a double click on the cross is no answer.
+    // The second half of a double click must not confirm.
     resp.clicked() && !resp.double_clicked()
 }
 
-/// Paints a title and a muted detail after it, both cut at `right`.
+/// Paints title and muted detail clipped at `right`.
 pub fn paint_name(
     ui: &Ui,
     p: &Palette,

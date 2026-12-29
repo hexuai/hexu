@@ -51,20 +51,20 @@ pub(super) const MARK_W: f32 = 30.0;
 pub(super) const CLOSE_W: f32 = 29.0;
 pub(super) const PIN_W: f32 = 15.0;
 const BACKGROUND_W: f32 = 24.0;
-/// Width of the fade where tabs continue past an edge.
+/// Edge fade width for overflowing tabs.
 const FADE: f32 = 24.0;
 /// The part of a cut tab at an edge that tells what it is: its mark and a letter.
 pub(super) const PIECE: f32 = 40.0;
 /// How much of the next tab shows beside the selected one.
 const PEEK: f32 = 36.0;
-/// Width of an arrow or the menu button beside a strip that scrolls.
+/// Scroll-arrow / overflow-menu button width.
 pub(super) const CONTROL: f32 = 26.0;
 const MENU_WIDTH: f32 = 320.0;
 const GROUP_CHIP_MAX_W: f32 = 148.0;
 /// From one state in a closed group to the next.
 const PIP_STEP: f32 = 7.0;
 
-/// What a click in the strip or one of its menus asks for.
+/// Action emitted by tab strip or its menus.
 enum Action {
     Select(String),
     TogglePin(String),
@@ -145,7 +145,7 @@ pub(super) fn fit_widths(widths: &mut [f32], room: f32, narrowest: f32) -> bool 
     widths.iter().sum::<f32>() <= room
 }
 
-/// Selects the tab `by` places from the current one, around the ends.
+/// Selects tab `by` positions from current (wrapping).
 pub fn step_tab(state: &mut AppState, by: isize) {
     let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
     if tabs.is_empty() {
@@ -159,7 +159,7 @@ pub fn step_tab(state: &mut AppState, by: isize) {
     state.select_agent(tabs[next].clone());
 }
 
-/// Selects the tab with this number, counted from 1. The number 9 stands for the last one.
+/// Selects a tab by number, starting at 1. Number 9 selects the last tab.
 pub fn jump_to_tab(state: &mut AppState, number: usize) {
     let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
     let tab = if number == 9 {
@@ -172,7 +172,7 @@ pub fn jump_to_tab(state: &mut AppState, number: usize) {
     }
 }
 
-/// The most urgent state in need of a look among tabs that are out of sight.
+/// Most urgent status among offscreen tabs.
 fn urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
     let calls = |status: &AgentStatus| {
         matches!(
@@ -183,7 +183,7 @@ fn urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
     statuses.filter(calls).min()
 }
 
-/// Display text of a group chip (adds member count when collapsed).
+/// Group chip label (adds count when collapsed).
 fn group_chip_label(group: &TabGroup, visible_count: usize) -> String {
     let name = group.name.trim();
     if group.collapsed {
@@ -216,7 +216,7 @@ fn measure_group_chip(ui: &Ui, p: &Palette, group: &TabGroup, visible_count: usi
         .min(ui_row(GROUP_CHIP_MAX_W + 28.0))
 }
 
-/// One flat rendered item in the horizontal strip (either a group chip or a visible tab).
+/// Flat horizontal strip item (group chip or visible tab).
 enum StripSlot {
     GroupChip {
         group_id: String,
@@ -2502,7 +2502,7 @@ fn show_group_menu(
     visible_count: usize,
 ) -> Option<Action> {
     let mut action = None;
-    // The name field takes all the width it is offered.
+    // Name field fills available width.
     ui.set_width(218.0);
 
     // Inline group rename input
@@ -3013,7 +3013,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     action
 }
 
-/// A button with a menu of every tab, for a strip that cannot show them all.
+/// Overflow menu button listing all tabs.
 fn show_all_tabs(
     ui: &Ui,
     state: &AppState,

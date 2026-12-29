@@ -574,7 +574,7 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
 fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
     let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
     state.enforce_active_view_enabled();
-    // Every pane of a split view stays in place while another one is chosen.
+    // Split panes stay put when focus switches between them.
     let agent = state.selected_agent_id.as_deref().filter(|_| !state.is_split());
     let slide = motion::page_offset(
         state.active_view,
@@ -637,7 +637,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                     })
                 });
             let rect = composer.response.rect;
-            // The panel was laid out with the height it had before.
+            // The panel was laid out with the previous height.
             let id = egui::Id::unique("composer_height");
             let height = rect.height();
             if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
@@ -690,7 +690,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                         motion::shift(ui, from, slide, ui.clip_rect());
                     }
                 });
-            // The details panel comes in from the right, and the page makes way for it.
+            // The details panel slides in from the right, shifting the page.
             let key = u64::from(details.is_some());
             let shown = motion::settle(egui::Id::unique("conversation_column"), key, column);
             let by = shown.left() - column.left();
@@ -921,7 +921,7 @@ fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// Returns where the tabs begin in the paint order, after the buttons.
+/// Paint-order index where tabs start (after buttons).
 fn show_tab_rail(
     ui: &mut Ui,
     state: &mut AppState,
@@ -1246,7 +1246,7 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
 
 /// Asks before something that stops work or deletes files.
 fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
-    /// Most checks are over sooner, and a dialog that goes at once would only flash.
+    /// Delay dialog so fast checks don't flash.
     const PATIENCE: Duration = Duration::from_millis(300);
     state.poll_terminal_check();
     let Some(question) = &state.loss_question else {
@@ -1265,7 +1265,7 @@ fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
             ui.label(muted(&p, "Checking what would be lost"));
         }
         ui.spacing_mut().item_spacing.y = 8.0;
-        // Many workspaces can go with a project. The title and the buttons stay in the window.
+        // Keep dialog title and buttons inside window when many workspaces are listed.
         let room = ui.ctx().viewport_rect().height() - ui_row(240.0);
         egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
             let mut workspace = None;
@@ -1942,7 +1942,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
         }
-        // The palette lists these keys, so they do what its rows do.
+        // Keys listed in palette mirror its actions.
         if i.events.len() < events && palette_toggle.is_none() {
             close_palette = true;
         }
@@ -3309,7 +3309,7 @@ mod tests {
         assert!(run(true) == run(false), "the replayed frame is the one at rest");
     }
 
-    /// Frames until the interface stops asking for the next one.
+    /// Frames until UI stops requesting repaints.
     fn frames_until_rest(ctx: &egui::Context, state: &mut AppState) -> usize {
         (0..200).find(|_| {
             run_pass(ctx, state, Vec::new());
@@ -3555,7 +3555,7 @@ mod tests {
         }
     }
 
-    /// The shapes of a frame, and the outline of the page among them.
+    /// Frame shapes and page outline rect.
     fn shapes_and_page(state: &mut AppState, ctx: &egui::Context) -> (Vec<egui::epaint::ClippedShape>, Rect) {
         state.render_cache.invalidate();
         let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
@@ -3569,7 +3569,7 @@ mod tests {
         (out.shapes, page.expect("the page has an outline"))
     }
 
-    /// The height at which `text` is painted in each frame until nothing moves.
+    /// Y positions of `text` each frame until settled.
     fn tops_until_rest(ctx: &egui::Context, state: &mut AppState, text: &str) -> Vec<f32> {
         let mut tops = Vec::new();
         for _ in 0..200 {

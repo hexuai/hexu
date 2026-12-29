@@ -111,7 +111,7 @@ mod imp {
 
     const MAX_CLIPBOARD_BYTES: usize = 64 * 1024 * 1024;
     const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_millis(1500);
-    /// How long the desktop goes without input before nobody is there.
+    /// Inactivity timeout before desktop counts as idle.
     const IDLE_AFTER_MS: u32 = 60_000;
 
     enum ClipboardRequest {
@@ -120,7 +120,7 @@ mod imp {
             mime: String,
             reply: Sender<Option<OwnedFd>>,
         },
-        /// Brings the window to the front with the token of a click on a notification.
+        /// Activates window using notification-click token.
         Activate(String),
     }
 
@@ -594,7 +594,7 @@ mod imp {
         read_fd_with_timeout(read_fd, CLIPBOARD_READ_TIMEOUT)
     }
 
-    /// Brings the window to the front. `token` comes from the click that asked for it.
+    /// Raises the window using the activation `token` from the click.
     pub fn activate_window(token: String) {
         if let Some(bridge) = CLIPBOARD_BRIDGE.get() {
             bridge.send(ClipboardRequest::Activate(token));

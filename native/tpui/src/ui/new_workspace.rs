@@ -458,7 +458,7 @@ fn close_on_enter(ui: &Ui, field: &egui::Response, opened: bool) -> bool {
     entered
 }
 
-/// The text and the tooltip of the branch pill.
+/// Branch pill label and tooltip.
 fn branch_text(draft: &crate::state::NewWorkspaceDraft) -> (String, String) {
     let base = draft.ref_name.as_deref();
     let from = base.unwrap_or("the default branch");
@@ -477,7 +477,7 @@ fn branch_text(draft: &crate::state::NewWorkspaceDraft) -> (String, String) {
     }
 }
 
-/// Lists the branches of a project when a worktree of it is to be made.
+/// Fetches project branches for worktree creation.
 fn ask_for_branches(ui: &Ui, state: &mut AppState) {
     if !state.makes_worktree() {
         return;
@@ -495,7 +495,7 @@ fn ask_for_branches(ui: &Ui, state: &mut AppState) {
     }
 }
 
-/// The height for `rows` rows of a menu, or for as many as leave `below` free under them.
+/// Menu height for `rows`, capped to leave `below` free.
 fn list_height(ui: &Ui, rows: f32, below: f32) -> f32 {
     let row = ui_row(MENU_ROW_HEIGHT);
     (row * rows).min(ui.available_height() - below).max(row * 2.0)
@@ -640,7 +640,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
 
     let branches_off = draft.worktree_action == WorktreeAction::BranchOff;
     let mut picked = None;
-    // Until the daemon answers, the branches it found before that match the text.
+    // Filter cached branches while awaiting daemon reply.
     let query = search.query.trim().to_lowercase();
     let mut shown = search.found.iter().filter(|b| b.name.to_lowercase().contains(&query)).peekable();
     if entered {
@@ -728,7 +728,7 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
     });
 }
 
-/// What a toolbar shows for an agent's provider and its model.
+/// Toolbar label for the agent's provider and model.
 pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, model: Option<&str>) -> [Pill<'static>; 2] {
     let entry = providers.iter().find(|e| e.provider == provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -996,7 +996,7 @@ mod tests {
 
     #[test]
     fn provider_menu_puts_cloud_providers_last_below_a_line() {
-        // The texts of the menu from top to bottom, with "-" for a line.
+        // Menu texts top-to-bottom ("-" = divider).
         let rows = |ids: &[&str]| {
             let (ctx, state) = crate::ui::tests::test_ctx_and_state();
             let entry = |id: &&str| ProviderSnapshotEntry {

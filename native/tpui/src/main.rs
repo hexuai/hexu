@@ -177,7 +177,7 @@ struct PaseoApp {
     tabbar: Option<tabbar::Server>,
     state: AppState,
     ctx: egui::Context,
-    /// `None` when there is no place to keep the session.
+    /// `None` if no session storage path exists.
     session: Option<SessionKeeper>,
     updater: Option<Updater>,
     updater_started: bool,
@@ -417,14 +417,13 @@ impl eframe::App for PaseoApp {
         }
     }
 
-    /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
-    /// then most of all.
+    /// The only callback `eframe` runs while minimized or occluded, when notifications matter most.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(tabbar) = &self.tabbar {
             tabbar.poll(&mut self.state);
         }
-        // The clock of the input stands still while nothing is shown.
+        // Input clock freezes while hidden.
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
             self.state.work_while_hidden(ctx);
@@ -533,7 +532,7 @@ struct CliArgs {
     theme: Option<ThemeKind>,
     size: Option<[f32; 2]>,
     bench: bool,
-    /// The cases to run, all of them when empty.
+    /// Cases to run (empty = all).
     bench_scale: Option<String>,
     bench_startup: bool,
     renderer: Option<eframe::Renderer>,
