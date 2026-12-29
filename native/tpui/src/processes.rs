@@ -789,10 +789,12 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
             }
             stat.assume_init()
         };
-        let free = stat.f_bavail.saturating_mul(stat.f_frsize);
+        // The counts have 32 bits on macOS.
+        #[allow(clippy::useless_conversion, reason = "they have 64 bits on Linux")]
+        let (blocks, available) = (u64::from(stat.f_blocks), u64::from(stat.f_bavail));
         Some(DiskSpace {
-            total: stat.f_blocks.saturating_mul(stat.f_frsize),
-            free,
+            total: blocks.saturating_mul(stat.f_frsize),
+            free: available.saturating_mul(stat.f_frsize),
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

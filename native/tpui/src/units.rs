@@ -529,6 +529,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn units_that_name_a_workspace_are_found_with_what_starts_them() {
         let root = std::env::temp_dir().join(format!("paseo-units-{}", std::process::id()));
