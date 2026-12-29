@@ -1144,6 +1144,7 @@ pub struct TextButton<'a> {
     kind: ButtonKind,
     icon: Option<Icon>,
     busy: bool,
+    enabled: bool,
     label: &'a str,
 }
 
@@ -1153,12 +1154,19 @@ impl<'a> TextButton<'a> {
             kind,
             icon: None,
             busy: false,
+            enabled: true,
             label,
         }
     }
 
     pub const fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Dims it and takes no clicks unless `enabled`.
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
 
@@ -1182,6 +1190,9 @@ impl<'a> TextButton<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
+        if !self.enabled {
+            return ui.add_enabled_ui(false, |ui| self.enabled(true).show(ui, p)).inner;
+        }
         let galley = self.galley(ui);
         let icon_w = self.icon_width();
         let pad = self.kind.padding();
