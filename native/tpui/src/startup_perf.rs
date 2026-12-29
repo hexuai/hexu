@@ -1,4 +1,4 @@
-//! Zero-overhead startup milestone instrumentation for measuring launch-to-first-draw latency.
+//! Startup milestones for measuring launch-to-first-draw latency.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};

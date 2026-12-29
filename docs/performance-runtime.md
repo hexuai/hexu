@@ -1,9 +1,9 @@
 # Native Porffor Runtime, Compiler Patches, and Subsystems Performance
 
-This document consolidates the empirical benchmarks for the AOT-compiled native Paseo runtime
+Benchmarks of the AOT-compiled native Paseo runtime
 (`paseo`, `paseo-daemon`, `paseo-worker`, `paseo-terminal-worker`, `paseo-speech-worker`),
 Porffor compiler patches, native PTY and xterm subsystems, local speech recognition, and embedded
-storage evaluation. Chronological measurement logs are preserved in
+storage. The chronological measurement logs are in
 [docs/performance.md](performance.md).
 
 ## 1. Native Porffor vs Node.js (Quiet-Host 3-Way Study)

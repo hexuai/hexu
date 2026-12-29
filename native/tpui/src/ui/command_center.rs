@@ -803,8 +803,8 @@ impl Item {
     }
 }
 
-/// Lightweight item reference stored in `PaletteSections`, avoiding cloning 10K–100K `String`s
-/// during search and sorting; materialized into `Item` only for visible rows or on selection.
+/// Reference to an item in `PaletteSections`, so that search and sorting do not clone 10K–100K
+/// `String`s. Only visible rows and the selection become an `Item`.
 #[derive(Clone, Debug)]
 enum RowRef {
     Workspace(u32),
@@ -1093,7 +1093,7 @@ impl Matcher {
         }
     }
 
-    /// Zero-allocation score computation (no highlight index vector).
+    /// The score without highlight indices; allocates nothing.
     #[inline]
     fn score_only(&mut self, text: &str) -> Option<i32> {
         if self.query.is_empty() {
@@ -1131,7 +1131,7 @@ impl Matcher {
             return None;
         }
 
-        // Fast path: check contiguous substring first for best visual highlight & top ranking.
+        // A contiguous substring first: it ranks highest and highlights best.
         if let Some(start) = find_contiguous(t_lower, q_chars) {
             let mut score = 260;
             if start == 0 && q_chars.len() == t_lower.len() {
@@ -2033,7 +2033,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
 
     if let Some(next_scope) = switch_scope {
         apply_scope_switch(state, next_scope, from_prefix);
-        // Recompute on next pass cleanly so UI stays in sync without flicker.
+        // Recomputed in the next pass, so that the UI does not flicker.
         ctx.request_discard("palette scope switched");
     } else if reset_scope_on_backspace {
         state.command_center.scope = CommandScope::All;
@@ -2041,7 +2041,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_discard("palette scope cleared");
     }
 
-    // Live theme preview: when the selected item is a theme, preview it instantly on the app.
+    // A selected theme is previewed on the app at once.
     let selected_item = nth_item(&sections, state.command_center.selected_index)
         .and_then(|s| s.row.to_item(state));
     match selected_item.as_ref() {

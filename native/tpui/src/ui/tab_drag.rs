@@ -265,9 +265,9 @@ pub fn dragged_pane(ctx: &egui::Context) -> Option<u64> {
     })
 }
 
-/// Evaluates whether the active drag is currently inside the tab bar for horizontal reordering.
-/// When a tab or group leaves the tab bar vertically, restores its pre-drag order so tearing off
-/// into a split pane never scrambles the tab strip.
+/// The active drag while it is inside the tab bar, for horizontal reordering. A tab or group that
+/// leaves the bar vertically gets its order from before the drag back, so that tearing it off into
+/// a split pane never scrambles the strip.
 pub fn tab_bar_drag(ctx: &egui::Context, state: &mut AppState, bar: Rect) -> Option<TabBarDrag> {
     let mut drag = ctx.data(|d| d.get_temp::<DragState>(state_id()))?;
     if !drag.active || matches!(drag.source, DragSource::SplitPane { .. }) {
@@ -297,8 +297,8 @@ pub fn tab_bar_drag(ctx: &egui::Context, state: &mut AppState, bar: Rect) -> Opt
     }
 }
 
-/// Evaluates whether the active drag is inside the vertical left tab strip for vertical reordering.
-/// Pulling horizontally out of the rail restores the pre-drag order and enables split-view drop.
+/// The active drag while it is inside the vertical tab strip on the left, for vertical reordering.
+/// Pulling it out sideways restores the order from before the drag and enables the split-view drop.
 pub fn vertical_tab_bar_drag(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -436,7 +436,7 @@ fn paint_drop_preview(
     let layer = LayerId::new(Order::Foreground, Id::unique("tpui_split_drop_preview"));
     let painter = ctx.layer_painter(layer);
 
-    // Subtle outer boundary on the targeted pane so multi-pane targeting is unmistakable.
+    // Outline of the targeted pane, to tell it from the others.
     if is_split {
         painter.rect_stroke(
             target.pane_rect.shrink(2.0),

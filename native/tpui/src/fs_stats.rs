@@ -872,7 +872,7 @@ impl FsPerfSample {
     }
 }
 
-/// Zero-cost background sampler for filesystem, kernel I/O, and Git worktree telemetry.
+/// Background sampler for filesystem, kernel I/O, and Git worktree telemetry.
 #[derive(Default)]
 pub struct FsMonitor {
     pub snapshot: FsSnapshot,
@@ -3627,7 +3627,7 @@ fn discover_worktree_repos(home: &Path, places: &Places, scan_tmp: Option<&Path>
         }
     };
 
-    // 1. All known projects/folders from Paseo places (instant, zero walk!).
+    // 1. All projects and folders that Paseo knows, without a walk.
     let projects: BTreeSet<&str> = places.values().map(String::as_str).collect();
     for project in projects {
         let p = Path::new(project);

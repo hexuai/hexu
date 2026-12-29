@@ -114,10 +114,10 @@ pub struct WorkspaceRowLoc {
     inside_project_group: bool,
 }
 
-/// Zero-allocation-per-frame cached sidebar tree.
+/// Cached sidebar tree.
 ///
-/// Rebuilds the flat `Vec<SidebarRow>` only when marked dirty or when the
-/// lightweight state fingerprint changes.
+/// Rebuilds the flat `Vec<SidebarRow>` only when marked dirty or when the lightweight state
+/// fingerprint changes.
 #[derive(Clone, Debug, Default)]
 pub struct SidebarTree {
     rows: Vec<SidebarRow>,

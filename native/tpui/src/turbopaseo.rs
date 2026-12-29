@@ -2970,7 +2970,7 @@ pub struct TurbopaseoClientSession {
     agent_slots: Vec<Arc<str>>,
     ws_slots: Vec<Arc<str>>,
 
-    // Stream delta state (matches server lastStream*, shared via Arc<str> / TpTimestamp!)
+    // Stream delta state (matches server lastStream*, shared via Arc<str> / TpTimestamp)
     last_stream_agent_id: Arc<str>,
     last_stream_epoch: Arc<str>,
     last_stream_seq: u64,
@@ -5978,7 +5978,7 @@ mod tests {
             records.push((json, tp));
         }
 
-        // 1. Semantic equivalence check on every single TS-encoded TP1 frame vs legacy JSON!
+        // 1. Semantic equivalence of every TS-encoded TP1 frame with legacy JSON
         let mut decoder = TurbopaseoClientSession::new();
         let mut decoded = Vec::new();
         let mut state_agents: HashMap<String, AgentSnapshot> = HashMap::new();
@@ -6605,12 +6605,12 @@ mod tests {
             json_msgs.extend(startup);
 
             // 2. Realistic 2-second interactive C2S burst matching client.rs coalescing:
-            //    - 10 startup requests -> 1 TP3 batch frame (above)
-            //    - 1 keepalive (heartbeat + ping = 2 legacy msgs) -> 1 TP3 PING_HEARTBEAT frame
-            //    - 60 terminal keystrokes -> 1 coalesced TP3 TERMINAL_INPUT frame
-            //    - 8 terminal drag-resizes -> 1 deduplicated TP3 TERMINAL_RESIZE frame
-            //    - 20 agent/workspace commands -> 1 TP3 batch frame
-            //    Total: 100 legacy JSON packets -> 5 TP3 frames (95.0% packet cut!)
+            // - 10 startup requests -> 1 TP3 batch frame (above)
+            // - 1 keepalive (heartbeat + ping = 2 legacy msgs) -> 1 TP3 PING_HEARTBEAT frame
+            // - 60 terminal keystrokes -> 1 coalesced TP3 TERMINAL_INPUT frame
+            // - 8 terminal drag-resizes -> 1 deduplicated TP3 TERMINAL_RESIZE frame
+            // - 20 agent/workspace commands -> 1 TP3 batch frame
+            // Total: 100 legacy JSON packets -> 5 TP3 frames
             let ts0 = 1_798_491_600_000u64;
             let iso0 = format_iso_ms(ts0 as i64);
             json_msgs.push(build_heartbeat(Some("agent-0"), true, &iso0));
@@ -6798,7 +6798,7 @@ mod tests {
             }
         }
 
-        // 2. Compute final state from TP3 super-frames and assert 100% EXACT EQUIVALENCE!
+        // 2. Compute final state from TP3 super-frames and assert exact equivalence
         let mut tp_agents: HashMap<String, AgentSnapshot> = HashMap::new();
         let mut tp_ws: HashMap<String, WorkspaceDescriptor> = HashMap::new();
         let mut tp_stream_text: HashMap<String, String> = HashMap::new();
@@ -6893,7 +6893,6 @@ mod tests {
             }
         }
 
-        // Assert exact semantic equivalence!
         assert_eq!(tp_tl_len, leg_tl_len, "timeline count mismatch");
         assert_eq!(tp_file_content, leg_file_content, "file content mismatch");
         assert_eq!(tp_stream_text, leg_stream_text, "fused stream text mismatch");

@@ -958,7 +958,6 @@ impl AgentTimeline {
         self.restore_view(agent_id);
     }
 
-    /// Adds an entry the agent just wrote, unless it is shown already.
     /// The first row that `live` will change, if it changes nothing but the rows from there on.
     fn first_changed_by(&self, live: &LiveItem) -> Option<usize> {
         let last = self.rows.len().saturating_sub(1);
@@ -974,6 +973,7 @@ impl AgentTimeline {
         }
     }
 
+    /// Adds an entry the agent just wrote, unless it is shown already.
     fn push_live(&mut self, live: LiveItem) {
         if self.fetching {
             self.meanwhile.push(live.clone());
@@ -1757,9 +1757,9 @@ pub fn provider_label(id: &str) -> String {
     provider_label_cow(id).into_owned()
 }
 
-/// Fast UTC ISO-8601 timestamp parser (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`) using Howard Hinnant's
-/// `days_from_civil` formula (<https://howardhinnant.github.io/date_algorithms.html#days_from_civil>).
-/// Falls back to `jiff::Timestamp::parse` for offsets or non-canonical forms.
+/// Fast parser for UTC ISO-8601 timestamps (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`) with Howard Hinnant's
+/// `days_from_civil` (<https://howardhinnant.github.io/date_algorithms.html#days_from_civil>).
+/// Offsets and non-canonical forms go to `jiff::Timestamp::parse`.
 pub fn parse_iso_secs(iso: &str) -> Option<i64> {
     let b = iso.as_bytes();
     if b.len() >= 20
@@ -1812,8 +1812,7 @@ fn workspace_own_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
         .and_then(parse_iso_secs)
 }
 
-/// Zero-allocation ASCII case-insensitive lexicographical comparison, matching
-/// `a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())`.
+/// Same as `a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())`, without allocations.
 fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
     for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes()) {
         let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
@@ -2177,9 +2176,8 @@ impl CommandCenterState {
     }
 }
 
-/// Pre-computed per-workspace agent index rebuilt once in `rebuild_sorted_agents`,
-/// reducing `workspace_agents`, `workspace_status`, and `workspace_updated_secs` from O(A)
-/// scans (and O(W·A) rebuilds) to O(1) lookups.
+/// Agents per workspace, rebuilt once in `rebuild_sorted_agents`, which makes `workspace_agents`,
+/// `workspace_status` and `workspace_updated_secs` O(1) lookups instead of O(A) scans.
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceIndex {
     pub top_level_agents: Vec<String>,
@@ -2916,8 +2914,8 @@ impl AppState {
         }
     }
 
-    /// Drains background browser engine updates (tab metadata, decoded frames, status) and
-    /// processes any cross-widget requests to open a URL in the embedded browser.
+    /// Drains browser engine updates (tab metadata, decoded frames, status) and opens the URLs that
+    /// other widgets asked for in the embedded browser.
     pub fn poll_browser_events(&mut self, ctx: &egui::Context) {
         if let Some(url) = crate::browser::take_pending_open_in_paseo_browser(ctx) {
             self.open_in_paseo_browser(url);
@@ -3387,9 +3385,8 @@ impl AppState {
         }
     }
 
-    /// Polls finished Porffor builds, loads cached `.so` plugins, and refreshes outputs when state changes.
-    /// Loads, compiles and runs the compiled plugins. `had_events` says that the daemon sent
-    /// something since the last frame.
+    /// Polls finished Porffor builds, loads cached `.so` plugins, and compiles and runs plugins
+    /// when state changes. `had_events` says that the daemon sent something since the last frame.
     pub fn poll_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
         if !self.config.experimental_aot_plugins {
             self.aot_plugins.unload_all();
@@ -4350,16 +4347,16 @@ impl AppState {
         }
     }
 
-    /// Time-budgeted event draining so bursts of streaming tokens never delay typing, clicks,
-    /// or scrolling even under extreme system load.
+    /// Drains daemon events within a time budget, so that bursts of streaming tokens never delay
+    /// typing, clicks or scrolling.
     pub fn drain_daemon_events(&mut self, ctx: &egui::Context) -> bool {
         // A test on a busy machine must not depend on the time that passes.
         const BUDGET: Duration = if cfg!(test) { Duration::MAX } else { Duration::from_micros(1500) };
         self.drain_daemon_events_budgeted(ctx, BUDGET, 64)
     }
 
-    /// Processes queued daemon events up to `max_budget` or `max_events`, checking elapsed time
-    /// after each processed event so heavy streaming updates yield immediately to user input.
+    /// Processes queued daemon events up to `max_budget` or `max_events`, checking the elapsed time
+    /// after each one.
     pub fn drain_daemon_events_budgeted(
         &mut self,
         ctx: &egui::Context,
@@ -5436,7 +5433,7 @@ impl AppState {
                         }
                         self.projects.insert(prj.project_id.clone(), prj);
                     }
-                    // Apply custom project names to already-loaded agents!
+                    // Apply custom project names to already-loaded agents.
                     for entry in self.agents.values_mut().chain(self.graph.archived.values_mut()) {
                         let cwd = entry.snapshot.cwd.trim_end_matches('/');
                         if let Some(pid) = self.project_by_root.get(cwd)
@@ -6266,7 +6263,7 @@ impl AppState {
         }
     }
 
-    /// Who works in a workspace: the provider of its only agent, or how many agents there are.
+    /// Owned form of [`Self::agents_summary_cow`].
     pub fn agents_summary(&self, agents: &[String]) -> Option<String> {
         self.agents_summary_cow(agents).map(std::borrow::Cow::into_owned)
     }
@@ -8457,9 +8454,9 @@ impl AppState {
         }
     }
 
-    /// Lines up the conversations someone is likely to open next: the open tabs, then those that
-    /// wait for an answer, run, or finished last. Also enqueues a deeper batch into the local
-    /// SQLite/disk cache worker so switching across large workspaces stays instant under load.
+    /// Lines up the conversations likely to be opened next: the open tabs, then those that wait for
+    /// an answer, run, or finished last. Also queues a deeper batch in the worker of the local
+    /// SQLite/disk cache, so that switching across large workspaces stays instant under load.
     fn queue_timelines(&mut self) {
         const AHEAD: usize = 48;
         const CACHE_WARMUP_MAX: usize = 128;
@@ -8618,7 +8615,7 @@ impl AppState {
         );
     }
 
-    /// Instant optimistic agent selection (zero-lag click-to-pixel) with per-agent draft isolation.
+    /// Selects an agent without waiting for the daemon. Each agent keeps its own draft.
     pub fn select_agent(&mut self, agent_id: String) {
         self.closed_tabs.remove(&agent_id);
         self.tab_groups.expand_for_tab(&agent_id);
@@ -8956,9 +8953,9 @@ impl AppState {
         }
     }
 
-    /// Triggers an on-demand local `git diff` for a single `LOADING` file when connected to a local
-    /// daemon, so clicking an individual file displays in a few milliseconds without waiting for
-    /// the daemon to stream every other file in the repository.
+    /// Runs a local `git diff` for a single `LOADING` file when connected to a local daemon, so
+    /// that a clicked file shows in a few milliseconds, without waiting for the daemon to stream
+    /// every other file.
     pub fn request_local_file_diff(
         &mut self,
         ctx: &egui::Context,
@@ -9082,8 +9079,8 @@ impl AppState {
         self.show_toast("Prompt sent");
     }
 
-    /// Optimistically appends the user's message on the exact same frame as pressing Enter.
-    /// Automatically expands `paseo-alias` slash commands (and handles `/alias add|remove|list`).
+    /// Appends the user's message in the frame of the key press, before the daemon confirms it.
+    /// Expands `paseo-alias` slash commands and handles `/alias add|remove|list`.
     pub fn send_composer_message(&mut self) {
         self.send_composer_message_as(self.config.send_behavior);
     }
@@ -9176,7 +9173,6 @@ impl AppState {
             return;
         }
 
-        // Expand `paseo-alias` slash command if present!
         if self.use_builtin_aliases()
             && !text.is_empty()
             && let Some(expanded) = expand_draft_alias(&self.aliases.aliases, &text)
@@ -9506,7 +9502,7 @@ impl AppState {
         request_id: &str,
         answer: PermissionAnswer,
     ) {
-        // Optimistically dismiss permission card on the exact click frame.
+        // Dismiss the permission card in the frame of the click, before the daemon answers.
         let before_agent = self.agent_status(agent_id);
         let ws_id = self
             .agents
@@ -9559,7 +9555,6 @@ impl AppState {
         }
     }
 
-    /// Turns YOLO mode off.
     pub fn disable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
         self.vibe.brought_yolo = false;
@@ -9736,7 +9731,6 @@ impl AppState {
         }
     }
 
-    /// Toggles Vibe Mode on or off.
     pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             self.exit_vibe_mode(ctx);
@@ -11879,7 +11873,7 @@ mod tests {
 
         state.selected_workspace_id = Some("wa".into());
         state.sync_explorer_for_selected();
-        // Restored immediately from LRU cache without flashing an empty loading state!
+        // Restored from the LRU cache, without an empty loading state.
         assert_eq!(state.explorer.diff_files.len(), 2);
         assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
     }

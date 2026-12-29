@@ -880,7 +880,7 @@ fn flatten_hunk_lines(
     }
 }
 
-/// Skip token-level highlights on minified/huge lines to keep visible rendering instant.
+/// Longer lines, such as minified code, get no word highlights, to keep rendering fast.
 const MAX_WORD_DIFF_BYTES: usize = 4_096;
 
 /// Fast O(N) linear common-prefix / common-suffix word-level diff highlighter.
@@ -912,7 +912,7 @@ pub fn compute_word_diff(old: &str, new: &str) -> (Option<WordHighlight>, Option
     while word_prefix > 0 && is_word_byte(ob[word_prefix - 1]) {
         word_prefix -= 1;
     }
-    // Only snap back if we didn't discard the entire shared prefix when there is a meaningful prefix.
+    // Keep a shared prefix of 4 bytes or more that snapping back would discard entirely.
     if word_prefix < prefix && (word_prefix > 0 || prefix < 4) {
         prefix = word_prefix;
     }
@@ -933,7 +933,7 @@ pub fn compute_word_diff(old: &str, new: &str) -> (Option<WordHighlight>, Option
     old_end = ceil_char_boundary(old, old_end);
     new_end = ceil_char_boundary(new, new_end);
 
-    // Snap suffix forward to end of current word so whole changed tokens glow.
+    // Snap suffix forward to the end of the current word, so that whole tokens are highlighted.
     while old_end < ob.len() && is_word_byte(ob[old_end]) {
         old_end += 1;
     }
@@ -941,7 +941,7 @@ pub fn compute_word_diff(old: &str, new: &str) -> (Option<WordHighlight>, Option
         new_end += 1;
     }
 
-    // If the two lines share neither prefix nor suffix, skip word-level glow (whole line differs).
+    // Lines that share neither prefix nor suffix get no word highlight: the whole line differs.
     let shared_prefix = prefix > 0;
     let shared_suffix = old_end < ob.len() && new_end < nb.len();
     if !shared_prefix && !shared_suffix {
@@ -1737,7 +1737,7 @@ impl DiffTreeCache {
 }
 
 // ---------------------------------------------------------------------------
-// Per-Id Explorer UI State (zero AppState breakage, zero per-frame clones)
+// Explorer UI state per ID
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]

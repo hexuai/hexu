@@ -1,6 +1,5 @@
-//! A theme change that blooms outward from the pointer like a 2D aperture. The new theme is live
-//! immediately while the previous frame lingers around the expanding viewport, edged by an accent
-//! light veil.
+//! A theme change that opens outward from the pointer. The new theme is live at once; the previous
+//! frame stays around the growing opening, edged by a veil of accent light.
 
 use crate::motion;
 use crate::render_cache::picture;

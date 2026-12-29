@@ -1,8 +1,7 @@
-//! Single shared GPU sprite atlas for all embedded UI and file-type SVG icons.
+//! One GPU sprite atlas for all embedded UI and file-type SVG icons.
 //!
-//! Packing every rasterized icon into one `egui::TextureHandle` collapses dozens of
-//! per-icon `TextureId` switches into a single batched texture, cutting both CPU
-//! tessellation splits and GPU draw calls.
+//! With every rasterized icon in one `egui::TextureHandle`, icons need no `TextureId` switches of
+//! their own, which would split tessellation and add GPU draw calls.
 
 use crate::icons::{BrandIcon, FileIcon, Icon, darken_pale};
 use crate::ui::widgets::FxBuildHasher;

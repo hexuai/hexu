@@ -63,8 +63,8 @@ pub fn lower_worker_thread_priority() {
 }
 
 /// Resets an interactive I/O thread (WebSocket client, conversation cache) out of real-time
-/// scheduling so it never preempts the UI thread, while keeping normal/slightly elevated CFS
-/// and I/O priority so it is not starved behind `nice 0` workloads during system thrashing.
+/// scheduling, so that it never preempts the UI thread, but keeps normal or slightly elevated CFS
+/// and I/O priority, so that `nice 0` workloads do not starve it during system thrashing.
 pub fn boost_io_thread_priority() {
     #[cfg(target_os = "linux")]
     reset_to_sched_other();

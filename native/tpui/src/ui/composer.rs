@@ -2838,7 +2838,7 @@ fn show_text(
         let completions = Completions { agent_id: Some(agent_id), cwd: Some(cwd) };
         completions.take_keys(ui, state, id, |s| &mut s.composer_text);
     }
-    // Intercept send shortcut (Shift+Enter NEVER sends when Enter mode is active!)
+    // The send shortcut. Shift+Enter never sends while Enter mode is active.
     let send = is_focused.then(|| take_send_keys(ui, &state.config)).flatten();
     let stepped_history = handle_history_keys(ui, state, id, is_focused, agent_id);
     // Without text these keys have nothing to do here, so they scroll the conversation.
@@ -2899,8 +2899,7 @@ fn show_text(
     send
 }
 
-/// The round button that sends the message. `label` says what it does.
-/// Voice dictation toggle button seated next to the composer send disc.
+/// Voice dictation toggle button beside the send disc.
 pub fn dictation_disc(
     ui: &Ui,
     state: &AppState,
@@ -3066,6 +3065,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 }
 
+/// The round button that sends the message. `label` says what it does.
 pub fn send_disc(
     ui: &Ui,
     p: &Palette,

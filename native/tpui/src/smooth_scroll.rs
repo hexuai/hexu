@@ -663,7 +663,7 @@ mod tests {
         let ptr = pos2(400.0, 400.0);
         let mut t = 0.0;
 
-        // Large 12 pt deltas (which egui 0.38's WheelState would trap in unprocessed_wheel_delta!)
+        // Large 12 pt deltas (which egui 0.38's WheelState would trap in unprocessed_wheel_delta)
         // must move 1:1 immediately scaled by 2.5x = -30 pt per frame.
         for i in 0..6 {
             let phase = if i == 0 {

@@ -1487,8 +1487,7 @@ fn render_table(
                 Some((k, width)) if k == key => width,
                 _ => {
                     let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
-                    // Save the built job on `cell.cache` so the subsequent layout pass reuses it
-                    // without rebuilding the inline job twice.
+                    // Keep the built job on `cell.cache` for the layout pass.
                     if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
                         cell.cache.job = Some(Arc::new(job.clone()));
                         cell.cache.job_key = Some(key);

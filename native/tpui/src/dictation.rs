@@ -346,7 +346,7 @@ pub fn analyze_pcm16_frame(pcm: &[u8]) -> AudioFrame {
         sum_sq += s * s;
     }
     let raw_rms = (sum_sq / n as f32).sqrt();
-    // Perceptual lift so soft conversational speech produces rich visual motion
+    // Perceptual lift, so that soft speech moves the visualizer too
     let rms = (raw_rms * 5.2).powf(0.72).clamp(0.0, 1.0);
 
     let mut bands = [0.0f32; BAND_COUNT];
@@ -591,7 +591,7 @@ impl DictationController {
                     }
                 }
                 ListenMode::HandsFree => {
-                    // Tapping Space while hands-free armed toggles mute cleanly.
+                    // Space toggles mute while hands-free is armed.
                     self.mute()
                 }
             },
@@ -796,7 +796,7 @@ impl DictationController {
     pub fn ingest_frame(&mut self, frame: AudioFrame, connected: bool) -> Vec<DictationAction> {
         let mut actions = Vec::new();
 
-        // Fast attack, smooth release for vivid yet calm audio animation.
+        // Fast attack, smooth release.
         let alpha = if frame.rms > self.energy { 0.55 } else { 0.24 };
         self.energy += (frame.rms - self.energy) * alpha;
         for (dst, &src) in self.bands.iter_mut().zip(frame.bands.iter()) {
@@ -805,7 +805,7 @@ impl DictationController {
         }
 
         let frame_dt = FRAME_SAMPLES as f32 / SAMPLE_RATE;
-        // Speech threshold adapts gently above room noise floor.
+        // The speech threshold follows the noise floor of the room.
         let speech_start_thresh = (self.noise_floor * 2.5 + 0.095).clamp(0.11, 0.38) + self.playback * 0.5;
         let speech_keep_thresh = (self.noise_floor * 1.9 + 0.065).clamp(0.08, 0.28);
 

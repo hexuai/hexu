@@ -1,13 +1,13 @@
 //! Retained pre-tessellated frame renderer for `tpui`.
 //!
-//! When the UI layout and application state are unchanged between frames, this module:
-//! 1. Captures the settled frame's static `egui::Shape`s (excluding animated spinners,
-//!    shimmer text, and the FPS HUD), tessellates them once with `egui::Context::tessellate`,
-//!    exact-clips every triangle against its `clip_rect` on the CPU, and batches compatible
-//!    meshes using an AABB-safe painter's-order pass into a handful of `Arc<egui::Mesh>`es.
-//! 2. Replays those pre-tessellated meshes + live animated spinner/shimmer overlays +
-//!    interactive widget hit registrations in a few microseconds, keeping full `egui`
-//!    interactivity (including clicks without prior pointer movement) and exact visuals.
+//! While the layout and application state stay unchanged between frames, this module:
+//! 1. Captures the settled frame's static `egui::Shape`s (without animated spinners, shimmer text,
+//! and the FPS HUD), tessellates them once with `egui::Context::tessellate`, clips every triangle
+//! exactly against its `clip_rect` on the CPU, and batches compatible meshes in an AABB-safe
+//! painter's-order pass into a few `Arc<egui::Mesh>`es.
+//! 2. Replays those meshes, live spinner and shimmer overlays, and widget hit registrations in a
+//! few microseconds, with exact visuals and full `egui` interactivity, including clicks without
+//! prior pointer movement.
 
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::state::{ActiveView, AppState, ConnectionState, TimelineRowKind};
@@ -147,8 +147,8 @@ fn take_recording() -> Option<FrameRecorder> {
     RECORDER.with(|r| r.borrow_mut().take())
 }
 
-/// Records an animated spinner arc painted at `shape_idx` so the static baker skips it and
-/// replays the live rotating arc dynamically on cached frames.
+/// Records an animated spinner arc painted at `shape_idx`, which the static baker skips and cached
+/// frames replay live.
 #[inline]
 pub fn record_spinner_arc(
     painter: &egui::Painter,
@@ -173,8 +173,8 @@ pub fn record_spinner_arc(
     });
 }
 
-/// Records an animated shimmer text painted at `shape_idx` so the static baker skips it and
-/// replays the live sweeping highlight dynamically on cached frames.
+/// Records an animated shimmer text painted at `shape_idx`, which the static baker skips and cached
+/// frames replay live.
 #[inline]
 pub fn record_shimmer_text(
     painter: &egui::Painter,
@@ -219,8 +219,8 @@ pub fn record_composer_light(
     });
 }
 
-/// Marks the current frame as having an un-separable continuous animation (e.g. pulsing label)
-/// so the frame will not be baked while that animation is visible.
+/// Marks the frame as having a continuous animation that cannot be separated (e.g. a pulsing
+/// label), so that it is not baked while that shows.
 #[inline]
 pub fn mark_dynamic_animation() {
     crate::pane::stays_live();
@@ -237,8 +237,8 @@ pub fn mark_unbaked() {
     });
 }
 
-/// Records an interactive clickable/focusable widget so cached frames keep `egui`'s
-/// `prev_pass.widgets` populated for instant clicks (even without a prior pointer move).
+/// Records a clickable or focusable widget, so that cached frames keep `egui`'s `prev_pass.widgets`
+/// filled for clicks without a prior pointer move.
 #[inline]
 pub fn record_widget(resp: &Response) {
     if !(resp.sense.senses_click() || resp.sense.senses_drag() || resp.sense.is_focusable()) {
@@ -271,8 +271,8 @@ pub fn record_tooltip_rect(rect: Rect) {
     });
 }
 
-/// Records an interactive scrubbable region (e.g. a live telemetry graph) so pointer movement
-/// inside it invalidates retained replay immediately for smooth cursor tracking.
+/// Records a scrubbable region (e.g. a live telemetry graph), in which pointer movement invalidates
+/// retained replay immediately.
 #[inline]
 pub fn record_scrub_rect(rect: Rect) {
     crate::pane::scrub(rect);
@@ -379,9 +379,9 @@ pub(crate) fn clip_mesh_to_rect(src: &Mesh, clip: Rect) -> (Mesh, Rect) {
     out.indices.reserve(src.indices.len());
     let mut out_bounds = Rect::NOTHING;
 
-    // Preserve shared vertex indices for triangles strictly inside `clip` so indexed meshes
-    // (quads, rounded rects, glyph runs) keep their compact ~1/3 vertex count instead of
-    // duplicating 3 vertices per triangle.
+    // Keep shared vertex indices for triangles strictly inside `clip`, so that indexed meshes
+    // (quads, rounded rects, glyph runs) keep about 1/3 of the vertices that separate triangles
+    // would need.
     let mut remap = vec![u32::MAX; src.vertices.len()];
 
     let mut buf_a = [Vertex::untextured(Pos2::ZERO, Color32::TRANSPARENT); 8];
@@ -485,9 +485,8 @@ pub(crate) fn clip_mesh_to_rect(src: &Mesh, clip: Rect) -> (Mesh, Rect) {
     (out, out_bounds)
 }
 
-/// Merges CPU-clipped primitives into the fewest possible `Arc<Mesh>` draw batches while
-/// strictly preserving painter's Z-order whenever fine-grained sub-AABBs of different textures
-/// intersect.
+/// Merges CPU-clipped primitives into the fewest `Arc<Mesh>` draw batches, keeping painter's
+/// Z-order where sub-AABBs of different textures intersect.
 fn batch_primitives(prims: Vec<ClippedPrimitive>, screen: Rect) -> Vec<(Rect, Shape)> {
     struct Batch {
         tex: TextureId,
@@ -530,8 +529,8 @@ fn batch_primitives(prims: Vec<ClippedPrimitive>, screen: Rect) -> Vec<(Rect, Sh
         }
         let tex = clipped.texture_id;
 
-        // Split into tight per-quad / per-triangle AABBs (only runs once at bake time) so hollow
-        // borders and card-edge masks never falsely collide with interior icons.
+        // Split into tight AABBs per quad or triangle (once, at bake time), so that hollow borders
+        // and card-edge masks do not collide with the icons inside them.
         sub_rects.clear();
         if tex != TextureId::default() && clipped.vertices.len() % 4 == 0 {
             for quad in clipped.vertices.chunks_exact(4) {
@@ -613,8 +612,8 @@ const SPINNER_STEPS: usize = 16;
 const STEP_COS: f32 = 0.992_114_7;
 const STEP_SIN: f32 = 0.125_333_23;
 
-/// Precomputes the 17 unit-circle directions for the shared spinner clock once per frame using a
-/// single trig lookup plus 16 rotation FMAs.
+/// The 17 unit-circle directions for the shared spinner clock, computed once per frame with one
+/// trig lookup and 16 rotation FMAs.
 #[inline]
 fn spinner_dirs(anim_time: f64) -> [Vec2; SPINNER_STEPS + 1] {
     let start = (anim_time * 1.1 * f64::from(TAU)) as f32;
@@ -685,8 +684,7 @@ fn build_spinner_group_mesh(slots: &[SpinnerSlot], anim_time: f64, feather: f32)
     mesh
 }
 
-/// Updates ONLY vertex positions in place for all spinners in `slots` (zero allocations,
-/// zero index/color/UV writes).
+/// Updates only the vertex positions of the spinners in `slots`, in place and without allocations.
 #[inline]
 fn update_spinner_positions_in_place(
     mesh: &mut Mesh,
@@ -715,8 +713,8 @@ fn update_spinner_positions_in_place(
     }
 }
 
-/// Precomputes a 257-entry smoothstep color table once at bake time so per-frame shimmer updates
-/// avoid `Color32::lerp_to_gamma` and `roundf`.
+/// Builds a 257-entry smoothstep color table at bake time, so that shimmer updates avoid
+/// `Color32::lerp_to_gamma` and `roundf`.
 fn build_shimmer_lut(base: Color32, bright: Color32) -> Box<[Color32; 257]> {
     let mut lut = Box::new([base; 257]);
     for (i, slot) in lut.iter_mut().enumerate() {
@@ -727,7 +725,7 @@ fn build_shimmer_lut(base: Color32, bright: Color32) -> Box<[Color32; 257]> {
     lut
 }
 
-/// Updates ONLY vertex colors in place for a pre-tessellated shimmer text mesh using its LUT.
+/// Updates only the vertex colors of a shimmer text mesh, in place, from its LUT.
 #[inline]
 fn update_shimmer_colors_in_place(
     mesh: &mut Mesh,
@@ -778,8 +776,8 @@ struct BakedFrame {
     last_move_time: f64,
 }
 
-/// Zero-copy retained primitive buffer for direct `render_frame` execution (bypassing
-/// `egui::Context::run_ui` + `ctx.tessellate` vertex copies on steady-state frames).
+/// Retained primitives for `render_frame`, which bypass `egui::Context::run_ui` and the vertex
+/// copies of `ctx.tessellate` on steady-state frames.
 struct RetainedPrimitives {
     key: u64,
     screen_rect: Rect,
@@ -1436,16 +1434,16 @@ pub fn try_replay(
         return None;
     }
 
-    // Order-independent hash of ALL interactive rects containing `pointer_pos` so entering
-    // or leaving any nested/overlapping button, row, handle, or HUD invalidates immediately.
+    // Order-independent hash of all interactive rects containing `pointer_pos`, so that entering or
+    // leaving any nested or overlapping one invalidates immediately.
     let hover_hash = hover_targets_hash(&baked.hover_targets, snap.pointer_pos);
     if hover_hash != baked.last_hover_hash {
         state.render_cache.baked = None;
         state.render_cache.settled_key = None;
         return None;
     }
-    // Track pointer rest time: moving pointer cannot trigger tooltips; resting over a
-    // tooltip-bearing widget invalidates before egui's tooltip delay so tooltips open on time.
+    // A moving pointer cannot trigger tooltips. Resting over a widget with a tooltip invalidates
+    // before egui's tooltip delay, so that the tooltip opens on time.
     if snap.pointer_pos != baked.last_pointer_pos {
         if snap
             .pointer_pos
@@ -1492,8 +1490,8 @@ pub fn try_replay(
         None
     };
 
-    // --- CACHE HIT! ---
-    // 1. Disable redundant vertex-scan culling in epaint (our baked meshes are already exact-clipped).
+    // Cache hit.
+    // 1. Disable vertex-scan culling in epaint: the baked meshes are already exact-clipped.
     if !state.render_cache.replayed_last {
         ctx.tessellation_options_mut(|o| o.coarse_tessellation_culling = false);
         state.render_cache.replayed_last = true;
@@ -1508,18 +1506,18 @@ pub fn try_replay(
         ctx.set_cursor_icon(cursor_icon);
     }
 
-    // 2. Register only the single clickable widget under the current pointer (if any) so
-    //    resting clicks/right-clicks hit natively at O(1) cost; teleported clicks without
-    //    prior PointerMoved are bridged cleanly in `prepare_full_frame`.
+    // 2. Register only the clickable widget under the pointer (if any), so that clicks and
+    // right-clicks hit at O(1) cost. `prepare_full_frame` bridges clicks without a prior
+    // PointerMoved.
     if let Some(pos) = snap.pointer_pos
         && let Some(w) = baked.click_widgets.iter().rev().find(|w| w.rect.contains(pos))
     {
         let _ = ui.interact(w.rect, w.id, w.sense);
     }
 
-    // 3. Update pre-allocated spinner and shimmer meshes IN PLACE (Arc::make_mut has strong_count
-    //    == 1 once the previous frame's shapes were consumed, so zero heap allocations!) and emit
-    //    static + dynamic + HUD meshes in ONE `ctx.graphics_mut` lock.
+    // 3. Update the spinner and shimmer meshes in place (`Arc::make_mut` does not allocate, as the
+    // previous frame's shapes were consumed and strong_count is 1) and emit static, dynamic and HUD
+    // meshes in one `ctx.graphics_mut` lock.
     let feather = 1.0 / baked.ppp.max(1.0);
     if !baked.spinner_groups.is_empty() {
         let dirs = spinner_dirs(anim_time);
@@ -1560,8 +1558,8 @@ pub fn try_replay(
     Some(has_any_running)
 }
 
-/// Restores `coarse_tessellation_culling = true` when running a full uncached frame,
-/// and bridges clicks that arrive immediately after a replayed frame without a prior PointerMoved.
+/// Restores `coarse_tessellation_culling = true` for a full uncached frame, and bridges clicks that
+/// arrive right after a replayed frame without a prior PointerMoved.
 pub fn prepare_full_frame(ctx: &egui::Context, state: &mut AppState, snap: FrameInputSnapshot) {
     let was_replayed = state.render_cache.replayed_last;
     if was_replayed {
@@ -1647,7 +1645,7 @@ pub fn finish_full_frame(
     });
 
     let Some(rec) = recording else {
-        // First settled frame with this key: mark settled so the NEXT identical frame records & bakes.
+        // First settled frame with this key: the next identical frame records and bakes.
         state.render_cache.settled_key = Some((key, shape_count));
         return;
     };
@@ -1702,14 +1700,14 @@ pub fn finish_full_frame(
         return;
     }
 
-    // Pre-tessellate static shapes ONCE via egui's exact tessellator!
+    // Tessellate the static shapes once with egui's exact tessellator.
     let prims = ctx.tessellate(static_shapes, ppp);
     let static_meshes = batch_primitives(prims, screen_rect);
     if static_meshes.is_empty() {
         return;
     }
 
-    // Pre-tessellate shimmer text slots ONCE so cached frames only recolor their vertices.
+    // Tessellate the shimmer texts once, so that cached frames only recolor their vertices.
     let mut shimmers = Vec::with_capacity(rec.shimmers.len());
     for sh in rec.shimmers {
         let shape = Shape::Text(egui::epaint::TextShape::new(sh.pos, sh.galley, sh.base));
@@ -1793,7 +1791,8 @@ pub fn finish_full_frame(
     }
     let mut tooltip_targets = rec.tooltip_rects;
     let scrub_targets = rec.scrub_rects;
-    // Always include the bottom-right HUD corner so hovering the FPS counter immediately opens its popup.
+    // Always include the bottom-right HUD corner, so that hovering the FPS counter opens its popup
+    // immediately.
     if state.frame_stats.show_hud {
         let hud_zone = Rect::from_min_max(
             Pos2::new(screen_rect.right() - 220.0, screen_rect.bottom() - 40.0),
@@ -1803,8 +1802,8 @@ pub fn finish_full_frame(
         tooltip_targets.push(hud_zone);
     }
 
-    // Do not bake while the pointer is resting over a tooltip-bearing widget so tooltips always
-    // appear at egui's exact hover delay.
+    // Do not bake while the pointer rests over a widget with a tooltip, so that the tooltip opens
+    // at egui's exact hover delay.
     if pointer_pos.is_some_and(|pos| tooltip_targets.iter().any(|r| r.contains(pos))) {
         return;
     }
@@ -1851,10 +1850,9 @@ pub fn picture(ctx: &egui::Context, screen: Rect) -> Vec<(Rect, Shape)> {
 
 /// Renders one complete frame (`layout + paint + tessellate`) into GPU-ready `&[ClippedPrimitive]`.
 ///
-/// On steady-state frames (when `TPUI_REPLAY` is enabled and no input/state/hover change requires
-/// immediate-mode layout), bypasses `egui::Context::run_ui` and `ctx.tessellate` vertex copies:
-/// static scene meshes stay untouched in place (O(1), zero copy) while live animated spinners,
-/// shimmer text, and the FPS HUD update in place.
+/// When `TPUI_REPLAY` is enabled and no input, state or hover change requires layout, it bypasses
+/// `egui::Context::run_ui` and the vertex copies of `ctx.tessellate`: static meshes stay in place
+/// (O(1), zero copy) while spinners, shimmer text, and the FPS HUD update in place.
 pub fn render_frame<'a>(
     ctx: &egui::Context,
     raw_input: egui::RawInput,
@@ -1872,8 +1870,8 @@ pub fn render_frame<'a>(
         };
     }
 
-    // Full immediate-mode path: run `egui` + `tessellate`, then materialize zero-copy retained
-    // primitives if a fresh bake just completed.
+    // Full path: run `egui` and `tessellate`, then materialize retained primitives if a fresh bake
+    // just completed.
     let mut out = ctx.run_ui(raw_input, |ui| crate::ui::render_app(ui, state));
     let shapes = std::mem::take(&mut out.shapes);
     let prims = ctx.tessellate(shapes, out.pixels_per_point);
@@ -1896,8 +1894,8 @@ pub fn render_frame<'a>(
     }
 }
 
-/// Zero-lock, zero-allocation fast path for `render_frame`. Mutates spinner, shimmer, and HUD
-/// primitives in place while keeping static scene meshes completely untouched.
+/// Fast path of `render_frame` without locks or allocations: changes spinner, shimmer, and HUD
+/// primitives in place and leaves static meshes untouched.
 fn try_retained_frame_in_place(
     ctx: &egui::Context,
     raw_input: &egui::RawInput,
@@ -2027,7 +2025,7 @@ fn try_retained_frame_in_place(
         return false;
     }
 
-    // 4. In-place live dynamic updates (zero allocations, zero static mesh copies!).
+    // 4. Update the live parts in place, without allocations or static mesh copies.
     let feather = 1.0 / ret.ppp.max(1.0);
     if !ret.spinner_slots.is_empty() {
         let dirs = spinner_dirs(anim_time);
@@ -2269,7 +2267,8 @@ mod tests {
         };
         let t0 = TextureId::Managed(0);
         let t1 = TextureId::Managed(1);
-        // Two non-overlapping rects of t0 separated by a non-overlapping icon of t1 -> merge into 2 batches!
+        // Two non-overlapping rects of t0 separated by a non-overlapping icon of t1 -> merge into 2
+        // batches.
         let prims = vec![
             make_rect(Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(50.0, 50.0)), t0),
             make_rect(Rect::from_min_max(Pos2::new(60.0, 0.0), Pos2::new(80.0, 20.0)), t1),
@@ -2278,7 +2277,7 @@ mod tests {
         let merged = batch_primitives(prims, screen);
         assert_eq!(merged.len(), 2, "non-overlapping batches should merge to 2 draw calls");
 
-        // Overlapping rect of t0 on top of t1 -> MUST NOT reorder (3 batches)!
+        // Overlapping rect of t0 on top of t1 -> MUST NOT reorder (3 batches).
         let prims_overlap = vec![
             make_rect(Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 100.0)), t0),
             make_rect(Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(40.0, 40.0)), t1),

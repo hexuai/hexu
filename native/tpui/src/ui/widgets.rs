@@ -188,8 +188,8 @@ fn frame_ppp_and_ctx_uid(ctx: &egui::Context) -> (f32, u64) {
     (f32::from_bits(ppp_bits), ctx_uid)
 }
 
-/// Paints an icon on whole pixels. Even sizes stay sharp inside even-sized controls.
-/// Packs icons into a single shared GPU sprite atlas so all icons batch into one `TextureId`.
+/// Paints an icon on whole pixels. Even sizes stay sharp inside even-sized controls. All icons
+/// share one GPU sprite atlas, so they batch into one `TextureId`.
 pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
@@ -2291,8 +2291,8 @@ pub fn muted(p: &Palette, text: impl Into<String>) -> RichText {
         .color(p.foreground_muted)
 }
 
-/// Fast thread-local galley cache so steady-state frames do zero font shaping and zero
-/// `String` / `LayoutJob` heap allocations for repeated UI labels, sidebar rows, and tool headers.
+/// Key of the thread-local galley cache, with which steady-state frames shape no fonts and allocate
+/// no `String` or `LayoutJob` for repeated labels, sidebar rows and tool headers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct UiGalleyKey {
     /// 0 = truncated single-line, 1 = wrapped, 2 = no-wrap
@@ -2532,9 +2532,8 @@ pub fn message_editor(
     let under_caret = ui.painter().add(egui::Shape::Noop);
     let color = p.foreground;
     let (ppp_bits, atlas_resets) = frame_render_metrics(ui.ctx());
-    // Cache the last shaped editor galley per widget id: `TextEdit::multiline` invokes the
-    // layouter twice per edited frame (pre-edit with last frame's unchanged text, then post-edit),
-    // so a 1-entry cache eliminates the redundant pre-edit clone & shape pass.
+    // `TextEdit::multiline` calls the layouter twice per edited frame, first with the unchanged
+    // text of the last frame. Keeping the last galley, by widget id, saves that clone and shaping.
     type EditorGalleyEntry = (egui::Id, String, u32, Color32, u32, u32, u32, Arc<egui::Galley>);
     thread_local! {
         static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<EditorGalleyEntry>> =

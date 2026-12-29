@@ -1,8 +1,7 @@
 # TPUI Performance: Frame Budgets, Scaling, and Flamegraphs
 
-This document summarizes the empirical performance methodology, whole-frame measurements,
-multi-decade scaling curves, and differential CPU flamegraphs for the native Rust desktop client
-(`native/tpui`). Full chronological logs and raw measurements live in
+Methodology, whole-frame measurements, multi-decade scaling curves, and differential CPU flamegraphs
+for the native Rust desktop client (`native/tpui`). Chronological logs and raw measurements are in
 [docs/performance.md](performance.md), [docs/picker-performance.md](picker-performance.md), and the
 JSON/HTML sidecars linked below.
 
