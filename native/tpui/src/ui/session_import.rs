@@ -1,6 +1,6 @@
 //! Lists the sessions that agent CLIs kept on the daemon's host, to go on with them in Paseo.
 
-use crate::icons::{BrandIcon, Icon};
+use crate::icons::Icon;
 use crate::session_import::{Job, Session, SessionImport};
 use crate::state::{ActiveView, AppState, ConnectionState, plural, provider_name, provider_name_cow, relative_time};
 use crate::theme::{Palette, ui_font, ui_row};
@@ -9,8 +9,8 @@ use crate::ui::settings::open_agents_section;
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, cached_no_wrap_galley, checkbox, empty_state,
-    icon_line, key_hints, lines_tooltip, muted, notice, page, page_header, paint_brand_icon,
-    paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_spinner,
+    icon_line, key_hints, lines_tooltip, muted, notice, page, page_header,
+    paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_provider, paint_spinner,
     paint_path, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, truncated_galley,
 };
 use egui::{
@@ -347,13 +347,6 @@ fn chip(ui: &mut Ui, p: &Palette, provider: Option<&str>, name: &str, count: usi
         WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), is_chosen, format!("{name}, {}", plural(count, "session")))
     });
     response.clicked()
-}
-
-fn paint_provider(ui: &Ui, p: &Palette, provider: &str, center: Pos2, size: f32) {
-    match BrandIcon::for_provider(provider) {
-        Some(brand) => paint_brand_icon(ui, brand, center, size),
-        None => paint_icon(ui, Icon::for_provider(provider), center, size, p.foreground_muted),
-    }
 }
 
 /// Names the providers that could not be read.

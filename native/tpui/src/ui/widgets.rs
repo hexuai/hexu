@@ -347,6 +347,14 @@ pub fn paint_brand_icon(ui: &Ui, icon: BrandIcon, center: Pos2, size: f32) {
     icon.image_on(dark, size).paint_at(ui, rect);
 }
 
+/// Paints the brand mark of a provider, or its icon if it has none.
+pub fn paint_provider(ui: &Ui, p: &Palette, provider: &str, center: Pos2, size: f32) {
+    match BrandIcon::for_provider(provider) {
+        Some(brand) => paint_brand_icon(ui, brand, center, size),
+        None => paint_icon(ui, Icon::for_provider(provider), center, size, p.foreground_muted),
+    }
+}
+
 /// Paints a project's image, or its initial on its identity colour.
 pub fn paint_project_icon(
     ui: &Ui,
