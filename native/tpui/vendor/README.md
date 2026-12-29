@@ -7,6 +7,9 @@
   pace continuous repaint delays without replacing `eframe`'s callback.
 - `epaint` keeps the plan that `harfrust` shapes a script in a face with, up to 32 for a face. It made one
   for each text, a third of what a new text costs. Its glyph atlas starts 128 pixels high instead of 32.
+- `epaint` keeps the auto-hinter's measurements of a font at up to 8 locations for all sizes; it measured again at
+  each change of size. It also keeps up to 256 hinted outlines of a font, because a glyph is mostly drawn at more
+  than one position within a pixel. The outlines are the same.
 - `egui` records what a kept panel asked about the pointer while it was painted
   ([`PointerReads`](egui/src/pointer_reads.rs)): widgets, areas and cursors. `pane.rs` paints the panel again
   only when one of these answers changes.
