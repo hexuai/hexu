@@ -5,7 +5,7 @@
 //! end of a frame. A pen is one step off the grey it stands for, so a line that is not turned into
 //! a bevel still has the right colour.
 
-use crate::icons::{FileIcon, Icon};
+use crate::icons::{BrandIcon, FileIcon, Icon};
 use egui::emath::GuiRounding as _;
 use egui::epaint::RectShape;
 use egui::layers::ShapeIdx;
@@ -1108,6 +1108,26 @@ pub const fn drawing(icon: Icon) -> Drawing {
 
 /// The icon for a file, by what the file holds.
 pub const fn file_drawing(icon: FileIcon) -> Win2kIcon {
+/// The mark of a provider or model.
+pub const fn brand_drawing(brand: BrandIcon) -> Win2kIcon {
+    match brand {
+        BrandIcon::Antigravity => Win2kIcon::BrandAntigravity,
+        BrandIcon::Claude => Win2kIcon::BrandClaude,
+        BrandIcon::Cursor => Win2kIcon::BrandCursor,
+        BrandIcon::Copilot => Win2kIcon::BrandCopilot,
+        BrandIcon::Gemini => Win2kIcon::BrandGemini,
+        BrandIcon::Grok => Win2kIcon::BrandGrok,
+        BrandIcon::Microagent => Win2kIcon::BrandMicroagent,
+        BrandIcon::Mistral => Win2kIcon::BrandMistral,
+        BrandIcon::Muse => Win2kIcon::BrandMuse,
+        BrandIcon::OpenAi => Win2kIcon::BrandOpenAi,
+        BrandIcon::OpenCode => Win2kIcon::BrandOpenCode,
+        BrandIcon::Pi => Win2kIcon::BrandPi,
+        BrandIcon::Qwen => Win2kIcon::BrandQwen,
+        BrandIcon::Zai => Win2kIcon::BrandZai,
+    }
+}
+
     match icon {
         FileIcon::Console | FileIcon::Makefile => Win2kIcon::FileBatch,
         FileIcon::Css | FileIcon::Html | FileIcon::Less | FileIcon::Sass | FileIcon::Svelte | FileIcon::Vue => {

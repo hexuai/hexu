@@ -328,6 +328,9 @@ pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
 
 /// Paints a provider or model brand mark in its own colours, darkened on light themes.
 pub fn paint_brand_icon(ui: &Ui, icon: BrandIcon, center: Pos2, size: f32) {
+    if win2k::is_active() {
+        return paint_win2k_icon(ui.painter(), win2k::brand_drawing(icon), center, size, 255);
+    }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
     let rect = snapped_square_ppp(ppp, center, size);
