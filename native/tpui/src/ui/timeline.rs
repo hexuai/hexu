@@ -4094,7 +4094,19 @@ fn show_permission(
                 None => (Icon::ShieldQuestionMark, short_title(request)),
             };
             let font = ui_font(Weight::SemiBold, 14.0);
-            let galley = wrapped_galley(ui, &title, font, p.foreground, width - 24.0);
+            let galley = if request.plan().is_some() {
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = (width - 24.0).max(1.0);
+                job.append(&title, 0.0, egui::TextFormat::simple(font, p.foreground));
+                job.append(
+                    " · Waiting for approval",
+                    0.0,
+                    egui::TextFormat::simple(ui_font(Weight::Regular, 13.0), p.foreground_muted),
+                );
+                ui.painter().layout_job(job)
+            } else {
+                wrapped_galley(ui, &title, font, p.foreground, width - 24.0)
+            };
             let first_row = galley.rows.first().map_or(20.0, |row| row.size.y);
             let size = Vec2::new(width, galley.size().y);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
