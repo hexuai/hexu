@@ -125,8 +125,6 @@ def check_install(tp: str) -> None:
     server.shutdown()
 
 
-
-
 def check_transcribe(folder: Path, run) -> None:
     """A release's transcribe.json makes tp fetch that library, only with its checksum, and do without it."""
     library = folder / "upstream" / "libtranscribe.so"

@@ -52,19 +52,13 @@ jobs:
             zig: x86_64-linux
             zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
             rust_targets: x86_64-unknown-linux-gnu
-          - host: macos
-            label: macOS
-            runner: macos-15
-            zig: aarch64-macos
-            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
-            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
           - host: windows-x64
             label: Windows x64
             runner: windows-2022
             zig: x86_64-windows
             zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
             rust_targets: x86_64-pc-windows-msvc
-    steps:
+    steps: &tpui_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
@@ -244,6 +238,24 @@ jobs:
           path: ${{ runner.temp }}/tpui*.png
           if-no-files-found: ignore
 
+  # Optional, as GitHub often has no Mac for hours: a release does not wait for the macOS jobs.
+  tpui-macos:
+    name: Package tpui for ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macos
+            label: macOS
+            runner: macos-15
+            zig: aarch64-macos
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+    steps: *tpui_steps
+
   build:
     if: ${{ !inputs.tpui_only }}
     name: Build and verify ${{ matrix.label }}
@@ -258,22 +270,12 @@ jobs:
             runner: ubuntu-24.04
             zig: x86_64-linux-0.17.1.tar.xz
             zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
-          - host: darwin-arm64
-            label: macOS arm64
-            runner: macos-15
-            zig: aarch64-macos-0.17.1.tar.xz
-            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
-          - host: darwin-x64
-            label: macOS x64
-            runner: macos-15-intel
-            zig: x86_64-macos-0.17.1.tar.xz
-            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
           - host: windows-x64
             label: Windows x64
             runner: windows-2022
             zig: x86_64-windows-0.17.1.zip
             zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           submodules: true
@@ -448,8 +450,12 @@ jobs:
               candidate=$(readlink -f "$prefix/bin/paseo")
             fi
             if [ "$HOST_NAME" = linux-x64 ]; then
-              # All but tpui, which loads the graphics driver, run without the system's libraries.
+              # All but tpui and paseo-transcribe, which load the graphics driver, run without the
+              # system's libraries.
+              newest=$(objdump -T "${candidate%/*}/paseo-transcribe" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+              printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
               for bin in "tp-$HOST_NAME" "$archive" "${candidate%/*}"/{paseo*,plugin-runtime/{porf,paseo-plugin-compiler}}; do
+                if [[ "$bin" == */paseo-transcribe ]]; then continue; fi
                 if readelf -lW "$bin" | grep INTERP; then
                   echo "$bin is not static" >&2
                   exit 1
@@ -531,6 +537,28 @@ jobs:
           path: benchmark-results
           if-no-files-found: error
 
+  build-macos:
+    if: ${{ !inputs.tpui_only }}
+    name: Build and verify ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: darwin-arm64
+            label: macOS arm64
+            runner: macos-15
+            zig: aarch64-macos-0.17.1.tar.xz
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+          - host: darwin-x64
+            label: macOS x64
+            runner: macos-15-intel
+            zig: x86_64-macos-0.17.1.tar.xz
+            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
+    steps: *build_steps
+
   publish:
     name: Publish GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -558,3 +586,35 @@ jobs:
           done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --generate-notes -- *
+
+  publish-macos:
+    name: Add the macOS files to the release
+    # `always`, as a job without a runner counts as cancelled. The files of the others are added.
+    if: ${{ always() && needs.publish.result == 'success' }}
+    needs: [publish, build-macos, tpui-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: porffor-*
+          merge-multiple: true
+          path: release
+      - name: Add verified assets
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(*darwin* *macos*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo '::warning::No macOS job passed, so the release has no files for macOS.'
+            exit 0
+          fi
+          for sum in *darwin*.sha256 *macos*.sha256; do
+            sha256sum --check "$sum"
+          done
+          # Some can be there already, from jobs that were done before the release.
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- "${files[@]}"

@@ -26,6 +26,9 @@ Leave generated files, third-party files and submodules alone.
   host. Launch a VM with `sortie run -d --keep --no-hold shell`, sync code with `sortie sync` or
   `--upload`, run builds and benchmarks via `sortie exec`, copy results back with `sortie cp` or
   `--download`, and remove the VM with `sortie rm` (or `--rm` / `--ttl`).
+- The macOS jobs of CI are optional, as GitHub often has no Mac for hours. Merge and release once Linux
+  and Windows pass. A new macOS job MUST have `continue-on-error: true`, and `publish` MUST NOT need it.
+  Report macOS as unchecked until its job has passed.
 
 # Frame, hot path and cache rules (`native/tpui`)
 
