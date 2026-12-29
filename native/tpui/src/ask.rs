@@ -21,6 +21,8 @@ pub enum CommandTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    PluginRegistry,
+    InstallPlugin(String),
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.
@@ -55,6 +57,8 @@ pub enum Ask {
 impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
+            Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
+            Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
             Self::Queue { agent_id } => json!({
                 "type": "agent.queue.sync.request",
                 "args": { "agentId": agent_id },
@@ -172,6 +176,13 @@ mod tests {
     fn sent(ask: &Ask) -> Value {
         let text = ask.message("r1");
         serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn plugin_registry_requests() {
+        assert_eq!(sent(&Ask::PluginRegistry), json!({"type":"plugin.registry.list.request","requestId":"r1"}));
+        assert_eq!(sent(&Ask::InstallPlugin("org/tool".into())),
+            json!({"type":"plugin.source.install.request","requestId":"r1","source":"org/tool"}));
     }
 
     #[test]

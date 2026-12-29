@@ -51,6 +51,14 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(tpui_ghostty)");
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
     println!("cargo:rerun-if-changed=../ghostty/tpui.c");
+    println!("cargo:rerun-if-changed=src/processes/macos_inspect.c");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        cc::Build::new()
+            .file("src/processes/macos_inspect.c")
+            .compile("tpui_macos_inspect");
+        println!("cargo:rustc-link-lib=framework=IOKit");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+    }
     let Some(prefix) = env::var_os("TPUI_GHOSTTY_PREFIX").map(PathBuf::from).or_else(built_here) else {
         println!("cargo:warning=no terminals in this build, since libghostty-vt is missing: run `make tpui-ghostty`");
         return;

@@ -1,0 +1,50 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  launchProfiles,
+  listSessions,
+  readSavedLog,
+  startTerminal,
+  workspaceChoices,
+} from "./shared/contracts";
+import {
+  loadProfiles,
+  loadSavedLog,
+  loadSessions,
+  openSortieTerminal,
+  stopCommands,
+} from "./server/sortie";
+
+export default function contribute(server: PluginServerContext) {
+  server.handle(listSessions, loadSessions);
+  server.handle(readSavedLog, loadSavedLog);
+  server.handle(launchProfiles, loadProfiles);
+  server.handle(workspaceChoices, async ({ query }, { paseo }) => {
+    const result = await paseo.workspaces.list({
+      filter: { query: query.trim().slice(0, 120) },
+      page: { limit: 12 },
+    });
+    return {
+      workspaces: result.entries.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        project: entry.projectDisplayName ?? "",
+        branch: entry.branch ?? "",
+        git: entry.projectKind === "git",
+      })),
+      more: result.pageInfo.hasMore,
+    };
+  });
+  server.handle(startTerminal, (input, { paseo }) =>
+    openSortieTerminal(input, async (options) => {
+      const workspace = paseo.workspaces.ref(input.workspaceId);
+      if (
+        input.action === "launch" &&
+        (await workspace.refresh())?.projectKind !== "git"
+      ) {
+        throw new Error("Launch requires a Git workspace.");
+      }
+      return workspace.terminals.create(options);
+    })
+  );
+  return stopCommands;
+}

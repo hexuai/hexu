@@ -362,6 +362,16 @@ pub struct TimelinePage {
     pub has_older: bool,
 }
 
+impl TimelinePage {
+    /// Colours the code in it, so that the first frame that shows it does not have to.
+    pub fn prepare_code(&self) {
+        crate::markdown::prepare_code(self.entries.iter().rev().filter_map(|entry| match &entry.item {
+            TimelineItem::AssistantMessage { text, .. } | TimelineItem::Reasoning { text, .. } => Some(text.as_str()),
+            _ => None,
+        }));
+    }
+}
+
 /// An entry that arrived as the agent wrote it.
 #[derive(Clone, Debug)]
 pub struct LiveItem {
@@ -1382,11 +1392,21 @@ fn open_snapshot_cache_db() -> Option<rusqlite::Connection> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true).mode(0o600);
+        let _ = opts.open(&path);
+    }
     let conn = rusqlite::Connection::open(&path).ok()?;
     let _ = conn.busy_timeout(Duration::from_millis(50));
     let _ = conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
+         PRAGMA temp_store=MEMORY;
+         PRAGMA cache_size=-8192;
+         PRAGMA mmap_size=33554432;
          CREATE TABLE IF NOT EXISTS tp3_snapshots (
            url TEXT PRIMARY KEY,
            epoch TEXT NOT NULL,
@@ -1396,6 +1416,16 @@ fn open_snapshot_cache_db() -> Option<rusqlite::Connection> {
            workspaces_z BLOB NOT NULL
          );",
     );
+    Some(conn)
+}
+
+fn open_snapshot_cache_db_ro() -> Option<rusqlite::Connection> {
+    let path = snapshot_cache_db_path()?;
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(&path, flags).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(50));
+    crate::timeline_cache::configure_read_only_db(&conn, 8_192, true);
     Some(conn)
 }
 
@@ -1417,7 +1447,7 @@ fn inflate_bytes(z: &[u8]) -> Option<Vec<u8>> {
 fn load_sqlite_snapshot(
     url: &str,
 ) -> Option<(String, u64, Vec<CachedAgentRow>, Vec<CachedWorkspaceRow>)> {
-    let conn = open_snapshot_cache_db()?;
+    let conn = open_snapshot_cache_db_ro()?;
     let (epoch, seq, saved_at_ms, agents_z, ws_z): (String, i64, i64, Vec<u8>, Vec<u8>) = conn
         .query_row(
             "SELECT epoch, seq, saved_at_ms, agents_z, workspaces_z FROM tp3_snapshots WHERE url = ?1",
@@ -2296,6 +2326,13 @@ async fn run_client_loop(
                     }
                 }
 
+                for (_, ask) in requests.asks.drain() {
+                    if matches!(ask, Ask::PluginRegistry | Ask::InstallPlugin(_)) {
+                        emit(&event_tx, &egui_ctx, DaemonEvent::Answered {
+                            ask, output: Err(CONNECTION_DROPPED.into()),
+                        });
+                    }
+                }
                 for (_, (agent_id, _)) in requests.detaches.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
                         agent_id, result: Err(CONNECTION_DROPPED.into()),
@@ -2711,6 +2748,9 @@ fn emit_timeline_result(
     agent_id: String,
     result: Result<TimelinePage, String>,
 ) {
+    if let Ok(page) = &result {
+        page.prepare_code();
+    }
     let event = if let Some(request_id) = request_id.filter(|id| id.starts_with("arenaread-")) {
         DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result }
     } else {
@@ -4129,6 +4169,7 @@ fn handle_inbound_session_value(
                 end,
                 has_older: flag("hasOlder"),
             };
+            page.prepare_code();
             emit(
                 tx,
                 ctx,

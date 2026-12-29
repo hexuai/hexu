@@ -406,6 +406,13 @@ exact phrases, so tpui drops words such as "the one where" and searches for the 
 
 #### Importing sessions
 
+In the setup wizard, pick **Choose sessions** to open the list after **Finish**.
+**Start fresh** leaves your previous conversations in place. You can import them later.
+
+On Windows, run `tp start` from the PowerShell or MSYS shell where your agent command works.
+The daemon inherits that shell’s search path and provider settings. For MSYS installs, use a
+Windows executable or npm `.cmd` shim. Shell aliases and functions are local to the shell.
+
 **Tools → Import sessions** lists the conversations that Claude Code, Codex, OpenCode, Pi, Copilot and
 other agents kept on the daemon's host and Paseo does not have, latest first. Search them, or limit
 them to one agent or to the open workspace.
@@ -414,10 +421,14 @@ them to one agent or to the open workspace.
   is none, the daemon makes one.
 - Tick several to import them together. They come in one at a time, and **Stop** keeps the rest ticked.
 - With the keyboard: arrows choose, Space ticks, Enter imports.
+- Sessions that ran in `/tmp` and other temporary folders are left out until you tick **Temporary
+  folders**. `tpui` remembers the choice.
 - A session whose agent you archived is listed again, and importing it brings that agent back.
 
 The page is also behind **Import a session** on the New workspace page and in the palette. Turn it off
 in **Settings → Plugins**.
+
+![Sessions of Claude Code, Codex and OpenCode, two of them ticked](docs/tpui-import.png)
 
 #### Agents and changes
 
@@ -532,6 +543,10 @@ Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch 
 row there, choose **Plugin UI**, select **Turn on** to run compiled plugins, and compile the plugin
 if prompted.
 
+Open **Settings → Plugins → Browse** to search the connected daemon’s registry by name, author,
+or category. Select **Install**, review the source, then choose **Trust and install**. Plugins run
+with the daemon’s permissions.
+
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
 choose which UI the app shows, open the plugin's page, read its log, or restart or remove it.
@@ -610,12 +625,22 @@ text and change. In Full auto it still asks if the agent is not sure of the caus
 reproduced, a check failed, or the change touches build files. Pictures go only to the agent. TPUI cannot
 hide what is private in them.
 
+Claude Code works in a sandbox: its commands have no network, change only the folder of the bug, and see
+nothing else of your home folder except the programs for a build. No command can leave it. The agent
+asks you before it reaches a host or a file outside, also in YOLO mode, and in Full auto the answer is
+always no. This needs Paseo 0.21 or newer, and on Linux `bubblewrap` and `socat`. Rules in your own
+Claude settings that allow more still count. Codex and the other agents cannot be kept in a sandbox, so
+TPUI asks you before one of them begins, and then it has the permissions of its mode. **Sandbox** in the
+settings turns all of this off.
+
 Each crash has a Bug ID that stays the same when it happens again. TPUI does not ask about a crash that
 has an open pull request, or one that you ticked **Don’t ask again** for. The page lists what the steps
 need, such as Git, Rust and a signed-in [GitHub CLI](https://cli.github.com), with the commands to set
-them up. The daemon has to run on this computer. Crashes of the daemon are not covered, and a crash that
-ends the app is asked about at the next start. The agent has the permissions of its mode, and nothing else
-confines it. Turn Bug reports off in its settings or in **Settings → Plugins**.
+them up. The daemon has to run on this computer. A crash that ends the app is asked about at the next
+start. On Windows only panics are logged, not faults in native code. Crashes of the Paseo daemon are found
+in its log when TPUI connects again. They can go as far as an issue, and are not seen if the daemon keeps
+its log somewhere other than `daemon.log` in its folder. Turn Bug reports off in its settings or in
+**Settings → Plugins**.
 
 ![A fix that waits for approval, with its files and the text of the pull request](docs/tpui-bug-reports.png)
 
@@ -627,7 +652,7 @@ Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amb
 
 Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
 
-**Zen mode** shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
+**Zen mode** (Ctrl+Shift+H) shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on with the leaf at the top right, in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
 
 Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
 memory out of swap, so that switching stays fast while other programs need the memory. It stops doing

@@ -246,6 +246,10 @@ pub struct VoiceOutcome {
 
 /// Renders Settings → Voice and returns any daemon config patch or local model action.
 pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
+    show_controls(ui, p, voice, false)
+}
+
+pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dictation_only: bool) -> VoiceOutcome {
     let mut out = VoiceOutcome::default();
     let VoiceView {
         connected,
@@ -306,7 +310,7 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         let enabled_env = env_overrides.get("features.dictation.enabled");
         let hint = enabled_env
             .map(|v| format!("Set by {v}"))
-            .unwrap_or_else(|| "Transcribe speech from your microphone into prompts.".to_owned());
+            .unwrap_or_else(|| "Use the microphone to dictate prompts.".to_owned());
         setting_row(ui, p, "Enable dictation", &hint, |ui| {
             ui.add_enabled_ui(enabled_env.is_none(), |ui| {
                 if toggle_switch(ui, p, &mut features.dictation.enabled, "Enable dictation") {
@@ -425,6 +429,38 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
             },
         );
         section_gap(ui);
+        if dictation_only {
+            let selected = features.dictation.stt.model.as_deref().filter(|id| !id.is_empty());
+            if let Some(model) = models.models.iter().find(|m| {
+                m.kind == "stt" && selected.map_or(m.is_default, |id| id == m.id)
+            }) {
+                section_heading(ui, p, "Selected model", "More models are available in Settings → Voice.");
+                card(ui, p, |ui| {
+                    let detail = model.error.clone().unwrap_or_else(|| {
+                        format!("{} · {}", format_model_size(model.download_size_bytes), model.description)
+                    });
+                    setting_row(ui, p, &model.label, &detail, |ui| {
+                        if model.status == "installed" {
+                            badge(ui, p, Tone::Success, "Installed");
+                        } else if model.is_busy() {
+                            let progress = match (model.received_bytes, model.total_bytes) {
+                                (Some(n), Some(total)) if total > 0 && model.status == "downloading" => {
+                                    format!("Downloading {}%", (n.saturating_mul(100) / total).min(100))
+                                }
+                                _ => model.status.clone(),
+                            };
+                            badge(ui, p, Tone::Info, &progress);
+                        } else {
+                            let label = if model.status == "failed" { "Retry" } else { "Download" };
+                            if TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked() {
+                                out.action = Some(VoiceAction::DownloadModel(model.id.clone()));
+                            }
+                        }
+                    });
+                });
+                return out;
+            }
+        }
         let subtitle = model_env
             .map(|v| format!("Locked by {v}. sherpa-onnx runs on the CPU, transcribe.cpp on a GPU or CPU."))
             .unwrap_or_else(|| {
@@ -451,6 +487,10 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
                 })
             },
         );
+    }
+
+    if dictation_only {
+        return out;
     }
 
     // -----------------------------------------------------------------------
@@ -646,7 +686,7 @@ fn show_stt_provider_row(
     let provider_env = env_overrides.get(&format!("{site_path}.provider"));
     let hint = provider_env
         .map(|v| format!("Set by {v}"))
-        .unwrap_or_else(|| "Run models locally on the daemon or send audio to an OpenAI endpoint.".to_owned());
+        .unwrap_or_else(|| "Process audio on the daemon or send it to an OpenAI-compatible server.".to_owned());
     let title = if site_path.contains("dictation") {
         "Transcription provider"
     } else {
@@ -895,7 +935,7 @@ fn show_local_model_catalog(
                 ui,
                 p,
                 "Engine filter",
-                "Compare sherpa-onnx (ONNX) and transcribe.cpp (GGUF) models side by side.",
+                "Show models for sherpa-onnx (ONNX), transcribe.cpp (GGUF) or both.",
                 |ui| {
                     let choices = [
                         (RuntimeFilter::All, "All"),
@@ -1231,7 +1271,7 @@ fn show_openai_stt_fields(
     ui.add_space(12.0);
     field_label(ui, p, "API key");
     let key_placeholder = if stt.has_api_key && !draft.clear_api_key {
-        "Saved. A new key replaces it."
+        "Enter a new key to replace the saved one."
     } else if draft_custom {
         "Optional for custom servers"
     } else {
@@ -1403,7 +1443,7 @@ fn show_openai_tts_fields(
     ui.add_space(12.0);
     field_label(ui, p, "API key");
     let key_placeholder = if tts.has_api_key && !draft.clear_api_key {
-        "Saved. A new key replaces it."
+        "Enter a new key to replace the saved one."
     } else {
         "Optional"
     };
@@ -1773,6 +1813,33 @@ mod tests {
         assert_eq!(cpu_only_model(&models, Some("unknown")), None);
         models[0].runtime = Some("transcribe-cpp".into());
         assert_eq!(cpu_only_model(&models, None), None);
+    }
+
+    #[test]
+    fn setup_wizard_shows_selected_download_without_voice_mode() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = sample_config();
+        config.features.as_mut().unwrap().dictation.stt.model = Some("whisper-base".into());
+        let mut models = sample_models();
+        let mut drafts = VoiceDrafts::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(680.0);
+            let outcome = show_controls(ui, &Palette::for_theme(ThemeKind::Light), VoiceView {
+                connected: true,
+                supported: true,
+                config: Some(&mut config),
+                models: &mut models,
+                drafts: &mut drafts,
+            }, true);
+            assert!(outcome.daemon_patch.is_none() && outcome.action.is_none());
+        });
+        let update = output.platform_output.accesskit_update.take().unwrap();
+        let labels: Vec<_> = update.nodes.iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+        assert!(labels.contains(&"Download"), "{labels:?}");
+        assert!(!labels.contains(&"Delete") && !labels.contains(&"Voice mode"));
+        output.drop_without_applying_deltas();
     }
 
     #[test]

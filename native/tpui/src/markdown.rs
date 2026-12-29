@@ -1,4 +1,4 @@
-use crate::highlight::{LineHighlighter, append_line, is_ready, prepare};
+use crate::highlight::{LineHighlighter, Tokens, append_line, is_ready, prepare, tokens};
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
 use crate::state::{error_text, home_relative};
@@ -29,12 +29,15 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 struct CodeLines {
     gkey: GalleyCacheKey,
-    /// Highlighter state right after `finished_len`.
+    /// Highlighter state right after the lines in `tokens`.
     highlighter: Option<LineHighlighter>,
+    /// Of the finished lines at least. They hold in all colours and sizes.
+    tokens: Arc<Tokens>,
     /// Incrementally updated galley; mutated in place via `Arc::make_mut` when unique.
     galley: Arc<Galley>,
     /// Byte length of completed lines (including their `\n`s) in `galley.job.text`.
     finished_len: usize,
+    finished_lines: usize,
     finished_rows: usize,
     finished_rect: Rect,
     finished_mesh_bounds: Rect,
@@ -43,16 +46,18 @@ struct CodeLines {
 }
 
 impl CodeLines {
-    fn new(lang: &str, gkey: GalleyCacheKey, ppp: f32) -> Self {
+    fn new(highlighter: Option<LineHighlighter>, tokens: Arc<Tokens>, gkey: GalleyCacheKey, ppp: f32) -> Self {
         let mut job = LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
         job.wrap.break_anywhere = false;
         let galley = Arc::new(Galley::concat(Arc::new(job), &[], ppp));
         Self {
             gkey,
-            highlighter: LineHighlighter::new(lang),
+            highlighter,
+            tokens,
             galley,
             finished_len: 0,
+            finished_lines: 0,
             finished_rows: 0,
             finished_rect: Rect::ZERO,
             finished_mesh_bounds: Rect::NOTHING,
@@ -124,9 +129,13 @@ impl CodeLines {
 
         let mut rest = &code[self.finished_len..];
         while let Some((line, after)) = rest.split_once('\n') {
-            let spans = self.highlighter.as_mut().map(|h| h.next_line(line));
-            append_shaped(g, line, spans.as_deref().unwrap_or(&[]), true);
+            if self.finished_lines == self.tokens.len() {
+                let spans = self.highlighter.as_mut().map(|h| h.next_line(line));
+                Arc::make_mut(&mut self.tokens).push(spans.unwrap_or_default());
+            }
+            append_shaped(g, line, self.tokens.line(self.finished_lines), true);
             self.finished_len += line.len() + 1;
+            self.finished_lines += 1;
             rest = after;
         }
         self.finished_rows = g.rows.len();
@@ -135,12 +144,13 @@ impl CodeLines {
         self.finished_vertices = g.num_vertices;
         self.finished_indices = g.num_indices;
 
-        let tail_spans = if rest.is_empty() {
-            None
+        if self.finished_lines < self.tokens.len() {
+            append_shaped(g, rest, self.tokens.line(self.finished_lines), false);
         } else {
-            self.highlighter.clone().map(|mut h| h.next_line(rest))
-        };
-        append_shaped(g, rest, tail_spans.as_deref().unwrap_or(&[]), false);
+            let highlighter = self.highlighter.clone().filter(|_| !rest.is_empty());
+            let spans = highlighter.map(|mut h| h.next_line(rest));
+            append_shaped(g, rest, spans.as_deref().unwrap_or(&[]), false);
+        }
         g.rect = g.rect.round_ui();
 
         Arc::clone(&self.galley)
@@ -154,17 +164,14 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
         line_height: Some(line_height(font_size, 1.45)),
         ..Default::default()
     };
-    let mut highlighter = LineHighlighter::new(lang);
+    let tokens = tokens(lang, code);
     let mut job = LayoutJob::default();
-    let mut rest = code;
-    while let Some((line, after)) = rest.split_once('\n') {
-        let spans = highlighter.as_mut().map(|h| h.next_line(line));
-        append_line(&mut job, line, spans.as_deref().unwrap_or(&[]), &format, p);
-        job.append("\n", 0.0, format.clone());
-        rest = after;
+    for (at, line) in code.split('\n').enumerate() {
+        if at > 0 {
+            job.append("\n", 0.0, format.clone());
+        }
+        append_line(&mut job, line, tokens.as_ref().map_or(&[], |t| t.line(at)), &format, p);
     }
-    let spans = highlighter.as_mut().map(|h| h.next_line(rest));
-    append_line(&mut job, rest, spans.as_deref().unwrap_or(&[]), &format, p);
     job
 }
 
@@ -244,13 +251,17 @@ impl CachedJob {
 
         // Drop any extra Arc reference in `self.galley` so `lines.galley` can mutate in place.
         self.galley = None;
-        let kept = self.lines.take().filter(|l| {
-            l.gkey == gkey
-                && code.len() >= l.finished_len
-                && code.as_bytes()[..l.finished_len]
-                    == l.galley.job.text.as_bytes()[..l.finished_len]
+        let ppp = f32::from_bits(ppp_bits);
+        let old = self.lines.take().filter(|l| {
+            code.len() >= l.finished_len
+                && code.as_bytes()[..l.finished_len] == l.galley.job.text.as_bytes()[..l.finished_len]
         });
-        let mut now = kept.unwrap_or_else(|| Box::new(CodeLines::new(lang, gkey, f32::from_bits(ppp_bits))));
+        let mut now = match old {
+            Some(lines) if lines.gkey == gkey => lines,
+            Some(lines) => Box::new(CodeLines::new(lines.highlighter, lines.tokens, gkey, ppp)),
+            None if self.grows => Box::new(CodeLines::new(LineHighlighter::new(lang), Arc::default(), gkey, ppp)),
+            None => Box::new(CodeLines::new(None, tokens(lang, code).unwrap_or_default(), gkey, ppp)),
+        };
         let galley = now.update(ui, p, size, code);
         self.galley_key = Some(gkey);
         if self.grows {
@@ -1427,6 +1438,49 @@ fn char_at(galley: &Galley, pos: egui::Pos2) -> Option<usize> {
     None
 }
 
+/// Lines of code that are coloured before a page is shown, more than a window has room for.
+const LINES_BEFORE: usize = 200;
+/// Lines of code that are coloured after that, for scrolling up.
+const LINES_AFTER: usize = 1500;
+
+/// Finds the tokens of the code in `texts`, which start with the newest, so that no frame has to. For
+/// the thread that loads them: what a window shows is done on return, and another thread goes on.
+pub fn prepare_code<'a>(texts: impl Iterator<Item = &'a str>) {
+    let mut lines = 0;
+    let mut later: Vec<(String, String)> = Vec::new();
+    'texts: for text in texts.filter(|text| text.contains("```") || text.contains("~~~")) {
+        for block in parse_markdown(text).blocks.into_iter().rev() {
+            let BlockKind::CodeBlock { lang, code } = block.kind else {
+                continue;
+            };
+            // Loading a grammar takes too long to wait for here.
+            if !prepare(&lang, &code, None) {
+                continue;
+            }
+            lines += code.lines().count();
+            if lines <= LINES_BEFORE {
+                tokens(&lang, &code);
+            } else if lines <= LINES_BEFORE + LINES_AFTER {
+                later.push((lang, code));
+            } else {
+                break 'texts;
+            }
+        }
+    }
+    if later.is_empty() {
+        return;
+    }
+    let work = move || {
+        crate::perf::lower_worker_thread_priority();
+        for (lang, code) in later {
+            tokens(&lang, &code);
+        }
+    };
+    if let Err(error) = std::thread::Builder::new().name("paseo-code".into()).spawn(work) {
+        log::warn!("no thread to colour code ahead: {error}");
+    }
+}
+
 /// Highlighted source for a viewer that has no block to cache it in.
 pub fn highlighted_source(
     ui: &Ui,
@@ -2412,6 +2466,52 @@ mod tests {
                 }
             });
             out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn known_code_is_shown_in_other_colours_and_sizes_without_parsing_it_again() {
+        use crate::highlight::LINES;
+        let ctx = egui::Context::default();
+        let [dark, light] = [crate::theme::ThemeKind::PaseoDark, crate::theme::ThemeKind::Light].map(Palette::for_theme);
+        assert!(dark.dark != light.dark);
+        let code = "fn shown(again: &str) {\n    // twice\n}\nlet end = 1;";
+        while !is_ready("rust", code, &ctx) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        prepare_code([format!("Text\n\n```rust\n{code}\n```").as_str()].into_iter());
+        let colors = |galley: &Galley| -> Vec<Color32> {
+            galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter().map(|v| v.color)).collect()
+        };
+        let mut md = CachedMarkdown::from_text(format!("```rust\n{code}\n```"));
+        let mut grown = CachedMarkdown::from_text(String::new());
+        for part in ["```rust\nfn shown", "(again: &str) {\n    // twice\n}\nlet", " end = 1;"] {
+            grown.append(part);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                grown.render(ui, &dark, MdStyle { font_size: 13.0, code_font_size: 13.0, muted: false }, None);
+            });
+            output.textures_delta.clear();
+        }
+        LINES.set(0);
+        for (p, size) in [(&dark, 13.0), (&light, 13.0), (&dark, 15.0), (&light, 13.0)] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let BlockKind::CodeBlock { lang, code } = md.blocks[0].kind.clone() else { panic!("a code block") };
+                let shown = md.blocks[0].cache.code_galley(ui, p, size, &lang, &code);
+                assert_eq!(LINES.get(), 0, "prepared code is not parsed in a frame");
+                let BlockKind::CodeBlock { code: written, .. } = grown.blocks[0].kind.clone() else { panic!("a code block") };
+                let grown = grown.blocks[0].cache.code_galley(ui, p, size, "rust", &written);
+                assert!(LINES.get() <= 1, "only the line that is being written is parsed again");
+                // Followed line by line, as before tokens were kept.
+                let mut fresh = CachedJob { grows: true, ..CachedJob::default() };
+                let fresh = fresh.code_galley(ui, p, size, &lang, &code);
+                LINES.set(0);
+                for galley in [&shown, &grown] {
+                    assert_eq!(galley.rect, fresh.rect);
+                    assert_eq!(colors(galley), colors(&fresh));
+                }
+                assert!(colors(&shown).iter().any(|color| *color != p.foreground));
+            });
+            output.textures_delta.clear();
         }
     }
 

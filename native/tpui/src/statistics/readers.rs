@@ -1052,6 +1052,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
         _ => Connection::open_with_flags(path, flags)?,
     };
     db.busy_timeout(Duration::from_secs(5))?;
+    crate::timeline_cache::configure_read_only_db(&db, 32_768, true);
     Ok(db)
 }
 
@@ -1062,95 +1063,119 @@ fn open_code(
     shared: &Shared,
 ) -> rusqlite::Result<Option<(Vec<Event>, i64)>> {
     let db = open_database(path)?;
+    let tx = db.unchecked_transaction()?;
     let mut sessions: HashMap<String, (String, String)> = HashMap::new();
-    let mut query =
-        db.prepare("SELECT id, coalesce(parent_id, ''), directory FROM session_v2")?;
-    let mut rows = query.query([])?;
-    while let Some(row) = rows.next()? {
-        sessions.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+    {
+        let mut query =
+            tx.prepare("SELECT id, coalesce(parent_id, ''), directory FROM session_v2")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            sessions.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+        }
     }
     let mut events =
         Events::new(Context { provider: Format::OpenCode.provider().into(), ..Context::default() });
-    let mut messages = db.prepare(
-        "SELECT id, session_id, time_created, data FROM session_message
-         WHERE type = 'assistant' AND time_created >= ?1 ORDER BY time_created",
-    )?;
-    let mut parts = db.prepare(
-        "SELECT ordinal, data FROM session_part WHERE message_id = ?1 AND type = 'tool'",
+    let mut query = tx.prepare(
+        "SELECT m.id, m.session_id, m.time_created, m.data, p.ordinal, p.data
+         FROM session_message m
+         LEFT JOIN session_part p ON p.message_id = m.id AND p.type = 'tool'
+         WHERE m.type = 'assistant' AND m.time_created >= ?1
+         ORDER BY m.time_created, m.id, p.ordinal",
     )?;
     let mut newest = since;
-    let mut rows = messages.query([since])?;
+    let mut last_msg_id = String::new();
+    let mut last_msg_at: Option<i64> = None;
+    let mut rows = query.query([since])?;
     while let Some(row) = rows.next()? {
         if shared.stopped() {
             return Ok(None);
         }
-        let (id, session): (String, String) = (row.get(0)?, row.get(1)?);
-        let created: i64 = row.get(2)?;
-        newest = newest.max(created);
-        let Ok(message) = serde_json::from_slice::<OpenCodeMessage>(row.get_ref(3)?.as_bytes()?)
-        else {
-            continue;
-        };
-        // Tokens are there when a message is complete.
-        if message.time.completed.is_none() {
-            continue;
-        }
-        let folder = sessions.get(&session).map(|(_, folder)| folder.clone()).unwrap_or_default();
-        let mut root = &session;
-        for _ in 0..sessions.len() {
-            match sessions.get(root) {
-                Some((parent, _)) if !parent.is_empty() => root = parent,
-                _ => break,
-            }
-        }
-        let is_subagent = *root != session;
-        let agent = message.agent.filter(|name| is_subagent && !name.is_empty());
-        let subagent = agent.unwrap_or_else(|| if is_subagent { unnamed() } else { String::new() });
-        events.set(|context| &mut context.session, root);
-        events.set(|context| &mut context.folder, &folder);
-        events.set(|context| &mut context.subagent, &subagent);
-        events.set(|context| &mut context.vendor, &message.model.provider_id);
-        events.set(|context| &mut context.model, &message.model.id);
-        events.set(|context| &mut context.effort, message.model.variant.as_deref().unwrap_or(""));
-        let at = created / 1000;
-        if let Some(tokens) = message.tokens {
-            let reported = message.cost.filter(|cost| *cost > 0.0).unwrap_or(0.0) * 1e6;
-            let amount = Amount {
-                input: tokens.input,
-                cache_read: tokens.cache.read,
-                cache_write: tokens.cache.write,
-                // OpenCode counts them apart, and takes the same price for both.
-                output: tokens.output + tokens.reasoning,
-                reasoning: tokens.reasoning,
-                requests: 1,
-                reported: reported.round() as u64,
-                ..Amount::default()
-            };
-            if amount.tokens() > 0 {
-                events.push(hash(&["opencode", &id]), at, amount);
-            }
-        }
-        let mut calls = parts.query([&id])?;
-        while let Some(row) = calls.next()? {
-            let ordinal: i64 = row.get(0)?;
-            let Ok(call) = serde_json::from_slice::<OpenCodeCall>(row.get_ref(1)?.as_bytes()?)
+        let id = row.get_ref(0)?.as_str()?;
+        let is_new_message = id != last_msg_id;
+        if is_new_message {
+            last_msg_id.clear();
+            last_msg_id.push_str(id);
+            last_msg_at = None;
+            let session = row.get_ref(1)?.as_str()?;
+            let created: i64 = row.get(2)?;
+            newest = newest.max(created);
+            let Ok(message) = serde_json::from_slice::<OpenCodeMessage>(row.get_ref(3)?.as_bytes()?)
             else {
                 continue;
             };
-            if call.state.status != "completed" {
+            // Tokens are there when a message is complete.
+            if message.time.completed.is_none() {
                 continue;
             }
-            let files = &call.state.metadata.files;
-            let sum = |count: fn(&OpenCodeFile) -> u64| files.iter().map(count).sum::<u64>();
-            let (added, removed) = match (&*call.name, call.state.input.content) {
-                ("edit" | "patch", _) => (sum(|file| file.additions), sum(|file| file.deletions)),
-                ("write", Some(text)) => (text.lines().count() as u64, 0),
-                _ => continue,
-            };
-            let id = hash(&["opencode edit", &id, &ordinal.to_string()]);
-            events.push(id, at, edit(added, removed));
+            let folder = sessions.get(session).map(|(_, folder)| folder.as_str()).unwrap_or("");
+            let mut root = session;
+            for _ in 0..sessions.len() {
+                match sessions.get(root) {
+                    Some((parent, _)) if !parent.is_empty() => root = parent.as_str(),
+                    _ => break,
+                }
+            }
+            let is_subagent = root != session;
+            let agent = message.agent.filter(|name| is_subagent && !name.is_empty());
+            let subagent =
+                agent.unwrap_or_else(|| if is_subagent { unnamed() } else { String::new() });
+            events.set(|context| &mut context.session, root);
+            events.set(|context| &mut context.folder, folder);
+            events.set(|context| &mut context.subagent, &subagent);
+            events.set(|context| &mut context.vendor, &message.model.provider_id);
+            events.set(|context| &mut context.model, &message.model.id);
+            events.set(
+                |context| &mut context.effort,
+                message.model.variant.as_deref().unwrap_or(""),
+            );
+            let at = created / 1000;
+            last_msg_at = Some(at);
+            if let Some(tokens) = message.tokens {
+                let reported = message.cost.filter(|cost| *cost > 0.0).unwrap_or(0.0) * 1e6;
+                let amount = Amount {
+                    input: tokens.input,
+                    cache_read: tokens.cache.read,
+                    cache_write: tokens.cache.write,
+                    // OpenCode counts them apart, and takes the same price for both.
+                    output: tokens.output + tokens.reasoning,
+                    reasoning: tokens.reasoning,
+                    requests: 1,
+                    reported: reported.round() as u64,
+                    ..Amount::default()
+                };
+                if amount.tokens() > 0 {
+                    events.push(hash(&["opencode", id]), at, amount);
+                }
+            }
         }
+        let Some(at) = last_msg_at else {
+            continue;
+        };
+        let Some(ordinal) = row.get::<_, Option<i64>>(4)? else {
+            continue;
+        };
+        let Ok(call_bytes) = row.get_ref(5)?.as_bytes() else {
+            continue;
+        };
+        let Ok(call) = serde_json::from_slice::<OpenCodeCall>(call_bytes) else {
+            continue;
+        };
+        if call.state.status != "completed" {
+            continue;
+        }
+        let files = &call.state.metadata.files;
+        let sum = |count: fn(&OpenCodeFile) -> u64| files.iter().map(count).sum::<u64>();
+        let (added, removed) = match (&*call.name, call.state.input.content) {
+            ("edit" | "patch", _) => (sum(|file| file.additions), sum(|file| file.deletions)),
+            ("write", Some(text)) => (text.lines().count() as u64, 0),
+            _ => continue,
+        };
+        let edit_id = hash(&["opencode edit", id, &ordinal.to_string()]);
+        events.push(edit_id, at, edit(added, removed));
     }
+    drop(rows);
+    drop(query);
+    tx.commit()?;
     Ok(Some((events.list, newest)))
 }
 
@@ -1263,8 +1288,9 @@ fn antigravity_model<'a>(id: &'a str, label: &str) -> (&'a str, String) {
 
 fn antigravity(path: &Path, conversations: &Conversations) -> rusqlite::Result<Vec<Event>> {
     let db = open_database(path)?;
+    let tx = db.unchecked_transaction()?;
     // One that was never used has no tables.
-    if !db.table_exists(None, "steps")? || !db.table_exists(None, "gen_metadata")? {
+    if !tx.table_exists(None, "steps")? || !tx.table_exists(None, "gen_metadata")? {
         return Ok(Vec::new());
     }
     let conversation = path.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
@@ -1288,53 +1314,60 @@ fn antigravity(path: &Path, conversations: &Conversations) -> rusqlite::Result<V
     // Steps have the time, and the id of the answer that they came from.
     let mut times: HashMap<String, i64> = HashMap::new();
     let (mut earliest, mut latest) = (i64::MAX, 0);
-    let mut query = db.prepare("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?;
-    let mut rows = query.query([])?;
-    while let Some(row) = rows.next()? {
-        let step = row.get_ref(0)?.as_blob()?;
-        let Some(at) = message(step, 1).map(|time| number(time, 1).cast_signed()) else { continue };
-        if at <= 0 {
-            continue;
-        }
-        (earliest, latest) = (earliest.min(at), latest.max(at));
-        if let Some(id) = message(step, 9).and_then(|usage| text(usage, 7)) {
-            times.entry(id.to_owned()).or_insert(at);
+    {
+        let mut query = tx.prepare("SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let step = row.get_ref(0)?.as_blob()?;
+            let Some(at) = message(step, 1).map(|time| number(time, 1).cast_signed()) else {
+                continue;
+            };
+            if at <= 0 {
+                continue;
+            }
+            (earliest, latest) = (earliest.min(at), latest.max(at));
+            if let Some(id) = message(step, 9).and_then(|usage| text(usage, 7)) {
+                times.entry(id.to_owned()).or_insert(at);
+            }
         }
     }
-    let mut query = db.prepare("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx")?;
-    let mut rows = query.query([])?;
-    let mut last = if earliest == i64::MAX { 0 } else { earliest };
-    while let Some(row) = rows.next()? {
-        let index: i64 = row.get(0)?;
-        let Some(request) = message(row.get_ref(1)?.as_blob()?, 1) else { continue };
-        let Some(usage) = message(request, 4) else { continue };
-        let answer = text(usage, 7).unwrap_or_default();
-        let at = times.get(answer).copied().unwrap_or(last);
-        last = at;
-        let (model, effort) = antigravity_model(
-            text(request, 19).unwrap_or_default(),
-            text(request, 21).unwrap_or_default(),
-        );
-        let amount = Amount {
-            input: number(usage, 2),
-            cache_read: number(usage, 5),
-            output: number(usage, 3),
-            reasoning: number(usage, 9).min(number(usage, 3)),
-            requests: 1,
-            ..Amount::default()
-        };
-        if at == 0 || amount.tokens() == 0 {
-            continue;
+    {
+        let mut query = tx.prepare("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx")?;
+        let mut rows = query.query([])?;
+        let mut last = if earliest == i64::MAX { 0 } else { earliest };
+        while let Some(row) = rows.next()? {
+            let index: i64 = row.get(0)?;
+            let Some(request) = message(row.get_ref(1)?.as_blob()?, 1) else { continue };
+            let Some(usage) = message(request, 4) else { continue };
+            let answer = text(usage, 7).unwrap_or_default();
+            let at = times.get(answer).copied().unwrap_or(last);
+            last = at;
+            let (model, effort) = antigravity_model(
+                text(request, 19).unwrap_or_default(),
+                text(request, 21).unwrap_or_default(),
+            );
+            let amount = Amount {
+                input: number(usage, 2),
+                cache_read: number(usage, 5),
+                output: number(usage, 3),
+                reasoning: number(usage, 9).min(number(usage, 3)),
+                requests: 1,
+                ..Amount::default()
+            };
+            if at == 0 || amount.tokens() == 0 {
+                continue;
+            }
+            events.set(|context| &mut context.model, model);
+            events.set(|context| &mut context.effort, &effort);
+            let own = index.to_string();
+            let id = if answer.is_empty() {
+                hash(&["antigravity", conversation, &own])
+            } else {
+                hash(&["antigravity", answer])
+            };
+            events.push(id, at, amount);
         }
-        events.set(|context| &mut context.model, model);
-        events.set(|context| &mut context.effort, &effort);
-        let own = index.to_string();
-        let id = if answer.is_empty() {
-            hash(&["antigravity", conversation, &own])
-        } else {
-            hash(&["antigravity", answer])
-        };
-        events.push(id, at, amount);
     }
+    tx.commit()?;
     Ok(events.list)
 }

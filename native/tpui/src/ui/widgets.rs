@@ -2,7 +2,7 @@ use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
 use crate::motion;
 use crate::pane;
-use crate::protocol::{AgentModelDefinition, AgentStatus};
+use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
@@ -15,6 +15,41 @@ use fastframe_fonts::Weight;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::Arc;
+
+pub(super) fn category_height() -> f32 {
+    ui_row(24.0)
+}
+
+pub(super) fn category_open(key: &str) -> bool {
+    !crate::session::recall::<bool>(key).unwrap_or(false)
+}
+
+pub(super) fn nav_category(ui: &mut Ui, p: &Palette, key: &str, title: &str) -> bool {
+    let mut open = category_open(key);
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), category_height()));
+    let resp = ui.interact(rect, ui.make_persistent_id(key), Sense::click());
+    crate::render_cache::record_widget(&resp);
+    if resp.clicked() {
+        open = !open;
+        crate::session::remember_flag(key, !open);
+        ui.ctx().request_repaint();
+    }
+    resp.widget_info(|| {
+        let state = if open { "expanded" } else { "collapsed" };
+        WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{title}, {state}"))
+    });
+    let hot = resp.hovered() || resp.has_focus();
+    paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(4.0, 0.0)), CONTROL_RADIUS, hot);
+    let tint = if hot { p.foreground } else { p.foreground_muted };
+    let cy = rect.center().y;
+    let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    paint_icon(ui, arrow, Pos2::new(rect.right() - 18.0, cy), 14.0, tint);
+    paint_truncated_text(
+        ui.painter(), rect.left() + 12.0, cy, rect.width() - 44.0, title,
+        ui_font(Weight::SemiBold, 12.0), tint,
+    );
+    open
+}
 
 /// Height of buttons, fields, selects and segmented controls.
 pub const CONTROL_HEIGHT: f32 = 28.0;
@@ -372,7 +407,7 @@ pub fn until_next_second() -> std::time::Duration {
     std::time::Duration::from_secs(1).saturating_sub(std::time::Duration::from_nanos(past.into()))
 }
 
-/// Asks for frames at the pace of spinners.
+/// Asks for frames at the pace of [`motion::next_frame`].
 pub fn keep_animated() {
     ANIMATED.set(!motion::is_calm());
 }
@@ -1036,6 +1071,21 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     }
 }
 
+/// A box to tick with its text, both to be clicked.
+pub fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) {
+    let galley = wrapped_galley(ui, label, ui_font(Weight::Regular, 13.0), p.foreground, ui.available_width() - 24.0);
+    let size = Vec2::new(galley.size().x + 26.0, ui_row(24.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+    }
+    paint_hover(ui, p, resp.id, rect.expand2(Vec2::new(4.0, 0.0)), CornerRadius::same(5), resp.hovered() || resp.has_focus());
+    paint_checkbox(ui, p, Pos2::new(rect.left() + 9.0, rect.center().y), *value);
+    ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5), galley, p.foreground);
+    let checked = *value;
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), checked, label));
+}
+
 /// A small tinted label.
 pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let fill = tone.badge_fill(p);
@@ -1469,6 +1519,7 @@ pub fn select(
             // Less the frame's margin and stroke.
             ui.set_width(menu_width - 10.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().scroll.floating = false;
             // Less the gap, the frame and some space at the edge of the window.
             let [above, below] = [rect.top() - screen.top(), screen.bottom() - rect.bottom()].map(|room| room - 22.0);
             // Without a height of its own the menu would keep the one that it opened with.
@@ -1517,6 +1568,8 @@ impl ProjectMark<'_> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MenuRow<'a> {
     pub icon: Option<Icon>,
+    pub icon_size: Option<f32>,
+    pub effort_bars: Option<u8>,
     /// A coloured brand mark in place of an icon.
     pub brand: Option<BrandIcon>,
     /// A project's icon in place of an icon.
@@ -1546,6 +1599,7 @@ impl MenuRow<'_> {
         };
         let mut total = 16.0 + width(self.label, Weight::Regular, 13.0);
         if self.icon.is_some()
+            || self.effort_bars.is_some()
             || self.brand.is_some()
             || self.project.is_some()
             || self.swatch.is_some()
@@ -1628,14 +1682,27 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     } else {
         p.foreground_muted
     };
+    let icon_size = row.icon_size.unwrap_or(14.0);
     if let Some((fraction, gauge_color)) = row.gauge {
         paint_quota_ring(ui, p, Pos2::new(left + 7.0, cy), 5.0, 1.7, fraction, gauge_color);
         left += 22.0;
     } else if let Some(brand) = row.brand {
-        paint_brand_icon(ui, brand, Pos2::new(left + 7.0, cy), 14.0);
+        paint_brand_icon(ui, brand, Pos2::new(left + 7.0, cy), icon_size);
+        left += 22.0;
+    } else if let Some(bars) = row.effort_bars {
+        let scale = icon_px(14.0) / 14.0;
+        let start = left + 7.0 - 6.7 * scale;
+        let bottom = cy + 5.5 * scale;
+        for i in 0..6 {
+            let x = start + 2.4 * f32::from(i) * scale;
+            let height = (3.0 + 1.6 * f32::from(i)) * scale;
+            let bar = Rect::from_min_size(Pos2::new(x, bottom - height), Vec2::new(1.4 * scale, height));
+            let fill = if i < bars { icon_tint } else { p.border };
+            ui.painter().rect_filled(bar, CornerRadius::same(1), fill);
+        }
         left += 22.0;
     } else if let Some(icon) = row.icon {
-        paint_icon(ui, icon, Pos2::new(left + 7.0, cy), 14.0, icon_tint);
+        paint_icon(ui, icon, Pos2::new(left + 7.0, cy), icon_size, icon_tint);
         left += 22.0;
     } else if let Some(project) = row.project {
         project.paint(ui, Pos2::new(left + 7.0, cy));
@@ -1763,22 +1830,124 @@ fn model_rows(models: &[AgentModelDefinition]) -> Vec<(&str, &str)> {
     models.iter().map(|m| (m.name(), if source(m) { m.source() } else { "" })).collect()
 }
 
+pub fn thinking_menu_row<'a>(option: &'a ThinkingOption, selected: Option<&str>) -> MenuRow<'a> {
+    let bars = match option.id.as_str() {
+        "none" | "off" => Some(0),
+        "minimal" | "low" => Some(1),
+        "medium" => Some(2),
+        "high" => Some(3),
+        "xhigh" | "extra-high" | "extra_high" => Some(4),
+        "max" => Some(5),
+        "ultra" | "ultracode" => Some(6),
+        _ => None,
+    };
+    MenuRow {
+        effort_bars: bars,
+        icon: bars.is_none().then_some(Icon::Brain),
+        label: &option.label,
+        selected: selected == Some(option.id.as_str()),
+        ..Default::default()
+    }
+}
+
+pub fn permission_mode_icon(id: &str) -> Icon {
+    match id {
+        "auto-review" => Icon::ShieldQuestionMark,
+        "full-access" | "bypassPermissions" => Icon::KeyRound,
+        "plan" | "read-only" => Icon::Eye,
+        _ => Icon::ShieldCheck,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ModelTier {
+    Frontier,
+    Advanced,
+    Standard,
+    Light,
+    Unclassified,
+}
+
+impl ModelTier {
+    fn from_name(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let has = |word| name.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word);
+        if ["astra", "opus", "fable", "ultra", "flagship"].into_iter().any(has) {
+            Self::Frontier
+        } else if ["luna", "haiku", "lite", "mini", "nano", "small", "flashlite"].into_iter().any(has) {
+            Self::Light
+        } else if ["sol", "sonnet", "pro", "max", "large", "heavy"].into_iter().any(has) {
+            Self::Advanced
+        } else if ["terra", "flash", "medium", "standard", "fast"].into_iter().any(has) {
+            Self::Standard
+        } else {
+            Self::Unclassified
+        }
+    }
+
+    fn for_model(model: &AgentModelDefinition) -> Self {
+        match Self::from_name(model.id.rsplit('/').next().unwrap_or(&model.id)) {
+            Self::Unclassified => Self::from_name(model.name()),
+            tier => tier,
+        }
+    }
+
+    fn icon_size(self) -> f32 {
+        match self {
+            Self::Frontier => 18.0,
+            Self::Advanced => 16.0,
+            Self::Standard | Self::Unclassified => 14.0,
+            Self::Light => 12.0,
+        }
+    }
+}
+
+fn model_family_version(id: &str) -> (&str, [u32; 3]) {
+    let name = id.rsplit('/').next().unwrap_or(id);
+    let version_start = name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len());
+    let (family, version_text) = name.split_at(version_start);
+    let family = family.trim_end_matches(['-', '_', '.', ' ']);
+    let mut version = [0; 3];
+    let mut parts = version_text
+        .split(|c: char| !c.is_ascii_digit())
+        .take_while(|part| !part.is_empty());
+    for component in &mut version {
+        *component = parts.next().and_then(|part| part.parse().ok()).unwrap_or_default();
+    }
+    (family, version)
+}
+
+fn featured_models(models: &[AgentModelDefinition], tiers: &[ModelTier]) -> [Option<usize>; 5] {
+    let mut featured: [Option<usize>; 5] = [None; 5];
+    for (i, tier) in tiers.iter().enumerate() {
+        let slot = &mut featured[*tier as usize];
+        // Version numbers only compare within a model family. Across families, use catalog order.
+        if slot.is_none_or(|current| {
+            let (family, version) = model_family_version(&models[i].id);
+            let (current_family, current_version) = model_family_version(&models[current].id);
+            !family.is_empty() && family.eq_ignore_ascii_case(current_family) && version > current_version
+        }) {
+            *slot = Some(i);
+        }
+    }
+    if featured[..ModelTier::Unclassified as usize].iter().any(Option::is_some) {
+        featured[ModelTier::Unclassified as usize] = None;
+    }
+    featured
+}
+
 /// The width of a menu with [`model_menu`] in it.
 pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
     if models.len() > PLAIN_MODELS {
         return MAX_MENU_WIDTH;
     }
-    let has_brand = models
-        .iter()
-        .any(|m| BrandIcon::for_model(&m.id, m.name(), &m.provider).is_some());
-    let icon_pad = if has_brand { 22.0 } else { 0.0 };
     let default = allow_default.then(|| default_model_row(models, false));
     (menu_width(
         ui,
         model_rows(models)
             .into_iter()
             .chain(default.map(|row| (row.label, row.detail))),
-    ) + icon_pad)
+    ) + 22.0 + 12.0)
         .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
         .min(MAX_MENU_WIDTH)
 }
@@ -1789,6 +1958,7 @@ fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow
     MenuRow {
         icon: brand.is_none().then_some(Icon::Sparkles),
         brand,
+        icon_size: model.map(|m| ModelTier::for_model(m).icon_size()),
         label: "Provider default",
         detail: model.map_or("", AgentModelDefinition::name),
         selected,
@@ -1807,7 +1977,7 @@ pub fn model_menu(
     allow_default: bool,
     below: f32,
 ) -> Option<Option<String>> {
-    const LIST_HEIGHT: f32 = 308.0;
+    const LIST_HEIGHT: f32 = 280.0;
     let mut picked_default = false;
     if allow_default {
         picked_default = menu_row(ui, p, default_model_row(models, selected.is_none())).clicked();
@@ -1815,66 +1985,91 @@ pub fn model_menu(
             menu_separator(ui, p);
         }
     }
-    if models.is_empty() && !allow_default {
-        menu_message(ui, p, "No models reported");
-    }
-    let rows = model_rows(models);
-    let brands: Vec<_> = models
-        .iter()
-        .map(|m| BrandIcon::for_model(&m.id, m.name(), &m.provider))
-        .collect();
-    let has_brand = brands.iter().any(Option::is_some);
-    let show_row = |ui: &mut Ui, i: usize| {
-        let (label, detail) = rows[i];
-        let brand = brands[i];
-        let row = MenuRow {
-            icon: (has_brand && brand.is_none()).then_some(Icon::Sparkles),
-            brand,
-            label,
-            detail,
-            selected: selected == Some(models[i].id.as_str()),
-            ..Default::default()
-        };
-        menu_row(ui, p, row).clicked().then(|| models[i].id.clone())
-    };
-    if models.len() <= PLAIN_MODELS {
-        return (0..models.len())
-            .filter_map(|i| show_row(ui, i))
-            .last()
-            .map(Some)
-            .or_else(|| picked_default.then_some(None));
+    if models.is_empty() {
+        if !allow_default {
+            menu_message(ui, p, "No models reported");
+        }
+        return picked_default.then_some(None);
     }
 
-    let filter = menu_filter(ui, p, "Filter models");
-    let matches = |model: &AgentModelDefinition| {
-        filter.matches(&format!("{} {}", model.name(), model.id))
+    let rows = model_rows(models);
+    let tiers: Vec<_> = models.iter().map(ModelTier::for_model).collect();
+    let featured = featured_models(models, &tiers);
+    let filter = (models.len() > PLAIN_MODELS).then(|| menu_filter(ui, p, "Filter models"));
+    let searching = filter.as_ref().is_some_and(|filter| !filter.words.is_empty());
+    let matches = |i: usize| {
+        !searching || filter.as_ref().is_some_and(|filter| {
+            filter.matches(&format!("{} {}", models[i].name(), models[i].id))
+        })
     };
-    let found: Vec<_> = (0..models.len()).filter(|i| matches(&models[*i])).collect();
-    let mut picked = None;
-    if filter.entered {
-        picked = found.first().map(|i| models[*i].id.clone());
-        ui.close();
+    let mut found: Vec<_> = featured.into_iter().flatten().filter(|&i| matches(i)).map(Some).collect();
+    let mut more = (0..models.len())
+        .filter(|i| !featured.contains(&Some(*i)) && matches(*i))
+        .peekable();
+    if !searching && more.peek().is_some() {
+        found.push(None);
     }
+    found.extend(more.map(Some));
+
     if found.is_empty() {
         menu_message(ui, p, "No model matches");
+        return picked_default.then_some(None);
+    }
+    if filter.as_ref().is_some_and(|filter| filter.entered) {
+        ui.close();
+        return found.iter().flatten().next().map(|&i| Some(models[i].id.clone()));
     }
     let row_h = ui_row(MENU_ROW_HEIGHT);
-    let height = LIST_HEIGHT.min(ui.available_height() - below).max(row_h * 2.0);
+    let mut picked = None;
+    let max_height = LIST_HEIGHT.min(ui.available_height() - below).max(row_h * 2.0);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("model_list")
-        .max_height(height)
+        .max_height(max_height)
+        .min_scrolled_height(row_h)
         .auto_shrink([false, true]);
-    if filter.opened || filter.changed {
-        let at = found.iter().position(|i| selected == Some(models[*i].id.as_str()));
-        let above = at.filter(|_| filter.opened).unwrap_or(0) as f32 * row_h;
-        area = area.vertical_scroll_offset((above - (height - row_h) * 0.5).max(0.0));
+    if found.len() as f32 * row_h > max_height {
+        area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
     }
-    area.show_rows(ui, row_h, found.len(), |ui, shown| {
-        for i in &found[shown] {
-            if let Some(id) = show_row(ui, *i) {
-                picked = Some(id);
+    if filter.as_ref().map_or_else(|| menu_opened(ui), |filter| filter.opened || filter.changed) {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    ui.scope(|ui| {
+        let scroll = &mut ui.spacing_mut().scroll;
+        scroll.floating = false;
+        scroll.bar_width = 6.0;
+        scroll.bar_inner_margin = 3.0;
+        ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+        area.show_rows(ui, row_h, found.len(), |ui, shown| {
+            for entry in &found[shown] {
+                if let Some(i) = *entry {
+                    let model = &models[i];
+                    let brand = BrandIcon::for_model(&model.id, model.name(), &model.provider);
+                    let (label, detail) = rows[i];
+                    let row = MenuRow {
+                        icon: brand.is_none().then_some(Icon::Sparkles),
+                        brand,
+                        icon_size: Some(tiers[i].icon_size()),
+                        label,
+                        detail,
+                        selected: selected == Some(model.id.as_str()),
+                        ..Default::default()
+                    };
+                    if ui.push_id(&model.id, |ui| menu_row(ui, p, row)).inner.clicked() {
+                        picked = Some(model.id.clone());
+                    }
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+                    ui.painter().hline(rect.x_range(), rect.top() + 3.0, Stroke::new(1.0, p.border));
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 8.0, rect.center().y + 2.0),
+                        Align2::LEFT_CENTER,
+                        "Older and other models",
+                        ui_font(Weight::Medium, 11.0),
+                        p.foreground_extra_muted,
+                    );
+                }
             }
-        }
+        });
     });
     picked.map(Some).or_else(|| picked_default.then_some(None))
 }
@@ -3093,6 +3288,32 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_features_one_newest_model_per_tier() {
+        let models = [
+            "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.3-astra", "gpt-6.2-sol",
+            "gpt-6.1-terra", "gpt-5.6-luna", "gpt-6-luna", "custom",
+        ].map(|id| AgentModelDefinition { id: id.into(), ..Default::default() });
+        let tiers = models.each_ref().map(ModelTier::for_model);
+        assert_eq!(featured_models(&models, &tiers), [Some(2), Some(3), Some(4), Some(6), None]);
+        assert!(tiers[2].icon_size() > tiers[3].icon_size());
+        assert!(tiers[3].icon_size() > tiers[4].icon_size());
+        assert!(tiers[4].icon_size() > tiers[6].icon_size());
+    }
+
+    #[test]
+    fn picker_handles_catalog_names_from_other_providers() {
+        let models = [
+            "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6",
+            "anthropic/claude-sonnet-5", "google/gemini-3-flash",
+            "google/gemini-3-flash-lite", "custom",
+        ].map(|id| AgentModelDefinition { id: id.into(), ..Default::default() });
+        let tiers = models.each_ref().map(ModelTier::for_model);
+        assert_eq!(featured_models(&models, &tiers), [Some(1), Some(2), Some(3), Some(4), None]);
+        assert_eq!(featured_models(&models[5..], &tiers[5..]), [None, None, None, None, Some(0)]);
+    }
+
     use crate::theme::ThemeKind;
 
     const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];

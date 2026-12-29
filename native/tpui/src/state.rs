@@ -2215,6 +2215,8 @@ pub struct CommandCenterState {
     /// Whether the selected command waits to be chosen again.
     pub confirming: bool,
     pub query: String,
+    /// When the query was last changed, until a theme was chosen with the keys.
+    pub typed_at: Option<f64>,
     pub selected_index: usize,
     pub just_opened: bool,
     /// The last frame was in the files scope, which asks for the files when it is entered.
@@ -2233,6 +2235,7 @@ impl CommandCenterState {
         self.just_opened = true;
         self.confirming = false;
         self.query.clear();
+        self.typed_at = None;
         self.conversation_search.clear();
         self.selected_index = 0;
         self.scope = scope;
@@ -2344,13 +2347,14 @@ fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &s
                 && data["continuedIn"].is_null();
             stopped.then(|| data["at"].as_str().unwrap_or(timestamp))
         }
-        TimelineItem::AssistantMessage { text, .. } if agent.provider == "claude" => {
-            let notice = text.to_lowercase().replace('’', "'");
-            let stopped = (notice.starts_with("you've hit your ") || notice.starts_with("you've reached your "))
-                && notice.contains("limit")
-                && notice.contains("·")
-                && notice.contains("reset");
-            stopped.then_some(timestamp)
+        TimelineItem::Error { message } => {
+            crate::protocol::is_rate_limit_error(message).then_some(timestamp)
+        }
+        TimelineItem::Notification { level, message } if level.eq_ignore_ascii_case("error") => {
+            crate::protocol::is_rate_limit_error(message).then_some(timestamp)
+        }
+        TimelineItem::AssistantMessage { text, .. } => {
+            crate::protocol::is_rate_limit_notice(text).then_some(timestamp)
         }
         _ => None,
     };
@@ -2579,6 +2583,7 @@ pub struct AppState {
     pub add_project: AddProjectState,
     /// The daemon is making what the New workspace page asked for.
     pub creating: bool,
+    pub(crate) setup: Option<Box<crate::ui::setup::Wizard>>,
     pub settings_url_draft: String,
     pub settings_password_draft: String,
 
@@ -2626,6 +2631,7 @@ pub struct AppState {
 
     // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
     pub plugins: Vec<PluginListItem>,
+    pub gallery: crate::plugins::Gallery,
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
     pub subscriptions: SubscriptionsStateView,
@@ -2646,7 +2652,7 @@ pub struct AppState {
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
     /// The plugin theme, the theme and the system appearance that the colours were made from.
     applied_theme: Option<(Option<String>, ThemeKind, bool)>,
-    /// A theme that is applied once the frame at hand is drawn in the one before.
+    /// A theme that is applied once a whole frame is drawn in the one before.
     pub next_look: Option<(String, Palette)>,
     /// Raw daemon plugin RPC responses cached by method name for AOT plugins.
     pub plugin_rpc_cache: BTreeMap<String, serde_json::Value>,
@@ -2696,6 +2702,7 @@ pub struct AppState {
     pub yolo_total_approved: usize,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// The agents as a record that plays their work.
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
@@ -2759,6 +2766,7 @@ impl AppState {
         let default_cwd = started_in.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
         Self {
             client,
+            setup: config.setup_pending.then(|| Box::new(crate::ui::setup::Wizard::new(&config))),
             settings_url_draft: daemon_url.clone(),
             settings_password_draft: daemon_password.clone().unwrap_or_default(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
@@ -2909,6 +2917,7 @@ impl AppState {
             open_when_back: None,
             staged_switches: HashMap::new(),
             plugins: Vec::new(),
+            gallery: Default::default(),
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
             subscriptions: SubscriptionsStateView::default(),
@@ -2957,6 +2966,7 @@ impl AppState {
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
             dictation: crate::dictation::DictationController::new(),
+            space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
             updates_itself: false,
@@ -4193,6 +4203,10 @@ impl AppState {
         self.active_view = view;
         self.enforce_active_view_enabled();
         let (plugin_id, method, input) = match self.active_view {
+            ActiveView::Spydr => {
+                self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
+                return;
+            }
             ActiveView::Arena => {
                 self.arena.open_in_workspace(self.selected_workspace_id.as_deref());
                 return;
@@ -4486,7 +4500,9 @@ impl AppState {
         }
         // Both look through the folders of the workspaces, which have to be known by then.
         let view = view.filter(|_| self.on_agents == OnAgents::Nothing);
-        if cfg!(target_os = "linux") && matches!(view, Some(ProcessView::Units | ProcessView::Suggestions)) {
+        if cfg!(any(target_os = "linux", target_os = "macos", windows))
+            && matches!(view, Some(ProcessView::Units | ProcessView::Suggestions))
+        {
             let mut units = std::mem::take(&mut self.units);
             units.update(self, ctx);
             self.units = units;
@@ -4499,7 +4515,7 @@ impl AppState {
             self.agent_data.stop();
         }
         // Its first look reads the whole history, so it does not wait for the tab.
-        if cfg!(any(target_os = "linux", target_os = "macos"))
+        if cfg!(any(target_os = "linux", target_os = "macos", windows))
             && self.on_agents == OnAgents::Nothing
             && self.sees_processes()
         {
@@ -5446,6 +5462,7 @@ impl AppState {
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
                     if self.yolo_mode
+                        && !self.bug_reports.is_kept_in(&agent_id)
                         && let Some(answer) = request.auto_approve_answer()
                     {
                         if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
@@ -7830,6 +7847,7 @@ impl AppState {
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
         self.plugins.clear();
+        self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.plugin_logs.clear();
         self.daemon_config = None;
@@ -9887,6 +9905,7 @@ impl AppState {
                 .collect(),
             agent_id: None,
             title: None,
+            sandbox: None,
         };
 
         self.creating = true;
@@ -10150,6 +10169,12 @@ impl AppState {
         }
     }
 
+    pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
+        self.config.zen_mode = !self.config.zen_mode;
+        self.config.save();
+        ctx.request_repaint();
+    }
+
     pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             self.exit_vibe_mode(ctx);
@@ -10160,11 +10185,9 @@ impl AppState {
 
     /// How many pending permission requests across all agents YOLO mode would approve right now.
     pub fn pending_approvable_permission_count(&self) -> usize {
-        self.agents
-            .values()
-            .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
-            .filter(|req| req.auto_approve_answer().is_some())
-            .count()
+        let approvable = |entry: &AgentEntry| entry.snapshot.pending_permissions.iter().flatten().filter(|req| req.auto_approve_answer().is_some()).count();
+        let counts = self.agents.iter().map(|(id, entry)| (id, approvable(entry)));
+        counts.filter(|(id, count)| *count > 0 && !self.bug_reports.is_kept_in(id)).map(|(_, count)| count).sum()
     }
 
     /// How many pending user questions across all agents are waiting for a human answer.
@@ -10260,7 +10283,8 @@ impl AppState {
     }
 
     fn auto_approve_agent_permissions(&mut self, agent_id: &str) -> usize {
-        if !self.yolo_mode {
+        // An agent in a sandbox asks for what is outside of it. That is for a person to decide.
+        if !self.yolo_mode || self.bug_reports.is_kept_in(agent_id) {
             return 0;
         }
         let before_agent = self.agent_status(agent_id);
@@ -10403,7 +10427,8 @@ fn parse_remote_resources_payload(
         FsDetail, FsHealth, FsSnapshot, FsSpace, InotifyStats, KernelMem, KernelStorage, MountedFs,
         NetIfaceRate, NetStats, NvmeHealth, PsiIo, SwapZramStats, VfsStats,
     };
-    use crate::processes::{DiskSpace, DiskUse, Owner, ProcessInfo, ProcessSnapshot};
+    use crate::gpu::GpuInfo;
+    use crate::processes::{DiskSpace, DiskUse, NetUse, Owner, ProcessInfo, ProcessSnapshot};
 
     let cores = v.get("cores").and_then(serde_json::Value::as_u64)? as usize;
     if cores == 0 {
@@ -10478,6 +10503,24 @@ fn parse_remote_resources_payload(
             let memory = item.get("memory").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let disk_read = item.get("diskRead").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let disk_write = item.get("diskWrite").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let net_rx = item.get("netRx").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let net_tx = item.get("netTx").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let gpu = item.get("gpu").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            let vram = item.get("vram").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let threads = item
+                .get("threads")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let open_fds = item
+                .get("openFds")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let started_at = item
+                .get("startUnixSecs")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
             let listening_ports = item
                 .get("listeningPorts")
                 .and_then(serde_json::Value::as_array)
@@ -10494,20 +10537,66 @@ fn parse_remote_resources_payload(
                 pid,
                 parent,
                 started,
-                started_at: 0,
+                started_at,
                 name,
                 args,
                 owner,
                 cpu,
                 memory,
                 disk: DiskUse { read: disk_read, written: disk_write },
-                gpu: 0.0,
-                vram: 0,
+                net: NetUse { rx: net_rx, tx: net_tx },
+                gpu,
+                vram,
                 listening_ports,
+                active_connections: Vec::new(),
                 open_scratch_paths: Vec::new(),
+                threads,
+                open_fds,
             });
         }
     }
+
+    let gpus: Vec<GpuInfo> = v
+        .get("gpus")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(i, g)| GpuInfo {
+                    id: g
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(|| format!("gpu{i}"), ToOwned::to_owned),
+                    name: g
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("GPU")
+                        .to_owned(),
+                    pci_slot: g
+                        .get("pciSlot")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                    driver: g
+                        .get("driver")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    boot_vga: i == 0,
+                    utilization: g
+                        .get("utilization")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|x| x as f32),
+                    vram_used: g.get("vramUsed").and_then(serde_json::Value::as_u64),
+                    vram_total: g.get("vramTotal").and_then(serde_json::Value::as_u64),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_net_io = v
+        .get("hasNetIo")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || processes.iter().any(|p| p.net.total() > 0);
 
     let parse_psi = |key: &str| -> Option<PsiIo> {
         let obj = v.get(key)?.as_object()?;
@@ -10689,7 +10778,8 @@ fn parse_remote_resources_payload(
             cores,
             total_memory,
             space,
-            gpus: Vec::new(),
+            gpus,
+            has_net_io,
             inotify_instances,
             inotify_watches,
             cpu_limits: Vec::new(),
@@ -10718,6 +10808,30 @@ mod tests {
 
     fn item(value: serde_json::Value) -> TimelineItem {
         serde_json::from_value(value).expect("timeline item")
+    }
+
+    #[test]
+    fn quota_errors_set_status_across_providers() {
+        for (provider, error) in [
+            ("claude", json!({"type": "assistant_message", "text": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)"})),
+            ("codex", json!({"type": "assistant_message", "text": "[System Error] You've hit your 5-hour limit · resets 1am (Asia/Singapore)\n\ncode: rate_limit"})),
+            ("opencode", json!({"type": "error", "message": "HTTP 429: RESOURCE_EXHAUSTED"})),
+            ("grok", json!({"type": "assistant_message", "text": "[System Error] ACP prompt failed: status code: 429"})),
+            ("antigravity", json!({"type": "assistant_message", "text": "[System Error] You have exhausted your capacity on this model."})),
+            ("microagent", json!({"type": "assistant_message", "text": "[System Error] rate_limit: slow down"})),
+            ("custom-provider", json!({"type": "notification", "level": "error", "message": "Request failed (HTTP/2 429)"})),
+        ] {
+            let mut agent: AgentSnapshot = serde_json::from_value(json!({
+                "provider": provider, "status": "idle", "requiresAttention": true,
+            })).unwrap();
+            let timestamp = "2026-12-28T00:01:00Z";
+            let discussion = item(json!({
+                "type": "assistant_message", "text": "We should handle rate_limit errors here.",
+            }));
+            assert!(!note_quota_stop(&mut agent, &discussion, timestamp));
+            assert!(note_quota_stop(&mut agent, &item(error), timestamp));
+            assert_eq!(agent.agent_status(), AgentStatus::RateLimited);
+        }
     }
 
     #[test]
@@ -10781,6 +10895,70 @@ mod tests {
         assert_eq!(fs_snap.kernel.net.rx_bps, 125_000);
         assert_eq!(fs_snap.kernel.nvme[0].temp_c, Some(42));
         assert_eq!(fs_snap.kernel.vfs.inotify.max_user_watches, 524288);
+        assert!(!proc_snap.has_net_io);
+        assert!(proc_snap.gpus.is_empty());
+    }
+
+    #[test]
+    fn parses_remote_resources_gpu_net_io_and_process_metadata() {
+        let payload: serde_json::Value = serde_json::from_str(
+            r#"{
+                "cores": 8,
+                "totalMemory": 16000000000,
+                "hasNetIo": true,
+                "gpus": [{
+                    "id": "gpu0",
+                    "name": "NVIDIA RTX 4090",
+                    "driver": "nvidia",
+                    "pciSlot": "0000:01:00.0",
+                    "utilization": 62.5,
+                    "vramUsed": 4294967296,
+                    "vramTotal": 25769803776
+                }],
+                "processes": [{
+                    "pid": 9001,
+                    "parent": 100,
+                    "started": 777,
+                    "startUnixSecs": 1700000123,
+                    "name": "python",
+                    "args": "train.py",
+                    "ownerKind": "agent",
+                    "ownerId": "agent-gpu",
+                    "cpu": 140.0,
+                    "memory": 1073741824,
+                    "diskRead": 2048,
+                    "diskWrite": 8192,
+                    "netRx": 524288,
+                    "netTx": 131072,
+                    "gpu": 61.5,
+                    "vram": 4000000000,
+                    "threads": 24,
+                    "openFds": 180,
+                    "listeningPorts": [8000]
+                }]
+            }"#,
+        )
+        .expect("valid json");
+        let (proc_snap, _fs_snap) = parse_remote_resources_payload(&payload).expect("valid payload");
+        assert!(proc_snap.has_net_io);
+        assert_eq!(proc_snap.gpus.len(), 1);
+        assert_eq!(proc_snap.gpus[0].id, "gpu0");
+        assert_eq!(proc_snap.gpus[0].name, "NVIDIA RTX 4090");
+        assert_eq!(proc_snap.gpus[0].driver, "nvidia");
+        assert_eq!(proc_snap.gpus[0].pci_slot.as_deref(), Some("0000:01:00.0"));
+        assert_eq!(proc_snap.gpus[0].utilization, Some(62.5));
+        assert_eq!(proc_snap.gpus[0].vram_used, Some(4_294_967_296));
+        assert_eq!(proc_snap.gpus[0].vram_total, Some(25_769_803_776));
+        assert_eq!(proc_snap.processes.len(), 1);
+        let p = &proc_snap.processes[0];
+        assert_eq!(p.net.rx, 524_288);
+        assert_eq!(p.net.tx, 131_072);
+        assert_eq!(p.gpu, 61.5);
+        assert_eq!(p.vram, 4_000_000_000);
+        assert_eq!(p.threads, 24);
+        assert_eq!(p.open_fds, 180);
+        assert_eq!(p.started_at, 1_700_000_123);
+        assert_eq!(p.listening_ports, vec![8000]);
     }
 
     #[test]
@@ -11487,11 +11665,15 @@ mod tests {
                 cpu,
                 memory: 0,
                 disk: Default::default(),
+                net: Default::default(),
                 gpu: 0.0,
                 vram: 0,
                 live_cwd: None,
                 listening_ports: Vec::new(),
+                active_connections: Vec::new(),
                 open_scratch_paths: Vec::new(),
+                threads: 0,
+                open_fds: 0,
             }];
             state.refresh_busy_agents();
             assert!(state.busy_agents.is_empty() && state.busy_workspaces.is_empty());
@@ -13399,6 +13581,25 @@ mod tests {
             .map(|p| p.id.as_str())
             .collect();
         assert_eq!(kept, vec!["pending-q", "live-q"]);
+
+        // An agent in a sandbox asks for what is outside of it, which is not for YOLO mode to answer.
+        let mut case = crate::bug_reports::Case::default();
+        let run = case.run.insert(crate::bug_reports::Run::of("kept-in"));
+        run.confined = true;
+        state.bug_reports = crate::bug_reports::BugReports::with(vec![case], Vec::new(), Vec::new());
+        let snap = crate::protocol::AgentSnapshot {
+            id: "kept-in".into(),
+            pending_permissions: Some(vec![req("outside", "tool")]),
+            ..Default::default()
+        };
+        events.send(DaemonEvent::AgentUpsert(snap, None)).unwrap();
+        events
+            .send(DaemonEvent::PermissionRequested { agent_id: "kept-in".into(), request: req("outside-2", "tool") })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(take_responses(&mut sent).is_empty());
+        assert_eq!(state.agents["kept-in"].snapshot.pending_permissions.as_deref().unwrap().len(), 2);
+        assert_eq!(state.pending_approvable_permission_count(), 0);
 
         // Toggling off disables immediately without a dialog and stops auto-approval.
         state.request_toggle_yolo_mode();

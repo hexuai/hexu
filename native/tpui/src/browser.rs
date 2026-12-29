@@ -756,10 +756,40 @@ fn accepts_dialog(dialog_type: &str) -> bool {
     matches!(dialog_type, "alert" | "beforeunload")
 }
 
+/// The error of a command whose page closed before Chromium answered.
+const PAGE_CLOSED: &str = "The page closed";
+/// Chromium's error code for a command to a page that is gone.
+const NO_SESSION: i64 = -32001;
+
 struct CdpOutbound {
     id: u64,
+    session_id: Option<String>,
     payload: String,
     reply: oneshot::Sender<Result<Value, String>>,
+}
+
+/// The commands that Chromium has yet to answer, with the session that each went to.
+#[derive(Default)]
+struct Unanswered(HashMap<u64, (Option<String>, oneshot::Sender<Result<Value, String>>)>);
+
+impl Unanswered {
+    fn answer(&mut self, id: u64, message: &Value) {
+        let Some((_, reply)) = self.0.remove(&id) else { return };
+        let _ = reply.send(match message.get("error") {
+            Some(error) if error.get("code").and_then(Value::as_i64) == Some(NO_SESSION) => Err(PAGE_CLOSED.to_owned()),
+            Some(error) => {
+                Err(error.get("message").and_then(Value::as_str).unwrap_or("CDP command failed").to_owned())
+            }
+            None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+        });
+    }
+
+    /// Chromium never answers what a page still had to do when it closed.
+    fn end_session(&mut self, session_id: &str) {
+        for (_, (_, reply)) in self.0.extract_if(|_, (session, _)| session.as_deref() == Some(session_id)) {
+            let _ = reply.send(Err(PAGE_CLOSED.to_owned()));
+        }
+    }
 }
 
 struct CdpIncomingEvent {
@@ -889,12 +919,12 @@ impl CdpClient {
         let (out_tx, mut out_rx) = tokio_mpsc::unbounded_channel::<CdpOutbound>();
 
         tokio::spawn(async move {
-            let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+            let mut pending = Unanswered::default();
             loop {
                 tokio::select! {
                     maybe_out = out_rx.recv() => {
                         let Some(out) = maybe_out else { break; };
-                        pending.insert(out.id, out.reply);
+                        pending.0.insert(out.id, (out.session_id, out.reply));
                         if ws_sink.send(Message::Text(out.payload.into())).await.is_err() {
                             break;
                         }
@@ -904,25 +934,18 @@ impl CdpClient {
                         let Message::Text(text) = msg else { continue; };
                         let Ok(val) = serde_json::from_str::<Value>(&text) else { continue; };
                         if let Some(id) = val.get("id").and_then(Value::as_u64) {
-                            if let Some(tx) = pending.remove(&id) {
-                                if let Some(err) = val.get("error") {
-                                    let message = err
-                                        .get("message")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("CDP command failed")
-                                        .to_owned();
-                                    let _ = tx.send(Err(message));
-                                } else {
-                                    let result = val.get("result").cloned().unwrap_or(Value::Null);
-                                    let _ = tx.send(Ok(result));
-                                }
-                            }
+                            pending.answer(id, &val);
                         } else if let Some(method) = val.get("method").and_then(Value::as_str) {
                             let session_id = val
                                 .get("sessionId")
                                 .and_then(Value::as_str)
                                 .map(ToOwned::to_owned);
                             let mut params = val.get("params").cloned().unwrap_or(Value::Null);
+                            if method == "Target.detachedFromTarget"
+                                && let Some(ended) = params.get("sessionId").and_then(Value::as_str)
+                            {
+                                pending.end_session(ended);
+                            }
                             let dialog_type = (method == "Page.javascriptDialogOpening")
                                 .then(|| params.get("type").and_then(Value::as_str).unwrap_or("alert").to_owned());
                             let asks_user = |sid: &String| user_sessions.lock().unwrap().contains(sid);
@@ -953,7 +976,7 @@ impl CdpClient {
                     }
                 }
             }
-            for (_, tx) in pending {
+            for (_, tx) in pending.0.into_values() {
                 let _ = tx.send(Err("Browser DevTools connection closed".to_owned()));
             }
         });
@@ -1000,6 +1023,7 @@ impl CdpClient {
         self.out_tx
             .send(CdpOutbound {
                 id,
+                session_id: session_id.map(ToOwned::to_owned),
                 payload: msg.to_string(),
                 reply: tx,
             })
@@ -3106,10 +3130,8 @@ impl Engine {
         delta_y: f64,
     ) -> Result<(), (&'static str, String, bool)> {
         let params = mouse_event(event_type, x, y, button, click_count, modifiers, delta_x, delta_y);
-        self.cdp_call(Some(sid), "Input.dispatchMouseEvent", params)
-            .await
-            .map(|_| ())
-            .map_err(|e| ("browser_unknown_error", e, false))
+        let sent = self.cdp_call(Some(sid), "Input.dispatchMouseEvent", params).await;
+        input_result(sent, matches!(event_type, "mousePressed" | "mouseReleased"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3124,10 +3146,18 @@ impl Engine {
         modifiers: u32,
     ) -> Result<(), (&'static str, String, bool)> {
         let params = key_event(event_type, key, code, key_code, text, modifiers);
-        self.cdp_call(Some(sid), "Input.dispatchKeyEvent", params)
-            .await
-            .map(|_| ())
-            .map_err(|e| ("browser_unknown_error", e, false))
+        let sent = self.cdp_call(Some(sid), "Input.dispatchKeyEvent", params).await;
+        input_result(sent, true)
+    }
+}
+
+/// What an agent hears about its input. A page that a press closed got the press.
+fn input_result(sent: Result<Value, String>, is_press: bool) -> Result<(), (&'static str, String, bool)> {
+    match sent {
+        Ok(_) => Ok(()),
+        Err(error) if error == PAGE_CLOSED && is_press => Ok(()),
+        Err(error) if error == PAGE_CLOSED => Err(("browser_tab_closed", "Browser tab closed".to_owned(), false)),
+        Err(error) => Err(("browser_unknown_error", error, false)),
     }
 }
 
@@ -4490,6 +4520,58 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!("never {count} tabs");
+    }
+
+    #[test]
+    fn commands_to_a_page_that_closes_end_with_it() {
+        let mut unanswered = Unanswered::default();
+        let mut ask = |id: u64, session: Option<&str>| {
+            let (reply, answer) = oneshot::channel();
+            unanswered.0.insert(id, (session.map(str::to_owned), reply));
+            answer
+        };
+        let (mut click, mut other, mut late) = (ask(1, Some("a")), ask(2, Some("b")), ask(3, Some("a")));
+        let mut whole = ask(4, None);
+        unanswered.answer(3, &json!({ "id": 3, "error": { "code": -32001, "message": "Session with given id not found." } }));
+        assert_eq!(late.try_recv(), Ok(Err(PAGE_CLOSED.to_owned())));
+        assert!(click.try_recv().is_err());
+        unanswered.end_session("a");
+        assert_eq!(click.try_recv(), Ok(Err(PAGE_CLOSED.to_owned())));
+        assert!(other.try_recv().is_err() && whole.try_recv().is_err());
+        unanswered.answer(2, &json!({ "id": 2, "result": { "done": true } }));
+        assert_eq!(other.try_recv(), Ok(Ok(json!({ "done": true }))));
+
+        let closed = || Err(PAGE_CLOSED.to_owned());
+        assert_eq!(input_result(closed(), true), Ok(()));
+        assert_eq!(input_result(closed(), false).unwrap_err().0, "browser_tab_closed");
+        assert_eq!(input_result(Err("Browser tab closed".to_owned()), true).unwrap_err().0, "browser_unknown_error");
+    }
+
+    #[test]
+    fn a_page_that_closes_leaves_no_command_waiting() {
+        let Some((browser, _events, url)) = engine_with_pages() else { return };
+        let handle = &browser.handle;
+        // A page may close itself only if a page opened it.
+        let opened = agent_command(handle, "new_tab", json!({ "url": url }));
+        let first = &opened["result"]["browserId"];
+        agent_command(handle, "snapshot", json!({ "browserId": first }));
+        agent_command(handle, "click", json!({ "browserId": first, "ref": "@e2" }));
+        let id = agent_tabs(handle, 2)[1]["browserId"].clone();
+        agent_command(handle, "wait", json!({ "browserId": id, "text": "Close me" }));
+        let began = std::time::Instant::now();
+        let request = json!({
+            "type": "browser.automation.execute.request",
+            "requestId": "forever",
+            "workspaceId": "ws-test",
+            "command": { "command": "evaluate", "args": {
+                "browserId": id,
+                "function": "() => { window.close(); return new Promise(() => {}); }",
+            } },
+        });
+        let answer = handle.execute_automation(request, None).blocking_recv().unwrap();
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains(PAGE_CLOSED), "{answer}");
+        assert!(began.elapsed() < Duration::from_secs(15), "it waited for the time limit");
     }
 
     #[test]

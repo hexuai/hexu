@@ -7,6 +7,7 @@ import { note, warn } from "./cli.ts";
 import { fail } from "./errors.ts";
 import { bytes, cores, MOUNTS, read, savedConfig, SETTINGS } from "./settings.ts";
 import type { Config } from "./settings.ts";
+import { windowsAgentEnv } from "./windows-agents.ts";
 
 const CGROUPS = "/sys/fs/cgroup";
 
@@ -230,7 +231,8 @@ export type Reply = { pid: number | null; listen?: string | null; workerPid?: nu
 
 function paseo(prefix: string[], binary: string, args: string[]): Reply {
   const [command, ...rest] = [...prefix, binary, "daemon", ...args, "--json"];
-  const run = spawnSync(command, rest, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const env = process.platform === "win32" && args[0] === "start" ? windowsAgentEnv(process.env) : undefined;
+  const run = spawnSync(command, rest, { env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   const output = (run.stdout ?? "").trim();
   if (run.status !== 0) fail("daemon", `paseo daemon ${args[0]} failed${output ? `: ${output}` : ""}`, "see: paseo daemon status");
   try {

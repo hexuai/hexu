@@ -909,9 +909,21 @@ fn below(root: &str, folder: &Path) -> PathBuf {
     Path::new(root).join(folder.strip_prefix("/").unwrap_or(folder))
 }
 
+/// System temporary directory (`/tmp` on Unix, `%TEMP%` on Windows).
+fn system_temp_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::temp_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(TMP)
+    }
+}
+
 /// The folders that agents of all projects share: as they are written, and with links followed.
 fn shared_folders(home: &Path) -> [(PathBuf, PathBuf); 3] {
-    [TMP.into(), VAR_TMP.into(), home.join(CACHE)].map(|folder: PathBuf| {
+    [system_temp_dir(), VAR_TMP.into(), home.join(CACHE)].map(|folder: PathBuf| {
         let real = folder.canonicalize().unwrap_or_else(|_| folder.clone());
         (folder, real)
     })
@@ -1313,8 +1325,9 @@ impl<'a> Reader<'a> {
 
     /// The links in the tool calls of the rows after `from`, up to `to`.
     fn read(&mut self, from: i64, to: i64) -> rusqlite::Result<HashMap<usize, Link>> {
+        let tx = self.history.db.unchecked_transaction()?;
         // Most of the time went to searching the rows in SQL, so that is done here.
-        let mut query = self.history.db.prepare_cached(
+        let mut query = tx.prepare_cached(
             "SELECT scope_id, row FROM timeline_rows
              WHERE rowid > ?1 AND rowid <= ?2 AND item_type = 'tool_call'",
         )?;
@@ -1335,6 +1348,9 @@ impl<'a> Reader<'a> {
                 self.linker.add(agent, &call);
             }
         }
+        drop(rows);
+        drop(query);
+        tx.commit()?;
         Ok(std::mem::take(&mut self.linker.links))
     }
 }
@@ -1396,6 +1412,7 @@ impl History {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        crate::timeline_cache::configure_read_only_db(&db, 32_768, false);
         Ok(db)
     }
 

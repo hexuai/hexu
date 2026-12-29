@@ -64,7 +64,7 @@ ureq = "3.6"
 url = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-sysinfo = { version = "0.39.6", default-features = false, features = ["disk", "system"] }
+sysinfo = { version = "0.39.6", default-features = false, features = ["disk", "network", "system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -76,6 +76,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
     "Win32_System_Threading",
 ] }
 

@@ -573,6 +573,7 @@ fn follow_working(state: &mut AppState) {
 fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     enum Act {
         Leave,
+        Zen,
         CloseTyping,
         CancelTalk,
         Talk,
@@ -616,6 +617,9 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         let mut pressed = |modifiers: Modifiers, key: Key| i.consume_key(modifiers, key);
         if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
             return Some(Act::Leave);
+        }
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+            return Some(Act::Zen);
         }
         if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
             return Some(Act::Agent(-1));
@@ -675,6 +679,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     match act {
         None => {}
         Some(Act::Leave) => state.exit_vibe_mode(ctx),
+        Some(Act::Zen) => state.toggle_zen_mode(ctx),
         Some(Act::CloseTyping) => {
             state.vibe.typing = false;
             state.vibe.typed.clear();
@@ -885,23 +890,18 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     }
     let is_lit = state.vibe.sky.surging() || state.vibe.speech.moves();
     let moving = !is_still || is_lit || (hud - state.vibe.hud_alpha).abs() > 0.01;
-    if motion::is_on() && ctx.input(|i| i.focused) && (moving || state.vibe.band.is_busy()) {
-        ctx.request_repaint();
+    if goes_on(state, moving) {
+        motion::next_frame(&ctx);
     } else {
-        ctx.request_repaint_after(next_frame(state, moving));
+        ctx.request_repaint_after(Duration::from_secs(1));
     }
 }
 
-/// How long the picture can stay. Input and news from the daemon come through at once.
-fn next_frame(state: &AppState, controls_move: bool) -> Duration {
+/// Whether the next frame looks different. Input and news from the daemon come through at once.
+fn goes_on(state: &AppState, controls_move: bool) -> bool {
     let vibe = &state.vibe;
     let is_live = controls_move || state.dictation.is_active() || vibe.sent_echo.is_some();
-    Duration::from_millis(match (is_live, motion::is_on() && !vibe.is_resting) {
-        (true, _) => 16,
-        (_, false) => 1000,
-        _ if vibe.band.is_busy() => 16,
-        _ => 33,
-    })
+    is_live || motion::is_on() && !vibe.is_resting
 }
 
 // ---------------------------------------------------------------------------
@@ -2372,12 +2372,12 @@ mod tests {
         let (mut state, _sent) = window();
         state.enter_vibe_mode(&ctx);
         motion::tick(0.0, false);
-        assert_eq!(next_frame(&state, false), Duration::from_secs(1));
+        assert!(!goes_on(&state, false));
         motion::tick(0.0, true);
-        assert_eq!(next_frame(&state, false), Duration::from_millis(16), "agent b works");
+        assert!(goes_on(&state, false), "agent b works");
         state.vibe.band.set_status("b", AgentStatus::Idle);
         turn(&mut state.vibe);
-        assert_eq!(next_frame(&state, false), Duration::from_millis(33), "its last notes still pass");
+        assert!(goes_on(&state, false), "its last notes still pass");
         state.vibe.band.leave("b");
         // The mark goes on to the top first.
         state.vibe.turned = 0.0;
@@ -2386,8 +2386,8 @@ mod tests {
         state.vibe.turned = 1.0;
         turn(&mut state.vibe);
         assert!(state.vibe.is_resting && state.vibe.turned == 0.0);
-        assert_eq!(next_frame(&state, false), Duration::from_secs(1));
-        assert_eq!(next_frame(&state, true), Duration::from_millis(16), "the controls move");
+        assert!(!goes_on(&state, false));
+        assert!(goes_on(&state, true), "the controls move");
         state.vibe.band.seat("b", AgentStatus::Running);
         turn(&mut state.vibe);
         assert!(!state.vibe.is_resting);

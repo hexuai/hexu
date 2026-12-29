@@ -906,9 +906,9 @@ impl Galaxy {
             self.systems.iter().enumerate().map(|(at, s)| (s.name.clone(), (at, false))).collect();
         let mut listed: Vec<&AgentEntry> = agents.values().chain(archived.values()).collect();
         // Place new agents in deterministic order.
-        listed.sort_by(|a, b| {
-            let key = |e: &AgentEntry| (e.snapshot.created_at.clone(), e.snapshot.id.clone());
-            key(a).cmp(&key(b))
+        listed.sort_unstable_by(|a, b| {
+            let (a, b) = (&a.snapshot, &b.snapshot);
+            (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id))
         });
         let count = self.bodies.len();
         let known_systems = self.systems.len();

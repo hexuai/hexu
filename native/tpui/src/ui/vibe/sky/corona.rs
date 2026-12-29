@@ -3,12 +3,14 @@
 use super::Scene;
 use eframe::{egui_wgpu, wgpu};
 use egui::{Id, Painter};
+use std::sync::{Arc, OnceLock};
 
 pub fn set_target_format(ctx: &egui::Context, format: wgpu::TextureFormat) {
     ctx.data_mut(|data| data.insert_temp(Id::unique("vibe_target"), format));
 }
 
 struct Corona {
+    ctx: egui::Context,
     format: wgpu::TextureFormat,
     params: [f32; 20],
 }
@@ -45,7 +47,7 @@ pub(super) fn paint(painter: &Painter, scene: &Scene) {
         scene.lens.strength,
         scene.record.radius,
     ];
-    painter.add(egui_wgpu::Callback::new_paint_callback(rect, Corona { format, params }));
+    painter.add(egui_wgpu::Callback::new_paint_callback(rect, Corona { ctx: painter.ctx().clone(), format, params }));
 }
 
 struct Pipeline {
@@ -95,6 +97,21 @@ impl Pipeline {
         });
         Self { pipeline, uniform, binding }
     }
+
+    /// Drivers take several milliseconds to compile the shader, so a thread does it. The corona is
+    /// missing until then.
+    fn start(device: &wgpu::Device, format: wgpu::TextureFormat, ctx: &egui::Context) -> Arc<OnceLock<Self>> {
+        let slot = Arc::new(OnceLock::new());
+        let (device, ctx, filled) = (device.clone(), ctx.clone(), Arc::clone(&slot));
+        let build = move || {
+            filled.get_or_init(|| Self::new(&device, format));
+            ctx.request_repaint();
+        };
+        if let Err(error) = std::thread::Builder::new().name("vibe-corona".into()).spawn(build) {
+            log::warn!("no thread for the corona of Vibe Mode: {error}");
+        }
+        slot
+    }
 }
 
 impl egui_wgpu::CallbackTrait for Corona {
@@ -106,8 +123,12 @@ impl egui_wgpu::CallbackTrait for Corona {
         _: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let gpu = resources.entry::<Pipeline>().or_insert_with(|| Pipeline::new(device, self.format));
-        queue.write_buffer(&gpu.uniform, 0, self.params.map(f32::to_ne_bytes).as_flattened());
+        let slot = resources
+            .entry::<Arc<OnceLock<Pipeline>>>()
+            .or_insert_with(|| Pipeline::start(device, self.format, &self.ctx));
+        if let Some(gpu) = slot.get() {
+            queue.write_buffer(&gpu.uniform, 0, self.params.map(f32::to_ne_bytes).as_flattened());
+        }
         Vec::new()
     }
 
@@ -117,7 +138,7 @@ impl egui_wgpu::CallbackTrait for Corona {
         pass: &mut wgpu::RenderPass<'static>,
         resources: &egui_wgpu::CallbackResources,
     ) {
-        if let Some(gpu) = resources.get::<Pipeline>() {
+        if let Some(gpu) = resources.get::<Arc<OnceLock<Pipeline>>>().and_then(|slot| slot.get()) {
             pass.set_pipeline(&gpu.pipeline);
             pass.set_bind_group(0, &gpu.binding, &[]);
             pass.draw(0..3, 0..1);

@@ -21,6 +21,10 @@ pub enum WorkspaceNames {
 #[serde(rename_all = "camelCase")]
 pub struct ServerFeatures {
     #[serde(default)]
+    pub plugin_registry: bool,
+    #[serde(default)]
+    pub plugin_source_installation: bool,
+    #[serde(default)]
     pub provider_switching: bool,
     #[serde(default)]
     pub agent_message_queue: bool,
@@ -46,6 +50,9 @@ pub struct ServerFeatures {
     pub speech_settings: bool,
     #[serde(default)]
     pub import_session_search: bool,
+    /// Options of a provider reach it as they are, and what would ask can be refused.
+    #[serde(default)]
+    pub tool_policy_evaluation: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -1350,16 +1357,57 @@ impl AgentSnapshot {
     }
 }
 
-fn is_rate_limit_error(error: &str) -> bool {
-    let error = error.to_lowercase().replace('’', "'");
-    [
+pub(crate) fn is_rate_limit_error(error: &str) -> bool {
+    let error = error.trim_start().to_lowercase().replace('’', "'");
+    is_quota_reset_notice(&error) || has_http_rate_limit_status(&error) || [
         "rate limit", "rate_limit", "usage_limit_reached", "usage limit has been reached",
         "hit your usage limit", "hit your limit", "reached your usage limit", "quota exceeded",
         "quota exhausted", "quota reached", "exhausted your quota", "too many requests",
-        "resource_exhausted", "usage limit reached",
+        "resource_exhausted", "usage limit reached", "insufficient_quota", "quota_exceeded",
+        "exceeded your current quota", "quota has been exceeded", "rate-limit",
+        "ratelimiterror", "rateexceeded", "too_many_requests", "toomanyrequestsexception",
+        "ratelimitexceeded", "rate_limit_exceeded", "usage limit exceeded", "usage_limit_exceeded",
+        "quotaexceeded", "quota limit exceeded", "quota has been exhausted",
+        "exhausted your capacity on this model", "request limit exceeded",
     ]
     .iter()
     .any(|phrase| error.contains(phrase))
+}
+
+fn has_http_rate_limit_status(error: &str) -> bool {
+    let mut words = error
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '/' | '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| !word.is_empty());
+    let mut previous = words.next().unwrap_or_default();
+    if previous == "429" {
+        return true;
+    }
+    for word in words {
+        if word == "429"
+            && matches!(previous, "http" | "http/1.0" | "http/1.1" | "http/2" | "http/3"
+                | "code" | "status" | "error" | "statuscode" | "status_code")
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
+pub(crate) fn is_rate_limit_notice(text: &str) -> bool {
+    let text = text.trim_start();
+    if let Some(error) = text.strip_prefix("[System Error]").or_else(|| text.strip_prefix("[Error]")) {
+        return is_rate_limit_error(error);
+    }
+    text.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("you"))
+        && is_quota_reset_notice(&text.to_lowercase().replace('’', "'"))
+}
+
+fn is_quota_reset_notice(message: &str) -> bool {
+    (message.starts_with("you've hit your ") || message.starts_with("you've reached your "))
+        && message.contains("limit")
+        && message.contains("reset")
 }
 
 /// What the mark of an agent shows, in the order lists sort by.
@@ -2748,6 +2796,16 @@ pub struct CreateAgentParams {
     pub agent_id: Option<String>,
     /// The daemon derives a title from the prompt otherwise.
     pub title: Option<String>,
+    pub sandbox: Option<Sandbox>,
+}
+
+/// What an agent is started with so that it stays in a sandbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sandbox {
+    /// Fields for the config of the agent, over those that it has.
+    pub config: serde_json::Map<String, Value>,
+    pub env: BTreeMap<String, String>,
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
@@ -2766,6 +2824,9 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     }
     if let Some(ref title) = params.title {
         config["title"] = json!(title);
+    }
+    for (name, value) in params.sandbox.iter().flat_map(|sandbox| &sandbox.config) {
+        config[name] = value.clone();
     }
     let mut msg = json!({
         "type": "agent.create.request",
@@ -2790,6 +2851,9 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
         && !prompt.trim().is_empty()
     {
         msg["initialPrompt"] = json!(prompt);
+    }
+    if let Some(sandbox) = params.sandbox.as_ref().filter(|sandbox| !sandbox.env.is_empty()) {
+        msg["env"] = json!(sandbox.env);
     }
     add_images(&mut msg, &params.images);
     wrap_session(msg)
@@ -3177,6 +3241,9 @@ pub fn build_list_terminals(request_id: &str, cwd: Option<&str>) -> String {
     wrap_session(msg)
 }
 
+/// The name that the daemon gets for a quick terminal.
+pub const QUICK_TERMINAL_NAME: &str = "Quick Terminal";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickTerminalTarget {
     pub workspace: String,
@@ -3188,13 +3255,6 @@ pub struct QuickTerminalTarget {
 pub struct TerminalColors {
     pub foreground: u32,
     pub background: u32,
-}
-
-impl From<&crate::theme::Palette> for TerminalColors {
-    fn from(p: &crate::theme::Palette) -> Self {
-        let packed = crate::theme::packed_rgb;
-        Self { foreground: packed(p.foreground), background: packed(p.surface0) }
-    }
 }
 
 impl TerminalColors {
@@ -3227,7 +3287,7 @@ pub fn build_create_terminal(
         if !quick.id.is_empty() {
             message["terminalId"] = json!(quick.id);
         }
-        message["name"] = json!(crate::ui::quick_terminal::NAME);
+        message["name"] = json!(QUICK_TERMINAL_NAME);
     }
     wrap_session(message)
 }
@@ -3709,12 +3769,18 @@ mod tests {
                 images: vec![("YWJj".into(), "image/png".into())],
                 agent_id: Some("id".into()),
                 title: Some("Greeting".into()),
+                sandbox: Some(Sandbox {
+                    config: json!({ "toolPolicy": { "unmatched": "deny" }, "title": "Kept in" }).as_object().unwrap().clone(),
+                    env: BTreeMap::from([("A".into(), "b".into())]),
+                }),
             },
         );
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let msg = &parsed["message"];
         assert_eq!(msg["agentId"], "id");
-        assert_eq!(msg["config"]["title"], "Greeting");
+        assert_eq!(msg["config"]["title"], "Kept in", "the options of the sandbox count");
+        assert_eq!(msg["config"]["toolPolicy"], json!({ "unmatched": "deny" }));
+        assert_eq!(msg["env"], json!({ "A": "b" }));
         assert_eq!(msg["config"]["thinkingOptionId"], "high");
         assert_eq!(msg["metadata"]["subscriptions.account"], "work");
         assert_eq!(msg["images"], json!([{ "data": "YWJj", "mimeType": "image/png" }]));
@@ -3733,6 +3799,7 @@ mod tests {
                 images: Vec::new(),
                 agent_id: None,
                 title: None,
+                sandbox: None,
             },
         ))
         .unwrap();
@@ -3740,6 +3807,7 @@ mod tests {
         assert!(bare["message"]["config"].get("title").is_none());
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());
+        assert!(bare["message"].get("env").is_none());
         assert!(bare["message"].get("images").is_none());
     }
 

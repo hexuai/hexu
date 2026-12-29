@@ -29,9 +29,6 @@ use fastframe_fonts::Weight;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-const FRAME: Duration = Duration::from_millis(16);
-/// Between frames while the window has no focus.
-const SLOW_FRAME: Duration = Duration::from_millis(66);
 /// Longer than the victory cheer, the last and longest clip.
 const AUDIO_IDLE: Duration = Duration::from_secs(4);
 const TITLE: &str = "Agent arena";
@@ -232,7 +229,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let round = state.arena.session(workspace).round.as_ref();
     let bout = round.map_or(waiting, |round| round.bout(asks));
     let asking = [0, 1, 2].map(|i| round.and_then(|round| round.roles[i].agent_id.as_deref()).is_some_and(asks));
-    let (now, dt, focused) = ui.input(|i| (i.time, i.time - show.last, i.focused));
+    let (now, dt) = ui.input(|i| (i.time, i.time - show.last));
     show.last = now;
     let visible = ui.is_rect_visible(rect);
 
@@ -276,7 +273,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         fight.still(bout);
     } else if visible {
         fight.advance(dt as f32, bout, [a, b]);
-        ctx.request_repaint_after(if focused { FRAME } else { SLOW_FRAME });
+        crate::motion::next_frame(&ctx);
     }
     if let Some(before) = before {
         before.play(fight, art::set(theme).wet, |sample| {
@@ -363,7 +360,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let margin = |max_width: f32| ((avail - page_column(avail, max_width)) * 0.5).floor();
     let inset = margin(PAGE_WIDTH) - margin(width);
     page(ui, "arena", width, |ui| {
-        let purpose = "Two agents fight over your question. A third decides who survives.";
+        let purpose = "Two agents answer the same question. A third judges the duel.";
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
         let seen = show_stage(ui, state, stage_height);
         ui.add_space(16.);

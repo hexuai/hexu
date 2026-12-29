@@ -141,21 +141,25 @@ impl ShmRegion {
     }
 
     #[inline(always)]
-    fn c2s_data_mut(&self) -> &mut [u8] {
-        unsafe {
+    fn c2s_write(&mut self, kind: u8, payload: &[u8]) -> bool {
+        // SAFETY: the mapping holds the whole ring, and `&mut self` rules out other slices of this region.
+        let ring = unsafe {
             std::slice::from_raw_parts_mut(
                 self.ptr.add(TP3_SHM_HEADER_BYTES + TP3_SHM_RING_BYTES),
                 TP3_SHM_RING_BYTES,
             )
-        }
+        };
+        shm_ring_write(ring, self.atomic_u32(64), self.atomic_u32(68), kind, payload)
     }
 
     #[cfg(test)]
     #[inline(always)]
-    fn s2c_data_mut(&self) -> &mut [u8] {
-        unsafe {
+    fn s2c_write(&mut self, kind: u8, payload: &[u8]) -> bool {
+        // SAFETY: as in `c2s_write`.
+        let ring = unsafe {
             std::slice::from_raw_parts_mut(self.ptr.add(TP3_SHM_HEADER_BYTES), TP3_SHM_RING_BYTES)
-        }
+        };
+        shm_ring_write(ring, self.atomic_u32(12), self.atomic_u32(16), kind, payload)
     }
 
     #[cfg(test)]
@@ -630,13 +634,7 @@ impl ShmRingTransport {
             if self.region.atomic_u32(76).load(Ordering::Acquire) != 0 {
                 return Err(wire_error("SHM peer closed"));
             }
-            if shm_ring_write(
-                self.region.c2s_data_mut(),
-                self.region.atomic_u32(64),
-                self.region.atomic_u32(68),
-                kind,
-                bytes,
-            ) {
+            if self.region.c2s_write(kind, bytes) {
                 if self.region.atomic_u32(72).swap(0, Ordering::AcqRel) != 0 {
                     if let Some(fd) = self.tx_event_fd {
                         let one = 1u64;
@@ -1767,19 +1765,13 @@ mod tests {
     fn shm_spsc_ring_roundtrips_and_wraps_cleanly() {
         let path = format!("/tmp/tp3-shm-unit-{}.shm", std::process::id());
         let _ = std::fs::remove_file(&path);
-        let srv = ShmRegion::open_or_create(&path, true).unwrap();
-        let cli = ShmRegion::open_or_create(&path, false).unwrap();
+        let mut srv = ShmRegion::open_or_create(&path, true).unwrap();
+        let mut cli = ShmRegion::open_or_create(&path, false).unwrap();
 
         // Write and read >1.5 MiB across the 1 MiB circular ring to verify wrap-around
         let chunk = vec![0xABu8; 4096];
         for i in 0..400u32 {
-            assert!(shm_ring_write(
-                srv.s2c_data_mut(),
-                srv.atomic_u32(12),
-                srv.atomic_u32(16),
-                TP3_UNIX_FRAME_BINARY,
-                &chunk,
-            ));
+            assert!(srv.s2c_write(TP3_UNIX_FRAME_BINARY, &chunk));
             let (kind, got) = shm_ring_read(
                 cli.s2c_data(),
                 cli.atomic_u32(12),
@@ -1794,13 +1786,7 @@ mod tests {
         }
 
         // Also test C2S direction
-        assert!(shm_ring_write(
-            cli.c2s_data_mut(),
-            cli.atomic_u32(64),
-            cli.atomic_u32(68),
-            TP3_UNIX_FRAME_TEXT,
-            b"{\"type\":\"hello\"}",
-        ));
+        assert!(cli.c2s_write(TP3_UNIX_FRAME_TEXT, b"{\"type\":\"hello\"}"));
         let (kind, got) = shm_ring_read(
             srv.c2s_data(),
             srv.atomic_u32(64),

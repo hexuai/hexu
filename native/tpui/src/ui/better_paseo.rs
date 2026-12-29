@@ -1122,6 +1122,10 @@ struct KanbanCache {
     lane_tops: [std::sync::Arc<Vec<f32>>; 5],
 }
 
+/// How many cards out of view a frame measures in each lane. The rest count as high as the average
+/// until their turn comes: to lay out all of them at once takes longer than a frame.
+const UNSEEN_CARDS: usize = 2;
+
 fn build_lane_tops(heights: &[f32]) -> Vec<f32> {
     if heights.is_empty() || heights.iter().any(|&h| h <= 0.0) {
         return Vec::new();
@@ -1498,8 +1502,8 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let margin = Margin { left: margin, right: margin, top: 24, bottom };
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         let subtitle = match all_providers.get(&provider_filter) {
-            Some(name) => format!("Every {name} agent, by what it needs from you."),
-            None => "Every agent, by what it needs from you.".to_owned(),
+            Some(name) => format!("{name} agents grouped by status."),
+            None => "Agents grouped by status.".to_owned(),
         };
         page_header(ui, &p, "Tasks", &subtitle, |ui| {
             let options = IconButton::new(Icon::ListFilter, "Sort and filter")
@@ -1868,11 +1872,21 @@ fn show_lane_cards(
             } else {
                 let mut pending_space = 0.0_f32;
                 let mut cur_y = ui.cursor().min.y;
+                // The place to scroll to depends on all cards before it.
+                let mut unseen = if scroll_to.is_some() { usize::MAX } else { UNSEEN_CARDS };
+                let mut measured = heights.iter().filter(|&&h| h > 0.0).fold((0.0, 0), |(sum, n), h| (sum + h, n + 1));
+                let mut is_guessed = false;
                 for (idx, id) in ids.iter().enumerate() {
                     let known = heights.get(idx).copied().unwrap_or(0.0);
                     let wanted = scroll_to.as_ref() == Some(id);
-                    if known > 0.0 && !wanted && (cur_y + known < cull_top || cur_y > cull_bottom) {
-                        let step = known + CARD_GAP;
+                    let is_known = known > 0.0;
+                    let height = if is_known { known } else { measured.0 / measured.1.max(1) as f32 };
+                    let is_out = cur_y + height < cull_top || cur_y > cull_bottom;
+                    if is_out && !is_known && unseen > 0 {
+                        unseen -= 1;
+                    } else if is_out && !wanted {
+                        is_guessed |= !is_known;
+                        let step = height + CARD_GAP;
                         pending_space += step;
                         cur_y += step;
                         continue;
@@ -1892,6 +1906,9 @@ fn show_lane_cards(
                     ui.add_space(CARD_GAP);
                     cur_y = ui.cursor().min.y;
                     let h = rect.height();
+                    if !is_known {
+                        measured = (measured.0 + h, measured.1 + 1);
+                    }
                     if (h - known).abs() > 0.01 {
                         updates.push((idx, h));
                     }
@@ -1899,6 +1916,9 @@ fn show_lane_cards(
                 }
                 if pending_space > 0.0 {
                     ui.add_space(pending_space);
+                }
+                if is_guessed {
+                    ui.ctx().request_repaint();
                 }
             }
             if !updates.is_empty() {
@@ -3166,6 +3186,45 @@ mod tests {
         assert_eq!(context_bar_color(0.4, &p), p.accent_bright.gamma_multiply(0.85));
         assert_eq!(context_bar_color(0.75, &p), p.status_warning);
         assert_eq!(context_bar_color(0.95, &p), p.status_danger);
+    }
+
+    #[test]
+    fn a_first_look_at_a_long_board_lays_out_what_is_in_view_and_soon_knows_the_rest() {
+        const AGENTS: usize = 240;
+        let (ctx, mut state) = test_ctx_and_state();
+        for i in 0..AGENTS {
+            let mut entry = state.agents["agent-0"].clone();
+            entry.snapshot.id = format!("card-{i}");
+            entry.snapshot.title = Some(format!("Card {i} {}", "with a long title ".repeat(i % 5)));
+            entry.snapshot.status = if i % 3 == 0 { "running" } else { "idle" }.into();
+            state.agents.insert(entry.snapshot.id.clone(), entry);
+        }
+        state.rebuild_sorted_agents();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
+            ..Default::default()
+        };
+        let mut frame = || {
+            ctx.run_ui(input.clone(), |ui| show_kanban_tasks_board(ui, &mut state)).textures_delta.clear();
+            KANBAN_CACHE.with_borrow(|cache| {
+                let is_known = |lane: usize| cache.lane_tops[lane].len() == cache.lane_heights[lane].len() + 1;
+                let is_done = (0..4).all(|lane| cache.lane_heights[lane].is_empty() || is_known(lane));
+                (cache.card_heights.len(), is_done)
+            })
+        };
+        let (first, is_done) = frame();
+        assert!(first > 0 && first < 60 && !is_done, "{first} cards laid out in the first frame");
+        let mut before = first;
+        for _ in 0..AGENTS {
+            let (now, is_done) = frame();
+            // Other lanes and passes of a frame count too.
+            assert!(now - before <= 4 * UNSEEN_CARDS * 2, "{} cards laid out in one frame", now - before);
+            before = now;
+            if is_done {
+                break;
+            }
+        }
+        assert!(before >= AGENTS, "only {before} cards were measured");
     }
 
     #[test]

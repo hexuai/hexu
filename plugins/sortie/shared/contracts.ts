@@ -1,0 +1,104 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const failure = z.object({ summary: z.string(), details: z.string() });
+
+const session = z.object({
+  id: z.string(),
+  name: z.string(),
+  machine: z.string(),
+  machineError: z.string(),
+  backend: z.string(),
+  profile: z.string(),
+  repo: z.string(),
+  branch: z.string(),
+  created: z.string(),
+});
+
+const snapshot = z.object({
+  sessions: z.array(session),
+  updatedAt: z.string(),
+  warning: z.string(),
+});
+
+const savedLog = z.object({
+  text: z.string(),
+  lines: z.number(),
+  truncated: z.boolean(),
+  loadedAt: z.string(),
+});
+
+export type Failure = z.infer<typeof failure>;
+export type Session = z.infer<typeof session>;
+export type Snapshot = z.infer<typeof snapshot>;
+export type SavedLog = z.infer<typeof savedLog>;
+
+/**
+ * Sortie can need longer than one plugin RPC may take. Send job 0 to refresh. While the answer is
+ * pending, send its job number to keep waiting for the same refresh.
+ */
+export const listSessions = defineRpc({
+  name: "sessions.list",
+  input: z.object({ job: z.number() }),
+  output: z.object({
+    job: z.number(),
+    pending: z.boolean(),
+    snapshot: snapshot.nullable(),
+    error: failure.nullable(),
+  }),
+});
+
+export const readSavedLog = defineRpc({
+  name: "sessions.saved-log",
+  input: z.object({ id: z.string() }),
+  output: z.object({ log: savedLog.nullable(), error: failure.nullable() }),
+});
+
+const workspaceChoice = z.object({
+  id: z.string(),
+  name: z.string(),
+  project: z.string(),
+  branch: z.string(),
+  git: z.boolean(),
+});
+
+export type WorkspaceChoice = z.infer<typeof workspaceChoice>;
+
+export const workspaceChoices = defineRpc({
+  name: "terminals.workspaces",
+  input: z.object({ query: z.string() }),
+  output: z.object({ workspaces: z.array(workspaceChoice), more: z.boolean() }),
+});
+
+export const launchProfiles = defineRpc({
+  name: "terminals.profiles",
+  input: z.object({}),
+  output: z.object({
+    profiles: z.array(z.string()),
+    error: failure.nullable(),
+  }),
+});
+
+export const terminalActions = [
+  "attach",
+  "follow",
+  "launch",
+  "stop",
+  "resume",
+  "release",
+] as const;
+export const launchBackends = ["grok", "runpod", "ssh", "provider"] as const;
+export type TerminalAction = (typeof terminalActions)[number];
+
+export const startTerminal = defineRpc({
+  name: "terminals.start",
+  input: z.object({
+    workspaceId: z.string(),
+    action: z.enum(terminalActions),
+    sessionId: z.string(),
+    profile: z.string(),
+    backend: z.string(),
+    confirmation: z.string(),
+  }),
+  output: z.object({ title: z.string(), error: failure.nullable() }),
+});

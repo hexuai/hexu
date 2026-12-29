@@ -7,7 +7,6 @@ use crate::ui::widgets::{cached_no_wrap_galley, hover_fill, muted, paint_icon_at
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::f32::consts::TAU;
-use std::time::Duration;
 
 const MARK: f32 = 128.0;
 /// Room the mark and its orbit take in the layout.
@@ -21,7 +20,6 @@ const STARS: usize = 56;
 const GOLDEN_ANGLE: f32 = 2.399_963;
 /// The dust comes to rest this long after the pointer last moved, so an idle window draws nothing.
 const REST_AFTER: f64 = 12.0;
-const FRAME: Duration = Duration::from_millis(33);
 const STARTER_GAP: f32 = 8.0;
 const STARTER_MARGIN: f32 = 12.0;
 const STARTER_HEIGHT: f32 = 42.0;
@@ -228,7 +226,7 @@ fn show_starters(
     picked
 }
 
-fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate: bool) {
+pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate: bool) {
     let id = egui::Id::unique("home_motion");
     let ctx = ui.ctx();
     let focused = ctx.input(|i| i.focused);
@@ -238,7 +236,7 @@ fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate: bool) {
     motion.step(ctx.input(|i| i.time), pointer, center, animate);
     ctx.data_mut(|d| d.insert_temp(id, motion));
     if motion.is_moving(pointer, center, animate) {
-        ctx.request_repaint_after(FRAME);
+        crate::motion::next_frame(ctx);
     }
 
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));

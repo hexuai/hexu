@@ -345,7 +345,7 @@ fn settings_page(screen: &mut Screen, events: Vec<Event>) {
         let p = state.palette;
         let mut settings = state.config.bug_reports.clone();
         let mut is_on = state.config.builtin_plugin_uis.bug_reports;
-        let view = SettingsView { reports: &state.bug_reports, obstacle: None };
+        let view = SettingsView { reports: &state.bug_reports, obstacle: None, features: state.features() };
         let (is_changed, action) = show_settings(ui, &p, &mut is_on, &mut settings, &state.providers, view);
         if is_changed {
             (state.config.bug_reports, state.config.builtin_plugin_uis.bug_reports) = (settings, is_on);
@@ -373,6 +373,51 @@ fn full_auto_is_confirmed_first() {
     assert_eq!(screen.state.config.bug_reports.level(), Some(Level::FullAuto));
     screen.click("Triage", settings_page);
     assert_eq!(screen.state.config.bug_reports.level(), Some(Level::Triage), "less needs no question");
+}
+
+fn with_tool_policy(screen: &mut Screen) {
+    let info = serde_json::json!({"features": {"toolPolicyEvaluation": true}});
+    screen.state.connection = crate::state::ConnectionState::Connected(serde_json::from_value(info).expect("a server"));
+}
+
+#[test]
+fn it_is_said_whether_the_agent_is_in_a_sandbox() {
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+    screen.state.config.bug_reports.set_level(Level::FullAuto);
+    screen.state.bug_reports.ask_about(ID);
+    // An old daemon, so there is none.
+    for content in [Screen::question, settings_page, Screen::page] {
+        content(&mut screen, Vec::new());
+        content(&mut screen, Vec::new());
+        let is_question = screen.find("Not now").is_some();
+        let expected = if is_question { "Claude, M, without a sandbox" } else { "Paseo 0.21 or newer. So TPUI asks you before an agent begins." };
+        assert!(screen.texts.contains(expected), "{expected} in {}", screen.texts);
+    }
+    with_tool_policy(&mut screen);
+    for content in [Screen::question, Screen::page] {
+        content(&mut screen, Vec::new());
+        content(&mut screen, Vec::new());
+        assert!(screen.texts.contains("Claude, M, in a sandbox") && !screen.texts.contains("asks you before"), "{}", screen.texts);
+    }
+}
+
+#[test]
+fn the_sandbox_takes_the_place_of_the_permissions() {
+    let mut screen = Screen::new(Vec::new());
+    with_tool_policy(&mut screen);
+    screen.state.config.bug_reports.agent.provider = "claude".into();
+    settings_page(&mut screen, Vec::new());
+    settings_page(&mut screen, Vec::new());
+    assert!(screen.texts.contains("have no network") && !screen.texts.contains("Permissions"), "{}", screen.texts);
+    screen.click("Sandbox", settings_page);
+    assert!(!screen.state.config.bug_reports.sandbox);
+    settings_page(&mut screen, Vec::new());
+    settings_page(&mut screen, Vec::new());
+    assert!(screen.texts.contains("works with your rights") && screen.texts.contains("Permissions"), "{}", screen.texts);
+    screen.state.bug_reports.take_actions();
+    screen.click("Sandbox", settings_page);
+    assert!(screen.state.config.bug_reports.sandbox);
+    assert!(matches!(screen.state.bug_reports.take_actions().as_slice(), [.., Action::Check]), "bubblewrap may be there by now");
 }
 
 #[test]

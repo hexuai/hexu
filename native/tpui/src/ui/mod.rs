@@ -36,6 +36,7 @@ pub mod schedules;
 pub mod scratch;
 pub mod session_import;
 pub mod settings;
+pub(crate) mod setup;
 pub mod sidebar;
 pub mod split;
 pub mod spydr;
@@ -131,9 +132,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
     crate::bug_reports::tick(state, &ctx);
+    state.watch_import(&ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
+    handle_space_hold(&ctx, state, input_snap.now_time);
 
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
@@ -162,6 +165,16 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.poll_dictation(&ctx);
     }
 
+    if let Some(mut wizard) = state.setup.take() {
+        let _frame_guard = widgets::begin_frame_guard(&ctx);
+        state.apply_next_look(&ctx);
+        if !wizard.show(ui, state) {
+            state.setup = Some(wizard);
+        }
+        show_toast(&ctx, state, ctx.content_rect().center_top() + Vec2::new(0.0, 12.0));
+        return;
+    }
+
     let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
     if state.show_left_sidebar
         && (phone || !state.focus_mode)
@@ -181,7 +194,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     {
         state.frame_stats.record_pass(frame_start.elapsed(), true);
         if has_any_running {
-            ctx.request_repaint_after(spinner_pace(&ctx));
+            motion::next_frame(&ctx);
         }
         return;
     }
@@ -430,10 +443,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let own_motion = [crate::render_cache::hud_layer_id(), quick_terminal::layer_id()];
     motion::pop_in(&ctx, &own_motion);
     flow::end_pass(&ctx, &own_motion);
-    if state.apply_next_look(&ctx) {
+    if state.next_look.is_some() {
+        motion::keep_moving();
+    }
+    // The next frame is the first in the new colours. To draw both in this one takes too long.
+    if pane::paints_whole() && state.apply_next_look(&ctx) {
         curtain::hang(&ctx);
-        ctx.request_discard("the theme changed");
-        ctx.request_repaint();
     } else {
         curtain::show(&ctx, &state.palette);
     }
@@ -449,7 +464,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
     if widgets::take_animated() || state.dictation.is_active() {
-        ctx.request_repaint_after(spinner_pace(&ctx));
+        motion::next_frame(&ctx);
     } else if state.has_any_running_agent() {
         // Only how long it has been at it changes.
         ctx.request_repaint_after(widgets::until_next_second());
@@ -460,13 +475,6 @@ fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
     ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("vibe_exit")))
         .rect_filled(ctx.viewport_rect(), 0.0, color);
     ctx.request_repaint();
-}
-
-/// The time between two frames while only the spinners move: 60 frames a second, and half of that
-/// in a window that the user is not at.
-pub fn spinner_pace(ctx: &egui::Context) -> Duration {
-    let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
-    Duration::from_millis(if at_it { 16 } else { 33 })
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -701,6 +709,25 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
     toast_anchor
 }
 
+fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::Value>, voice: Option<voice_settings::VoiceAction>) {
+    if let Some(patch) = patch {
+        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+    if let Some(va) = voice {
+        match va {
+            voice_settings::VoiceAction::RefreshModels => {
+                state.send_cmd(UiCommand::ListLocalSpeechModels);
+            }
+            voice_settings::VoiceAction::DownloadModel(model_id) => {
+                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
+            }
+            voice_settings::VoiceAction::DeleteModel(model_id) => {
+                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
+            }
+        }
+    }
+}
+
 fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let (tone, status) = match &state.connection {
         ConnectionState::Connected(info) => {
@@ -736,11 +763,13 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         _ => None,
     };
+    let features = state.features();
     let speech_supported = matches!(
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
+    let features = state.features();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -766,6 +795,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             drafts: &mut state.voice_drafts,
         },
         settings::PluginsView {
+            gallery: &state.gallery,
+            features,
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
             logs: &state.plugin_logs,
@@ -773,29 +804,18 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_themes: &aot_themes,
         },
         paseo_skills_host,
-        bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref() },
+        bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);
         ui.ctx().request_repaint();
     }
+    if action.start_setup {
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        ui.ctx().request_repaint();
+    }
     state.restart_requested |= action.restart;
-    if let Some(patch) = action.daemon_patch {
-        state.send_cmd(UiCommand::SetDaemonConfig(patch));
-    }
-    if let Some(va) = action.voice_action {
-        match va {
-            voice_settings::VoiceAction::RefreshModels => {
-                state.send_cmd(UiCommand::ListLocalSpeechModels);
-            }
-            voice_settings::VoiceAction::DownloadModel(model_id) => {
-                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
-            }
-            voice_settings::VoiceAction::DeleteModel(model_id) => {
-                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
-            }
-        }
-    }
+    dispatch_settings(state, action.daemon_patch, action.voice_action);
     if action.test_alert {
         state.test_alert();
     }
@@ -814,6 +834,16 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if let Some(pa) = action.plugin_action {
         match pa {
+            settings::PluginAction::Browse => {
+                state.gallery.loading = true;
+                state.gallery.error = None;
+                state.ask(crate::ask::Ask::PluginRegistry);
+            }
+            settings::PluginAction::Install(source) => {
+                state.gallery.installing = Some(source.clone());
+                state.gallery.error = None;
+                state.ask(crate::ask::Ask::InstallPlugin(source));
+            }
             settings::PluginAction::RefreshList => state.send_cmd(UiCommand::PluginList),
             settings::PluginAction::SetEnabled(plugin_id, enabled) => {
                 if enabled {
@@ -980,6 +1010,20 @@ fn show_tab_rail(
         let ctx = ui.ctx().clone();
         state.toggle_vibe_mode(&ctx);
     }
+    right -= 30.0;
+    let zen = if state.config.zen_mode {
+        IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
+    } else {
+        IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
+    };
+    if zen
+        .shortcut("Ctrl+Shift+H")
+        .show_at(ui, p, Pos2::new(right, cy), id.with("zen"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        state.toggle_zen_mode(&ctx);
+    }
     if sidebar_hidden {
         right -= 30.0;
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
@@ -996,7 +1040,7 @@ fn show_tab_rail(
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
     // A narrow bar has room for these or for the tabs of terminals.
-    if in_conversation && bar.width() >= ui_row(440.0) {
+    if in_conversation && bar.width() >= ui_row(470.0) {
         right -= 30.0;
         let split_v = IconButton::new(Icon::Rows2, "Split down")
             .shortcut("Ctrl+Shift+\\");
@@ -1305,6 +1349,85 @@ fn is_copy_command(modifiers: Modifiers, key: Key) -> bool {
         || (cfg!(target_os = "windows") && modifiers.ctrl && key == Key::Insert)
 }
 
+pub(crate) enum SpaceHold {
+    Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
+    Held { stream: Option<String> },
+}
+
+fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    use egui::Event;
+    if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
+        if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
+            && state.dictation.stream_id() == Some(&id)
+        {
+            state.finish_dictation(ctx);
+            state.changes.everything();
+        }
+        return;
+    }
+
+    if !matches!(state.space_hold, Some(SpaceHold::Held { .. })) {
+        let pending = state.space_hold.take();
+        let field = match state.active_view {
+            ActiveView::Conversation => composer::composer_id(),
+            ActiveView::NewWorkspace => new_workspace::prompt_id(),
+            _ => return,
+        };
+        if !can_paste_image_to_chat(ctx, state) {
+            return;
+        }
+        if !ctx.memory(|m| m.has_focus(field)) || state.vibe.active || state.setup.is_some()
+            || state.dictation.is_active()
+            || ctx.input(|i| i.events.iter().any(|event| match event {
+                Event::Text(text) => text != " ",
+                Event::Paste(_) | Event::Cut => true,
+                Event::Key { key, pressed: true, .. } => *key != Key::Space,
+                _ => false,
+            }))
+        {
+            return;
+        }
+        let draft = if field == composer::composer_id() {
+            &mut state.composer_text
+        } else {
+            &mut state.new_workspace.prompt
+        };
+        let Some(SpaceHold::Waiting { deadline, field: original, ref agent }) = pending else {
+            if draft.is_empty() && ctx.input(|i| i.events.iter().any(|event| matches!(event,
+                Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none()
+            ))) {
+                state.space_hold = Some(SpaceHold::Waiting {
+                    deadline: now + 2.0, field, agent: state.selected_agent_id.clone(),
+                });
+                ctx.request_repaint_after(Duration::from_secs(2));
+            }
+            return;
+        };
+        if original != field || agent != &state.selected_agent_id || !draft.bytes().all(|b| b == b' ') {
+            return;
+        }
+        if now < deadline {
+            state.space_hold = pending;
+            ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+            return;
+        }
+        draft.clear();
+        state.toggle_dictation(ctx);
+        state.space_hold = Some(SpaceHold::Held {
+            stream: state.dictation.stream_id().map(str::to_owned),
+        });
+        state.changes.everything();
+    }
+
+    // Key repeat delivers separate key and text events.
+    ctx.input_mut(|i| i.events.retain(|event| match event {
+        Event::Key { key: Key::Space, .. } => false,
+        Event::Text(text) => text != " ",
+        _ => true,
+    }));
+}
+
 fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
     key == Key::Paste
         || (modifiers.command_only() && key == Key::V)
@@ -1547,6 +1670,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut cycle_theme = false;
     let mut stroll = false;
     let mut toggle_vibe = false;
+    let mut toggle_zen = false;
     let mut toggle_dictation = false;
     let mut finish_dictation = false;
     let mut cancel_dictation = false;
@@ -1634,6 +1758,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
             toggle_vibe = true;
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+            toggle_zen = true;
         }
         if i.consume_key(Modifiers::COMMAND, Key::D) {
             toggle_dictation = true;
@@ -1856,6 +1983,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
     if toggle_vibe {
         state.toggle_vibe_mode(ctx);
+    }
+    if toggle_zen {
+        state.toggle_zen_mode(ctx);
     }
     if cancel_dictation {
         state.cancel_dictation(ctx);
@@ -2116,6 +2246,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn space_hold_requires_an_empty_draft_and_continuous_press() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, vec![]);
+        let space = |pressed| egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = |now, events, state: &mut AppState| {
+            let mut input = raw_input(events);
+            input.time = Some(now);
+            ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
+        };
+        frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(1.2, vec![space(false)], &mut state);
+        assert_eq!(state.composer_text, " ");
+        frame(2.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(4.1, vec![], &mut state);
+        assert_eq!(state.composer_text, "  ");
+        frame(4.2, vec![space(false)], &mut state);
+        state.composer_text.clear();
+        frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(6.99, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        assert_eq!(state.composer_text, "  ");
+        state.connection = ConnectionState::Connected(Default::default());
+        frame(7.0, vec![], &mut state);
+        assert!(state.composer_text.is_empty());
+        assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+        frame(7.1, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        assert!(state.composer_text.is_empty());
+        assert!(state.dictation.is_recording());
+        frame(7.2, vec![space(false)], &mut state);
+        assert!(!state.dictation.is_recording());
+        assert!(state.space_hold.is_none());
+    }
+
     pub fn run_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
         let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, state));
         out.textures_delta.clear();
@@ -2312,7 +2482,11 @@ mod tests {
     #[test]
     fn pages_start_at_the_same_left_edge() {
         type Show = fn(&mut Ui, &mut AppState);
-        let pages: [(&str, Show); 5] = [
+        let pages: [(&str, Show); 9] = [
+            ("Resources", processes::show_processes_screen),
+            ("Statistics", statistics::show),
+            ("Skills", skills::show),
+            ("Cleanup", plugins::show_cleanup_screen),
             ("Subscriptions", plugins::show_subscriptions_screen),
             ("Aliases", plugins::show_aliases_screen),
             ("Schedules", schedules::show_schedules_screen),
@@ -2329,7 +2503,7 @@ mod tests {
             });
             left.unwrap_or_else(|| panic!("no title on {title}"))
         });
-        assert_eq!(lefts, [lefts[0]; 5]);
+        assert_eq!(lefts, [lefts[0]; 9]);
     }
 
     #[test]
@@ -2679,6 +2853,51 @@ mod tests {
         assert!(!state.yolo_mode);
     }
 
+    #[test]
+    fn setup_wizard_click_through_and_discard() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        let original = state.config.clone();
+        let click = |label: &str, state: &mut AppState| {
+            let mut output = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            output.textures_delta.clear();
+            click_at(&ctx, state, pos);
+        };
+        state.config.setup_pending = true;
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Focus", "Discard desktop changes"] {
+            click(name, &mut state);
+        }
+        assert!(state.setup.is_none());
+        assert_eq!(state.config, original);
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+            click(name, &mut state);
+        }
+        assert!(state.setup.is_none());
+        assert!(state.config.sidebar_show_agents && state.config.list_subagents);
+        assert_ne!(state.active_view, ActiveView::ImportSessions);
+
+        let (mut state, mut sent) = crate::session_import::tests::connected(&["claude"]);
+        state.active_view = ActiveView::Settings;
+        state.config.builtin_plugin_uis.import_sessions = false;
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Customize", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
+            click(name, &mut state);
+        }
+        assert!(crate::session_import::tests::asks(&mut sent).is_empty());
+        assert!(!state.config.builtin_plugin_uis.import_sessions);
+        click("Finish", &mut state);
+        assert_eq!(state.active_view, ActiveView::ImportSessions);
+        run_pass(&ctx, &mut state, vec![]);
+        let asks = crate::session_import::tests::asks(&mut sent);
+        assert!(matches!(asks.as_slice(), [crate::ask::Ask::ImportableSessions { .. }]));
+    }
+
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
         run_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -2828,6 +3047,7 @@ mod tests {
         assert!(!state.command_center.open);
         assert_eq!(state.palette.surface0, original_surface);
         assert_eq!(state.theme, original);
+        run_pass(&ctx, &mut state, Vec::new());
         let focused = ctx.memory(|m| m.focused());
         assert_eq!(focused, Some(composer::composer_id()), "closing returns focus to the message box");
     }
@@ -2862,15 +3082,17 @@ mod tests {
             }
             delay
         };
-        assert!(delay(&mut state) <= spinner_pace(&ctx), "its spinner is in view");
+        // The slowest pace of what moves, in a window that the user is not at.
+        let pace = Duration::from_millis(45);
+        assert!(delay(&mut state) <= pace, "its spinner is in view");
         state.open_view(ActiveView::Settings);
         state.show_left_sidebar = false;
-        assert!(delay(&mut state) <= spinner_pace(&ctx), "the one on its tab is");
+        assert!(delay(&mut state) <= pace, "the one on its tab is");
         state.open_tabs.clear();
         pane::changed();
         // The second can be about to change.
         let longest = (0..5).map(|_| delay(&mut state)).max().expect("five");
-        assert!(longest > spinner_pace(&ctx) && longest <= Duration::from_secs(1), "{longest:?}");
+        assert!(longest > pace && longest <= Duration::from_secs(1), "{longest:?}");
     }
 
     /// A state in which nothing but motion asks for frames.
@@ -2936,6 +3158,35 @@ mod tests {
         assert!(ctx.global_style().visuals.text_cursor.blink);
     }
 
+    #[test]
+    fn a_key_and_a_button_turn_zen_mode_on_and_off() {
+        let (ctx, mut state) = quiet();
+        ctx.enable_accesskit();
+        let button = |state: &mut AppState, name: &str| {
+            state.changes.everything();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            let at = update.nodes.iter().find(|(_, node)| node.label().is_some_and(|label| label.starts_with(name)));
+            let rect = at.unwrap_or_else(|| panic!("no button {name}")).1.bounds().expect("its place");
+            Pos2::new((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
+        };
+        let on = button(&mut state, "Zen mode");
+        click_at(&ctx, &mut state, on);
+        assert!(state.config.zen_mode);
+        let off = button(&mut state, "Leave Zen mode");
+        assert_eq!(on, off, "the button stays in its place");
+        click_at(&ctx, &mut state, off);
+        assert!(!state.config.zen_mode);
+
+        let keys = || press_with(Key::H, Modifiers::COMMAND | Modifiers::SHIFT);
+        run_pass(&ctx, &mut state, keys());
+        assert!(state.config.zen_mode);
+        state.enter_vibe_mode(&ctx);
+        run_pass(&ctx, &mut state, keys());
+        assert!(!state.config.zen_mode && state.vibe.active, "it works in Vibe mode too");
+    }
+
     fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {
         let card = |s: &egui::epaint::ClippedShape| match &s.shape {
             egui::Shape::Rect(r) if r.fill == state.palette.surface0 && r.rect.area() > 1e5 => Some(r.rect.left()),
@@ -2971,6 +3222,7 @@ mod tests {
         }
         for theme in [ThemeKind::Light, ThemeKind::Midnight, ThemeKind::Light, ThemeKind::PaseoDark] {
             state.set_theme(&ctx, theme);
+            run_pass(&ctx, &mut state, Vec::new());
             frame(&mut state);
             assert_eq!(state.palette.surface0, crate::theme::Palette::for_theme(theme).surface0);
         }
@@ -3070,7 +3322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_change_is_live_in_its_frame_and_its_curtain_ends() {
+    fn a_theme_change_is_live_in_the_next_frame_and_its_curtain_ends() {
         let (ctx, mut state) = test_ctx_and_state();
         state.sync_theme(&ctx);
         run_pass(&ctx, &mut state, Vec::new());
@@ -3083,16 +3335,42 @@ mod tests {
         };
         // From dark to light the glyph atlas starts over.
         for theme in [ThemeKind::Midnight, ThemeKind::Light] {
+            let old = state.palette.surface0;
             let card = crate::theme::Palette::for_theme(theme).surface0;
             state.set_theme(&ctx, theme);
-            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
-            out.textures_delta.clear();
+            for (shown, other) in [(old, card), (card, old)] {
+                let passes = ctx.cumulative_pass_nr();
+                let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+                out.textures_delta.clear();
+                assert_eq!(ctx.cumulative_pass_nr(), passes + 1, "the window is painted once per frame");
+                assert!(paints(&out, shown) && !paints(&out, other), "a frame of {theme:?} mixes two themes");
+                assert_eq!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay, Duration::ZERO);
+            }
             assert_eq!(state.palette.surface0, card);
-            assert!(paints(&out, card), "the card is drawn in {theme:?}");
             assert!(motion::is_moving(), "the curtain of {theme:?} hangs");
             let frames = frames_until_rest(&ctx, &mut state);
             assert!((5..30).contains(&frames), "{frames} frames");
         }
+    }
+
+    #[test]
+    fn a_theme_that_comes_without_input_waits_for_a_whole_frame() {
+        let (ctx, mut state) = quiet();
+        let old = state.palette.surface0;
+        state.command_center.open_with_scope(CommandScope::Themes);
+        state.command_center.query = "midnight".into();
+        state.command_center.typed_at = Some(ctx.input(|i| i.time) + 1.0);
+        let mut frame_until = |frames: usize, is: &dyn Fn(&AppState) -> bool| {
+            let reached = (0..frames).any(|_| {
+                run_pass(&ctx, &mut state, Vec::new());
+                is(&state)
+            });
+            assert!(reached, "not within {frames} frames");
+            state.command_center.typed_at = None;
+        };
+        frame_until(200, &|_| !pane::paints_whole() && !motion::is_moving());
+        frame_until(3, &|state| state.palette.surface0 != old);
+        assert!(pane::paints_whole(), "the curtain has holes where a panel was kept");
     }
 
     #[test]
@@ -3917,6 +4195,64 @@ mod tests {
         assert!(!cfg.use_better_paseo());
         assert!(!cfg.use_daybreak());
         assert!(!cfg.use_nested_workspaces());
+    }
+
+    #[test]
+    fn tool_categories_fold_independently_without_closing_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        state.active_view = ActiveView::Skills;
+        let position = |state: &mut AppState, label: &str| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label && t.pos.x < state.left_sidebar_width => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        run_pass(&ctx, &mut state, Vec::new());
+        let title = position(&mut state, "Skills & shortcuts").unwrap();
+        click_at(&ctx, &mut state, title);
+        assert!(position(&mut state, "Skills").is_none());
+        assert!(position(&mut state, "Schedules").is_some());
+        assert_eq!(state.active_view, ActiveView::Skills);
+        let work = position(&mut state, "Tasks & runs").unwrap();
+        click_at(&ctx, &mut state, work);
+        assert!(position(&mut state, "Schedules").is_none());
+        let title = position(&mut state, "Skills & shortcuts").unwrap();
+        click_at(&ctx, &mut state, title);
+        assert!(position(&mut state, "Skills").is_some());
+        assert!(position(&mut state, "Schedules").is_none());
+        click_at(&ctx, &mut state, work);
+        assert!(position(&mut state, "Schedules").is_some());
+    }
+
+    #[test]
+    fn tool_groups_keep_one_gap_when_the_middle_group_is_hidden() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        let positions = |state: &mut AppState| {
+            run_pass(&ctx, state, Vec::new());
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            ["Tasks", "Schedules", "Agent arena", "Skills", "Agent graph"].map(|label| {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y.round()),
+                    _ => None,
+                })
+            })
+        };
+        let [tasks, schedules, arena, skills, _] = positions(&mut state);
+        let pitch = schedules.unwrap() - tasks.unwrap();
+        let boundary = skills.unwrap() - arena.unwrap();
+        assert!(boundary > pitch && pitch > 0.0);
+        for id in ["tpui-skills", "paseo-alias"] {
+            state.config.builtin_plugin_uis.set_builtin_for(id, false);
+        }
+        state.changes.everything();
+        let [_, _, arena, skills, graph] = positions(&mut state);
+        assert!(skills.is_none());
+        assert_eq!(graph.unwrap() - arena.unwrap(), boundary);
     }
 
     #[test]

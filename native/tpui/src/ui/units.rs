@@ -157,7 +157,16 @@ fn show_unit(
         lines.push(unit.description.clone());
     }
     lines.push(home_relative(&unit.file));
-    lines.push(if unit.system { "System unit".into() } else { "User unit".into() });
+    let scope_label = if cfg!(target_os = "macos") {
+        if unit.system { "System launch daemon" } else { "User launch agent" }
+    } else if cfg!(windows) {
+        if unit.system { "Windows service" } else { "Scheduled task" }
+    } else if unit.system {
+        "System unit"
+    } else {
+        "User unit"
+    };
+    lines.push(scope_label.into());
     let folder = home_relative(Path::new(&unit.folder));
     lines.push(if unit.gone { format!("{folder} no longer exists") } else { format!("Refers to {folder}") });
     if let Some(agent) = agent {
@@ -184,9 +193,24 @@ pub fn show_units(ui: &mut Ui, state: &AppState, p: &Palette, filter: &str) -> O
     let groups = groups(state, units, &query);
     if groups.is_empty() {
         let (title, detail) = if query.is_empty() {
-            ("No systemd units", "Units show up here when their file names a workspace or a worktree.")
+            if cfg!(target_os = "macos") {
+                (
+                    "No launch agents",
+                    "Launch agents show up here when their plist names a workspace or a worktree.",
+                )
+            } else if cfg!(windows) {
+                (
+                    "No tasks or services",
+                    "Scheduled tasks and services show up here when their command names a workspace or a worktree.",
+                )
+            } else {
+                (
+                    "No systemd units",
+                    "Units show up here when their file names a workspace or a worktree.",
+                )
+            }
         } else {
-            ("No matching units", "Try a unit, a project or a part of its path.")
+            ("No matching items", "Try a name, a project or a part of its path.")
         };
         empty_state(ui, p, Icon::Settings, title, detail, None);
         return None;

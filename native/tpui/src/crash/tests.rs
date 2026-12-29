@@ -45,6 +45,40 @@ fn different_crashes_have_different_ids() {
 }
 
 #[test]
+fn a_crash_has_the_same_id_on_windows() {
+    let crash = |file: &str| log("no value", file, &["tpui::ui::tabs::show"]).id();
+    assert_eq!(crash("src/ui/tabs.rs:1:1"), crash("src\\ui\\tabs.rs:1:1"));
+}
+
+const CHILD: &str = "TPUI_TEST_PANIC";
+
+/// Keeps logs in the folder that the variable names, and panics. Only for the test below.
+#[test]
+fn child_that_panics() {
+    let Some(state) = std::env::var_os(CHILD) else { return };
+    install(Path::new(&state));
+    set_page(ActiveView::Settings);
+    let at = std::hint::black_box(7);
+    let thread = std::thread::Builder::new().name("worker".into()).spawn(move || Vec::<u8>::new()[at]);
+    assert!(thread.expect("a thread").join().is_err() && take_news() && !take_news());
+}
+
+#[test]
+fn a_panic_leaves_a_log_and_the_app_goes_on() {
+    let state = folder("panic");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("the tests"));
+    child.args(["--exact", "crash::tests::child_that_panics", "--test-threads=1"]).env(CHILD, &state);
+    crate::bug_reports::tools::run(&mut child, std::time::Duration::from_secs(60)).expect("the child goes on");
+    let [(id, log)] = load(&state).try_into().expect("one log");
+    assert_eq!(id, log.id());
+    assert_eq!(log.message, "index out of bounds: the len is 0 but the index is 7");
+    assert_eq!((log.thread.as_str(), log.page.as_str(), log.ended, log.count), ("worker", "Settings", false, 1));
+    assert!(split_location(&log.location).0.replace('\\', "/").ends_with("src/crash/tests.rs"), "{}", log.location);
+    assert!(log.frames.iter().any(|frame| frame.contains("child_that_panics")), "{:?}", log.frames);
+    std::fs::remove_dir_all(state).expect("removed");
+}
+
+#[test]
 fn a_message_is_the_same_without_numbers_and_quotes() {
     for (message, expected) in [
         ("index 12 of 7", "index # of #"),

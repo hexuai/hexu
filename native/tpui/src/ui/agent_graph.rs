@@ -284,8 +284,8 @@ pub struct View {
     /// Where the card was, so that the picture below it does not react.
     card: Rect,
     texture: Option<TextureHandle>,
-    skybox: Option<TextureHandle>,
-    drawing: Option<JoinHandle<(ColorImage, Option<ColorImage>)>>,
+    skybox: Option<skybox::Texture>,
+    drawing: Option<JoinHandle<(ColorImage, Option<skybox::Loaded>)>>,
     /// The last picture, whose memory the next one takes.
     mesh: Arc<Mesh>,
     /// How the surface lies on each planet, by body.
@@ -346,16 +346,16 @@ impl View {
                 None => {
                     let thread = std::thread::Builder::new().name("paseo-graph".into());
                     let limit = ctx.input(|input| input.max_texture_side) as u32;
-                    let draw = move || (atlas::draw(), skybox::image(limit));
-                    self.drawing = thread.spawn(draw).ok();
+                    let render = crate::pane::render_state();
+                    let sky = move || skybox::image(limit).map(|map| skybox::Loaded::new(map, render.as_ref()));
+                    let draw = move || (atlas::draw(), sky());
+                    self.drawing = thread.spawn(draw.clone()).ok();
                     self.drawing.is_none().then(draw)
                 }
             };
             if let Some((atlas, sky)) = images {
                 self.texture = Some(ctx.load_texture("agent-graph", atlas, egui::TextureOptions::LINEAR));
-                self.skybox = sky.map(|image| {
-                    ctx.load_texture("agent-graph-skybox", image, egui::TextureOptions::LINEAR_REPEAT)
-                });
+                self.skybox = sky.map(|map| map.texture(ctx));
             }
         }
         self.texture.as_ref().map(TextureHandle::id)
@@ -500,7 +500,7 @@ struct Shown {
 impl Scene<'_> {
     /// Returns the agent to open.
     fn show(mut self, ui: &mut Ui) -> Option<String> {
-        let (now, focused) = ui.input(|i| (i.time, i.focused));
+        let now = ui.input(|i| i.time);
         let dt = (now - self.graph.view.drawn).clamp(0.0, 0.1) as f32;
         let moves = motion::is_on();
         // What only turns or shines stands still without motion.
@@ -613,11 +613,10 @@ impl Scene<'_> {
             || !self.graph.galaxy.flights.is_empty()
             || self.graph.galaxy.is_settling()
             || view.now.differs(&view.goal, view.is_flat);
-        if focused && (is_busy || moves && view.orbiting(now)) {
-            ui.ctx().request_repaint();
+        if is_busy || moves {
+            motion::next_frame(ui.ctx());
         } else {
-            let pause = if !moves && !is_busy { 500 } else if !focused { 50 } else { 33 };
-            ui.ctx().request_repaint_after(Duration::from_millis(pause));
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         open
     }
@@ -1349,7 +1348,7 @@ impl Scene<'_> {
         let text = if all == 0 {
             if is_connected { "No agents yet" } else { "Waiting for the daemon" }.to_owned()
         } else if read < all && is_connected {
-            format!("Reading the history of {all} agents, {read} done")
+            format!("Reading agent histories · {read} of {all}")
         } else {
             let totals = galaxy.totals(self.time());
             let plural = |n: usize, what: &str| format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" });

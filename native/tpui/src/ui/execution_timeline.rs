@@ -351,7 +351,6 @@ pub(super) fn show(
     let any_running = all_events.iter().any(Event::is_running);
     if any_running {
         crate::render_cache::mark_unbaked();
-        ui.ctx().request_repaint_after(Duration::from_millis(60));
     }
 
     let start = prompt.ts_secs.map(|secs| secs.saturating_mul(1000));
@@ -396,6 +395,11 @@ pub(super) fn show(
         .filter_map(|&idx| all_events[idx].duration_ms())
         .max()
         .unwrap_or(0);
+    if any_running {
+        let shown = if prefs.order == Order::Slowest { max_duration } else { span };
+        let half_pixel = 0.5 / (ui.available_width() * ui.ctx().pixels_per_point());
+        ui.ctx().request_repaint_after(until_bars_move(shown, half_pixel));
+    }
 
     let mut picked = None;
     let time_now = if motion::is_calm() { 0.0 } else { ui.input(|i| i.time) };
@@ -1279,6 +1283,40 @@ fn paint_waterfall_bar(
     }
 }
 
+/// A bar with a highlight along its top edge.
+fn paint_pill_body(painter: &egui::Painter, bar: Rect, fill: Color32, sheen: Color32) {
+    painter.rect_filled(bar, CornerRadius::same(4), fill);
+    if bar.width() >= 8.0 {
+        let edge = Rect::from_min_max(
+            pos2(bar.left() + 1.0, bar.top() + 0.5),
+            pos2(bar.right() - 1.0, bar.top() + 2.0),
+        );
+        painter.rect_filled(edge, CornerRadius::same(2), sheen);
+    }
+}
+
+/// The light that travels across the bar of something that runs. `phase` goes from 0 to 1.
+fn paint_pill_light(painter: &egui::Painter, bar: Rect, phase: f32) {
+    if bar.width() < 12.0 {
+        return;
+    }
+    let width = (bar.width() * 0.28).clamp(8.0, 32.0);
+    let left = bar.left() + (bar.width() + width) * phase - width;
+    let light = Rect::from_min_max(
+        pos2(left.max(bar.left()), bar.top()),
+        pos2((left + width).min(bar.right()), bar.bottom()),
+    );
+    if light.width() > 1.0 {
+        painter.rect_filled(light, CornerRadius::same(3), Color32::WHITE.gamma_multiply(0.26));
+    }
+}
+
+/// How long the bars can stay when they show `span` milliseconds and `least` is the smallest share of
+/// their track that shows. The times beside them count in tenths of a second.
+fn until_bars_move(span: i64, least: f32) -> Duration {
+    Duration::from_secs_f64((span.max(0) as f64 * 1e-3 * f64::from(least)).clamp(1.0 / 240.0, 0.1))
+}
+
 fn paint_span_pill(
     painter: &egui::Painter,
     p: &Palette,
@@ -1288,44 +1326,17 @@ fn paint_span_pill(
     running: bool,
     time_now: f64,
 ) {
-    let base_alpha = if hot { 0.95 } else { 0.80 };
-    let fill = if running {
-        let pulse = 0.72 + 0.28 * (time_now * 4.5).sin().abs() as f32;
-        accent.gamma_multiply(pulse)
+    let sheen = Color32::WHITE.gamma_multiply(if p.dark { 0.18 } else { 0.28 });
+    if running {
+        // Its light moves in every frame, and the row around it stays.
+        crate::pane::moving(painter, bar, time_now, move |painter, time| {
+            let pulse = 0.72 + 0.28 * (time * 4.5).sin().abs() as f32;
+            paint_pill_body(painter, bar, accent.gamma_multiply(pulse), sheen);
+            paint_pill_light(painter, bar, (time * 0.85).fract() as f32);
+        });
     } else {
-        accent.gamma_multiply(base_alpha)
-    };
-    painter.rect_filled(bar, CornerRadius::same(4), fill);
-
-    // Highlight along the top edge.
-    if bar.width() >= 8.0 {
-        let sheen = Rect::from_min_max(
-            pos2(bar.left() + 1.0, bar.top() + 0.5),
-            pos2(bar.right() - 1.0, bar.top() + 2.0),
-        );
-        painter.rect_filled(
-            sheen,
-            CornerRadius::same(2),
-            Color32::WHITE.gamma_multiply(if p.dark { 0.18 } else { 0.28 }),
-        );
-    }
-
-    if running && bar.width() >= 12.0 && !motion::is_calm() {
-        // Animated progress shimmer traveling across the live span.
-        let phase = (time_now * 0.85).fract() as f32;
-        let sw = (bar.width() * 0.28).clamp(8.0, 32.0);
-        let sx = bar.left() + (bar.width() + sw) * phase - sw;
-        let clipped = Rect::from_min_max(
-            pos2(sx.max(bar.left()), bar.top()),
-            pos2((sx + sw).min(bar.right()), bar.bottom()),
-        );
-        if clipped.width() > 1.0 {
-            painter.rect_filled(
-                clipped,
-                CornerRadius::same(3),
-                Color32::WHITE.gamma_multiply(0.26),
-            );
-        }
+        let strength = if hot { 0.95 } else { 0.80 };
+        paint_pill_body(painter, bar, accent.gamma_multiply(strength), sheen);
     }
 
     if hot {

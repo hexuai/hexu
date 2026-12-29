@@ -595,6 +595,7 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 
 tpui-check: tpui-ghostty
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+	cd "$(ROOT)/native/tpui/mobile" && CARGO_TARGET_DIR="$(TPUI_TARGET)/mobile" $(CARGO) test --locked
 
 TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
 tpui-wire-check: tpui-ghostty

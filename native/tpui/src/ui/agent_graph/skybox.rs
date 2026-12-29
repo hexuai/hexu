@@ -1,11 +1,131 @@
 use super::{Camera, focal};
+use eframe::egui_wgpu::{RenderState, Renderer};
+use eframe::wgpu;
 use egui::epaint::Vertex;
-use egui::{Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, TextureHandle};
+use egui::mutex::RwLock;
+use egui::{Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureId, TextureOptions};
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 // NASA Goddard Scientific Visualization Studio, Ernie Wright.
 // https://science.nasa.gov/svs/deep-star-maps-2020/
 const MAP: &[u8] = include_bytes!("../../../assets/milky-way.jpg");
+
+/// The map as the thread that read it hands it over.
+pub(super) enum Loaded {
+    Image(ColorImage),
+    Gpu(OnGpu),
+}
+
+pub(super) enum Texture {
+    Egui(TextureHandle),
+    Gpu(OnGpu),
+}
+
+/// A texture that egui draws with but does not own.
+pub(super) struct OnGpu {
+    id: TextureId,
+    height: u32,
+    renderer: Arc<RwLock<Renderer>>,
+}
+
+impl Drop for OnGpu {
+    fn drop(&mut self) {
+        self.renderer.write().free_texture(&self.id);
+    }
+}
+
+impl Loaded {
+    /// Copies the map to the GPU of the window, if there is one. These 32 MB take longer than most
+    /// frames have, so it is for another thread than the one that draws.
+    pub fn new(image: ColorImage, render: Option<&RenderState>) -> Self {
+        match render.and_then(|render| OnGpu::new(&image, render)) {
+            Some(texture) => Self::Gpu(texture),
+            None => Self::Image(image),
+        }
+    }
+
+    pub fn texture(self, ctx: &egui::Context) -> Texture {
+        match self {
+            Self::Image(image) => {
+                Texture::Egui(ctx.load_texture("agent-graph-skybox", image, TextureOptions::LINEAR_REPEAT))
+            }
+            Self::Gpu(texture) => Texture::Gpu(texture),
+        }
+    }
+}
+
+impl OnGpu {
+    fn new(image: &ColorImage, render: &RenderState) -> Option<Self> {
+        let [width, height] = image.resolution().map(|side| side as u32);
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let row = 4 * width;
+        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // The queue is locked while it copies what is written through it, and the window would wait.
+        let buffer = render.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            let mut mapped = buffer.get_mapped_range_mut(..).ok()?;
+            let bytes: &[u8] = bytemuck::cast_slice(image.pixels());
+            for (at, line) in bytes.chunks_exact(row as usize).enumerate() {
+                let start = at * stride as usize;
+                mapped.slice(start..start + line.len()).copy_from_slice(line);
+            }
+        }
+        buffer.unmap();
+        let texture = render.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sky"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // As egui has its own.
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut encoder = render.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+            },
+            texture.as_image_copy(),
+            size,
+        );
+        render.queue.submit([encoder.finish()]);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        };
+        let id = render.renderer.write().register_native_texture_with_sampler_options(&render.device, &view, sampler);
+        Some(Self { id, height, renderer: Arc::clone(&render.renderer) })
+    }
+}
+
+impl Texture {
+    fn id(&self) -> TextureId {
+        match self {
+            Self::Egui(texture) => texture.id(),
+            Self::Gpu(texture) => texture.id,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self {
+            Self::Egui(texture) => texture.resolution()[1] as f32,
+            Self::Gpu(texture) => texture.height as f32,
+        }
+    }
+}
 
 pub(super) fn image(limit: u32) -> Option<ColorImage> {
     let map = image::load_from_memory_with_format(MAP, image::ImageFormat::Jpeg).ok()?;
@@ -21,7 +141,7 @@ pub(super) fn image(limit: u32) -> Option<ColorImage> {
     ))
 }
 
-pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &TextureHandle) {
+pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Texture) {
     const STEPS: usize = 32;
     if !view.is_positive() {
         return;
@@ -32,7 +152,7 @@ pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Tex
     let middle = camera.middle(view);
     let focal = focal(view);
     let radius = crate::ui::CARD_RADIUS.min(view.width().min(view.height()) * 0.5);
-    let half_texel = 0.5 / texture.resolution()[1] as f32;
+    let half_texel = 0.5 / texture.height();
 
     let vertex = |column: usize, row: usize| {
         let y = egui::lerp(view.y_range(), row as f32 / STEPS as f32);

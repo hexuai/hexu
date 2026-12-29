@@ -457,24 +457,42 @@ fn uv(x: f32, y: f32) -> Pos2 {
     pos2(x / 512.0, y / 256.0)
 }
 
+/// Six octaves of noise, 512 by 128, seamless from left to right.
+fn fog() -> Vec<f32> {
+    let mut fog = vec![0.0; 512 * 128];
+    for (octave, size) in [64, 32, 16, 8, 4, 2].into_iter().enumerate() {
+        let ease = |n| {
+            let f = n as f32 / size as f32;
+            f * f * (3.0 - 2.0 * f)
+        };
+        let eases: Vec<f32> = (0..size).map(ease).collect();
+        let row = |j: usize| -> Vec<f32> {
+            let cell = |i| chance((octave * 100_000 + j * 512 + i % (512 / size)) as u32);
+            let cells: Vec<f32> = (0..=512 / size).map(cell).collect();
+            (0..512).map(|x| egui::lerp(cells[x / size]..=cells[x / size + 1], eases[x % size])).collect()
+        };
+        let mut next = row(0);
+        for (j, band) in fog.chunks_mut(512 * size).enumerate() {
+            let above = std::mem::replace(&mut next, row(j + 1));
+            for (line, down) in band.chunks_mut(512).zip(&eases) {
+                for ((fog, above), below) in line.iter_mut().zip(&above).zip(&next) {
+                    *fog += egui::lerp(*above..=*below, *down) / (octave + 1) as f32;
+                }
+            }
+        }
+    }
+    fog
+}
+
 /// Seamless turbulence above, point lights and a radial groove profile below.
 fn atlas() -> ColorImage {
     let mut pixels = vec![Color32::TRANSPARENT; 512 * 256];
     let white = |x: f32| Color32::from_white_alpha((x * 255.0).round() as u8);
+    let fog = fog();
     for y in 0..128 {
         let v = (y as f32 - 63.5) / 63.5;
         for x in 0..512 {
-            let mut fog = 0.0;
-            for (octave, size) in [64, 32, 16, 8, 4, 2].into_iter().enumerate() {
-                let cell = |i, j| chance((octave * 100_000 + j * 512 + i % (512 / size)) as u32);
-                let ease = |n| {
-                    let f = (n % size) as f32 / size as f32;
-                    f * f * (3.0 - 2.0 * f)
-                };
-                let row = |j| egui::lerp(cell(x / size, j)..=cell(x / size + 1, j), ease(x));
-                fog += egui::lerp(row(y / size)..=row(y / size + 1), ease(y)) / (octave + 1) as f32;
-            }
-            let gas = ((fog - 0.65) * 0.96).max(0.0);
+            let gas = ((fog[y * 512 + x] - 0.65) * 0.96).max(0.0);
             pixels[y * 512 + x] = white(gas * gas * (1.0 - v * v).powi(3));
         }
         for x in 0..128 {
@@ -535,6 +553,28 @@ mod tests {
         assert_eq!(Pulse::at(4.9, &grooves).finished, Some(4.0));
         assert_eq!(Pulse::at(5.6, &grooves).finished, None);
         assert_eq!(Pulse::at(5.8, &grooves).finished, Some(5.8));
+    }
+
+    #[test]
+    fn fog_is_the_sum_of_its_octaves_at_each_point() {
+        let at = |x: usize, y: usize| {
+            let mut sum = 0.0;
+            for (octave, size) in [64, 32, 16, 8, 4, 2].into_iter().enumerate() {
+                let cell = |i, j| chance((octave * 100_000 + j * 512 + i % (512 / size)) as u32);
+                let ease = |n| {
+                    let f = (n % size) as f32 / size as f32;
+                    f * f * (3.0 - 2.0 * f)
+                };
+                let row = |j| egui::lerp(cell(x / size, j)..=cell(x / size + 1, j), ease(x));
+                sum += egui::lerp(row(y / size)..=row(y / size + 1), ease(y)) / (octave + 1) as f32;
+            }
+            sum
+        };
+        let fog = fog();
+        assert_eq!(fog.len(), 512 * 128);
+        for (i, fog) in fog.iter().enumerate() {
+            assert_eq!(*fog, at(i % 512, i / 512), "at {i}");
+        }
     }
 
     #[test]

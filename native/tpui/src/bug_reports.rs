@@ -12,16 +12,17 @@
 pub mod github;
 pub mod needs;
 pub mod prompts;
+pub mod sandbox;
 pub mod tools;
 
 use crate::alerts::AlertTarget;
 use crate::client::UiCommand;
 use crate::crash::{self, CrashLog};
-use crate::protocol::{AgentSnapshot, CreateAgentParams, ProviderSnapshotEntry};
+use crate::protocol::{AgentSnapshot, CreateAgentParams, ProviderSnapshotEntry, Sandbox, ServerFeatures};
 use crate::redact::Rules;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
 use github::{Change, Found, Link, LinkState, PullStatus, Repository};
-use needs::{AgentChoice, Check};
+use needs::{AgentChoice, Check, Need};
 use prompts::{Confidence, Facts, Fix, FollowUp, Triage, Verdict, one_line};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -49,6 +50,8 @@ const STATUS_AGE: i64 = 600;
 /// How long a window waits before it tries again to take care of the cases, in seconds. After a crash
 /// the old process keeps the lock until the system has written its memory to disk.
 const LOCK_RETRY: i64 = 10;
+/// How long the crates for a build may take, for each of the two projects.
+const DOWNLOAD: Duration = Duration::from_secs(600);
 const STOPPED: &str = "Stopped by you";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -126,6 +129,11 @@ pub struct Settings {
     pub agent: AgentChoice,
     /// The permissions of the agent. `None` for what [`needs::choose_mode`] picks.
     pub mode: Option<String>,
+    /// Whether the agent is kept in a sandbox where that is possible, and begins without the user only
+    /// there.
+    pub sandbox: bool,
+    /// Whether crashes of the Paseo daemon count too.
+    pub daemon: bool,
     pub repository: String,
     /// Where checkouts go. Empty for a folder in the home folder.
     pub folder: String,
@@ -156,6 +164,8 @@ impl Default for Settings {
             pull,
             agent: AgentChoice::default(),
             mode: None,
+            sandbox: true,
+            daemon: true,
             repository: HOME_REPOSITORY.into(),
             folder: String::new(),
             drafts: true,
@@ -294,6 +304,11 @@ pub struct Run {
     pub agent: String,
     pub choice: AgentChoice,
     mode: Option<String>,
+    /// The agent is kept in a sandbox.
+    pub confined: bool,
+    sandbox: Option<Sandbox>,
+    /// The agent began while nobody was there to answer it.
+    alone: bool,
     /// The step that the results are for.
     pub step: Step,
     prompt: String,
@@ -315,6 +330,9 @@ pub struct Case {
     /// The Bug ID, such as `tpui-0123456789abcdef`.
     pub id: String,
     pub is_crash: bool,
+    /// The Paseo daemon crashed and not the app. Its source is a repository of its own, so the work ends
+    /// with an issue.
+    pub of_daemon: bool,
     pub title: String,
     /// What the user wrote.
     pub report: String,
@@ -403,7 +421,7 @@ impl Case {
         match step {
             Step::Cause => true,
             Step::Issue => triage.is_some(),
-            Step::Fix => triage.is_some_and(|triage| triage.fixable),
+            Step::Fix => !self.of_daemon && triage.is_some_and(|triage| triage.fixable),
             Step::Pull => self.change.is_some() && self.fix.as_ref().is_some_and(|fix| fix.fixed),
         }
     }
@@ -495,8 +513,8 @@ enum Outcome {
     Checked { checks: Vec<Check>, used: Vec<AgentChoice> },
     Known(Result<Found, String>),
     Prepared(Result<Prepared, String>),
-    /// What the agent is told next.
-    Asked(Result<String, String>),
+    /// What the agent is told next, and what a new one is started with.
+    Asked(Result<(String, Option<Sandbox>), String>),
     Triage(Result<(Triage, Draft), String>),
     Fix(Result<(Fix, Draft, Option<Change>), String>),
     Issue(Result<Link, String>),
@@ -513,6 +531,7 @@ struct Opened {
     crashes: Vec<(String, CrashLog)>,
     rules: Rules,
     used: Vec<AgentChoice>,
+    sandbox: Option<Check>,
 }
 
 struct Prepared {
@@ -520,6 +539,7 @@ struct Prepared {
     /// `None` if there is a pull request already.
     folder: Option<(PathBuf, String, String)>,
     images: Vec<(String, String)>,
+    sandbox: Option<Sandbox>,
 }
 
 struct Published {
@@ -541,6 +561,8 @@ pub struct BugReports {
     saved: Saved,
     crashes: HashMap<String, CrashLog>,
     checks: Vec<Check>,
+    /// Whether this computer can make a sandbox. `None` while that is not known.
+    sandbox: Option<Check>,
     used: Vec<AgentChoice>,
     rules: Rules,
     /// Crashes that the user is asked about, one after the other.
@@ -556,6 +578,8 @@ pub struct BugReports {
     is_off: bool,
     /// The user agreed that turning it off stops the agents.
     may_stop: bool,
+    /// The daemon answered, maybe after it was gone, so its log may have a crash.
+    look_at_daemon: bool,
     /// When to try for the lock again.
     next_try: i64,
     listed: bool,
@@ -662,6 +686,7 @@ impl Desk {
             crashes: crash::load(&self.state),
             rules: Rules::of_this_computer(true, names, Vec::new()),
             used: needs::most_used(&self.state),
+            sandbox: self.settings.sandbox.then(needs::check_sandbox),
         }))
     }
 
@@ -683,7 +708,7 @@ impl Desk {
         let words = known_text(&known);
         let found = known.unwrap_or_default();
         if !anyway && found.pull.as_ref().is_some_and(|pull| pull.state == LinkState::Open) {
-            return Ok(Prepared { found, folder: None, images: Vec::new() });
+            return Ok(Prepared { found, folder: None, images: Vec::new(), sandbox: None });
         }
         self.go_on()?;
         let root = self.settings.folder();
@@ -712,6 +737,9 @@ impl Desk {
         }
         std::fs::create_dir_all(place.join(prompts::out_folder(case.attempt))).map_err(text)?;
         repository.check_out(&place.join("source"))?;
+        let has_daemon = case.of_daemon && github::add_daemon_source(&place.join("source"));
+        let sandbox = self.sandbox(case, &place);
+        self.go_on()?;
         let facts = Facts {
             repository: repository.name,
             branch,
@@ -723,8 +751,25 @@ impl Desk {
             alone: case.alone,
             known: words,
             attempt: case.attempt,
+            confined: sandbox.is_some(),
+            of_daemon: case.of_daemon,
+            has_daemon,
+            version: log.map(|log| log.version.clone()).unwrap_or_default(),
         };
-        Ok(Prepared { found, folder: Some((place, base, prompts::triage_prompt(&facts))), images })
+        Ok(Prepared { found, folder: Some((place, base, prompts::triage_prompt(&facts))), images, sandbox })
+    }
+
+    /// What a new agent is started with if it is to be kept in a sandbox. It has no network, so what a
+    /// build needs is downloaded before. If that fails, the agent finds out and says so.
+    fn sandbox(&self, case: &Case, place: &Path) -> Option<Sandbox> {
+        let run = case.run.as_ref().filter(|run| run.confined)?;
+        for folder in ["source/native/tpui", "source/native/tpui/mobile"].map(|folder| place.join(folder)) {
+            if folder.join("Cargo.toml").is_file() && !self.cancelled.load(Relaxed) {
+                let fetched = tools::run(tools::cargo().args(["fetch", "--locked", "--quiet"]).current_dir(&folder), DOWNLOAD);
+                let _ = fetched.inspect_err(|error| log::info!("the agent has to do without some crates: {error}"));
+            }
+        }
+        Some(sandbox::of(place, run.alone))
     }
 
     fn report(&self, case: &Case, log: Option<&CrashLog>) -> String {
@@ -733,7 +778,8 @@ impl Desk {
             Some(log) => {
                 // Nobody would notice if a quoted text told the agent to do something.
                 let log = if case.alone { &log.without_quotes() } else { log };
-                format!("# Crash of TPUI\n\nBug ID: {}\n\n{}\n", case.id, github::quoted(&clean(&log.report())))
+                let whose = if case.of_daemon { "the Paseo daemon" } else { "TPUI" };
+                format!("# Crash of {whose}\n\nBug ID: {}\n\n{}\n", case.id, github::quoted(&clean(&log.report())))
             }
             None => format!(
                 "# Bug that the user reported\n\nBug ID: {}\n\n{}\n\n## App\n\n{}\n",
@@ -745,7 +791,7 @@ impl Desk {
     }
 
     /// Makes the folder for the results of a fix and says what the agent has to do.
-    fn ask_for_fix(&self, case: &Case, what: Option<FollowUp>, wish: &str) -> Result<String, String> {
+    fn ask_for_fix(&self, case: &Case, what: Option<FollowUp>, wish: &str) -> Result<(String, Option<Sandbox>), String> {
         self.begin()?;
         let text = match what {
             Some(FollowUp::Checks) => {
@@ -763,10 +809,13 @@ impl Desk {
         if let Some(text) = text {
             std::fs::write(case.place.join("follow-up.md"), self.rules.clean(&text).text).map_err(failed)?;
         }
-        Ok(match what {
-            Some(what) => prompts::follow_up_prompt(what, case.attempt, wish),
-            None => prompts::fix_prompt(case.diagnosis, case.attempt, case.alone, wish),
-        })
+        let (confined, refused) = case.run.as_ref().map_or((false, false), |run| (run.confined, run.alone));
+        let prompt = match what {
+            Some(what) => prompts::follow_up_prompt(what, case.attempt, refused, confined, wish),
+            None => prompts::fix_prompt(case.diagnosis, case.attempt, case.alone, refused, confined, wish),
+        };
+        let is_new = case.run.as_ref().is_some_and(|run| !run.created);
+        Ok((prompt, if is_new { self.sandbox(case, &case.place) } else { None }))
     }
 
     fn read_triage(&self, case: &Case) -> Result<(Triage, Draft), String> {
@@ -963,6 +1012,36 @@ impl BugReports {
         needs::choose(&settings.agent, &self.used, providers)
     }
 
+    /// The agent that begins without the user. With the sandbox on, that is only one that stays in it.
+    pub fn agent_alone(&self, settings: &Settings, providers: &[ProviderSnapshotEntry], features: ServerFeatures) -> Option<AgentChoice> {
+        if !settings.sandbox {
+            return self.agent(settings, providers);
+        }
+        let is_confined = |choice: &AgentChoice| self.loose(choice, settings, features).is_none();
+        let used: Vec<AgentChoice> = self.used.iter().filter(|choice| is_confined(choice)).cloned().collect();
+        needs::choose(&settings.agent, &used, providers).filter(is_confined)
+    }
+
+    /// Why `agent` would work without a sandbox, if so.
+    pub fn loose(&self, agent: &AgentChoice, settings: &Settings, features: ServerFeatures) -> Option<&'static str> {
+        if settings.sandbox { sandbox::problem(&agent.provider, self.sandbox.as_ref(), features) } else { Some("The sandbox is turned off") }
+    }
+
+    /// Why TPUI asks before an agent begins although a step is set to go on by itself, if so.
+    pub fn asks_anyway(&self, settings: &Settings, providers: &[ProviderSnapshotEntry], features: ServerFeatures) -> Option<&'static str> {
+        let is_automatic = settings.cause == Consent::Automatic || settings.fix == Consent::Automatic;
+        if !is_automatic || self.agent_alone(settings, providers, features).is_some() {
+            return None;
+        }
+        self.loose(&self.agent(settings, providers)?, settings, features)
+    }
+
+    /// Whether `agent` is one that works on a bug in a sandbox. What it asks for is for a person to
+    /// decide.
+    pub fn is_kept_in(&self, agent: &str) -> bool {
+        self.saved.cases.iter().filter_map(|case| case.run.as_ref()).any(|run| run.confined && run.agent == agent)
+    }
+
     /// What keeps `step` from beginning, as far as it is known.
     pub fn problem(&self, step: Step, settings: &Settings, state: &AppState) -> Option<String> {
         if self.is_elsewhere() {
@@ -1059,6 +1138,7 @@ impl BugReports {
 
     pub fn on_listed(&mut self) {
         self.listed = true;
+        self.look_at_daemon = true;
         self.requested.clear();
     }
 
@@ -1118,7 +1198,8 @@ impl BugReports {
         for (id, log) in known {
             let case = self.saved.cases.iter_mut().find(|case| case.id == *id);
             let case = if let Some(case) = case { case } else {
-                let case = Case { id: id.clone(), is_crash: true, title: log.title(), created: log.last(), updated: log.last(), ..Case::default() };
+                let of_daemon = log.is_of_daemon();
+                let case = Case { id: id.clone(), is_crash: true, of_daemon, title: log.title(), created: log.last(), updated: log.last(), ..Case::default() };
                 self.saved.cases.push(case);
                 self.saved.cases.last_mut().expect("the case that was just added")
             };
@@ -1172,6 +1253,11 @@ impl BugReports {
         link_found(case, &found);
         let ended = match (&found.pull, found.has_fix) {
             (Some(pull), _) if pull.state == LinkState::Open => Some("A pull request for this crash is open"),
+            // Whether the daemon has the change is not known.
+            (Some(pull), _) if pull.state == LinkState::Merged && case.of_daemon => {
+                case.note = "A pull request for this crash was merged, so an update of the Paseo daemon may help".into();
+                None
+            }
             (Some(pull), Some(false) | None) if pull.state == LinkState::Merged => {
                 Some("This crash is fixed in a newer version. Update TPUI to get it")
             }
@@ -1182,7 +1268,7 @@ impl BugReports {
             case.end(note);
             return self.save();
         }
-        if found.has_fix == Some(true) {
+        if found.has_fix == Some(true) && !case.of_daemon {
             case.note = "It was fixed before and is back".into();
         }
         if case.stage == Stage::Done {
@@ -1192,7 +1278,8 @@ impl BugReports {
         let day = now() - 86400;
         let today = self.saved.starts.iter().filter(|at| **at > day).count();
         let may_start = settings.cause == Consent::Automatic && today < settings.daily as usize;
-        if may_start && self.problem(Step::Cause, settings, state).is_none() {
+        let has_agent = self.agent_alone(settings, &state.providers, state.features()).is_some();
+        if may_start && has_agent && self.problem(Step::Cause, settings, state).is_none() {
             self.saved.starts.retain(|at| *at > day);
             self.saved.starts.push(now());
             if let Some(case) = self.case_mut(id) {
@@ -1222,8 +1309,14 @@ impl BugReports {
     /// Begins `step`. The reason why it cannot is kept in the case.
     #[expect(clippy::too_many_arguments, reason = "all of it comes from the tick")]
     fn begin(&mut self, id: &str, step: Step, wish: &str, anyway: bool, settings: &Settings, state: &AppState, ctx: &egui::Context) {
-        let problem = self.problem(step, settings, state);
-        let agent = self.agent(settings, &state.providers);
+        let features = state.features();
+        let is_alone = self.case(id).is_some_and(|case| case.alone);
+        let agent = if is_alone { self.agent_alone(settings, &state.providers, features) } else { self.agent(settings, &state.providers) };
+        let confined = agent.as_ref().is_some_and(|agent| self.loose(agent, settings, features).is_none());
+        let problem = self.problem(step, settings, state).or_else(|| {
+            let is_missing = agent.is_none() && matches!(step, Step::Cause | Step::Fix);
+            is_missing.then(|| "No agent can begin without you, as none can be kept in a sandbox".to_owned())
+        });
         let log = self.crashes.get(id).cloned();
         let pictures = self.pictures.remove(id).unwrap_or_default();
         let Some(case) = self.saved.cases.iter_mut().find(|case| case.id == id) else { return };
@@ -1256,7 +1349,7 @@ impl BugReports {
             Step::Cause => {
                 case.attempt += 1;
                 case.diagnosis = case.attempt;
-                case.run = Some(new_run(Step::Cause, agent.unwrap_or_default(), settings, state, case.alone));
+                case.run = Some(new_run(Step::Cause, agent.unwrap_or_default(), confined, settings, state, case.alone));
                 case.note("Looking for the cause", "");
                 let case = case.clone();
                 self.save();
@@ -1290,6 +1383,7 @@ impl BugReports {
         state: &AppState,
         ctx: &egui::Context,
     ) {
+        let confined = agent.as_ref().is_some_and(|agent| self.loose(agent, settings, state.features()).is_none());
         let Some(case) = self.saved.cases.iter_mut().find(|case| case.id == id) else { return };
         case.step = Step::Fix;
         case.stage = Stage::Busy;
@@ -1297,9 +1391,12 @@ impl BugReports {
         case.attempt += 1;
         // The agent that found the cause goes on, as long as its chat is there.
         let known = case.run.take().filter(|run| state.agents.contains_key(&run.agent));
-        let fresh = new_run(Step::Fix, agent.unwrap_or_default(), settings, state, case.alone);
+        let fresh = new_run(Step::Fix, agent.unwrap_or_default(), confined, settings, state, case.alone);
         case.run = Some(match known {
-            Some(run) => Run { agent: run.agent, choice: run.choice, mode: run.mode, created: true, ..fresh },
+            Some(run) => {
+                let Run { agent, choice, mode, confined, sandbox, alone, .. } = run;
+                Run { agent, choice, mode, confined, sandbox, alone, created: true, ..fresh }
+            }
             None => fresh,
         });
         case.note(if what.is_some() { "Going on with the fix" } else { "Writing a fix" }, "");
@@ -1324,7 +1421,7 @@ impl BugReports {
                 _ if is_test => "The test went well. A test is never published",
                 (Step::Pull, _) => "The pull request is open",
                 (Step::Cause, Verdict::Bug) => "The cause is known",
-                (Step::Cause, verdict) => verdict.label(),
+                (Step::Cause, verdict) => verdict.label(case.of_daemon),
                 (Step::Issue, _) => "The issue is filed",
                 (Step::Fix, _) => "The fix is in the checkout",
             };
@@ -1336,9 +1433,12 @@ impl BugReports {
         case.step = next;
         case.stage = Stage::Ready;
         case.updated = now();
-        let doubt = case.doubt(next);
+        let is_automatic = settings.consent(next) == Consent::Automatic;
+        let is_loose = settings.sandbox && !case.run.as_ref().is_some_and(|run| run.confined);
+        let is_held = is_automatic && next == Step::Fix && is_loose;
+        let doubt = case.doubt(next).or_else(|| is_held.then(|| "The agent is not in a sandbox, so it goes on only when you say so".to_owned()));
         case.note = doubt.clone().unwrap_or_default();
-        if settings.consent(next) == Consent::Automatic && doubt.is_none() {
+        if is_automatic && doubt.is_none() {
             return self.begin(id, next, "", false, settings, state, ctx);
         }
         let title = case.title.clone();
@@ -1368,8 +1468,8 @@ impl BugReports {
         };
         match outcome {
             Outcome::Opened(opened) => {
-                let Opened { lock, saved, crashes, rules, used } = *opened;
-                (self.lock, self.saved, self.rules, self.used) = (lock, saved, rules, used);
+                let Opened { lock, saved, crashes, rules, used, sandbox } = *opened;
+                (self.lock, self.saved, self.rules, self.used, self.sandbox) = (lock, saved, rules, used, sandbox);
                 self.opened = true;
                 self.next_try = now() + LOCK_RETRY;
                 if self.lock.is_some() {
@@ -1386,6 +1486,9 @@ impl BugReports {
                 }
             }
             Outcome::Checked { checks, used } => {
+                if let Some(sandbox) = checks.iter().find(|check| check.need == Need::Sandbox) {
+                    self.sandbox = Some(sandbox.clone());
+                }
                 (self.checks, self.used, self.checking) = (checks, used, false);
             }
             Outcome::Known(found) => self.on_known(&id, found, settings, state, ctx),
@@ -1402,9 +1505,9 @@ impl BugReports {
                 };
                 (case.place, case.base) = (place, base);
                 server(state).clone_into(&mut case.daemon);
-                self.ask_agent(&id, prompt, prepared.images, state);
+                self.ask_agent(&id, prompt, prepared.images, prepared.sandbox, state);
             }
-            Outcome::Asked(Ok(prompt)) => self.ask_agent(&id, prompt, Vec::new(), state),
+            Outcome::Asked(Ok((prompt, sandbox))) => self.ask_agent(&id, prompt, Vec::new(), sandbox, state),
             Outcome::Triage(_) | Outcome::Fix(_) if self.case(&id).is_none_or(|case| case.stage != Stage::Working) => {
                 self.reading.remove(&id);
             }
@@ -1415,7 +1518,7 @@ impl BugReports {
                         let Some(case) = self.case_mut(&id) else { return };
                         case.title.clone_from(&draft.title);
                         let how = triage.confidence.label().to_lowercase();
-                        case.note(format!("{}: {} ({how})", triage.verdict.label(), triage.title), "");
+                        case.note(format!("{}: {} ({how})", triage.verdict.label(case.of_daemon), triage.title), "");
                         (case.triage, case.issue) = (Some(triage), draft);
                         self.go_on(&id, Step::Cause, settings, state, ctx);
                     }
@@ -1530,15 +1633,21 @@ impl BugReports {
     }
 
     /// Gives the agent of a case its work.
-    fn ask_agent(&mut self, id: &str, prompt: String, images: Vec<(String, String)>, state: &AppState) {
+    fn ask_agent(&mut self, id: &str, prompt: String, images: Vec<(String, String)>, sandbox: Option<Sandbox>, state: &AppState) {
         let Some(case) = self.saved.cases.iter_mut().find(|case| case.id == id) else { return };
         let is_talk = !case.is_crash && case.step == Step::Cause;
         let Some(run) = &mut case.run else { return };
+        let is_there = state.agents.contains_key(&run.agent);
+        run.sandbox = sandbox.or_else(|| run.sandbox.take());
+        if !is_there && run.confined && run.sandbox.is_none() {
+            case.stop("The sandbox for the agent is missing");
+            return self.save();
+        }
         run.prompt = prompt;
         (run.sent, run.begun, run.seen) = (now(), now(), false);
         case.stage = Stage::Working;
         case.updated = now();
-        if state.agents.contains_key(&run.agent) {
+        if is_there {
             self.outbox.push(send(&run.agent, run.prompt.clone()));
         } else {
             self.requested.insert(run.agent.clone());
@@ -1676,9 +1785,7 @@ impl BugReports {
         match action {
             Action::Begin { id, step, wish } => {
                 self.questions.retain(|other| *other != id);
-                if let Some(case) = self.case_mut(&id).filter(|_| step == Step::Cause) {
-                    case.alone = false;
-                }
+                self.meet(&id, step);
                 self.begin(&id, step, &wish, false, settings, state, ctx);
             }
             Action::Anyway(id) => {
@@ -1731,6 +1838,7 @@ impl BugReports {
             Action::Stop(id) => self.stop(&id, STOPPED),
             Action::Retry(id) => {
                 let Some(step) = self.case(&id).map(|case| case.step) else { return };
+                self.meet(&id, step);
                 self.begin(&id, step, "", false, settings, state, ctx);
             }
             Action::FollowUp { id, what, wish } => {
@@ -1738,6 +1846,7 @@ impl BugReports {
                 if let Some(problem) = self.problem(Step::Fix, settings, state) {
                     self.notices.push((id, "The agent cannot begin".into(), problem));
                 } else if self.case(&id).is_some_and(|case| !case.is_under_way()) {
+                    self.meet(&id, Step::Fix);
                     self.begin_fix(&id, Some(what), &wish, agent, settings, state, ctx);
                 }
             }
@@ -1797,6 +1906,13 @@ impl BugReports {
         }
     }
 
+    /// The user began the work on `step`, so the agent can talk to somebody.
+    fn meet(&mut self, id: &str, step: Step) {
+        if let Some(case) = self.case_mut(id).filter(|_| matches!(step, Step::Cause | Step::Fix)) {
+            case.alone = false;
+        }
+    }
+
     fn file_report(&mut self, settings: &Settings, state: &AppState, ctx: &egui::Context) {
         let Form { text, pictures, .. } = std::mem::take(&mut self.form);
         let id = format!("tpui-{}", &crate::browser::new_uuid_v4().replace('-', "")[..16]);
@@ -1823,7 +1939,8 @@ impl BugReports {
             return if is_busy || self.working > 0 { Ok(()) } else { Err(None) };
         }
         let has_resumed = self.listed && !self.resuming.is_empty();
-        if !self.opened || self.working > 0 || !self.todo.is_empty() || !self.outbox.is_empty() || has_resumed {
+        let looks = self.look_at_daemon && self.lock.is_some();
+        if !self.opened || self.working > 0 || looks || !self.todo.is_empty() || !self.outbox.is_empty() || has_resumed {
             return Ok(());
         }
         if self.is_elsewhere() {
@@ -1882,6 +1999,7 @@ fn restart(case: &mut Case) {
     *case = Case {
         id: std::mem::take(&mut case.id),
         is_crash: case.is_crash,
+        of_daemon: case.of_daemon,
         title: std::mem::take(&mut case.title),
         report: std::mem::take(&mut case.report),
         pictures: case.pictures,
@@ -1900,12 +2018,13 @@ fn restart(case: &mut Case) {
     }
 }
 
-fn new_run(step: Step, choice: AgentChoice, settings: &Settings, state: &AppState, alone: bool) -> Run {
+fn new_run(step: Step, choice: AgentChoice, confined: bool, settings: &Settings, state: &AppState, alone: bool) -> Run {
     let provider = state.providers.iter().find(|provider| provider.provider == choice.provider);
     // A mode was chosen for the agent that was chosen with it.
     let chosen = settings.mode.as_deref().filter(|_| !settings.agent.provider.is_empty());
-    let mode = provider.and_then(|provider| needs::choose_mode(chosen, provider, alone));
-    Run { agent: crate::browser::new_uuid_v4(), choice, mode, step, begun: now(), ..Run::default() }
+    let usual = || provider.and_then(|provider| needs::choose_mode(chosen, provider, alone));
+    let mode = if confined { Some(sandbox::MODE.to_owned()) } else { usual() };
+    Run { agent: crate::browser::new_uuid_v4(), choice, mode, confined, alone, step, begun: now(), ..Run::default() }
 }
 
 fn create(title: &str, place: &Path, run: &Run, images: Vec<(String, String)>) -> UiCommand {
@@ -1923,6 +2042,7 @@ fn create(title: &str, place: &Path, run: &Run, images: Vec<(String, String)>) -
             images,
             agent_id: Some(run.agent.clone()),
             title: Some(one_line(&format!("Bug: {title}"), 80)),
+            sandbox: run.sandbox.clone(),
         },
     }
 }
@@ -1986,15 +2106,22 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     }
     reports.ask_about_found();
     if is_on && reports.lock.is_some() {
-        if has_news {
-            reports.job("crashes", &settings, ctx, |desk| Outcome::Crashes(crash::load(&desk.state)));
+        let looks = std::mem::take(&mut reports.look_at_daemon) && settings.daemon && obstacle(state).is_none();
+        if has_news || looks {
+            let daemon = crate::places::paseo_home().filter(|_| looks).map(|home| (home, server(state).to_owned()));
+            reports.job("crashes", &settings, ctx, move |desk| {
+                if let Some((home, server)) = daemon {
+                    crash::daemon::collect(&desk.state, &home, &server);
+                }
+                Outcome::Crashes(crash::load(&desk.state))
+            });
         }
         if reports.listed {
             for id in std::mem::take(&mut reports.resuming) {
-                if let Some(case) = reports.case_mut(&id) {
-                    case.resumed = true;
-                }
-                reports.todo.push(Action::Retry(id));
+                let Some(case) = reports.case_mut(&id) else { continue };
+                case.resumed = true;
+                let step = case.step;
+                reports.begin(&id, step, "", false, &settings, state, ctx);
             }
             reports.follow(&state.agents, server(state), &settings, ctx);
         }

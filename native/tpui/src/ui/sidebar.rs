@@ -1,5 +1,7 @@
 mod themes;
 
+use super::command_center::Page;
+
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
 use crate::flow;
@@ -114,11 +116,15 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let nav_height = if full_width {
             (ui.available_height() * 0.30).min(224.0)
         } else {
-            (ui.available_height() * 0.52).min(480.0)
+            let share = if state.tools_open && compact { 0.49 } else { 0.52 };
+            (ui.available_height() * share).min(480.0)
         };
         let mut actions = ListActions::default();
         egui::ScrollArea::vertical().id_salt("agent_navigation").max_height(nav_height).show(ui, |ui| {
+            // A click opens a page after its row was drawn, which is then revealed in the next frame.
+            let page = open_page(state);
             show_attention(ui, state, &p, &pill, &mut actions);
+            reveal_page(ui, page, &pill);
         });
         ui.add_space(section_gap);
         hairline(ui, &p);
@@ -467,6 +473,27 @@ fn attention_row(
     }
 }
 
+/// Tells the open page from others. `None` while a conversation is open.
+fn open_page(state: &AppState) -> Option<egui::Id> {
+    let screen = state.selected_aot_screen.as_ref().filter(|_| state.active_view == ActiveView::AotPlugin);
+    (state.active_view != ActiveView::Conversation)
+        .then(|| egui::Id::unique((state.active_view as u8, screen)))
+}
+
+/// Scrolls the row of `page` into view when that page has just opened.
+fn reveal_page(ui: &Ui, page: Option<egui::Id>, pill: &Pill) {
+    let before = ui.data_mut(|data| {
+        let slot = data.get_temp_mut_or(egui::Id::unique("sidebar_revealed_page"), None);
+        std::mem::replace(slot, page)
+    });
+    if page.is_some()
+        && before != page
+        && let Some(row) = pill.place()
+    {
+        ui.scroll_to_rect(row, None);
+    }
+}
+
 fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, actions: &mut ListActions) {
     let density = state.config.density;
     let fallback;
@@ -498,6 +525,7 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
             title,
             NavFigure::Count(items.len()),
             false,
+            "",
         ) {
             *expanded = !*expanded;
         }
@@ -533,7 +561,8 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     state.inbox_open = inbox;
     state.working_open = working;
-    if state.config.builtin_plugin_uis.use_skills()
+    if !state.tools_open
+        && state.config.builtin_plugin_uis.use_skills()
         && nav_row(
             ui,
             p,
@@ -543,131 +572,152 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
             "Skills",
             NavFigure::Count(state.skills.inventory.update_count()),
             state.active_view == ActiveView::Skills,
+            "Manage installed skills",
         )
     {
         state.open_view(ActiveView::Skills);
     }
     let arrow = if state.tools_open { Icon::ChevronDown } else { Icon::ChevronRight };
-    if nav_row(ui, p, pill, density, arrow, "Tools", NavFigure::Count(0), false) {
+    if nav_row(ui, p, pill, density, arrow, "Tools", NavFigure::Count(0), false, "") {
         state.tools_open = !state.tools_open;
     }
     if state.tools_open {
         show_nav(ui, state, p, pill);
     } else if state.config.builtin_plugin_uis.use_bug_reports() && state.bug_reports.waiting() > 0 {
         let waiting = NavFigure::Count(state.bug_reports.waiting());
-        if nav_row(ui, p, pill, density, Icon::Bug, "Bug reports", waiting, state.active_view == ActiveView::BugReports) {
+        if nav_row(ui, p, pill, density, Icon::Bug, "Bug reports", waiting, state.active_view == ActiveView::BugReports, "Review pending bug reports") {
             state.open_view(ActiveView::BugReports);
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolGroup {
+    Work,
+    Setup,
+    Monitor,
+    Maintenance,
+    Plugins,
+}
+
+#[derive(Default)]
+struct ToolGroups {
+    last: Option<ToolGroup>,
+    open: bool,
+}
+
+impl ToolGroups {
+    fn show(&mut self, ui: &mut Ui, p: &Palette, group: ToolGroup) -> bool {
+        if self.last == Some(group) {
+            return self.open;
+        }
+        if self.last.replace(group).is_some() {
+            ui.add_space(2.0);
+            inset(ui, |ui| hairline(ui, p));
+            ui.add_space(2.0);
+        }
+        let (key, title) = match group {
+            ToolGroup::Work => ("tools/work/closed", "Tasks & runs"),
+            ToolGroup::Setup => ("tools/setup/closed", "Skills & shortcuts"),
+            ToolGroup::Monitor => ("tools/monitor/closed", "Monitoring"),
+            ToolGroup::Maintenance => ("tools/maintenance/closed", "Agent controls"),
+            ToolGroup::Plugins => ("tools/plugins/closed", "Plugins"),
+        };
+        self.open = super::widgets::nav_category(ui, p, key, title);
+        self.open
+    }
+}
+
 fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
-    let not_idle = state.non_idle_count();
     let density = state.config.density;
     let mut open = None;
-    let mut row = |ui: &mut Ui, icon: Icon, label: &str, figure: NavFigure, view: ActiveView| {
-        if nav_row(ui, p, pill, density, icon, label, figure, state.active_view == view) {
-            open = Some(view);
-        }
-    };
-    let count = NavFigure::Count;
-    let mut open_aot: Option<(String, String)> = None;
-    let mut aot_row = |ui: &mut Ui, plugin_id: &str, icon: Icon, label: &str, figure: NavFigure| {
-        let Some(out) = state.aot_plugins.output_for(plugin_id) else {
-            return false;
-        };
-        let Some(screen) = out.screens.first() else {
-            return false;
-        };
-        let active = state.active_view == ActiveView::AotPlugin
-            && state
-                .selected_aot_screen
-                .as_ref()
-                .is_some_and(|(pid, _)| pid == plugin_id);
-        if nav_row(ui, p, pill, density, icon, label, figure, active) {
-            open_aot = Some((plugin_id.to_owned(), screen.id.clone()));
-        }
-        true
-    };
-    if state.use_builtin_better_paseo() {
-        let tasks = ActiveView::BetterPaseoTasks;
-        row(ui, Icon::SquareKanban, "Tasks", count(not_idle), tasks);
-    } else if state.lists_compiled("better-paseo") {
-        aot_row(ui, "better-paseo", Icon::SquareKanban, "Tasks", count(not_idle));
-    }
-    if state.config.builtin_plugin_uis.use_schedules() {
-        let active_schedules = count(state.active_schedule_count());
-        row(ui, Icon::Clock, "Schedules", active_schedules, ActiveView::Schedules);
-    }
-    if state.config.builtin_plugin_uis.use_agent_graph() {
-        row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
-    }
-    if state.config.builtin_plugin_uis.use_agent_arena() {
-        row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
-    }
-    if state.config.builtin_plugin_uis.use_spydr() {
-        row(ui, Icon::GitFork, "Spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
-    }
-    if state.config.builtin_plugin_uis.use_bug_reports() {
-        row(ui, Icon::Bug, "Bug reports", count(state.bug_reports.waiting()), ActiveView::BugReports);
-    }
-    if state.config.builtin_plugin_uis.use_resources() {
-        let resource_figure = if state.sees_processes() {
-            NavFigure::Cpu {
-                cpu: state.busy_total,
-                cores: state.processes.snapshot.cores,
-            }
-        } else {
-            count(0)
-        };
-        row(ui, Icon::Cpu, "Resources", resource_figure, ActiveView::Processes);
-    }
-    if state.config.builtin_plugin_uis.use_statistics() {
-        row(ui, Icon::ChartColumn, "Statistics", count(0), ActiveView::Statistics);
-    }
-    if state.config.builtin_plugin_uis.use_map() {
-        row(ui, Icon::LayoutGrid, "Map", count(0), ActiveView::Map);
-    }
-    if state.config.builtin_plugin_uis.use_sweep() {
-        row(ui, Icon::Hourglass, "Sweep", count(0), ActiveView::Sweep);
-    }
-    if state.config.builtin_plugin_uis.use_import_sessions() {
-        row(ui, Icon::Import, "Import sessions", count(0), ActiveView::ImportSessions);
-    }
-    // Plugins report after the connection opens. Until then every row stays, so none pops in.
+    let mut open_aot = None;
+    let mut groups = ToolGroups::default();
     let loading = state.plugins.is_empty();
-    if state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")) {
-        let accounts = count(state.subscriptions.accounts.len());
-        row(ui, Icon::Gauge, "Subscriptions", accounts, ActiveView::Subscriptions);
-    } else if state.lists_compiled("paseo-subscriptions") {
-        let accounts = count(state.subscriptions.accounts.len());
-        aot_row(ui, "paseo-subscriptions", Icon::Gauge, "Subscriptions", accounts);
-    }
-    if state.use_builtin_aliases() && (loading || state.has_plugin("paseo-alias")) {
-        let aliases = count(state.aliases.aliases.len());
-        row(ui, Icon::SquareSlash, "Aliases", aliases, ActiveView::Aliases);
-    } else if state.lists_compiled("paseo-alias") {
-        let aliases = count(state.aliases.aliases.len());
-        aot_row(ui, "paseo-alias", Icon::SquareSlash, "Aliases", aliases);
-    }
-    if state.use_builtin_cleanup() && (loading || state.has_plugin("paseo-cleanup")) {
-        let stuck = count(state.cleanup.total_stuck_count());
-        row(ui, Icon::BrushCleaning, "Cleanup", stuck, ActiveView::Cleanup);
-    } else if state.lists_compiled("paseo-cleanup") {
-        let trailing = state
-            .aot_plugins
-            .output_for("paseo-cleanup")
-            .map_or(0, |o| o.nav_trailing_count());
-        let stuck = count(trailing.max(state.cleanup.total_stuck_count()));
-        aot_row(ui, "paseo-cleanup", Icon::BrushCleaning, "Cleanup", stuck);
-    }
-    if state.config.builtin_plugin_uis.use_yolo() {
-        let yolo_count = if state.yolo_mode {
-            state.yolo_total_approved
-        } else {
-            state.pending_approvable_permission_count()
+    let count = NavFigure::Count;
+    for page in Page::ordered() {
+        // Keep plugin rows visible while the daemon reports its inventory.
+        let (builtin, plugin) = match page {
+            Page::Tasks => (state.use_builtin_better_paseo(), Some("better-paseo")),
+            Page::Subscriptions => (
+                state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")),
+                Some("paseo-subscriptions"),
+            ),
+            Page::Aliases => (
+                state.use_builtin_aliases() && (loading || state.has_plugin("paseo-alias")),
+                Some("paseo-alias"),
+            ),
+            Page::Cleanup => (
+                state.use_builtin_cleanup() && (loading || state.has_plugin("paseo-cleanup")),
+                Some("paseo-cleanup"),
+            ),
+            Page::Processes => (state.config.builtin_plugin_uis.use_resources(), None),
+            _ => (page.is_available(state), None),
         };
-        row(ui, Icon::Zap, "YOLO mode", count(yolo_count), ActiveView::Yolo);
+        let compiled = if builtin {
+            None
+        } else {
+            let Some(id) = plugin.filter(|id| state.lists_compiled(id)) else { continue };
+            let Some(out) = state.aot_plugins.output_for(id) else { continue };
+            let Some(screen) = out.screens.first() else { continue };
+            Some((id, out, screen))
+        };
+        use ToolGroup::*;
+        let (group, figure, hint) = match page {
+            Page::Tasks => (Work, count(state.non_idle_count()), "View the task board · Non-idle agents"),
+            Page::Schedules => (Work, count(state.active_schedule_count()), "Schedule agent runs · Active schedules"),
+            Page::Spydr => (Work, count(state.spydr.awaiting()), "Split work across agents · Awaiting approval"),
+            Page::Arena => (Work, count(0), "Compare two agents’ answers with a third as judge"),
+            Page::Skills => (Setup, count(state.skills.inventory.update_count()), "Manage installed skills · Updates available"),
+            Page::Aliases => (Setup, count(state.aliases.aliases.len()), "Manage slash commands · Saved aliases"),
+            Page::Map => (Monitor, count(0), "Browse all workspaces by project"),
+            Page::Sweep => (Maintenance, count(0), "Review quiet workspaces for archiving"),
+            Page::ImportSessions => (Maintenance, count(0), "Resume sessions from the command line"),
+            Page::BugReports => (Maintenance, count(state.bug_reports.waiting()), "Review bug reports · Pending reports"),
+            Page::AgentGraph => (Monitor, count(0), "Explore agents, projects and messages in 2D or 3D"),
+            Page::Processes => {
+                let usage = if state.sees_processes() {
+                    NavFigure::Cpu { cpu: state.busy_total, cores: state.processes.snapshot.cores }
+                } else {
+                    count(0)
+                };
+                (Monitor, usage, "Inspect CPU, memory and disk use")
+            }
+            Page::Statistics => (Monitor, count(0), "Review usage and activity over time"),
+            Page::Subscriptions => (Monitor, count(state.subscriptions.accounts.len()), "Check usage limits · Accounts"),
+            Page::Cleanup => {
+                let stuck = state.cleanup.total_stuck_count();
+                let total = compiled.map_or(stuck, |(_, out, _)| stuck.max(out.nav_trailing_count()));
+                (Maintenance, count(total), "Review stalled work · Stuck agents")
+            }
+            Page::Yolo if state.yolo_mode => (
+                Maintenance, count(state.yolo_total_approved), "Auto-approval is on · Requests approved",
+            ),
+            Page::Yolo => (
+                Maintenance, count(state.pending_approvable_permission_count()), "Auto-approval is off · Pending requests",
+            ),
+        };
+        if !groups.show(ui, p, group) {
+            continue;
+        }
+        let active = if let Some((id, _, _)) = compiled {
+            state.active_view == ActiveView::AotPlugin
+                && state.selected_aot_screen.as_ref().is_some_and(|(pid, _)| pid == id)
+        } else {
+            state.active_view == page.view()
+        };
+        let label = match page {
+            Page::Map => "Map",
+            Page::Sweep => "Sweep",
+            _ => page.label(),
+        };
+        if nav_row(ui, p, pill, density, page.icon(), label, figure, active, hint) {
+            if let Some((id, _, screen)) = compiled {
+                open_aot = Some((id.to_owned(), screen.id.clone()));
+            } else {
+                open = Some(page.view());
+            }
+        }
     }
     if state.config.experimental_aot_plugins {
         let aot_rows: Vec<(String, String, String, Icon, usize)> = state
@@ -702,7 +752,10 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
                     .selected_aot_screen
                     .as_ref()
                     .is_some_and(|(pid, _)| pid == &plugin_id);
-            if nav_row(ui, p, pill, density, icon, &label, count(trailing), active) {
+            if !groups.show(ui, p, ToolGroup::Plugins) {
+                break;
+            }
+            if nav_row(ui, p, pill, density, icon, &label, count(trailing), active, "") {
                 open_aot = Some((plugin_id, screen_id));
             }
         }
@@ -731,10 +784,11 @@ fn nav_row(
     label: &str,
     figure: NavFigure,
     active: bool,
+    hint: &str,
 ) -> bool {
     // The active row carries the pill.
     let part = Part { live: active, ..Part::new(Pane::Sidebar, ui.scope_id().with(("nav", label))) };
-    let paint = |ui: &mut Ui| paint_nav_row(ui, p, pill, density, icon, label, figure, active);
+    let paint = |ui: &mut Ui| paint_nav_row(ui, p, pill, density, icon, label, figure, active, hint);
     pane::row(ui, part, |ui| f32::from(paint(ui))) != 0.0
 }
 
@@ -748,6 +802,7 @@ fn paint_nav_row(
     label: &str,
     figure: NavFigure,
     active: bool,
+    hint: &str,
 ) -> bool {
     let compact = density == DensityPreset::Compact;
     let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
@@ -767,7 +822,8 @@ fn paint_nav_row(
     };
     let cy = slot.center().y;
     let icon_size = if compact { 14.0 } else { 16.0 };
-    paint_icon(ui, icon, Pos2::new(slot.left() + ICON_COLUMN_X, cy), icon_size, tint);
+    let indent = if matches!(icon, Icon::ChevronDown | Icon::ChevronRight) { 0.0 } else { 10.0 };
+    paint_icon(ui, icon, Pos2::new(slot.left() + indent + ICON_COLUMN_X, cy), icon_size, tint);
     let mut right = slot.right() - TRAILING_X;
     match figure {
         NavFigure::Count(count) if count > 0 => {
@@ -778,7 +834,7 @@ fn paint_nav_row(
         }
         _ => {}
     }
-    let left = slot.left() + TEXT_COLUMN_X;
+    let left = slot.left() + indent + TEXT_COLUMN_X;
     fit::paint_text(
         ui.painter(),
         left,
@@ -791,7 +847,12 @@ fn paint_nav_row(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
     });
-    resp.clicked()
+    let hint = if matches!(figure, NavFigure::Count(0)) {
+        hint.split_once(" · ").map_or(hint, |(description, _)| description)
+    } else {
+        hint
+    };
+    super::widgets::tooltip(resp, p, hint, None).clicked()
 }
 
 /// Paints the hover fill of the row `id`. The fill of the selected one is the `pill`.
@@ -2643,5 +2704,65 @@ mod tests {
         };
         assert_eq!(row(&mut state, 37), ("harbour, waiting for 37".to_owned(), true, 8));
         assert_eq!(row(&mut state, 0), ("harbour".to_owned(), false, 0));
+    }
+
+    #[test]
+    fn the_row_of_a_page_that_opens_scrolls_into_view() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.tools_open = true;
+        let mut time = 0.0;
+        // Where the texts of the list are, each with the part of the window that shows it.
+        let mut frame = |state: &mut AppState, height: f32, events: Vec<egui::Event>| {
+            state.changes.everything();
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, height))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.pos.x < 200.0 => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect(), shape.clip_rect))
+                }
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let mut is_shown = |state: &mut AppState, height: f32, name: &str| {
+            let texts = (0..60).map(|_| frame(state, height, Vec::new())).last().expect("frames");
+            texts.iter().any(|(text, rect, clip)| text == name && clip.contains_rect(*rect))
+        };
+        assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
+        state.open_view(ActiveView::Yolo);
+        assert!(is_shown(&mut state, 600.0, "YOLO mode"));
+
+        // A click on a row that the edge of the list cuts.
+        state.open_view(ActiveView::Conversation);
+        let cut = |(text, rect, clip): &(String, Rect, Rect)| {
+            let is_page = ["Statistics", "Map", "Sweep", "Resources", "Bug reports"].contains(&text.as_str());
+            (is_page && rect.top() + 3.0 < clip.bottom() && clip.bottom() < rect.bottom() - 1.0)
+                .then(|| (text.clone(), rect.left_top() + Vec2::new(2.0, 1.0)))
+        };
+        ctx.data_mut(|data| data.clear());
+        let (height, (name, at)) = (560..1100)
+            .step_by(4)
+            .map(|height| height as f32)
+            .find_map(|height| frame(&mut state, height, Vec::new()).iter().find_map(cut).map(|row| (height, row)))
+            .expect("a height at which the list ends within a row");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            frame(&mut state, height, vec![event]);
+        }
+        assert_ne!(state.active_view, ActiveView::Conversation, "the click opened {name}");
+        let texts = (0..60).map(|_| frame(&mut state, height, Vec::new())).last().expect("frames");
+        assert!(texts.iter().any(|(text, rect, clip)| *text == name && clip.contains_rect(*rect)));
     }
 }

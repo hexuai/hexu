@@ -911,6 +911,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     if let Some(i) = thinking_at {
         select(ui, p, "new_ws_thinking", text(i), style(i, 220.0), |ui| {
             let row = MenuRow {
+                icon: Some(Icon::Undo2),
                 label: "Default",
                 selected: draft.thinking_option_id.is_none(),
                 ..Default::default()
@@ -919,11 +920,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 picked_thinking = Some(None);
             }
             for option in thinking_options {
-                let row = MenuRow {
-                    label: &option.label,
-                    selected: draft.thinking_option_id.as_deref() == Some(option.id.as_str()),
-                    ..Default::default()
-                };
+                let row = super::widgets::thinking_menu_row(option, draft.thinking_option_id.as_deref());
                 if menu_row(ui, p, row).clicked() {
                     picked_thinking = Some(Some(option.id.clone()));
                 }

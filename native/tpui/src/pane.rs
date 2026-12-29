@@ -33,7 +33,7 @@ use egui::{
     Color32, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
     TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
-pub use gpu::use_gpu;
+pub use gpu::{render_state, use_gpu};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -241,6 +241,12 @@ pub fn is_direct() -> bool {
     FRAME.get().plain
 }
 
+/// Whether every part is painted as shapes in this frame, and none from the GPU.
+pub fn paints_whole() -> bool {
+    let f = FRAME.get();
+    f.plain || f.passing
+}
+
 /// The pass that painted the part which was not painted for the longest.
 pub fn oldest() -> Option<u64> {
     KEPT.with_borrow(|kept| kept.values().map(|part| part.painted).min())
@@ -433,6 +439,7 @@ impl Panes {
             || state.find.open
             || state.dictation.is_active()
             || state.wayland_dnd_hovering
+            || state.next_look.is_some()
             || egui::Popup::is_any_open(ctx)
             || ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false)
             // Assistive technology reads the widgets of each frame.
@@ -509,9 +516,7 @@ impl Panes {
 
     /// Ends a frame. The glyph atlas may have been replaced after a part was kept with the old one.
     pub fn end(&self, ctx: &egui::Context) {
-        let f = FRAME.get();
-        let stores = !f.plain && !f.passing;
-        if stores && self.look.is_some_and(|look| look.atlas.1 != ctx.fonts(|f| f.font_image_resolution())) {
+        if !paints_whole() && self.look.is_some_and(|look| look.atlas.1 != ctx.fonts(|f| f.font_image_resolution())) {
             ctx.request_discard("the glyph atlas grew");
         }
         #[cfg(feature = "bench")]

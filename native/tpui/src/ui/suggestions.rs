@@ -1293,11 +1293,15 @@ mod tests {
             cpu,
             memory,
             disk: DiskUse::default(),
+            net: crate::processes::NetUse::default(),
             gpu: 0.0,
             vram: 0,
             live_cwd: None,
             listening_ports: Vec::new(),
+            active_connections: Vec::new(),
             open_scratch_paths: Vec::new(),
+            threads: 0,
+            open_fds: 0,
         }
     }
 

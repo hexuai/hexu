@@ -1,0 +1,46 @@
+name: TPUI cross-platform check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'native/tpui/**'
+      - '.github/workflows/tpui-check.yml'
+  pull_request:
+    paths:
+      - 'native/tpui/**'
+      - '.github/workflows/tpui-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+          - name: macos
+            os: macos-15
+          - name: windows
+            os: windows-2022
+    name: check (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev
+      - name: Check tpui (--locked)
+        working-directory: native/tpui
+        run: cargo check --locked --tests
+      - name: Run unit tests on Linux
+        if: runner.os == 'Linux'
+        working-directory: native/tpui
+        run: cargo test --locked -- --skip a_real_process_is_found_and_ended

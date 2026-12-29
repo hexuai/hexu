@@ -135,7 +135,13 @@ pub fn asked(request: &AgentPermissionRequest) -> String {
 /// The title of `request`. Without one of its own it is called like the tool call it is about.
 pub fn title(request: &AgentPermissionRequest) -> String {
     let own = request.title.clone().filter(|title| !title.is_empty() && *title != request.name);
-    own.unwrap_or_else(|| tool_label(&request.name, request.detail.as_ref()))
+    let network = || Some(format!("Network access to {}", host(request)?));
+    own.or_else(network).unwrap_or_else(|| tool_label(&request.name, request.detail.as_ref()))
+}
+
+/// The host that a command in the sandbox of Claude Code wants to reach.
+fn host(request: &AgentPermissionRequest) -> Option<&str> {
+    request.input.as_ref().filter(|_| request.name == "SandboxNetworkAccess")?.get("host")?.as_str()
 }
 
 /// The title of `request` without the command or path at its end, which the card shows below it.
@@ -150,7 +156,7 @@ pub fn short_title(request: &AgentPermissionRequest) -> String {
 pub fn subject(request: &AgentPermissionRequest) -> Option<&str> {
     let detail = request.detail.as_ref().and_then(ToolCallDetail::primary_summary);
     let input = || request.input.as_ref()?.get("command")?.as_str();
-    detail.or_else(input).map(str::trim).filter(|subject| !subject.is_empty())
+    detail.or_else(input).or_else(|| host(request)).map(str::trim).filter(|subject| !subject.is_empty())
 }
 
 /// Shows the form when `request` holds questions this version can read. The outer `None` means it
@@ -514,6 +520,20 @@ mod tests {
 
     fn sent(answer: PermissionAnswer) -> Value {
         answer.to_json()
+    }
+
+    #[test]
+    fn a_command_that_wants_to_leave_the_sandbox_names_the_host() {
+        let request = |name: &str, title: Option<&str>| -> AgentPermissionRequest {
+            let input = json!({ "host": "example.com" });
+            let detail = json!({ "type": "unknown", "input": input, "output": null });
+            serde_json::from_value(json!({ "id": "n", "kind": "tool", "name": name, "title": title, "input": input, "detail": detail })).unwrap()
+        };
+        let asked_for = request("SandboxNetworkAccess", None);
+        assert_eq!(title(&asked_for), "Network access to example.com");
+        assert_eq!((short_title(&asked_for), subject(&asked_for)), (title(&asked_for), Some("example.com")));
+        assert_eq!(title(&request("SandboxNetworkAccess", Some("From the daemon"))), "From the daemon");
+        assert!(!title(&request("Other", None)).contains("Network access"));
     }
 
     #[test]

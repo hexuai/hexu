@@ -104,6 +104,7 @@ pub struct View {
     asking: Option<Asking>,
     notes: String,
     draft: Option<Draft>,
+    pub(crate) pending_workspace: Option<String>,
 }
 
 impl View {
@@ -952,7 +953,9 @@ impl Page<'_> {
         let state = self.state;
         let mut draft = self.view.draft.take().unwrap_or_else(|| recall(DRAFT_KEY).unwrap_or_default());
         let before = draft.clone();
-        if draft.workspace.as_ref().is_none_or(|id| !state.workspaces.contains_key(id)) {
+        if let Some(id) = self.view.pending_workspace.take().filter(|id| state.workspaces.contains_key(id)) {
+            draft.workspace = Some(id);
+        } else if draft.workspace.as_ref().is_none_or(|id| !state.workspaces.contains_key(id)) {
             draft.workspace.clone_from(&state.selected_workspace_id);
         }
         let mut settings = state.spydr.settings().clone();
@@ -1146,9 +1149,13 @@ impl Page<'_> {
     fn workspace_select(&self, ui: &mut Ui, draft: &mut Draft, width: f32) {
         let (state, p) = (self.state, &self.p);
         let chosen = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
-        let text = chosen.map_or("Choose a workspace", |workspace| workspace.display_name());
+        let workspace_label = |ws: &crate::protocol::WorkspaceDescriptor| {
+            format!("{} · {}", ws.effective_project_name(), ws.display_name())
+        };
+        let text = chosen.map(workspace_label);
         let style = SelectStyle { width: Some(width), ..Default::default() };
         let mut picked = None;
+        let text = text.as_deref().unwrap_or("Choose a workspace");
         select(ui, p, "spydr_workspace", text, style, |ui| {
             let mut is_empty = true;
             for id in &state.sorted_workspace_ids {
@@ -1156,7 +1163,7 @@ impl Page<'_> {
                 let Some(workspace) = workspace else { continue };
                 is_empty = false;
                 let row = MenuRow {
-                    label: workspace.display_name(),
+                    label: &workspace_label(workspace),
                     selected: draft.workspace.as_ref() == Some(id),
                     ..Default::default()
                 };
@@ -1181,7 +1188,7 @@ impl Page<'_> {
         let mut settings = state.spydr.settings().clone();
         choose_provider(&mut settings.model, &state.providers);
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
-            page_header(ui, &p, "Spydr settings", "They apply to running tasks too, from the next step on.", |ui| {
+            page_header(ui, &p, "Spydr settings", "Changes apply to running tasks starting with their next step.", |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
                     self.view.screen = Screen::Run;
                 }
@@ -1191,12 +1198,12 @@ impl Page<'_> {
 
             section_heading(ui, &p, "Splitting", "How a task becomes smaller ones.");
             card(ui, &p, |ui| {
-                setting_row(ui, &p, "Subtasks at most", "For each task that is split.", |ui| {
-                    stepper(ui, &p, "Subtasks at most", &mut set.max_subtasks, 2..=32, 1);
+                setting_row(ui, &p, "Maximum subtasks", "For each task that is split.", |ui| {
+                    stepper(ui, &p, "Maximum subtasks", &mut set.max_subtasks, 2..=32, 1);
                 });
                 row_rule(ui, &p);
-                setting_row(ui, &p, "Subtasks at least", "With fewer a task is not split.", |ui| {
-                    stepper(ui, &p, "Subtasks at least", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
+                setting_row(ui, &p, "Minimum subtasks", "Tasks with fewer subtasks stay whole.", |ui| {
+                    stepper(ui, &p, "Minimum subtasks", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
                 });
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Depth", "How often a task may be split again.", |ui| {
@@ -1207,7 +1214,7 @@ impl Page<'_> {
                     }
                 });
                 row_rule(ui, &p);
-                let subtitle = "A run that has this many does the rest without splitting.";
+                let subtitle = "At the limit, agents finish the remaining tasks without splitting them.";
                 setting_row(ui, &p, "Limit tasks in a run", subtitle, |ui| {
                     let mut is_limited = set.max_tasks.is_some();
                     if toggle_switch(ui, &p, &mut is_limited, "Limit tasks in a run") {
@@ -1220,19 +1227,19 @@ impl Page<'_> {
             });
 
             section_gap(ui);
-            section_heading(ui, &p, "Work", "How the agents share it.");
+            section_heading(ui, &p, "Work", "Set concurrency, time limits and retries.");
             card(ui, &p, |ui| {
-                setting_row(ui, &p, "Agents at once", "In all runs together.", |ui| {
+                setting_row(ui, &p, "Agents at once", "Shared across all runs.", |ui| {
                     stepper(ui, &p, "Agents at once", &mut set.concurrency, AGENTS, 1);
                 });
                 row_rule(ui, &p);
-                let subtitle = "With several, they only reply and do not change files.";
+                let subtitle = "With multiple workers, agents reply without editing files.";
                 setting_row(ui, &p, "Workers on a task", subtitle, |ui| {
                     stepper(ui, &p, "Workers on a task", &mut set.workers, WORKERS, 1);
                 });
                 if set.workers > 1 {
                     row_rule(ui, &p);
-                    setting_row(ui, &p, "Results of several workers", "What becomes of them.", |ui| {
+                    setting_row(ui, &p, "Worker results", "Choose how to combine answers.", |ui| {
                         let choices = [(Merge::Best, "Pick the best"), (Merge::Reconcile, "Merge all")];
                         if let Some(merge) = segmented_control(ui, &p, &choices, set.merge) {
                             set.merge = merge;
@@ -1240,20 +1247,20 @@ impl Page<'_> {
                     });
                 }
                 row_rule(ui, &p);
-                setting_row(ui, &p, "Time limit", "Minutes an agent may take for its answer.", |ui| {
+                setting_row(ui, &p, "Time limit", "Minutes per agent response.", |ui| {
                     let mut minutes = set.timeout_minutes as usize;
                     stepper(ui, &p, "Time limit", &mut minutes, 5..=24 * 60, 5);
                     set.timeout_minutes = minutes as u32;
                 });
                 row_rule(ui, &p);
-                let subtitle = "After an agent failed or its answer could not be read.";
-                setting_row(ui, &p, "New attempts", subtitle, |ui| {
+                let subtitle = "Retry agent failures or unreadable answers.";
+                setting_row(ui, &p, "Agent retries", subtitle, |ui| {
                     let mut retries = set.agent_retries as usize;
-                    stepper(ui, &p, "New attempts", &mut retries, 0..=20, 1);
+                    stepper(ui, &p, "Agent retries", &mut retries, 0..=20, 1);
                     set.agent_retries = retries as u32;
                 });
                 row_rule(ui, &p);
-                let subtitle = "Otherwise the chat of an agent is archived once it is done.";
+                let subtitle = "When off, chats are archived as agents finish.";
                 setting_row(ui, &p, "Keep chats", subtitle, |ui| {
                     toggle_switch(ui, &p, &mut set.keep_chats, "Keep chats");
                 });
@@ -1262,23 +1269,23 @@ impl Page<'_> {
             section_gap(ui);
             section_heading(ui, &p, "Review", "Every result of a subtask is reviewed.");
             card(ui, &p, |ui| {
-                let subtitle = "After that many rejections in a row a task fails.";
-                setting_row(ui, &p, "Rejections to work off", subtitle, |ui| {
+                let subtitle = "Once retries run out, the next rejection fails the task.";
+                setting_row(ui, &p, "Review retries", subtitle, |ui| {
                     let mut retries = set.review_retries as usize;
-                    stepper(ui, &p, "Rejections to work off", &mut retries, 0..=20, 1);
+                    stepper(ui, &p, "Review retries", &mut retries, 0..=20, 1);
                     set.review_retries = retries as u32;
                 });
                 row_rule(ui, &p);
-                let subtitle = "The result of a run waits until you approve it.";
+                let subtitle = "Require your approval before a run finishes.";
                 setting_row(ui, &p, "Approve results", subtitle, |ui| {
                     toggle_switch(ui, &p, &mut set.approve_root, "Approve results");
                 });
             });
 
             section_gap(ui);
-            section_heading(ui, &p, "Models", "A role without its own uses the first one.");
+            section_heading(ui, &p, "Models", "Choose a default model and override it by role.");
             card(ui, &p, |ui| {
-                setting_row(ui, &p, "All roles", "Used unless a role has its own.", |_| {});
+                setting_row(ui, &p, "All roles", "Default model for every role.", |_| {});
                 model_selects(ui, &p, &state.providers, "spydr_model", &mut set.model);
                 for role in Role::ALL {
                     row_rule(ui, &p);
@@ -1642,6 +1649,32 @@ mod tests {
     }
 
     #[test]
+    fn opening_spydr_defaults_to_the_active_workspace_once() {
+        let mut app = App::new(vec2(1280.0, 820.0));
+        let state = &mut app.state;
+        state.workspaces.insert("other".into(), WorkspaceDescriptor {
+            id: "other".into(),
+            workspace_directory: Some("/other".into()),
+            ..Default::default()
+        });
+        state.sorted_workspace_ids.push("other".into());
+        state.spydr.view.draft = Some(Draft {
+            title: "Keep this".into(),
+            workspace: Some("other".into()),
+            ..Default::default()
+        });
+        state.selected_workspace_id = Some("ws".into());
+        state.open_view(ActiveView::Spydr);
+        app.settle();
+        let draft = app.state.spydr.view.draft.as_mut().unwrap();
+        assert_eq!(draft.workspace.as_deref(), Some("ws"));
+        assert_eq!(draft.title, "Keep this");
+        draft.workspace = Some("other".into());
+        app.settle();
+        assert_eq!(app.state.spydr.view.draft.as_ref().unwrap().workspace.as_deref(), Some("other"));
+    }
+
+    #[test]
     fn the_sidebar_has_a_row_for_it_until_the_plugin_is_turned_off() {
         let mut app = App::new(vec2(1280.0, 820.0));
         app.state.active_view = ActiveView::Conversation;
@@ -1842,7 +1875,7 @@ mod tests {
             let mut app = App::new(vec2(width, 2400.0));
             app.state.spydr.view.screen = Screen::Settings;
             let texts = app.settle();
-            for text in ["Subtasks at most", "Agents at once", "Approve results", "Aggregator"] {
+            for text in ["Maximum subtasks", "Agents at once", "Approve results", "Aggregator"] {
                 assert!(find(&texts, text).is_some_and(|rect| rect.right() <= width), "{text} at {width}");
             }
         }

@@ -1,7 +1,8 @@
 use super::{
-    DiskUse, INTERVAL, Ids, Known, ProcessInfo, ProcessPriority, ProcessSnapshot, Stat,
-    find_owners, parse_command,
+    DiskUse, INTERVAL, Ids, Known, NetConnection, NetUse, ProcessInfo, ProcessPriority,
+    ProcessSnapshot, Stat, find_owners, parse_command,
 };
+use crate::gpu::GpuSampler;
 use std::collections::HashMap;
 use std::io;
 use std::time::Instant;
@@ -9,8 +10,11 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub(super) struct Sampler {
     system: System,
+    gpu: GpuSampler,
     #[cfg(windows)]
     disks: sysinfo::Disks,
+    #[cfg(windows)]
+    net: WindowsTcpNetSampler,
     sampled_at: Option<Instant>,
 }
 
@@ -18,8 +22,11 @@ impl Sampler {
     pub(super) fn new() -> Self {
         Self {
             system: System::new(),
+            gpu: GpuSampler::new_portable(),
             #[cfg(windows)]
             disks: sysinfo::Disks::new(),
+            #[cfg(windows)]
+            net: WindowsTcpNetSampler::new(),
             sampled_at: None,
         }
     }
@@ -84,9 +91,8 @@ impl Sampler {
             })
             .collect::<HashMap<_, _>>();
         let mut owners = find_owners(&known);
-        let mut processes = Vec::new();
-        #[cfg(windows)]
-        let mut ports = listening_ports();
+        let mut owned = Vec::new();
+        let mut tracked: HashMap<u32, u64> = HashMap::new();
         for (pid, data) in known {
             let Some(owner) = owners.remove(&pid).flatten() else {
                 continue;
@@ -98,10 +104,40 @@ impl Sampler {
             if start_seconds(started) != process.start_time() {
                 continue;
             }
+            tracked.insert(pid, started);
+            owned.push((pid, started, owner, data));
+        }
+
+        let warm_elapsed = elapsed.filter(|_| warm);
+        let gpu_snapshot = self.gpu.sample(&tracked, warm_elapsed);
+        #[cfg(windows)]
+        let (mut ports, (has_net_io, net_by_pid, mut conns_by_pid)) = (
+            listening_ports(),
+            self.net.sample(&tracked, warm_elapsed),
+        );
+        #[cfg(not(windows))]
+        let has_net_io = false;
+
+        let mut processes = Vec::with_capacity(owned.len());
+        let seconds = warm_elapsed.map(|elapsed| elapsed.as_secs_f64().max(0.001));
+        for (pid, started, owner, data) in owned {
+            let process = &entries[&sysinfo::Pid::from_u32(pid)];
             let disk = process.disk_usage();
-            let seconds = elapsed
-                .filter(|_| warm)
-                .map(|elapsed| elapsed.as_secs_f64().max(0.001));
+            let gpu_use = gpu_snapshot.processes.get(&pid).copied().unwrap_or_default();
+            #[cfg(target_os = "macos")]
+            let (threads, open_fds, listening_ports, active_connections, open_scratch_paths) =
+                macos_inspect_pid(pid);
+            #[cfg(target_os = "macos")]
+            let net = NetUse::default();
+            #[cfg(windows)]
+            let (threads, open_fds, listening_ports, active_connections, open_scratch_paths, net) = (
+                0u32,
+                windows_handle_count(pid),
+                ports.remove(&pid).unwrap_or_default(),
+                conns_by_pid.remove(&pid).unwrap_or_default(),
+                Vec::new(),
+                net_by_pid.get(&pid).copied().unwrap_or_default(),
+            );
             processes.push(ProcessInfo {
                 live_cwd: process
                     .cwd()
@@ -122,13 +158,14 @@ impl Sampler {
                     }
                     .per_second(seconds)
                 }),
-                gpu: 0.0,
-                vram: 0,
-                #[cfg(windows)]
-                listening_ports: ports.remove(&pid).unwrap_or_default(),
-                #[cfg(not(windows))]
-                listening_ports: Vec::new(),
-                open_scratch_paths: Vec::new(),
+                net,
+                gpu: gpu_use.utilization,
+                vram: gpu_use.vram,
+                listening_ports,
+                active_connections,
+                open_scratch_paths,
+                threads,
+                open_fds,
             });
         }
         processes.sort_by_key(|process| process.pid);
@@ -154,6 +191,8 @@ impl Sampler {
             cores: std::thread::available_parallelism().map_or(1, usize::from),
             total_memory: self.system.total_memory(),
             space,
+            gpus: gpu_snapshot.gpus,
+            has_net_io,
             ..ProcessSnapshot::default()
         }
     }
@@ -209,6 +248,109 @@ pub(super) fn terminate(pid: u32, started: u64) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_inspect_pid(pid: u32) -> (u32, u32, Vec<u16>, Vec<NetConnection>, Vec<String>) {
+    use std::collections::HashSet;
+    use std::ffi::{CStr, c_char, c_void};
+
+    type PathCb = unsafe extern "C" fn(*mut c_void, *const c_char);
+    type ConnCb = unsafe extern "C" fn(*mut c_void, *const c_char, u16);
+
+    unsafe extern "C" {
+        fn tpui_macos_inspect_pid_fds(
+            pid: i32,
+            threads_out: *mut u32,
+            open_fds_out: *mut u32,
+            ports_out: *mut u16,
+            ports_cap: usize,
+            conn_cb: Option<ConnCb>,
+            conn_ctx: *mut c_void,
+            path_cb: Option<PathCb>,
+            path_ctx: *mut c_void,
+        ) -> usize;
+    }
+
+    struct ScratchCollector {
+        seen: HashSet<String>,
+        paths: Vec<String>,
+    }
+
+    struct ConnCollector {
+        seen: HashSet<String>,
+        conns: Vec<NetConnection>,
+    }
+
+    unsafe extern "C" fn on_path(ctx: *mut c_void, path: *const c_char) {
+        if ctx.is_null() || path.is_null() {
+            return;
+        }
+        // SAFETY: `ctx` points to `ScratchCollector` for the duration of `tpui_macos_inspect_pid_fds`,
+        // and `path` is a NUL-terminated buffer from `vnode_fdinfowithpath.pvip.vip_path`.
+        let collector = unsafe { &mut *ctx.cast::<ScratchCollector>() };
+        let text = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+        if !text.is_empty() && collector.paths.len() < 32 && collector.seen.insert(text.to_string()) {
+            collector.paths.push(text.into_owned());
+        }
+    }
+
+    unsafe extern "C" fn on_conn(ctx: *mut c_void, ip: *const c_char, port: u16) {
+        if ctx.is_null() || ip.is_null() || port == 0 {
+            return;
+        }
+        // SAFETY: `ctx` points to `ConnCollector` for the synchronous C call, and `ip` is NUL-terminated.
+        let collector = unsafe { &mut *ctx.cast::<ConnCollector>() };
+        let addr = unsafe { CStr::from_ptr(ip) }.to_string_lossy();
+        if addr.is_empty() || addr == "0.0.0.0" || addr == "::" {
+            return;
+        }
+        let remote = if addr.contains(':') {
+            format!("[{addr}]:{port}")
+        } else {
+            format!("{addr}:{port}")
+        };
+        if collector.conns.len() < 6 && collector.seen.insert(remote.clone()) {
+            collector.conns.push(NetConnection {
+                remote,
+                rate: NetUse::default(),
+            });
+        }
+    }
+
+    let Ok(pid) = i32::try_from(pid) else {
+        return (0, 0, Vec::new(), Vec::new(), Vec::new());
+    };
+    let mut threads = 0u32;
+    let mut open_fds = 0u32;
+    let mut ports = [0u16; 64];
+    let mut conn_collector = ConnCollector {
+        seen: HashSet::new(),
+        conns: Vec::new(),
+    };
+    let mut path_collector = ScratchCollector {
+        seen: HashSet::new(),
+        paths: Vec::new(),
+    };
+    // SAFETY: all pointers remain valid for the synchronous C call.
+    let count = unsafe {
+        tpui_macos_inspect_pid_fds(
+            pid,
+            &mut threads,
+            &mut open_fds,
+            ports.as_mut_ptr(),
+            ports.len(),
+            Some(on_conn),
+            std::ptr::from_mut(&mut conn_collector).cast(),
+            Some(on_path),
+            std::ptr::from_mut(&mut path_collector).cast(),
+        )
+    };
+    let mut ports = ports[..count.min(ports.len())].to_vec();
+    ports.sort_unstable();
+    ports.dedup();
+    conn_collector.conns.sort_by(|a, b| a.remote.cmp(&b.remote));
+    (threads, open_fds, ports, conn_collector.conns, path_collector.paths)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn set_priority(priority: ProcessPriority, pid: u32, started: u64) -> io::Result<()> {
     check_start(process_start(pid)?, started)?;
     let (which, value) = match priority {
@@ -230,8 +372,9 @@ pub(super) fn set_priority(priority: ProcessPriority, pid: u32, started: u64) ->
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR},
     System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_INFORMATION, PROCESS_TERMINATE, SetPriorityClass, TerminateProcess,
+        GetProcessHandleCount, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
+        SetPriorityClass, TerminateProcess,
     },
 };
 
@@ -264,6 +407,23 @@ impl ProcessHandle {
             Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
         }
     }
+
+    fn handle_count(&self) -> u32 {
+        let mut count = 0u32;
+        // SAFETY: `self.0` is an open process handle and `count` is writable.
+        if unsafe { GetProcessHandleCount(self.0, &mut count) } != 0 {
+            count
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_handle_count(pid: u32) -> u32 {
+    ProcessHandle::open(pid, 0)
+        .map(|h| h.handle_count())
+        .unwrap_or(0)
 }
 
 #[cfg(windows)]
@@ -362,20 +522,22 @@ fn set_windows_io_priority(process: &ProcessHandle, hint: i32) -> io::Result<()>
 #[cfg(windows)]
 fn listening_ports() -> HashMap<u32, Vec<u16>> {
     use windows_sys::Win32::{
-        NetworkManagement::IpHelper::{MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID},
+        NetworkManagement::IpHelper::{
+            MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+        },
         Networking::WinSock::{AF_INET, AF_INET6},
     };
 
     let mut ports = HashMap::<u32, Vec<u16>>::new();
     // SAFETY: Each address family is paired with its Win32 row type.
-    for row in unsafe { tcp_listener_rows::<MIB_TCPROW_OWNER_PID>(AF_INET) } {
+    for row in unsafe { tcp_table_rows::<MIB_TCPROW_OWNER_PID>(AF_INET, TCP_TABLE_OWNER_PID_LISTENER) } {
         ports
             .entry(row.dwOwningPid)
             .or_default()
             .push(u16::from_be(row.dwLocalPort as u16));
     }
     // SAFETY: Each address family is paired with its Win32 row type.
-    for row in unsafe { tcp_listener_rows::<MIB_TCP6ROW_OWNER_PID>(AF_INET6) } {
+    for row in unsafe { tcp_table_rows::<MIB_TCP6ROW_OWNER_PID>(AF_INET6, TCP_TABLE_OWNER_PID_LISTENER) } {
         ports
             .entry(row.dwOwningPid)
             .or_default()
@@ -389,10 +551,345 @@ fn listening_ports() -> HashMap<u32, Vec<u16>> {
 }
 
 #[cfg(windows)]
-unsafe fn tcp_listener_rows<Row: Copy>(family: u16) -> Vec<Row> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
-    };
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum WinTcpKey {
+    V4 {
+        pid: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+    },
+    V6 {
+        pid: u32,
+        local_addr: [u8; 16],
+        local_port: u32,
+        remote_addr: [u8; 16],
+        remote_port: u32,
+    },
+}
+
+#[cfg(windows)]
+struct WindowsTcpNetSampler {
+    prev: HashMap<WinTcpKey, (u64, u64)>,
+    has_baseline: bool,
+    can_enable_estats: bool,
+}
+
+#[cfg(windows)]
+impl WindowsTcpNetSampler {
+    fn new() -> Self {
+        Self {
+            prev: HashMap::new(),
+            has_baseline: false,
+            can_enable_estats: true,
+        }
+    }
+
+    fn sample(
+        &mut self,
+        tracked: &HashMap<u32, u64>,
+        elapsed: Option<std::time::Duration>,
+    ) -> (bool, HashMap<u32, NetUse>, HashMap<u32, Vec<NetConnection>>) {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use windows_sys::Win32::{
+            Foundation::ERROR_ACCESS_DENIED,
+            NetworkManagement::IpHelper::{
+                GetPerTcp6ConnectionEStats, GetPerTcpConnectionEStats, MIB_TCP6ROW,
+                MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_LH, MIB_TCPROW_LH_0, MIB_TCPROW_OWNER_PID,
+                SetPerTcp6ConnectionEStats, SetPerTcpConnectionEStats, TCP_ESTATS_DATA_ROD_v0,
+                TCP_ESTATS_DATA_RW_v0, TCP_TABLE_OWNER_PID_CONNECTIONS, TcpConnectionEstatsData,
+            },
+            Networking::WinSock::{AF_INET, AF_INET6, IN6_ADDR, IN6_ADDR_0},
+        };
+
+        let seconds = elapsed
+            .filter(|_| self.has_baseline)
+            .map(|dt| dt.as_secs_f64().max(0.001));
+        let mut next_prev = HashMap::new();
+        let mut pid_deltas: HashMap<u32, NetUse> = HashMap::new();
+        let mut pid_conns: HashMap<u32, HashMap<String, NetUse>> = HashMap::new();
+        let mut any_available = false;
+
+        let enable_rw = TCP_ESTATS_DATA_RW_v0 {
+            EnableCollection: true,
+        };
+
+        // IPv4 active TCP connections.
+        // SAFETY: `AF_INET` pairs with `MIB_TCPROW_OWNER_PID`.
+        for row in unsafe {
+            tcp_table_rows::<MIB_TCPROW_OWNER_PID>(AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS)
+        } {
+            if !tracked.contains_key(&row.dwOwningPid) {
+                continue;
+            }
+            let tcp_row = MIB_TCPROW_LH {
+                Anonymous: MIB_TCPROW_LH_0 { dwState: row.dwState },
+                dwLocalAddr: row.dwLocalAddr,
+                dwLocalPort: row.dwLocalPort,
+                dwRemoteAddr: row.dwRemoteAddr,
+                dwRemotePort: row.dwRemotePort,
+            };
+            let mut rw = TCP_ESTATS_DATA_RW_v0::default();
+            let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
+            // SAFETY: Struct sizes match `TcpConnectionEstatsData` v0.
+            let mut status = unsafe {
+                GetPerTcpConnectionEStats(
+                    &tcp_row,
+                    TcpConnectionEstatsData,
+                    std::ptr::from_mut(&mut rw).cast(),
+                    0,
+                    size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    std::ptr::from_mut(&mut rod).cast(),
+                    0,
+                    size_of::<TCP_ESTATS_DATA_ROD_v0>() as u32,
+                )
+            };
+            if status == NO_ERROR && !rw.EnableCollection && self.can_enable_estats {
+                // SAFETY: `enable_rw` is a valid `TCP_ESTATS_DATA_RW_v0`.
+                let set_status = unsafe {
+                    SetPerTcpConnectionEStats(
+                        &tcp_row,
+                        TcpConnectionEstatsData,
+                        std::ptr::from_ref(&enable_rw).cast(),
+                        0,
+                        size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
+                        0,
+                    )
+                };
+                if set_status == ERROR_ACCESS_DENIED {
+                    self.can_enable_estats = false;
+                } else if set_status == NO_ERROR {
+                    status = unsafe {
+                        GetPerTcpConnectionEStats(
+                            &tcp_row,
+                            TcpConnectionEstatsData,
+                            std::ptr::from_mut(&mut rw).cast(),
+                            0,
+                            size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
+                            std::ptr::null_mut(),
+                            0,
+                            0,
+                            std::ptr::from_mut(&mut rod).cast(),
+                            0,
+                            size_of::<TCP_ESTATS_DATA_ROD_v0>() as u32,
+                        )
+                    };
+                }
+            }
+            if status == NO_ERROR && rw.EnableCollection {
+                any_available = true;
+                let key = WinTcpKey::V4 {
+                    pid: row.dwOwningPid,
+                    local_addr: row.dwLocalAddr,
+                    local_port: row.dwLocalPort,
+                    remote_addr: row.dwRemoteAddr,
+                    remote_port: row.dwRemotePort,
+                };
+                let (rx, tx) = (rod.DataBytesIn, rod.DataBytesOut);
+                let mut delta = NetUse::default();
+                if seconds.is_some() {
+                    let (drx, dtx) = match self.prev.get(&key) {
+                        Some(&(prx, ptx)) => (rx.saturating_sub(prx), tx.saturating_sub(ptx)),
+                        None => (rx, tx),
+                    };
+                    delta = NetUse { rx: drx, tx: dtx };
+                    if drx > 0 || dtx > 0 {
+                        let entry = pid_deltas.entry(row.dwOwningPid).or_default();
+                        *entry = *entry + delta;
+                    }
+                }
+                next_prev.insert(key, (rx, tx));
+                let rport = u16::from_be(row.dwRemotePort as u16);
+                let ip = Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes());
+                if rport > 0 && !ip.is_unspecified() {
+                    let c = pid_conns
+                        .entry(row.dwOwningPid)
+                        .or_default()
+                        .entry(format!("{ip}:{rport}"))
+                        .or_default();
+                    *c = *c + delta;
+                }
+            } else {
+                let rport = u16::from_be(row.dwRemotePort as u16);
+                let ip = Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes());
+                if rport > 0 && !ip.is_unspecified() {
+                    pid_conns
+                        .entry(row.dwOwningPid)
+                        .or_default()
+                        .entry(format!("{ip}:{rport}"))
+                        .or_default();
+                }
+            }
+        }
+
+        // IPv6 active TCP connections.
+        // SAFETY: `AF_INET6` pairs with `MIB_TCP6ROW_OWNER_PID`.
+        for row in unsafe {
+            tcp_table_rows::<MIB_TCP6ROW_OWNER_PID>(AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS)
+        } {
+            if !tracked.contains_key(&row.dwOwningPid) {
+                continue;
+            }
+            let tcp_row = MIB_TCP6ROW {
+                State: row.dwState as i32,
+                LocalAddr: IN6_ADDR {
+                    u: IN6_ADDR_0 { Byte: row.ucLocalAddr },
+                },
+                dwLocalScopeId: row.dwLocalScopeId,
+                dwLocalPort: row.dwLocalPort,
+                RemoteAddr: IN6_ADDR {
+                    u: IN6_ADDR_0 { Byte: row.ucRemoteAddr },
+                },
+                dwRemoteScopeId: row.dwRemoteScopeId,
+                dwRemotePort: row.dwRemotePort,
+            };
+            let mut rw = TCP_ESTATS_DATA_RW_v0::default();
+            let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
+            // SAFETY: Struct sizes match `TcpConnectionEstatsData` v0.
+            let mut status = unsafe {
+                GetPerTcp6ConnectionEStats(
+                    &tcp_row,
+                    TcpConnectionEstatsData,
+                    std::ptr::from_mut(&mut rw).cast(),
+                    0,
+                    size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    std::ptr::from_mut(&mut rod).cast(),
+                    0,
+                    size_of::<TCP_ESTATS_DATA_ROD_v0>() as u32,
+                )
+            };
+            if status == NO_ERROR && !rw.EnableCollection && self.can_enable_estats {
+                let set_status = unsafe {
+                    SetPerTcp6ConnectionEStats(
+                        &tcp_row,
+                        TcpConnectionEstatsData,
+                        std::ptr::from_ref(&enable_rw).cast(),
+                        0,
+                        size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
+                        0,
+                    )
+                };
+                if set_status == ERROR_ACCESS_DENIED {
+                    self.can_enable_estats = false;
+                } else if set_status == NO_ERROR {
+                    status = unsafe {
+                        GetPerTcp6ConnectionEStats(
+                            &tcp_row,
+                            TcpConnectionEstatsData,
+                            std::ptr::from_mut(&mut rw).cast(),
+                            0,
+                            size_of::<TCP_ESTATS_DATA_RW_v0>() as u32,
+                            std::ptr::null_mut(),
+                            0,
+                            0,
+                            std::ptr::from_mut(&mut rod).cast(),
+                            0,
+                            size_of::<TCP_ESTATS_DATA_ROD_v0>() as u32,
+                        )
+                    };
+                }
+            }
+            if status == NO_ERROR && rw.EnableCollection {
+                any_available = true;
+                let key = WinTcpKey::V6 {
+                    pid: row.dwOwningPid,
+                    local_addr: row.ucLocalAddr,
+                    local_port: row.dwLocalPort,
+                    remote_addr: row.ucRemoteAddr,
+                    remote_port: row.dwRemotePort,
+                };
+                let (rx, tx) = (rod.DataBytesIn, rod.DataBytesOut);
+                let mut delta = NetUse::default();
+                if seconds.is_some() {
+                    let (drx, dtx) = match self.prev.get(&key) {
+                        Some(&(prx, ptx)) => (rx.saturating_sub(prx), tx.saturating_sub(ptx)),
+                        None => (rx, tx),
+                    };
+                    delta = NetUse { rx: drx, tx: dtx };
+                    if drx > 0 || dtx > 0 {
+                        let entry = pid_deltas.entry(row.dwOwningPid).or_default();
+                        *entry = *entry + delta;
+                    }
+                }
+                next_prev.insert(key, (rx, tx));
+                let rport = u16::from_be(row.dwRemotePort as u16);
+                let ip = Ipv6Addr::from(row.ucRemoteAddr);
+                if rport > 0 && !ip.is_unspecified() {
+                    let endpoint = match ip.to_ipv4_mapped() {
+                        Some(v4) => format!("{v4}:{rport}"),
+                        None => format!("[{ip}]:{rport}"),
+                    };
+                    let c = pid_conns
+                        .entry(row.dwOwningPid)
+                        .or_default()
+                        .entry(endpoint)
+                        .or_default();
+                    *c = *c + delta;
+                }
+            } else {
+                let rport = u16::from_be(row.dwRemotePort as u16);
+                let ip = Ipv6Addr::from(row.ucRemoteAddr);
+                if rport > 0 && !ip.is_unspecified() {
+                    let endpoint = match ip.to_ipv4_mapped() {
+                        Some(v4) => format!("{v4}:{rport}"),
+                        None => format!("[{ip}]:{rport}"),
+                    };
+                    pid_conns
+                        .entry(row.dwOwningPid)
+                        .or_default()
+                        .entry(endpoint)
+                        .or_default();
+                }
+            }
+        }
+
+        self.prev = next_prev;
+        self.has_baseline = any_available;
+
+        let rates = match seconds {
+            Some(s) if any_available => pid_deltas
+                .into_iter()
+                .map(|(pid, bytes)| (pid, bytes.per_second(s)))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let conns = pid_conns
+            .into_iter()
+            .map(|(pid, map)| {
+                let mut list: Vec<NetConnection> = map
+                    .into_iter()
+                    .map(|(remote, bytes)| NetConnection {
+                        remote,
+                        rate: seconds.map_or_else(NetUse::default, |s| bytes.per_second(s)),
+                    })
+                    .collect();
+                list.sort_by(|a, b| {
+                    b.rate
+                        .total()
+                        .cmp(&a.rate.total())
+                        .then_with(|| a.remote.cmp(&b.remote))
+                });
+                list.truncate(6);
+                (pid, list)
+            })
+            .collect();
+        (any_available, rates, conns)
+    }
+}
+
+#[cfg(windows)]
+unsafe fn tcp_table_rows<Row: Copy>(
+    family: u16,
+    table_class: windows_sys::Win32::NetworkManagement::IpHelper::TCP_TABLE_CLASS,
+) -> Vec<Row> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::GetExtendedTcpTable;
 
     let mut bytes = 0;
     let mut buffer = Vec::<u32>::new();
@@ -405,14 +902,7 @@ unsafe fn tcp_listener_rows<Row: Copy>(family: u16) -> Vec<Row> {
         // SAFETY: A null buffer requests the size. Otherwise the initialized buffer has
         // at least `bytes` writable bytes.
         let result = unsafe {
-            GetExtendedTcpTable(
-                table,
-                &mut bytes,
-                0,
-                u32::from(family),
-                TCP_TABLE_OWNER_PID_LISTENER,
-                0,
-            )
+            GetExtendedTcpTable(table, &mut bytes, 0, u32::from(family), table_class, 0)
         };
         if result == ERROR_INSUFFICIENT_BUFFER {
             buffer.resize((bytes as usize).div_ceil(size_of::<u32>()), 0);

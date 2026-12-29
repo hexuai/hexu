@@ -13,10 +13,7 @@ use egui::{Align2, Color32, CornerRadius, Id, Key, Mesh, Painter, Pos2, Rect, Se
 use fastframe_fonts::Weight;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
-use std::time::Duration;
 
-/// How often the scene moves.
-const FRAME: Duration = Duration::from_millis(33);
 /// Points a second at full size.
 const PACE: f32 = 46.0;
 /// How far outside the view a walker turns up again on the other side.
@@ -1031,7 +1028,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         paint_note(&painter, screen.right_top(), screen.shrink(8.0), 210.0, &hint);
     });
     ctx.data_mut(|d| d.insert_temp(scene_id(), scene));
-    ctx.request_repaint_after(FRAME);
+    crate::motion::next_frame(ctx);
     if let Some(id) = chosen {
         close(ctx, state);
         state.select_agent(id);

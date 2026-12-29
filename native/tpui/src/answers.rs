@@ -79,6 +79,40 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::PluginRegistry => {
+                if !std::mem::take(&mut self.gallery.loading) {
+                    return;
+                }
+                match output.and_then(|reply| {
+                    serde_json::from_value(reply["index"]["plugins"].clone())
+                        .map_err(|error| format!("Invalid plugin directory. {error}"))
+                }) {
+                    Ok(listings) => self.gallery.listings = Some(listings),
+                    Err(error) => self.gallery.error = Some(error),
+                }
+            }
+            Ask::InstallPlugin(source) => {
+                if self.gallery.installing.as_ref() != Some(&source) {
+                    return;
+                }
+                self.gallery.installing = None;
+                match output.and_then(|reply| {
+                    crate::plugins::PluginListItem::deserialize(&reply["plugin"])
+                        .map_err(|error| format!("Invalid install response. {error}"))
+                }) {
+                    Ok(plugin) => {
+                        self.plugins.retain(|item| item.id != plugin.id);
+                        self.plugins.push(plugin);
+                        self.send_cmd(UiCommand::PluginList);
+                        self.show_toast(format!("Installed {source}"));
+                    }
+                    Err(error) => {
+                        let message = format!("Could not install {source}. {error}");
+                        self.gallery.error = Some(message.clone());
+                        self.show_toast(message);
+                    }
+                }
+            }
             Ask::Queue { agent_id } => {
                 if self.selected_agent_id.as_deref() != Some(&agent_id) {
                     return;
@@ -519,6 +553,7 @@ impl AppState {
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
+        self.watch_import(ctx);
         self.poll_statistics(ctx, false);
         self.report_presence(false, false);
     }
@@ -581,6 +616,40 @@ mod tests {
         std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|cmd| if let UiCommand::ShowAlert(alert) = cmd { Some(alert) } else { None })
             .collect()
+    }
+
+    #[test]
+    fn plugin_registry_search_refresh_and_install() {
+        use serde_json::json;
+        let (mut state, mut sent, _events) = state();
+        let reply = json!({"index":{"plugins":[{
+            "id":"studio/tool", "name":"Build Tool", "description":"Run checks",
+            "author":{"github":"studio","name":"Pat"}, "categories":["automation"]
+        }]}});
+        state.gallery.loading = true;
+        state.take_answer(Ask::PluginRegistry, Ok(reply));
+        state.gallery.loading = true;
+        state.take_answer(Ask::PluginRegistry, Err("offline".into()));
+        assert_eq!(state.gallery.error.as_deref(), Some("offline"));
+        let listing = &state.gallery.listings.as_ref().unwrap()[0];
+        for query in ["build", "studio/", "checks", "pat", "automation"] {
+            assert!(listing.matches(query));
+        }
+        assert!(!listing.matches("absent"));
+        let install = Ask::InstallPlugin(listing.id.clone());
+        state.gallery.installing = Some(listing.id.clone());
+        state.take_answer(install.clone(), Err("denied".into()));
+        assert!(state.plugins.is_empty());
+        let plugin = json!({"plugin":{"id":"local-id", "installation":{
+            "identity":{"kind":"git","registry":{"id":"studio/tool"}}
+        }}});
+        state.take_answer(install.clone(), Ok(plugin.clone()));
+        assert!(state.plugins.is_empty());
+        state.gallery.installing = Some("studio/tool".into());
+        state.take_answer(install, Ok(plugin));
+        let identity = &state.plugins[0].installation.as_ref().unwrap().identity;
+        assert_eq!(identity.registry.as_ref().unwrap().id, "studio/tool");
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginList)));
     }
 
     #[test]

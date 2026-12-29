@@ -33,7 +33,8 @@ impl BugReports {
     pub fn with(cases: Vec<Case>, crashes: Vec<(String, CrashLog)>, checks: Vec<Check>) -> Self {
         let used = vec![AgentChoice { provider: "claude".into(), model: Some("m".into()), thinking: None }];
         let saved = Saved { cases, ..Saved::default() };
-        Self { opened: true, listed: true, used, saved, checks, crashes: crashes.into_iter().collect(), ..Self::default() }
+        let sandbox = Some(sandbox(true));
+        Self { opened: true, listed: true, used, saved, checks, sandbox, crashes: crashes.into_iter().collect(), ..Self::default() }
     }
 
     pub fn ask_about(&mut self, id: &str) {
@@ -48,6 +49,10 @@ impl BugReports {
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.todo)
     }
+}
+
+fn sandbox(met: bool) -> Check {
+    Check { need: Need::Sandbox, met, text: String::new(), command: None }
 }
 
 fn log(count: u32) -> CrashLog {
@@ -73,7 +78,7 @@ fn link(number: u64, state: LinkState) -> Link {
 
 fn prepared() -> Outcome {
     let folder = Some((PathBuf::from("/work/bug"), "a".repeat(40), "find it".to_owned()));
-    Outcome::Prepared(Ok(Prepared { found: Found::default(), folder, images: Vec::new() }))
+    Outcome::Prepared(Ok(Prepared { found: Found::default(), folder, images: Vec::new(), sandbox: Some(Sandbox::default()) }))
 }
 
 fn published(commit: char) -> Outcome {
@@ -91,7 +96,7 @@ impl App {
             None,
             AppConfig::default(),
         );
-        state.connection = ConnectionState::Connected(Default::default());
+        state.connection = ConnectionState::Connected(serde_json::from_value(json!({"features": {"toolPolicyEvaluation": true}})).expect("a server"));
         let provider = json!({
             "provider": "claude", "models": [{"id": "m", "label": "M", "thinkingOptions": [{"id": "high"}]}],
             "modes": [{"id": "default"}, {"id": "auto"}],
@@ -100,7 +105,7 @@ impl App {
         let used = vec![AgentChoice { provider: "claude".into(), model: Some("m".into()), thinking: Some("high".into()) }];
         let mut settings = Settings { look_up: false, ..Settings::default() };
         settings.set_level(level);
-        let reports = BugReports { opened: true, listed: true, used, ..BugReports::default() };
+        let reports = BugReports { opened: true, listed: true, used, sandbox: Some(sandbox(true)), ..BugReports::default() };
         Self { ctx: egui::Context::default(), state, reports, settings }
     }
 
@@ -188,7 +193,8 @@ fn settings_that_make_no_sense_are_repaired() {
     let folder = |folder: &str| Settings { folder: folder.into(), ..Settings::default() }.folder();
     let home = crate::plugins::real_user_home();
     assert_eq!(folder(" "), home.join("turbopaseo-bugs"));
-    assert_eq!((folder("~/x"), folder("/tmp/x")), (home.join("x"), PathBuf::from("/tmp/x")));
+    let other = std::env::temp_dir().join("x");
+    assert_eq!((folder("~/x"), folder(&other.to_string_lossy())), (home.join("x"), other));
 }
 
 #[test]
@@ -261,7 +267,8 @@ fn each_step_waits_for_the_user() {
     let [UiCommand::ArenaCreate { request_id, params }] = commands.as_slice() else { panic!("{} commands", commands.len()) };
     assert!(request_id.starts_with("arena-"), "the client treats others as chats that the user starts");
     assert_eq!((params.provider.as_str(), params.model.as_deref(), params.thinking_option_id.as_deref()), ("claude", Some("m"), Some("high")));
-    assert_eq!((params.mode_id.as_deref(), params.cwd.as_str()), (Some("auto"), "/work/bug"));
+    assert_eq!((params.mode_id.as_deref(), params.cwd.as_str()), (Some("acceptEdits"), "/work/bug"));
+    assert!(params.sandbox.is_some());
     app.reports.on_created(&request_id.clone(), params.agent_id.clone().as_deref(), None);
     app.agent("running");
     app.agent("idle");
@@ -273,7 +280,7 @@ fn each_step_waits_for_the_user() {
     app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
     assert_eq!(app.at(), (Step::Fix, Stage::Ready));
     app.begin(Step::Fix);
-    app.answer(Outcome::Asked(Ok("fix it".into())));
+    app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
     assert!(matches!(app.commands().as_slice(), [UiCommand::SendMessage { text, .. }] if text == "fix it"), "the same agent goes on");
     app.agent("running");
     app.agent("idle");
@@ -287,7 +294,7 @@ fn each_step_waits_for_the_user() {
     // More work on the same pull request ends in an update of it.
     app.act(Action::FollowUp { id: ID.into(), what: FollowUp::Review, wish: String::new() });
     assert_eq!(app.at(), (Step::Fix, Stage::Busy));
-    app.answer(Outcome::Asked(Ok("more".into())));
+    app.answer(Outcome::Asked(Ok(("more".into(), None))));
     app.agent("running");
     app.agent("idle");
     app.answer(fix(true, "src/a.rs"));
@@ -307,7 +314,7 @@ fn full_auto_goes_through_without_the_user() {
     assert_eq!(app.at(), (Step::Issue, Stage::Busy));
     app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
     assert_eq!(app.at(), (Step::Fix, Stage::Busy));
-    app.answer(Outcome::Asked(Ok("fix it".into())));
+    app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
     app.agent("running");
     app.agent("idle");
     app.answer(fix(true, "src/a.rs"));
@@ -315,6 +322,138 @@ fn full_auto_goes_through_without_the_user() {
     app.answer(published('c'));
     assert_eq!(app.case().stage, Stage::Done);
     assert!(app.reports.question().is_none() && app.reports.talks.is_empty());
+}
+
+/// Adds Codex, which has no sandbox, as the agent that is used most.
+fn prefer_codex(app: &mut App) {
+    let codex = json!({"provider": "codex", "models": [{"id": "c"}], "modes": [{"id": "auto-review"}]});
+    app.state.providers.push(serde_json::from_value(codex).expect("a provider"));
+    app.reports.used.insert(0, AgentChoice { provider: "codex".into(), model: Some("c".into()), thinking: None });
+}
+
+fn asks_anyway(app: &App) -> Option<&'static str> {
+    app.reports.asks_anyway(&app.settings, &app.state.providers, app.state.features())
+}
+
+#[test]
+fn a_crash_of_the_daemon_ends_with_an_issue() {
+    let mut app = App::new(Level::FullAuto);
+    let crash = CrashLog { kind: crash::Kind::Daemon, ..log(1) };
+    app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
+    assert!(app.case().of_daemon);
+    app.answer(prepared());
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+    assert_eq!((app.at(), app.case().note.as_str()), ((Step::Issue, Stage::Done), "The issue is filed"));
+    assert_eq!(app.case().extra_steps().count(), 0, "TPUI cannot publish a fix there");
+    assert!(app.case().history.iter().any(|event| event.text.starts_with("A bug in Paseo")));
+
+    // Another version of the daemon may have the change, and nothing here knows.
+    let merged = |has_fix| Found { pull: Some(link(7, LinkState::Merged)), has_fix, ..Found::default() };
+    for has_fix in [Some(true), Some(false), None] {
+        app.settings.set_level(Level::Pull);
+        app.known(merged(has_fix));
+        let case = app.reports.question().expect("the user is asked");
+        assert!(case.of_daemon && case.note.contains("update of the Paseo daemon"), "{}", case.note);
+        app.reports.questions.clear();
+    }
+}
+
+#[test]
+fn the_daemon_log_is_read_after_each_connection() {
+    let mut app = App::new(Level::Pull);
+    app.reports.lock = std::env::current_exe().and_then(std::fs::File::open).ok();
+    let has_work = |app: &App| app.reports.has_work(true, &app.state.agents, 60).is_ok();
+    assert!(!has_work(&app));
+    app.reports.on_listed();
+    assert!(has_work(&app) && app.reports.look_at_daemon);
+}
+
+#[test]
+fn an_agent_begins_without_the_user_only_in_a_sandbox() {
+    let mut app = App::new(Level::FullAuto);
+    prefer_codex(&mut app);
+    app.crash(1);
+    let run = app.case().run.clone().expect("a run");
+    assert_eq!((run.choice.provider.as_str(), run.confined, run.alone), ("claude", true, true), "the first that has one");
+    assert_eq!(asks_anyway(&app), None);
+
+    for (check, reason) in [(None, "requirements"), (Some(sandbox(false)), "requirements"), (Some(sandbox(true)), "Claude Code")] {
+        let mut app = App::new(Level::FullAuto);
+        prefer_codex(&mut app);
+        if check.as_ref().is_some_and(|check| check.met) {
+            app.reports.used.truncate(1);
+        } else {
+            app.reports.used.remove(0);
+        }
+        app.reports.sandbox = check;
+        app.crash(1);
+        assert_eq!(app.reports.question().map(|case| case.stage), Some(Stage::New), "the user is asked");
+        assert!(asks_anyway(&app).is_some_and(|text| text.contains(reason)), "{:?}", asks_anyway(&app));
+        // The user is there now, so it goes without one.
+        app.begin(Step::Cause);
+        let run = app.case().run.as_ref().expect("a run");
+        assert_eq!((app.at(), run.confined, run.mode.as_deref() == Some(sandbox::MODE)), ((Step::Cause, Stage::Busy), false, false));
+    }
+
+    let mut app = App::new(Level::FullAuto);
+    prefer_codex(&mut app);
+    app.settings.sandbox = false;
+    app.crash(1);
+    let run = app.case().run.as_ref().expect("a run");
+    assert_eq!((run.choice.provider.as_str(), run.confined, asks_anyway(&app)), ("codex", false, None), "the user wants it so");
+}
+
+#[test]
+fn an_agent_without_a_sandbox_does_not_go_on_by_itself() {
+    let mut app = App::new(Level::FullAuto);
+    app.settings.cause = Consent::Ask;
+    app.settings.issue = Consent::Off;
+    prefer_codex(&mut app);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.at(), (Step::Fix, Stage::Ready));
+    assert!(app.case().note.contains("not in a sandbox"), "{}", app.case().note);
+    app.begin(Step::Fix);
+    assert_eq!(app.at(), (Step::Fix, Stage::Busy));
+}
+
+#[test]
+fn an_agent_that_should_be_in_a_sandbox_never_begins_without_one() {
+    let mut app = App::new(Level::FullAuto);
+    app.crash(1);
+    let Outcome::Prepared(Ok(prepared)) = prepared() else { panic!("not prepared") };
+    app.answer(Outcome::Prepared(Ok(Prepared { sandbox: None, ..prepared })));
+    assert_eq!((app.case().stage, app.commands().len()), (Stage::Stopped, 0));
+    // The app was updated or a program is gone, and the work begins again by itself.
+    app.reports.sandbox = None;
+    app.reports.begin(ID, Step::Cause, "", false, &app.settings, &app.state, &app.ctx);
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.case().note.contains("without you"), "{}", app.case().note);
+    app.act(Action::Retry(ID.into()));
+    assert_eq!((app.case().stage, app.case().alone), (Stage::Busy, false), "the user can");
+}
+
+#[test]
+fn the_same_sandbox_stays_with_the_agent() {
+    let mut app = App::new(Level::FullAuto);
+    app.crash(1);
+    let of_this = Sandbox { env: [("A".to_owned(), "b".to_owned())].into(), ..Sandbox::default() };
+    let Outcome::Prepared(Ok(prepared)) = prepared() else { panic!("not prepared") };
+    app.answer(Outcome::Prepared(Ok(Prepared { sandbox: Some(of_this.clone()), ..prepared })));
+    app.commands();
+    // The connection was lost before the answer.
+    app.reports.requested.clear();
+    app.follow();
+    let commands = app.commands();
+    assert!(matches!(commands.as_slice(), [UiCommand::ArenaCreate { params, .. }] if params.sandbox.as_ref() == Some(&of_this)));
+    app.agent("running");
+    let agent = app.run().agent.clone();
+    assert!(app.reports.is_kept_in(&agent) && !app.reports.is_kept_in("another"));
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+    let run = app.run();
+    assert_eq!((run.step, run.confined, run.alone, run.sandbox.as_ref()), (Step::Fix, true, true, Some(&of_this)));
 }
 
 #[test]
@@ -330,7 +469,7 @@ fn full_auto_asks_when_it_is_not_sure() {
         app.start();
         app.answer(triage(Verdict::Bug, Confidence::High));
         app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
-        app.answer(Outcome::Asked(Ok("fix it".into())));
+        app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
         app.agent("running");
         app.answer(fix(failed_before, file));
         assert_eq!(app.at(), (Step::Pull, Stage::Ready), "{file}");
@@ -652,7 +791,9 @@ fn a_window_takes_over_once_the_one_before_is_gone() {
     assert!(app.state.bug_reports.is_elsewhere());
     drop(before);
     app.state.bug_reports.next_try = 0;
-    wait_until(&mut app, |reports| !reports.is_elsewhere());
+    wait_until(&mut app, |reports| !reports.is_elsewhere() && reports.working == 0);
+    // Windows keeps a folder with an open file.
+    app.state.bug_reports.lock = None;
     std::fs::remove_dir_all(dir).expect("the folder");
 }
 
@@ -702,4 +843,15 @@ fn the_plugin_stops_its_agents_when_it_is_turned_off() {
     assert!(has_cancelled(&mut app));
     assert_eq!(app.state.bug_reports.case(ID).map(|case| case.stage), Some(Stage::Stopped));
     assert_eq!(app.state.bug_reports.has_work(false, &app.state.agents, 60), Err(None));
+}
+
+#[test]
+fn a_long_title_ends_after_a_whole_word() {
+    let cut = |text: &str, most| one_line(text, most);
+    assert_eq!(cut("Clippy  stops\nwith errors", 80), "Clippy stops with errors");
+    assert_eq!(cut("Clippy stops with errors", 24), "Clippy stops with errors");
+    assert_eq!(cut("Clippy stops with errors", 23), "Clippy stops with…");
+    assert_eq!(cut("Clippy stops, with errors", 16), "Clippy stops…");
+    assert_eq!(cut("Clippy stops with errors", 18), "Clippy stops with…");
+    assert_eq!(cut(&"ä".repeat(30), 10), format!("{}…", "ä".repeat(9)));
 }

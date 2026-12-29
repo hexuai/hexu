@@ -97,6 +97,10 @@ fn program(name: &str) -> Command {
     command
 }
 
+pub fn cargo() -> Command {
+    program("cargo")
+}
+
 /// git with neither the settings and hooks of the user nor those that a repository could bring.
 pub fn git() -> Command {
     let mut command = program("git");
