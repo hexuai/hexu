@@ -181,13 +181,16 @@ pub fn collect(dir: &Path, own: Option<&str>) {
         if std::fs::rename(file.path(), &taken).is_err() {
             continue;
         }
-        let at = file.metadata().and_then(|data| data.modified()).ok();
+        let at = std::fs::metadata(&taken).and_then(|data| data.modified()).ok();
         let at = at.and_then(|at| jiff::Timestamp::try_from(at).ok()).unwrap_or_else(jiff::Timestamp::now);
-        if has_crash
-            && let Some(log) = parse(&text, name_frames)
-            && let Err(error) = super::add(dir, log, at.as_second())
-        {
-            log::warn!("could not keep a crash log: {error}");
+        if has_crash && let Some(mut log) = parse(&text, name_frames) {
+            // The name has the start in milliseconds, and the crash wrote to the file last.
+            let start = name.trim_end_matches(".log").rsplit('-').next().and_then(|start| start.parse().ok());
+            let ran = start.map_or(0, |start: i64| at.as_millisecond().saturating_sub(start));
+            log.uptime = u64::try_from(ran / 1000).unwrap_or(0);
+            if let Err(error) = super::add(dir, log, at.as_second()) {
+                log::warn!("could not keep a crash log: {error}");
+            }
         }
         let _ = std::fs::remove_file(&taken);
     }
@@ -286,6 +289,21 @@ mod tests {
         assert_eq!(log.frames, ["/lib/libvulkan.so(+0x3)[0x3]", "tpui(+0x4)[0x4]"]);
         assert_eq!((log.gpu.as_str(), log.page.as_str(), log.version.as_str()), ("Card", "Settings", "1.0"));
         assert!(log.ended && log.kind == Kind::Signal);
+    }
+
+    #[test]
+    fn a_log_has_the_time_from_the_start_to_the_crash() {
+        let state = std::env::temp_dir().join(format!("tpui-signal-time-{}", crate::browser::new_uuid_v4()));
+        let dir = state.join(crate::crash::FOLDER);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join(format!("{PREFIX}{}-1700000000250.log", std::process::id()));
+        std::fs::write(&path, TEXT).expect("a file");
+        let crash = std::time::UNIX_EPOCH + Duration::from_millis(1_700_000_095_500);
+        std::fs::File::options().append(true).open(&path).and_then(|file| file.set_modified(crash)).expect("a time");
+        collect(&dir, None);
+        let logs = crate::crash::load(&state);
+        assert_eq!(logs.iter().map(|(_, log)| (log.uptime, log.last())).collect::<Vec<_>>(), [(95, 1_700_000_095)]);
+        std::fs::remove_dir_all(state).expect("the folder");
     }
 
     #[test]
