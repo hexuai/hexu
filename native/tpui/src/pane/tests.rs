@@ -654,3 +654,50 @@ fn widgets_registered_together_are_known_as_if_one_by_one() {
         assert!(one_by_one[0].4 > 0, "two widgets with one id are reported");
     }
 }
+
+/// The panel is painted in each frame while the conversation scrolls.
+#[test]
+fn a_scrolled_conversation_keeps_its_card_and_its_turn_rail() {
+    use crate::state::{AgentEntry, TimelineRow, TimelineRowKind};
+    use crate::ui::{overview::show_overview, turn_rail::RailSide, turn_rail::show_turn_rail};
+    let Window { mut state, .. } = Window::new();
+    let agent = crate::protocol::AgentSnapshot { id: "agent".into(), ..Default::default() };
+    state.agents.insert("agent".into(), AgentEntry::from_snapshot(agent, None));
+    let state = RefCell::new(state);
+    let turn = |id| TimelineRow {
+        id,
+        time: "12:00".into(),
+        ts_secs: None,
+        last_height: 500.0,
+        kind: TimelineRowKind::User { text: "Go".into(), images: Vec::new(), sent: None },
+        turn_id: None,
+        turn_metrics: Vec::new(),
+    };
+    let rows: Vec<_> = (0..20).map(turn).collect();
+    let offset = Cell::new(0.0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            let state = &mut state.borrow_mut();
+            let (p, list) = (state.palette, Id::unique("list"));
+            show_turn_rail(ui, &p, list, &rows, VIEW, 10_000.0, offset.get(), false, RailSide::Left, 0.0);
+            show_overview(ui, state, VIEW);
+            0.0
+        });
+    };
+    let mut window = Window::new();
+    window.settle(body);
+    let mut painted = |to, stale| {
+        offset.set(to);
+        window.changes.panes = stale;
+        take_counts();
+        window.frame(Vec::new(), body);
+        assert!(window.top_of("Overview").is_some());
+        let counts = take_counts();
+        assert_eq!(counts["Conversation painted"], 1);
+        counts.get("Conversation row painted").copied().unwrap_or(0)
+    };
+    assert_eq!(painted(30.0, 0), 0);
+    assert_eq!(painted(1200.0, 0), 1, "another turn is the active one");
+    assert_eq!(painted(1200.0, Pane::Conversation.bit()), 2, "the agent did something");
+}

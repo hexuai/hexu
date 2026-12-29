@@ -7,11 +7,11 @@
 
 use crate::markdown::CachedMarkdown;
 use crate::motion;
-use crate::pane;
+use crate::pane::{self, Pane};
 use crate::state::{TimelineRow, TimelineRowKind, plural};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    cached_no_wrap_galley, paint_cached_text, paint_truncated_text, single_line_summary,
+    FxHasher, cached_no_wrap_galley, paint_cached_text, paint_truncated_text, single_line_summary,
 };
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Shape,
@@ -19,6 +19,7 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 
 const RAIL_HIT_W: f32 = 28.0;
 /// The empty space beside the conversation that the rail needs.
@@ -54,6 +55,39 @@ struct TurnMark<'a> {
     tools: usize,
     has_error: bool,
     running: bool,
+}
+
+/// What is painted of a turn.
+#[derive(Clone, Copy, Debug)]
+struct Tick {
+    rect: Rect,
+    radius: u8,
+    color: Color32,
+    pulses: bool,
+}
+
+impl Tick {
+    fn paint(self, painter: &egui::Painter, anim_time: f64) {
+        let Self { rect, radius, color, pulses } = self;
+        let radius = CornerRadius::same(radius);
+        if pulses {
+            pane::moving(painter, rect, anim_time, move |painter, time| {
+                let strength = 0.65 + 0.35 * ((time * 3.0) as f32).sin();
+                painter.rect_filled(rect, radius, color.gamma_multiply(strength));
+            });
+        } else {
+            painter.rect_filled(rect, radius, color);
+        }
+    }
+}
+
+fn look_of(ticks: &[Tick]) -> u64 {
+    let mut look = FxHasher::default();
+    for Tick { rect, radius, color, pulses } in ticks {
+        let sides = [rect.left(), rect.top(), rect.right(), rect.bottom()].map(f32::to_bits);
+        (sides, radius, color, pulses).hash(&mut look);
+    }
+    look.finish()
 }
 
 #[derive(Default)]
@@ -294,13 +328,13 @@ pub fn show_turn_rail(
         }
     }
 
-    let painter = ui.painter();
     let anchor_x = match side {
         RailSide::Right => rail_rect.right() - 2.0,
         RailSide::Left => rail_rect.left() + 2.0,
     };
 
-    // Paint each turn tick with smooth cosine-wave magnification around pointer_y.
+    // Each turn tick, with smooth cosine-wave magnification around pointer_y.
+    let mut ticks = Vec::new();
     let mut last_drawn_y = f32::NEG_INFINITY;
     for (i, turn) in turns.iter().enumerate() {
         let ty = tick_ys[i];
@@ -346,21 +380,20 @@ pub fn show_turn_rail(
             ),
         };
         let pulses = turn.running && !turn.has_error && !is_hovered;
-        let fill = |rect: Rect, radius: u8, color: Color32| {
-            if pulses {
-                pane::moving(painter, rect, anim_time, move |painter, time| {
-                    let strength = 0.65 + 0.35 * ((time * 3.0) as f32).sin();
-                    painter.rect_filled(rect, CornerRadius::same(radius), color.gamma_multiply(strength));
-                });
-            } else {
-                painter.rect_filled(rect, CornerRadius::same(radius), color);
-            }
-        };
         if is_active || is_hovered {
-            fill(tick_rect.expand(1.5), 3, color.gamma_multiply(if is_hovered { 0.22 } else { 0.14 }));
+            let glow = color.gamma_multiply(if is_hovered { 0.22 } else { 0.14 });
+            ticks.push(Tick { rect: tick_rect.expand(1.5), radius: 3, color: glow, pulses });
         }
-        fill(tick_rect, 2, color);
+        ticks.push(Tick { rect: tick_rect, radius: 2, color, pulses });
     }
+    // Scrolling moves the active tick at most, and the conversation around them is painted anew.
+    let part = pane::Part {
+        place: rail_rect,
+        live: interacting || hover_t > 0.0,
+        key: look_of(&ticks),
+        ..pane::Part::new(Pane::Conversation, rail_id.with("ticks"))
+    };
+    pane::slot(ui, part, || ticks.iter().for_each(|tick| tick.paint(ui.painter(), anim_time)));
 
     // Floating turn preview popover on hover/drag.
     if interacting
@@ -598,6 +631,24 @@ mod tests {
             turn_id: None,
             turn_metrics: Vec::new(),
         }
+    }
+
+    #[test]
+    fn each_thing_painted_of_a_tick_changes_the_look() {
+        let rect = Rect::from_min_size(Pos2::new(1.0, 2.0), Vec2::new(8.0, 2.0));
+        let tick = Tick { rect, radius: 2, color: Color32::RED, pulses: false };
+        let others = [
+            Tick { rect: rect.translate(Vec2::new(0.0, 1.0)), ..tick },
+            Tick { rect: rect.expand(1.0), ..tick },
+            Tick { radius: 3, ..tick },
+            Tick { color: Color32::BLUE, ..tick },
+            Tick { pulses: true, ..tick },
+        ];
+        assert_eq!(look_of(&[tick]), look_of(&[tick]));
+        for other in others {
+            assert_ne!(look_of(&[tick]), look_of(&[other]), "{other:?}");
+        }
+        assert_ne!(look_of(&[tick]), look_of(&[tick, tick]));
     }
 
     #[test]

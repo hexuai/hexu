@@ -4,6 +4,7 @@
 use crate::compaction;
 use crate::config::ContentWidthPreset;
 use crate::icons::Icon;
+use crate::pane::{self, Pane};
 use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
 use crate::state::{
     ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs, relative_time,
@@ -13,11 +14,12 @@ use crate::ui::composer::{changed_lines, column_width, latest_todos, usage_tone}
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
-    IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    FxHasher, IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
     paint_meter_mark, paint_truncated_text, pointer_in, tooltip,
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 const WIDTH: f32 = 272.0;
@@ -62,7 +64,13 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     let at = Pos2::new(view.right() - MARGIN - WIDTH, view.top() + MARGIN);
     let area = Rect::from_min_size(at, Vec2::new(WIDTH, view.height() - 2.0 * MARGIN));
     let mut action = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+    // The conversation is painted in each frame while it scrolls, and the card stays where it is.
+    let id = egui::Id::unique("overview_card");
+    let mut key = FxHasher::default();
+    agent_id.hash(&mut key);
+    let part = pane::Part { place: area, key: key.finish(), ..pane::Part::new(Pane::Conversation, id) };
+    pane::area(ui, part, |ui| {
+        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(area));
         let shadow = egui::Shadow {
             offset: [0, 4],
             blur: 18,
