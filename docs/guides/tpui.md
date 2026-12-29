@@ -497,6 +497,7 @@ so when it uses more than a sixteenth of the physical memory.
 
 ## Daemon settings
 
-**Settings** also change the daemon: which providers can be started, which tools agents get, what
-happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
-connected to that daemon gets the change.
+**Settings** also change the daemon: which providers can be started and their provider-specific
+settings (such as Antigravity's **Queued messages** mode), which tools agents get, what happens to
+them after a restart or an idle hour, and a system prompt for all of them. Everyone connected to
+that daemon gets the change.
