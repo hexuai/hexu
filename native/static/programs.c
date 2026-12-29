@@ -47,7 +47,13 @@
 SQLITE(DECLARE)
 PTY(DECLARE)
 
+// These stand in for the functions of SQLite: see sqlite-checkpoint.c. The first row of a name counts.
+extern void paseo_sqlite3_open_v2(void), paseo_sqlite3_prepare_v2(void), paseo_sqlite3_close_v2(void);
+
 const struct { const char *library, *name; void (*function)(void); } porf_ffi_linked[] = {
+  { "libsqlite3.so.0", "sqlite3_open_v2", paseo_sqlite3_open_v2 },
+  { "libsqlite3.so.0", "sqlite3_prepare_v2", paseo_sqlite3_prepare_v2 },
+  { "libsqlite3.so.0", "sqlite3_close_v2", paseo_sqlite3_close_v2 },
 #define ROW(name) { "libsqlite3.so.0", #name, name },
   SQLITE(ROW)
 #undef ROW

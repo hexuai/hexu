@@ -84,6 +84,7 @@ build() {
       # shellcheck disable=SC2086
       $CC $CFLAGS -DSQLITE_THREADSAFE=1 -c sqlite3.c -o sqlite3.o
       ar rcs "$prefix/lib/libsqlite3.a" sqlite3.o
+      cp sqlite3.h "$prefix/include/"
       ;;
     openssl)
       # Certificates come from /etc/ssl, as with the OpenSSL of most distributions.
