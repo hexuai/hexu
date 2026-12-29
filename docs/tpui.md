@@ -316,7 +316,11 @@ remove local models.
 ## Plugins and YOLO mode
 
 Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch in
-**Settings → Plugins** removes the built-in UI. To use the UI of an installed `paseo-yolo`, open its
+**Settings → Plugins** removes the built-in UI. When you turn it on, choose 15 minutes, 30 minutes,
+1 hour, or **Until turned off**; the page shows the time left, with **Add 15 min** and **Keep on**.
+Requests that arrive after the time is up wait for you. `/yolo` asks to turn it on, `/yolo off` turns
+it off, and `/yolo log` opens the page. If an installed `paseo-yolo` is on in the daemon, the page
+says so and can turn it off. To use the UI of an installed `paseo-yolo`, open its
 row there, choose **Plugin UI**, select **Turn on** to run compiled plugins, and compile the plugin
 if prompted.
 

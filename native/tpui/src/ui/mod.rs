@@ -82,7 +82,7 @@ use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, segmented_control,
     single_line_summary, tooltip,
 };
 use egui::{
@@ -131,6 +131,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.apply(&ctx);
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
+    state.expire_yolo_mode(state.frame_now_secs);
+    if let Some(until) = state.yolo_until {
+        let left = u64::try_from(until - state.frame_now_secs).unwrap_or_default();
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(left));
+    }
     state.tick_animations(input_snap.now_time);
     motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
 
@@ -1622,14 +1627,24 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
             more => warning = format!("{warning}\nand {more} more"),
         }
     }
+    const MINUTES: [(Option<u32>, &str); 4] =
+        [(Some(15), "15 min"), (Some(30), "30 min"), (Some(60), "1 hour"), (None, "Until turned off")];
+    let mut minutes: Option<u32> = crate::session::recall("yolo/minutes").unwrap_or_default();
     let content = |ui: &mut egui::Ui| {
         notice(ui, &p, Icon::TriangleAlert, Tone::Warning, &warning);
         ui.add_space(6.0);
         ui.add(egui::Label::new(muted(&p, "Questions still wait for your answer.")).wrap());
+        ui.add_space(12.0);
+        ui.label(muted(&p, "Stays on for"));
+        ui.add_space(4.0);
+        if let Some(picked) = segmented_control(ui, &p, &MINUTES, minutes) {
+            minutes = picked;
+            crate::session::remember("yolo/minutes", picked);
+        }
     };
     let enable = TextButton::new(ButtonKind::Danger, "Enable YOLO mode").icon(Icon::Zap);
     match confirm_dialog(ctx, &p, "paseo_yolo_confirm_panel", 460.0, "Enable YOLO mode?", content, enable) {
-        Some(true) => state.enable_yolo_mode(),
+        Some(true) => state.enable_yolo_mode_for(minutes),
         Some(false) => state.yolo_confirm_open = false,
         None => {}
     }
