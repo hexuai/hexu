@@ -244,7 +244,7 @@ fn frame_ppp_and_ctx_uid(ctx: &egui::Context) -> (f32, u64) {
 /// share one GPU sprite atlas, so they batch into one `TextureId`.
 pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
     if win2k::is_active() {
-        match win2k::drawing(icon) {
+        match win2k::drawing_in(icon, tint) {
             Drawing::Art(art) => return paint_win2k_icon(ui.painter(), art, center, size, tint.a()),
             Drawing::Glyph(glyph) => return win2k::paint_glyph(ui.painter(), glyph, center, tint),
             Drawing::Tinted => {}
@@ -3969,9 +3969,6 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
 /// A tinted message with an icon.
 pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
     let tint = tone.color(p);
-    // An alert is an error in the Windows 2000 theme.
-    let is_warning = p.win2k && icon == Icon::CircleAlert && matches!(tone, Tone::Warning);
-    let icon = if is_warning { Icon::TriangleAlert } else { icon };
     let (fill, border) = if p.win2k {
         (win2k::INFO, Color32::BLACK)
     } else {

@@ -2053,8 +2053,10 @@ fn task_card(
     let line = ui_row(18.0);
     let foot = ui_row(24.0);
     let mut height = 10.0 + title.size().y + 2.0 + line + foot + 6.0;
+    // The first line of a note stands in a row like the place above it, the others follow it.
+    let note_lead = |note: &egui::Galley| (line - note.rows.first().map_or(line, |row| row.size.y)) * 0.5;
     if let Some(note) = &note {
-        height += note.size().y.max(line);
+        height += note.size().y + 2.0 * note_lead(note);
     }
     if let Some(command) = &command {
         height += 4.0 + command.size().y + 2.0 * COMMAND_PAD;
@@ -2116,10 +2118,10 @@ fn task_card(
     paint_truncated_text(ui.painter(), left, cy, text_w, &place, small.clone(), p.foreground_muted);
     y += line;
     if let Some(note) = note {
-        let height = note.size().y.max(line);
-        let at = Pos2::new(left, y + (line - note.rows.first().map_or(line, |row| row.size.y)) * 0.5);
-        ui.painter().galley(at, note, p.foreground);
-        y += height;
+        let lead = note_lead(&note);
+        let height = note.size().y;
+        ui.painter().galley(Pos2::new(left, y + lead), note, p.foreground);
+        y += height + 2.0 * lead;
     }
     if let Some(command) = command {
         y += 4.0;

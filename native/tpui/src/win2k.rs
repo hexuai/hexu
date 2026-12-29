@@ -839,7 +839,6 @@ fastframe_icons::icons! {
         Undo => "undo",
         Unlink => "unlink",
         Unpin => "unpin",
-        Up => "up",
         Update => "update",
         User => "user",
         Users => "users",
@@ -878,6 +877,16 @@ impl Win2kIcon {
     }
 }
 
+/// The drawing for `icon` in `tint`. The error sign is red, so an alert in amber gets the warning sign.
+pub fn drawing_in(icon: Icon, tint: Color32) -> Drawing {
+    let [r, g, b, _] = tint.to_array().map(u32::from);
+    let is_amber = r > g && g * 2 > r && g * 10 > b * 13;
+    match icon {
+        Icon::CircleAlert | Icon::CircleX if is_amber => Drawing::Art(Win2kIcon::Warning),
+        _ => drawing(icon),
+    }
+}
+
 pub const fn drawing(icon: Icon) -> Drawing {
     use Win2kIcon as W;
     let art = match icon {
@@ -887,7 +896,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::ArrowLeft => W::Back,
         Icon::ArrowLeftRight | Icon::ArrowRightLeft => W::Swap,
         Icon::ArrowRight => W::Forward,
-        Icon::ArrowUp => W::Up,
+        Icon::ArrowUp => W::Send,
         Icon::Bell => W::Bell,
         Icon::BellDot => W::Question,
         Icon::BellOff | Icon::VolumeX => W::SpeakerOff,
@@ -1329,5 +1338,20 @@ mod tests {
     }
 
     /// Icons that views name themselves.
-    const DIRECT: &[Win2kIcon] = &[Win2kIcon::Computer, Win2kIcon::Mail, Win2kIcon::Send];
+    const DIRECT: &[Win2kIcon] = &[Win2kIcon::Computer, Win2kIcon::Mail];
+
+    #[test]
+    fn an_alert_that_only_warns_is_no_error() {
+        let p = Palette::for_theme(ThemeChoice::Windows2000);
+        let art = |tint| match drawing_in(Icon::CircleX, tint) {
+            Drawing::Art(art) => art,
+            _ => panic!("no drawing"),
+        };
+        for warning in [p.status_warning, p.dot_warning, p.on_face().status_warning] {
+            assert_eq!(art(warning), Win2kIcon::Warning);
+        }
+        for error in [p.status_danger, p.dot_danger, p.foreground, p.foreground_muted] {
+            assert_eq!(art(error), Win2kIcon::Error);
+        }
+    }
 }

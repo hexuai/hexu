@@ -2,9 +2,11 @@
 
 use crate::config::{AlertMode, AppConfig, DensityPreset};
 use crate::icons::Icon;
+use crate::protocol::AgentStatus;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::widgets::{paint_icon_at, paint_spinner, truncated_galley};
+use crate::ui::widgets::{paint_icon_at, paint_spinner, paint_status_indicator, paint_win2k_icon, truncated_galley};
 use crate::ui::{composer_light, home};
+use crate::win2k::{self, Edge, Win2kIcon};
 use crate::{flow, motion};
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -109,10 +111,17 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let width = text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
     let tab = Rect::from_center_size(Pos2::new(split + 7.0 + width * 0.5, middle), Vec2::new(width + 14.0, ui_row(18.0)));
     painter.set(behind, egui::Shape::rect_filled(tab.round_to_pixels(ui.pixels_per_point()), 4, p.surface3));
-    painter.rect(main, 7, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
-
-    let composer = Rect::from_min_max(Pos2::new(main.left() + 10.0, main.bottom() - 10.0 - ui_row(42.0)), main.max - Vec2::splat(10.0));
-    let above = Rect::from_min_max(main.min + Vec2::new(10.0, 10.0), Pos2::new(composer.right(), composer.top() - 6.0));
+    // The Windows 2000 theme has the message box below the conversation instead of in it.
+    let below = if p.win2k { 0.0 } else { 10.0 };
+    let composer = Rect::from_min_max(
+        Pos2::new(main.left() + 10.0, main.bottom() - below - ui_row(42.0)),
+        main.max - Vec2::new(10.0, below),
+    );
+    let page = if p.win2k { main.with_max_y(composer.top() - 5.0) } else { main };
+    if !(p.win2k && is_home) {
+        painter.rect(page, 7, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    }
+    let above = Rect::from_min_max(main.min + Vec2::new(10.0, 10.0), Pos2::new(composer.right(), page.bottom().min(composer.top()) - 6.0));
     if is_home {
         let mut area = ui.new_child(egui::UiBuilder::new().max_rect(main));
         let sky = main.with_max_y(composer.top() - 2.0);
@@ -140,6 +149,11 @@ fn faded(painter: &Painter, part: f32) -> Painter {
 }
 
 fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
+    if win2k::is_active()
+        && let win2k::Drawing::Glyph(glyph) = win2k::drawing(icon)
+    {
+        return win2k::paint_glyph(painter, glyph, center, color);
+    }
     paint_icon_at(painter.ctx(), painter, icon, center, size, color);
 }
 
@@ -180,7 +194,8 @@ fn text_right(painter: &Painter, right: f32, cy: f32, text: &str, color: Color32
 enum Mark {
     Project(&'static str, Color32),
     Working,
-    Dot(Color32),
+    /// One that does not work.
+    Agent(AgentStatus),
 }
 
 struct Row {
@@ -214,19 +229,23 @@ fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, s
 
     let [purple, red] = ["acme-web", "api"].map(crate::theme::identity_color);
     let row = |part, level, mark, name, detail, age| Row { part, level, mark, name, detail, age, cpu: None, selected: false };
-    let idle = Mark::Dot(p.dot_idle);
     let rows = [
         Row { cpu: Some("120%"), ..row(1.0, 0.0, Mark::Project("A", purple), "acme-web", "2 workspaces", "2") },
         Row { cpu: Some("120%"), selected, ..row(1.0, 1.0, Mark::Working, "Dark mode", "dark-mode", "now") },
         row(parts.agents, 2.0, Mark::Working, "Write the switch", "Working", "now"),
         row(parts.subagents, 3.0, Mark::Working, "Check contrast", "Subagent", "now"),
-        row(parts.agents, 2.0, Mark::Dot(p.dot_success), "Pick the colors", "Done", "4m"),
-        row(1.0, 1.0, Mark::Dot(p.dot_success), "Redesign", "redesign", "1m"),
+        row(parts.agents, 2.0, Mark::Agent(AgentStatus::Unread), "Pick the colors", "Done", "4m"),
+        row(1.0, 1.0, Mark::Agent(AgentStatus::Unread), "Redesign", "redesign", "1m"),
         row(1.0, 0.0, Mark::Project("A", red), "api", "2 workspaces", "2"),
-        row(1.0, 1.0, Mark::Dot(p.dot_warning), "Rate limiting", "limits", "2m"),
-        row(parts.agents, 2.0, Mark::Dot(p.dot_warning), "Find the limit", "Asks a question", "2m"),
-        row(1.0, 1.0, idle, "Clean up logs", "logs", "3d"),
+        row(1.0, 1.0, Mark::Agent(AgentStatus::NeedsInput), "Rate limiting", "limits", "2m"),
+        row(parts.agents, 2.0, Mark::Agent(AgentStatus::NeedsInput), "Find the limit", "Asks a question", "2m"),
+        row(1.0, 1.0, Mark::Agent(AgentStatus::Idle), "Clean up logs", "logs", "3d"),
     ];
+    if p.win2k {
+        let tree = Rect::from_min_max(Pos2::new(area.left() + 5.0, y - 3.0), area.max - Vec2::new(5.0, 6.0));
+        win2k::paint_bevel(painter, tree, win2k::WINDOW, Edge::Sunken);
+    }
+    let inset = if p.win2k { 7.0 } else { 5.0 };
     let height = scaled("row", d.density.sidebar_row_height());
     let gap = scaled("gap", d.density.sidebar_row_spacing());
     let group = scaled("group", d.density.sidebar_group_gap());
@@ -238,7 +257,7 @@ fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, s
         if index > 0 && matches!(row.mark, Mark::Project(..)) {
             y += group;
         }
-        let space = Rect::from_min_size(Pos2::new(area.left() + 5.0, y), Vec2::new(area.width() - 10.0, height * row.part));
+        let space = Rect::from_min_size(Pos2::new(area.left() + inset, y), Vec2::new(area.width() - 2.0 * inset, height * row.part));
         y += (height + gap) * row.part;
         if space.top() > area.bottom() {
             break;
@@ -256,12 +275,19 @@ fn paint_row(painter: &Painter, p: &Palette, row: &Row, space: Rect, two_lines: 
     let name_y = cy - ui_row(5.8) * two_lines;
     let x = space.left() + 11.0 + row.level * 9.0;
     match row.mark {
+        Mark::Project(..) if p.win2k => paint_win2k_icon(painter, Win2kIcon::Folder, Pos2::new(x, name_y), 16.0, 255),
+        Mark::Agent(status) if p.win2k => paint_status_indicator(painter, Pos2::new(x, name_y), status, p, 0.0),
         Mark::Project(initial, color) => {
             painter.rect_filled(Rect::from_center_size(Pos2::new(x, name_y), Vec2::splat(12.0)), 3, color);
             painter.text(Pos2::new(x, name_y), Align2::CENTER_CENTER, initial, ui_font(Weight::SemiBold, 8.0), Color32::WHITE);
         }
         Mark::Working => spinner(painter, Pos2::new(x, name_y), p),
-        Mark::Dot(color) => {
+        Mark::Agent(status) => {
+            let color = match status {
+                AgentStatus::NeedsInput => p.dot_warning,
+                AgentStatus::Unread => p.dot_success,
+                _ => p.dot_idle,
+            };
             painter.circle_filled(Pos2::new(x, name_y), 2.5, color);
         }
     }
@@ -323,6 +349,17 @@ fn paint_conversation(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Par
 }
 
 fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, area: Rect) {
+    let how = if scene == Scene::Messages { format!("{} sends", d.send_shortcut.label()) } else { "Opus 5.6 · High".to_owned() };
+    if p.win2k {
+        let field = area.with_max_y(area.top() + ui_row(20.0));
+        win2k::paint_bevel(painter, field, win2k::WINDOW, Edge::Sunken);
+        text(painter, field.left() + 7.0, field.center().y, field.width() - 14.0, "Message the agent", Weight::Regular, p.foreground_muted);
+        let button = Rect::from_min_size(area.max - Vec2::splat(20.0), Vec2::splat(20.0));
+        win2k::paint_bevel(painter, button, win2k::FACE, Edge::Raised);
+        paint_win2k_icon(painter, Win2kIcon::Send, button.center(), 16.0, 255);
+        text(painter, area.left() + 2.0, button.center().y, area.width() - 28.0, &how, Weight::Regular, p.foreground);
+        return;
+    }
     painter.rect(area, 7, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
     if scene != Scene::Home && d.animate_interface && !motion::is_calm() {
         composer_light::show_sample(painter, p, area, 7);
@@ -332,7 +369,6 @@ fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, a
     let button = Pos2::new(area.right() - 14.0, area.bottom() - ui_row(13.0));
     painter.circle_filled(button, 7.5, p.accent);
     icon(painter, Icon::ArrowUp, button, 10.0, p.on_accent(p.accent));
-    let how = if scene == Scene::Messages { format!("{} sends", d.send_shortcut.label()) } else { "Opus 5.6 · High".to_owned() };
     text(painter, area.left() + 9.0, button.y, area.width() - 36.0, &how, Weight::Regular, p.foreground_extra_muted);
 }
 
