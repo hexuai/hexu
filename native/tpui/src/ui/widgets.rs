@@ -3660,7 +3660,8 @@ pub fn paint_cached_text(
     if text.is_empty() {
         return Rect::from_min_size(pos, Vec2::ZERO);
     }
-    let galley = cached_no_wrap_galley(painter, text, font_id.clone(), color);
+    // Colored when it is painted, so that another theme needs no other layout.
+    let galley = cached_no_wrap_galley(painter, text, font_id.clone(), Color32::PLACEHOLDER);
     let mut rect = anchor.anchor_size(pos, galley.size());
     if anchor.y() == egui::Align::Center {
         let top = row_text_top(painter, pos.y, &font_id, rect.height());
@@ -4215,7 +4216,7 @@ pub fn paint_truncated_text(
     if max_width <= 8.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = truncated_galley(painter, text, font_id.clone(), color, max_width);
+    let galley = truncated_galley(painter, text, font_id.clone(), Color32::PLACEHOLDER, max_width);
     let size = galley.size();
     let top = row_text_top(painter, center_y, &font_id, size.y);
     painter.galley(Pos2::new(left_x, top), galley, color);

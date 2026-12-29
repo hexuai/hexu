@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { anchors, benchmarks, docUrl, downloads, type Release } from "./build.ts";
+
+const release = (...names: string[]): Release => ({
+  tag_name: "v1.0.0",
+  assets: names.map((name) => ({
+    name,
+    size: 5_000_000,
+    browser_download_url: `https://github.com/maci0/turbopaseo/releases/download/v1.0.0/${name}`,
+  })),
+});
+
+test("only files of the release get a link", () => {
+  const html = downloads(release("tp-linux-x64"));
+  expect(html).toContain('href="https://github.com/maci0/turbopaseo/releases/download/v1.0.0/tp-linux-x64"');
+  expect(html).not.toContain("v1.0.0/tpui-macos.dmg");
+  expect(html).toContain("v1.0.0 has no separate TPUI files");
+});
+
+test("a release with TPUI files offers them without the note", () => {
+  const html = downloads(release("tpui-macos.dmg", "tpui-windows-x64.exe"));
+  expect(html).toContain("v1.0.0/tpui-macos.dmg");
+  expect(html).toContain("v1.0.0/tpui-windows-x64.exe");
+  expect(html).not.toContain("has no separate TPUI files");
+});
+
+test("an address outside the repository is refused", () => {
+  const bad = release("tp-linux-x64");
+  bad.assets[0].browser_download_url = "https://example.com/tp-linux-x64";
+  expect(() => downloads(bad)).toThrow("Unexpected address");
+});
+
+test("headings get the anchors of GitHub", () => {
+  const found = anchors("# A `tp` & [link](x.md)\n## Same\n## Same\n```sh\n# comment\n```\n");
+  expect([...found]).toEqual(["a-tp--link", "same", "same-1"]);
+});
+
+test("a missing guide or heading fails", () => {
+  expect(docUrl("tpui.md#spydr")).toMatch(/\/blob\/main\/docs\/.*tpui\.md#spydr$/);
+  expect(() => docUrl("tpui.md#no-such-heading")).toThrow("no heading");
+  expect(() => docUrl("no-such-guide.md")).toThrow("docs/ has no");
+});
+
+test("bars show the medians of the table", () => {
+  const table = `| Metric | Node + Electron | Node + TPUI | Native + TPUI |
+| UI ready and connected | 1,000.0 ms | 500.0 ms | 100.0 ms |
+| Cold start including daemon | 2,000.0 ms | 1,500.0 ms | 500.0 ms |
+| Combined memory (RSS / PSS) | 900.0 / 800.0 MB | 700.0 / 400.0 MB | 300.0 / 200.0 MB |`;
+  const html = benchmarks(table);
+  expect(html).toContain("1,000.0 ms");
+  expect(html).toContain('width="50.0"');
+  expect(html).toContain("800.0 MB");
+  expect(html).not.toContain("900.0");
+  expect(() => benchmarks(table.replace("1,000.0 ms", "fast"))).toThrow("Cannot read");
+});

@@ -416,7 +416,7 @@ struct Fact {
     better: Option<Choice>,
 }
 
-/// Figures from docs/performance-runtime.md, limits from the README.
+/// Figures from docs/performance/performance-runtime.md, limits from the README.
 const FACTS: [Fact; 7] = {
     const fn fact(name: &'static str, paseo: &'static str, turbopaseo: &'static str, better: Option<Choice>) -> Fact {
         Fact { name, paseo, turbopaseo, better }
