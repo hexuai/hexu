@@ -3113,7 +3113,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         if is_local {
             let daemon_row = MenuRow {
                 icon: Some(Icon::SquareTerminal),
-                label: "Local daemon (tp)",
+                label: "Local daemon settings",
                 ..Default::default()
             };
             open_local_daemon = menu_row(ui, p, daemon_row).clicked();

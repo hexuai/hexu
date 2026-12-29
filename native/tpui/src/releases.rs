@@ -402,7 +402,7 @@ impl ReleaseStatus {
     pub fn note(&self) -> Option<String> {
         match self {
             Self::Idle | Self::UpToDate { .. } | Self::Installed { .. } => None,
-            Self::Checking => Some("Checking for updates…".into()),
+            Self::Checking => Some("Checking for updates".into()),
             Self::Downloading(tag) => Some(format!("Downloading {tag}")),
             Self::Available { latest } => Some(format!("{latest} is available.")),
             Self::Failed(error) => Some(error.clone()),
