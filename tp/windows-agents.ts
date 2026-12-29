@@ -54,5 +54,9 @@ export function windowsAgentEnv(source: Env, exists = existsSync): Env {
       env[key(name)] = home + "\\" + folder;
     }
   }
+  for (const name of ["MICROAGENT_CONFIG", "MICROAGENT_SESSION_DIR"]) {
+    const explicit = get(name);
+    if (explicit) env[key(name)] = convert(explicit);
+  }
   return env;
 }
