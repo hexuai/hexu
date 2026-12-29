@@ -70,6 +70,18 @@ const MAX_CACHED_TOOL_FIELD_BYTES: usize = 16 * 1024;
 const TRUNCATED_SUFFIX: &str = "\n… (truncated in cache)";
 /// Minimum tail rows loaded per agent when reading from the local cache.
 const MIN_CACHE_TAIL_ROWS: u32 = 100;
+/// Cap background warmup reads so switching agents never competes with huge history pre-warms.
+const MAX_WARMUP_TAIL_ROWS: u32 = 200;
+/// SQLite page cache budget for the read-only local `paseo.db` connection (64 MiB).
+const DAEMON_DB_CACHE_KIB: i64 = 65_536;
+/// Memory-mapped I/O window for read-only SQLite connections.
+#[cfg(target_pointer_width = "64")]
+const READ_ONLY_MMAP_SIZE: i64 = 16 * 1024 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
+const READ_ONLY_MMAP_SIZE: i64 = 256 * 1024 * 1024;
+/// Shrink reusable daemon read scratch buffer when it grows beyond 8 MiB.
+const DAEMON_SCRATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+const DAEMON_SCRATCH_SHRINK_BYTES: usize = 256 * 1024;
 
 /// Ready-to-install cached conversation built off the UI thread.
 pub struct CachedTimelineHit {
@@ -343,7 +355,7 @@ impl TimelineCacheWorker {
             guard.warmup.push_back(LoadRequest {
                 server_key: server_key.to_owned(),
                 agent_id,
-                limit: limit.max(MIN_CACHE_TAIL_ROWS),
+                limit: limit.clamp(MIN_CACHE_TAIL_ROWS, MAX_WARMUP_TAIL_ROWS),
             });
             added = true;
         }
@@ -1030,8 +1042,9 @@ struct WorkerState {
     persisted_blob_fingerprints: HashMap<(String, String), BlobFingerprint>,
     /// Reusable deflate/inflate states and scratch buffers.
     codec: CodecBuffers,
-    /// Read-only connection to the local daemon's `paseo.db`.
-    daemon_db: Option<(PathBuf, Connection)>,
+    /// Read-only connection to the local daemon's `paseo.db` and whether `timeline_scopes` has `active_count`.
+    daemon_db: Option<(PathBuf, Connection, bool)>,
+    daemon_scratch: DaemonReadScratch,
     daemon_db_incompatible: bool,
 }
 
@@ -1055,6 +1068,7 @@ impl WorkerState {
             persisted_blob_fingerprints: HashMap::new(),
             codec: CodecBuffers::new(),
             daemon_db: None,
+            daemon_scratch: DaemonReadScratch::default(),
             daemon_db_incompatible: false,
         }
     }
@@ -1150,48 +1164,50 @@ impl WorkerState {
     }
 
     fn shutdown(&mut self) {
-        if self.dirty_wal
-            && let Some(conn) = self.cache_db.as_ref()
-        {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
-            self.dirty_wal = false;
+        if let Some(conn) = self.cache_db.as_ref() {
+            let _ = conn.execute_batch("PRAGMA optimize;");
+            if self.dirty_wal {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+                self.dirty_wal = false;
+            }
         }
     }
 
-    fn ensure_daemon_db(&mut self, server_id: Option<&str>, is_local: bool) -> Option<&Connection> {
+    fn ensure_daemon_db(&mut self, server_id: Option<&str>, is_local: bool) -> bool {
         if self.daemon_db_incompatible {
             self.local_db_ready.store(false, Ordering::Relaxed);
-            return None;
+            return false;
         }
         let Some(target) = self.paths.resolve_daemon_db(server_id, is_local) else {
             self.local_db_ready.store(false, Ordering::Relaxed);
-            return None;
+            return false;
         };
         let reuse = self
             .daemon_db
             .as_ref()
-            .is_some_and(|(opened, _)| *opened == target);
+            .is_some_and(|(opened, _, _)| *opened == target);
         if !reuse {
             self.daemon_db = None;
             match open_daemon_db(&target) {
                 Ok(mut conn) => {
+                    let has_active_count = scope_has_active_count(&conn);
                     self.profile(&mut conn, "Paseo SQLite");
-                    self.daemon_db = Some((target, conn));
+                    self.daemon_db = Some((target, conn, has_active_count));
                 }
                 Err(DaemonDbError::IncompatibleSchema) => {
                     self.daemon_db_incompatible = true;
                     self.local_db_ready.store(false, Ordering::Relaxed);
-                    return None;
+                    return false;
                 }
                 Err(DaemonDbError::Sqlite(err)) => {
                     log::debug!("local paseo.db read skipped ({}): {err}", target.display());
                     self.local_db_ready.store(false, Ordering::Relaxed);
-                    return None;
+                    return false;
                 }
             }
         }
         self.local_db_ready.store(is_local, Ordering::Relaxed);
-        self.daemon_db.as_ref().map(|(_, conn)| conn)
+        self.daemon_db.is_some()
     }
 
     fn profile(&self, conn: &mut Connection, source: &'static str) {
@@ -1200,7 +1216,18 @@ impl WorkerState {
             TraceEventCodes::SQLITE_TRACE_PROFILE,
             Some(move |event: TraceEvent<'_>| {
                 if let TraceEvent::Profile(statement, elapsed) = event {
-                    let key = (source, statement.sql().into_owned());
+                    let sql = statement.sql();
+                    let trimmed = sql.trim_start();
+                    if trimmed.eq_ignore_ascii_case("BEGIN")
+                        || trimmed.eq_ignore_ascii_case("BEGIN DEFERRED")
+                        || trimmed.eq_ignore_ascii_case("BEGIN IMMEDIATE")
+                        || trimmed.eq_ignore_ascii_case("COMMIT")
+                        || trimmed.eq_ignore_ascii_case("END")
+                        || trimmed.eq_ignore_ascii_case("ROLLBACK")
+                    {
+                        return;
+                    }
+                    let key = (source, sql.into_owned());
                     queries
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1221,8 +1248,22 @@ impl WorkerState {
         is_local: bool,
     ) -> Option<TimelinePage> {
         // Tier 1: Direct read-only local daemon SQLite fast-path (always freshest for local daemons).
-        if let Some(conn) = self.ensure_daemon_db(server_id, is_local) {
-            match read_daemon_timeline(conn, &req.agent_id, None, req.limit) {
+        if self.ensure_daemon_db(server_id, is_local) {
+            let res = {
+                let (_, conn, has_active_count) = self
+                    .daemon_db
+                    .as_ref()
+                    .expect("ensure_daemon_db returned true");
+                read_daemon_timeline_with_scratch(
+                    conn,
+                    *has_active_count,
+                    &mut self.daemon_scratch,
+                    &req.agent_id,
+                    None,
+                    req.limit,
+                )
+            };
+            match res {
                 Ok(Some(page)) if !page.entries.is_empty() => {
                     self.stats.daemon.hits += 1;
                     return Some(page);
@@ -1288,7 +1329,7 @@ impl WorkerState {
         server_id: Option<&str>,
         is_local: bool,
     ) {
-        let local_backed = is_local && self.ensure_daemon_db(server_id, is_local).is_some();
+        let local_backed = is_local && self.ensure_daemon_db(server_id, is_local);
         let filtered: Vec<PersistRequest> = batch
             .into_iter()
             .filter(|req| !(local_backed && req.server_key == active_server_key))
@@ -1652,7 +1693,7 @@ fn worker_loop(
         };
 
         match work {
-            WorkItem::Urgent(req) | WorkItem::Warmup(req) => {
+            WorkItem::Urgent(req) => {
                 if let Some(page) = state.load_page(&req, server_id.as_deref(), is_local) {
                     let timeline = AgentTimeline::build_prepared(&req.agent_id, page);
                     let _ = tx.send(CachedTimelineHit {
@@ -1662,6 +1703,35 @@ fn worker_loop(
                     });
                     if let Some(ctx) = ctx {
                         ctx.request_repaint();
+                    }
+                }
+            }
+            WorkItem::Warmup(req) => {
+                if let Some(page) = state.load_page(&req, server_id.as_deref(), is_local) {
+                    // Yield before CPU-heavy markdown/diff preparation if an urgent click arrived.
+                    let preempted = {
+                        let (lock, _) = &*mailbox;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if !guard.urgent.is_empty() && !guard.closed {
+                            let key = (req.server_key.clone(), req.agent_id.clone());
+                            if !guard.urgent_set.contains(&key) && guard.warmup_set.insert(key) {
+                                guard.warmup.push_front(req.clone());
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !preempted {
+                        let timeline = AgentTimeline::build_prepared(&req.agent_id, page);
+                        let _ = tx.send(CachedTimelineHit {
+                            server_key: req.server_key,
+                            agent_id: req.agent_id,
+                            timeline,
+                        });
+                        if let Some(ctx) = ctx {
+                            ctx.request_repaint();
+                        }
                     }
                 }
             }
@@ -1693,10 +1763,29 @@ impl From<rusqlite::Error> for DaemonDbError {
     }
 }
 
+/// Applies read-only SQLite performance PRAGMAs (`temp_store`, `cache_size`, `mmap_size`, and
+/// optionally `query_only`). Pass `query_only = false` when the caller creates temporary views.
+pub(crate) fn configure_read_only_db(conn: &Connection, cache_kib: i64, query_only: bool) {
+    if query_only {
+        let _ = conn.execute_batch(&format!(
+            "PRAGMA query_only = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -{cache_kib};"
+        ));
+    } else {
+        let _ = conn.execute_batch(&format!(
+            "PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -{cache_kib};"
+        ));
+    }
+    let _ = conn.pragma_update(None, "mmap_size", READ_ONLY_MMAP_SIZE);
+}
+
 fn open_daemon_db(path: &Path) -> Result<Connection, DaemonDbError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
+    configure_read_only_db(&conn, DAEMON_DB_CACHE_KIB, true);
     let needed: i64 = conn.query_row(
         "SELECT min_reader_version FROM schema_versions WHERE module = 'timeline'",
         [],
@@ -1708,51 +1797,119 @@ fn open_daemon_db(path: &Path) -> Result<Connection, DaemonDbError> {
     Ok(conn)
 }
 
+#[derive(Default)]
+struct DaemonReadScratch {
+    raw_rows: Vec<(i64, bool, usize, usize)>,
+    row_buf: Vec<u8>,
+    text_seqs: Vec<i64>,
+}
+
+impl DaemonReadScratch {
+    fn reset(&mut self, cap: usize) {
+        self.raw_rows.clear();
+        self.row_buf.clear();
+        self.text_seqs.clear();
+        if self.row_buf.capacity() > DAEMON_SCRATCH_MAX_BYTES {
+            self.row_buf.shrink_to(DAEMON_SCRATCH_SHRINK_BYTES);
+        }
+        if self.raw_rows.capacity() < cap {
+            self.raw_rows.reserve(cap - self.raw_rows.len());
+        }
+    }
+}
+
+fn scope_has_active_count(conn: &Connection) -> bool {
+    let Ok(mut stmt) = conn.prepare("PRAGMA table_info(timeline_scopes)") else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten().any(|col| col == "active_count")
+}
+
+/// Fetches the newest active timeline rows in ascending `rowid` order after resolving `rowid`s
+/// from the covering `timeline_rows_active` partial index.
+const DAEMON_TIMELINE_ROWS_SQL: &str =
+    "SELECT seq_start, item_type, row FROM timeline_rows
+     WHERE rowid IN (
+         SELECT rowid FROM timeline_rows
+         WHERE scope_id = ?1 AND retired_by IS NULL
+         ORDER BY seq_start DESC
+         LIMIT ?2
+     )
+     ORDER BY rowid ASC";
+
 /// Reads the newest `limit` active rows of an agent (or provider subagent) directly from `paseo.db`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn read_daemon_timeline(
     conn: &Connection,
     agent_id: &str,
     subagent_id: Option<&str>,
     limit: u32,
 ) -> rusqlite::Result<Option<TimelinePage>> {
-    let scope: Option<(i64, String)> = match subagent_id {
-        Some(sub_id) => {
-            let mut stmt = conn.prepare_cached(
+    let mut scratch = DaemonReadScratch::default();
+    read_daemon_timeline_with_scratch(
+        conn,
+        scope_has_active_count(conn),
+        &mut scratch,
+        agent_id,
+        subagent_id,
+        limit,
+    )
+}
+
+fn read_daemon_timeline_with_scratch(
+    conn: &Connection,
+    has_active_count: bool,
+    scratch: &mut DaemonReadScratch,
+    agent_id: &str,
+    subagent_id: Option<&str>,
+    limit: u32,
+) -> rusqlite::Result<Option<TimelinePage>> {
+    let max_rows = limit.max(1) as usize;
+    let tx = conn.unchecked_transaction()?;
+
+    let scope: Option<(i64, String, Option<i64>)> = match (subagent_id, has_active_count) {
+        (Some(sub_id), true) => {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, epoch, active_count FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id = ?2",
+            )?;
+            stmt.query_row(params![agent_id, sub_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, Some(r.get(2)?)))
+            })
+            .optional()?
+        }
+        (None, true) => {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, epoch, active_count FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id IS NULL",
+            )?;
+            stmt.query_row(params![agent_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, Some(r.get(2)?)))
+            })
+            .optional()?
+        }
+        (Some(sub_id), false) => {
+            let mut stmt = tx.prepare_cached(
                 "SELECT id, epoch FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id = ?2",
             )?;
-            stmt.query_row(params![agent_id, sub_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            stmt.query_row(params![agent_id, sub_id], |r| Ok((r.get(0)?, r.get(1)?, None)))
                 .optional()?
         }
-        None => {
-            let mut stmt = conn.prepare_cached(
+        (None, false) => {
+            let mut stmt = tx.prepare_cached(
                 "SELECT id, epoch FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id IS NULL",
             )?;
-            stmt.query_row(params![agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            stmt.query_row(params![agent_id], |r| Ok((r.get(0)?, r.get(1)?, None)))
                 .optional()?
         }
     };
-    let Some((scope_id, epoch)) = scope else {
+    let Some((scope_id, epoch, active_count)) = scope else {
+        tx.commit()?;
         return Ok(None);
     };
-
-    let fetch_limit = i64::from(limit.max(1)).saturating_add(1);
-    let mut row_stmt = conn.prepare_cached(
-        "SELECT seq_start, item_type, row FROM timeline_rows
-         WHERE scope_id = ?1 AND retired_by IS NULL
-         ORDER BY seq_start DESC
-         LIMIT ?2",
-    )?;
-    let mut raw_rows: Vec<(i64, String, String)> = row_stmt
-        .query_map(params![scope_id, fetch_limit], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-
-    let has_older = raw_rows.len() > limit.max(1) as usize;
-    if has_older {
-        raw_rows.pop();
-    }
-    if raw_rows.is_empty() {
+    if active_count == Some(0) {
+        tx.commit()?;
         return Ok(Some(TimelinePage {
             entries: Vec::new(),
             is_older: false,
@@ -1761,43 +1918,108 @@ pub(crate) fn read_daemon_timeline(
             has_older: false,
         }));
     }
-    raw_rows.reverse();
 
-    let first_seq = raw_rows.first().map_or(0, |r| r.0);
-    let last_seq = raw_rows.last().map_or(0, |r| r.0);
-    let needs_text = raw_rows
-        .iter()
-        .any(|(_, item_type, _)| item_type == "assistant_message" || item_type == "reasoning");
+    // When `active_count` is known, fetch exact `max_rows` instead of `max_rows + 1` to avoid
+    // reading an extra row's overflow chain just to compute `has_older`.
+    let fetch_limit = if active_count.is_some() {
+        i64::from(limit.max(1))
+    } else {
+        i64::from(limit.max(1)).saturating_add(1)
+    };
 
-    let mut hydrated_texts: HashMap<i64, String> = HashMap::new();
-    if needs_text {
-        let mut text_stmt = conn.prepare_cached(
+    let cap = (fetch_limit as usize).min(4096);
+    scratch.reset(cap);
+    let mut row_stmt = tx.prepare_cached(DAEMON_TIMELINE_ROWS_SQL)?;
+    {
+        let mut rows = row_stmt.query(params![scope_id, fetch_limit])?;
+        while let Some(r) = rows.next()? {
+            let seq_start: i64 = r.get(0)?;
+            let needs_text = matches!(
+                r.get_ref(1)?.as_str()?,
+                "assistant_message" | "reasoning"
+            );
+            let bytes = r.get_ref(2)?.as_bytes()?;
+            let start = scratch.row_buf.len();
+            scratch.row_buf.extend_from_slice(bytes);
+            scratch
+                .raw_rows
+                .push((seq_start, needs_text, start, scratch.row_buf.len()));
+        }
+    }
+    drop(row_stmt);
+
+    if scratch.raw_rows.is_empty() {
+        tx.commit()?;
+        return Ok(Some(TimelinePage {
+            entries: Vec::new(),
+            is_older: false,
+            start: None,
+            end: None,
+            has_older: false,
+        }));
+    }
+    if !scratch.raw_rows.windows(2).all(|w| w[0].0 <= w[1].0) {
+        scratch.raw_rows.sort_by_key(|r| r.0);
+    }
+    let has_older = match active_count {
+        Some(count) => count > max_rows as i64,
+        None => scratch.raw_rows.len() > max_rows,
+    };
+    let active_rows = if scratch.raw_rows.len() > max_rows {
+        &scratch.raw_rows[scratch.raw_rows.len() - max_rows..]
+    } else {
+        &scratch.raw_rows[..]
+    };
+
+    scratch.text_seqs.extend(
+        active_rows
+            .iter()
+            .filter_map(|&(seq_start, needs_text, _, _)| needs_text.then_some(seq_start)),
+    );
+
+    let mut hydrated_texts: HashMap<i64, String> = HashMap::with_capacity(scratch.text_seqs.len());
+    if let (Some(&first_seq), Some(&last_seq)) =
+        (scratch.text_seqs.first(), scratch.text_seqs.last())
+    {
+        let mut text_stmt = tx.prepare_cached(
             "SELECT seq_start, text_json FROM timeline_text
              WHERE scope_id = ?1 AND seq_start >= ?2 AND seq_start <= ?3
              ORDER BY seq_start, seq",
         )?;
         let mut chunks = text_stmt.query(params![scope_id, first_seq, last_seq])?;
+        let mut seq_idx = 0usize;
         let mut cur_seq: Option<i64> = None;
-        let mut raw_json_chunks: Vec<String> = Vec::new();
+        let mut cur_text = String::new();
+        let mut pending_raw = String::new();
         while let Some(chunk) = chunks.next()? {
             let seq_start: i64 = chunk.get(0)?;
-            let text_json: String = chunk.get(1)?;
+            while seq_idx < scratch.text_seqs.len() && scratch.text_seqs[seq_idx] < seq_start {
+                seq_idx += 1;
+            }
+            if seq_idx >= scratch.text_seqs.len() || scratch.text_seqs[seq_idx] != seq_start {
+                continue;
+            }
+            let text_json = chunk.get_ref(1)?.as_str()?;
             if cur_seq != Some(seq_start) {
                 if let Some(prev) = cur_seq.replace(seq_start) {
-                    hydrated_texts.insert(prev, decode_text_chunks(&raw_json_chunks));
-                    raw_json_chunks.clear();
+                    finish_text_chunks(&mut cur_text, &mut pending_raw);
+                    hydrated_texts.insert(prev, std::mem::take(&mut cur_text));
                 }
             }
-            raw_json_chunks.push(text_json);
+            decode_text_chunk(&mut cur_text, &mut pending_raw, text_json);
         }
         if let Some(prev) = cur_seq {
-            hydrated_texts.insert(prev, decode_text_chunks(&raw_json_chunks));
+            finish_text_chunks(&mut cur_text, &mut pending_raw);
+            hydrated_texts.insert(prev, cur_text);
         }
     }
+    tx.commit()?;
 
-    let mut entries = Vec::with_capacity(raw_rows.len());
-    for (seq_start, _, row_json) in raw_rows {
-        let Ok(mut entry) = serde_json::from_str::<TimelineEntryPayload>(&row_json) else {
+    let mut entries = Vec::with_capacity(active_rows.len());
+    for &(seq_start, _, start, end) in active_rows {
+        let Ok(mut entry) =
+            serde_json::from_slice::<TimelineEntryPayload>(&scratch.row_buf[start..end])
+        else {
             continue;
         };
         if let Some(full_text) = hydrated_texts.remove(&seq_start) {
@@ -1830,34 +2052,53 @@ pub(crate) fn read_daemon_timeline(
     }))
 }
 
+/// Appends one `timeline_text.text_json` chunk into `out`, joining split UTF-16 surrogate pairs.
+fn decode_text_chunk(out: &mut String, pending_raw: &mut String, chunk: &str) {
+    if pending_raw.is_empty() {
+        let bytes = chunk.as_bytes();
+        if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
+            let inner = &bytes[1..bytes.len() - 1];
+            if !inner.iter().any(|&b| b == b'\\' || b == b'"' || b < 0x20) {
+                out.push_str(&chunk[1..chunk.len() - 1]);
+                return;
+            }
+        }
+        if let Ok(piece) = serde_json::from_str::<String>(chunk) {
+            out.push_str(&piece);
+            return;
+        }
+    }
+    // Fallback: concatenate raw inner JSON string bodies so split surrogate pairs join cleanly.
+    let inner = chunk
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(chunk);
+    pending_raw.push_str(inner);
+    let wrapped = format!("\"{pending_raw}\"");
+    if let Ok(piece) = serde_json::from_str::<String>(&wrapped) {
+        out.push_str(&piece);
+        pending_raw.clear();
+    }
+}
+
+fn finish_text_chunks(out: &mut String, pending_raw: &mut String) {
+    if !pending_raw.is_empty() {
+        // Best-effort decode if a lone surrogate remains at the very end.
+        out.push_str(pending_raw);
+        pending_raw.clear();
+    }
+}
+
 /// Decodes a sequence of `timeline_text.text_json` chunks into one UTF-8 string.
 /// Handles JSON string chunks that split a UTF-16 surrogate pair across chunk boundaries.
+#[cfg(test)]
 fn decode_text_chunks(chunks: &[String]) -> String {
     let mut out = String::new();
     let mut pending_raw = String::new();
     for chunk in chunks {
-        if pending_raw.is_empty()
-            && let Ok(piece) = serde_json::from_str::<String>(chunk)
-        {
-            out.push_str(&piece);
-            continue;
-        }
-        // Fallback: concatenate raw inner JSON string bodies so split surrogate pairs join cleanly.
-        let inner = chunk
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(chunk.as_str());
-        pending_raw.push_str(inner);
-        let wrapped = format!("\"{pending_raw}\"");
-        if let Ok(piece) = serde_json::from_str::<String>(&wrapped) {
-            out.push_str(&piece);
-            pending_raw.clear();
-        }
+        decode_text_chunk(&mut out, &mut pending_raw, chunk);
     }
-    if !pending_raw.is_empty() {
-        // Best-effort decode if a lone surrogate remains at the very end.
-        out.push_str(&pending_raw);
-    }
+    finish_text_chunks(&mut out, &mut pending_raw);
     out
 }
 
@@ -2805,6 +3046,12 @@ mod tests {
         assert!(worker.query_stats().iter().any(|((source, sql), timing)| {
             *source == "Paseo SQLite" && sql.contains("FROM timeline_rows") && timing.calls == 1
         }));
+        assert!(worker.query_stats().keys().all(|(_, sql)| {
+            let trimmed = sql.trim_start();
+            !trimmed.eq_ignore_ascii_case("BEGIN")
+                && !trimmed.eq_ignore_ascii_case("COMMIT")
+                && !trimmed.eq_ignore_ascii_case("ROLLBACK")
+        }));
         assert!(matches!(
             &hit.timeline.rows[1].kind,
             TimelineRowKind::Assistant { md, .. } if md.source == "Hello from SQLite!"
@@ -3437,5 +3684,170 @@ mod tests {
         assert!(miss.is_none());
         // Only the 1 initial full-catalog SELECT ran; reads and misses did 0 SQLite SELECTs.
         assert_eq!(count_sql(&queries2, "SELECT "), 1);
+    }
+
+    #[test]
+    fn daemon_db_pragmas_and_query_plan_use_covering_index_and_rowid_lookup() {
+        let dir = TempDir::new("daemon-plan");
+        let db_path = dir.0.join("paseo.db");
+        create_mock_daemon_db(&db_path);
+        {
+            let conn = Connection::open(&db_path).expect("open");
+            conn.execute_batch(
+                "CREATE INDEX timeline_rows_active
+                 ON timeline_rows (scope_id, seq_start)
+                 WHERE retired_by IS NULL;",
+            )
+            .expect("index");
+        }
+
+        let conn = open_daemon_db(&db_path).expect("open ro");
+        let query_only: i64 = conn
+            .pragma_query_value(None, "query_only", |r| r.get(0))
+            .unwrap();
+        let cache_size: i64 = conn
+            .pragma_query_value(None, "cache_size", |r| r.get(0))
+            .unwrap();
+        let temp_store: i64 = conn
+            .pragma_query_value(None, "temp_store", |r| r.get(0))
+            .unwrap();
+        assert_eq!(query_only, 1);
+        assert_eq!(cache_size, -DAEMON_DB_CACHE_KIB);
+        assert_eq!(temp_store, 2);
+
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {DAEMON_TIMELINE_ROWS_SQL}"))
+            .unwrap()
+            .query_map(params![1i64, 50i64], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let joined = plan.join("\n");
+        assert!(
+            joined.contains("USING COVERING INDEX timeline_rows_active"),
+            "expected covering index scan in query plan, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("INTEGER PRIMARY KEY (rowid=?)"),
+            "expected ascending rowid table lookup in query plan, got:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn daemon_timeline_handles_non_monotonic_rowids_and_skips_retired_text() {
+        let dir = TempDir::new("daemon-order");
+        let db_path = dir.0.join("paseo.db");
+        create_mock_daemon_db(&db_path);
+        {
+            let conn = Connection::open(&db_path).expect("open");
+            // Insert an older seq_start with a higher rowid than seq_start=3 to verify ordering
+            // stays strictly chronological by seq_start despite ascending rowid table fetch.
+            let backfilled_row = json!({
+                "provider": "claude",
+                "item": {"type": "assistant_message", "text": ""},
+                "timestamp": "2026-12-28T10:00:00.500Z",
+                "seqStart": 2,
+                "seqEnd": 2
+            });
+            conn.execute("DELETE FROM timeline_rows WHERE scope_id = 1 AND seq_start = 2", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO timeline_rows (rowid, scope_id, seq_start, seq_end, retired_by, item_type, row)
+                 VALUES (100, 1, 2, 2, NULL, 'assistant_message', ?1)",
+                [backfilled_row.to_string()],
+            )
+            .unwrap();
+            // Add a retired row at seq_start=4 with text chunks that must not be hydrated.
+            let retired_row = json!({
+                "provider": "claude",
+                "item": {"type": "assistant_message", "text": ""},
+                "timestamp": "2026-12-28T10:00:03Z",
+                "seqStart": 4,
+                "seqEnd": 4
+            });
+            conn.execute(
+                "INSERT INTO timeline_rows VALUES (1, 4, 4, 99, 'assistant_message', ?1)",
+                [retired_row.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO timeline_text VALUES
+                    (1, 2, 2, '\"Backfilled\"'),
+                    (1, 4, 4, '\"Retired text\"')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let conn = open_daemon_db(&db_path).expect("open");
+        let page = read_daemon_timeline(&conn, "agent-a", None, 2)
+            .expect("query")
+            .expect("scope");
+        assert!(page.has_older);
+        let seqs: Vec<u64> = page.entries.iter().map(|e| e.seq_start).collect();
+        assert_eq!(seqs, vec![2, 3]);
+        match &page.entries[0].item {
+            TimelineItem::AssistantMessage { text, .. } => assert_eq!(text, "Backfilled"),
+            other => panic!("expected backfilled assistant message, got {other:?}"),
+        }
+        match &page.entries[1].item {
+            TimelineItem::AssistantMessage { text, .. } => assert_eq!(text, "Hello from SQLite!"),
+            other => panic!("expected assistant message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn daemon_timeline_uses_active_count_to_skip_empty_scopes_and_extra_sentinel_row() {
+        let dir = TempDir::new("daemon-active-count");
+        let db_path = dir.0.join("paseo.db");
+        create_mock_daemon_db(&db_path);
+        {
+            let conn = Connection::open(&db_path).expect("open");
+            conn.execute_batch(
+                "ALTER TABLE timeline_scopes ADD COLUMN active_count INTEGER NOT NULL DEFAULT 0;
+                 UPDATE timeline_scopes SET active_count = 2 WHERE id = 1;
+                 INSERT INTO timeline_scopes (id, agent_id, subagent_id, epoch, active_count)
+                 VALUES (2, 'agent-empty', NULL, 'ep-empty', 0);",
+            )
+            .expect("alter");
+        }
+
+        let mut conn = open_daemon_db(&db_path).expect("open");
+        assert!(scope_has_active_count(&conn));
+
+        let row_queries = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counter = Arc::clone(&row_queries);
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Profile(stmt, _) = event
+                    && stmt.sql().contains("FROM timeline_rows")
+                {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        )
+        .unwrap();
+
+        let empty = read_daemon_timeline(&conn, "agent-empty", None, 10)
+            .expect("query empty")
+            .expect("scope exists");
+        assert!(empty.entries.is_empty());
+        assert!(!empty.has_older);
+        assert_eq!(row_queries.load(Ordering::Relaxed), 0);
+
+        let one = read_daemon_timeline(&conn, "agent-a", None, 1)
+            .expect("query one")
+            .expect("scope exists");
+        assert_eq!(one.entries.len(), 1);
+        assert!(one.has_older);
+        assert_eq!(one.entries[0].seq_start, 3);
+        assert_eq!(row_queries.load(Ordering::Relaxed), 1);
+
+        let all = read_daemon_timeline(&conn, "agent-a", None, 2)
+            .expect("query all")
+            .expect("scope exists");
+        assert_eq!(all.entries.len(), 2);
+        assert!(!all.has_older);
     }
 }

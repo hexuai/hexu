@@ -85,8 +85,17 @@ impl Store {
     fn prepare(path: &Path) -> rusqlite::Result<Option<Self>> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(10))?;
+        let pages: i64 = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        if pages == 0 {
+            let _ = db.pragma_update(None, "page_size", 16_384);
+        }
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        let _ = db.execute_batch(
+            "PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -32768;
+             PRAGMA mmap_size = 268435456;",
+        );
         let begun = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let layout: i64 = begun.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if layout > LAYOUT {
@@ -217,12 +226,19 @@ impl Store {
     }
 
     pub fn names(&self) -> rusqlite::Result<Names> {
-        let mut query = self.db.prepare("SELECT session, agent, title FROM agents")?;
-        let agents = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
-        let agents = agents.collect::<rusqlite::Result<_>>()?;
-        let mut query = self.db.prepare("SELECT folder, project FROM projects")?;
-        let projects = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(Names { agents, projects: projects.collect::<rusqlite::Result<_>>()? })
+        let tx = self.db.unchecked_transaction()?;
+        let agents = {
+            let mut query = tx.prepare_cached("SELECT session, agent, title FROM agents")?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let projects = {
+            let mut query = tx.prepare_cached("SELECT folder, project FROM projects")?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        tx.commit()?;
+        Ok(Names { agents, projects })
     }
 
     /// Adds names, or replaces those that are kept.
@@ -232,11 +248,11 @@ impl Store {
         }
         let begun = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            let mut agent = begun.prepare("INSERT OR REPLACE INTO agents VALUES (?1, ?2, ?3)")?;
+            let mut agent = begun.prepare_cached("INSERT OR REPLACE INTO agents VALUES (?1, ?2, ?3)")?;
             for (session, (id, title)) in &names.agents {
                 agent.execute([session, id, title])?;
             }
-            let mut project = begun.prepare("INSERT OR REPLACE INTO projects VALUES (?1, ?2)")?;
+            let mut project = begun.prepare_cached("INSERT OR REPLACE INTO projects VALUES (?1, ?2)")?;
             for (folder, name) in &names.projects {
                 project.execute([folder, name])?;
             }
@@ -247,74 +263,94 @@ impl Store {
     /// Every sum, the oldest first, and the prompts, with the contexts that both refer to by
     /// position.
     pub fn load(&self) -> rusqlite::Result<(Vec<Context>, Vec<Row>, Prompts)> {
-        let mut query = self.db.prepare(
-            "SELECT id, provider, vendor, model, effort, session, subagent, folder, fast, us_only
-             FROM contexts",
-        )?;
-        let (mut contexts, mut positions) = (Vec::new(), HashMap::new());
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            positions.insert(row.get::<_, i64>(0)?, contexts.len() as u32);
-            contexts.push(Context {
-                provider: row.get(1)?,
-                vendor: row.get(2)?,
-                model: row.get(3)?,
-                effort: row.get(4)?,
-                session: row.get(5)?,
-                subagent: row.get(6)?,
-                folder: row.get(7)?,
-                fast: row.get(8)?,
-                us_only: row.get(9)?,
-            });
-        }
-        let mut query = self.db.prepare("SELECT * FROM usage ORDER BY slot, context, size_class")?;
-        let mut rows = query.query([])?;
-        let mut sums = Vec::new();
-        while let Some(row) = rows.next()? {
-            // A context can be newer than the first query.
-            let Some(context) = positions.get(&row.get::<_, i64>(1)?) else { continue };
-            let count = |at: usize| row.get::<_, i64>(at).map(|count| count.max(0).cast_unsigned());
-            sums.push(Row {
-                slot: row.get(0)?,
-                context: *context,
-                size_class: row.get(2)?,
-                amount: Amount {
-                    input: count(3)?,
-                    cache_read: count(4)?,
-                    cache_write: count(5)?,
-                    cache_write_hour: count(6)?,
-                    output: count(7)?,
-                    reasoning: count(8)?,
-                    requests: count(9)?,
-                    searches: count(10)?,
-                    reported: count(11)?,
-                    added: count(12)?,
-                    removed: count(13)?,
-                    edits: count(14)?,
-                },
-            });
-        }
-        let mut query = self.db.prepare(
-            "SELECT prompt, text, slot, context, count FROM prompts JOIN prompt_texts USING (prompt)
-             ORDER BY prompt",
-        )?;
-        let mut rows = query.query([])?;
-        let (mut prompts, mut last) = (Prompts::default(), None);
-        while let Some(row) = rows.next()? {
-            let Some(context) = positions.get(&row.get::<_, i64>(3)?) else { continue };
-            let prompt: i64 = row.get(0)?;
-            if last != Some(prompt) {
-                prompts.texts.push(row.get(1)?);
-                last = Some(prompt);
+        let tx = self.db.unchecked_transaction()?;
+        let context_count = tx
+            .query_row("SELECT count(*) FROM contexts", [], |row| row.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as usize;
+        let mut contexts = Vec::with_capacity(context_count);
+        let mut positions = HashMap::with_capacity(context_count);
+        {
+            let mut query = tx.prepare_cached(
+                "SELECT id, provider, vendor, model, effort, session, subagent, folder, fast, us_only
+                 FROM contexts",
+            )?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                positions.insert(row.get::<_, i64>(0)?, contexts.len() as u32);
+                contexts.push(Context {
+                    provider: row.get(1)?,
+                    vendor: row.get(2)?,
+                    model: row.get(3)?,
+                    effort: row.get(4)?,
+                    session: row.get(5)?,
+                    subagent: row.get(6)?,
+                    folder: row.get(7)?,
+                    fast: row.get(8)?,
+                    us_only: row.get(9)?,
+                });
             }
-            prompts.sent.push(Sent {
-                slot: row.get(2)?,
-                context: *context,
-                text: prompts.texts.len() as u32 - 1,
-                count: row.get::<_, i64>(4)?.max(0).cast_unsigned(),
-            });
         }
+        let mut sums = Vec::new();
+        {
+            let mut query = tx.prepare_cached("SELECT * FROM usage ORDER BY slot, context, size_class")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                // A context can be newer than the first query.
+                let Some(context) = positions.get(&row.get::<_, i64>(1)?) else { continue };
+                let count = |at: usize| row.get::<_, i64>(at).map(|count| count.max(0).cast_unsigned());
+                sums.push(Row {
+                    slot: row.get(0)?,
+                    context: *context,
+                    size_class: row.get(2)?,
+                    amount: Amount {
+                        input: count(3)?,
+                        cache_read: count(4)?,
+                        cache_write: count(5)?,
+                        cache_write_hour: count(6)?,
+                        output: count(7)?,
+                        reasoning: count(8)?,
+                        requests: count(9)?,
+                        searches: count(10)?,
+                        reported: count(11)?,
+                        added: count(12)?,
+                        removed: count(13)?,
+                        edits: count(14)?,
+                    },
+                });
+            }
+        }
+        let mut prompts = Prompts::default();
+        {
+            let mut query = tx.prepare_cached(
+                "SELECT prompt, text, slot, context, count FROM prompts JOIN prompt_texts USING (prompt)
+                 ORDER BY prompt",
+            )?;
+            let mut rows = query.query([])?;
+            let mut last = None;
+            while let Some(row) = rows.next()? {
+                let Some(context) = positions.get(&row.get::<_, i64>(3)?) else { continue };
+                let prompt: i64 = row.get(0)?;
+                if last != Some(prompt) {
+                    prompts.texts.push(row.get(1)?);
+                    last = Some(prompt);
+                }
+                prompts.sent.push(Sent {
+                    slot: row.get(2)?,
+                    context: *context,
+                    text: prompts.texts.len() as u32 - 1,
+                    count: row.get::<_, i64>(4)?.max(0).cast_unsigned(),
+                });
+            }
+        }
+        tx.commit()?;
         Ok((contexts, sums, prompts))
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.db.execute_batch("PRAGMA optimize;");
     }
 }
 

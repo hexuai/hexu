@@ -165,31 +165,80 @@ struct Past {
     timestamp: String,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct ScanMark {
+    rowid: i64,
+}
+
+fn mark_key(server: &str) -> String {
+    format!("compacted-mark/{server}")
+}
+
 /// The last automatic compaction of every agent that still has the provider it had then.
+#[cfg_attr(not(test), allow(dead_code))]
 fn read_past(db: &Connection) -> rusqlite::Result<Vec<Past>> {
-    // The order of the joins matters: few agents have compacted, and their records are large.
-    let mut query = db.prepare(
-        "SELECT json_extract(a.record, '$.provider'),
-                json_extract(a.record, '$.config.model'),
-                json_extract(r.row, '$.item.preTokens'),
-                json_extract(r.row, '$.timestamp')
-         FROM timeline_scopes s
-         CROSS JOIN timeline_rows r ON r.rowid = (
-             SELECT rowid FROM timeline_rows
-             WHERE scope_id = s.id AND item_type = 'compaction' AND retired_by IS NULL
-                 AND json_extract(row, '$.item.trigger') = 'auto'
-                 AND json_extract(row, '$.item.preTokens') > 0
-             ORDER BY seq_start DESC LIMIT 1)
-         CROSS JOIN paseo_agents a ON a.id = s.agent_id
-         WHERE s.subagent_id IS NULL
-             AND json_extract(r.row, '$.provider') = json_extract(a.record, '$.provider')",
-    )?;
-    let rows = query.query_map([], |row| {
-        let (provider, model): (String, Option<String>) = (row.get(0)?, row.get(1)?);
-        let tokens = row.get::<_, i64>(2)?.cast_unsigned();
-        Ok(Past { key: key_of(&provider, model.as_deref()), tokens, timestamp: row.get(3)? })
+    read_past_since(db, 0).map(|(list, _)| list)
+}
+
+/// Reads automatic compactions inserted after `after_rowid` (or performs a full scan when
+/// `after_rowid <= 0` or the table was rebuilt).
+fn read_past_since(db: &Connection, after_rowid: i64) -> rusqlite::Result<(Vec<Past>, i64)> {
+    let tx = db.unchecked_transaction()?;
+    let newest: i64 = tx.query_row("SELECT coalesce(max(rowid), 0) FROM timeline_rows", [], |r| {
+        r.get(0)
     })?;
-    rows.collect()
+    if after_rowid > 0 && newest == after_rowid {
+        tx.commit()?;
+        return Ok((Vec::new(), newest));
+    }
+    let list = if after_rowid > 0 && newest > after_rowid {
+        let mut query = tx.prepare(
+            "SELECT json_extract(a.record, '$.provider'),
+                    json_extract(a.record, '$.config.model'),
+                    json_extract(r.row, '$.item.preTokens'),
+                    json_extract(r.row, '$.timestamp')
+             FROM timeline_rows r
+             JOIN timeline_scopes s ON s.id = r.scope_id AND s.subagent_id IS NULL
+             JOIN paseo_agents a ON a.id = s.agent_id
+             WHERE r.rowid > ?1 AND r.rowid <= ?2
+                 AND r.item_type = 'compaction' AND r.retired_by IS NULL
+                 AND json_extract(r.row, '$.item.trigger') = 'auto'
+                 AND json_extract(r.row, '$.item.preTokens') > 0
+                 AND json_extract(r.row, '$.provider') = json_extract(a.record, '$.provider')",
+        )?;
+        let rows = query.query_map([after_rowid, newest], |row| {
+            let (provider, model): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+            let tokens = row.get::<_, i64>(2)?.cast_unsigned();
+            Ok(Past { key: key_of(&provider, model.as_deref()), tokens, timestamp: row.get(3)? })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        // The order of the joins matters: few agents have compacted, and their records are large.
+        let mut query = tx.prepare(
+            "SELECT json_extract(a.record, '$.provider'),
+                    json_extract(a.record, '$.config.model'),
+                    json_extract(r.row, '$.item.preTokens'),
+                    json_extract(r.row, '$.timestamp')
+             FROM timeline_scopes s
+             CROSS JOIN timeline_rows r ON r.rowid = (
+                 SELECT rowid FROM timeline_rows
+                 WHERE scope_id = s.id AND item_type = 'compaction' AND retired_by IS NULL
+                     AND json_extract(row, '$.item.trigger') = 'auto'
+                     AND json_extract(row, '$.item.preTokens') > 0
+                 ORDER BY seq_start DESC LIMIT 1)
+             CROSS JOIN paseo_agents a ON a.id = s.agent_id
+             WHERE s.subagent_id IS NULL
+                 AND json_extract(r.row, '$.provider') = json_extract(a.record, '$.provider')",
+        )?;
+        let rows = query.query_map([], |row| {
+            let (provider, model): (String, Option<String>) = (row.get(0)?, row.get(1)?);
+            let tokens = row.get::<_, i64>(2)?.cast_unsigned();
+            Ok(Past { key: key_of(&provider, model.as_deref()), tokens, timestamp: row.get(3)? })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.commit()?;
+    Ok((list, newest))
 }
 
 /// The context use an agent last reported.
@@ -211,8 +260,8 @@ pub struct Compacting {
     /// The tokens in the context of those that are compacting when they began.
     started: HashMap<String, u64>,
     reported: HashMap<String, Reported>,
-    /// What a thread reads from the history.
-    past: Option<Receiver<Vec<Past>>>,
+    /// What a thread reads from the history: `(compactions, optional (mark_key, newest_rowid))`.
+    past: Option<Receiver<(Vec<Past>, Option<(String, i64)>)>>,
 }
 
 /// How long until the context reaches `limit` if it keeps growing as it did over `passed`.
@@ -226,14 +275,16 @@ impl Compacting {
     /// Starts to read the compactions in the history of the daemon `server`, if it is on this computer.
     pub fn read(&mut self, server: &str, ctx: &egui::Context) {
         let (tx, past) = crossbeam_channel::bounded(1);
+        let mkey = mark_key(server);
+        let after_rowid = recall::<ScanMark>(&mkey).map_or(0, |m| m.rowid);
         let (server, ctx) = (server.to_owned(), ctx.clone());
         let spawned = std::thread::Builder::new().name("paseo-compactions".into()).spawn(move || {
             let Ok(history) = History::open(Some(&server)) else {
                 return;
             };
-            match read_past(&history.db) {
-                Ok(list) => {
-                    let _ = tx.send(list);
+            match read_past_since(&history.db, after_rowid) {
+                Ok((list, newest)) => {
+                    let _ = tx.send((list, Some((mkey, newest))));
                     ctx.request_repaint();
                 }
                 Err(error) => log::warn!("cannot read past compactions: {error}"),
@@ -251,7 +302,12 @@ impl Compacting {
             return;
         };
         match past.try_recv() {
-            Ok(list) => list.iter().for_each(|past| keep(&past.key, past.tokens, &past.timestamp)),
+            Ok((list, mark)) => {
+                list.iter().for_each(|past| keep(&past.key, past.tokens, &past.timestamp));
+                if let Some((mkey, rowid)) = mark {
+                    remember(&mkey, ScanMark { rowid });
+                }
+            }
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {}
         }
@@ -404,7 +460,7 @@ mod tests {
         add(3, None, 20, auto(360_000));
 
         let (tx, past) = crossbeam_channel::bounded(1);
-        tx.send(read_past(&db).unwrap()).unwrap();
+        tx.send((read_past(&db).unwrap(), None)).unwrap();
         let mut compacting = Compacting { past: Some(past), ..Default::default() };
         compacting.learn();
         assert!(compacting.past.is_none());
@@ -412,6 +468,18 @@ mod tests {
         assert_eq!(seen(&agent("x", "claude", "past-haiku", 0)), Some(180_000));
         // Claude wrote it, before the agent was switched.
         assert_eq!(seen(&agent("x", "codex", "past-sol", 0)), None);
+
+        // Incremental scan sees only compactions inserted after the saved rowid.
+        let (initial, mark) = read_past_since(&db, 0).unwrap();
+        assert_eq!(initial.len(), 2);
+        let (none, mark2) = read_past_since(&db, mark).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(mark2, mark);
+        add(2, None, 25, auto(210_000));
+        let (inc, mark3) = read_past_since(&db, mark).unwrap();
+        assert_eq!(inc.len(), 1);
+        assert_eq!(inc[0].tokens, 210_000);
+        assert!(mark3 > mark);
     }
 
     #[test]

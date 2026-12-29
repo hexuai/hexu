@@ -136,8 +136,17 @@ impl Store {
     fn prepare(path: &Path, server: &str) -> rusqlite::Result<Option<Self>> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(10))?;
+        let pages: i64 = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        if pages == 0 {
+            let _ = db.pragma_update(None, "page_size", 16_384);
+        }
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        let _ = db.execute_batch(
+            "PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16384;
+             PRAGMA mmap_size = 67108864;",
+        );
         let begun = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let layout: i64 = begun.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if layout > LAYOUT {
@@ -152,31 +161,38 @@ impl Store {
     }
 
     pub fn recall(&self, most: i64) -> rusqlite::Result<Recalled> {
-        let mut query = self.db.prepare(
-            "SELECT id, agent, history FROM agents WHERE server = ?1 ORDER BY updated DESC LIMIT ?2",
-        )?;
-        let mut rows = query.query(params![self.server, most])?;
-        let mut agents = Vec::new();
-        while let Some(row) = rows.next()? {
-            let (id, agent): (String, String) = (row.get(0)?, row.get(1)?);
-            let Ok(agent) = serde_json::from_str::<Agent>(&agent) else {
-                log::warn!("cannot read what the agent graph keeps about {id}");
-                continue;
-            };
-            let history = row.get::<_, Option<String>>(2)?;
-            let history = history.and_then(|text| serde_json::from_str::<Saved>(&text).ok());
-            let history = history.map(|Saved { read, heard, of }| History {
-                read,
-                heard: heard.into_iter().collect(),
-                of,
-                at: Instant::now(),
-            });
-            agents.push((agent.entry(id), history));
+        let tx = self.db.unchecked_transaction()?;
+        let mut agents = Vec::with_capacity(most.clamp(0, 4096) as usize);
+        {
+            let mut query = tx.prepare_cached(
+                "SELECT id, agent, history FROM agents WHERE server = ?1 ORDER BY updated DESC LIMIT ?2",
+            )?;
+            let mut rows = query.query(params![self.server, most])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let agent_json = row.get_ref(1)?.as_str()?;
+                let Ok(agent) = serde_json::from_str::<Agent>(agent_json) else {
+                    log::warn!("cannot read what the agent graph keeps about {id}");
+                    continue;
+                };
+                let history = row
+                    .get_ref(2)?
+                    .as_str()
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Saved>(text).ok())
+                    .map(|Saved { read, heard, of }| History {
+                        read,
+                        heard: heard.into_iter().collect(),
+                        of,
+                        at: Instant::now(),
+                    });
+                agents.push((agent.entry(id), history));
+            }
         }
-        let looked = self
-            .db
+        let looked = tx
             .query_row("SELECT at FROM looks WHERE server = ?1", [&self.server], |row| row.get(0))
             .optional()?;
+        tx.commit()?;
         Ok(Recalled { agents, looked })
     }
 
@@ -215,6 +231,12 @@ impl Store {
     #[cfg(test)]
     pub fn keep(&mut self, agents: Vec<Kept>, looked: i64) {
         self.save([Job::Keep(agents), Job::Looked(looked)].into_iter()).expect("save");
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.db.execute_batch("PRAGMA optimize;");
     }
 }
 
