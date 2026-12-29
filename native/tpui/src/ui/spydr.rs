@@ -529,9 +529,7 @@ impl Page<'_> {
         let line = Rect::from_min_size(Pos2::new(start, at.y + ui_row(24.0) + 8.0), Vec2::new(width, 3.0));
         ui.painter().rect_filled(line, 1.5, INK.gamma_multiply(0.1));
         let mut from = line.left();
-        for (group, ids) in [Group::Done, Group::AtWork, Group::NeedsYou, Group::Failed]
-            .map(|group| (group, &members[group as usize]))
-        {
+        for (group, ids) in Group::ALL.into_iter().zip(&members) {
             let share = ids.len() as f32 / all.len() as f32;
             let share = flow::toward(ui.scope_id().with(("share", group as usize)), share, 0.002);
             let to = from + width * share;
