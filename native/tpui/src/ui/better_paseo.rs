@@ -2040,7 +2040,8 @@ fn task_card(
         (false, true) => p.border_accent,
         (false, false) => p.border,
     };
-    let fill = if p.dark { p.surface2 } else { p.surface0 };
+    let fill = card_fill(p);
+    let faint = card_faint(p);
     let stroke = Stroke::new(1.0, border);
     ui.painter().rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
     if !archived
@@ -2138,7 +2139,7 @@ fn task_card(
         if let Some(secs) = entry.updated_secs {
             let at = Pos2::new(right, cy);
             let text = relative_time(secs, now_secs);
-            let color = p.foreground_extra_muted;
+            let color = faint;
             let painted = paint_cached_text(
                 ui.painter(),
                 at,
@@ -2154,11 +2155,11 @@ fn task_card(
         }
     }
     let icon_at = Pos2::new(left + 7.0, cy);
-    paint_icon(ui, Icon::for_provider(&snap.provider), icon_at, 14.0, p.foreground_extra_muted);
+    paint_icon(ui, Icon::for_provider(&snap.provider), icon_at, 14.0, faint);
     let provider = provider_name(&state.providers, &snap.provider);
     let model = snap.model.as_deref().map(|m| model_name(&state.providers, &snap.provider, m));
     let model = model.unwrap_or(&provider);
-    let color = p.foreground_extra_muted;
+    let color = faint;
     let from = left + 20.0;
     let room = right - from;
     // What the bar at the bottom of the card shows.
@@ -3345,5 +3346,29 @@ mod tests {
             &s.shape,
             egui::Shape::Text(t) if t.galley.text() == "Archived task"
         )));
+    }
+}
+
+/// The surface of a task card.
+fn card_fill(p: &Palette) -> Color32 {
+    if p.dark { p.surface2 } else { p.surface0 }
+}
+
+/// Quiet text on a task card: time, provider, model and context.
+fn card_faint(p: &Palette) -> Color32 {
+    p.status_text(p.foreground_extra_muted, card_fill(p))
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+    use crate::theme::{ThemeKind, contrast};
+
+    #[test]
+    fn quiet_card_text_meets_aa_in_every_theme() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            assert!(contrast(card_faint(&p), card_fill(&p)) >= 4.5, "{theme:?}");
+        }
     }
 }
